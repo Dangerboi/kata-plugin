@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { posix } from "node:path";
 import { offendingRefs } from "../core/ref-guard";
 import { assertIsolated } from "./isolation";
+import { growth } from "./scaling";
 assertIsolated();
 
 // The matcher on its own: which known refs a tool call would put into files under /work.
@@ -362,10 +363,12 @@ test("a command substitution in a case pattern is checked, and a brace group in 
 });
 
 test("a deeply nested command checks in linear time", async () => {
-  for (const command of ["(".repeat(25_000) + ")".repeat(25_000), "(git commit -m x; ".repeat(5_000) + ")".repeat(5_000)]) {
-    const start = performance.now();
-    await check("bash", { command });
-    expect(performance.now() - start, command.slice(0, 8)).toBeLessThan(200);
+  const shapes: [string, (n: number) => string, number][] = [
+    ["parens", n => "(".repeat(n) + ")".repeat(n), 25_000],
+    ["groups", n => "(git commit -m x; ".repeat(n) + ")".repeat(n), 5_000],
+  ];
+  for (const [name, make, size] of shapes) {
+    expect(await growth(n => check("bash", { command: make(n) }), size), name).toBeLessThan(3);
   }
 });
 

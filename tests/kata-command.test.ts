@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { realKata, unique } from "./kata-fixture";
+import { eventually, realKata, unique } from "./kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
 import { TRANSCRIPT_ENV } from "../core/platform";
 import type { SessionView } from "../core/session-status";
@@ -139,8 +139,7 @@ test("omp /kata inbox shows the trusted inbox without changing the next prompt",
 		return [...(result?.systemPrompt ?? []), result?.message?.content ?? ""].join("\n");
 	};
 	let prompt = "";
-	for (let i = 0; i < 80 && !prompt.includes("kcmd-ping-4410"); i++) { prompt = await section(); if (!prompt.includes("kcmd-ping-4410")) await Bun.sleep(100); }
-	expect(prompt).toContain("kcmd-ping-4410");
+	await eventually(async () => (prompt = await section()).includes("kcmd-ping-4410"), true);
 	await app.command("inbox"); await app.command("inbox");
 	expect(app.notes().at(-1)).toStartWith(`Kata inbox for "${address}" (shown here only; the next prompt is unchanged)`);
 	expect(app.notes().at(-1)).toContain("kcmd-ping-4410");

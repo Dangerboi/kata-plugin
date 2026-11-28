@@ -7,6 +7,7 @@ import { assertIsolated } from "./isolation";
 import { REF_AFTER, VALUE_OPTIONS, callRefs, kataShell, shellOptions } from "../core/shell";
 import { commandSegments, loneCommand } from "../core/shell-lex";
 import { nodePlatform } from "../core/node-host";
+import { growth } from "./scaling";
 
 assertIsolated();
 
@@ -354,7 +355,7 @@ test("backtick substitutions remain visible to command rewriting", () => {
   expect(shell.commands(command).map(c => shellOptions(c.words).args)).toEqual([["claim", "abcd"]]);
 });
 
-test.skipIf(!process.env.KATA_TEST_EXECUTABLE)("typed Kata command options are understood by the shell parser", () => {
+test("typed Kata command options are understood by the shell parser", () => {
   const paths = Object.keys(REF_AFTER);
   for (const command of paths) {
     const result = spawnSync([process.env.KATA_TEST_EXECUTABLE!, ...command.split(" "), "--help"]);
@@ -366,7 +367,6 @@ test.skipIf(!process.env.KATA_TEST_EXECUTABLE)("typed Kata command options are u
   }
 });
 
-// These operand cases also run when the installed-CLI help check is skipped.
 test("Kata issue operands respect flags and command arity", () => {
   for (const [command, refs] of [
     ["kata edit --title backend e7x2", ["e7x2"]],
@@ -459,15 +459,22 @@ test("a cd in a list or brace group that runs in the background or a pipeline do
   expect(dirs("cd a && make | cat; kata claim x")).toEqual(["/base/a"]);
 });
 
-test("a 50 KB adversarial command lexes in linear time", () => {
-  const inputs = ["((".repeat(25_000), "$((".repeat(16_000), "$(".repeat(12_000) + "x" + ")".repeat(12_000), "((".repeat(12_000) + "))",
-    "! ".repeat(25_000), "if ".repeat(16_666), "{ ".repeat(12_500) + " }".repeat(12_500), "(".repeat(25_000) + ")".repeat(25_000),
-    "cd a || { ".repeat(5_000) + "exit 1; }".repeat(5_000), "[ -d a ] && cd a; ".repeat(3_000)];
-  for (const input of inputs) {
-    const start = performance.now();
-    commandSegments(input);
-    shell.commands(`${input}\nkata claim x`);
-    expect(performance.now() - start, input.slice(0, 6)).toBeLessThan(200);
+test("an adversarial command lexes in linear time", async () => {
+  const shapes: [string, (n: number) => string, number][] = [
+    ["((", n => "((".repeat(n), 25_000],
+    ["$((", n => "$((".repeat(n), 16_000],
+    ["$( )", n => "$(".repeat(n) + "x" + ")".repeat(n), 12_000],
+    ["(( ))", n => "((".repeat(n) + "))", 12_000],
+    ["!", n => "! ".repeat(n), 25_000],
+    ["if", n => "if ".repeat(n), 16_666],
+    ["{ }", n => "{ ".repeat(n) + " }".repeat(n), 12_500],
+    ["( )", n => "(".repeat(n) + ")".repeat(n), 25_000],
+    ["|| {", n => "cd a || { ".repeat(n) + "exit 1; }".repeat(n), 5_000],
+    ["[ -d", n => "[ -d a ] && cd a; ".repeat(n), 3_000],
+  ];
+  for (const [name, make, size] of shapes) {
+    expect(await growth(n => commandSegments(make(n)), size), `${name} segments`).toBeLessThan(3);
+    expect(await growth(n => shell.commands(`${make(n)}\nkata claim x`), size), `${name} commands`).toBeLessThan(3);
   }
 });
 
