@@ -353,3 +353,18 @@ test("a heredoc reaches the commit through a substitution in the piped command, 
   expect(await check("bash", { command: `cd /tmp && make & git commit -m "demo#ab3d"`, cwd: "/work" })).toEqual(["demo#ab3d"]);
   expect(await check("bash", { command: `{ cd /tmp; } | cat; git commit -m "demo#ab3d"`, cwd: "/work" })).toEqual(["demo#ab3d"]);
 });
+
+test("a command substitution in a case pattern is checked, and a brace group in a backgrounded list does not move the commit", async () => {
+  const msg = `-m "demo#ab3d"`;
+  expect(await check("bash", { command: `case x in $(git commit ${msg})) ;; esac`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `{ cd /tmp; } && make & git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `[ -d /tmp ] && cd /tmp; git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+});
+
+test("a deeply nested command checks in linear time", async () => {
+  for (const command of ["(".repeat(25_000) + ")".repeat(25_000), "(git commit -m x; ".repeat(5_000) + ")".repeat(5_000)]) {
+    const start = performance.now();
+    await check("bash", { command });
+    expect(performance.now() - start, command.slice(0, 8)).toBeLessThan(200);
+  }
+});
