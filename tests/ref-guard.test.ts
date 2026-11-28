@@ -368,3 +368,9 @@ test("a deeply nested command checks in linear time", async () => {
     expect(performance.now() - start, command.slice(0, 8)).toBeLessThan(200);
   }
 });
+
+test("a commit in a folder reached by a cd inside a chained brace group stays in that folder", async () => {
+  const msg = `-m "demo#ab3d"`;
+  expect(await check("bash", { command: `git fetch && { cd /tmp/x; git commit ${msg}; }`, cwd: "/work" })).toEqual([]);
+  expect(await check("bash", { command: `test -d /tmp/x && { cd /tmp/x; git commit ${msg}; }`, cwd: "/work" })).toEqual([]);
+});

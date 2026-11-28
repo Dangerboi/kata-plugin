@@ -1,5 +1,5 @@
 // Generated from core/ref-guard.ts; edit there.
-import { commandContext, commandSegments, foldDir, segmentFolders, type Segment } from "./shell";
+import { commandContext, commandSegments, foldDir, links, segmentFolders } from "./shell";
 import { projectOf, qualifiedRefs } from "./model";
 
 // Kata refs resolve only in the local tracker, so a write or commit that puts one into the repository is refused. This module is the
@@ -78,11 +78,9 @@ function gitMessages(command: string, cwd: string | undefined): Added[] {
 	// Where each command runs: the call's folder, moved by a `cd` before it in its own shell, then by `git -C` values in order (absolute replaces, relative appends).
 	const segments = commandSegments(command), folders = segmentFolders(segments, cwd);
 	// The nearest segment before each at its own depth: a substitution's inner segments come after their word's segment, so the one just before may belong to it.
-	const last: Segment[] = [];
-	for (const [index, { words, bodies: own, depth }] of segments.entries()) {
-		last.length = Math.min(last.length, depth + 1);
-		const earlier = last[depth];
-		last[depth] = segments[index];
+	const { previous } = links(segments);
+	for (const [index, { words, bodies: own }] of segments.entries()) {
+		const earlier = segments[previous[index]];
 		// Stdin is the heredoc of this command, or of the one before it (`cat <<EOF | git commit -F -`).
 		const bodies = own.length ? own : earlier?.bodies ?? [];
 		const context = commandContext(words);
