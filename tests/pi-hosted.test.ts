@@ -5,7 +5,7 @@ import { piFixture } from "./pi-fixture";
 
 // The pi adapter's own todo tool against a real Kata: hosted reads and refreshes, view results, explicit parents and
 // project errors, the stop reminder during a pending refresh, and blank evidence. omp's native todo has none of these.
-const { outside, kata, show, issue, unique, host, evidence, message } = piFixture();
+const { outside, kata, show, issue, sweptClaim, unique, host, evidence, message } = piFixture();
 const hostedIssue = async () => `pitest#${await issue(`Explicit parent ${unique()}`)}`;
 
 // Hosted reads routinely take longer than the old one-second process deadline.
@@ -164,4 +164,60 @@ test("binding to a KATA_REF parent the session owns without a TTL asks Kata for 
   const app = await host();
   await app.event("session_start", { reason: "startup" });
   expect(app.calls.filter(args => args[0] === "status" || args[0] === "assign")).toEqual([]);
+});
+
+const expiry = async (ref: string) => (await show(ref)).issue.assignment_expires_on ?? null;
+
+test("a parent claimed with a TTL loses it when todo init names it with ref", async () => {
+  const parent = await hostedIssue();
+  await kata(["claim", parent, "--ttl", "1m", "--json"]);
+  expect(await expiry(parent)).not.toBeNull();
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const result = await app.call({ op: "init", ref: parent, items: ["Timed plan"] });
+  expect(result.isError, result.content[0].text).toBeUndefined();
+  expect((await show(parent)).issue.owner).toBe("pi-builder");
+  expect(await expiry(parent)).toBeNull();
+});
+
+test("a session's first todo call naming a parent with ref binds to it and drops the TTL the actor holds", async () => {
+  const parent = await hostedIssue();
+  await kata(["claim", parent, "--ttl", "1m", "--json"]);
+  // No session start and no items: only the bind names the parent, so nothing after it could drop the TTL.
+  const app = await host();
+  const view = await app.call({ op: "view", ref: parent });
+  expect(view.isError, view.content[0].text).toBeUndefined();
+  expect(view.details.kata.parent).toBe(parent);
+  expect(await expiry(parent)).toBeNull();
+});
+
+test("a KATA_REF bind whose TTL drop fails still binds, loads the plan's tasks and leaves the TTL in place", async () => {
+  const parent = await hostedIssue();
+  await issue("Planned task of the parent", { parent, meta: ["todo.phase=Tasks", "todo.status=pending"] });
+  await kata(["claim", parent, "--ttl", "1m", "--json"]);
+  process.env.KATA_REF = parent;
+  const assigns: string[][] = [];
+  const app = await host({ before: (args: string[]) => {
+    if (args[0] !== "assign") return undefined;
+    assigns.push(args);
+    return { code: 1, stdout: "", stderr: "assign failed" };
+  } });
+  await app.event("session_start", { reason: "startup" });
+  const view = await app.call({ op: "view" });
+  expect(view.isError, view.content[0].text).toBeUndefined();
+  expect(assigns.length).toBeGreaterThan(0);
+  expect(view.details.kata.parent).toBe(parent);
+  expect(view.details.kata.phases.flatMap((phase: any) => phase.tasks.map((task: any) => task.content))).toContain("Planned task of the parent");
+  expect(await expiry(parent)).not.toBeNull();
+});
+
+test("the agent's kata claim of a swept parent recovers it on pi, which has no attention harness: ok, no expiry message", async () => {
+  const parent = await hostedIssue();
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  await sweptClaim(parent);
+  await kata(["claim", parent, "--json"]);
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${parent}` }, isError: false, details: {} });
+  const after = (await show(parent)).issue;
+  expect(after.owner).toBe("pi-builder");
+  expect(after.metadata["work.attention"]).toBe("ok");
+  expect(after.metadata["work.attention_msg"]).toBeUndefined();
 });

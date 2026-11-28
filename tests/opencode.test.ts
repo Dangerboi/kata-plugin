@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, settle, until } from "./kata-fixture";
 import { currentList, openCodeKata, PROJECT, qref, SAVED, statusOf, todos, write } from "./opencode-fixture";
+import { PR_URL } from "./open-pr";
 import { type OpenCodeInstance } from "./opencode-host";
 import opencode from "../plugins/opencode/kata";
 
@@ -588,12 +589,25 @@ test("a plan made elsewhere with one title in two phases shows it once, and a ch
 	expect((await childrenOf(ref)).map(c => [c.title, statusOf(c)])).toEqual([["Plan opener", "pending"], ["Review the API", "closed:done"], ["Review the API", "closed:done"]]);
 });
 
+test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close as '', so Kata's config decides and none is recorded", async () => {
+	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Close with the switch empty", "pending"]));
+	const ref = qref(await parentOf(id));
+	const result = await write(host, id, todos({ content: "Close with the switch empty", status: "completed", message, evidence }));
+	expect(result.status, result.text).toBe("completed");
+	const [closed] = await childrenOf(ref);
+	expect(statusOf(closed)).toBe("closed:done");
+	const close = (await closeEvents()).find(e => e.issue_uid === closed.uid);
+	expect(close.payload.transcript).toBeUndefined();
+});
+
 test("OpenCode's todowrite description and evidence field carry the merged-only rule and the work.pr_url instruction", async () => {
 	const host = await startHost();
 	const tool = host.tool("todowrite");
 	expect(tool.description).toContain("pr:<url> (a merged PR only)");
-	expect(tool.description).toContain("kata meta set <ref> work.pr_url <url>");
-	expect(tool.input.properties.todos.items.properties.evidence.description).toContain("kata meta set <ref> work.pr_url <url>");
+	expect(tool.description).toContain(PR_URL);
+	expect(tool.input.properties.todos.items.properties.evidence.description).toContain(PR_URL);
 });
 
 test("OpenCode's todowrite description says which claims the plugin holds", async () => {

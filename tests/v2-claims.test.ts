@@ -2,10 +2,27 @@ import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 
 // The omp adapter against a real Kata: what it does with an issue it holds whose claim has an expiry, or has already expired.
-const { kata, show, issue, host } = v2Fixture();
+const { kata, show, issue, host, sweptClaim } = v2Fixture();
 const begin = async (options: any = {}) => { const app = host(options); await app.event("session_start"); return app; };
-const adopt = (app: Awaited<ReturnType<typeof begin>>, ref: string) => app.event("input", { text: `/todo ref ${ref}`, source: "interactive" });
+type App = Awaited<ReturnType<typeof begin>>;
+const adopt = (app: App, ref: string) => app.event("input", { text: `/todo ref ${ref}`, source: "interactive" });
 const expiry = async (ref: string) => (await show(ref)).issue.assignment_expires_on ?? null;
+const claimHook = (app: App, command: string) => app.event("tool_result", { toolName: "bash", input: { command }, isError: false, details: { exitCode: 0 } });
+// The plugin's clock 50 s later: of a 1 m claim, 10 s are left, inside the 15 s margin.
+const LATER = 50_000;
+// A claim due within the margin is left to lapse: `act` claims a new issue with a minute's TTL and drives the plugin. `later()` moves the
+// plugin's clock on at once; `atLookup` moves it when the plugin asks who the actor is, the call between its read of the claim and its `assign`.
+async function leftToLapse(title: string, act: (app: App, ref: string, later: () => void) => Promise<void>, atLookup = false) {
+  const calls: string[][] = [];
+  const now = Date.now;
+  const later = () => { Date.now = () => now() + LATER; };
+  const app = await begin({ before: (args: string[]) => { calls.push(args); if (atLookup && args[0] === "status") later(); return undefined; } });
+  const ref = await issue(title);
+  try { await act(app, ref, later); } finally { Date.now = now; }
+  expect(calls.filter(args => args[0] === "assign")).toEqual([]);
+  expect(await expiry(ref)).not.toBeNull();
+  return calls;
+}
 
 test("a parent claimed with a TTL loses it when the session adopts the parent", async () => {
   const app = await begin();
@@ -46,10 +63,7 @@ test("a paused ticket item whose claim expired is claimed again, back to ok with
   const [first, second] = [await issue("Expiring ticket"), await issue("Next ticket")];
   const init = await app.call({ op: "init", items: [`v2test#${first}: write the greeting`, `v2test#${second}: bump the version`] });
   expect(init.isError, init.content[0].text).toBeUndefined();
-  // The sweep's state, written by hand so the test does not wait for it.
-  await kata(["unassign", first, "--json"]);
-  await kata(["meta", "set", first, "work.attention", "needs-human", "--json"]);
-  await kata(["meta", "set", first, "work.attention_msg", "claim expired without hand-off", "--json"]);
+  await sweptClaim(first);
   const started = await app.call({ op: "start", task: `v2test#${second}: bump the version` });
   expect(started.isError, started.content[0].text).toBeUndefined();
   const paused = (await show(first)).issue;
@@ -99,9 +113,8 @@ test("a parent named with /todo ref that nobody owns is adopted when the agent c
   await app.init(["Implement fixture"]);
   await adopt(app, parent);
   expect((await show(parent)).issue.owner).toBeUndefined();
+  await sweptClaim(parent);
   await kata(["claim", parent, "--ttl", "1m", "--json"]);
-  await kata(["meta", "set", parent, "work.attention", "needs-human", "--json"]);
-  await kata(["meta", "set", parent, "work.attention_msg", "claim expired without hand-off", "--json"]);
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${parent} --ttl 1m` }, isError: false, details: { exitCode: 0 } });
   const after = (await show(parent)).issue;
   expect(after.owner).toBe("v2-builder");
@@ -112,29 +125,38 @@ test("a parent named with /todo ref that nobody owns is adopted when the agent c
 });
 
 test("a claim due within the margin gets no assign and is left to lapse", async () => {
-  const calls: string[][] = [];
-  const app = await begin({ before: (args: string[]) => { calls.push(args); return undefined; } });
-  const parent = await issue("Due parent");
-  await kata(["claim", parent, "--ttl", "1m", "--json"]);
-  // 50 s later by the plugin's clock: 10 s of the minute are left, inside the 15 s margin.
-  const now = Date.now;
-  Date.now = () => now() + 50_000;
-  try { await adopt(app, `v2test#${parent}`); } finally { Date.now = now; }
-  expect(calls.filter(args => args[0] === "assign")).toEqual([]);
-  expect(await expiry(parent)).not.toBeNull();
+  await leftToLapse("Due parent", async (app, parent, later) => {
+    await kata(["claim", parent, "--ttl", "1m", "--json"]);
+    later();
+    await adopt(app, `v2test#${parent}`);
+  });
 });
 
 test("a claim that comes due while the actor is looked up gets no assign", async () => {
-  const calls: string[][] = [];
-  const now = Date.now;
-  // The actor lookup is the `status` call: while it runs the plugin's clock moves 50 s on, so the 1 m claim read as outside the margin is inside it afterwards.
-  const app = await begin({ before: (args: string[]) => { calls.push(args); if (args[0] === "status") Date.now = () => now() + 50_000; return undefined; } });
-  const parent = await issue("Due while looked up");
-  await kata(["claim", parent, "--ttl", "1m", "--json"]);
-  try { await adopt(app, `v2test#${parent}`); } finally { Date.now = now; }
+  const calls = await leftToLapse("Due while looked up", async (app, parent) => {
+    await kata(["claim", parent, "--ttl", "1m", "--json"]);
+    await adopt(app, `v2test#${parent}`);
+  }, true);
   expect(calls.filter(args => args[0] === "status").length).toBeGreaterThan(0);
-  expect(calls.filter(args => args[0] === "assign")).toEqual([]);
-  expect(await expiry(parent)).not.toBeNull();
+});
+
+test("a ticket claim due within the margin is left alone when an item starts it", async () => {
+  await leftToLapse("Due ticket", async (app, ticket, later) => {
+    await kata(["claim", ticket, "--ttl", "1m", "--json"]);
+    later();
+    const init = await app.call({ op: "init", items: [`v2test#${ticket}: write the greeting`] });
+    expect(init.isError, init.content[0].text).toBeUndefined();
+  });
+});
+
+test("a planned ticket's claim due within the margin is left alone when the agent claims it", async () => {
+  await leftToLapse("Due claimed ticket", async (app, ticket, later) => {
+    const init = await app.call({ op: "init", items: [`v2test#${ticket}: write the greeting`] });
+    expect(init.isError, init.content[0].text).toBeUndefined();
+    await kata(["claim", ticket, "--ttl", "1m", "--json"]);
+    later();
+    await claimHook(app, `kata claim v2test#${ticket} --ttl 1m`);
+  });
 });
 
 test("the agent's kata claim of a planned ticket whose claim lapsed recovers it", async () => {
@@ -142,9 +164,7 @@ test("the agent's kata claim of a planned ticket whose claim lapsed recovers it"
   const ticket = `v2test#${await issue("Lapsed ticket")}`;
   const init = await app.call({ op: "init", items: [`${ticket}: write the greeting`, "Other step"] });
   expect(init.isError, init.content[0].text).toBeUndefined();
-  await kata(["unassign", ticket, "--json"]);
-  await kata(["meta", "set", ticket, "work.attention", "needs-human", "--json"]);
-  await kata(["meta", "set", ticket, "work.attention_msg", "claim expired without hand-off", "--json"]);
+  await sweptClaim(ticket);
   await kata(["claim", ticket, "--ttl", "1m", "--json"]);
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ticket} --ttl 1m` }, isError: false, details: { exitCode: 0 } });
   const after = (await show(ticket)).issue;
@@ -160,4 +180,62 @@ test("a KATA_REF parent the actor claimed with a TTL loses it when the session b
   process.env.KATA_REF = parent;
   await begin();
   expect(await expiry(parent)).toBeNull();
+});
+
+test("the agent's kata claim of a swept KATA_REF parent recovers it: ok, no expiry message, no TTL", async () => {
+  const parent = `v2test#${await issue("Swept configured parent")}`;
+  await kata(["claim", parent, "--json"]);
+  process.env.KATA_REF = parent;
+  const app = await begin();
+  await sweptClaim(parent);
+  await kata(["claim", parent, "--ttl", "1m", "--json"]);
+  await claimHook(app, `kata claim ${parent} --ttl 1m`);
+  const after = (await show(parent)).issue;
+  expect(after.owner).toBe("v2-builder");
+  expect(after.metadata["work.attention"]).toBe("ok");
+  expect(after.metadata["work.attention_msg"]).toBeUndefined();
+  expect(await expiry(parent)).toBeNull();
+});
+
+test("the automatic parent loses a TTL the agent put on it with kata claim --ttl at the next todo call", async () => {
+  const app = await begin();
+  const parent = await app.init(["Implement fixture"]);
+  await kata(["claim", parent, "--ttl", "1m", "--json"]);
+  expect(await expiry(parent)).not.toBeNull();
+  const next = await app.call({ op: "init", items: ["Implement fixture", "Another step"] });
+  expect(next.isError, next.content[0].text).toBeUndefined();
+  expect((await show(parent)).issue.owner).toBe("v2-builder");
+  expect(await expiry(parent)).toBeNull();
+});
+
+test("the agent's kata claim --ttl of a planned ticket by its bare short id drops the TTL", async () => {
+  const app = await begin();
+  const ticket = await issue("Bare id ticket");
+  const init = await app.call({ op: "init", items: [`v2test#${ticket}: write the greeting`, "Other step"] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  await kata(["claim", ticket, "--ttl", "2m", "--json"]);
+  expect(await expiry(ticket)).not.toBeNull();
+  await claimHook(app, `kata claim ${ticket} --ttl 2m`);
+  expect(await expiry(ticket)).toBeNull();
+});
+
+test("when the attention start on a swept parent the agent claims fails, the plugin still recovers the mark", async () => {
+  const starts: string[][] = [];
+  const app = await begin({ before: (args: string[]) => {
+    if (args[0] !== "agent-hook" || args[1] !== "attention-native" || args[3] !== "start") return undefined;
+    starts.push(args);
+    return { code: 1, stdout: "", stderr: "attention failed" };
+  } });
+  const parent = `v2test#${await issue("Swept parent, attention down")}`;
+  await app.init(["Implement fixture"]);
+  await adopt(app, parent);
+  await sweptClaim(parent);
+  await kata(["claim", parent, "--json"]);
+  const before = starts.length;
+  await claimHook(app, `kata claim ${parent}`);
+  expect(starts.length).toBeGreaterThan(before);
+  const after = (await show(parent)).issue;
+  expect(after.owner).toBe("v2-builder");
+  expect(after.metadata["work.attention"]).toBe("ok");
+  expect(after.metadata["work.attention_msg"]).toBeUndefined();
 });
