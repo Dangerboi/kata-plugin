@@ -374,3 +374,7 @@ test("a commit in a folder reached by a cd inside a chained brace group stays in
   expect(await check("bash", { command: `git fetch && { cd /tmp/x; git commit ${msg}; }`, cwd: "/work" })).toEqual([]);
   expect(await check("bash", { command: `test -d /tmp/x && { cd /tmp/x; git commit ${msg}; }`, cwd: "/work" })).toEqual([]);
 });
+
+test("a cd after a brace group in an && chain does not move the commit once the list ends", async () => {
+  expect(await check("bash", { command: `cd /w/sub && { make; } && cd /tmp/x; git commit -m 'fix demo#ab3d'`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+});

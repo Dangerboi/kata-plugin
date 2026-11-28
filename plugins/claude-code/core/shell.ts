@@ -297,7 +297,7 @@ function cdFolder(base: Folder, operands: ShellWord[]): Folder {
 }
 
 // Whether a segment's end makes it a shell of its own: a pipe on its right, or a trailing `&`.
-export const detached = (end: string) => ["|", "|&", "&"].includes(end);
+const detached = (end: string) => ["|", "|&", "&"].includes(end);
 
 // Whether the segment is an `exit` or `return` that ends its own shell.
 const exits = (segment: Segment) => {
@@ -330,7 +330,7 @@ export function links(segments: Segment[]) {
 // that runs only when the command before it fails or whose own failure the list tolerates (`cd a || cd b`; not `cd a || exit 1`,
 // after which the rest runs only when the cd worked), and, once its list ends, a cd after `&&` that follows a command other than a cd.
 export function segmentFolders(segments: Segment[], callFolder?: string): { dir: Folder; before: string }[] {
-	const folders: Folder[] = [callFolder], ends: string[] = [""], starts: Folder[] = [callFolder], groups: { saved: Folder; start: Folder; piped: boolean; conditional: boolean; outerConditional: boolean; outerAfterCd: boolean }[][] = [[]];
+	const folders: Folder[] = [callFolder], ends: string[] = [""], starts: Folder[] = [callFolder], groups: { saved: Folder; start: Folder; piped: boolean; conditional: boolean; outerConditional: boolean }[][] = [[]];
 	// Per brace frame: whether the folder is a cd that may not have run, and whether the last command was a cd.
 	const conditional: boolean[] = [], afterCd: boolean[] = [];
 	let linked: ReturnType<typeof links> | undefined;
@@ -365,7 +365,7 @@ export function segmentFolders(segments: Segment[], callFolder?: string): { dir:
 		if (!pipedIn && !chained) starts[depth] = dir;
 		const stack = groups[depth] ??= [];
 		let opened = 0;
-		for (; segment.words[opened]?.value === "{"; opened++) { stack.push({ saved: dir, start: starts[depth], piped: pipedIn, conditional: chained, outerConditional: conditional[depth], outerAfterCd: afterCd[depth] }); conditional[depth] = false; afterCd[depth] = false; }
+		for (; segment.words[opened]?.value === "{"; opened++) { stack.push({ saved: dir, start: starts[depth], piped: pipedIn, conditional: chained, outerConditional: conditional[depth] }); conditional[depth] = false; afterCd[depth] = false; }
 		const context = commandContext(segment.words);
 		const program = context && segment.words[context.index]?.value;
 		// A pipe before a `{` belongs to the group, so a cd right after the brace still moves what follows it inside.
@@ -377,7 +377,7 @@ export function segmentFolders(segments: Segment[], callFolder?: string): { dir:
 		}
 		afterCd[depth] = program === "cd";
 		const group = segment.words[0]?.value === "}" ? stack.pop() : undefined;
-		if (group) { starts[depth] = group.start; conditional[depth] = group.outerConditional; afterCd[depth] = group.outerAfterCd; }
+		if (group) { starts[depth] = group.start; conditional[depth] = group.outerConditional; afterCd[depth] = false; }
 		if (segment.end === "&") { folders[depth] = starts[depth]; conditional[depth] = false; }
 		if (group && (group.piped || ["|", "|&"].includes(segment.end))) folders[depth] = group.saved;
 		else if (group?.conditional && segment.end !== "&" && folders[depth] !== group.saved) {
