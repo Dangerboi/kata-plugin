@@ -12,6 +12,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - The transcript pair is added to a `kata close` that follows such a heredoc.
   - The reference guard checks a `git commit -F - <<-EOF` message written that way.
 
+- The ref guard also reads `git commit` and `git tag` `--trailer` values, the messages of `git merge`, `git tag` and `git notes add` or `append`, and a heredoc or here-string message read with `-F -`, `-F /dev/stdin` or `--file=/dev/stdin`, so a Kata ref the session works is denied there too. Thanks to @salmonumbrella ([#104](https://github.com/Dangerboi/kata-plugin/pull/104)).
+
 ## [1.2.0] - 2026-11-26
 
 ### Added
