@@ -47,6 +47,15 @@ for (const mode of ["print", "json", "rpc", "opt-out"]) test(`${mode} ${mode ===
   }
 });
 
+for (const value of ["false", "off", " OFF "]) test(`KATA_PI_LIVE_INBOX=${JSON.stringify(value)} keeps per-prompt reads`, async () => {
+  process.env.KATA_PI_LIVE_INBOX = value;
+  const app = await open("pi-builder/live-off-values");
+  await app.event("before_agent_start", { systemPromptOptions: { sections: {} } });
+  expect(await until(() => app.calls.some((a: string[]) => a[0] === "inbox"))).toBe(true);
+  await settle();
+  expect(children()).toHaveLength(0);
+});
+
 test("a native contract active at startup prevents a follower", async () => {
   globalRegistry[nativeKey].adapters.set("native", { options: { scope: "user", contract: true } });
   await open("pi-builder/live-native-first");
