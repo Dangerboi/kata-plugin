@@ -9,8 +9,8 @@ import { onTurnComplete, onTurnStart } from "./turn";
 import { configure } from "./lead";
 import { onBand, onKataCommand, onTickets, onTodoCard, onTodoCommand, onTodoUse } from "./ui";
 
-// The hooks module: one line per event. `claude plugin validate` follows `$` through a helper only when the helper is declared at
-// the top of its file, so every helper that takes the `$` a hook gets lives there.
+// `claude plugin validate` follows `$` through a helper only when the helper is declared at the top of its file, so every
+// helper that takes the `$` a hook gets lives there.
 export const register: Register = (on, options) => {
 	configure(options as Record<string, unknown>);
 	on("session.start", onStart);

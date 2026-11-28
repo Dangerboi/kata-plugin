@@ -15,13 +15,11 @@ const READY_MS = 10_000;
 // What OpenCode says of a session: "gone" (it no longer holds it), "archived", "alive", or "unknown" when the read failed otherwise.
 export type Fate = "alive" | "archived" | "gone" | "unknown";
 
-// The core's `details.kata`: the plan view, or only a notice when the call never reached the plan.
 export type TodoResult = { text: string; kata: Partial<PlanView> & { notice?: string }; isError: boolean };
 
 // A session's own plan, as todowrite uses it: the core holds one session's plan, so a delegate has a core of its own and
 // never shares the lead's.
 export interface Planner {
-	// The session whose plan it is.
 	readonly id: string;
 	// Runs `fn` as one job of the core (its `todo.batch`): the read, diff and writes of one tool call share their Kata reads, and
 	// no other call, delegate event or timer of this core runs between them. `fn` passes the job it is given to every `todo` it makes.
@@ -45,7 +43,6 @@ export interface Child {
 // for; the lead keeps only what outlives a call: the session's lifecycle, its delegate records and its spawn reservations.
 export interface Lead extends Planner {
 	readonly core: KataCore;
-	// What the core reads of one of the lead's sessions (its own, or a child's) on every call.
 	contextOf(sessionID: string): HostContext;
 	// Settles once the core bound the session to its plan parent, or after READY_MS; never rejects.
 	ready(): Promise<void>;
@@ -58,7 +55,6 @@ export interface Lead extends Planner {
 	// when the plan refuses the spawn; any other failure (Kata unusable) rejects, and the spawn runs unreserved: its delegate
 	// is decided when it starts.
 	reserve(call: string, text: string): Promise<string | undefined>;
-	// The call is over: what it reserved and no child took is free again.
 	release(call: string): void;
 	// A run of a child session began: its first, for the call `call` of the lead, makes its record and takes what the call
 	// reserved; a later one goes on with the record (see DelegateEvent `started`). `untracked`: it is never matched to an issue.
@@ -83,17 +79,13 @@ export interface Lead extends Planner {
 
 interface LeadDeps {
 	id: string;
-	// The folder of the location, where every session of this instance runs.
 	directory: string;
 	settings: Settings;
 	exec: KataExec;
 	storage: SessionStorage;
-	// What an earlier instance saved for the lead.
 	entries?: SavedEntry[];
 	debug(error: unknown): void;
-	// What OpenCode says of the session now.
 	fate(): Promise<Fate>;
-	// The lead ended with nothing left to keep.
 	forget(): void;
 }
 
@@ -113,10 +105,8 @@ export function createLead(deps: LeadDeps): Lead {
 		log.append(customType, data);
 		if (state.kind === "owing") { state.changed = true; kick(); }
 	}
-	// An ended lead whose core saved a change looks again, in the background; `suspend` waits for it.
 	function kick() { again = endAgain().catch(debug); }
 
-	// Kept by the record's id, which is its child session's id (see `began`).
 	const records = new Map<string, DelegateRecord>();
 	const delegates = recordStore(() => records, ctx => records.get(sessionIdOf(ctx) ?? ""));
 
@@ -144,7 +134,6 @@ export function createLead(deps: LeadDeps): Lead {
 		executableVars: EXECUTABLE_VARS,
 		debugFile: deps.settings.debugFile,
 		env: deps.settings.env,
-		// The todowrite list says what is in progress; Kata tasks start when it says so (WORDING says the same).
 		autoStart: false,
 		closeParent: "shutdown",
 		wording: WORDING,

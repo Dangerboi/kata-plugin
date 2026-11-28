@@ -6,13 +6,11 @@ import { CORE_SETTINGS, resolveCoreSetting } from "./platform";
 export interface Settings {
 	executable: string;
 	debugFile?: string;
-	// The core's lookup for the variables it would read from process.env (KATA_REF, KATA_AUTHOR, ...).
 	env(name: string): string | undefined;
 	// Added to the environment of every Kata process: the settings Kata itself reads.
 	kataEnv: Record<string, string>;
 }
 
-// option name, environment variable: the first non-empty string wins, option before variable.
 const SETTINGS = {
 	executable: ["executable", "KATA_OPENCODE_EXECUTABLE"],
 	debugFile: ["debugFile", "KATA_OPENCODE_DEBUG"],

@@ -28,7 +28,6 @@ export async function selectedBackend(settings: unknown, debug: (error: unknown)
 	return setting?.get(settings);
 }
 
-/** Calls `watcher` with each backend omp switches to; returns how to stop. */
 export function watchBackend(watcher: (next: string) => void): () => void {
 	watchers.add(watcher);
 	return () => { watchers.delete(watcher); };

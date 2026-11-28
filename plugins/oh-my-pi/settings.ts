@@ -26,7 +26,6 @@ export async function loadPluginSettings(cwd: string, debug: (error: unknown) =>
 		return value && typeof value === "object" && !Array.isArray(value) ? value as StoredSettings : {};
 	} catch (error) { debug(error); return {}; }
 }
-// A key resolves as variable, then setting, then default; a value that cannot be read is skipped for the next source.
 export function resolveSettings(stored: StoredSettings, env: Record<string, string | undefined> = process.env) {
 	const kept = { ...stored };
 	return {

@@ -12,9 +12,7 @@ function unsent(session: Session, sections: PromptSections): Section[] {
 	});
 }
 
-// The user's prompt gets the plan (and, when the option is on, the contract and inbox) as hidden context after it.
-// What a thread was sent is fixed, so a section the model already holds is not repeated; compaction forgets them. A section
-// counts as sent once the prompt that carries it went through: a dropped prompt leaves it for the next.
+// A section counts as sent once the prompt that carries it went through: a dropped prompt leaves it for the next.
 export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 	let session: Session | undefined;
 	let carried: Section[] = [];

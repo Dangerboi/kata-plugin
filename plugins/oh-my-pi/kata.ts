@@ -1,11 +1,4 @@
-// omp-kata: the adapter between oh-my-pi's extension API and the Kata core. This file only wires them:
-//   - `registerTodoBackend` mirrors omp's saved todo list into Kata once `todo.backend` is `kata` (/settings → Tools → Todos);
-//     with another backend selected the plugin leaves todos alone and says so once per session;
-//   - the `tool_call` handler dispatches per tool: the ref guard, the todo guard, task-spawn reservations, delegate bash;
-//   - `/todo takeover` and `/todo ref` are intercepted on `input`; every other `/todo` is omp's, and `/kata` is registered;
-//   - task lifecycle and event streams map to delegate records (worker-bus.ts keeps them across threads);
-//   - the prompt update is replayed from the session branch (prompt-replay.ts).
-// What the plan, the parent closure and the replay do lives in the core and docs/reference/oh-my-pi.md.
+// omp-kata: the adapter between oh-my-pi's extension API and the Kata core. What it does is described in docs/reference/oh-my-pi.md.
 
 import { closeSync, openSync, readSync } from "node:fs";
 import { createKataCore, NATIVE_TODO_COMMANDS, snapshotEntry } from "./kata-core";
@@ -36,7 +29,6 @@ const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "complet
 // the end of its background jobs for an async one (`jobs` holds their ids), whose spawns may start after the result.
 type TaskCall = { texts: string[]; jobs?: Set<string> };
 
-// A context's agent: the lead ("main"), a delegate ("sub"), or none (a command's context may carry no agent).
 type Kind = "main" | "sub" | "none";
 const kindOf = (ctx: any): Kind => ctx?.agent?.kind === "main" ? "main" : ctx?.agent?.kind === "sub" ? "sub" : "none";
 
@@ -44,7 +36,6 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const debug = debugTo(process.env.KATA_OMP_DEBUG, nodePlatform.appendFile);
 	const main = (ctx: any) => kindOf(ctx) === "main";
 	const sessionId = (ctx: any): string | undefined => ctx?.sessionManager?.getSessionId?.();
-	// A delegate's correlation key: its session file, resolved against its cwd.
 	const sessionKeyOf = (ctx: { cwd: string; sessionManager?: { getSessionFile?(): string | undefined } } | undefined): string | undefined => {
 		const file = ctx?.sessionManager?.getSessionFile?.();
 		return file ? sessionKey(file, ctx!.cwd) : undefined;
@@ -68,7 +59,6 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const core = createKataCore({
 		platform: nodePlatform,
 		detached: (file, args, opts) => runtime.spawnDetached(file, args, opts, error => debug(`Kata attention skipped: ${String(error)}`)),
-		// omp's timers, contained in the session and cleared at its shutdown.
 		contextTimers: ctx => typeof ctx?.setTimeout === "function" && typeof ctx.clearTimer === "function" ? { setTimer: (fire, ms) => ctx.setTimeout(fire, ms), clearTimer: handle => ctx.clearTimer(handle) } : undefined,
 		// omp's exec spawns with the environment it captured at startup and ignores an env option, so
 		// a close that must carry the transcript identity is spawned here, without a shell or an env program.

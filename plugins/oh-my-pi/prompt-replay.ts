@@ -2,9 +2,7 @@
 
 import { PROMPT_TAGS, tagged, type KataCore, type PromptSections } from "./kata-core";
 
-/** The custom message type of the hidden prompt update. */
 export const PROMPT_MESSAGE = "kata-prompt";
-/** What the update carries, read back from the branch to know what the model holds. */
 type Details = { inbox: string; plan: string };
 
 export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
@@ -33,7 +31,6 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 		shown(ctx: any, inbox: string | undefined) {
 			toolShown.set(ctx.agent?.id, { inbox: inbox ?? "", at: ctx.sessionManager?.getBranch?.()?.length ?? 0 });
 		},
-		/** The delegate's session is over. */
 		forget(ctx: any) { toolShown.delete(ctx.agent?.id); },
 		/** The prompt update for a turn: new system-prompt sections and the hidden message, or nothing when the model already holds them. */
 		build(event: any, ctx: any, sections: PromptSections, useTodo: boolean) {

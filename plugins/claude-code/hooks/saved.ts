@@ -8,7 +8,6 @@ import { NAMESPACE } from "./settings";
 // writes, and ended sessions are pruned at the next start.
 
 type SavedSession = {
-	// The core's latest entry of each type (its snapshot and its parent binding).
 	entries: SavedEntry[];
 	updatedAt: number;
 	// Set when the process ended the session: nothing more runs in it unless it is resumed.
@@ -17,7 +16,6 @@ type SavedSession = {
 
 const PREFIX = "session/";
 const keyOf = (id: string) => `${PREFIX}${id}`;
-// An ended session is kept this long (a resume finishes what it owed); any session untouched this long is dropped.
 const ENDED_KEEP_MS = 7 * 86_400_000;
 const STALE_MS = 30 * 86_400_000;
 // Pruning also keeps the saved sessions together under this many bytes of JSON (counted as UTF-8, as the store holds them), well inside the store's 4 MiB.
@@ -29,8 +27,7 @@ export async function loadSession($: EngineInterface, id: string): Promise<Saved
 	return value && Array.isArray(value.entries) ? (value as SavedSession) : undefined;
 }
 
-// `debug` gets the errors of a write: a record that was not saved must not fail the call that changed it. `saved`: the
-// session's record when it has one; `seed`: the entries a fork copies from its source when it has none.
+// `debug` gets the errors of a write: a record that was not saved must not fail the call that changed it.
 export function sessionWriter($: EngineInterface, id: string, now: () => Promise<number>, debug: (error: unknown) => void, saved: SavedSession | undefined, seed?: readonly SavedEntry[]) {
 	// Set by `end`: a write that lands later (a job of the session still queued) leaves the record ended.
 	let endedAt: number | undefined;
@@ -44,8 +41,6 @@ export function sessionWriter($: EngineInterface, id: string, now: () => Promise
 			return log.entries;
 		},
 		append: log.append,
-		// The session ended. `owed`: the core still owes closes; see `keepsSaved` for what else keeps the record, for a resume.
-		// Else its record goes.
 		async end(owed: boolean) {
 			endedAt = await now();
 			if (keepsSaved(log.entries, NAMESPACE, owed)) await log.flush();
@@ -61,7 +56,6 @@ export function sessionWriter($: EngineInterface, id: string, now: () => Promise
 // Drops what no later start can use: records past their keep time, then, oldest first, while the store is over budget: ended
 // sessions that owe nothing, then ended ones that owe work. A session that owes work is otherwise kept until it is stale, but
 // a store over its limit fails the current session's saves, which costs more than an old session's debts.
-// The session `except` (the one starting) and sessions that have not ended stay.
 export async function pruneSessions($: EngineInterface, now: number, except?: string): Promise<number> {
 	const rows: { key: string; at: number; ended: boolean; owing: boolean; size: number }[] = [];
 	for (const key of (await $.store.keys()).filter(key => key.startsWith(PREFIX) && key !== keyOf(except ?? ""))) {

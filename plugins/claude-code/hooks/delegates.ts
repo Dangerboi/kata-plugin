@@ -9,8 +9,6 @@ import { enter, runtime } from "./lead";
 import { runRewritten } from "./shell";
 import { NAMESPACE } from "./settings";
 
-// Subagents and Workflow agents as the core's delegates (see the core's `delegates`).
-//
 // A record is made before the agent exists, because its assignment goes in the prompt: it is keyed by the spawn (its call id,
 // which a Workflow's agents share, plus the agent's index and a stamp), and its `sessionId` becomes the engine's agent id
 // as soon as the spawn returns it. Everything that arrives with an agent id finds the record by that.
@@ -19,18 +17,13 @@ import { NAMESPACE } from "./settings";
 // without its assignment (it still gets its issue, and learns of it from its next todo call). The engine gives a spawn hook 10 s
 // in all, so the waits of one spawn draw from that budget (`Spend`) and never run past it.
 const SPAWN_HOOK_MS = 10_000;
-// What a spawn hook keeps back for the engine's own spawn (`next`) and its return, and what a wait after the spawn keeps back.
 const ENGINE_MS = 3000;
 const RETURN_MS = 500;
 const ASSIGN_MS = SPAWN_HOOK_MS - ENGINE_MS;
 const within = async (spend: Spend, keep: number) => Math.min(ASSIGN_MS, await spend(keep));
-// How long a delegate's own events (report, exit, settle) may hold one hook.
 const EVENT_MS = 8000;
-// How long a call that names an agent the module has no record of yet waits for the spawn hooks still running.
 const SPAWN_MS = 3000;
 
-// A hook's budget (from its call to its return; `$.clock` waits count) as one account: `spend(keep)` is what remains of it
-// less `keep`, never below 0. Made when the hook is called, so every wait draws from the same time.
 type Spend = (keep: number) => Promise<number>;
 
 async function budgetOf($: EngineInterface, next: Next<"agent.spawn">): Promise<Spend> {
@@ -43,7 +36,6 @@ function recordOf(session: Session, agentId: string): DelegateRecord | undefined
 	for (const record of session.records.values()) if (record.sessionId === agentId) return record;
 }
 
-// `session` is the one the core is bound to, whose records these are.
 interface Found {
 	rt: Runtime;
 	session: Session;
@@ -62,7 +54,6 @@ async function find($: EngineInterface, agentId: string): Promise<Found | undefi
 	return { rt, session, record };
 }
 
-// The sections a delegate's prompt gains: its inbox is not shown, and its plan is the todo tool's.
 const DELEGATE_SECTIONS = ["contract", "assignment"] as const satisfies readonly (typeof PROMPT_SECTIONS)[number][];
 
 async function assignmentNote($: EngineInterface, rt: Runtime, session: Session, id: string, ms: number): Promise<string | undefined> {
@@ -80,8 +71,6 @@ async function abandon($: EngineInterface, rt: Runtime, id: string, ms = EVENT_M
 	await waitFor($, rt, rt.core.delegates.apply({ type: "exited", id, outcome: "failed" }, NO_JOB), ms);
 }
 
-// Forks no tool call starts (`/btw`, `/fork`) are no delegation of the lead's work and run as they are. An infrastructure failure
-// never stops the spawn.
 export const onSpawn: Hook<"agent.spawn"> = async ($, e, next) => {
 	if (e.fork && !e.tool_use_id) return next(e);
 	const spend = await budgetOf($, next);
@@ -134,7 +123,6 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	const text = spawnText({ prompt: e.prompt, description: e.description, name: e.name });
 	if (!nested) {
 		await waitFor($, rt, rt.core.tools.call(ctx, { startsChild: true }), await within(spend, ENGINE_MS));
-		// The rules refuse a spawn that names an item another delegate holds, or a ticket it cannot take.
 		const refusal = await waitFor($, rt, rt.core.delegates.reserve([text], id, NO_JOB), await within(spend, ENGINE_MS));
 		if (refusal) return { deny: refusal };
 	}
@@ -234,7 +222,6 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	return runRewritten(rt, e, next, routed.command, why, record !== undefined && session.autoMode.has(record.id));
 };
 
-// A subagent's `todo` call: it works its own issue through a core of its own, the way a delegate does on the other hosts.
 export async function delegateTodo($: EngineInterface, agentId: string, op: string, params: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
 	const found = await find($, agentId);
 	if (!found) return { text: "Kata is not ready for this session.", isError: true };

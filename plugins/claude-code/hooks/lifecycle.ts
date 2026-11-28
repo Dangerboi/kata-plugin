@@ -17,7 +17,6 @@ async function registerCommands($: EngineInterface) {
 	}
 }
 
-// Awaited before the first prompt, so a resumed session's saved work resumes with the bind.
 export const onStart: Hook<"session.start"> = async ($, e, next) => {
 	try {
 		await enter($);
