@@ -17,6 +17,8 @@ test("plan updates leave the system prompt stable and are delivered from committ
   expect(first.message.attribution).toBe("agent");
   expect(first.systemPrompt.join("\n")).not.toContain("Current plan");
   expect(first.systemPrompt.join("\n")).toContain("Your todo list is mirrored into Kata");
+  expect(first.systemPrompt.join("\n")).toContain("`kata comment <ref> --body-stdin <<'EOF'`");
+  expect(first.systemPrompt.join("\n")).not.toContain("--body '");
   // A discarded hook result must not count as delivered.
   expect((await prompt(app)).message).toEqual(first.message);
   commit(app, first);

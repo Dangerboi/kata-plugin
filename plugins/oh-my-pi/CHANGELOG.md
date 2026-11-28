@@ -34,8 +34,17 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Changed
 
+#### Requirements
+
+- Tested with Kata 0.24.0. The minimum stays 0.23.0.
+  - Kata 0.24.0 upgrades its SQLite schemas 51 through 55 in place, and older binaries cannot open schema 54. Back up `~/.kata` first if you may need to go back to an older Kata.
+  - A 0.23 `kata` refuses a 0.24 daemon. Remove stale `kata` binaries from your `PATH`, and update a `KATA_OMP_EXECUTABLE` that points at an old copy.
+  - Restart the Kata daemon after upgrading.
+
 #### Plans
 
+- The todo rules in omp's system prompt and a delegate's assignment say `pr:<url>` is evidence only for a merged PR.
+  - For an open PR the agent leaves the task and its issue open and runs `kata meta set <ref> work.pr_url <url>` itself.
 - Inbox and plan updates no longer change the system prompt, so they no longer make omp's prompt cache miss for the whole conversation. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
   - The inbox and the current plan go out as a hidden `kata-prompt` message, only when they changed since the last one on the current branch; the system prompt keeps the contract, delegate assignment and todo rules.
   - Each copy says it replaces earlier ones; an inbox or plan that was sent and is now empty gets one notice that it was cleared.
@@ -46,6 +55,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - The plan section of the system prompt tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for delegates to claim. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
   - It says the plugin claims and assigns the issue and a delegate never runs `kata claim`.
+- A delegate's prompt tells it to write its closing report as a quoted heredoc (`kata comment <ref> --body-stdin <<'EOF'`), so an apostrophe, backtick or `$` in the text stays literal in the comment.
+- The system prompt tells the lead to record a wait the same way.
 
 #### Inbox and attention
 
@@ -71,6 +82,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
+- The `kata close` command that the system prompt and the `todo done` refusal show ends with `(or --commit/--pr/--reviewed)`, Kata's flag, not `--reviewed-paths`, which `kata close` rejects as an unknown flag.
 - `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so the ref is the issue a claim adopts as the plan parent (not `2h`), and a delegate's `kata` call in `bash` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
 - A `kata claim <ref>` (or `kata meta set <ref> work.attention ok`) the lead runs inside a compound shell command is adopted as the plan parent only when the command's success proves it ran. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
   - A proven claim is at the top level, not right after `||`, in no pipeline, block or background job, and followed only by `&&` up to the last command.
@@ -86,6 +98,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
+- A delegate's rollback no longer stalls when the issue's saved `work.attention` is a value Kata 0.24 refuses (one an older Kata stored, such as `waiting`): it restores the attention as unset and goes on with the task status, teammate, unassign and delegate keys. Only `ok`, `needs-human` and `stuck` are restored as saved.
 - A `kata` command after a `<<-` heredoc whose closing line is indented with tabs, as Kata's comment example writes it, is read again instead of being dropped with the rest of the command, so a delegate's `kata close` after such a comment gets its teammate.
   - The reference guard checks a `git commit -F - <<-EOF` message written that way.
 - A `kata` call inside a command substitution in a double-quoted string, such as `echo "$t: $(kata show $t)"` or `REF="$(kata create …)"`, is read like one outside quotes: a `task` delegate's call there gets its teammate and close transcript, and `--as` or an identity assignment there is refused.

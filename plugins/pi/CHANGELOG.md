@@ -34,11 +34,21 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 #### Requirements
 
 - The package's peer dependency on `@earendil-works/pi-coding-agent` is now `>=1.2.0` instead of any version, so a package manager warns on an older pi. Thanks to @salmonumbrella ([#103](https://github.com/Dangerboi/kata-plugin/pull/103)).
+- Tested with Kata 0.24.0. The minimum stays 0.23.0.
+  - Kata 0.24.0 upgrades its SQLite schemas 51 through 55 in place, and older binaries cannot open schema 54. Back up `~/.kata` first if you may need to go back to an older Kata.
+  - A 0.23 `kata` refuses a 0.24 daemon. Remove stale `kata` binaries from your `PATH`, and update a `KATA_PI_EXECUTABLE` (or `KATA_OMP_EXECUTABLE`) that points at an old copy.
+  - Restart the Kata daemon after upgrading.
+
+#### Plans
+
+- The `todo` tool's description, the `evidence` parameter, the refusal for a `done` without proof and a delegate's assignment say `pr:<url>` is evidence only for a merged PR.
+  - For an open PR the agent keeps the task open (or blocks it) and runs `kata meta set <ref> work.pr_url <url>` itself; the bookkeeping rule no longer reads as forbidding that write.
 
 #### Delegates
 
 - The `todo` tool's description tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for delegates to claim. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
   - It says the plugin claims and assigns the issue and a delegate never runs `kata claim`.
+- A delegate's prompt tells it to write its closing report as a quoted heredoc (`kata comment <ref> --body-stdin <<'EOF'`), so an apostrophe, backtick or `$` in the text stays literal in the comment.
 
 #### Inbox and attention
 
@@ -77,6 +87,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
+- A delegate's rollback no longer stalls when the issue's saved `work.attention` is a value Kata 0.24 refuses (one an older Kata stored, such as `waiting`): it restores the attention as unset and goes on with the task status, teammate, unassign and delegate keys. Only `ok`, `needs-human` and `stuck` are restored as saved.
 - A `kata` command after a `<<-` heredoc whose closing line is indented with tabs, as Kata's comment example writes it, is read again instead of being dropped with the rest of the command, so a delegate's `kata close` after such a comment gets its teammate.
   - The reference guard checks a `git commit -F - <<-EOF` message written that way.
 - A `kata` call inside a command substitution in a double-quoted string, such as `echo "$t: $(kata show $t)"` or `REF="$(kata create …)"`, is read like one outside quotes: a child pi process's call there gets its teammate, and `--as` or an identity assignment there is refused.

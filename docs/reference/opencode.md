@@ -32,7 +32,7 @@ An item's identity is its exact `content`. The plugin reloads the Kata plan on e
 | --- | --- |
 | New content | Appended as a child issue of the parent. A new item may arrive `pending`, `in_progress`, `completed` or blocked, but not `cancelled`. |
 | `pending` to `in_progress` | The task starts (claimed by the session). |
-| `completed` | Done, with `message` (at least 40 characters, after collapsing whitespace) and a non-blank `evidence` entry. Kata validates the close as in [closing rules](closing-rules.md). |
+| `completed` | Done, with `message` (at least 40 characters, after collapsing whitespace) and a non-blank `evidence` entry (`pr:<url>` only for a merged PR; for an open PR keep the item `in_progress` with a `blocker` and run `kata meta set <ref> work.pr_url <url>`). Kata validates the close as in [closing rules](closing-rules.md). |
 | `cancelled` | Dropped, with a `reason`. The issue stays in Kata. |
 | `blocker` on an open item | The task is blocked with that reason, and the list shows it as `in_progress` with the `blocker` field. Removing `blocker` unblocks it. |
 
@@ -95,7 +95,7 @@ The plugin rewrites Kata commands in the `shell` tool's `command` before it runs
 | Child session with `--as` | The call is refused: `Kata subagents keep the current actor. Use your assigned --teammate; --as is not permitted.` |
 | Child session assigning `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` | The call is refused: `Kata subagents keep the current actor, and the plugin sets your identity. Do not assign <name>; KATA_AUTHOR, KATA_TEAMMATE and KATA_INBOX_USER are not permitted.` |
 | Lead | Each `kata` command gets `KATA_AUTHOR` and `KATA_TEAMMATE` from the `author` and `teammate` settings when they are set, because the server's environment may not hold them. `--as` is left alone. A `kata close` also gets the lead's transcript pair, because the server's environment cannot hold one per session. |
-| Any caller | A close gets `KATA_CLOSE_TRANSCRIPT_ENABLED=true` unless the server's environment sets that variable. |
+| Any caller | A close gets `KATA_CLOSE_TRANSCRIPT_ENABLED=true` unless the server's environment sets that variable (an empty value included). |
 
 The TUI keeps showing the command the model wrote; the rewritten one is what runs. Rewriting is lexical and no sandbox: dynamic aliases and scripts must use the supplied commands themselves (see [limits](../explanation/limits.md)). Only `--as` and the delegate rules of a `subagent` call refuse a tool call: when the plugin cannot read a session or its storage in a hook, the call runs as written.
 
@@ -118,6 +118,6 @@ OpenCode runs many sessions in one server, with one plugin instance per location
 
 State lives in OpenCode's per-plugin `ctx.storage`, which is shared by every location and survives restarts. Keys are `session/<session id>/<part>`: `entries` (the core's saved state, delegate records included, with the folder it belongs to; a lead resumes from it only in the same folder), `accepted` (the last accepted list's contents) and `ended` (marks an ended session: deleted or archived with work left). Ending a lead clears all its parts once nothing is left to finish. A deleted or archived lead drops the `subagent` calls it still had pending, so what they reserved is free if the session is unarchived.
 
-Every close the plugin makes runs `kata close` with `KATA_TRANSCRIPT_AGENT=opencode` and `KATA_TRANSCRIPT_SESSION_ID=<session id>` in that call's environment, plus `KATA_CLOSE_TRANSCRIPT_ENABLED=true` unless the server's environment already sets it. The server hosts every session, so the pair is set per call, never in the process environment. `KATA_CLOSE_TRANSCRIPT_ENABLED=false` in the server's environment stops closes recording the session ([Record agent sessions on closes](../how-to/record-session-transcripts.md)).
+Every close the plugin makes runs `kata close` with `KATA_TRANSCRIPT_AGENT=opencode` and `KATA_TRANSCRIPT_SESSION_ID=<session id>` in that call's environment, plus `KATA_CLOSE_TRANSCRIPT_ENABLED=true` unless the server's environment already sets it. The server hosts every session, so the pair is set per call, never in the process environment. `KATA_CLOSE_TRANSCRIPT_ENABLED=false` in the server's environment stops closes recording the session, and an empty value lets Kata's config decide ([Record agent sessions on closes](../how-to/record-session-transcripts.md)).
 
 See [limits](../explanation/limits.md).

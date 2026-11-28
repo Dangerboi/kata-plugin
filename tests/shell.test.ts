@@ -47,6 +47,12 @@ test("a delegate's close after a <<- heredoc comment is pinned to its teammate",
   expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
   expect(rewritten).toContain("\tFound it.\n\tEOF\nkata --teammate 'tm-1' close");
 });
+test("a delegate's close after a <<'EOF' comment with an unindented terminator is pinned to its teammate", () => {
+  const command = `kata comment ab12 --body-stdin <<'EOF'\nIt's done; \`retry()\` and $HOME stay literal.\nEOF\n${HEREDOC_CLOSE}`;
+  const rewritten = delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
+  expect(rewritten).toContain("stay literal.\nEOF\nkata --teammate 'tm-1' close");
+});
 test("the configured executable variable is recognized without evaluating shell code", () => {
   expect(kataCommands('"$KATA_OMP_EXECUTABLE" list')).toHaveLength(1);
   expect(kataCommands('"${KATA_OMP_EXECUTABLE}" list')).toHaveLength(1);

@@ -487,6 +487,24 @@ test("a lead resumed with a delegate whose assignment was cut off after its firs
   expectRolledBack(view, before);
 });
 
+test("a rollback whose saved work.attention is a value Kata 0.24 refuses unsets it and restores the rest", async () => {
+  const a = lead(); const parent = await a.plan(["Build the chi widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the chi widget");
+  const before = await show(ref);
+  await a.delegates.apply(a.started("chi", "Build the chi widget"), NO_JOB);
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe("ok");
+  // An older Kata stored any string: the restore point, not the issue, carries the legacy value.
+  const cut = withSnapshot(a.entries, record => { record.state = "started"; delete record.ref; record.restore.meta["work.attention"] = "waiting"; });
+  expect(savedDelegates(cut)).toMatchObject([{ id: "chi", restore: { meta: { "work.attention": "waiting" } } }]);
+  const b = await resume(a, { entries: cut });
+  await b.view();
+  const view = await show(ref);
+  expect(view.issue.metadata["work.attention"]).toBeUndefined();
+  expect(view.issue.metadata["todo.status"]).toEqual(before.issue.metadata["todo.status"]);
+  expect(view.issue.metadata.teammate).toEqual(before.issue.metadata.teammate);
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+});
+
 test("a new process resuming from an older snapshot leaves an issue a later holder took untouched", async () => {
   const a = lead(); const parent = await a.plan(["Build the phi widget", "Lead step"]);
   const ref = await refOf(parent, "Build the phi widget");
