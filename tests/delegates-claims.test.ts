@@ -138,15 +138,15 @@ test("a delegate assigned a plan task its lead claimed with a TTL takes it over 
   expect(view.assignment_expires_on ?? null).toBeNull();
 });
 
-test("a delegate's session binds its assigned issue as its plan parent and drops a TTL the actor holds on it", async () => {
+test("a delegate's session adopts its assigned issue as its plan parent and drops a TTL the actor holds on it", async () => {
   const a = lead(); const parent = await a.plan(["Build the heta widget", "Lead step"]);
   const ref = await refOf(parent, "Build the heta widget");
   const delegate = a.delegate("heta");
   await a.delegates.apply(a.started("heta", "Build the heta widget"), NO_JOB);
-  // The assignment took the issue without a TTL; the actor puts one on it again before the delegate's session binds.
+  // The assignment took the issue without a TTL; the actor puts one on it again before the delegate's session adopts it.
   await kata(["claim", ref, "--ttl", "1m", "--json"]);
   expect((await show(ref)).issue.assignment_expires_on ?? null).not.toBeNull();
-  // The delegate's todo call binds its session (the text is the no-issue message, unused here).
+  // The delegate's todo call names its session (the text is the no-issue message, unused here).
   await delegate.unassigned();
   const view = (await show(ref)).issue;
   expect(view.owner).toBe("lead-actor");
@@ -367,6 +367,29 @@ test("a renewal that lands while the assignment drops the claim's TTL becomes th
   expect(view.owner).toBe("lead-actor");
   expect(Date.parse(view.assignment_expires_on) - expires).toBeGreaterThan(50 * 60_000);
   expect(view.metadata["omp.subagent_id"]).toBeUndefined();
+});
+
+// The issue changes after the assignment's first read and before the read the TTL drop checks the claim on.
+async function assignAfterChange(title: string, id: string, change: (ref: string) => Promise<unknown>) {
+  const a = lead(); const { ref } = await leadClaim(a, title);
+  const before = (await show(ref)).issue.metadata;
+  let shows = 0;
+  fault.holding = async args => { if (args[0] === "show" && args.includes(ref) && ++shows === 2) await change(ref); };
+  await a.delegates.apply(a.started(id, title), NO_JOB);
+  fault.holding = undefined;
+  return { before, view: (await show(ref)).issue };
+}
+
+test("an assignment is refused, and writes nothing, when another teammate's marker lands while the claim's TTL is dropped", async () => {
+  const { before, view } = await assignAfterChange("Build the stigma widget", "stigma", ref => kata(["meta", "set", ref, "teammate", "other-mate", "--json"]));
+  expect(view.metadata).toEqual({ ...before, teammate: "other-mate" });
+  expect(view.assignment_expires_on).toBeTruthy();
+});
+
+test("an assignment is refused, with no delegate keys left, when a person assigns the issue away while the claim's TTL is dropped", async () => {
+  const { before, view } = await assignAfterChange("Build the san2 widget", "san2", ref => kata(["assign", ref, "someone-else", "--json"]));
+  expect(view.owner).toBe("someone-else");
+  expect(view.metadata).toEqual(before);
 });
 
 test("a write between the rollback's read and its re-time makes the revision check throw, and the next settle does not re-time again", async () => {

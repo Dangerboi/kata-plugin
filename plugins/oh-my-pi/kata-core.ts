@@ -7,7 +7,7 @@ import { createKata, debugTo, type CORE_ENV, isKataCode, refGuardOff, isUnusable
 import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { callRefs, kataCommands, loneCommand, quote, quoteIfNeeded, shellOptions } from "./shell";
-import { CLAIM_EXPIRED, closedTaskStatus, digest, FULL_ID_REF, hasLabel, hasRef, heldBySession, heldMessage, itemTicket, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, projectOf, proofProblem, QUALIFIED_REF_ONLY, qualifiedRef, SESSION_KEY, SHORT_ID_ONLY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, wroteOnce, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type ToolWording, type Who } from "./model";
+import { CLAIM_EXPIRED, closedTaskStatus, digest, FULL_ID_REF, hasLabel, hasRef, heldBySession, heldMessage, itemTicket, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, projectOf, proofProblem, QUALIFIED_REF_ONLY, qualifiedRef, SESSION_KEY, SHORT_ID_ONLY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type ToolWording, type Who } from "./model";
 import { diffNativeList, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./todo-list";
 
 // What omp's own todo list holds, as `todo.mirror` takes it.
@@ -592,7 +592,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// require both the actor and teammate, since delegates share an actor.
 	// "check" validates assignment without taking ownership.
 	// `who` (see Who): the delegate, a takeover, or a ticket item's ticket; the session holding a plan task refuses everyone else.
-	async function owned(job: Job, ref: string, cwd: string, { mayClaim = false, allowClosed = false, revision, who, onDropped }: OwnedOptions = {}): Promise<KataIssue> {
+	async function owned(job: Job, ref: string, cwd: string, { mayClaim = false, allowClosed = false, revision, who }: OwnedOptions = {}): Promise<KataIssue> {
 		let issue: KataIssue = (await kata.show(job, ref, cwd)).issue;
 		if (revision !== undefined && issue.revision !== revision) throw new Error(`Kata issue ${ref} changed since the task was selected; no work metadata was written.`);
 		const currentActor = await actor(job, cwd, ref);
@@ -631,7 +631,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new Error(`Kata issue ${ref} has no valid metadata revision; no work metadata was written.`);
 		if (mayClaim === true) {
-			issue = await dropExpiry(job, ref, cwd, issue, onDropped);
+			issue = await dropExpiry(job, ref, cwd, issue);
 			if (claimedNow) issue = await recoverExpired(job, ref, cwd, issue);
 		}
 		return issue;
@@ -639,26 +639,30 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// An issue the actor has claimed with an expiry is kept for the session: the plugin drops the expiry, so Kata's sweep never takes the claim
 	// back. `assign` has no `--if-match` and no owner guard, so the margin (see CLAIM_DROP_MARGIN_MS) is checked again after `actor()`,
-	// with the owner, on a read taken then rather than the caller's: a renewal made since keeps its own deadline, which `onDropped` and
-	// the delegates then see. A parent left to lapse is recovered by the agent's own `kata claim` of it, through the hook, on
+	// with the owner, on a read taken then rather than the caller's: a renewal made since keeps its own deadline, which the delegates
+	// then see through `renewed`. That read must match the caller's in everything but the revision and the expiry (a renewal changes only
+	// those): a changed status, owner or metadata means the caller decided on a stale issue, and the call stops before it writes. A parent left to lapse is recovered by the agent's own `kata claim` of it, through the hook, on
 	// hosts that feed it; a ticket, by its next claim. `assign` writes first: if anything else changed the issue since that read, the call
 	// stops after its own write. No expiry, no write, and no `kata status` for it.
-	async function dropExpiry(job: Job, ref: string, cwd: string, shown?: KataIssue, onDropped?: (expires: string) => void): Promise<KataIssue> {
+	async function dropExpiry(job: Job, ref: string, cwd: string, shown?: KataIssue): Promise<KataIssue> {
 		let issue = shown ?? (await kata.show(job, ref, cwd)).issue;
 		if (issue.status !== "open" || !issue.owner || !issue.assignment_expires_on) return issue;
 		// Negated so that a date that does not parse (NaN) is skipped too.
 		const insideMargin = () => !(Date.parse(issue.assignment_expires_on!) - Date.now() >= CLAIM_DROP_MARGIN_MS);
 		if (insideMargin()) return issue;
 		const me = await actor(job, cwd, ref);
-		if (shown) issue = (await kata.show(kata.fresh(job), ref, cwd)).issue;
+		if (shown) {
+			issue = (await kata.show(kata.fresh(job), ref, cwd)).issue;
+			const view = (i: KataIssue) => JSON.stringify([i.status, i.owner, Object.entries(i.metadata ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
+			if (view(issue) !== view(shown)) throw new Error(`Kata issue ${ref} changed since the task was selected; no work metadata was written.`);
+		}
 		if (issue.status !== "open" || issue.owner !== me || !issue.assignment_expires_on || insideMargin()) return issue;
 		const out: { issue: KataIssue } = JSON.parse(await kata.run(job, ["assign", ref, me], cwd));
-		if (out.issue.status !== "open" || !wroteOnce(out.issue, me, issue)) {
+		if (out.issue.status !== "open" || !ownWriteLanded(out.issue, me, issue)) {
 			throw new Error(`Kata issue ${ref} changed while its claim was held; no work metadata was written.`);
 		}
 		// A delegate holding the issue gives the lead's claim back its deadline on a rollback: the renewed one, not the one it saved.
 		delegates.renewed(job, ref, issue.assignment_expires_on);
-		onDropped?.(issue.assignment_expires_on);
 		return out.issue;
 	}
 

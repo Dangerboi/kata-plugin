@@ -53,7 +53,7 @@ test("a delegate's close after a <<'EOF' comment with an unindented terminator i
   expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
   expect(rewritten).toContain("stay literal.\nEOF\nkata --teammate 'tm-1' close");
 });
-// The command a bound delegate's prompt hands it: the full prefix on a heredoc comment and then on the close.
+// The command an assigned delegate's prompt hands it: the full prefix on a heredoc comment and then on the close.
 const PROMPT_PREFIX = (teammate: string) => `kata --workspace '/work space' --project 'proj' --teammate '${teammate}'`;
 const PROMPT_COMMAND = (teammate: string) => `${PROMPT_PREFIX(teammate)} comment 'proj#ab12' --body-stdin <<'EOF'\nDone; --teammate 'x' and \`kata close\` in prose stay literal.\nEOF\n${PROMPT_PREFIX(teammate)} close 'proj#ab12' --done --message 'm' --evidence 'e'`;
 const BINDING = { parent: "proj#cd34", workspace: "/work space" };

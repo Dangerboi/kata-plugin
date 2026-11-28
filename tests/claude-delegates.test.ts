@@ -57,7 +57,7 @@ test("a spawn that names a plan item gets that item's issue in its prompt, and i
 	expect((await commentsOf(ref)).join("\n")).toContain("The parser module is implemented and verified.");
 });
 
-test("a bound delegate's prompt tells it to leave its issue open and record an open PR in work.pr_url, not close on it", async () => {
+test("an assigned delegate's prompt tells it to leave its issue open and record an open PR in work.pr_url, not close on it", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-pr");
 	const binding = tagged(spawned.prompt);
