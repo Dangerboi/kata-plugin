@@ -2758,9 +2758,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			},
 		},
 		tools: {
+			// A host that tells the model about the inbox in its own way (omp's message, which also announces a clear) records what it told here, so a result neither repeats it nor announces a clear twice.
+			delivered(ctx: HostContext, inbox?: string): string | undefined {
+				if (!main(ctx) && !host.delegateStore.of(ctx)) return undefined;
+				const { entry } = promptEntry(ctx, delegates.assignment(ctx)?.workspace || ctx.cwd);
+				if (inbox !== undefined) entry.delivered = inbox;
+				return entry.delivered;
+			},
 			// Return a ready change immediately and start a due read for a later result.
 			inbox(ctx: HostContext): string | undefined {
-				if (main(ctx) && liveInbox !== undefined) return undefined;
+				if (main(ctx) && follower) return undefined;
 				if (!main(ctx) && !host.delegateStore.of(ctx)) return undefined;
 				const cwd = delegates.assignment(ctx)?.workspace || ctx.cwd;
 				const { entry } = promptEntry(ctx, cwd);

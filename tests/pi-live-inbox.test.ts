@@ -82,3 +82,17 @@ test("a late native adapter suppresses delivery and stops the follower at the ne
   await app.event("before_agent_start", { systemPromptOptions: { sections: {} } });
   expect(await until(() => children().length === 0)).toBe(true);
 });
+
+test("a main session whose live follower runs is never polled on its tool results", async () => {
+  process.env.KATA_INBOX_POLL_SECONDS = "0";
+  let failing = true;
+  const address = "pi-builder/live-no-poll", app = await open(address, { before: (args: string[]) => args[0] === "inbox" && failing ? down() : undefined });
+  expect(await until(() => children().length === 1)).toBe(true);
+  const ref = await issue("Live main, no polling");
+  await kata(["notify", ref, "--to", address, "--message", "poll-ping-5301", "--json"]);
+  failing = false;
+  for (let i = 0; i < 6; i++) {
+    expect(await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
+    await settle();
+  }
+});

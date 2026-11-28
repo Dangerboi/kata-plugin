@@ -489,13 +489,36 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		// The main session gets its requests from the host (live aside, or tern-kata's own delivery), so only a delegate checks here.
 		if (main(ctx) || event.toolName === "task" || event.parentToolCallId) return;
 		const notice = core.tools.inbox(ctx);
-		if (notice) return { content: [...event.content, { type: "text", text: notice }] };
+		if (notice) {
+			toolShown.set(ctx.agent?.id, { inbox: core.tools.delivered(ctx) ?? "", at: ctx.sessionManager?.getBranch?.()?.length ?? 0 });
+			return { content: [...event.content, { type: "text", text: notice }] };
+		}
 	});
 	// omp's own todo tracker does the reminding; the mirror keeps Kata in step with it.
 	pi.on("session_stop", async (event: any, ctx: any) => {
 		await enter(ctx);
 		await core.session.settle(ctx, event.signal);
 	});
+
+	// The inbox a delegate's tool result last showed, and where the branch stood then.
+	const toolShown = new Map<string | undefined, { inbox: string; at: number }>();
+	// What the model was last told of the inbox and the plan. Only committed messages count: omp can retry or discard a hook result.
+	// Compaction and /clear can change context, so replay after crossing either boundary and clear old state when needed.
+	// /tree changes the branch inspected here. A tool result may have shown the inbox after the last snapshot.
+	function told(ctx: any): { previous: { inbox: string; plan: string }; crossed: boolean; inbox: string } {
+		let previous = { inbox: "", plan: "" }, crossed = false, at = -1;
+		const branch = ctx.sessionManager?.getBranch?.() ?? [];
+		for (let i = branch.length - 1; i >= 0; i--) {
+			const entry = branch[i];
+			if (entry.type === "compaction" || entry.type === "reset_boundary") { crossed = true; continue; }
+			if (entry.type === "custom_message" && entry.customType === "kata-prompt" && typeof entry.details?.inbox === "string" && typeof entry.details?.plan === "string") {
+				previous = entry.details; at = i; break;
+			}
+		}
+		const shown = toolShown.get(ctx.agent?.id);
+		if (shown && !crossed && shown.at > at) previous = { ...previous, inbox: shown.inbox };
+		return { previous, crossed, inbox: previous.inbox };
+	}
 
 	pi.on("before_agent_start", async (event: any, ctx: any) => {
 		// omp discards the result of a revive and nothing needs the work.
@@ -515,24 +538,15 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const useTodo = main(ctx) && backend === BACKEND_ID;
 		if (useTodo && sections.todoRules) out.push(tagged("todo", sections.todoRules));
 
-		// Only committed messages count: omp can retry or discard a hook result. Compaction
-		// and /clear can change context, so replay after crossing either boundary and clear
-		// old state when needed. /tree changes the branch inspected here.
-		let previous: { inbox: string; plan: string } = { inbox: "", plan: "" }, crossed = false;
-		const branch = ctx.sessionManager?.getBranch?.() ?? [];
-		for (let i = branch.length - 1; i >= 0; i--) {
-			const entry = branch[i];
-			if (entry.type === "compaction" || entry.type === "reset_boundary") { crossed = true; continue; }
-			if (entry.type === "custom_message" && entry.customType === "kata-prompt" && typeof entry.details?.inbox === "string" && typeof entry.details?.plan === "string") {
-				previous = entry.details; break;
-			}
-		}
+		const { previous, crossed } = told(ctx);
 		const inbox = sections.inbox ?? previous.inbox;
 		const plan = useTodo ? sections.plan ?? "" : "";
 		const updates: string[] = [];
 		const send = (current: string, last: string) => current !== last || (crossed && !!current);
 		if (send(inbox, previous.inbox)) updates.push(inbox ? tagged("inbox", `Current Kata inbox (replaces earlier inbox messages):\n${inbox}`) : "The Kata inbox is now empty or disabled; earlier inbox messages no longer apply.");
 		if (send(plan, previous.plan)) updates.push(plan ? tagged("todo", `This is the current plan and replaces earlier plan messages.\n${plan}`) : "The current Kata plan has been cleared; earlier plan messages no longer apply.");
+		// The message carries the inbox (or its clear) to the model, so a tool result does not announce it again.
+		if (sections.inbox !== undefined && send(inbox, previous.inbox)) core.tools.delivered(ctx, inbox);
 		const message = updates.length ? { customType: "kata-prompt", content: updates.join("\n\n"), display: false, attribution: "agent", details: { inbox, plan } } : undefined;
 		if (!out.length && !message) return;
 		return { ...(out.length ? { systemPrompt: [...base, out.join("\n\n")] } : {}), ...(message ? { message } : {}) };

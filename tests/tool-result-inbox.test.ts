@@ -89,8 +89,10 @@ test("prompt delivery, invalid interval fallback, failure, and A to B to A chang
     const beforeClear = reads;
     const emptyPrompt = await app.event("before_agent_start", { systemPrompt: ["base"] });
     await waitFor(() => reads > beforeClear);
+    // The prompt's message announces the clear, so the next tool results stay silent.
     expect(JSON.stringify(emptyPrompt ?? {})).not.toContain("A-message");
-    expect(JSON.stringify(await app.event("tool_result", event))).toContain("inbox is now empty");
+    expect(JSON.stringify(emptyPrompt ?? {})).toContain("now empty");
+    expect(await app.event("tool_result", event)).toBeUndefined();
     expect(await app.event("tool_result", event)).toBeUndefined();
   } finally { clockSpy.mockRestore(); }
 });

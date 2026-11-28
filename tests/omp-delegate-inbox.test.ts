@@ -157,3 +157,40 @@ test("a revived delegate polls and receives its own inbox without a prompt hook"
   expect(delivered.content[0].text).toBe("original");
   expect(delivered.content[1].text).toContain("<kata_inbox>");
 });
+
+// omp commits a hook's message to the branch; the fake host keeps the branch in `entries`.
+const committing = async (app: ReturnType<typeof host>) => {
+  const result: any = await app.event("before_agent_start", { systemPrompt: ["base"] });
+  if (result?.message) app.entries.push({ type: "custom_message", customType: result.message.customType, content: result.message.content, details: result.message.details });
+  return result?.message?.content ?? "";
+};
+const resultText = async (app: ReturnType<typeof host>) => JSON.stringify((await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false }))?.content ?? []);
+
+test("a request a delegate saw on a tool result is not sent again by its next prompt, and the clear is announced once", async () => {
+  process.env.KATA_INBOX_USER = "v2-builder/lead-agree";
+  process.env.KATA_INBOX_POLL_SECONDS = "0";
+  const { lead, workers: [worker] } = await team(["agree-a"]);
+  await lead.contractReady;
+  const address = addressOf(await prompt(worker))!;
+  const ref = await issue();
+  await notify(ref, address, "agree-ping-5101");
+  await eventually(async () => (await resultText(worker)).includes("agree-ping-5101"), true);
+  expect(await committing(worker)).not.toContain("agree-ping-5101");
+  await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+  await eventually(async () => (await resultText(worker)).includes("now empty"), true);
+  expect(await committing(worker)).not.toContain("empty");
+});
+
+test("a clear a delegate's prompt announced is not announced again on its tool results", async () => {
+  process.env.KATA_INBOX_USER = "v2-builder/lead-clear";
+  process.env.KATA_INBOX_POLL_SECONDS = "0";
+  const { lead, workers: [worker] } = await team(["clear-a"]);
+  await lead.contractReady;
+  const address = addressOf(await prompt(worker))!;
+  const ref = await issue();
+  await notify(ref, address, "clear-ping-5201");
+  await eventually(async () => (await committing(worker)).includes("clear-ping-5201"), true);
+  await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+  await eventually(async () => (await committing(worker)).includes("now empty"), true);
+  for (let i = 0; i < 6; i++) { expect(await resultText(worker)).not.toContain("now empty"); await Bun.sleep(50); }
+});
