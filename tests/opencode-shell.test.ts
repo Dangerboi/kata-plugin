@@ -173,3 +173,24 @@ test("OpenCode learns lone issue output", async () => {
   await call("kata next --agent", { content: [{ type: "text", text: "OK next issue=z7x2" }] });
   expect((await call('git commit -m "fix z7x2"')).status).toBe("error");
 });
+
+test("a delegate is refused an identity assignment and the command does not run", async () => {
+	const { host, id } = await startLead({ executable: binary });
+	await host.callTool(id, "todowrite", todos(["Implement identity guard", "in_progress"]));
+	let refused: any;
+	await delegate(host, id, "Please implement identity guard.", async (child, system) => {
+		refused = await shell(host, child.id, `KATA_AUTHOR=boss kata close ${assignmentOf(system).ref} --done`);
+	});
+	expect(refused.status).toBe("error");
+	expect(refused.text).toContain("Do not assign KATA_AUTHOR");
+	expect(refused.executed).toBe(false);
+});
+
+test("OpenCode learns nothing from a shell call that exited non-zero, and a write with its bare id passes", async () => {
+	const { host, id } = await startLead();
+	const call = (command: string, exitCode: number | null, text = "") => host.callTool(id, "shell", { command }, { execute: () => ({ output: { exitCode }, content: [{ type: "text", text }] }) });
+	await call("kata next --agent", 1, "OK next issue=z7x2");
+	expect((await call('git commit -m "fix z7x2"', 0)).status).toBe("completed");
+	await call("kata next --agent", 0, "OK next issue=z7x2");
+	expect((await call('git commit -m "fix z7x2"', 0)).status).toBe("error");
+});
