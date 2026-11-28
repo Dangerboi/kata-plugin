@@ -19,7 +19,7 @@ import { closeSync, openSync, readSync } from "node:fs";
 import { createKataCore, NATIVE_TODO_COMMANDS, PROMPT_TAGS, snapshotEntry, tagged, type Known } from "./kata-core";
 import { execKata, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
 import { closeEnv, debugTo, NO_JOB } from "./kata-cli";
-import { delegateCommand, kataCommands as parseKataCommands } from "./shell";
+import { kataShell } from "./shell";
 import { FINAL, isUntracked, Refusal, teammateFor } from "./delegates";
 import { textOf } from "./model";
 import { loadPluginSettings, resolveSettings } from "./settings";
@@ -34,7 +34,7 @@ const NAMESPACE = "omp";
 const BACKEND_ID = "kata";
 const EXECUTABLE = process.env.KATA_OMP_EXECUTABLE || "kata";
 const EXECUTABLE_VARS = ["KATA_OMP_EXECUTABLE"];
-export const kataCommands = (command: string) => parseKataCommands(nodePlatform.path, command, EXECUTABLE, EXECUTABLE_VARS);
+const shell = kataShell({ basename: file => nodePlatform.path.basename(file), executable: EXECUTABLE, vars: EXECUTABLE_VARS });
 
 // How a finished task job or lifecycle status ends its delegate; a status not listed is still running.
 const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "completed", failed: "failed", aborted: "aborted", cancelled: "aborted" };
@@ -430,7 +430,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const teammate = record?.teammate || teammateFor(ctx.agent.id, leadSession());
 		const pair = transcriptPairOf(ctx);
 		try {
-			const command = delegateCommand(nodePlatform.path, event.input.command, EXECUTABLE, EXECUTABLE_VARS, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair });
+			const command = shell.delegate(event.input.command, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair });
 			return command === event.input.command ? undefined : { input: { ...event.input, command } };
 		}
 		catch (error) { return { block: true, reason: String(error) }; }

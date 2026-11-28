@@ -1,4 +1,6 @@
 import type { EngineInterface } from "claude-code";
+import { posixPath } from "../core/posix-path";
+import { kataShell, type KataShell } from "../core/shell";
 import { debugTo, waitAtMost, type Platform } from "../core/kata-cli";
 import { recordStore } from "../core/delegates";
 import { canonicalPath, createKataCore, type KataCore } from "../core/kata-core";
@@ -19,6 +21,7 @@ export interface Runtime {
 	settings: Settings;
 	platform: Platform;
 	debug: (error: unknown) => void;
+	shell: KataShell;
 	state: { cwd: string };
 	// The context of the latest event. Its session changes at /clear, /resume and /branch, which fire no `session.start`.
 	latest?: RunContext;
@@ -75,6 +78,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 		state,
 		spawning: new Set(),
 		busy: false,
+		shell: kataShell({ basename: file => posixPath.basename(file), executable: settings.executable, vars: EXECUTABLE_VARS }),
 		core: createKataCore(
 			{
 				platform,

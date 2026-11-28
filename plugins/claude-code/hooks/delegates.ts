@@ -1,14 +1,12 @@
 import type { AgentSpawnResult, EngineInterface, Hook, Next } from "claude-code";
 import { NO_JOB, waitAtMost } from "../core/kata-cli";
-import { posixPath } from "../core/posix-path";
 import { Refusal, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
 import type { Binding } from "../core/model";
-import { delegateCommand, delegateRouted } from "../core/shell";
 import { tagged, todoText } from "../core/kata-core";
 import { timersOf, type Session } from "./host";
 import { contextOf, enter, runtime, waitFor, type Entered, type Runtime } from "./lead";
 import { runRewritten } from "./shell";
-import { EXECUTABLE_VARS, NAMESPACE } from "./settings";
+import { NAMESPACE } from "./settings";
 
 // Subagents and Workflow agents as the core's delegates: `agent.spawn` assigns each one the plan item or ticket its text
 // names (or leaves it untracked, and its run becomes a mission), `turn.complete` hands in its report, and its kata commands
@@ -224,10 +222,9 @@ interface Routed {
 // A close records the lead's session: a delegate has none of its own (its transcript is inside the lead's). `--as` throws.
 // Changes nothing, so a refusal can name the exact command to run.
 function shellRoute(rt: Runtime, session: Session, command: string, teammate: string, binding?: Binding): Routed {
-	const executable = rt.settings.executable;
 	const transcript = { env: rt.platform.env, agent: NAMESPACE, id: session.id };
-	if (delegateRouted(posixPath, command, executable, EXECUTABLE_VARS, teammate, binding, transcript)) return { command, same: true };
-	return { command: delegateCommand(posixPath, command, executable, EXECUTABLE_VARS, teammate, binding, transcript), same: false };
+	if (rt.shell.routed(command, teammate, binding, transcript)) return { command, same: true };
+	return { command: rt.shell.delegate(command, teammate, binding, transcript), same: false };
 }
 
 // A subagent's tool calls: the first one tells the core the delegate did something, and its kata commands carry its teammate

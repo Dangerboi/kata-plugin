@@ -1,8 +1,6 @@
 import type { Hook, Next, ToolCallEvent, ToolCallResult } from "claude-code";
-import { posixPath } from "../core/posix-path";
-import { transcriptCommand } from "../core/shell";
 import { runtime } from "./lead";
-import { EXECUTABLE_VARS, NAMESPACE } from "./settings";
+import { NAMESPACE } from "./settings";
 
 // Kata commands in Bash calls. A rewrite of the call is the first choice. Auto mode refuses a tool call a hook changed after
 // the classifier read it (the model is told so and its repeat of the exact call goes through with the change dropped), so
@@ -33,7 +31,7 @@ export const onLeadShell: Hook<"tool.call"> = async ($, e, next) => {
 	const rt = runtime();
 	if (e.agentId !== undefined || typeof e.command !== "string" || !rt) return next(e);
 	const transcript = { env: rt.platform.env, agent: NAMESPACE, id: await $.session.id() };
-	const command = transcriptCommand(posixPath, e.command, rt.settings.executable, EXECUTABLE_VARS, transcript);
+	const command = rt.shell.withTranscript(e.command, transcript);
 	if (command === e.command) return next(e);
 	return runRewritten(e, next, command, "A kata close records the session that made it.", false);
 };

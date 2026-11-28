@@ -4,20 +4,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "bun";
 import { assertIsolated } from "./isolation";
-import { kataCommands } from "../plugins/oh-my-pi/kata";
-import { REF_AFTER, VALUE_OPTIONS, callRefs, commandSegments, delegateCommand, delegateRouted, kataCommands as coreCommands, loneCommand, shellOptions, transcriptCommand } from "../core/shell";
+import { REF_AFTER, VALUE_OPTIONS, callRefs, kataShell, shellOptions } from "../core/shell";
+import { commandSegments, loneCommand } from "../core/shell-lex";
 import { nodePlatform } from "../core/node-host";
 
 assertIsolated();
 
+const bind = (vars: string[] = []) => kataShell({ basename: file => nodePlatform.path.basename(file), executable: "kata", vars });
+const shell = bind(), withBin = bind(["KATA_BIN"]), omp = bind(["KATA_OMP_EXECUTABLE"]), piShell = bind(["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"]);
+
 test("only command positions are Kata invocations", () => {
   const command = `echo 'kata --as actor-b'; KATA_HOME=/tmp/store kata claim abc && command '/opt/homebrew/bin/kata' list`;
-  expect(kataCommands(command).map(c => c.words.map(w => w.value))).toEqual([["claim", "abc"], ["list"]]);
-  expect(shellOptions(coreCommands(nodePlatform.path, "kata claim --ttl 2h abcd")[0].words).args).toEqual(["claim", "abcd"]);
+  expect(omp.commands(command).map(c => c.words.map(w => w.value))).toEqual([["claim", "abc"], ["list"]]);
+  expect(shellOptions(shell.commands("kata claim --ttl 2h abcd")[0].words).args).toEqual(["claim", "abcd"]);
 });
 test("quoted heredoc text is never a Kata command", () => {
   const command = "cat <<'DOC'\nkata --as fake claim xyz\nDOC\nkata list";
-  expect(kataCommands(command).map(c => c.words.map(w => w.value))).toEqual([["list"]]);
+  expect(omp.commands(command).map(c => c.words.map(w => w.value))).toEqual([["list"]]);
 });
 const HEREDOC_CLOSE = "kata close ab12 --done -m 'x' --test 'bun test'";
 test("a <<- heredoc ends at a tab-indented delimiter, quoted or not, and keeps the commands after it", () => {
@@ -25,31 +28,31 @@ test("a <<- heredoc ends at a tab-indented delimiter, quoted or not, and keeps t
     const command = `kata comment ab12 --body-stdin --agent <<-${delimiter}\n\tFound it.\n\t\tdeep\n\tEOF\n${HEREDOC_CLOSE}`;
     const segments = commandSegments(command);
     expect(segments.flatMap(s => s.bodies)).toEqual(["Found it.\ndeep"]);
-    expect(kataCommands(command).map(c => c.words[0].value)).toEqual(["comment", "close"]);
+    expect(omp.commands(command).map(c => c.words[0].value)).toEqual(["comment", "close"]);
   }
 });
 test("a <<- heredoc still ends at an unindented delimiter", () => {
   const command = `kata comment ab12 --body-stdin <<-'EOF'\n\tbody\nEOF\n${HEREDOC_CLOSE}`;
   expect(commandSegments(command).flatMap(s => s.bodies)).toEqual(["body"]);
-  expect(kataCommands(command).map(c => c.words[0].value)).toEqual(["comment", "close"]);
+  expect(omp.commands(command).map(c => c.words[0].value)).toEqual(["comment", "close"]);
 });
 test("a << heredoc is not ended by a tab-indented delimiter", () => {
   const command = `kata comment ab12 --body-stdin <<'EOF'\nbody\n\tEOF\n${HEREDOC_CLOSE}`;
-  expect(kataCommands(command).map(c => c.words[0].value)).toEqual(["comment"]);
+  expect(omp.commands(command).map(c => c.words[0].value)).toEqual(["comment"]);
 });
 test("an unterminated heredoc keeps the commands before it", () => {
   const command = `kata list\nkata comment ab12 --body-stdin <<-'EOF'\n\tbody\n${HEREDOC_CLOSE}`;
-  expect(kataCommands(command).map(c => c.words[0].value)).toEqual(["list", "comment"]);
+  expect(omp.commands(command).map(c => c.words[0].value)).toEqual(["list", "comment"]);
 });
 test("a delegate's close after a <<- heredoc comment is pinned to its teammate", () => {
   const command = `kata comment ab12 --body-stdin --agent <<-'EOF'\n\tFound it.\n\tEOF\n${HEREDOC_CLOSE}`;
-  const rewritten = delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  const rewritten = shell.delegate(command, "tm-1");
   expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
   expect(rewritten).toContain("\tFound it.\n\tEOF\nkata --teammate 'tm-1' close");
 });
 test("a delegate's close after a <<'EOF' comment with an unindented terminator is pinned to its teammate", () => {
   const command = `kata comment ab12 --body-stdin <<'EOF'\nIt's done; \`retry()\` and $HOME stay literal.\nEOF\n${HEREDOC_CLOSE}`;
-  const rewritten = delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  const rewritten = shell.delegate(command, "tm-1");
   expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
   expect(rewritten).toContain("stay literal.\nEOF\nkata --teammate 'tm-1' close");
 });
@@ -57,7 +60,7 @@ test("a delegate's close after a <<'EOF' comment with an unindented terminator i
 const PROMPT_PREFIX = (teammate: string) => `kata --workspace '/work space' --project 'proj' --teammate '${teammate}'`;
 const PROMPT_COMMAND = (teammate: string) => `${PROMPT_PREFIX(teammate)} comment 'proj#ab12' --body-stdin <<'EOF'\nDone; --teammate 'x' and \`kata close\` in prose stay literal.\nEOF\n${PROMPT_PREFIX(teammate)} close 'proj#ab12' --done --message 'm' --evidence 'e'`;
 const BINDING = { parent: "proj#cd34", workspace: "/work space" };
-const pinned = (command: string) => coreCommands(nodePlatform.path, command).map(invocation => {
+const pinned = (command: string) => shell.commands(command).map(invocation => {
   const parsed = shellOptions(invocation.words);
   const count = (name: string) => (parsed.occurrences.get(name) ?? []).length;
   return { teammates: count("--teammate"), workspaces: count("--workspace"), projects: count("--project"), teammate: parsed.value("--teammate") };
@@ -65,8 +68,8 @@ const pinned = (command: string) => coreCommands(nodePlatform.path, command).map
 test("the prompt's own heredoc comment and close, with its full prefix, are both routed and keep exactly one --teammate each", () => {
   const command = PROMPT_COMMAND("tm-1");
   expect(pinned(command)).toEqual([{ teammates: 1, workspaces: 1, projects: 1, teammate: "tm-1" }, { teammates: 1, workspaces: 1, projects: 1, teammate: "tm-1" }]);
-  expect(delegateRouted(nodePlatform.path, command, "kata", [], "tm-1", BINDING)).toBe(true);
-  const rewritten = delegateCommand(nodePlatform.path, command, "kata", [], "tm-1", BINDING);
+  expect(shell.routed(command, "tm-1", BINDING)).toBe(true);
+  const rewritten = shell.delegate(command, "tm-1", BINDING);
   expect(pinned(rewritten)).toEqual(pinned(command));
   expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
   expect(rewritten.match(/--workspace '\/work space'/g)).toHaveLength(2);
@@ -74,22 +77,21 @@ test("the prompt's own heredoc comment and close, with its full prefix, are both
 });
 test("a heredoc comment and close with another teammate's prefix are not routed, and the rewrite leaves each with exactly one --teammate", () => {
   const command = PROMPT_COMMAND("someone-else");
-  expect(delegateRouted(nodePlatform.path, command, "kata", [], "tm-1", BINDING)).toBe(false);
-  const rewritten = delegateCommand(nodePlatform.path, command, "kata", [], "tm-1", BINDING);
+  expect(shell.routed(command, "tm-1", BINDING)).toBe(false);
+  const rewritten = shell.delegate(command, "tm-1", BINDING);
   expect(pinned(rewritten)).toEqual([{ teammates: 1, workspaces: 1, projects: 1, teammate: "tm-1" }, { teammates: 1, workspaces: 1, projects: 1, teammate: "tm-1" }]);
   expect(rewritten).not.toContain("someone-else");
-  expect(delegateRouted(nodePlatform.path, rewritten, "kata", [], "tm-1", BINDING)).toBe(true);
+  expect(shell.routed(rewritten, "tm-1", BINDING)).toBe(true);
 });
 test("the configured executable variable is recognized without evaluating shell code", () => {
-  expect(kataCommands('"$KATA_OMP_EXECUTABLE" list')).toHaveLength(1);
-  expect(kataCommands('"${KATA_OMP_EXECUTABLE}" list')).toHaveLength(1);
+  expect(omp.commands('"$KATA_OMP_EXECUTABLE" list')).toHaveLength(1);
+  expect(omp.commands('"${KATA_OMP_EXECUTABLE}" list')).toHaveLength(1);
 });
 test("each adapter recognizes only its own executable variables", () => {
-  const pi = ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"];
-  expect(kataCommands('"$KATA_PI_EXECUTABLE" list')).toHaveLength(0);
-  expect(kataCommands('"${KATA_PI_EXECUTABLE}" list')).toHaveLength(0);
-  expect(coreCommands(nodePlatform.path, '"$KATA_PI_EXECUTABLE" list', "kata", pi)).toHaveLength(1);
-  expect(coreCommands(nodePlatform.path, '"${KATA_PI_EXECUTABLE}" list', "kata", pi)).toHaveLength(1);
+  expect(omp.commands('"$KATA_PI_EXECUTABLE" list')).toHaveLength(0);
+  expect(omp.commands('"${KATA_PI_EXECUTABLE}" list')).toHaveLength(0);
+  expect(piShell.commands('"$KATA_PI_EXECUTABLE" list')).toHaveLength(1);
+  expect(piShell.commands('"${KATA_PI_EXECUTABLE}" list')).toHaveLength(1);
 });
 
 // A stub `kata` that reports the transcript environment it was started with and its arguments; `$KATA_BIN` names it too.
@@ -117,18 +119,18 @@ test("command positions behind shell prefixes and their options", () => {
   const prefixes = ["", "X=1 ", "time nohup ", "( ", "{ ", "while ", "until ", "time -p ", "env -u FOO ", "env -iu FOO ", "env -iC /tmp ", "env -iCu/tmp ", "env -i PATH=/usr/bin ", "env - PATH=/usr/bin ", "env -a name ", "env -aname ", "env --argv0 name ", "env --argv0=name ", "env --env0-from f ", "env --env0-from=f ", "env --unset=FOO -C /tmp -- ", "exec -a name ", "command -p ", "timeout -s TERM -k 1 30 "];
   for (const prefix of prefixes) {
     const input = `${prefix}kata claim abcd`;
-    expect(coreCommands(nodePlatform.path, input).map(c => c.words.map(w => w.value)), input).toEqual([["claim", "abcd"]]);
+    expect(shell.commands(input).map(c => c.words.map(w => w.value)), input).toEqual([["claim", "abcd"]]);
   }
   for (const input of ["command -v kata", "command -V kata", "command -pv kata", "command -pV kata", "env -S echo kata claim abcd", "env -Secho kata claim abcd", "env -iSecho kata claim abcd", "env --split-string=echo kata claim abcd", "env -P /some/bin kata claim abcd", "env -Pkata kata claim abcd", "env -iP/some/bin kata claim abcd", "exec -c kata close ab12", "exec -cl kata close ab12"]) {
-    expect(coreCommands(nodePlatform.path, input), input).toEqual([]);
+    expect(shell.commands(input), input).toEqual([]);
   }
-  expect(coreCommands(nodePlatform.path, "env -C /work -C /outside kata claim abcd")[0].directories).toEqual(["/outside"]);
-  expect(coreCommands(nodePlatform.path, "env -iC /work kata claim abcd")[0].directories).toEqual(["/work"]);
-  expect(() => delegateCommand(nodePlatform.path, "nohup kata --as boss comment abcd -m hi", "kata", [], "dev-1")).toThrow("--as is not permitted");
+  expect(shell.commands("env -C /work -C /outside kata claim abcd")[0].directories).toEqual(["/outside"]);
+  expect(shell.commands("env -iC /work kata claim abcd")[0].directories).toEqual(["/work"]);
+  expect(() => shell.delegate("nohup kata --as boss comment abcd -m hi", "dev-1")).toThrow("--as is not permitted");
 });
 
 test("a delegate may not assign the variables that set its identity, behind env or in a way that outlives the call", () => {
-  const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  const delegate = (command: string) => shell.delegate(command, "tm-1");
   const refused = ["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"].flatMap(name => [`${name}=x kata close abc`, `env ${name}=x kata comment abc -m hi`, `env -u FOO ${name}=x kata inbox`, `env FOO=1 ${name}=x kata list`, `env -i ${name}=x kata list`, `FOO=1 ${name}=x env kata list`, `${name}=x; kata list`, `${name}=x\nkata list`, `export ${name}=x`, `declare -x ${name}=x`, `typeset -x ${name}=x`, `readonly ${name}=x`, `local ${name}=x`, `if true; then ${name}=x; fi`, `echo hi && ${name}=x`]);
   for (const command of refused) expect(() => delegate(command), command).toThrow("the plugin sets your identity");
   for (const command of ["FOO=1 kata close abc", "env -u KATA_AUTHOR kata close abc", "env -i kata list", "KATA_AUTHOR=x bun test", "env KATA_AUTHOR=x bun test", "export FOO=1", "echo KATA_AUTHOR=x", "kata comment abc -m KATA_AUTHOR=x", "env -u KATA_AUTHOR KATA_TEAMMATE=x bun test", "export FOO=1 KATA_AUTHOR", "declare -p KATA_AUTHOR", "export -n KATA_AUTHOR", "readonly KATA_AUTHOR", "export KATA_AUTHOR", "declare -x KATA_AUTHOR"]) {
@@ -136,12 +138,12 @@ test("a delegate may not assign the variables that set its identity, behind env 
   }
   // The lead is never rewritten or refused.
   for (const command of ["KATA_AUTHOR=boss kata show abc", "env KATA_TEAMMATE=other kata show abc", "export KATA_AUTHOR=x"]) {
-    expect(transcriptCommand(nodePlatform.path, command, "kata", [], { env: { get: () => undefined }, agent: "omp", id: undefined }), command).toBe(command);
+    expect(shell.withTranscript(command, { env: { get: () => undefined }, agent: "omp", id: undefined }), command).toBe(command);
   }
 });
 
 test("a delegate may not assign an identity variable through a command substitution or +=", () => {
-  const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  const delegate = (command: string) => shell.delegate(command, "tm-1");
   const refused = ["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"].flatMap(name => [
     `env ${name}=$(echo boss) kata close a`, `env ${name}=\`echo x\` kata claim a`, `${name}=$(echo boss) kata close a`, `${name}=$(echo boss); kata list`,
     `${name}+=x kata claim a`, `${name}+=x; kata claim a`, `export ${name}+=x`, `declare ${name}+=x`, `env ${name}+=x kata list`,
@@ -149,18 +151,18 @@ test("a delegate may not assign an identity variable through a command substitut
   for (const command of refused) expect(() => delegate(command), command).toThrow("the plugin sets your identity");
   for (const command of ["env KATA_AUTHOR=$(echo boss) bun test", "KATA_AUTHOR=$(echo boss) bun test", "FOO=$(echo 1) kata list"]) expect(() => delegate(command), command).not.toThrow();
   const lead = { env: { get: () => undefined }, agent: "omp", id: "s1" };
-  expect(transcriptCommand(nodePlatform.path, "FOO+=1 kata close a", "kata", [], lead)).toContain("KATA_TRANSCRIPT_SESSION_ID");
+  expect(shell.withTranscript("FOO+=1 kata close a", lead)).toContain("KATA_TRANSCRIPT_SESSION_ID");
 });
 
 test("a heredoc attached to a word is a heredoc", () => {
-  const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  const delegate = (command: string) => shell.delegate(command, "tm-1");
   for (const command of ["cat >f<<'EOF'\nexport KATA_AUTHOR=x\nEOF", "cat<<EOF\nexport KATA_AUTHOR=x\nEOF", "cat >f<<-EOF\n\texport KATA_AUTHOR=x\n\tEOF"]) expect(() => delegate(command), command).not.toThrow();
   expect(() => delegate("cat >f<<'EOF'\nbody\nEOF\nKATA_AUTHOR=x kata list")).toThrow("the plugin sets your identity");
-  expect(coreCommands(nodePlatform.path, "cat >f<<'EOF'\nkata show x\nEOF\nkata list").map(c => c.words.map(w => w.value))).toEqual([["list"]]);
+  expect(shell.commands("cat >f<<'EOF'\nkata show x\nEOF\nkata list").map(c => c.words.map(w => w.value))).toEqual([["list"]]);
 });
 
 test("cd in a subshell or substitution does not move the folder for later calls", () => {
-  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  const dirs = (command: string) => shell.commands(command, "/base").map(c => c.dir);
   expect(dirs("(cd sub) && kata claim a")).toEqual(["/base"]);
   expect(dirs("(cd sub && make); kata claim a")).toEqual(["/base"]);
   expect(dirs("echo $(cd sub); kata claim a")).toEqual(["/base"]);
@@ -174,7 +176,7 @@ test("command -p keeps its default executable search through lead and delegate r
     writeFileSync(join(dir, "kata"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     for (const shell of new Set(["/bin/bash", Bun.which("bash")].filter((s): s is string => !!s))) {
       for (const input of ["command -p kata close ab12", "time -p command -p kata close ab12", "if command -p kata close ab12; then :; else exit $?; fi"]) {
-        for (const command of [input, transcriptCommand(nodePlatform.path, input, "kata", [], own), delegateCommand(nodePlatform.path, input, "kata", [], "tm-1", undefined, own)]) {
+        for (const command of [input, shell.withTranscript(input, own), shell.delegate(input, "tm-1", undefined, own)]) {
           const out = spawnSync([shell, "-c", command], { env: { HOME: dir, PATH: dir }, stdout: "ignore", stderr: "ignore" });
           expect(out.exitCode, `${shell}: ${command}`).toBe(127);
         }
@@ -192,21 +194,21 @@ test("a bare or keyword-prefixed Kata close gets `env NAME=value` right before i
     ["! kata close a", `! env ${TRANSCRIPT} kata close a`],
     ["{ kata close a; }", `{ env ${TRANSCRIPT} kata close a; }`],
     ["while kata close a; do :; done", `while env ${TRANSCRIPT} kata close a; do :; done`],
-  ]) expect(transcriptCommand(nodePlatform.path, input, "kata", [], own), input).toBe(expected);
-  expect(delegateCommand(nodePlatform.path, "kata close a", "kata", [], "tm-1", undefined, own)).toBe(`env ${TRANSCRIPT} kata --teammate 'tm-1' close a`);
+  ]) expect(shell.withTranscript(input, own), input).toBe(expected);
+  expect(shell.delegate("kata close a", "tm-1", undefined, own)).toBe(`env ${TRANSCRIPT} kata --teammate 'tm-1' close a`);
 });
 test("the transcript pair reaches Kata behind external prefixes, with no fixed env path", () => {
   for (const prefix of ["nohup", "timeout 30", "exec", "command", "env -u FOO", 'env -i PATH="$PATH"', 'env -i PATH="$PATH" nohup', "env -C /tmp --", "time nohup", "FOO=1 nohup"]) {
     const input = `${prefix} kata close a`;
-    for (const command of [transcriptCommand(nodePlatform.path, input, "kata", [], own), delegateCommand(nodePlatform.path, input, "kata", [], "tm-1", undefined, own)]) {
+    for (const command of [shell.withTranscript(input, own), shell.delegate(input, "tm-1", undefined, own)]) {
       expect(command, input).not.toContain("/usr/bin/env");
       expect(execute(command)[0], command).toStartWith("omp/child-uuid/true ");
     }
   }
   // Behind `env -i` the variables sit after its options, so the clearing does not drop them.
-  expect(transcriptCommand(nodePlatform.path, "env -i PATH=/x nohup kata close a", "kata", [], own)).toBe(`env -i PATH=/x ${TRANSCRIPT} nohup kata close a`);
-  expect(transcriptCommand(nodePlatform.path, "nohup kata close a", "kata", [], own)).toBe(`${TRANSCRIPT} nohup kata close a`);
-  expect(transcriptCommand(nodePlatform.path, "exec kata close a", "kata", [], own)).toBe(`${TRANSCRIPT} exec kata close a`);
+  expect(shell.withTranscript("env -i PATH=/x nohup kata close a", own)).toBe(`env -i PATH=/x ${TRANSCRIPT} nohup kata close a`);
+  expect(shell.withTranscript("nohup kata close a", own)).toBe(`${TRANSCRIPT} nohup kata close a`);
+  expect(shell.withTranscript("exec kata close a", own)).toBe(`${TRANSCRIPT} exec kata close a`);
 });
 
 test("a cleared PATH with only Kata and nohup survives a nested env chain", () => {
@@ -215,7 +217,7 @@ test("a cleared PATH with only Kata and nohup survives a nested env chain", () =
     writeFileSync(join(dir, "kata"), '#!/bin/sh\nprintf "%s/%s\\n" "$KATA_TRANSCRIPT_AGENT" "$KATA_TRANSCRIPT_SESSION_ID"\n', { mode: 0o755 });
     symlinkSync("/usr/bin/nohup", join(dir, "nohup"));
     const input = `/usr/bin/env -i PATH='${dir}' /usr/bin/env PATH='${dir}' nohup kata close ab12`;
-    for (const command of [transcriptCommand(nodePlatform.path, input, "kata", [], own), delegateCommand(nodePlatform.path, input, "kata", [], "tm-1", undefined, own)]) {
+    for (const command of [shell.withTranscript(input, own), shell.delegate(input, "tm-1", undefined, own)]) {
       const out = spawnSync(["/bin/bash", "-c", command], { env: { HOME: dir, PATH: dir }, stderr: "pipe" });
       expect(out.exitCode, out.stderr.toString()).toBe(0);
       expect(out.stdout.toString().trim()).toBe("omp/child-uuid");
@@ -232,7 +234,7 @@ test.skipIf(!envFile)("env file assignments cannot override the recorded session
     writeFileSync(file, "KATA_TRANSCRIPT_AGENT=other\0KATA_TRANSCRIPT_SESSION_ID=wrong\0");
     for (const option of [`--env0-from='${file}'`, `--env0-from '${file}'`]) {
       const input = `KATA_TRANSCRIPT_AGENT=omp KATA_TRANSCRIPT_SESSION_ID=child-uuid KATA_CLOSE_TRANSCRIPT_ENABLED=true env ${option} kata close ab12`;
-      const command = transcriptCommand(nodePlatform.path, input, "kata", [], own);
+      const command = shell.withTranscript(input, own);
       const out = spawnSync(["/bin/bash", "-c", command], { env: { HOME: dir, PATH: dir }, stderr: "pipe" });
       expect(out.exitCode, out.stderr.toString()).toBe(0);
       expect(out.stdout.toString().trim(), option).toBe("omp/child-uuid");
@@ -246,32 +248,32 @@ test("transcript assignments account for env clearing and unsetting in order", (
     const envTool = prefix.includes("--unset=") ? unsetEnv ?? undefined : undefined;
     if (prefix.includes("--unset=") && !envTool) continue;
     const input = `${prefix} kata close ab12`;
-    expect(execute(transcriptCommand(nodePlatform.path, input, "kata", [], own), {}, envTool), input).toEqual(["omp/child-uuid/true close ab12"]);
-    expect(execute(delegateCommand(nodePlatform.path, input, "kata", [], "tm-1", undefined, own), {}, envTool), input).toEqual(["omp/child-uuid/true --teammate tm-1 close ab12"]);
+    expect(execute(shell.withTranscript(input, own), {}, envTool), input).toEqual(["omp/child-uuid/true close ab12"]);
+    expect(execute(shell.delegate(input, "tm-1", undefined, own), {}, envTool), input).toEqual(["omp/child-uuid/true --teammate tm-1 close ab12"]);
   }
   const restored = `${assignments} env -i PATH="$PATH" ${assignments} kata close ab12`;
-  expect(transcriptCommand(nodePlatform.path, restored, "kata", [], own)).toBe(restored);
+  expect(shell.withTranscript(restored, own)).toBe(restored);
 });
 
 test("a delegate's own session prefixes only its close", () => {
-  const rewritten = delegateCommand(nodePlatform.path, "kata close ab12 --done && kata show ab12", "kata", [], "tm-1", undefined, own);
+  const rewritten = shell.delegate("kata close ab12 --done && kata show ab12", "tm-1", undefined, own);
   expect(execute(rewritten)).toEqual(["omp/child-uuid/true --teammate tm-1 close ab12 --done", "// --teammate tm-1 show ab12"]);
-  expect(execute(delegateCommand(nodePlatform.path, "kata close ab12 --done", "kata", [], "tm-1"))).toEqual(["// --teammate tm-1 close ab12 --done"]);
+  expect(execute(shell.delegate("kata close ab12 --done", "tm-1"))).toEqual(["// --teammate tm-1 close ab12 --done"]);
 });
 test("a delegate whose own session is unknown switches recording off for its close only", () => {
-  const rewritten = delegateCommand(nodePlatform.path, "kata close ab12 --done && kata show ab12", "kata", [], "tm-1", undefined, { env: { get: () => undefined }, agent: "omp", id: undefined });
+  const rewritten = shell.delegate("kata close ab12 --done && kata show ab12", "tm-1", undefined, { env: { get: () => undefined }, agent: "omp", id: undefined });
   expect(execute(rewritten, { KATA_TRANSCRIPT_AGENT: "lead", KATA_TRANSCRIPT_SESSION_ID: "lead-uuid" })).toEqual(["lead/lead-uuid/false --teammate tm-1 close ab12 --done", "lead/lead-uuid/ --teammate tm-1 show ab12"]);
 });
 test("a delegate's close still runs after a skipped prefix word, or through an executable variable", () => {
   for (const prefix of ["env -u FOO", 'env -iu FOO PATH="$PATH"', 'env -iC /tmp PATH="$PATH"', 'env -i PATH="$PATH"', "env -C /tmp --", "exec -a name", "time -p", "nohup", ...(Bun.which("timeout") ? ["timeout -s TERM -k 1 30"] : []), "time nohup"]) {
     const input = `${prefix} kata close ab12`;
-    expect(execute(delegateCommand(nodePlatform.path, input, "kata", [], "tm-1", undefined, own)), input).toEqual(["omp/child-uuid/true --teammate tm-1 close ab12"]);
+    expect(execute(shell.delegate(input, "tm-1", undefined, own)), input).toEqual(["omp/child-uuid/true --teammate tm-1 close ab12"]);
   }
-  expect(execute(delegateCommand(nodePlatform.path, 'command -p "$KATA_BIN" close ab12', "kata", ["KATA_BIN"], "tm-1", undefined, own))).toEqual(["omp/child-uuid/true --teammate tm-1 close ab12"]);
+  expect(execute(withBin.delegate('command -p "$KATA_BIN" close ab12', "tm-1", undefined, own))).toEqual(["omp/child-uuid/true --teammate tm-1 close ab12"]);
   for (const input of ["command kata close ab12", "time kata close ab12", "KATA_X=1 kata close ab12"]) {
-    expect(execute(delegateCommand(nodePlatform.path, input, "kata", [], "tm-1", undefined, own))).toEqual(["omp/child-uuid/true --teammate tm-1 close ab12"]);
+    expect(execute(shell.delegate(input, "tm-1", undefined, own))).toEqual(["omp/child-uuid/true --teammate tm-1 close ab12"]);
   }
-  expect(execute(delegateCommand(nodePlatform.path, '"$KATA_BIN" close ab12', "kata", ["KATA_BIN"], "tm-1", undefined, own))).toEqual(["omp/child-uuid/true --teammate tm-1 close ab12"]);
+  expect(execute(withBin.delegate('"$KATA_BIN" close ab12', "tm-1", undefined, own))).toEqual(["omp/child-uuid/true --teammate tm-1 close ab12"]);
 });
 
 
@@ -280,7 +282,7 @@ test("a claim behind a prefix is seen, and proven only where its success decides
     ["nohup kata claim abcd &", false], ["nohup kata claim abcd", true], ["timeout 30 kata claim abcd && true", true],
     ["env -u FOO nohup kata claim abcd; true", false], ["exec kata claim abcd | tee log", false],
   ] as const) {
-    const claims = coreCommands(nodePlatform.path, command).filter(c => shellOptions(c.words).args[0] === "claim");
+    const claims = shell.commands(command).filter(c => shellOptions(c.words).args[0] === "claim");
     expect(claims.map(c => shellOptions(c.words).args), command).toEqual([["claim", "abcd"]]);
     expect(claims[0].proven, command).toBe(proven);
   }
@@ -307,49 +309,49 @@ test("claim positions prove success only through a top-level && suffix", () => {
     ["kata claim y && cat <<EOF\nx\ntrue", false], ["kata claim y && cat <<-EOF\n\tx\n\tEOF\ntrue", false],
     ["for x in a; do kata claim abcd; done", false], ["if true; then if true; then echo x; fi; kata claim abcd; fi", false], ["! kata claim abcd", false],
   ] as const) {
-    const claims = coreCommands(nodePlatform.path, command).filter(c => shellOptions(c.words).args[0] === "claim");
+    const claims = shell.commands(command).filter(c => shellOptions(c.words).args[0] === "claim");
     expect(claims.length, command).toBeGreaterThan(0);
     expect(claims.every(c => c.proven), command).toBe(proven);
   }
-  expect(coreCommands(nodePlatform.path, "kata claim abcd && (( $(kata show abcd) + 1 ))").map(c => c.proven)).toEqual([true, false]);
+  expect(shell.commands("kata claim abcd && (( $(kata show abcd) + 1 ))").map(c => c.proven)).toEqual([true, false]);
 });
 
 test("arithmetic, substitutions and CRLF keep executable commands visible", () => {
   for (const command of ["(( x << 1 ))\nkata claim abcd", "for (( i = 1; i < 9; i <<= 1 )); do echo x; done\nkata claim abcd", "echo x\r\nkata claim abcd"]) {
-    expect(coreCommands(nodePlatform.path, command).map(c => shellOptions(c.words).args)).toEqual([["claim", "abcd"]]);
+    expect(shell.commands(command).map(c => shellOptions(c.words).args)).toEqual([["claim", "abcd"]]);
   }
 
   const input = "(( $(kata claim abcd >/dev/null; printf 1) ))";
-  const invocations = coreCommands(nodePlatform.path, input);
+  const invocations = shell.commands(input);
   expect(invocations.map(c => shellOptions(c.words).args[0])).toEqual(["claim"]);
-  expect(delegateCommand(nodePlatform.path, input, "kata", [], "worker")).toContain("kata --teammate 'worker' claim abcd");
-  expect(() => delegateCommand(nodePlatform.path, "(( $(kata --as other claim abcd; printf 1) ))", "kata", [], "worker")).toThrow("--as");
-  expect(transcriptCommand(nodePlatform.path, "(( $(kata close abcd; printf 1) ))", "kata", [], own)).toContain("KATA_TRANSCRIPT_SESSION_ID='child-uuid'");
+  expect(shell.delegate(input, "worker")).toContain("kata --teammate 'worker' claim abcd");
+  expect(() => shell.delegate("(( $(kata --as other claim abcd; printf 1) ))", "worker")).toThrow("--as");
+  expect(shell.withTranscript("(( $(kata close abcd; printf 1) ))", own)).toContain("KATA_TRANSCRIPT_SESSION_ID='child-uuid'");
   const heredoc = "(( $(cat <<EOF\nkata claim hidden\nEOF\n) ))\nkata claim abcd";
-  expect(coreCommands(nodePlatform.path, heredoc).map(c => shellOptions(c.words).args)).toEqual([["claim", "abcd"]]);
-  expect(delegateCommand(nodePlatform.path, heredoc, "kata", [], "worker")).toContain("\nkata claim hidden\n");
-  expect(coreCommands(nodePlatform.path, "(( (x << 2) ))\nkata claim abcd")).toHaveLength(1);
+  expect(shell.commands(heredoc).map(c => shellOptions(c.words).args)).toEqual([["claim", "abcd"]]);
+  expect(shell.delegate(heredoc, "worker")).toContain("\nkata claim hidden\n");
+  expect(shell.commands("(( (x << 2) ))\nkata claim abcd")).toHaveLength(1);
   const command = "(( $(printf %s $((1 << 1))) ))\nkata claim abcd && kata claim efgh";
-  expect(coreCommands(nodePlatform.path, command).map(c => shellOptions(c.words).args)).toEqual([["claim", "abcd"], ["claim", "efgh"]]);
-  expect(delegateCommand(nodePlatform.path, command, "kata", [], "worker").match(/--teammate 'worker'/g)).toHaveLength(2);
+  expect(shell.commands(command).map(c => shellOptions(c.words).args)).toEqual([["claim", "abcd"], ["claim", "efgh"]]);
+  expect(shell.delegate(command, "worker").match(/--teammate 'worker'/g)).toHaveLength(2);
 });
 
 test("ANSI-C quoted text cannot introduce a shell command", () => {
   const command = String.raw`echo $'\'; kata claim abcd'`;
   expect(execute(command)).toEqual(["'; kata claim abcd"]);
-  expect(coreCommands(nodePlatform.path, command)).toEqual([]);
+  expect(shell.commands(command)).toEqual([]);
 });
 
 
 test("backtick substitutions remain visible to command rewriting", () => {
   for (const command of ["echo `true; kata claim abcd `", "x=`true; kata claim abcd `"]) {
-    const found = coreCommands(nodePlatform.path, command);
+    const found = shell.commands(command);
     expect(found.map(c => shellOptions(c.words).args[0])).toEqual(["claim"]);
-    expect(delegateCommand(nodePlatform.path, command, "kata", [], "worker")).toContain("kata --teammate 'worker' claim abcd");
+    expect(shell.delegate(command, "worker")).toContain("kata --teammate 'worker' claim abcd");
   }
-  expect(coreCommands(nodePlatform.path, "echo '`kata claim abcd`'")).toEqual([]);
+  expect(shell.commands("echo '`kata claim abcd`'")).toEqual([]);
   const command = "(( `cat <<EOF\nkata claim hidden\nEOF\nprintf 1` ))\nkata claim abcd";
-  expect(coreCommands(nodePlatform.path, command).map(c => shellOptions(c.words).args)).toEqual([["claim", "abcd"]]);
+  expect(shell.commands(command).map(c => shellOptions(c.words).args)).toEqual([["claim", "abcd"]]);
 });
 
 test.skipIf(!process.env.KATA_TEST_EXECUTABLE)("typed Kata command options are understood by the shell parser", () => {
@@ -374,7 +376,7 @@ test("Kata issue operands respect flags and command arity", () => {
     ["kata label add m7x2 beef", ["m7x2"]],
     ["kata edit n7x2 --parent p7x2,r7x2", ["p7x2", "r7x2", "n7x2"]],
   ] as const) {
-    expect(callRefs(coreCommands(nodePlatform.path, command)[0].words), command).toEqual([...refs]);
+    expect(callRefs(shell.commands(command)[0].words), command).toEqual([...refs]);
   }
 });
 
@@ -384,28 +386,28 @@ test("lone Kata output excludes shell control and active substitutions", () => {
 });
 
 test("a word continues across command substitutions, and an identity assignment inside it is still refused", () => {
-  const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  const delegate = (command: string) => shell.delegate(command, "tm-1");
   const refused = ["KATA_AUTHOR=$(echo b)x kata close a", "KATA_AUTHOR=a`echo b`c kata close a", "KATA_AUTHOR=$(echo b)$(echo c) kata close a", "KATA_AUTHOR=$(echo b)$(echo c); kata claim a", "env KATA_AUTHOR=x$(echo b)y kata close a", "FOO=$((1)) KATA_AUTHOR=boss kata close a", "KATA_AUTHOR=$(echo b)x\nkata list"];
   for (const command of refused) expect(() => delegate(command), command).toThrow("the plugin sets your identity");
   for (const command of ["FOO=$(echo b)x kata close a", "n=$((1)) kata claim a", "echo KATA_AUTHOR=$(echo b)x; kata list"]) expect(() => delegate(command), command).not.toThrow();
   const lead = { env: { get: () => undefined }, agent: "omp", id: "s1" };
   for (const command of ["n=$((1)) kata close a", "KATA_AUTHOR=$(echo b)x kata close a"]) {
-    expect(coreCommands(nodePlatform.path, command).map(c => c.words[0].value), command).toEqual(["close"]);
-    expect(transcriptCommand(nodePlatform.path, command, "kata", [], lead), command).toContain("KATA_TRANSCRIPT_SESSION_ID");
+    expect(shell.commands(command).map(c => c.words[0].value), command).toEqual(["close"]);
+    expect(shell.withTranscript(command, lead), command).toContain("KATA_TRANSCRIPT_SESSION_ID");
   }
-  expect(coreCommands(nodePlatform.path, "n=$((1)) kata claim a").map(c => c.words.map(w => w.value))).toEqual([["claim", "a"]]);
+  expect(shell.commands("n=$((1)) kata claim a").map(c => c.words.map(w => w.value))).toEqual([["claim", "a"]]);
 });
 
 test("a substitution inside a word still yields its commands as nested segments, and the word keeps its text", () => {
   const segments = commandSegments("x=a$(kata show q)b$(echo `kata list`) kata claim a");
   expect(segments.filter(s => !s.depth).flatMap(s => s.words.map(w => w.value))).toEqual(["x=a$(kata show q)b$(echo `kata list`)", "kata", "claim", "a"]);
-  expect(coreCommands(nodePlatform.path, "x=a$(kata show q)b kata claim a").map(c => [c.words[0].value, c.proven])).toEqual([["claim", true], ["show", false]]);
+  expect(shell.commands("x=a$(kata show q)b kata claim a").map(c => [c.words[0].value, c.proven])).toEqual([["claim", true], ["show", false]]);
   // A substitution does not make the command after `||` proven.
-  expect(coreCommands(nodePlatform.path, "echo $(x) || kata claim a")[0].proven).toBe(false);
+  expect(shell.commands("echo $(x) || kata claim a")[0].proven).toBe(false);
 });
 
 test("a cd reaches only the commands that run in the same shell after it", () => {
-  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  const dirs = (command: string) => shell.commands(command, "/base").map(c => c.dir);
   expect(dirs("cd sub | cat; kata claim a")).toEqual(["/base"]);
   expect(dirs("cat | cd sub; kata claim a")).toEqual(["/base"]);
   expect(dirs("cd sub |& cat; kata claim a")).toEqual(["/base"]);
@@ -414,13 +416,13 @@ test("a cd reaches only the commands that run in the same shell after it", () =>
   expect(dirs("(cd sub); (kata claim a)")).toEqual(["/base"]);
   expect(dirs("echo $(cd sub) $(kata claim a)")).toEqual(["/base"]);
   expect(dirs("(cd a && make) && (cd b; kata claim x)")).toEqual(["/base/b"]);
-  expect(coreCommands(nodePlatform.path, "(cd a && make) && (cd b; kata claim x)").map(c => c.dir)).toEqual(["b"]);
+  expect(shell.commands("(cd a && make) && (cd b; kata claim x)").map(c => c.dir)).toEqual(["b"]);
   for (const option of ["-P", "-L", "--", "-P --"]) expect(dirs(`cd ${option} sub && kata claim a`), option).toEqual(["/base/sub"]);
   expect(dirs("cd /abs && kata claim a")).toEqual(["/abs"]);
 });
 
 test("cd -, a bare cd, pushd and popd leave the folder unknown until an absolute cd", () => {
-  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  const dirs = (command: string) => shell.commands(command, "/base").map(c => c.dir);
   for (const move of ["cd -", "cd", "pushd sub", "popd"]) expect(dirs(`${move} && kata claim a`), move).toEqual([null]);
   expect(dirs("cd - && cd sub && kata claim a")).toEqual([null]);
   expect(dirs("cd - && cd /abs && kata claim a")).toEqual(["/abs"]);
@@ -429,24 +431,24 @@ test("cd -, a bare cd, pushd and popd leave the folder unknown until an absolute
 });
 
 test("a case pattern's closing parenthesis does not end the substitution around it", () => {
-  const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  const delegate = (command: string) => shell.delegate(command, "tm-1");
   const command = "echo $(case x in a) kata close y;; esac)";
-  expect(coreCommands(nodePlatform.path, command).map(c => c.words.map(w => w.value))).toEqual([["close", "y"]]);
+  expect(shell.commands(command).map(c => c.words.map(w => w.value))).toEqual([["close", "y"]]);
   expect(() => delegate("echo $(case x in a) KATA_AUTHOR=b kata close y;; esac)")).toThrow("the plugin sets your identity");
   expect(() => delegate("echo $(case x in (a|b) kata list;; c) true;; esac) && KATA_AUTHOR=b kata close y")).toThrow("the plugin sets your identity");
-  expect(coreCommands(nodePlatform.path, "case x in a) kata list;; esac; kata close y").map(c => c.words[0].value)).toEqual(["list", "close"]);
+  expect(shell.commands("case x in a) kata list;; esac; kata close y").map(c => c.words[0].value)).toEqual(["list", "close"]);
   expect(commandSegments("echo $(case x in a) true;; esac) done").filter(s => !s.depth).flatMap(s => s.words.map(w => w.value))).toEqual(["echo", "$(case x in a) true;; esac)", "done"]);
 });
 
 test("a cd the plugin cannot read from the text leaves the folder unknown", () => {
-  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  const dirs = (command: string) => shell.commands(command, "/base").map(c => c.dir);
   for (const move of ['cd "$REPO"', "cd $(git rev-parse --show-toplevel)", "cd `pwd`", "cd a || cd b", "cd a || true", "false || cd a", "cd -- -"]) expect(dirs(`${move}; kata claim a`), move).toEqual([null]);
   expect(dirs("for d in a b; do cd $d; done; kata claim a")).toEqual([null]);
   expect(dirs("cd a && make || true; kata claim a")).toEqual(["/base/a"]);
 });
 
 test("a cd in a list or brace group that runs in the background or a pipeline does not move later calls", () => {
-  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  const dirs = (command: string) => shell.commands(command, "/base").map(c => c.dir);
   expect(dirs("cd a && make & kata claim x")).toEqual(["/base"]);
   expect(dirs("cd a && kata claim x & kata claim y")).toEqual(["/base/a", "/base"]);
   expect(dirs("{ cd a; } | cat; kata claim x")).toEqual(["/base"]);
@@ -464,20 +466,20 @@ test("a 50 KB adversarial command lexes in linear time", () => {
   for (const input of inputs) {
     const start = performance.now();
     commandSegments(input);
-    coreCommands(nodePlatform.path, `${input}\nkata claim x`);
+    shell.commands(`${input}\nkata claim x`);
     expect(performance.now() - start, input.slice(0, 6)).toBeLessThan(200);
   }
 });
 
 test("a substitution in a case pattern is a command, and esac in pattern position closes the case", () => {
-  const verbs = (command: string) => coreCommands(nodePlatform.path, command).map(c => c.words.map(w => w.value));
+  const verbs = (command: string) => shell.commands(command).map(c => c.words.map(w => w.value));
   expect(verbs("case x in $(kata close y)) ;; esac")).toEqual([["close", "y"]]);
   expect(verbs("case x in (a|$(kata close y))) ;; esac")).toEqual([["close", "y"]]);
   expect(verbs("case x in esac; echo $(kata close y)")).toEqual([["close", "y"]]);
 });
 
 test("a brace group inside a backgrounded and-or list does not move the folder", () => {
-  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  const dirs = (command: string) => shell.commands(command, "/base").map(c => c.dir);
   expect(dirs("{ cd a; } && make & kata claim x")).toEqual(["/base"]);
   expect(dirs("cd a && { make; } & kata claim x")).toEqual(["/base"]);
   expect(dirs("{ cd a; } && true & kata claim x")).toEqual(["/base"]);
@@ -485,7 +487,7 @@ test("a brace group inside a backgrounded and-or list does not move the folder",
 });
 
 test("a cd whose failure ends the shell keeps its folder", () => {
-  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  const dirs = (command: string) => shell.commands(command, "/base").map(c => c.dir);
   expect(dirs("cd a || exit 1; kata claim x")).toEqual(["/base/a"]);
   expect(dirs("cd a || return 1\nkata claim x")).toEqual(["/base/a"]);
   expect(dirs("cd a || { echo no >&2; exit 1; }; kata claim x")).toEqual(["/base/a"]);
@@ -494,7 +496,7 @@ test("a cd whose failure ends the shell keeps its folder", () => {
 });
 
 test("a cd after && or || is not certain once its list ends", () => {
-  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  const dirs = (command: string) => shell.commands(command, "/base").map(c => c.dir);
   expect(dirs("[ -d a ] && cd a; kata claim y")).toEqual([null]);
   expect(dirs("test -d x && cd x\nkata claim y")).toEqual([null]);
   expect(dirs("[ -d a ] && cd a && kata claim y")).toEqual(["/base/a"]);
@@ -506,12 +508,12 @@ test("a cd after && or || is not certain once its list ends", () => {
 });
 
 test("a cd operand with a glob character leaves the folder unknown", () => {
-  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  const dirs = (command: string) => shell.commands(command, "/base").map(c => c.dir);
   for (const operand of ["a*", "a?", "a[0-9]", "*"]) expect(dirs(`cd ${operand}; kata claim x`), operand).toEqual([null]);
 });
 
 test("a cd inside a brace group chained after && keeps its folder until the group's list ends", () => {
-  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  const dirs = (command: string) => shell.commands(command, "/base").map(c => c.dir);
   expect(dirs("x && { cd a; kata claim kp#abcd; }")).toEqual(["/base/a"]);
   expect(dirs("x && {\n cd a\n kata claim kp#abcd\n}")).toEqual(["/base/a"]);
   expect(dirs("test -d a && { cd a; kata claim kp#abcd; kata comment kp#abcd -m hi; }")).toEqual(["/base/a", "/base/a"]);
@@ -523,13 +525,13 @@ test("a cd inside a brace group chained after && keeps its folder until the grou
 });
 
 test("a brace group is not a cd for the && rule, and a group's cd stays conditional once its list ends", () => {
-  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/w").map(c => c.dir);
+  const dirs = (command: string) => shell.commands(command, "/w").map(c => c.dir);
   expect(dirs("cd a && { make; } && cd b; kata claim kp#abcd")).toEqual([null]);
   expect(dirs("test -d a && { cd a; make; }; kata claim kp#abcd")).toEqual([null]);
 });
 
 test("a piped brace group ending in & keeps the call folder, and a || after a pending conditional cd leaves the folder unknown", () => {
-  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/w").map(c => c.dir);
+  const dirs = (command: string) => shell.commands(command, "/w").map(c => c.dir);
   expect(dirs("cd a && make | { cat; } & kata claim kp#abcd")).toEqual(["/w"]);
   expect(dirs("make && cd a && make || kata claim kp#abcd")).toEqual([null]);
   expect(dirs("make && { cd a; } && make || kata claim kp#abcd")).toEqual([null]);
@@ -537,7 +539,7 @@ test("a piped brace group ending in & keeps the call folder, and a || after a pe
 });
 
 test("a substitution inside a double-quoted string is lexed like an unquoted one", () => {
-  const args = (command: string) => coreCommands(nodePlatform.path, command).map(c => shellOptions(c.words).args);
+  const args = (command: string) => shell.commands(command).map(c => shellOptions(c.words).args);
   expect(args('echo "$(kata close x)"')).toEqual([["close", "x"]]);
   expect(args('REF="$(kata create t --json | jq -r .issue.short_id)"')).toEqual([["create", "t"]]);
   expect(args('echo "$t: $(kata show $t --agent | head -1) done"')).toEqual([["show", "$t"]]);
@@ -552,12 +554,12 @@ test("a substitution inside a double-quoted string is lexed like an unquoted one
   // The quoted word keeps its text, and the calls outside the substitution keep their proof and folder.
   const outer = 'kata comment a --body "x; $(date) | y" && kata claim b';
   expect(commandSegments(outer).filter(s => !s.depth).flatMap(s => s.words.map(w => w.value))).toEqual(["kata", "comment", "a", "--body", "x; $(date) | y", "kata", "claim", "b"]);
-  expect(coreCommands(nodePlatform.path, outer).map(c => [c.words[0].value, c.proven])).toEqual([["comment", true], ["claim", true]]);
-  expect(coreCommands(nodePlatform.path, 'echo "$(kata claim a)" && true')[0].proven).toBe(false);
-  expect(coreCommands(nodePlatform.path, 'echo "$(cd sub)"; kata claim a', "kata", [], "/base").map(c => c.dir)).toEqual(["/base"]);
+  expect(shell.commands(outer).map(c => [c.words[0].value, c.proven])).toEqual([["comment", true], ["claim", true]]);
+  expect(shell.commands('echo "$(kata claim a)" && true')[0].proven).toBe(false);
+  expect(shell.commands('echo "$(cd sub)"; kata claim a', "/base").map(c => c.dir)).toEqual(["/base"]);
 
   // A delegate's call there is pinned to its teammate and refused like any other; a lead's close gets its pair.
-  const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  const delegate = (command: string) => shell.delegate(command, "tm-1");
   expect(delegate('echo "$(kata close x)"')).toBe(`echo "$(kata --teammate 'tm-1' close x)"`);
   expect(delegate('REF="$(kata create t --json | jq -r .issue.short_id)"')).toBe(`REF="$(kata --teammate 'tm-1' create t --json | jq -r .issue.short_id)"`);
   expect(delegate('kata inbox --for "$(kata whoami)"')).toBe(`kata --teammate 'tm-1' inbox --for "$(kata --teammate 'tm-1' whoami)"`);
@@ -565,7 +567,7 @@ test("a substitution inside a double-quoted string is lexed like an unquoted one
   expect(execute(delegate('echo "got: `kata close x`"'))).toEqual(["got: // --teammate tm-1 close x"]);
   expect(() => delegate('echo "$(kata show x --as boss)"')).toThrow("--as");
   expect(() => delegate('echo "$(KATA_AUTHOR=boss kata close x)"')).toThrow("the plugin sets your identity");
-  expect(execute(transcriptCommand(nodePlatform.path, 'out="$(kata close x)"; echo "$out"', "kata", [], own))).toEqual(["omp/child-uuid/true close x"]);
+  expect(execute(shell.withTranscript('out="$(kata close x)"; echo "$out"', own))).toEqual(["omp/child-uuid/true close x"]);
 
   // A quoted here-string runs its substitution too, and is the command's input once it is whole.
   expect(args('read -r ref <<< "$(kata create t --json | jq -r .issue.short_id)"')).toEqual([["create", "t"]]);

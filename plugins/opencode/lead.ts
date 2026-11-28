@@ -207,7 +207,7 @@ export function createLead(deps: LeadDeps): Lead {
 		},
 		delegatePlan: sessionID => plannerOf(core.delegate(sessionID), contextOf(sessionID, true), sessionID),
 		checkSpawn: (call, text) => core.todo.batch(ctx, async job => { await core.delegates.check([text], call, undefined, job); }),
-		learn: (input, content, isError) => core.tools.learn(ctx, { toolName: "bash", input, content, isError }),
+		learn: (input, content, isError) => core.tools.learn(ctx, { toolName: "shell", input, content, isError }),
 		guard: (sessionID, call) => core.tools.guard(contextOf(sessionID, sessionID !== id), call),
 		releaseSpawn: call => core.delegates.release(call),
 		began: (sessionID, spawn) => core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn }, NO_JOB),
