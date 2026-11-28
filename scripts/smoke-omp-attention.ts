@@ -3,11 +3,11 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { cleanEnv, kataProject, scratchRoot, syntheticHome, teardown, waitFor } from "./smoke-lib";
+import { cleanEnv, FOREIGN_AGENT_ENV, kataProject, scratchRoot, syntheticHome, teardown, waitFor } from "./smoke-lib";
 import { linesIn } from "./smoke-records";
 const repo = path.resolve(import.meta.dirname, ".."), scratch = scratchRoot("omp-attention-");
 const pi = process.env.PI_BIN || path.join(repo, "node_modules/.bin/pi"), omp = process.env.OMP_BIN || "omp";
-const env = { ...cleanEnv(/^(CODEX_HOME|CLAUDE_CONFIG_DIR|OMP_AGENT_DIR)$/), ...syntheticHome(scratch), KATA_HOME: path.join(scratch, "kata"), KATA_AUTHOR: "probe", PI_CODING_AGENT_DIR: path.join(scratch, "agent") };
+const env = { ...cleanEnv(FOREIGN_AGENT_ENV), ...syntheticHome(scratch), KATA_HOME: path.join(scratch, "kata"), KATA_AUTHOR: "probe", PI_CODING_AGENT_DIR: path.join(scratch, "agent") };
 const work = path.join(scratch, "repo"); mkdirSync(work); mkdirSync(env.PI_CODING_AGENT_DIR);
 const project = kataProject(env, work, "session-probe"), kata = project.kata;
 function run(file: string, args: string[], extra = {}) {

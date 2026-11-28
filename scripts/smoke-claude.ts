@@ -14,7 +14,6 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { ownComment } from "../core/delegates";
-import { sessionParentKeys } from "../core/model";
 import {
 	cleanEnv,
 	closeCount,
@@ -22,9 +21,9 @@ import {
 	closeEvidence,
 	closeTranscript,
 	closingTeammate,
+	delegateKeys,
 	eventsOf,
 	kataProject,
-	labelled,
 	lastLines,
 	option,
 	report,
@@ -38,7 +37,7 @@ import {
 	type Issue
 } from "./smoke-lib";
 
-const CLAUDE = sessionParentKeys("claude");
+const CLAUDE = delegateKeys("claude");
 
 const root = path.resolve(import.meta.dirname, "..");
 const model = option("--model") ?? "haiku";
@@ -77,7 +76,7 @@ const prompt = [
 function checks(issues: Issue[], exit: { code: number | null; output: string }): Check[] {
 	const parents = issues.filter(i => i.metadata[CLAUDE.auto] === true);
 	const parent = parents[0];
-	const tasks = issues.filter(i => i !== parent && !i.metadata["claude.mission"]);
+	const tasks = issues.filter(i => i !== parent && !i.metadata[CLAUDE.mission]);
 	const write = tasks.find(i => i.title.includes(WRITE)),
 		verify = tasks.find(i => i.title.includes(VERIFY)),
 		shell = tasks.find(i => i.title.includes(SHELL));
@@ -117,12 +116,12 @@ function checks(issues: Issue[], exit: { code: number | null; output: string }):
 		},
 		{
 			name: `"${VERIFY}" was returned to the lead: no subagent id left on it`,
-			ok: !!verify && verify.metadata["claude.subagent_id"] === undefined,
+			ok: !!verify && verify.metadata[CLAUDE.subagent] === undefined,
 			detail: JSON.stringify(verify?.metadata)
 		},
 		{
 			name: "no task was handed back for review",
-			ok: !tasks.some(labelled),
+			ok: tasks.every(i => !i.events.some(e => JSON.stringify(e.payload).includes("needs-review"))),
 			detail: JSON.stringify(tasks.map(i => [i.ref, i.events.map(e => e.type)]))
 		},
 		{

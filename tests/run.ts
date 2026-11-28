@@ -1,7 +1,7 @@
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { assertIsolated, assertUnchanged, snapshot } from "./isolation";
+import { assertIsolated, assertUnchanged, ROOT_MARKER, ROOT_PREFIX, snapshot } from "./isolation";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 
 // The adapter suites load the vendored copies in plugins/*, not core/: refuse to test a stale copy.
@@ -12,10 +12,9 @@ if (!binary || !path.isAbsolute(binary)) {
   process.exit(1);
 }
 
-const MARKER = ".omp-kata-test", ROOT_PREFIX = "omp-kata-tests-";
 const root = mkdtempSync(path.join(os.tmpdir(), ROOT_PREFIX));
 // The runner's pid tells a later run whether this root's runner is still alive.
-writeFileSync(path.join(root, MARKER), `throwaway\npid=${process.pid}\n`);
+writeFileSync(path.join(root, ROOT_MARKER), `throwaway\npid=${process.pid}\n`);
 const env: NodeJS.ProcessEnv & { KATA_TEST_ROOT: string; KATA_HOME: string } = { ...process.env, KATA_TEST_ROOT: root, KATA_HOME: path.join(root, "home") };
 mkdirSync(env.KATA_HOME);
 // Every `kata` a test or the plugin under test runs from PATH is the binary under test, whatever `kata` the caller's PATH has.
@@ -56,7 +55,7 @@ async function stopDaemons(dir: string): Promise<number> {
 // markers carried a pid counts once the root is an hour old, so a run of an older checkout is left alone.
 function abandoned(dir: string): boolean {
   try {
-    const pid = /^pid=(\d+)$/m.exec(readFileSync(path.join(dir, MARKER), "utf8"))?.[1];
+    const pid = /^pid=(\d+)$/m.exec(readFileSync(path.join(dir, ROOT_MARKER), "utf8"))?.[1];
     return pid ? !alive(Number(pid)) : Date.now() - statSync(dir).mtimeMs > 3_600_000;
   } catch { return false; }
 }

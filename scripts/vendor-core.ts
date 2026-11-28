@@ -53,6 +53,7 @@ for (const target of targets) {
 	if (!check) mkdirSync(dir, { recursive: true });
 	for (const name of modules) {
 		const copy = path.join(dir, name);
+		if (existsSync(copy) && !readFileSync(copy, "utf8").startsWith(GENERATED)) throw new Error(`${target.dir}/${name} is hand-written and shares its name with core/${name}; rename one of them.`);
 		const wanted = marker(name) + readFileSync(path.join(coreDir, name), "utf8");
 		if (!check) writeFileSync(copy, wanted);
 		else if (!existsSync(copy) || readFileSync(copy, "utf8") !== wanted) throw new Error(`${target.dir}/${name} is stale; run bun run build:plugins.`);

@@ -11,13 +11,13 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ownComment } from "../core/delegates";
-import { META, parseAssignment, sessionParentKeys } from "../core/model";
+import { isMission, META, parseAssignment } from "../core/model";
 import { shortIdOf } from "../core/refs";
-import { closeCount, closeEvent, closeEvidence, closeTranscript, closingTeammate, eventsOf, labelled, waitFor, type Check, type Issue } from "./smoke-lib";
-import type { SmokeContext, SmokeTurn } from "./smoke-provider";
+import { closeCount, closeEvent, closeEvidence, closeTranscript, closingTeammate, delegateKeys, eventsOf, labelled, NOTIFY_PREFIX, waitFor, type Check, type Issue } from "./smoke-lib";
+import type { SmokeBlock, SmokeContext, SmokeTurn } from "./smoke-provider";
 import { SMOKE_ENV } from "./smoke-records";
 
-const OMP = sessionParentKeys("omp");
+const OMP = delegateKeys("omp");
 
 type TurnContext = SmokeContext & {
 	prompts(): Prompt[];
@@ -49,6 +49,8 @@ export type Session = {
 	restart(saved: string): Promise<void>;
 	/** Runs kata against the throwaway store, from outside omp. */
 	kata(args: string[], env?: NodeJS.ProcessEnv): string;
+	/** Every issue of the throwaway project with its events. */
+	issues(): Promise<Issue[]>;
 	requests(): Request[];
 	tools(): ToolUse[];
 };
@@ -101,10 +103,10 @@ const workerRole = (n: number, prompts: Prompt[]) => {
 };
 const vars = (): Record<string, string> => JSON.parse(process.env[SMOKE_ENV.vars] ?? "{}");
 const lastRef = (ctx: TurnContext, pattern: RegExp) => ctx.texts.join("\n").match(pattern)?.[0];
-const notified = (i?: Issue) => Object.keys(i?.metadata ?? {}).some(key => key.startsWith("notify."));
+const notified = (i?: Issue) => Object.keys(i?.metadata ?? {}).some(key => key.startsWith(NOTIFY_PREFIX));
 // Old inbox copies remain in the transcript; only the newest inbox update is current.
 const latestInbox = (request?: Request) => (request?.messages ?? []).filter(m => m.role === "developer" && (m.text.includes("<kata_inbox>") || m.text.includes("Kata inbox is now empty"))).at(-1)?.text ?? "";
-const returnedToLead = (i?: Issue) => !!i?.metadata[OMP.session] && i.metadata["omp.status"] === "completed" && !i.metadata["omp.subagent_id"];
+const returnedToLead = (i?: Issue) => !!i?.metadata[OMP.session] && i.metadata[OMP.status] === "completed" && !i.metadata[OMP.subagent];
 
 const TEST = "bun smoke scenario ran";
 const evidence = `test:${TEST}`;
@@ -112,33 +114,37 @@ const recorded = { type: "test", command: TEST };
 const message = "Verified the smoke scenario by running it end to end against a real omp and a real Kata daemon.";
 
 export const PROJECT = "omp-smoke";
+const qual = (id: string) => `${PROJECT}#${id}`;
+const closeCommand = (ref: string, proof = `--evidence '${evidence}'`) => `kata close ${ref} --done --message '${message}' ${proof}`;
+/** A delegate's scripted turn for the Kata issue its assignment names; it answers text when the prompt names none. */
+const withAssignment = (turn: (ref: string, ctx: TurnContext) => SmokeBlock[]): Turn => ctx => {
+	const ref = parseAssignment(ctx.system)?.ref;
+	return ref ? turn(ref, ctx) : ["No Kata binding in system prompt."];
+};
+const closeAssigned = withAssignment(ref => [{ tool: "bash", args: { command: closeCommand(ref) } }]);
 // A plan task is mirrored into Kata after omp's own todo call returns, and that mirror needs the omp process's event loop,
 // so a scripted turn never waits for it itself. It hands omp's bash tool a bun script instead: the script polls `kata list`
 // until the plan task's child issue exists, then runs `run` with `ref` (qualified) and `kata(...)` in scope.
-const onChild = (title: string, run: string) => `bun -e '${[
+// A bun script for omp's bash tool: polls `kata list` every `step` ms, at most `attempts` times, with `issues` and `kata(...)` in scope.
+const pollScript = (attempts: number, step: number, body: string, after: string) => `bun -e '${[
 	'const { execFileSync: x } = require("node:child_process");',
 	'const kata = (...a) => x("kata", a, { encoding: "utf8" });',
-	"for (let n = 0; n < 150; n++) {",
-	`	const hit = JSON.parse(kata("list", "--status", "all", "--limit", "0", "--json")).issues.find(i => i.title === ${JSON.stringify(title)} && i.metadata?.["todo.phase"]);`,
-	`	if (hit) { const ref = "${PROJECT}#" + hit.short_id; ${run} process.exit(0); }`,
-	"	Bun.sleepSync(200);",
+	`for (let n = 0; n < ${attempts}; n++) {`,
+	'	const issues = JSON.parse(kata("list", "--status", "all", "--limit", "0", "--json")).issues;',
+	body,
+	`	Bun.sleepSync(${step});`,
 	"}",
-	"process.exit(1);",
+	after,
 ].join("\n")}'`;
+const onChild = (title: string, run: string) => pollScript(150, 200,
+	`	const hit = issues.find(i => i.title === ${JSON.stringify(title)} && i.metadata?.[${JSON.stringify(META.phase)}]);\n	if (hit) { const ref = "${PROJECT}#" + hit.short_id; ${run} process.exit(0); }`,
+	"process.exit(1);");
 const closeChild = (title: string, test: string) => onChild(title, `kata("close", ref, "--done", "--message", ${JSON.stringify(message)}, "--test", ${JSON.stringify(test)}); console.log("closed " + ref);`);
 const showChild = (title: string) => onChild(title, `console.log("child-state " + ref + " " + JSON.parse(kata("show", ref, "--json")).issue.status);`);
-const closeIssue = (ref: string, test: string) => `kata close ${ref} --done --message '${message}' --test '${test}'`;
 // Waits in omp's bash tool (not in the provider) until the resumed lead has settled both cut delegates.
-const waitSettled = (handBack: string, rollBack: string) => `bun -e '${[
-	'const { execFileSync: x } = require("node:child_process");',
-	"for (let n = 0; n < 160; n++) {",
-	'	const issues = JSON.parse(x("kata", ["list", "--status", "all", "--limit", "0", "--json"], { encoding: "utf8" })).issues;',
-	`	const hand = issues.find(i => i.title === ${JSON.stringify(handBack)}), roll = issues.find(i => i.title === ${JSON.stringify(rollBack)});`,
-	'	if (hand?.metadata?.["omp.status"] === "aborted" && roll && !roll.metadata?.["omp.subagent_id"]) break;',
-	"	Bun.sleepSync(250);",
-	"}",
-	'console.log("settled");',
-].join("\n")}'`;
+const waitSettled = (handBack: string, rollBack: string) => pollScript(160, 250,
+	`	const hand = issues.find(i => i.title === ${JSON.stringify(handBack)}), roll = issues.find(i => i.title === ${JSON.stringify(rollBack)});\n	if (hand?.metadata?.[${JSON.stringify(OMP.status)}] === "aborted" && roll && !roll.metadata?.[${JSON.stringify(OMP.subagent)}]) break;`,
+	'console.log("settled");');
 
 export const SCENARIOS: Scenario[] = [{
 	name: "default",
@@ -154,15 +160,11 @@ export const SCENARIOS: Scenario[] = [{
 			[{ tool: "bash", args: { command: showChild("Write parser tests") } }],
 			[{ tool: "bash", args: { command: closeChild("Write parser tests", TEST) } }],
 			[{ tool: "todo", args: { op: "done", task: "Write parser tests" } }],
-			[{ tool: "bash", args: { command: `kata close ${vars().bashClosed} --done --message '${message}' --evidence '${evidence}'` } }],
+			[{ tool: "bash", args: { command: closeCommand(vars().bashClosed) } }],
 			["All parser work is finished."],
 		],
 		[SUB]: [
-			ctx => {
-				const ref = parseAssignment(ctx.system)?.ref;
-				if (!ref) return ["No Kata binding in system prompt."];
-				return [{ tool: "bash", args: { command: `kata close ${ref} --done --message '${message}' --evidence '${evidence}'` } }];
-			},
+			closeAssigned,
 			["Parser module done."],
 		],
 	},
@@ -225,7 +227,7 @@ export const SCENARIOS: Scenario[] = [{
 		const idle = await waitFor(() => carrying("smoke-idle-marker").length > 0, 20_000);
 		checks.push({ name: "a notify to an idle agent starts a turn carrying it", ok: idle, detail: "no request carried the message" });
 		const text = carrying("smoke-idle-marker")[0]?.users.find(u => u.includes("smoke-idle-marker")) ?? "";
-		checks.push({ name: "the delivered message names the sender, the issue and how to clear it", ok: text.includes("smoke-user") && text.includes(`omp-smoke#${target}`) && text.includes(`kata notify omp-smoke#${target} --to smoke-user/lead --clear`), detail: text });
+		checks.push({ name: "the delivered message names the sender, the issue and how to clear it", ok: text.includes("smoke-user") && text.includes(qual(target)) && text.includes(`kata notify ${qual(target)} --to smoke-user/lead --clear`), detail: text });
 		await sleep(1500);
 		await session.prompt("after the idle delivery");
 		checks.push({ name: "the inbox section shows the request on the next prompt", ok: shows("smoke-idle-marker"), detail: JSON.stringify(main().at(-1)?.messages) });
@@ -319,12 +321,12 @@ export const SCENARIOS: Scenario[] = [{
 	name: "tickets",
 	prompt: `${MAIN} Work the existing tickets through the todo plan, then stop.`,
 	livePrompt: ({ a, b, c }) => [
-		`Kata tickets omp-smoke#${a}, omp-smoke#${b} and omp-smoke#${c} already exist. Change no files; use the todo tool and one task subagent, in this order. The todo tool refuses 'done' on the last open plan item of a ticket until the ticket itself is closed (kata close <ref> --done --message '<40+ characters>' --test '<command>'); close it, then call done again.`,
-		`1. init a plan with phase Alpha items 'omp-smoke#${a}: write the parser' and 'omp-smoke#${a}: bump the docs', and phase Beta item 'omp-smoke#${b}: fetch the inbox data'.`,
-		`2. Mark 'omp-smoke#${a}: write the parser' done. Then close omp-smoke#${a} with --test 'bun smoke scenario second' and mark 'omp-smoke#${a}: bump the docs' done.`,
-		`3. Append 'omp-smoke#zzzz: ghost work' to phase Beta. It names no ticket, so nothing is created for it; do not retry it.`,
-		`4. Drop 'omp-smoke#${b}: fetch the inbox data'.`,
-		`5. Append 'omp-smoke#${c}: write the widget parser' to phase Gamma and delegate exactly that item to a task subagent named WidgetParser, telling it to close its Kata issue with evidence ${evidence} and a 40+ character message.`,
+		`Kata tickets ${qual(a)}, ${qual(b)} and ${qual(c)} already exist. Change no files; use the todo tool and one task subagent, in this order. The todo tool refuses 'done' on the last open plan item of a ticket until the ticket itself is closed (kata close <ref> --done --message '<40+ characters>' --test '<command>'); close it, then call done again.`,
+		`1. init a plan with phase Alpha items '${qual(a)}: write the parser' and '${qual(a)}: bump the docs', and phase Beta item '${qual(b)}: fetch the inbox data'.`,
+		`2. Mark '${qual(a)}: write the parser' done. Then close ${qual(a)} with --test 'bun smoke scenario second' and mark '${qual(a)}: bump the docs' done.`,
+		`3. Append '${qual("zzzz")}: ghost work' to phase Beta. It names no ticket, so nothing is created for it; do not retry it.`,
+		`4. Drop '${qual(b)}: fetch the inbox data'.`,
+		`5. Append '${qual(c)}: write the widget parser' to phase Gamma and delegate exactly that item to a task subagent named WidgetParser, telling it to close its Kata issue with evidence ${evidence} and a 40+ character message.`,
 		`6. Append 'update CHANGELOG' to phase Gamma, close its Kata issue (kata close <ref> --done --message '<40+ characters>' --test '${evidence}'; find the ref with kata list) and mark it done.`,
 	].join("\n"),
 	setup: create => ({ a: create("Ticket alpha"), b: create("Ticket beta"), c: create("Ticket gamma") }),
@@ -333,32 +335,28 @@ export const SCENARIOS: Scenario[] = [{
 			() => {
 				const { a, b } = vars();
 				return [{ tool: "todo", args: { op: "init", list: [
-					{ phase: "Alpha", items: [`omp-smoke#${a}: write the parser`, `omp-smoke#${a}: bump the docs`] },
-					{ phase: "Beta", items: [`omp-smoke#${b}: fetch the inbox data`] },
+					{ phase: "Alpha", items: [`${qual(a)}: write the parser`, `${qual(a)}: bump the docs`] },
+					{ phase: "Beta", items: [`${qual(b)}: fetch the inbox data`] },
 				] } }];
 			},
 			// Not the ticket's last open plan item, so it goes through; the mirror comments on the open ticket.
-			() => [{ tool: "todo", args: { op: "done", task: `omp-smoke#${vars().a}: write the parser` } }],
+			() => [{ tool: "todo", args: { op: "done", task: `${qual(vars().a)}: write the parser` } }],
 			// The last open plan item of an open ticket: refused until the ticket is closed.
-			() => [{ tool: "todo", args: { op: "done", task: `omp-smoke#${vars().a}: bump the docs` } }],
-			() => [{ tool: "bash", args: { command: closeIssue(`omp-smoke#${vars().a}`, "bun smoke scenario second") } }],
-			() => [{ tool: "todo", args: { op: "done", task: `omp-smoke#${vars().a}: bump the docs` } }],
+			() => [{ tool: "todo", args: { op: "done", task: `${qual(vars().a)}: bump the docs` } }],
+			() => [{ tool: "bash", args: { command: closeCommand(qual(vars().a), "--test 'bun smoke scenario second'") } }],
+			() => [{ tool: "todo", args: { op: "done", task: `${qual(vars().a)}: bump the docs` } }],
 			// omp's native list accepts the ghost; the mirror finds no ticket for it and creates nothing.
-			() => [{ tool: "todo", args: { op: "append", items: ["omp-smoke#zzzz: ghost work"], phase: "Beta" } }],
-			() => [{ tool: "todo", args: { op: "drop", task: `omp-smoke#${vars().b}: fetch the inbox data` } }],
-			() => [{ tool: "todo", args: { op: "append", items: [`omp-smoke#${vars().c}: write the widget parser`], phase: "Gamma" } }],
-			() => [{ tool: "task", args: { name: "WidgetParser", agent: "task", task: `${SUB} Write the widget parser (omp-smoke#${vars().c}) and close its ticket.`, solutionSpace: "one fix: nothing to change, just close the ticket" } }],
+			() => [{ tool: "todo", args: { op: "append", items: [`${qual("zzzz")}: ghost work`], phase: "Beta" } }],
+			() => [{ tool: "todo", args: { op: "drop", task: `${qual(vars().b)}: fetch the inbox data` } }],
+			() => [{ tool: "todo", args: { op: "append", items: [`${qual(vars().c)}: write the widget parser`], phase: "Gamma" } }],
+			() => [{ tool: "task", args: { name: "WidgetParser", agent: "task", task: `${SUB} Write the widget parser (${qual(vars().c)}) and close its ticket.`, solutionSpace: "one fix: nothing to change, just close the ticket" } }],
 			[{ tool: "todo", args: { op: "append", items: ["update CHANGELOG"], phase: "Gamma" } }],
 			[{ tool: "bash", args: { command: closeChild("update CHANGELOG", TEST) } }],
 			[{ tool: "todo", args: { op: "done", task: "update CHANGELOG" } }],
 			["The tickets are worked."],
 		],
 		[SUB]: [
-			ctx => {
-				const ref = parseAssignment(ctx.system)?.ref;
-				if (!ref) return ["No Kata binding in system prompt."];
-				return [{ tool: "bash", args: { command: `kata close ${ref} --done --message '${message}' --evidence '${evidence}'` } }];
-			},
+			closeAssigned,
 			["Widget parser done."],
 		],
 	},
@@ -389,20 +387,20 @@ export const SCENARIOS: Scenario[] = [{
 	name: "claimed",
 	prompt: `${MAIN} Claim the ticket, plan it through the todo tool, then stop.`,
 	livePrompt: ({ t }) => [
-		`Kata ticket omp-smoke#${t} already exists. Change no files. As Kata's contract says, claim it first with bash (kata claim omp-smoke#${t}); that makes it the plan's parent. The todo tool refuses 'done' on a task whose Kata issue is open, so close issues first with kata close <ref> --done --message '<40+ characters>' --test '<command>' (refs: kata list). Use the todo tool in this order:`,
-		`1. init a plan with the items 'omp-smoke#${t}: write the greeting' and 'Add the ignore file'.`,
-		`2. Close 'Add the ignore file' (kata close with --test '${evidence}'), then close omp-smoke#${t} itself with --test 'bun smoke scenario ticket item'.`,
+		`Kata ticket ${qual(t)} already exists. Change no files. As Kata's contract says, claim it first with bash (kata claim ${qual(t)}); that makes it the plan's parent. The todo tool refuses 'done' on a task whose Kata issue is open, so close issues first with kata close <ref> --done --message '<40+ characters>' --test '<command>' (refs: kata list). Use the todo tool in this order:`,
+		`1. init a plan with the items '${qual(t)}: write the greeting' and 'Add the ignore file'.`,
+		`2. Close 'Add the ignore file' (kata close with --test '${evidence}'), then close ${qual(t)} itself with --test 'bun smoke scenario ticket item'.`,
 		`3. Mark both items done through the todo tool.`,
 	].join("\n"),
 	setup: create => ({ t: create("Ticket claimed first") }),
 	scripts: {
 		[MAIN]: [
-			() => [{ tool: "bash", args: { command: `kata claim omp-smoke#${vars().t}` } }],
-			() => [{ tool: "todo", args: { op: "init", items: [`omp-smoke#${vars().t}: write the greeting`, "Add the ignore file"] } }],
+			() => [{ tool: "bash", args: { command: `kata claim ${qual(vars().t)}` } }],
+			() => [{ tool: "todo", args: { op: "init", items: [`${qual(vars().t)}: write the greeting`, "Add the ignore file"] } }],
 			// The ticket cannot close while its plan child is open, so the child closes first.
 			[{ tool: "bash", args: { command: closeChild("Add the ignore file", TEST) } }],
-			() => [{ tool: "bash", args: { command: closeIssue(`omp-smoke#${vars().t}`, "bun smoke scenario ticket item") } }],
-			() => [{ tool: "todo", args: { op: "done", task: `omp-smoke#${vars().t}: write the greeting` } }],
+			() => [{ tool: "bash", args: { command: closeCommand(qual(vars().t), "--test 'bun smoke scenario ticket item'") } }],
+			() => [{ tool: "todo", args: { op: "done", task: `${qual(vars().t)}: write the greeting` } }],
 			[{ tool: "todo", args: { op: "done", task: "Add the ignore file" } }],
 			["The ticket is worked."],
 		],
@@ -438,7 +436,7 @@ export const SCENARIOS: Scenario[] = [{
 	async check(store) {
 		const issues = await store.issues();
 		const children = issues.filter(i => i.metadata[META.phase]);
-		const missions = issues.filter(i => i.metadata["omp.mission"] === "true");
+		const missions = issues.filter(i => isMission("omp", i));
 		const parent = issues.find(i => i.metadata[OMP.session] && !i.metadata[META.phase]);
 		const requests = issues.filter(notified).map(i => i.ref);
 		const review = issues.filter(labelled);
@@ -446,7 +444,7 @@ export const SCENARIOS: Scenario[] = [{
 		const reports = eventsOf(mission, "issue.commented").filter(e => String(e.payload?.body).startsWith("Report from subagent"));
 		return [
 			{ name: "only the parent, the two plan items and the scout's mission exist", ok: issues.length === 4 && children.length === 2 && missions.length === 1 && !!parent, detail: issues.map(i => i.title).join(", ") },
-			{ name: "the scout's run is a mission closed as audit-no-change, naming its agent", ok: mission?.status === "closed" && closeEvent(mission)?.reason === "audit-no-change" && mission.metadata["omp.mission_agent"] === "scout", detail: `${mission?.status} ${closeEvent(mission)?.reason} ${JSON.stringify(mission?.metadata)}` },
+			{ name: "the scout's run is a mission closed as audit-no-change, naming its agent", ok: mission?.status === "closed" && closeEvent(mission)?.reason === "audit-no-change" && mission.metadata[OMP.missionAgent] === "scout", detail: `${mission?.status} ${closeEvent(mission)?.reason} ${JSON.stringify(mission?.metadata)}` },
 			{ name: "the mission holds the scout's report under its teammate", ok: reports.length === 1 && String(reports[0].payload.body).includes("no interesting layout") && !!reports[0].payload.teammate, detail: JSON.stringify(reports.map(e => e.payload)) },
 			{ name: "no issue carries needs-review", ok: review.length === 0, detail: review.map(i => i.ref).join(", ") },
 			{ name: "the lead got no inbox request", ok: requests.length === 0, detail: requests.join(", ") },
@@ -477,14 +475,12 @@ export const SCENARIOS: Scenario[] = [{
 			["The ports are delegated."],
 		],
 		[WORKER]: [
-			ctx => {
-				const ref = parseAssignment(ctx.system)?.ref;
-				if (!ref) return ["No Kata binding in system prompt."];
+			withAssignment((ref, ctx) => {
 				const role = workerRole(PORTS.findIndex(port => ctx.texts.some(text => text.includes(port))) + 1, ctx.prompts());
 				if (role === "rollback") return ["Nothing to change for this port."];
 				if (role === "handBack") return [{ tool: "bash", args: { command: "ls" } }];
-				return [{ tool: "bash", args: { command: `kata close ${ref} --done --message '${message}' --evidence '${evidence}'` } }];
-			},
+				return [{ tool: "bash", args: { command: closeCommand(ref) } }];
+			}),
 			["Port done."],
 		],
 	},
@@ -514,7 +510,7 @@ export const SCENARIOS: Scenario[] = [{
 		};
 		const rolledBack = (n: number) => {
 			const task = taskOf(n);
-			return task?.status === "open" && !task.metadata["omp.subagent_id"] && !labelled(task) && !notified(task);
+			return task?.status === "open" && !task.metadata[OMP.subagent] && !labelled(task) && !notified(task);
 		};
 		// A delegate that ran init twice has two steps of that title; the one it finished is the one closed as done.
 		const doneClose = (i: Issue) => eventsOf(i, "issue.closed").some(e => e.payload?.reason === "done");
@@ -543,7 +539,7 @@ export const SCENARIOS: Scenario[] = [{
 		const ownSession = (n: number) => !!sessionOf(stepOf(n)) && sessionOf(stepOf(n)) === sessionOf(taskOf(n)) && sessionOf(taskOf(n)) !== parent?.metadata[OMP.session];
 		return [...checks,
 			{ name: "a delegate on a worker thread planned, finished and closed through its own todo and kata close", ok: onWorkerOf(closers).length > 0 && onWorkerOf(closers).every(workedThroughTodo), detail: `worker delegates ${onWorker.join(", ")}; ${describe(onWorkerOf(closers), workedThroughTodo)}` },
-			{ name: "a worker delegate's todo close and kata close record its own omp session, not the lead's", ok: onWorkerOf(closers).length > 0 && onWorkerOf(closers).every(ownSession), detail: onWorkerOf(closers).filter(n => !ownSession(n)).map(n => `Port${n}: step ${sessionOf(stepOf(n)) ?? "none"}, issue ${sessionOf(taskOf(n)) ?? "none"}, lead ${parent?.metadata["omp.session_id"]}`).join("; ") },
+			{ name: "a worker delegate's todo close and kata close record its own omp session, not the lead's", ok: onWorkerOf(closers).length > 0 && onWorkerOf(closers).every(ownSession), detail: onWorkerOf(closers).filter(n => !ownSession(n)).map(n => `Port${n}: step ${sessionOf(stepOf(n)) ?? "none"}, issue ${sessionOf(taskOf(n)) ?? "none"}, lead ${parent?.metadata[OMP.session]}`).join("; ") },
 			{ name: "a delegate on a worker thread that ran a tool and left its task open was handed back", ok: onWorkerOf(leavers).length > 0 && onWorkerOf(leavers).every(handedBack), detail: `worker delegates ${onWorker.join(", ")}; ${describe(onWorkerOf(leavers), handedBack)}` },
 		];
 	},
@@ -572,17 +568,16 @@ export const SCENARIOS: Scenario[] = [{
 		[IDLE]: [[{ hang: true }]],
 	},
 	async drive(session) {
-		const tasks = () => (JSON.parse(session.kata(["list", "--status", "all", "--limit", "0", "--json"])).issues as { title: string; metadata?: Record<string, string> }[])
-			.filter(i => [RESUME_HAND_BACK, RESUME_ROLL_BACK].includes(i.title));
+		const tasks = async () => (await session.issues()).filter(i => [RESUME_HAND_BACK, RESUME_ROLL_BACK].includes(i.title));
 		await session.prompt(`${MAIN} plan the work and delegate it`);
-		const bothHeld = (h: { metadata?: Record<string, string> }[]) => h.length === 2 && h.every(i => i.metadata?.["omp.subagent_id"] && i.metadata["omp.status"] === "running");
-		let held = tasks();
-		const holding = await waitFor(() => bothHeld(held = tasks()), 30_000, 250);
+		const bothHeld = (h: Issue[]) => h.length === 2 && h.every(i => i.metadata[OMP.subagent] && i.metadata[OMP.status] === "running");
+		let held: Issue[] = [];
+		const holding = await waitFor(async () => bothHeld(held = await tasks()), 30_000, 250);
 		// The tool use reaches the snapshot at the call, the tool record at its result: wait for both before the cut.
 		await waitFor(() => session.tools().some(t => t.agent === "ResumeOne" && t.tool === "bash"), 30_000);
 		await session.restart('"ranTool":true');
 		await session.prompt(RESUMED);
-		return [{ name: "before the resume, both delegates' issues are still held by a delegate that never finished (omp.subagent_id set, omp.status running)", ok: holding, detail: JSON.stringify(held.map(i => [i.title, i.metadata?.["omp.subagent_id"], i.metadata?.["omp.status"]])) }];
+		return [{ name: "before the resume, both delegates' issues are still held by a delegate that never finished (omp.subagent_id set, omp.status running)", ok: holding, detail: JSON.stringify(held.map(i => [i.title, i.metadata?.[OMP.subagent], i.metadata?.[OMP.status]])) }];
 	},
 	async check(store) {
 		const issues = await store.issues();
@@ -590,8 +585,8 @@ export const SCENARIOS: Scenario[] = [{
 		const tools = store.tools();
 		return [
 			{ name: "the cut delegates ran as scripted: ResumeOne finished a bash call, ResumeTwo none", ok: tools.some(t => t.agent === "ResumeOne" && t.tool === "bash") && !tools.some(t => t.agent === "ResumeTwo"), detail: JSON.stringify(tools.filter(t => /^Resume(One|Two)$/.test(t.agent)).map(t => [t.agent, t.tool])) },
-			{ name: "the delegate that ran a tool was handed back after the resume: needs-review, needs-human, an inbox request, omp.status aborted", ok: labelled(handBack) && handBack?.metadata[META.attention] === "needs-human" && notified(handBack) && handBack?.metadata["omp.status"] === "aborted", detail: JSON.stringify({ labelled: labelled(handBack), attention: handBack?.metadata[META.attention], notified: notified(handBack), status: handBack?.metadata["omp.status"] }) },
-			{ name: "the delegate that ran no tool was rolled back after the resume: open, no needs-review, no omp.subagent_id", ok: rollBack?.status === "open" && !labelled(rollBack) && !rollBack.metadata["omp.subagent_id"] && !notified(rollBack), detail: JSON.stringify({ status: rollBack?.status, labelled: labelled(rollBack), subagent: rollBack?.metadata["omp.subagent_id"], notified: notified(rollBack) }) },
+			{ name: "the delegate that ran a tool was handed back after the resume: needs-review, needs-human, an inbox request, omp.status aborted", ok: labelled(handBack) && handBack?.metadata[META.attention] === "needs-human" && notified(handBack) && handBack?.metadata[OMP.status] === "aborted", detail: JSON.stringify({ labelled: labelled(handBack), attention: handBack?.metadata[META.attention], notified: notified(handBack), status: handBack?.metadata[OMP.status] }) },
+			{ name: "the delegate that ran no tool was rolled back after the resume: open, no needs-review, no omp.subagent_id", ok: rollBack?.status === "open" && !labelled(rollBack) && !rollBack.metadata[OMP.subagent] && !notified(rollBack), detail: JSON.stringify({ status: rollBack?.status, labelled: labelled(rollBack), subagent: rollBack?.metadata[OMP.subagent], notified: notified(rollBack) }) },
 			{ name: "no stray issue", ok: issues.length === 3, detail: `${issues.length} issues: ${issues.map(i => i.title).join(", ")}` },
 		];
 	},
@@ -656,7 +651,7 @@ for (const [name, blocked, install] of SETTINGS) {
 			[{ tool: "todo", args: { op: "init", items: ["Settings guard smoke"] } }],
 			[{ tool: "bash", args: { command: showChild("Settings guard smoke") } }],
 			ctx => {
-				const ref = lastRef(ctx, /child-state (omp-smoke#[a-z0-9]+)/)?.split(" ")[1];
+				const ref = lastRef(ctx, new RegExp(`child-state (${PROJECT}#[a-z0-9]+)`))?.split(" ")[1];
 				return ref ? [{ tool: "write", args: { path: "settings-guard.txt", content: ref } }] : ["Missing plan ref."];
 			},
 			["Settings smoke finished."],

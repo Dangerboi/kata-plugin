@@ -4,6 +4,7 @@ import { afterEach } from "bun:test";
 import { eventually, realKata, unique } from "./kata-fixture";
 import { assertIsolated } from "./isolation";
 import { register } from "../plugins/claude-code/hooks/register";
+import { PLUGIN } from "../plugins/claude-code/hooks/plan";
 import { reset, runtime } from "../plugins/claude-code/hooks/lead";
 
 export const PROJECT = "claudetest";
@@ -99,7 +100,7 @@ function claudeHost(options: {
 	const env = { ...options.env };
 	const rules = options.rules ?? (() => ({ decision: "ask" as const }));
 	const $: any = {
-		plugin: { name: "kata-cc", root: "/plugin" },
+		plugin: { name: PLUGIN, root: "/plugin" },
 		env: { get: async (name: string) => env[name] ?? process.env[name], set: async () => ({}) },
 		// A query runs the tool.check chain as the engine does (the asking hook finds no rewrite for the command it asks about).
 		tool: { check: (input: { tool: string; input: unknown }) => fire("tool.check", input, rules) },
@@ -114,7 +115,7 @@ function claudeHost(options: {
 		prompt: {
 			submit: async (args: any) => {
 				submitted.push(args);
-				return { text: args.text, origin: { kind: "plugin", name: "kata-cc" } };
+				return { text: args.text, origin: { kind: "plugin", name: PLUGIN } };
 			}
 		},
 		fs: {

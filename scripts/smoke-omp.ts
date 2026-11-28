@@ -14,7 +14,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync, type Dirent } from "node:fs";
 import path from "node:path";
 import { PROJECT, SCENARIOS, type Prompt, type Request, type ToolUse, type Scenario, type Session, type Store } from "./smoke-omp-scenarios";
-import { cleanEnv, flag, kataProject, lastLines, option, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check } from "./smoke-lib";
+import { cleanEnv, FOREIGN_AGENT_ENV, flag, kataProject, lastLines, option, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check } from "./smoke-lib";
 import { MODEL, PROVIDER } from "./smoke-provider";
 import { linesIn, SMOKE_ENV } from "./smoke-records";
 
@@ -26,19 +26,20 @@ const scenarios = pickScenarios(SCENARIOS);
 
 const TIMEOUT_MS = live ? 600_000 : 120_000;
 const tmp = scratchRoot("omp-kata-smoke-");
-const base = cleanEnv();
+const base = cleanEnv(), isolatedBase = cleanEnv(FOREIGN_AGENT_ENV);
 
 // Runs omp as a long-lived RPC process and hands the scenario a Session. `restart` is the generic kill point: it waits until
 // the persisted session file (under the throwaway PI_CODING_AGENT_DIR) contains `saved`, SIGKILLs omp (no shutdown hook runs),
 // and starts a new process on that same session file with `--resume <file>`.
-async function drive(scenario: Scenario, args: string[], env: NodeJS.ProcessEnv, work: string, kata: Session["kata"]) {
+async function drive(scenario: Scenario, args: string[], env: NodeJS.ProcessEnv, work: string, kata: Session["kata"], issues: Session["issues"]) {
 	let sequence = 0;
 	const output = { text: "" };
-	const waiting = new Map<string, (frame: any) => void>();
+	const waiting = new Map<string, { resolve(frame: any): void; reject(error: Error): void }>();
 	let child!: ReturnType<typeof startChild>, ready!: Promise<void>;
 	const start = (extra: string[]) => {
-		let buffer = "", up!: () => void;
-		ready = new Promise<void>(resolve => up = resolve);
+		let buffer = "", up!: () => void, fail!: (error: Error) => void;
+		ready = new Promise<void>((resolve, reject) => { up = resolve; fail = reject; });
+		ready.catch(() => {});
 		child = startChild("omp", ["--mode", "rpc", ...args, ...extra], {
 			env, cwd: work, timeout: TIMEOUT_MS, stdin: true, output,
 			onStdout(chunk) {
@@ -48,22 +49,29 @@ async function drive(scenario: Scenario, args: string[], env: NodeJS.ProcessEnv,
 					let frame: any;
 					try { frame = JSON.parse(line); } catch { continue; }
 					if (frame.type === "ready") up();
-					if (frame.type === "response" && frame.command === "fork") waiting.get(frame.id)?.(frame);
-					if (frame.type === "prompt_result" && waiting.has(frame.id)) waiting.get(frame.id)!(frame);
+					if (frame.type === "response" && frame.command === "fork") waiting.get(frame.id)?.resolve(frame);
+					if (frame.type === "prompt_result") waiting.get(frame.id)?.resolve(frame);
 					// A prompt that finishes locally never gets a prompt_result.
-					if (frame.type === "response" && frame.command === "prompt" && frame.data?.agentInvoked === false) waiting.get(frame.id)?.(frame);
+					if (frame.type === "response" && frame.command === "prompt" && frame.data?.agentInvoked === false) waiting.get(frame.id)?.resolve(frame);
 				}
 			},
+		});
+		// Only an omp frame settles `ready` and each reply, so an omp that dies first must fail them.
+		void child.closed.then(code => {
+			const error = new Error(`omp exited (${code}) before it answered`);
+			fail(error);
+			for (const waiter of waiting.values()) waiter.reject(error);
+			waiting.clear();
 		});
 	};
 	start([]);
 	const send = (id: string, message: object) => {
-		const done = new Promise<any>(resolve => waiting.set(id, resolve));
+		const done = new Promise<any>((resolve, reject) => waiting.set(id, { resolve, reject }));
 		child.proc.stdin!.write(JSON.stringify({ id, ...message }) + "\n");
 		return done;
 	};
 	const session: Session = {
-		kata,
+		kata, issues,
 		requests: () => linesIn<Request>(env[SMOKE_ENV.record]),
 		tools: () => linesIn<ToolUse>(env[SMOKE_ENV.tools]),
 		async fork() {
@@ -114,8 +122,7 @@ async function run(scenario: Scenario) {
 	const work = path.join(dir, "repo"), agentDir = path.join(dir, "agent"), kataHome = path.join(dir, "kata"), ompConfig = path.join(dir, "omp-config.yml");
 	const records = path.join(dir, "requests.jsonl"), prompts = path.join(dir, "prompts.jsonl"), tools = path.join(dir, "tools.jsonl");
 	mkdirSync(work, { recursive: true }); mkdirSync(agentDir); mkdirSync(kataHome);
-	const env: NodeJS.ProcessEnv = { ...base, ...scenario.env, ...(scenario.isolated ? syntheticHome(dir) : {}), KATA_HOME: kataHome, PI_NO_TITLE: "1", [SMOKE_ENV.scenario]: scenario.name, [SMOKE_ENV.record]: records, [SMOKE_ENV.prompts]: prompts, [SMOKE_ENV.tools]: tools };
-	if (scenario.isolated) { delete env.CODEX_HOME; delete env.CLAUDE_CONFIG_DIR; }
+	const env: NodeJS.ProcessEnv = { ...(scenario.isolated ? isolatedBase : base), ...scenario.env, ...(scenario.isolated ? syntheticHome(dir) : {}), KATA_HOME: kataHome, PI_NO_TITLE: "1", [SMOKE_ENV.scenario]: scenario.name, [SMOKE_ENV.record]: records, [SMOKE_ENV.prompts]: prompts, [SMOKE_ENV.tools]: tools };
 	const project = kataProject(env, work, PROJECT);
 	const store: Store = { requests: () => linesIn<Request>(records), prompts: () => linesIn<Prompt>(prompts), tools: () => linesIn<ToolUse>(tools), live, issues: project.issues };
 	try {
@@ -137,7 +144,7 @@ async function run(scenario: Scenario) {
 		const args = ["--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", ...(scenario.persist ? [] : ["--no-session"]),
 			"-e", extension, "-e", path.join(root, "scripts/smoke-omp-provider.ts"), "--config", ompConfig];
 		args.push("--model", live ? liveModel! : `${PROVIDER}/${MODEL}`);
-		const { code, output, checks } = scenario.drive ? await drive(scenario, args, env, work, project.kata)
+		const { code, output, checks } = scenario.drive ? await drive(scenario, args, env, work, project.kata, project.issues)
 			: { ...await runToEnd("omp", ["-p", "--wait-async", ...(flag("--verbose") ? ["--mode", "json"] : []), ...args, live ? scenario.livePrompt!(vars) : scenario.prompt!], { env, cwd: work, timeout: TIMEOUT_MS }), checks: [] };
 		report("omp exited cleanly", code === 0, `exit ${code}\n${lastLines(output)}`);
 		await reportChecks(() => installed?.checks ?? [], "plugin installation");

@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { assertIsolated } from "./isolation";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 import { recordStore, type DelegateRecord, type DelegateStore } from "../core/delegates";
-import { CLAIM_EXPIRED } from "../core/model";
+import { CLAIM_EXPIRED, parseAssignment } from "../core/model";
 import { RETRY_MS } from "../core/settlement";
 import type { PlanView } from "../core/kata-core";
 
@@ -331,15 +331,13 @@ export function holdNext(applies: (args: string[], opts: any) => boolean = () =>
   };
 }
 
-export { quote } from "../core/shell-lex";
-
 /**
  * What the delegate's prompt holds for it: its issue, its teammate and the close command it is told to run, with the two
  * placeholders (the message and the evidence) still to fill. `close` is undefined when the prompt has no such command.
  */
 export function assignmentOf(system: string) {
-	const ref = /Your Kata issue is (\S+?);/.exec(system)?.[1] ?? "";
-	const teammate = /your teammate is ([a-z0-9._-]+?)\. Keep/.exec(system)?.[1] ?? "";
+	const assignment = parseAssignment(system);
+	if (!assignment) throw new Error(`The prompt holds no Kata assignment: ${system.slice(0, 200)}`);
 	const close = /YOU must then run: (.+?) --message '<[^']*>' --evidence '<[^']*>'/.exec(system)?.[1];
-	return { ref, teammate, close };
+	return { ...assignment, close };
 }

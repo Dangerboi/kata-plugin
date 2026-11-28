@@ -3,10 +3,10 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { TRANSCRIPT_ENV } from "../core/platform";
+import { CORE_ENV, TRANSCRIPT_ENV } from "../core/platform";
 import { cleanEnv } from "../scripts/smoke-lib";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
-import { assertIsolated, FIXTURE_ACTORS, FIXTURE_PROJECT, snapshot, assertUnchanged } from "./isolation";
+import { assertIsolated, FIXTURE_ACTORS, FIXTURE_PROJECT, ROOT_MARKER, snapshot, assertUnchanged } from "./isolation";
 assertIsolated();
 // Scratch directories live under the run's root, which the runner removes.
 const scratch = (prefix: string) => mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, prefix));
@@ -16,7 +16,7 @@ test("isolation rejects defaults, remote routing, unmarked stores and escaped ho
   const env = { KATA_TEST_ROOT: root, KATA_HOME: path.join(root, "home") };
   mkdirSync(env.KATA_HOME);
   expect(() => assertIsolated(env)).toThrow(/marked throwaway test root/);
-  writeFileSync(path.join(root, ".omp-kata-test"), "throwaway\n");
+  writeFileSync(path.join(root, ROOT_MARKER), "throwaway\n");
   expect(() => assertIsolated(env)).not.toThrow();
   const rejected: [Record<string, string>, RegExp][] = [
     [{ KATA_HOME: path.join(os.homedir(), ".kata") }, /marked throwaway test root/],
@@ -99,6 +99,11 @@ test("every actor and project the test files name literally is in the canary lis
 
 test("the scrubbed variables include every transcript variable the core exports", () => {
   for (const name of TRANSCRIPT_ENV) expect(SCRUBBED_ENV).toContain(name);
+});
+
+// USER and KATA_HOME are not scrubbed: the runner and `cleanEnv` set or drop them by name.
+test("the scrubbed variables include every variable the core reads", () => {
+  for (const name of CORE_ENV.filter(name => name !== "USER" && name !== "KATA_HOME")) expect(SCRUBBED_ENV).toContain(name);
 });
 
 test("the smoke runners drop every scrubbed variable and KATA_HOME a developer's shell sets, and keep the rest", () => {
