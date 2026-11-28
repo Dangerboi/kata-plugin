@@ -77,6 +77,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - A `kata` command after a `<<-` heredoc whose closing line is indented with tabs, as Kata's comment example writes it, is read again instead of being dropped with the rest of the command, so a delegate's `kata close` after such a comment gets its teammate.
   - The reference guard checks a `git commit -F - <<-EOF` message written that way.
+- A `kata` call inside a command substitution in a double-quoted string, such as `echo "$t: $(kata show $t)"` or `REF="$(kata create …)"`, is read like one outside quotes: a child pi process's call there gets its teammate, and `--as` or an identity assignment there is refused.
 - A `kata` command behind `nohup`, `exec`, `timeout`, `env`, `command` or `time` (with their common options) is handled like a bare one. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
   - A child pi's command gets its `--teammate`, `--workspace` and `--project` and refuses `--as`, and a claim is recorded.
 - A child pi process's `bash` call is refused when it assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER`, because the plugin sets a delegate's identity. Thanks to @salmonumbrella ([#98](https://github.com/Dangerboi/kata-plugin/issues/98)).
