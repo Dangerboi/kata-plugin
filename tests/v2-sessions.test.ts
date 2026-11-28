@@ -191,7 +191,7 @@ test("a delegate bound to an existing plan item gets a teammate, the verbatim co
   const rewritten = await child.event("tool_call", { toolName: "bash", input: { command: `kata close v2test#${tracked.short_id} --done --message '${message}' --test 'subagent verification'` } });
   expect(rewritten.input.command).toContain(`--teammate '${teammate}'`);
   // Execute the actual rewritten child command, not a parent-generated close.
-  await exec("/bin/sh", ["-c", rewritten.input.command.replace(/^kata /, `'${binary}' `)], { env, cwd });
+  await exec("/bin/sh", ["-c", rewritten.input.command.replace(/^(env [^\n]*? )?kata /, (_: string, prefix?: string) => `${prefix ?? ""}'${binary}' `)], { env, cwd });
   expect((await show(`v2test#${tracked.short_id}`)).issue.status).toBe("closed");
   await child.event("session_shutdown");
   expect((await parent.done("Keep leading while delegated")).isError).toBeUndefined();

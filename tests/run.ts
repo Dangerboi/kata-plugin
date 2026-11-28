@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertIsolated, assertUnchanged, SCRUBBED_ENV, snapshot } from "./isolation";
@@ -17,6 +17,11 @@ const root = mkdtempSync(path.join(os.tmpdir(), ROOT_PREFIX));
 writeFileSync(path.join(root, MARKER), `throwaway\npid=${process.pid}\n`);
 const env: NodeJS.ProcessEnv & { KATA_TEST_ROOT: string; KATA_HOME: string } = { ...process.env, KATA_TEST_ROOT: root, KATA_HOME: path.join(root, "home") };
 mkdirSync(env.KATA_HOME);
+// Every `kata` a test or the plugin under test runs from PATH is the binary under test, whatever `kata` the caller's PATH has.
+const bin = path.join(root, "bin");
+mkdirSync(bin);
+symlinkSync(binary, path.join(bin, "kata"));
+env.PATH = `${bin}${path.delimiter}${env.PATH ?? ""}`;
 // Parallel workers each get their own home beside this one, so no two processes share a store.
 // The default never runs more workers than the machine has CPUs (CI runners have 2 to 4). Past 8, workers slow each
 // other down: on 12 CPUs the suite took 67 s with 8 workers and 70 s with 12.
