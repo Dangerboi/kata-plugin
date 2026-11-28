@@ -14,16 +14,17 @@ export const CORE_ENV = ["KATA_REF", "KATA_TEAMMATE", "KATA_AUTHOR", "USER", "KA
 export type CoreEnvName = (typeof CORE_ENV)[number];
 
 // The settings a host may also take from its own options, by variable, option key and kind. A host hands each one to the
-// core through the `env(name)` option; a switch reaches it as `on` or `off`.
+// core through the `env(name)` option; a switch reaches it as `on` or `off`. `kataReads`: Kata itself reads the variable, so a host
+// that keeps it in an option also exports it to Kata. `hostOption: false`: a host with no option of its own for it has none.
 export const CORE_SETTINGS = [
 	{ env: "KATA_REF", option: "ref", kind: "text" },
-	{ env: "KATA_TEAMMATE", option: "teammate", kind: "text" },
-	{ env: "KATA_AUTHOR", option: "author", kind: "text" },
+	{ env: "KATA_TEAMMATE", option: "teammate", kind: "text", kataReads: true },
+	{ env: "KATA_AUTHOR", option: "author", kind: "text", kataReads: true },
 	{ env: "KATA_DEFAULT_PROJECT", option: "defaultProject", kind: "text" },
-	{ env: "KATA_CONTRACT_SOURCE", option: "contractSource", kind: "text" },
+	{ env: "KATA_CONTRACT_SOURCE", option: "contractSource", kind: "text", hostOption: false },
 	{ env: "KATA_REF_GUARD", option: "refGuard", kind: "switch" }
-] as const satisfies readonly { env: CoreEnvName; option: string; kind: "text" | "switch" }[];
-export type CoreSetting = (typeof CORE_SETTINGS)[number];
+] as const satisfies readonly { env: CoreEnvName; option: string; kind: "text" | "switch"; kataReads?: true; hostOption?: false }[];
+type CoreSetting = (typeof CORE_SETTINGS)[number];
 
 export const coreSetting = (name: string): CoreSetting | undefined => CORE_SETTINGS.find(setting => setting.env === name);
 
@@ -71,6 +72,8 @@ export const debugTo = (file: string | undefined, append: Platform["appendFile"]
 	if (!file) return;
 	try { append(file, `${new Date().toISOString()} ${String(error)}\n`); } catch { /* Ignored: see above. */ }
 };
+// What an error says: its message, or the thrown value as text when it has none.
+export const messageOf = (error: unknown): string => (error as Error)?.message ?? String(error);
 
 // Waits for `promise` at most `ms`: undefined when the time runs out or the promise rejects (the error goes to `onError`).
 // The promise itself is never cancelled.

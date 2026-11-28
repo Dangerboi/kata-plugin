@@ -1,6 +1,7 @@
+import { LIMITS } from "./limits";
 import type { KataIssue, KataShow } from "./model";
+import { messageOf, type Exec, type ExecResult, type PathOps } from "./platform";
 import { projectOf } from "./refs";
-import type { Exec, ExecResult, PathOps } from "./platform";
 
 // The Kata CLI runner: argument building, one call and its error envelope, and the reads an operation reuses.
 
@@ -110,7 +111,7 @@ export function createKata(env: {
 		return [...args.slice(0, end), ...flags, ...args.slice(end)];
 	}
 
-	async function invoke(job: Job, input: string[], cwd: string, { timeout = 120_000, workspace = true, env: childEnv }: { timeout?: number; workspace?: boolean; env?: Record<string, string> } = {}): Promise<string> {
+	async function invoke(job: Job, input: string[], cwd: string, { timeout = LIMITS.kataCallMs, workspace = true, env: childEnv }: { timeout?: number; workspace?: boolean; env?: Record<string, string> } = {}): Promise<string> {
 		const args = argv(input, cwd, workspace);
 		if (!isRead(args)) {
 			// Counted when it starts and when it ends, so a read that overlapped it is not reused either.
@@ -133,7 +134,7 @@ export function createKata(env: {
 		try { result = await env.exec(env.executable, args, { cwd, timeout, ctx: job.ctx ?? env.ctx(), env: childEnv }); }
 		catch (error) {
 			if ((error as { code?: unknown })?.code !== "ENOENT") throw error;
-			throw new KataError(`kata ${args[0]} could not run: ${(error as Error).message}`, { exit: -1, notRun: true });
+			throw new KataError(`kata ${args[0]} could not run: ${messageOf(error)}`, { exit: -1, notRun: true });
 		}
 		if (result.code !== 0 || result.killed) {
 			// Kata may print warning lines (e.g. a skipped transcript) before the envelope, which is always the last line.
@@ -154,7 +155,7 @@ export function createKata(env: {
 	async function run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string> }): Promise<string> {
 		await (compatible ??= (async () => {
 			let version: unknown, output = "";
-			try { output = await invoke(job, ["version", "--json"], cwd, { timeout: 3000, workspace: false }); }
+			try { output = await invoke(job, ["version", "--json"], cwd, { timeout: LIMITS.versionProbeMs, workspace: false }); }
 			catch (error) { if (!(error instanceof KataError) || isUnusable(error)) throw error; }
 			try {
 				const identity = JSON.parse(output);
@@ -202,7 +203,7 @@ export function createKata(env: {
 		pin: async (job, ref, cwd) => qualify(job, (await show(job, ref, cwd)).issue, cwd, ref),
 		async createProject(job, name, cwd) {
 			registered = undefined;
-			await run(job, ["projects", "create", name], cwd, { timeout: 20_000, workspace: false });
+			await run(job, ["projects", "create", name], cwd, { timeout: LIMITS.projectCreateMs, workspace: false });
 		},
 	};
 }
