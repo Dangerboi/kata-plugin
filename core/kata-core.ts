@@ -450,7 +450,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	let progressed = true;
 	// What one session's prompt reads from Kata, kept between turns. A core serves the lead and every delegate running in its
 	// process, so each has its own: the lead's by session id ("" when the host gives none), a delegate's by delegate id.
-	type PromptReads = { cwd: string; contract?: string; contractError?: string; contractWarned?: boolean; sourceWarned?: boolean; inbox?: string; address?: string; pending?: Promise<void>; inboxPending?: Promise<void>; inboxNext?: Promise<void>; personInbox?: boolean; delivered?: string; polledAt?: number };
+	type PromptReads = { cwd: string; contract?: string; contractError?: string; contractWarned?: boolean; contractSource?: string; missingSourceWarned?: boolean; inbox?: string; address?: string; pending?: Promise<void>; inboxPending?: Promise<void>; inboxNext?: Promise<void>; personInbox?: boolean; delivered?: string; polledAt?: number };
 	const leadReads = new Map<string, PromptReads>();
 	const delegateReads = new Map<string, PromptReads>();
 	const leadKey = (id: string | undefined) => id ?? "";
@@ -2299,11 +2299,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	function warnContract(ctx: HostContext | undefined, entry: PromptReads) {
 		const ui = uiOf(ctx);
 		if (sid(currentCtx) !== sid(ctx) || leadReads.get(leadKey(sid(ctx))) !== entry || entry.contractWarned || !entry.contractError || !ui?.notify) return;
-		ui.notify(`Kata contract was unavailable (${entry.contractError}).`, "warning");
+		ui.notify(entry.contractSource ? `Kata contract source \`${entry.contractSource}\` could not be read (${entry.contractError}).` : `Kata contract was unavailable (${entry.contractError}).`, "warning");
 		entry.contractWarned = true;
 	}
 
-	const contractReason = (error: unknown) => Array.from(messageOf(error).replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
+	// A custom source's reason is Kata's own text; the default fetch keeps the command that failed in front of it.
+	const contractReason = (error: unknown, custom = false) => Array.from((custom ? messageOf(error).replace(/^kata agent-contract-hook failed: /, "") : messageOf(error)).replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
 
 	// The contract is fetched until one arrives non-empty: Kata 0.23.0 sends an empty one outside a `.kata.toml`
 	// folder, so a mid-session `kata init` takes effect on the next turn. The inbox is read on every call, and a call
@@ -2331,33 +2332,23 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const job = NO_JOB;
 		const { entry, record } = promptEntry(ctx, cwd);
 		if (contract && !entry.pending && !entry.contract) {
+			// Keep the reserved source for the default: some Kata builds need this exact form.
+			const configured = setting("KATA_CONTRACT_SOURCE")?.trim() || undefined;
 			entry.pending = (async () => {
 				if (!await probe(job, cwd)) return;
-				// Keep the reserved source for the default: some Kata builds need this exact form.
-				let source = "kata-agent-contract-hook";
-				const configured = setting("KATA_CONTRACT_SOURCE")?.trim();
-				const warnOnce = (text: string) => {
-					if (entry.sourceWarned || !uiOf(ctx)?.notify) return;
-					entry.sourceWarned = true;
-					uiOf(ctx)?.notify?.(text, "warning");
-				};
 				if (configured) {
 					// Kata resolves a relative value against the session folder and keeps it inside; only the check resolves here.
-					source = configured;
 					try { await platform.realpath(path.resolve(cwd, configured)); }
-					catch { warnOnce(`Kata contract source \`${configured}\` does not exist; Kata uses its built-in contract.`); }
-				}
-				let output: any;
-				try {
-					const raw = await kata.run(job, ["agent-contract-hook", "--source", source], cwd, { timeout: 10_000, workspace: false });
-					try { output = JSON.parse(raw); } catch { throw new Error("invalid JSON from kata agent-contract-hook"); }
-				} catch (error) {
-					if (configured) {
-						const reason = (error instanceof Error ? error.message : String(error)).replace(/^kata agent-contract-hook failed: /, "").replace(/\s+/g, " ").trim();
-						warnOnce(`Kata refused contract source \`${configured}\`: ${reason.length > 200 ? `${reason.slice(0, 199)}…` : reason}`);
+					catch {
+						if (!entry.missingSourceWarned && uiOf(ctx)?.notify) {
+							entry.missingSourceWarned = true;
+							uiOf(ctx)?.notify?.(`Kata contract source \`${configured}\` does not exist; Kata uses its built-in contract.`, "warning");
+						}
 					}
-					throw error;
 				}
+				const raw = await kata.run(job, ["agent-contract-hook", "--source", configured ?? "kata-agent-contract-hook"], cwd, { timeout: 10_000, workspace: false });
+				let output: any;
+				try { output = JSON.parse(raw); } catch { throw new Error("invalid JSON from kata agent-contract-hook"); }
 				const out = output?.hookSpecificOutput?.additionalContext;
 				if (typeof out !== "string") throw new Error("unexpected hook output");
 				entry.contract = out;
@@ -2365,7 +2356,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			})().catch(error => {
 				debug(error);
 				if (isKataCode(error, "unsupported_version")) { entry.contractError = undefined; return; }
-				entry.contractError = contractReason(error);
+				entry.contractSource = configured;
+				entry.contractError = contractReason(error, !!configured);
 				if (!record) warnContract(currentCtx, entry);
 			}).finally(() => { entry.pending = undefined; });
 		}
@@ -2740,8 +2732,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					const { entry } = turnReads;
 					if (entry.contract) sections.contract = entry.contract;
 					else if (entry.contractError) {
-						const command = `${quoteIfNeeded(options.executable, /^[\w./-]+$/)} quickstart --format contract`;
-						sections.contract = `Kata contract is unavailable (${escapeMarkup(entry.contractError)}). Before using kata, run: ${command}`;
+						const how = entry.contractSource
+							? `read the configured contract source \`${escapeMarkup(entry.contractSource)}\``
+							: `run: ${quoteIfNeeded(options.executable, /^[\w./-]+$/)} quickstart --format contract`;
+						sections.contract = `Kata contract is unavailable (${escapeMarkup(entry.contractError)}). Before using kata, ${how}`;
 					}
 					warnContract(ctx, entry);
 					const inbox = main(ctx) && liveInbox !== undefined ? liveInbox : entry.inbox;

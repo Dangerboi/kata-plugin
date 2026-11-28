@@ -27,18 +27,23 @@ test("a custom contract file's text is the contract section, and unset or blank 
 	expect(await section("   ")).toBe(builtIn);
 });
 
-test("a directory as the source warns once with Kata's reason", async () => {
+test("a source Kata refuses gives one warning naming the source and Kata's reason, and a stub that points at the source", async () => {
 	mkdirSync(path.join(cwd, "a-folder"));
 	process.env.KATA_CONTRACT_SOURCE = "a-folder";
 	const app = host();
 	await app.event("session_start");
 	await app.contractReady;
-	await app.event("before_agent_start", { systemPrompt: [] });
+	const first = await app.event("before_agent_start", { systemPrompt: [] });
 	await app.event("before_agent_start", { systemPrompt: [] });
 	const warnings = app.notices.filter((notice: any[]) => notice[1] === "warning").map((notice: any[]) => String(notice[0]));
 	expect(warnings).toHaveLength(1);
-	expect(warnings[0]).toContain("Kata refused contract source `a-folder`");
+	expect(warnings[0]).toContain("`a-folder`");
 	expect(warnings[0]).toContain("regular UTF-8 text file");
+	expect(warnings[0]).not.toContain("Kata contract was unavailable");
+	const stub = first.systemPrompt.join("\n");
+	expect(stub).toContain("a-folder");
+	expect(stub).toContain("regular UTF-8 text file");
+	expect(stub).not.toContain("quickstart --format contract");
 });
 
 test("missing source warns once even when a failed fetch is retried", async () => {
@@ -51,6 +56,7 @@ test("missing source warns once even when a failed fetch is retried", async () =
 	await app.event("before_agent_start", { systemPrompt: [] });
 	expect(app.calls.filter((args: string[]) => args[0] === "agent-contract-hook").length).toBeGreaterThan(1);
 	expect(app.calls.filter((args: string[]) => args[0] === "agent-contract-hook").every((args: string[]) => args[2] === "missing.md")).toBe(true);
-	expect(app.notices.filter((notice: any[]) => notice[1] === "warning" && String(notice[0]).includes("contract source"))).toEqual([
-		["Kata contract source `missing.md` does not exist; Kata uses its built-in contract.", "warning"]]);
+	const warnings = app.notices.filter((notice: any[]) => notice[1] === "warning").map((notice: any[]) => String(notice[0]));
+	expect(warnings.filter(text => text.includes("does not exist"))).toEqual(["Kata contract source `missing.md` does not exist; Kata uses its built-in contract."]);
+	expect(warnings.filter(text => !text.includes("does not exist"))).toHaveLength(1);
 });
