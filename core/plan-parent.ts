@@ -26,7 +26,6 @@ export type PlanParent = {
 	provenance: "assigned" | "explicit" | "init" | "stored" | "session" | "down" | "none";
 	// Always defined: the session's cwd when no parent says otherwise.
 	workspace: string;
-	// What the stored or session-found parent remembered (owner, automatic, label).
 	saved?: SavedParent;
 	// An init `ref` an explicit ref beat; the caller refuses it if it names another issue.
 	overridden?: string;

@@ -4,7 +4,6 @@ import { LIMITS } from "./limits";
 import { slug, type Binding, type KataIssue } from "./model";
 import type { CoreEnvName, Platform } from "./platform";
 
-// A pi child's view of the session that started it.
 export type ChildParent = { sessionId: string; ref?: string; workspace: string; label?: string; teammate: string;
 	// The teammate of the child that re-exported the lead's marker.
 	via?: string };
@@ -18,7 +17,6 @@ function childName(sessionName: string | undefined, reserved: Reservation | unde
 	return short(sessionName?.trim()) ?? short(slug(reserved?.title)) ?? `pi-${id.replace(/[^a-z0-9]/gi, "").slice(-6).toLowerCase()}`;
 }
 
-// What the child needs of the core it joins through.
 export interface PiChildDeps {
 	namespace: string;
 	platform: Pick<Platform, "env">;

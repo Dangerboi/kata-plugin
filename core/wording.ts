@@ -10,7 +10,6 @@ export interface ToolWording {
 	refresh: string;
 	plan: string;
 	planFirst: string;
-	// What to do about open tasks a new plan leaves out.
 	leftOut: string;
 	// Clauses: how to repeat a refused call as a takeover, how to take a held task over before delegating it, and how to plan
 	// work as child issues of `ticket`.
@@ -72,7 +71,6 @@ export const RULES = {
 
 const OPEN_PR_BLOCK = RULES.openPr("block the task instead of marking it done");
 
-// The todo tool's parameter descriptions.
 export const TODO_PARAMS = {
 	list: "phases for init",
 	task: "verbatim task content or Kata ref",
@@ -109,7 +107,6 @@ Kata specifics:
 - drop/rm take the reason in \`message\`.
 - drop and rm close those tasks as wontfix (Kata never deletes). Automatic session parents close from their children’s Kata-recorded evidence once all work has settled. Explicit/claimed parents remain yours to close. Folders with no Kata project use KATA_DEFAULT_PROJECT (labeled with the repo) or register their inferred project; the plan is session-local only while Kata is unreachable and replays when it returns.`;
 
-// The command that closes a Kata issue with its evidence, as the model reads it.
 export const closeCommand = (ref: string) => `kata close ${ref} --done --message '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${CLOSE_EVIDENCE_FLAGS}`;
 
 // The prompt section of a host whose own todo list is mirrored into Kata: the rules `todo.guard` enforces, so the model meets them before a refusal.

@@ -9,9 +9,7 @@ export interface EntryLog {
 	// Replaces the latest entry of `customType` and saves them all. A failed save goes to `debug`; the next save writes the
 	// entries again, whole, so what it missed is not lost while the session goes on.
 	append(customType: string, data: unknown): void;
-	// Saves the entries as they are now; settles when that save has run.
 	flush(): Promise<unknown>;
-	// Settles once every save started so far has run.
 	settled(): Promise<unknown>;
 	// Later appends still change `entries` and save nothing: the session ended and its saved state is no longer this log's.
 	freeze(): void;

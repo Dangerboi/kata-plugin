@@ -73,7 +73,6 @@ export function inboxText(result: InboxView): string {
 	return `Kata inbox for ${name} (${result.native ? `this plugin's trusted view; ${native}` : "shown here only; the next prompt is unchanged"})\n${lines}${foreign}`;
 }
 
-/** The part of a core's session `/kata` reads. */
 export type KataStatusSource = {
 	view(ctx: any, opts?: { context?: boolean; nativeInbox?: boolean }): Promise<SessionView>;
 	inbox(ctx: any, opts?: { nativeInbox?: boolean }): Promise<InboxView>;
