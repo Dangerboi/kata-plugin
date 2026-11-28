@@ -77,6 +77,8 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
     await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
     await kata(["meta", "set", ref, "work.attention_msg", CLAIM_EXPIRED, "--json"]);
   };
+  /** The claim's expiry (`assignment_expires_on`), or null for an untimed claim. */
+  const expiry = async (ref: string) => (await show(ref)).issue.assignment_expires_on ?? null;
   const deleteIssue = (ref: string) => kata(["delete", ref, "--force", "--confirm", `DELETE ${ref}`, "--json"]);
   const commentsOf = async (ref: string): Promise<string[]> => ((await show(ref)).comments ?? []).map((comment: any) => comment.body);
   /** The issues an adapter recorded for a session (`<namespace>.session_id`); `label`: only its automatic parents, which carry `<namespace>-session`. */
@@ -88,7 +90,7 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
     const shortId = ref.split("#").pop();
     return (await events()).filter(event => event.type === "issue.closed" && event.issue_short_id === shortId);
   }
-  return { binary, scratch, cwd, home, env, run, text, kata, show, events, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf };
+  return { binary, scratch, cwd, home, env, run, text, kata, show, events, issue, sweptClaim, expiry, deleteIssue, commentsOf, sessionParents, closesOf };
 }
 
 export interface RealKataOptions {

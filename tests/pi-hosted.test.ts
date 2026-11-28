@@ -4,8 +4,9 @@ import { holdKata } from "./kata-fixture";
 import { piFixture } from "./pi-fixture";
 
 // The pi adapter's own todo tool against a real Kata: hosted reads and refreshes, view results, explicit parents and
-// project errors, the stop reminder during a pending refresh, and blank evidence. omp's native todo has none of these.
-const { outside, kata, show, issue, sweptClaim, unique, host, evidence, message } = piFixture();
+// project errors, the stop reminder during a pending refresh, blank evidence, the TTL a bound parent loses, and the
+// recovery of a swept parent by the agent's claim. omp's native todo has none of these.
+const { outside, kata, show, issue, sweptClaim, expiry, unique, host, evidence, message } = piFixture();
 const hostedIssue = async () => `pitest#${await issue(`Explicit parent ${unique()}`)}`;
 
 // Hosted reads routinely take longer than the old one-second process deadline.
@@ -165,8 +166,6 @@ test("binding to a KATA_REF parent the session owns without a TTL asks Kata for 
   await app.event("session_start", { reason: "startup" });
   expect(app.calls.filter(args => args[0] === "status" || args[0] === "assign")).toEqual([]);
 });
-
-const expiry = async (ref: string) => (await show(ref)).issue.assignment_expires_on ?? null;
 
 test("a parent claimed with a TTL loses it when todo init names it with ref", async () => {
   const parent = await hostedIssue();

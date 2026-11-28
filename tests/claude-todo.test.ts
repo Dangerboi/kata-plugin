@@ -5,8 +5,9 @@ import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture
 import { EVIDENCE, eventually, holdKata, holdNext, MESSAGE, quote } from "./kata-fixture";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
-const { host, show, kata, closesOf, cwd, issue, binary, sessionParents, sh, sweptClaim } = claudeKata("claude-todo");
+const { host, show, kata, closesOf, cwd, issue, binary, sessionParents, sh, sweptClaim, expiry } = claudeKata("claude-todo");
 
+const bash = (h: ClaudeHost, command: string, engine: (e: any) => any = e => e) => h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command }, engine);
 const parentOf = async (id: string) => (await sessionParents("claude", id, true))[0];
 const childrenOf = async (parent: any) => (await show(parent.short_id)).children as any[];
 const entriesOf = (store: Map<string, unknown>, id: string) => ((store.get(`session/${id}`) as any)?.entries ?? []) as any[];
@@ -71,7 +72,6 @@ test("todo init, start, done and view run against Kata; done closes from evidenc
 
 test("a Bash kata close of the lead records its session, also through the auto-mode refusal; the switch still turns it off", async () => {
 	const closeCommand = (ref: string) => `kata close ${ref} --done --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])} && ls`;
-	const bash = (h: ClaudeHost, command: string, engine: (e: any) => any = e => e) => h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command }, engine);
 	const h = host();
 	await h.start();
 	const ref = await issue("Closed from the lead's shell");
@@ -527,9 +527,8 @@ test("Claude learns lone stdout issue", async () => {
   expect((await call('git commit -m "fix z7x2"')).deny).toBeDefined();
 });
 
-const expiry = async (ref: string) => (await show(ref)).issue.assignment_expires_on ?? null;
-// What the engine's Bash does with a command: the hook sees the call, the shell runs it, the result goes back.
-const bash = (h: ClaudeHost, command: string) => h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, async () => ({ isError: (await sh(command)).code !== 0 }));
+// What the engine's Bash does with a command once the hook has seen it: the shell runs it and the result goes back.
+const runs = (command: string) => async () => ({ isError: (await sh(command)).code !== 0 });
 
 test("a parent claimed with a TTL loses it when todo init names it with ref", async () => {
   const parent = `${PROJECT}#${await issue("Timed parent")}`;
@@ -546,7 +545,7 @@ test("the agent's kata claim of a swept parent recovers it on Claude Code, which
   const parent = `${PROJECT}#${await issue("Swept parent")}`;
   const h = host(); await h.start();
   await sweptClaim(parent);
-  await bash(h, `kata claim ${parent}`);
+  await bash(h, `kata claim ${parent}`, runs(`kata claim ${parent}`));
   const after = (await show(parent)).issue;
   expect(after.owner).toBe("claude-builder");
   expect(after.metadata["work.attention"]).toBe("ok");
@@ -559,7 +558,7 @@ test("a Bash kata claim --ttl of a held ticket loses the TTL, by its qualified r
   const init = await h.todo({ op: "init", items: [`${PROJECT}#${first}: write the greeting`, `${PROJECT}#${second}: bump the version`] });
   expect(init.isError, init.result).toBeUndefined();
   for (const [ref, command] of [[first, `kata claim ${PROJECT}#${first} --ttl 2m`], [second, `kata claim ${second} --ttl 2m`]]) {
-    await bash(h, command);
+    await bash(h, command, runs(command));
     expect((await show(ref)).issue.owner).toBe("claude-builder");
     expect(await expiry(ref)).toBeNull();
   }

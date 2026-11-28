@@ -2,11 +2,10 @@ import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 
 // The omp adapter against a real Kata: what it does with an issue it holds whose claim has an expiry, or has already expired.
-const { kata, show, issue, host, sweptClaim } = v2Fixture();
+const { kata, show, issue, host, sweptClaim, expiry } = v2Fixture();
 const begin = async (options: any = {}) => { const app = host(options); await app.event("session_start"); return app; };
 type App = Awaited<ReturnType<typeof begin>>;
 const adopt = (app: App, ref: string) => app.event("input", { text: `/todo ref ${ref}`, source: "interactive" });
-const expiry = async (ref: string) => (await show(ref)).issue.assignment_expires_on ?? null;
 const claimHook = (app: App, command: string) => app.event("tool_result", { toolName: "bash", input: { command }, isError: false, details: { exitCode: 0 } });
 // The plugin's clock 50 s later: of a 1 m claim, 10 s are left, inside the 15 s margin.
 const LATER = 50_000;

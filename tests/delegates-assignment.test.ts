@@ -5,8 +5,8 @@ import { TODO_WORDING } from "../core/model";
 import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
-// Delegate binding: a started delegate takes its plan task or ticket, `check` refuses and reserves, and what the lead may still start.
-const { cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, refOf, ticketRef, closeByDelegate, heldByAnotherDelegate, savedDelegates, requestsFor } = delegatesFixture();
+// Delegate assignment: a started delegate takes its plan task or ticket, `check` refuses and reserves, and what the lead may still start.
+const { PROJECT, cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, refOf, ticketRef, closeByDelegate, heldByAnotherDelegate, savedDelegates, requestsFor } = delegatesFixture();
 
 test("a started delegate matching a plan task is assigned it: claim, teammate, delegate keys, in progress, attention ok", async () => {
   const a = lead(); const parent = await a.plan(["Build the alpha widget", "Lead keeps leading"]);
@@ -49,12 +49,12 @@ test("check refuses a task naming two plan items, an already delegated task, and
   const a = lead(); await a.plan(["Build the iota widget", "Build the kappa widget"]);
   await expectRejection(a.delegates.check(['Do "Build the iota widget" and "Build the kappa widget"'], undefined, undefined, NO_JOB), /names more than one/);
   const [first] = await a.delegates.check(['Complete "Build the iota widget"'], "iota-call", undefined, NO_JOB);
-  expect(first.ref).toMatch(/^delegates-test#/);
+  expect(first.ref).toMatch(new RegExp(`^${PROJECT}#`));
   await a.delegates.apply(a.started("iota", 'Complete "Build the iota widget"', { call: "iota-call" }), NO_JOB);
   await expectRejection(a.delegates.check(['Complete "Build the iota widget"'], undefined, undefined, NO_JOB), /already delegated/);
   const foreign = await issue("Someone else's ticket");
   await kata(["claim", foreign, "--as", "someone-else", "--json"]);
-  await expectRejection(a.delegates.check([`Work delegates-test#${foreign}`], undefined, undefined, NO_JOB), /cannot be delegated/);
+  await expectRejection(a.delegates.check([`Work ${PROJECT}#${foreign}`], undefined, undefined, NO_JOB), /cannot be delegated/);
 });
 
 test("check refuses to delegate a ticket that other open plan items name, and allows it once it is the last one", async () => {
@@ -95,7 +95,7 @@ test("a spawn naming a ticket outside the plan is reserved as that ticket and as
 
 test("a delegate naming a ticket outside the plan keeps it when Kata is unreachable for that one read, and is assigned it on its next use", async () => {
   const a = lead(); await a.plan(["Build the xi widget"]);
-  const ticket = (await kata(["create", "Outage ticket", "--force-new", "--json"])).issue.short_id, ref = `delegates-test#${ticket}`;
+  const ticket = (await kata(["create", "Outage ticket", "--force-new", "--json"])).issue.short_id, ref = `${PROJECT}#${ticket}`;
   const delegate = a.delegate("xi");
   fault.unreachable = args => args[0] === "show" && args.includes(ref);
   await a.delegates.apply(a.started("xi", `Work ${ref}`), NO_JOB);
@@ -167,7 +167,7 @@ test("a delegate that starts unchecked on a ticket another teammate owns is untr
   const a = lead(); await a.plan(["Build the tau widget"]);
   const foreign = await issue("Tau's ticket");
   await kata(["claim", foreign, "--as", "someone-else", "--json"]);
-  await a.delegates.apply(a.started("tau", `Work delegates-test#${foreign}`), NO_JOB);
+  await a.delegates.apply(a.started("tau", `Work ${PROJECT}#${foreign}`), NO_JOB);
   expect(await a.delegate("tau").assignment()).toContain("no Kata issue");
 });
 
