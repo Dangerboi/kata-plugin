@@ -149,7 +149,7 @@ export const onTodoCommand: Hook<"command.run"> = async ($, e) => {
 	}
 };
 
-// /kata status|inbox|refresh, for the person only: the text never reaches the model, and Claude Code has no footer.
+// /kata status and /kata inbox, for the person only: the text never reaches the model.
 export const onKataCommand: Hook<"command.run"> = async ($, e) => {
 	// The usage reply does no work at all: no session start or switch, no Kata.
 	if (!parseKataCommand(e.args)) return { text: USAGE, isTextDisplayOnly: true };

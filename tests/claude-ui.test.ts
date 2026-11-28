@@ -173,20 +173,20 @@ test("/kata is registered beside /todo and answers for the person only", async (
 	const h = host();
 	const ui = engineUi(h);
 	await h.start();
-	expect(ui.commands.find(c => c.name === "kata")).toMatchObject({ argumentHint: "[status|inbox|refresh]" });
+	expect(ui.commands.find(c => c.name === "kata")).toMatchObject({ argumentHint: "[status|inbox]" });
 	const run = (args: string) => h.fire("command.run", { command: "kata", args, origin: { kind: "composer" } });
 	const status = await run("");
 	expect(status).toMatchObject({ isTextDisplayOnly: true });
 	expect(status.text).toMatch(/^workspace  /);
 	expect(status.text).toContain("contract   off — kata agent-hook supplies it");
-	expect(await run("refresh")).toEqual({ text: "Kata contract and actor cleared; the next prompt reads both again.", isTextDisplayOnly: true });
+	expect(await run("refresh")).toEqual({ text: "Usage: /kata [status|inbox]", isTextDisplayOnly: true });
 });
 
 test("an unknown /kata subcommand answers with the usage before any session work", async () => {
 	const h = host();
 	engineUi(h);
 	const reply = await h.fire("command.run", { command: "kata", args: "explode", origin: { kind: "composer" } });
-	expect(reply).toEqual({ text: "Usage: /kata [status|inbox|refresh]", isTextDisplayOnly: true });
+	expect(reply).toEqual({ text: "Usage: /kata [status|inbox]", isTextDisplayOnly: true });
 	expect(h.calls).toEqual([]);
 });
 

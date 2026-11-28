@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { realKata, unique, until } from "./kata-fixture";
+import { realKata, unique } from "./kata-fixture";
 import { ompHost } from "./omp-host";
 import { TRANSCRIPT_ENV } from "../core/kata-cli";
 import type { SessionView } from "../core/kata-core";
-import { footerText, inboxText, kataCommand, REFRESHED, statusText, SUPERSEDED, USAGE } from "../core/session-status";
+import { inboxText, kataCommand, statusText, USAGE } from "../core/session-status";
+import { daemonUnavailable } from "./kata-errors";
 
-// `/kata status|inbox|refresh` and the `kata` footer: the text from plain views, then omp wiring against a real Kata.
+// `/kata status|inbox`: the text from plain views, then omp wiring against a real Kata.
 // pi's wiring is in pi-kata-command.test.ts, Claude Code's in claude-ui.test.ts.
 
 const view = (over: Partial<SessionView> = {}): SessionView => ({
@@ -41,15 +42,6 @@ test("/kata status names each missing piece", () => {
 	expect(lines(view({ settings: { executable: "/opt/kata", refGuard: false, liveInbox: true, debug: true } })).settings).toBe("executable=/opt/kata · ref guard off · live inbox on · debug on");
 });
 
-test("the footer shows the address or actor, at most three refs and a nonzero inbox", () => {
-	expect(footerText(view())).toBe("kata alice/lead · kp#12, kp#14 · inbox 2");
-	expect(footerText(view({ inbox: { none: "unset" }, refs: [], counts: undefined }))).toBe("kata alice");
-	expect(footerText(view({ refs: ["kp#1", "kp#2", "kp#3", "kp#4", "kp#5"], counts: undefined }))).toBe("kata alice/lead · kp#1, kp#2, kp#3 +2");
-	expect(footerText(view({ scope: "down" }))).toBeUndefined();
-	expect(footerText(view({ scope: "unbound" }))).toBeUndefined();
-	expect(footerText(view({ inbox: { address: "alice/lead", delivery: "kata" }, counts: undefined }))).toBe("kata alice/lead · kp#12, kp#14");
-});
-
 test("/kata inbox labels the trusted lines for the person and counts the rest", () => {
 	expect(inboxText({ address: "alice/lead", text: "\n- issue=\"kp#1\" message=\"hi\"", counts: { trusted: 1, foreign: 2 } }))
 		.toBe('Kata inbox for "alice/lead" (shown here only; the next prompt is unchanged)\n- issue="kp#1" message="hi"\n2 requests from another actor not shown');
@@ -64,21 +56,12 @@ test("/kata inbox labels the trusted lines for the person and counts the rest", 
 
 test("an unknown /kata subcommand prints the usage and reads nothing", async () => {
 	const touched: string[] = [];
-	const source = { view: async () => { touched.push("view"); return view(); }, inbox: async () => { touched.push("inbox"); return {}; }, refresh: () => { touched.push("refresh"); } };
-	for (const args of ["explode", "toString", "status extra", "__proto__"]) expect(await kataCommand(source, {}, args)).toBe(USAGE);
+	const source = { view: async () => { touched.push("view"); return view(); }, inbox: async () => { touched.push("inbox"); return {}; } };
+	for (const args of ["explode", "refresh", "toString", "status extra", "__proto__"]) expect(await kataCommand(source, {}, args)).toBe(USAGE);
+	expect(USAGE).toBe("Usage: /kata [status|inbox]");
 	expect(touched).toEqual([]);
 	expect(await kataCommand(source, {}, "  ")).toContain("workspace  /home/a/repo");
 	expect(touched).toEqual(["view"]);
-	expect(await kataCommand(source, {}, "refresh")).toBe(REFRESHED);
-	expect(touched).toEqual(["view", "refresh"]);
-});
-
-test("/kata status overtaken by a session change reads once more, then says the session changed", async () => {
-	let misses = 1;
-	const source = { view: async () => misses-- > 0 ? undefined : view(), inbox: async () => ({}), refresh: () => {} };
-	expect(await kataCommand(source, {}, "status")).toContain("workspace  /home/a/repo");
-	misses = 2;
-	expect(await kataCommand(source, {}, "status")).toBe(SUPERSEDED);
 });
 
 // ------------------------------------------------------------------ omp
@@ -89,51 +72,50 @@ const apps: { event: (name: string, data?: any, ctx?: any) => Promise<any> }[] =
 afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); });
 
 function omp(options: { agent?: object } = {}) {
-	const sid = `kcmd-${unique()}`, statuses: [string, string | undefined][] = [], refChecks: string[] = [];
-	// A ref check is `kata status <ref>` with its own 3 s bound; the actor lookup's `kata status` has the CLI default.
-	const app = ompHost({ run: (args, opts) => { if (args[0] === "status" && opts.timeout === 3000) refChecks.push(args[1]); return run(args, opts.cwd, opts.timeout); }, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent,
+	const sid = `kcmd-${unique()}`, statuses: [string, string | undefined][] = [];
+	const outage = { down: false };
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), before: () => outage.down ? daemonUnavailable() : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent,
 		afterEvent: () => { for (const key of TRANSCRIPT_ENV) delete process.env[key]; } });
 	Object.assign(app.ctx, { hasUI: true });
 	app.ctx.ui.setStatus = (key: string, value: string | undefined) => statuses.push([key, value]);
 	apps.push(app);
 	const command = (args: string, ctx: any = app.ctx) => app.commands.get("kata").handler(args, ctx);
 	const notes = () => app.notices.filter((n: any[]) => n[1] === "info").map((n: any[]) => String(n[0]));
-	return { ...app, statuses, refChecks, command, notes, footer: () => statuses.filter(([key]) => key === "kata").at(-1)?.[1] };
+	return { ...app, statuses, outage, command, notes };
 }
 
-/** Resolves once `calls` has not grown for `ms`: the background draws and reads a test started have finished. */
-async function quiet(calls: unknown[], ms = 400) {
-	for (let seen = -1; seen !== calls.length;) { seen = calls.length; await Bun.sleep(ms); }
-}
-
-test("omp registers /kata, answers status for the person and draws the footer", async () => {
+test("omp /kata status answers for the person, draws nothing and an unknown word prints the usage", async () => {
 	process.env.KATA_INBOX_USER = "v2-builder/omp-lead";
 	const app = omp();
 	expect(app.commands.has("kata")).toBe(true);
 	await app.event("session_start");
 	const parent = await app.init(["Status task"]);
 	await app.event("before_agent_start", { systemPrompt: ["base"] });
-	expect(await until(() => !!app.footer()?.startsWith("kata v2-builder/omp-lead"))).toBe(true);
-	await quiet(app.calls);
-	const atStatus = app.refChecks.length;
 	await app.command("");
-	await quiet(app.calls);
-	// Each ref is checked once: status's own check, and its paint makes no second one.
-	expect(app.refChecks.slice(atStatus)).toEqual([parent]);
 	const status = app.notes().at(-1)!;
 	expect(status).toContain("actor      v2-builder");
 	expect(status).toContain("inbox      v2-builder/omp-lead · per prompt");
 	expect(status).toContain(`refs       ${parent}`);
-	await app.command("refresh");
-	expect(app.notes().at(-1)).toBe("Kata contract and actor cleared; the next prompt reads both again.");
-	await quiet(app.calls);
-	const before = app.calls.length, paints = app.statuses.length;
+	expect(status).not.toContain("Kata unavailable");
+	const before = app.calls.length;
 	await app.command("explode");
 	expect(app.notes().at(-1)).toBe(USAGE);
 	expect(app.calls.length).toBe(before);
-	expect(app.statuses.length).toBe(paints);
-	await app.event("session_shutdown"); apps.length = 0;
-	expect(app.statuses.at(-1)).toEqual(["kata", undefined]);
+	expect(app.statuses).toEqual([]);
+});
+
+test("omp /kata status says Kata is unavailable when Kata stops mid-session", async () => {
+	const app = omp();
+	await app.event("session_start");
+	await app.init(["Outage task"]);
+	await app.command("status");
+	expect(app.notes().at(-1)).not.toContain("Kata unavailable");
+	app.outage.down = true;
+	await app.command("status");
+	expect(app.notes().at(-1)).toMatch(/^workspace  .* \(Kata unavailable: /);
+	app.outage.down = false;
+	await app.command("status");
+	expect(app.notes().at(-1)).not.toContain("Kata unavailable");
 });
 
 test("omp /kata inbox shows the trusted inbox without changing the next prompt", async () => {
@@ -154,11 +136,10 @@ test("omp /kata inbox shows the trusted inbox without changing the next prompt",
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 
-test("a sub-agent omp context gets no footer and no /kata answer", async () => {
+test("a sub-agent omp context gets no /kata answer", async () => {
 	const app = omp({ agent: { kind: "sub", id: "sub-1" } });
 	await app.event("session_start");
 	await app.event("before_agent_start", { systemPrompt: ["base"] });
 	await app.command("status");
-	expect(app.statuses).toEqual([]);
 	expect(app.notes()).toEqual(["/kata answers in the main session only."]);
 });
