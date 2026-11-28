@@ -7,6 +7,6 @@
   "include": [
     "*.ts",
     "../plugins/claude-code/types",
-    "../plugins/oh-my-pi/omp-registry.d.ts"
+    "../plugins/oh-my-pi/omp-host.d.ts"
   ]
 }
