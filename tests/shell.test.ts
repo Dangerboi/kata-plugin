@@ -391,6 +391,45 @@ test("cd -, a bare cd, pushd and popd leave the folder unknown until an absolute
   for (const move of ["cd -", "cd", "pushd sub", "popd"]) expect(dirs(`${move} && kata claim a`), move).toEqual([null]);
   expect(dirs("cd - && cd sub && kata claim a")).toEqual([null]);
   expect(dirs("cd - && cd /abs && kata claim a")).toEqual(["/abs"]);
-  expect(dirs("cd -- - && kata claim a")).toEqual(["/base/-"]);
+  expect(dirs("cd -- - && kata claim a")).toEqual([null]);
   expect(dirs("(cd -); kata claim a")).toEqual(["/base"]);
+});
+
+test("a case pattern's closing parenthesis does not end the substitution around it", () => {
+  const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  const command = "echo $(case x in a) kata close y;; esac)";
+  expect(coreCommands(nodePlatform.path, command).map(c => c.words.map(w => w.value))).toEqual([["close", "y"]]);
+  expect(() => delegate("echo $(case x in a) KATA_AUTHOR=b kata close y;; esac)")).toThrow("the plugin sets your identity");
+  expect(() => delegate("echo $(case x in (a|b) kata list;; c) true;; esac) && KATA_AUTHOR=b kata close y")).toThrow("the plugin sets your identity");
+  expect(coreCommands(nodePlatform.path, "case x in a) kata list;; esac; kata close y").map(c => c.words[0].value)).toEqual(["list", "close"]);
+  expect(commandSegments("echo $(case x in a) true;; esac) done").filter(s => !s.depth).flatMap(s => s.words.map(w => w.value))).toEqual(["echo", "$(case x in a) true;; esac)", "done"]);
+});
+
+test("a cd the plugin cannot read from the text leaves the folder unknown", () => {
+  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  for (const move of ['cd "$REPO"', "cd $(git rev-parse --show-toplevel)", "cd `pwd`", "cd a || cd b", "cd a || true", "false || cd a", "cd -- -"]) expect(dirs(`${move}; kata claim a`), move).toEqual([null]);
+  expect(dirs("for d in a b; do cd $d; done; kata claim a")).toEqual([null]);
+  expect(dirs("cd a && make || true; kata claim a")).toEqual(["/base/a"]);
+});
+
+test("a cd in a list or brace group that runs in the background or a pipeline does not move later calls", () => {
+  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  expect(dirs("cd a && make & kata claim x")).toEqual(["/base"]);
+  expect(dirs("cd a && kata claim x & kata claim y")).toEqual(["/base/a", "/base"]);
+  expect(dirs("{ cd a; } | cat; kata claim x")).toEqual(["/base"]);
+  expect(dirs("{ cd a; } & kata claim x")).toEqual(["/base"]);
+  expect(dirs("cat | { cd a; kata claim x; }; kata claim y")).toEqual(["/base/a", "/base"]);
+  expect(dirs("{ cd a; }; kata claim x")).toEqual(["/base/a"]);
+  expect(dirs("{ cd a; } && kata claim x")).toEqual(["/base/a"]);
+  expect(dirs("cd a && make | cat; kata claim x")).toEqual(["/base/a"]);
+});
+
+test("a 50 KB adversarial command lexes in linear time", () => {
+  const inputs = ["((".repeat(25_000), "$((".repeat(16_000), "$(".repeat(12_000) + "x" + ")".repeat(12_000), "((".repeat(12_000) + "))"];
+  for (const input of inputs) {
+    const start = performance.now();
+    commandSegments(input);
+    coreCommands(nodePlatform.path, input);
+    expect(performance.now() - start, input.slice(0, 6)).toBeLessThan(200);
+  }
 });
