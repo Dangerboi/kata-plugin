@@ -215,7 +215,7 @@ test("failure reasons are capped and cannot inject prompt markup", async () => {
   expect(section).not.toContain("<");
   expect(section).toContain("&lt;/kata_contract&gt;");
   const reason = section.match(/unavailable \((.*)\)\. Before/)![1];
-  expect(reason.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").length).toBeLessThan((attack.length + 200) / 2);
+  expect(reason.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")).toHaveLength(80);
   expect(a.warnings[0]).toContain("</kata_contract>");
 });
 

@@ -206,7 +206,7 @@ test("under auto mode the engine refuses a changed call: the subagent is told th
 	expect(teammate).not.toBe(docs.teammate);
 });
 
-test("a subagent's Bash kata close records the lead's session, also through the auto-mode refusal", async () => {
+test("a subagent's Bash kata close records the lead's session, also through the auto-mode refusal; the switch still turns it off", async () => {
 	const closeCommand = (ref: string) => `kata close ${ref} --done --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`;
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", permissionMode: "auto" }, "agent-closes");
@@ -219,6 +219,13 @@ test("a subagent's Bash kata close records the lead's session, also through the 
 	const ran = await sh(exact);
 	expect(ran.code, ran.stderr).toBe(0);
 	expect((await closesOf(ref))[0].payload.transcript).toMatchObject({ agent: "claude", session_id: h.state.session });
+
+	const off = await started({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "false" } });
+	const quiet = assignmentOf(tagged((await off.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-quiet")).prompt));
+	const routed = await off.agentCall("agent-quiet", "Bash", { command: closeCommand(quiet.ref) });
+	const ranQuiet = await sh(routed.command);
+	expect(ranQuiet.code, ranQuiet.stderr).toBe(0);
+	expect((await closesOf(quiet.ref))[0].payload.transcript).toBeUndefined();
 });
 
 test("a rewritten Bash call is allowed where the model's own command is; a hook's ask and the rules' other verdicts stand", async () => {

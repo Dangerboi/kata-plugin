@@ -71,15 +71,20 @@ test("a child that fell back to main mode reads none of the lead's inbox: not pe
   app.ctx.ui.notify = (text: string) => notices.push(String(text));
   await app.commands.get("kata").handler("inbox", app.ctx);
   expect(notices.join("\n")).not.toContain("for-the-lead-5520");
-  for (let i = 0; i < 2; i++) expect(await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
+  for (let i = 0; i < 6; i++) {
+    expect(await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
+    await settle();
+  }
 
   // /new, /resume or /fork rebuild the extension in this process.
   const next = await pi.host();
   await next.event("session_start", { reason: "new" });
   const after: any = {};
   await next.event("before_agent_start", { prompt: "work", systemPromptOptions: { sections: after } });
-  await settle();
-  for (let i = 0; i < 2; i++) expect(await next.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
+  for (let i = 0; i < 4; i++) {
+    expect(await next.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
+    await settle();
+  }
   expect(JSON.stringify(after)).not.toContain("for-the-lead-5520");
   expect(next.messages).toEqual([]);
   expect(inboxChildren(pi.cwd)).toHaveLength(0);

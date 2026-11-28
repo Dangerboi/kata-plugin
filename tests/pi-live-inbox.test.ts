@@ -56,6 +56,12 @@ for (const value of ["false", "off", " OFF "]) test(`KATA_PI_LIVE_INBOX=${JSON.s
   expect(children()).toHaveLength(0);
 });
 
+for (const value of ["1", "true", "on", " ON "]) test(`KATA_PI_LIVE_INBOX=${JSON.stringify(value)} keeps live delivery`, async () => {
+  process.env.KATA_PI_LIVE_INBOX = value;
+  await open(`pi-builder/live-on-${value.trim()}`);
+  expect(await until(() => children().length === 1)).toBe(true);
+});
+
 test("a native contract active at startup prevents a follower", async () => {
   globalRegistry[nativeKey].adapters.set("native", { options: { scope: "user", contract: true } });
   await open("pi-builder/live-native-first");
@@ -82,9 +88,10 @@ test("a late native adapter suppresses delivery and stops the follower at the ne
   const address = "pi-builder/live-native-delivery", app = await open(address);
   expect(await until(() => children().length === 1)).toBe(true);
   const ref = await issue("Native delivery suppression");
-  globalRegistry[nativeKey].adapters.set("native", { options: { scope: "user", contract: true } });
+  let checks = 0;
+  globalRegistry[nativeKey].adapters.set("native", { options: { scope: "user", get contract() { checks++; return true; } } });
   await kata(["notify", ref, "--to", address, "--message", "suppressed", "--json"]);
-  await settle();
+  expect(await until(() => checks > 0)).toBe(true);
   expect(app.messages).toEqual([]);
   expect(children()).toHaveLength(1);
   await app.event("before_agent_start", { systemPromptOptions: { sections: {} } });
@@ -99,6 +106,8 @@ test("a main session whose live follower runs is never polled on its tool result
   const ref = await issue("Live main, no polling");
   await kata(["notify", ref, "--to", address, "--message", "poll-ping-5301", "--json"]);
   failing = false;
-  await settle();
-  for (let i = 0; i < 2; i++) expect(await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
+  for (let i = 0; i < 6; i++) {
+    expect(await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
+    await settle();
+  }
 });

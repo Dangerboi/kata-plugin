@@ -157,6 +157,22 @@ const itemArb = (content: string) => fc.record({
 const incomingArb = fc.uniqueArray(fc.constantFrom(...CONTENTS), { maxLength: 6 }).chain(names => fc.tuple(...names.map(itemArb)));
 const acceptedArb = fc.subarray(CONTENTS).map(list => new Set(list));
 
+const STATUS_OF: Record<ListOp["op"], PlanItem["status"]> = { append: "pending", start: "in_progress", done: "completed", drop: "abandoned", block: "blocked", unblock: "pending" };
+const applyOps = (plan: PlanItem[], list: readonly ListOp[]): PlanItem[] => {
+	const next = plan.map(t => ({ ...t }));
+	for (const o of list) {
+		if (o.op === "append") { for (const content of o.items) next.push({ content, ref: `n#${next.length}`, status: "pending" }); continue; }
+		// Resolves a name like core: an exact ref, else a content that matches one task, else an error.
+		const byRef = next.filter(t => t.ref === o.task);
+		const byContent = next.filter(t => t.content === o.task);
+		if (!byRef.length && byContent.length !== 1) throw new Error(`Ambiguous or unknown task: ${o.task}`);
+		const task = byRef[0] ?? byContent[0];
+		task.status = STATUS_OF[o.op];
+		task.blocker = o.op === "block" ? o.reason : undefined;
+	}
+	return next;
+};
+
 describe("a content that appears in several plan tasks", () => {
 	const twice = (a: PlanItem["status"], b: PlanItem["status"]): PlanItem[] => [{ content: "t", ref: "p#1", status: a }, { content: "t", ref: "p#2", status: b }];
 
@@ -200,6 +216,9 @@ describe("a content that appears in several plan tasks", () => {
 		}
 		const blocked = shared.map(t => ({ ...t, status: "blocked", blocker: "w" }) as PlanItem);
 		expect(refusal(blocked, [{ content: "t", status: "in_progress" }]).problems).toHaveLength(1);
+		// Nothing to apply: every op the model could send for them is refused, so applyOps never meets an ambiguous name.
+		expect(ops(shared, listOf(shared))).toEqual([]);
+		expect(applyOps(shared, ops(shared, listOf(shared)))).toEqual(shared);
 	});
 });
 
@@ -228,22 +247,21 @@ describe("diffTodoList properties", () => {
 		.map(rows => rows.map(([content, status], index) => ({ content, ref: `p#${index}`, status, ...(status === "blocked" ? { blocker: "w" } : {}) }) as PlanItem))
 		.chain(plan => fc.tuple(fc.constant(plan), fc.tuple(...listOf(plan).map(item => fc.constantFrom(...changesOf(plan, item)))), fc.subarray(["x", "y"]).chain(names => fc.tuple(...names.map(added)))));
 
-	// Every run reaches the checks: `ops` throws on a refusal.
-	test("an accepted list's ops are well-formed: appends carry content, and every other op names a plan task by ref or a list item by content", () => {
+	// Every run reaches the round trip: `ops` throws on a refusal. The seed pins the run.
+	test("an accepted list's ops, once applied, make the same list a no-op", () => {
 		fc.assert(fc.property(planAndList, acceptedArb, ([plan, kept, fresh], accepted) => {
 			const incoming = [...kept.filter(item => item !== undefined), ...fresh];
-			for (const o of ops(plan, incoming, accepted)) {
-				if (o.op === "append") { expect(o.items.length).toBeGreaterThan(0); continue; }
-				expect(plan.some(t => t.ref === o.task) || incoming.some(i => i.content === o.task)).toBe(true);
-			}
-		}));
+			expect(diffTodoList(applyOps(plan, ops(plan, incoming, accepted)), accepted, incoming)).toEqual({ ops: [] });
+		}), { seed: 11, numRuns: 3000 });
 	});
 
-	test("a repeated title with one completed and one open copy: cancelling it drops the open copy, and the resulting plan stays accepted", () => {
+	test("a repeated title with one completed and one open copy: cancelling it leaves a list that stays accepted", () => {
 		const plan: PlanItem[] = [{ content: "t", ref: "p#1", status: "completed" }, { content: "t", ref: "p#2", status: "pending" }];
 		const cancelled: ListItem[] = [{ content: "t", status: "cancelled", reason: "why" }];
-		expect(ops(plan, cancelled)).toEqual([{ op: "drop", task: "p#2", message: "why" }]);
-		const after: PlanItem[] = [{ content: "t", ref: "p#1", status: "completed" }, { content: "t", ref: "p#2", status: "abandoned" }];
+		const result = diffTodoList(plan, none, cancelled);
+		if (!("ops" in result)) throw new Error(result.refusal);
+		const after = applyOps(plan, result.ops);
+		expect(after.map(t => t.status)).toEqual(["completed", "abandoned"]);
 		expect(diffTodoList(after, none, cancelled)).toEqual({ ops: [] });
 		expect(diffTodoList(after, none, [{ content: "t", status: "completed" }])).toEqual({ ops: [] });
 		expect(diffTodoList(after, none, [{ content: "t", status: "pending" }])).toHaveProperty("refusal");

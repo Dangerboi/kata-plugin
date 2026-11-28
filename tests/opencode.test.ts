@@ -13,7 +13,10 @@ const {
 test("setup registers todowrite with the list schema and registers no other tool", async () => {
 	const host = await startHost();
 	expect(host.registrationErrors).toEqual([]);
-	expect(host.tool("todowrite").options).toEqual({ codemode: false });
+	const tool = host.tool("todowrite");
+	expect(tool.options).toEqual({ codemode: false });
+	expect(tool.input.properties.todos.items.required).toEqual(["content", "status"]);
+	expect(tool.description).toContain("WHOLE list");
 	expect([...host.tools().keys()]).toEqual(["todowrite"]);
 });
 
@@ -43,6 +46,7 @@ test("the context hook shows the plan in the system prompt once there is one", a
 	await write(host, id, todos(["Show the plan", "pending"]));
 	const { system } = await host.context(id);
 	expect(system).toHaveLength(1);
+	expect(system[0]).toContain("The todowrite tool is backed by Kata");
 	expect(system[0]).toContain("Show the plan");
 	expect(system[0]).toContain(qref(await parentOf(id)));
 });
@@ -562,9 +566,31 @@ test("a plan made elsewhere with one title in two phases shows it once, and a ch
 	expect((await childrenOf(ref)).map(c => [c.title, statusOf(c)])).toEqual([["Plan opener", "pending"], ["Review the API", "closed:done"], ["Review the API", "closed:done"]]);
 });
 
-test("OpenCode's todowrite description and evidence field carry the work.pr_url instruction", async () => {
+test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close as '', so Kata's config decides and none is recorded", async () => {
+	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Close with the switch empty", "pending"]));
+	const ref = qref(await parentOf(id));
+	const result = await write(host, id, todos({ content: "Close with the switch empty", status: "completed", message, evidence }));
+	expect(result.status, result.text).toBe("completed");
+	const [closed] = await childrenOf(ref);
+	expect(statusOf(closed)).toBe("closed:done");
+	const close = (await closeEvents()).find(e => e.issue_uid === closed.uid);
+	expect(close.payload.transcript).toBeUndefined();
+});
+
+test("OpenCode's todowrite description and evidence field carry the merged-only rule and the work.pr_url instruction", async () => {
 	const host = await startHost();
 	const tool = host.tool("todowrite");
+	expect(tool.description).toContain("pr:<url> (a merged PR only)");
 	expect(tool.description).toContain(PR_URL);
 	expect(tool.input.properties.todos.items.properties.evidence.description).toContain(PR_URL);
+});
+
+test("OpenCode's todowrite description says which claims the plugin holds", async () => {
+	const host = await startHost();
+	const text = host.tool("todowrite").description;
+	expect(text).toContain("drops the TTL of a ticket when its item starts and of the plan parent when it adopts it, if this session holds it");
+	expect(text).toContain("A parent named through the first call's `ref` or KATA_REF that nobody owns stays unowned.");
+	expect(text).not.toContain("kata claim <ref>");
 });

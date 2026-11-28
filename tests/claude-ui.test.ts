@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { claudeKata, PROJECT, type ClaudeHost } from "./claude-fixture";
+import { claudeKata, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { EVIDENCE, eventually, holdKata, MESSAGE, until } from "./kata-fixture";
 
 // The Claude mod's plan band, todo cards, `#` ticket completion and /todo, against a real Kata. A todo call writes `$.state`,
@@ -97,14 +97,14 @@ test("a todo call leaves a card, and the band follows the plan it changed", asyn
 	);
 	expect(init.isError, init.result).toBeUndefined();
 	const text = await cardText(h, "tu-card");
-	expect(text).toMatch(/Build[\s\S]*Write the parser[\s\S]*Test the parser[\s\S]*Docs[\s\S]*Write the guide/);
+	expect(text).toMatch(/Build[\s\S]*▶ Write the parser[\s\S]*☐ Test the parser[\s\S]*Docs[\s\S]*☐ Write the guide/);
 	expect(text).toContain(`${PROJECT}#`);
-	expect(shown(await band(h))).toMatch(/Kata plan 0\/3[\s\S]*Write the parser/);
+	expect(shown(await band(h))).toMatch(/Kata plan 0\/3 · ▶ Write the parser/);
 
 	await h.todo({ op: "done", task: "Write the parser", message: MESSAGE, evidence: EVIDENCE });
 	await h.todo({ op: "block", task: "Test the parser", reason: "waiting for a fixture" }, undefined, "tu-block");
-	expect(shown(await band(h))).toMatch(/Kata plan 1\/3[\s\S]*1 blocked/);
-	expect(await cardText(h, "tu-block")).toMatch(/Test the parser[\s\S]*waiting for a fixture/);
+	expect(shown(await band(h))).toMatch(/Kata plan 1\/3 · 1 blocked/);
+	expect(await cardText(h, "tu-block")).toMatch(/⏸ Test the parser[\s\S]*waiting for a fixture/);
 });
 
 test("a failed todo call keeps the engine's row: no card is drawn for it", async () => {
@@ -222,16 +222,54 @@ test("/todo takeover starts a ticket item of the plan", async () => {
 	expect(taken.text).not.toContain("not available");
 });
 
-test("# offers open tickets from the bound project and keeps the rows of plugins beneath", async () => {
-	const sampleId = await issue("Tidy the sample board");
+test("# offers open tickets from the bound project, in a project named after a second #, and leaves digits to GitHub", async () => {
+	// A prefix of digits only is GitHub's, so the lookup by id needs a short id with a letter in it.
+	let sampleId = await issue("Tidy the sample board");
+	while (/^\d+$/.test(sampleId)) {
+		await deleteIssue(`${PROJECT}#${sampleId}`);
+		sampleId = await issue("Tidy the sample board");
+	}
+	await issue("Rework the ticket cache");
 	const h = host();
 	engineUi(h);
 	await h.start();
 	await h.todo({ op: "init", items: ["Bind the plan"] });
 	const found = await warmRows(h, "see #tid");
-	expect(found).toEqual([{ text: `${PROJECT}#${sampleId} `, label: `${PROJECT}#${sampleId}`, description: "Tidy the sample board" }]);
+	expect(found).toHaveLength(1);
+	expect(found[0]).toEqual({ text: `${PROJECT}#${sampleId} `, label: `${PROJECT}#${sampleId}`, description: "Tidy the sample board" });
+	// Another project's name needs its own `#`; that project's list is a cache of its own, warmed here.
+	expect((await warmRows(h, `#${PROJECT}#cac`)).map(r => r.description)).toEqual(["Rework the ticket cache"]);
+	expect((await rows(h, `#${sampleId.match(/^\d*\D/)![0]}`)).map(r => r.label)).toContain(`${PROJECT}#${sampleId}`);
+	expect(await rows(h, "build #3164")).toEqual([]);
+	expect(await rows(h, "#")).toEqual([]);
+	// Rows of plugins beneath stay, ahead of ours.
 	const mixed = await h.fire("prompt.autocomplete", { text: "#tid", cursor: 4, token: "#tid", start: 0 }, () => ({ suggestions: [{ text: "mine" }] }));
 	expect(mixed.suggestions.map((r: any) => r.text)).toEqual(["mine", `${PROJECT}#${sampleId} `]);
+});
+
+test("a slow Kata adds no rows and holds typing for 400 ms at most; the list shows once it has loaded", async () => {
+	await issue("Slow board ticket");
+	let slow = false;
+	const list = holdKata(argv => slow && argv.includes("list"));
+	const h = host({ before: list.before });
+	engineUi(h);
+	await h.start();
+	await h.todo({ op: "init", items: ["Bind the plan"] });
+	const clock = pausedClock(h.$);
+	slow = true;
+	let first: unknown;
+	const asking = rows(h, "#slow").then(found => (first = found));
+	await eventually(async () => {
+		if (first !== undefined) return true;
+		clock.fireNext();
+		return false;
+	}, true);
+	await asking;
+	expect(first).toEqual([]);
+	expect(clock.elapsed()).toBeLessThanOrEqual(400);
+	list.release();
+	await eventually(async () => (await rows(h, "#slow")).length > 0, true);
+	expect((await rows(h, "#slow")).map(r => r.description)).toEqual(["Slow board ticket"]);
 });
 
 test("with no Kata a todo call shows the person an unreachable notice and is not an error", async () => {

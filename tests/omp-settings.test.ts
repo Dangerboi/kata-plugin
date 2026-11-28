@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { realKata } from "./kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
@@ -25,10 +26,20 @@ test("an environment variable beats the stored setting, and an unrecognised one 
   expect(resolveSettings(stored, { KATA_OMP_LIVE_INBOX: " ON " }).liveInbox).toBe(true);
   expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: " YES " }).env("KATA_REF_GUARD")).toBe("on");
   expect(resolveSettings(stored, { KATA_REF_GUARD: "0" }).env("KATA_REF_GUARD")).toBe("off");
+  for (const spelling of ["false", "no", " FALSE ", "No"]) expect(resolveSettings(stored, { KATA_REF_GUARD: spelling }).env("KATA_REF_GUARD")).toBe("off");
+  for (const spelling of ["1", "true", "on", "yes"]) expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: spelling }).env("KATA_REF_GUARD")).toBe("on");
+  expect(resolveSettings({ refGuard: "yes" }, {}).env("KATA_REF_GUARD")).toBe("on");
   expect(resolveSettings(stored, { KATA_OMP_LIVE_INBOX: "bad", KATA_REF_GUARD: "bogus" })).toMatchObject({ liveInbox: false });
   expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: "bogus" }).env("KATA_REF_GUARD")).toBe("off");
   expect(resolveSettings(stored, { KATA_REF_GUARD: "bogus" }).env("KATA_REF_GUARD")).toBe("on");
   expect(resolveSettings({}, {}).env("KATA_REF_GUARD")).toBe("on");
+});
+
+test("a stored or variable liveInbox is read by the switch spellings", () => {
+  for (const [input, expected] of [["0", false], ["false", false], ["off", false], ["no", false], ["1", true], ["true", true], ["on", true], ["yes", true]] as const) {
+    expect(resolveSettings({ liveInbox: input }, {}).liveInbox, input).toBe(expected);
+    expect(resolveSettings({ liveInbox: !expected }, { KATA_OMP_LIVE_INBOX: input }).liveInbox, input).toBe(expected);
+  }
 });
 
 test("stored settings are read once while environment values are read live", () => {
@@ -121,6 +132,19 @@ test("contractSource is a plugin setting the contract and /kata status follow, a
   expect(env.prompt).toContain("Contract text from the variable");
   expect(env.prompt).not.toContain("Contract text from the stored setting");
   expect(env.status).toContain("contract source env-contract.md");
+});
+
+test("a leading ~/ in the stored contractSource is read from the home folder", async () => {
+  const file = path.join(cwd, "home-contract.md");
+  writeFileSync(file, "Contract text from the home folder");
+  // Spelled relative to the home folder so the test writes nothing there.
+  setPluginSettings(() => ({ contractSource: `~/${path.relative(homedir(), file)}` }));
+  const app = ompHost({ cwd, run: args => run(args), sid: "settings-contract-home" });
+  await app.event("session_start");
+  await app.contractReady;
+  try {
+    expect((await app.event("before_agent_start", { systemPrompt: ["base"] })).systemPrompt.join("\n")).toContain("Contract text from the home folder");
+  } finally { await app.event("session_shutdown"); }
 });
 
 test("contractSource resolves as variable, then setting, then nothing", () => {

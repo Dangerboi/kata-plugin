@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Value } from "typebox/value";
+import { DESCRIPTION, RULES, TODO_PARAMS } from "../core/wording";
 import { finishes, holdKata } from "./kata-fixture";
 import { PR_URL } from "./open-pr";
 import { piFixture } from "./pi-fixture";
@@ -38,6 +39,21 @@ test("pi's tool schema accepts valid todo calls and rejects malformed ones", asy
   expect(Value.Check(app.tool.parameters, { op: "invented" })).toBe(false);
   expect(Value.Check(app.tool.parameters, { op: "done", evidence: "wrong" })).toBe(false);
   expect(Value.Check(app.tool.parameters, { op: "init", list: [{ phase: "Empty", items: [] }] })).toBe(false);
+});
+
+const MERGED = "pr:<url> (a merged PR only)";
+
+test("a host with a todo tool says pr: is for a merged PR and tells the agent to record an open one in work.pr_url", () => {
+  expect(DESCRIPTION).toContain(MERGED);
+  expect(DESCRIPTION).toContain(PR_URL);
+  expect(TODO_PARAMS.evidence).toContain(MERGED);
+  expect(TODO_PARAMS.evidence).toContain(PR_URL);
+  expect(RULES.bookkeeping("a plan item")).toContain(PR_URL);
+});
+
+test("the todo description says which claims the plugin holds and that an unowned named parent stays unowned", () => {
+  expect(DESCRIPTION).toContain("drops the TTL of a ticket when its item starts and of the plan parent when it adopts it");
+  expect(DESCRIPTION).toContain("stays unowned until you run `kata claim <ref>`");
 });
 
 test("a done without proof is refused with the open-PR wording: block it and record the PR in work.pr_url", async () => {
@@ -84,6 +100,7 @@ test("pi uses structured prompt sections, preserves other extensions, and caches
   expect(sections.kata_contract).toBe(contract);
   await app.event("before_agent_start", prompt);
   expect(app.calls.filter(a => a[0] === "agent-contract-hook")).toHaveLength(1);
+  expect(app.calls.filter(a => a[0] === "inbox")).toHaveLength(3);
 });
 
 for (const [scope, workspace, enabled, expected] of [
@@ -172,12 +189,10 @@ test("pi stop reminder appends a hidden message, preserves entries, and has a fi
   expect(first.entries[1]).toMatchObject({ type: "custom_message", customType: "kata.todo.reminder", display: false });
   expect(first.entries[1].content).toContain("Finish pending work");
   expect(await app.event("agent_before_settle", event)).toBeUndefined();
-  let reminders = 0;
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 3; i++) {
     await app.event("tool_result", { toolName: "read", isError: false });
-    if (await app.event("agent_before_settle", event)) reminders++;
+    expect(!!await app.event("agent_before_settle", event)).toBe(i < 2);
   }
-  expect(reminders).toBeLessThan(10);
 });
 
 for (const mode of ["question", "aborted", "error", "blocked"]) test(`pi stop reminder respects ${mode}`, async () => {

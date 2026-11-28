@@ -93,6 +93,26 @@ test("a Bash kata close of the lead records its session, also through the auto-m
 	expect((await closesOf(quiet))[0].payload.transcript).toBeUndefined();
 });
 
+test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close and a Bash close rewrite as '', so Kata's config decides", async () => {
+	const closeCommand = (ref: string) => `kata close ${ref} --done --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`;
+	const h = host({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "" } });
+	await h.start();
+	const ref = await issue("Closed with the switch empty");
+	const rewritten = (await bash(h, closeCommand(ref))).command;
+	expect(rewritten).toContain("KATA_CLOSE_TRANSCRIPT_ENABLED=''");
+	expect(rewritten).not.toContain("KATA_CLOSE_TRANSCRIPT_ENABLED='true'");
+	const ran = await sh(rewritten);
+	expect(ran.code, ran.stderr).toBe(0);
+	expect((await closesOf(ref))[0].payload.transcript).toBeUndefined();
+
+	await h.todo({ op: "init", items: ["Only task"] });
+	const done = await h.todo({ op: "done", task: "Only task", message: MESSAGE, evidence: EVIDENCE });
+	expect(done.isError, done.result).toBeUndefined();
+	const parent = await parentOf(h.state.session);
+	const [child] = await childrenOf(parent);
+	expect((await closesOf(child.short_id))[0].payload.transcript).toBeUndefined();
+});
+
 test("a failed call is an error result carrying the plan, and a bad op is refused before Kata", async () => {
 	const h = host();
 	await h.start();
@@ -471,6 +491,9 @@ test("Write, Edit and a git commit that name a ref of the plan are denied until 
 			if (off) { expect(result.deny).toBeUndefined(); continue; }
 			expect(result.deny).toContain(ref);
 			expect(result.deny).toContain("KATA_REF_GUARD=off");
+		}
+		for (const attempt of [{ tool: "Write", file_path: file, content: "// README.md#tasks" }, { tool: "Write", file_path: "/tmp/outside-notes.ts", content: ref }, { tool: "Bash", command: `kata comment ${ref} -m "note ${ref}"` }]) {
+			expect((await fire(attempt)).deny).toBeUndefined();
 		}
 	}
 });
