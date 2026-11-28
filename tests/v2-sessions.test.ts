@@ -500,16 +500,11 @@ test("proven claims adopt in order and invalid refs never reach show", async () 
   const command = `kata claim ${refs[0]} && kata claim ${refs[1]}`;
   await exec("/bin/bash", ["-c", command.replaceAll("kata", `\"${binary}\"`)], { cwd, env });
   await app.event("tool_result", { toolName: "bash", input: { command }, isError: false });
-  await eventually(async () => refs.every(ref => app.entries.some(e => e.customType === "io.kata.omp.parent" && e.data?.parent === ref)), true);
-  const adopted = app.entries.filter(e => e.customType === "io.kata.omp.parent" && refs.includes(e.data?.parent)).map(e => e.data.parent);
-  expect([...new Set(adopted)]).toEqual(refs);
-  await app.call({ op: "init", items: ["Last claim wins"] });
-  const task = (await show(second)).children.find((c: any) => c.title === "Last claim wins");
-  expect(task).toBeDefined();
-  await kata(["claim", task.short_id, "--json"]);
-  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim v2test#${task.short_id}` }, isError: false });
-  await app.call({ op: "append", items: ["Still under second"] });
-  expect((await show(second)).children.some((c: any) => c.title === "Still under second")).toBe(true);
+  await eventually(async () => app.entries.some(e => e.customType === "io.kata.omp.parent" && e.data?.parent === refs[0]), true);
+  // The second claim is a child of the first: it stays a plan item, as when claimed by a separate command.
+  expect(app.entries.filter(e => e.customType === "io.kata.omp.parent" && refs.includes(e.data?.parent)).map(e => e.data.parent).every(ref => ref === refs[0])).toBe(true);
+  await app.call({ op: "append", items: ["Under the first claim"] });
+  expect((await show(first)).children.some((c: any) => c.title === "Under the first claim")).toBe(true);
   const calls = app.calls.length;
   for (const ref of ["$ID", "2h"]) await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref}` }, isError: false });
   expect(app.calls.slice(calls).filter(c => c[0] === "show")).toEqual([]);

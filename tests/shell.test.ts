@@ -78,6 +78,8 @@ test("claim positions prove success only through a top-level && suffix", () => {
     ["kata claim abcd && echo `date`", true], ["kata claim abcd; echo `date`", false],
     ["kata claim abcd --comment '!'", true], ["((kata claim abcd) && echo)", false], ["(kata claim abcd)", false], ["{ echo hi; kata claim abcd; }", false],
     ["if true; then kata claim abcd; fi", false], ["while true; do kata claim abcd; done", false],
+    ["kata claim x && (exit 1)\ntrue", false], ["kata claim abcd && cd $(git rev-parse --show-toplevel)\ngit status", false], ["kata claim abcd && echo `date`\ntrue", false],
+    ["kata claim y && cat <<EOF\nx\ntrue", false], ["kata claim y && cat <<-EOF\n\tx\n\tEOF\ntrue", false],
     ["for x in a; do kata claim abcd; done", false], ["if true; then if true; then echo x; fi; kata claim abcd; fi", false], ["! kata claim abcd", false],
   ] as const) {
     const claims = coreCommands(nodePlatform.path, command).filter(c => shellOptions(c.words).args[0] === "claim");

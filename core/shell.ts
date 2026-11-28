@@ -32,7 +32,8 @@ export function commandSegments(command: string): Segment[] {
 	while (i < command.length) {
 		if (command[i] === "\n" && heredoc) {
 			const end = command.indexOf(`\n${heredoc}`, i);
-			if (end < 0) break;
+			// An unterminated heredoc ends the lexer early: the status after it is unknown, so nothing before it is proven.
+			if (end < 0) { segments.at(-1)!.end = "<<"; break; }
 			owner!.bodies.push(command.slice(i + 1, end));
 			i = command.indexOf("\n", end + 1);
 			if (i < 0) break;
@@ -40,7 +41,8 @@ export function commandSegments(command: string): Segment[] {
 		}
 		if (continued(i)) { i += 2; continue; }
 		if (/\s/.test(command[i])) {
-			if (command[i] === "\n" && segments.at(-1)!.words.length) split("\n");
+			// A newline ends the command it follows, also after a closing parenthesis or backtick (a subshell or substitution as the last word).
+			if (command[i] === "\n" && (segments.at(-1)!.words.length || segments.at(-2)?.end === ")")) split("\n");
 			i++; continue;
 		}
 		if (command[i] === "#") { const end = command.indexOf("\n", i); if (end < 0) break; i = end; continue; }
