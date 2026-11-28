@@ -1,4 +1,4 @@
-import { commandContext, commandSegments, foldDir, segmentFolders } from "./shell";
+import { commandContext, commandSegments, foldDir, segmentFolders, type Segment } from "./shell";
 import { projectOf, qualifiedRefs } from "./model";
 
 // Kata refs resolve only in the local tracker, so a write or commit that puts one into the repository is refused. This module is the
@@ -70,6 +70,12 @@ const GIT_MESSAGE_OPTIONS = new Map<string, { values: RegExp; trailer?: boolean 
   ["tag", { values: /[u]/, trailer: true }], ["notes", { values: /[Cc]/ }],
 ]);
 
+// The nearest segment before `index` at its own depth: a substitution's inner segments come after their word's segment, so the one just before may belong to it.
+function earlier(segments: Segment[], index: number) {
+	for (let n = index - 1; n >= 0 && segments[n].depth >= segments[index].depth; n--) if (segments[n].depth === segments[index].depth) return segments[n];
+	return undefined;
+}
+
 // Messages and trailers supplied to Git, including heredocs and here-strings read from stdin. Other words
 // such as --author and pathspecs are not messages. `cwd`: where the bash call runs.
 function gitMessages(command: string, cwd: string | undefined): Added[] {
@@ -78,7 +84,7 @@ function gitMessages(command: string, cwd: string | undefined): Added[] {
 	const segments = commandSegments(command), folders = segmentFolders(segments, cwd);
 	for (const [index, { words, bodies: own }] of segments.entries()) {
 		// Stdin is the heredoc of this command, or of the one before it (`cat <<EOF | git commit -F -`).
-		const bodies = own.length ? own : segments[index - 1]?.bodies ?? [];
+		const bodies = own.length ? own : earlier(segments, index)?.bodies ?? [];
 		const context = commandContext(words);
 		if (!context) continue;
 		let at = context.index;

@@ -2116,9 +2116,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		return plan.parent && await canonicalPath(platform, plan.workspace, plan.workspace) === await canonicalPath(platform, origin, origin) ? projectOf(plan.parent) : undefined;
 	}
+	// The workspace folder a Kata call acts on (its folder, the directories its prefix command sets, and `--workspace`), or undefined when a `cd` left the folder unknown.
+	function invocationFolder(invocation: ReturnType<typeof kataCommands>[number], cwd: string): string | undefined {
+		if (invocation.dir === null) return undefined;
+		return path.resolve(home(invocation.dir || cwd), ...invocation.directories.map(home), home(shellOptions(invocation.words).value("--workspace") || "."));
+	}
 	async function invocationProject(invocation: ReturnType<typeof kataCommands>[number], cwd: string): Promise<string | undefined> {
-		const parsed = shellOptions(invocation.words);
-		return parsed.value("--project") || (invocation.dir === null ? undefined : workspaceProject(path.resolve(home(invocation.dir || cwd), ...invocation.directories.map(home), home(parsed.value("--workspace") || "."))));
+		const folder = invocationFolder(invocation, cwd);
+		return shellOptions(invocation.words).value("--project") || (folder === undefined ? undefined : workspaceProject(folder));
 	}
 	async function learnCall(ctx: HostContext, call: { tool: string; input: unknown }): Promise<void> {
 		const input = call.input as { command?: unknown; cwd?: string; workdir?: string } | undefined;
@@ -2241,9 +2246,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		for (const invocation of kataCommands(path, command, options.executable, options.executableVars, cwd)) {
 			const parsed = shellOptions(invocation.words), args = parsed.args;
 			let ref = args[0] === "claim" ? args[1] : args[0] === "meta" && args[1] === "set" && args[3] === "work.attention" && args[4] === "ok" ? args[2] : undefined;
-			if (!ref || parsed.options.has("--as") || invocation.dir === null) continue;
+			const workspace = ref && !parsed.options.has("--as") ? invocationFolder(invocation, cwd) : undefined;
+			if (!ref || !workspace) continue;
 			if (!ref.includes("#") && parsed.value("--project")) ref = `${parsed.value("--project")}#${ref}`;
-			const workspace = path.resolve(home(invocation.dir || cwd), ...invocation.directories.map(home), home(parsed.value("--workspace") || "."));
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the
 			// plan's project when the workspace is its own) and replaced by the ref Kata resolves it to, in the background: the hook never waits.
 			if (args[0] === "claim" && QUALIFIED_REF_ONLY.test(ref)) claimed.add(ref);

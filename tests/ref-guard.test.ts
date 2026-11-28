@@ -346,3 +346,10 @@ test("a cd in a subshell does not move the folder of later commands", async () =
   expect(await check("bash", { command: `cd /tmp/x | cat; git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
   expect(await check("bash", { command: `cd - && git commit ${msg}`, cwd: "/tmp/x" })).toEqual(["demo#ab3d"]);
 });
+
+test("a heredoc reaches the commit through a substitution in the piped command, and a backgrounded cd does not move it", async () => {
+  const body = "Closes demo#k9m2\nEOF";
+  expect(await check("bash", { command: `cat $(echo /dev/stdin) <<EOF | git commit -F -\n${body}` })).toEqual(["demo#k9m2"]);
+  expect(await check("bash", { command: `cd /tmp && make & git commit -m "demo#ab3d"`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `{ cd /tmp; } | cat; git commit -m "demo#ab3d"`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+});
