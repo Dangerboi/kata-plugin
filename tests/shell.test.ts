@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { spawnSync } from "bun";
 import { assertIsolated } from "./isolation";
 import { kataCommands } from "../plugins/oh-my-pi/kata";
-import { REF_AFTER, VALUE_OPTIONS, callRefs, commandSegments, delegateCommand, kataCommands as coreCommands, loneCommand, shellOptions, transcriptCommand } from "../core/shell";
+import { REF_AFTER, VALUE_OPTIONS, callRefs, commandSegments, delegateCommand, delegateRouted, kataCommands as coreCommands, loneCommand, shellOptions, transcriptCommand } from "../core/shell";
 import { nodePlatform } from "../core/node-host";
 
 assertIsolated();
@@ -52,6 +52,33 @@ test("a delegate's close after a <<'EOF' comment with an unindented terminator i
   const rewritten = delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
   expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
   expect(rewritten).toContain("stay literal.\nEOF\nkata --teammate 'tm-1' close");
+});
+// The command a bound delegate's prompt hands it: the full prefix on a heredoc comment and then on the close.
+const PROMPT_PREFIX = (teammate: string) => `kata --workspace '/work space' --project 'proj' --teammate '${teammate}'`;
+const PROMPT_COMMAND = (teammate: string) => `${PROMPT_PREFIX(teammate)} comment 'proj#ab12' --body-stdin <<'EOF'\nDone; --teammate 'x' and \`kata close\` in prose stay literal.\nEOF\n${PROMPT_PREFIX(teammate)} close 'proj#ab12' --done --message 'm' --evidence 'e'`;
+const BINDING = { parent: "proj#cd34", workspace: "/work space" };
+const pinned = (command: string) => coreCommands(nodePlatform.path, command).map(invocation => {
+  const parsed = shellOptions(invocation.words);
+  const count = (name: string) => (parsed.occurrences.get(name) ?? []).length;
+  return { teammates: count("--teammate"), workspaces: count("--workspace"), projects: count("--project"), teammate: parsed.value("--teammate") };
+});
+test("the prompt's own heredoc comment and close, with its full prefix, are both routed and keep exactly one --teammate each", () => {
+  const command = PROMPT_COMMAND("tm-1");
+  expect(pinned(command)).toEqual([{ teammates: 1, workspaces: 1, projects: 1, teammate: "tm-1" }, { teammates: 1, workspaces: 1, projects: 1, teammate: "tm-1" }]);
+  expect(delegateRouted(nodePlatform.path, command, "kata", [], "tm-1", BINDING)).toBe(true);
+  const rewritten = delegateCommand(nodePlatform.path, command, "kata", [], "tm-1", BINDING);
+  expect(pinned(rewritten)).toEqual(pinned(command));
+  expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
+  expect(rewritten.match(/--workspace '\/work space'/g)).toHaveLength(2);
+  expect(rewritten).toContain("stay literal.\nEOF\nkata --teammate 'tm-1'");
+});
+test("a heredoc comment and close with another teammate's prefix are not routed, and the rewrite leaves each with exactly one --teammate", () => {
+  const command = PROMPT_COMMAND("someone-else");
+  expect(delegateRouted(nodePlatform.path, command, "kata", [], "tm-1", BINDING)).toBe(false);
+  const rewritten = delegateCommand(nodePlatform.path, command, "kata", [], "tm-1", BINDING);
+  expect(pinned(rewritten)).toEqual([{ teammates: 1, workspaces: 1, projects: 1, teammate: "tm-1" }, { teammates: 1, workspaces: 1, projects: 1, teammate: "tm-1" }]);
+  expect(rewritten).not.toContain("someone-else");
+  expect(delegateRouted(nodePlatform.path, rewritten, "kata", [], "tm-1", BINDING)).toBe(true);
 });
 test("the configured executable variable is recognized without evaluating shell code", () => {
   expect(kataCommands('"$KATA_OMP_EXECUTABLE" list')).toHaveLength(1);

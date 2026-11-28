@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 import { eventually, holdKata } from "./kata-fixture";
 import { daemonUnavailable } from "./kata-errors";
+import { PR_URL } from "./open-pr";
 
 const { host, issue, kata, run } = v2Fixture();
 const prompt = (app: ReturnType<typeof host>) => app.event("before_agent_start", { systemPrompt: ["base"] });
@@ -251,8 +252,6 @@ test("a per-prompt inbox read in a schema this plugin cannot read changes nothin
     expect((await prompt(app))?.message?.content).toContain("schema-request-7731");
   } finally { await app.event("session_shutdown"); delete process.env.KATA_INBOX_USER; delete process.env.KATA_OMP_LIVE_INBOX; }
 });
-
-const PR_URL = "kata meta set <ref> work.pr_url <url>";
 
 test("omp's system prompt carries the merged-only rule, the work.pr_url instruction and the claims the plugin holds", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
