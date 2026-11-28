@@ -72,14 +72,14 @@ export function commandContext(words: ShellWord[]): { index: number; assignments
 	}
 	return undefined;
 }
+// The state of one `case` statement: awaiting `in`, reading patterns, or in a body.
+type CaseState = "head" | "pattern" | "body";
+type Frame = { kind: "group" | "paren" | "backtick"; owner: Segment; word?: ShellWord; at: number; cases: CaseState[] };
 // Splits a command at `;`, `&`, `|`, parentheses and newlines. Quoted arguments are data, except a substitution inside double
 // quotes, and so are heredoc bodies (a body belongs to the command whose line holds its `<<`); this lexer never infers whether a
 // test/commit command proves completion. A substitution (`$( )`, backticks, `$(( ))`), quoted or not, stays inside the word it
 // sits in, which continues after it; its commands are segments at depth + 1, listed after the segment of that word. A segment
 // that opens a subshell or substitution is `fresh`.
-// The state of one `case` statement: awaiting `in`, reading patterns, or in a body.
-type CaseState = "head" | "pattern" | "body";
-type Frame = { kind: "group" | "paren" | "backtick"; owner: Segment; word?: ShellWord; at: number; cases: CaseState[] };
 export function commandSegments(command: string): Segment[] {
 	const segments: Segment[] = [{ words: [], bodies: [], end: "", depth: 0 }];
 	let cur = segments[0], lastSplit = "";

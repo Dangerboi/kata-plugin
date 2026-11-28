@@ -68,7 +68,6 @@ const SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
 
 // `executable` and `vars` (names without `$`) are the spellings of Kata besides a path ending in `kata`, which `basename` tells.
 export function kataShell({ basename, executable, vars }: { basename: (path: string) => string; executable: string; vars: readonly string[] }) {
-	// Inspect command positions only.
 	function commands(command: string, callFolder?: string): Invocation[] {
 		const found: Invocation[] = [];
 		const segments = commandSegments(command);

@@ -46,7 +46,6 @@ export function hostContext(init: { cwd: string; id: string; entries: () => read
 	};
 }
 
-// The id of the session a context was built for.
 export const sessionIdOf = (ctx: HostContext | undefined): string | undefined => ctx?.sessionManager?.getSessionId?.();
 
 // Whether a host keeps the saved session of one that ended: the core's rule (see `holdsWork`) over the entries it saved.

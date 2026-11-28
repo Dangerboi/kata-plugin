@@ -111,7 +111,7 @@ const RETIME_MIN_S = 60, RETIME_MAX_S = 24 * 60 * 60;
 
 export interface DelegateRecord {
 	id: string;
-	// What messages call it, when that is not its id: a pi child's name (see childName in kata-core.ts).
+	// What messages call it, when that is not its id: a pi child's name (see childName in pi-child.ts).
 	name?: string;
 	// The delegate's own session, the key the delegate side finds its record by.
 	sessionId: string;
@@ -573,7 +573,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		for (const key of HELD) if (meta[key]) await write(["meta", "unset", ref, key]);
 	}
 
-	// The lead recovers a closed item no unfinished delegate holds.
 	async function returnClosed(job: Job, ref: string, cwd: string, issue: KataIssue, lead: string) {
 		await finishReturn(job, ref, cwd, issue, await recoverTeammate(job, ref, cwd, issue, lead || undefined));
 	}
@@ -617,7 +616,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			"--meta", `${missionKey(ns)}=true`, "--meta", `${ns}.mission_subagent_id=${r.id}`, ...(r.agent ? ["--meta", `${ns}.mission_agent=${r.agent}`] : []),
 			"--body", `Subagent ${nameOf(r)}${r.agent ? ` (agent ${r.agent})` : ""} ran this task for ${ns} session ${r.leadSessionId} with no plan item or ticket of its own; its report is in the comments.\n\n${cut(r.text)}`,
 			"--", `Subagent ${nameOf(r)}${task ? `: ${task}` : ""}`.slice(0, TITLE_MAX)], where.workspace);
-		// A person deleted it: there is nothing left to record on.
 		if (!created) return;
 		const { ref, issue } = created;
 		r.mission = { ref, workspace: where.workspace };
@@ -646,7 +644,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let shown: KataShow;
 		try { shown = await env.kata.show(job, ref, cwd); }
 		catch (error) {
-			// A deleted issue has nothing left to hand back.
 			if (isKataCode(error, "issue_not_found")) return settled();
 			throw error;
 		}

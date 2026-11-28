@@ -135,9 +135,7 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 	{ kind: "duplicate-of", field: "issue_ref" },
 	{ kind: "superseded-by", field: "issue_ref" },
 ];
-// An `--evidence` value.
 export const evidenceValue = (kind: string, value: string) => `${kind}:${value}`;
-// The evidence types as `--evidence` values, for the model to supply.
 export const EVIDENCE_FORMS = EVIDENCE.filter(e => e.hint).map(e => `${e.kind}:${e.hint}${e.note ? ` (${e.note})` : ""}`).join(", ");
 // The evidence flags of `kata close` as the model reads them: the test form first, the rest as alternatives, the limited ones last.
 export const CLOSE_EVIDENCE_FLAGS = (() => {

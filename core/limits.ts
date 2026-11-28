@@ -10,7 +10,7 @@ export const LIMITS = {
 	// has no plan to close, so both are short.
 	delegateShutdownMs: 3000,
 	delegatePromptMs: 3000,
-	// The hook used to stop at one second; retain that prompt wait while the fetch continues for up to `contractFetchMs`.
+	// How long a prompt waits for the contract; the fetch itself goes on for up to `contractFetchMs`.
 	contractReadMs: 1000,
 	contractFetchMs: 10_000,
 	// How long a delegate's first prompt waits for its assignment, which it cannot learn later. The lead assigns delegates

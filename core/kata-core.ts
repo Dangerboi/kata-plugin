@@ -121,7 +121,6 @@ export type PlanView = {
 export type PromptSections = { contract?: string; inbox?: string; todo?: string; assignment?: string; todoRules?: string; plan?: string; contractStub?: true };
 // The tag each section is wrapped in where a host's prompt has no structure of its own.
 export const PROMPT_TAGS = { contract: "kata_contract", inbox: "kata_inbox", assignment: "kata_binding", todo: "kata_todo" } as const satisfies Record<"contract" | "inbox" | "assignment" | "todo", string>;
-// The sections a host sends, in the order it sends them.
 export const PROMPT_SECTIONS = Object.keys(PROMPT_TAGS) as (keyof typeof PROMPT_TAGS)[];
 export const tagged = (name: keyof typeof PROMPT_TAGS, text: string) => `<${PROMPT_TAGS[name]}>\n${text}\n</${PROMPT_TAGS[name]}>`;
 // The session entry the core saves its state in: appended after each change, and the session's latest is read at the next bind.
@@ -226,10 +225,9 @@ function inferredName(path: PathOps, data: Record<string, unknown> | undefined, 
 const isSessionAddress = (address: string) => /^[^/]+\/[^/]/.test(address);
 
 const MARK: Record<Status, string> = { pending: "[ ]", in_progress: "[/]", completed: "[x]", abandoned: "[~]", blocked: "[!]" };
-// A plan item's identity: init keeps, refuses and closes by this same key.
 const itemKey = (item: { phase: string; content: string }) => `${item.phase}\u0000${item.content}`;
 
-// The todo tool's ops and parameter descriptions, and its input schema.
+// The todo tool's ops and its input schema.
 export const TODO_OPS = ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "view"] as const;
 // The subcommands `/todo` accepts after the bare form (the op names are `TODO_OPS`).
 export const TODO_COMMANDS = ["start", "done", "drop", "rm", "append", "block", "unblock", "takeover"] as const;
@@ -359,7 +357,6 @@ function guardedNativeCall(input: unknown): boolean {
 // `task` is the task whose step Kata refused (none: a refused setup, init or parent mark); `removed` marks a refused removal (of a plain
 // task, or of a ticket item), whose item has left omp's list, so it is worded apart from the other steps.
 type MirrorFailure = { error: unknown; outage: boolean; task?: { content: string; ref?: string }; removed?: "task" | "ticket" };
-// An error that is, or was caused by, Kata being unreachable.
 const outageOf = (error: unknown): boolean => isUnusable(error) || (error instanceof Error && error.cause !== undefined && outageOf(error.cause));
 const messageOf = (error: unknown): string => (error as Error)?.message ?? String(error);
 const mapOf = <T>(value: unknown) => new Map<string, T>(Object.entries(typeof value === "object" && value ? value as Record<string, T> : {}));
@@ -454,7 +451,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// A native host's list says what is in progress, so the core never starts a pending task itself (see nextTask).
 	const autoStart = options.autoStart !== false && !options.native;
-	// The newest `todo.mirror` call per session.
 	const mirrorStamps = new Map<string, number>();
 	// The ids of the entries this core has read: the branch at a bind, a reload or a mirror pass, and every `getEntries` id at a bind or a reload.
 	const seenIds = new Set<unknown>();
@@ -493,7 +489,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		flag: flagDropped, debug,
 	});
 	const nextStamp = () => (state.stamp = Math.max(now(), state.stamp + 1));
-	// The plan's tasks: Kata children (or the local plan) merged with named items by creation time.
 	const withNamed = (base: Task[]) => state.named.length ? [...base.filter(t => !t.ticket), ...state.named].sort((a, b) => (a.at || 0) - (b.at || 0)) : base;
 	const delegates = createDelegates({
 		namespace, host: options.delegateHost ?? {}, wording, store: host.delegateStore, persist, kata,
@@ -769,7 +764,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		restartPlan(withNamed([]));
 		state.deletedParent = parent;
 	}
-	// The plan with `tasks` and none of its other state, in the same workspace.
 	function restartPlan(tasks: Task[] = [], local = false) {
 		state.plan = { tasks, ...(local ? { local: true as const } : {}), workspace: state.plan.workspace };
 	}
@@ -883,7 +877,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 	}
 
-	// Automatic parents created for a session; none while the project is not registered yet.
 	async function sessionParents(job: Job, sessionId: string, project: string | undefined, cwd: string): Promise<any[]> {
 		try { return JSON.parse(await kata.run(job, ["list", "--status", "all", ...(project ? ["--project", project] : []), "--meta", `${keys.session}=${sessionId}`, "--label", keys.label, "--limit", "2"], cwd)).issues ?? []; }
 		catch (error) { if (project && isKataCode(error, "project_not_initialized")) return []; throw error; }
@@ -1087,7 +1080,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	const isClosing = (to: Status) => to === "completed" || to === "abandoned";
-	// The issue as its own close leaves it.
 	const afterClose = (issue: KataIssue): KataIssue => ({ ...issue, status: "closed", revision: nextRevision(issue) });
 
 	async function transition(job: Job, task: Task, to: Status, change: Change, cwd: string, validated?: KataIssue): Promise<void> {
@@ -1716,7 +1708,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// the plan so the result shows it as Kata has it. `text` is the notice and the plan. `failed`: "pending" when the only
 	// failure is a close Kata deferred, "identity" when the call came from another agent than the one the plan is bound for.
 	type TodoOutcome = { text: string; notice: string; failed?: "error" | "pending" | "identity" };
-	// The text of a result: its `notice`, when it has one, before the plan.
 	const withNotice = (notice: string, planText: string) => ({ text: notice ? `${notice}\n\n${planText}` : planText, notice });
 	const unassigned = (ctx: HostContext) => !main(ctx) && !delegates.assignment(ctx);
 	// Why a context may not use the plan: it is another agent than the one the plan is bound for, or a delegate with no assignment.
@@ -2431,7 +2422,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return { entry, record, showsInbox: main(ctx) || !!record, inboxEligible: mode.kind === "session" && (main(ctx) || !!record), done };
 	}
 
-	// What Kata holds for `address`, as it prints it.
 	const inboxRecord = async (job: Job, cwd: string, address: string): Promise<unknown> => JSON.parse(await kata.run(job, ["inbox", "--for", address], cwd));
 	// The requests addressed to `address` (a function of the session's actor when the actor's name decides it) and the actor they are trusted from.
 	async function readInboxRequests(job: Job, cwd: string, address: string | ((actor: string) => string), ref?: string) {
@@ -2504,7 +2494,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const attention = createAttention({ harness: options.attentionHarness, namespace, executable: options.executable, platform, kata, detached: host.detached, owned, log: logFailure("Kata attention skipped") });
 	// Starts attention for the plan's explicit parent, when this session has one it attends (see attention.startParent).
 	const startParentAttention = async (job: Job): Promise<ParentStart> => configuredRef() || !state.plan.parent || state.plan.auto ? "skipped" : attention.startParent(job, state.plan.parent, state.plan.workspace);
-	// Whether the attention start applied.
 	const adoptParent = async (job: Job, ref: string, ctx: HostContext, workspace?: string) => { await adopt(job, ref, ctx, workspace); return await startParentAttention(job) === "started"; };
 
 	// -------------------------------------------------------------- the host
@@ -2541,7 +2530,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const endAttention = attention.release();
 				await load(job, state.plan.workspace).catch(debug);
 				const ends = main(ctx) && (reason.kind === "end" || reason.kind === "delegate");
-				// A pi child that started before this lead had a plan made the session's automatic parent itself (see join),
+				// A pi child that started before this lead had a plan made the session's automatic parent itself (see `join` in pi-child.ts),
 				// and may have left missions under it: an ending lead with no plan binds that parent, so its close is audited.
 				if (ends && !state.plan.parent && !state.plan.local) {
 					const found = await probedSession(job, ctx).catch(error => { debug(error); return undefined; });
@@ -2618,7 +2607,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				see(ctx);
 				const explicit = configuredRef(), id = sid(ctx);
 				stopFollower();
-				// The reads of the session this one replaces go.
 				for (const other of [...leadReads.keys()]) if (other !== leadKey(id)) leadReads.delete(other);
 				const address = liveAddress();
 				prefetch(ctx);
