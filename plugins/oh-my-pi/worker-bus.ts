@@ -67,6 +67,16 @@ export function releaseLead(id: string) {
 	if (!kept) { leads.delete(id); leadRefs.delete(id); }
 }
 
+/** Drops the finished records of every lead but `current`, and a lead left with none: one that shut down with a delegate still running is never released again. */
+export function releaseOthers(current: string) {
+	const held = new Set<string>(), purged = new Set<string>();
+	for (const [key, record] of recordsBySession) {
+		if (record.leadSessionId === current) continue;
+		if (record.exited && FINAL.has(record.state)) { recordsBySession.delete(key); purged.add(record.leadSessionId); } else held.add(record.leadSessionId);
+	}
+	for (const id of purged) if (!held.has(id)) { leads.delete(id); leadRefs.delete(id); }
+}
+
 const arrivals = new Map<string, (() => void)[]>();
 function recordArrival(key: string): Promise<void> {
 	return new Promise(resolve => {
