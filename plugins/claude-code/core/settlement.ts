@@ -1,5 +1,5 @@
 // Generated from core/settlement.ts; edit there.
-import { isUnusable, type Job, type Kata } from "./kata-cli";
+import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { EVIDENCE, evidenceValue, isAutomaticParent, isMission, missionCloseArgs, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
 import { projectOf, qualifiedRef } from "./refs";
 
@@ -9,7 +9,6 @@ import { projectOf, qualifiedRef } from "./refs";
 // one timer, and saved in one snapshot.
 
 export const RETRY_MS = 60_000;
-const TIMER_MS = RETRY_MS + 100;
 // A pending close that keeps failing for a reason other than the throttle is dropped after this many drains.
 export const MAX_FAILURES = 3;
 
@@ -70,7 +69,6 @@ export interface Settlement {
 	restore(saved: SettlementSnapshot | undefined): void;
 }
 
-const codeOf = (error: unknown) => (error as { code?: string } | undefined)?.code;
 export const openChildren = (view: KataShow, ticket: string): string[] => (view.children ?? []).filter(c => c.status !== "closed").map(c => qualifiedRef(c, ticket));
 
 function proofArgs(items: any[]): string[] {
@@ -98,9 +96,11 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	const verdictKey = (view: KataShow, revision = view.issue.revision) => `${revision}|${(view.children ?? []).map(c => `${c.uid}:${c.revision}`).sort().join(",")}`;
 	let cancelTimer: (() => void) | undefined;
 
+	// Armed for the earliest pending task close, else for Kata's throttle window (a throttled ticket close, audit or mission).
 	function schedule() {
 		if (cancelTimer) return;
-		cancelTimer = deps.timer(() => { cancelTimer = undefined; deps.due(); }, TIMER_MS);
+		const next = Math.min(...[...retries.values()].map(pending => pending.at));
+		cancelTimer = deps.timer(() => { cancelTimer = undefined; deps.due(); }, Number.isFinite(next) ? Math.max(0, next - clock()) : RETRY_MS);
 	}
 	function clearTimer() { cancelTimer?.(); cancelTimer = undefined; }
 
@@ -130,6 +130,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				// Throttled again: the close is pending anew, not failed.
 				if (retries.get(ref) !== pending) continue;
 				await failed(job, `task:${ref}`, pending.task.ref, pending.cwd, error, () => retries.delete(ref));
+				if (retries.get(ref) === pending) pending.at = clock() + RETRY_MS;
 			}
 		}
 	}
@@ -143,7 +144,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				await deps.performTicket(job, ticket, pending);
 				pendingCloses.delete(ticket); failures.delete(`ticket:${ticket}`);
 			} catch (error) {
-				if (codeOf(error) === "sibling_throttle") { debug(error); continue; }
+				if (isKataCode(error, "sibling_throttle")) { debug(error); continue; }
 				await failed(job, `ticket:${ticket}`, ticket, pending.cwd, error, () => pendingCloses.delete(ticket));
 			}
 		}
@@ -215,7 +216,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				parentDone.add(parent);
 			} catch (error) {
 				debug(error);
-				if (codeOf(error) === "sibling_throttle") { schedule(); continue; }
+				if (isKataCode(error, "sibling_throttle")) { schedule(); continue; }
 				try {
 					const live = await owned(kata.fresh(job), parent, workspace);
 					if (decision && live.revision !== decision.revision) continue;

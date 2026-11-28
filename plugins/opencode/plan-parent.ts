@@ -16,13 +16,15 @@ export type ParentSources = {
 	explicit?: string; // the `explicitRef` option, else KATA_REF
 	initRef?: string;
 	stored?: SavedParent; // the session's own snapshot, else the fork source's
-	session?: () => Promise<SavedParent | undefined>;
+	// Asked only when nothing earlier decides: the parent Kata holds for the session, "down" when Kata cannot be reached to ask, none when it holds none.
+	session?: () => Promise<SavedParent | "down" | undefined>;
 };
 
 export type PlanParent = {
 	// The parent that decided it, or none: a plan of only ticket items has no parent.
 	parent?: string;
-	provenance: "assigned" | "explicit" | "init" | "stored" | "session" | "none";
+	// "down": Kata was unreachable when the session's parent was looked for.
+	provenance: "assigned" | "explicit" | "init" | "stored" | "session" | "down" | "none";
 	// Always defined: the session's cwd when no parent says otherwise.
 	workspace: string;
 	// What the stored or session-found parent remembered (owner, automatic, label).
@@ -46,6 +48,7 @@ export async function decidePlanParent(sources: ParentSources): Promise<PlanPare
 	const here = sources.path.resolve(sources.cwd);
 	if (sources.stored?.parent) return { parent: sources.stored.parent, provenance: "stored", workspace: sources.stored.workspace || here, saved: sources.stored };
 	const found = await sources.session?.();
+	if (found === "down") return { provenance: "down", workspace: here };
 	if (found) return { parent: found.parent, provenance: "session", workspace: found.workspace || here, saved: found };
 	return { provenance: "none", workspace: here };
 }

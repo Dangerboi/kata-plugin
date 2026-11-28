@@ -54,10 +54,7 @@ type Resolved = Reservation & { wait?: true };
 const THE_TASK = "The task";
 
 // The one decision of what a spawn's text works in a plan, for check() and for a delegate that starts with nothing reserved.
-// Nothing is guessed: a text that names no task or ticket works nothing, and so does one that names a blocked item. A text
-// that names several targets, a task or ticket in `taken` (refs other spawns and delegates hold), a task another delegate or
-// session holds, or a ticket other open items name is refused. `spawn` is how a refusal calls the spawn; its advice is in
-// the words of the host's todo tool.
+// `spawn` is how a refusal calls the spawn; its advice is in the words of the host's todo tool.
 export function resolve(text: string, plan: Pick<Plan, "tasks" | "parent" | "local">, taken: ReadonlySet<string>, projects: ReadonlySet<string>, spawn = THE_TASK, wording: ToolWording = TODO_WORDING): Resolved {
 	const { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent);
 	const targets = [...new Set([...named.map(t => t.ticket ?? t.ref), ...others])];
@@ -85,10 +82,10 @@ export function resolve(text: string, plan: Pick<Plan, "tasks" | "parent" | "loc
 
 // ------------------------------------------------------------------ interface
 
-// Metadata keys that mark an issue as held by a delegate. pi also honours omp's key,
-// since both adapters can run side by side; omp reads no pi names.
-const delegateKeys = (namespace: string): readonly string[] => namespace === "pi" ? ["pi.subagent_id", "omp.subagent_id"] : [`${namespace}.subagent_id`];
-export const heldByDelegate = (namespace: string, metadata: Record<string, unknown> | undefined): boolean => delegateKeys(namespace).some(key => !!metadata?.[key]);
+// What a host adds to the lifecycle's metadata. `status`: the key its delegates' observed run state is written under (running at
+// assignment, the exit outcome at settle and return). `parentAgent`: the key their parent agent id is written under at assignment.
+// `alsoHeldBy`: other hosts' subagent-id keys that also mark an issue as held, since both can run side by side.
+export type DelegateHost = { status?: string; parentAgent?: string; alsoHeldBy?: readonly string[] };
 
 // A delegate's teammate. The salt (a session id) keeps reused agent names distinct across sessions.
 export function teammateFor(id: string, salt?: string): string {
@@ -97,11 +94,9 @@ export function teammateFor(id: string, salt?: string): string {
 }
 
 export type DelegateOutcome = "completed" | "failed" | "aborted" | "ended";
-// started: no decision yet (waiting for a plan that can bind it). assigned: holds its issue. failed: an assignment write
-// errored; retried on the delegate's next use. untracked: no assignment (it named nothing, or the rules refused it), the lead
-// tracks its work. handed-back: exited with its issue open, which went back to the lead for review. settled: exited, its issue
-// closed or restored. recorded: a delegate that exited with no issue (untracked, or never decided) and was settled: its report
-// went on its mission or its targets, or it had none to record (see settleUntracked).
+// untracked: no assignment (it named nothing, or the rules refused it), the lead tracks its work. recorded: a delegate that
+// exited with no issue (untracked, or never decided) and was settled: its report went on its mission or its targets, or it
+// had none to record (see settleUntracked).
 export type DelegateState = "started" | "assigned" | "failed" | "untracked" | "handed-back" | "settled" | "recorded";
 export const FINAL: ReadonlySet<DelegateState> = new Set(["handed-back", "settled", "recorded"]);
 export const isUntracked = (r: DelegateRecord | undefined): r is DelegateRecord & { state: "untracked" | "recorded" } => r?.state === "untracked" || r?.state === "recorded";
@@ -189,16 +184,19 @@ export interface DelegateStore {
 	// The record of the delegate running in this extension context.
 	of(ctx: any): DelegateRecord | undefined;
 }
-// A store over records a host keeps in memory, by id; `of` finds the record of the delegate running in a context.
-export const recordStore = (records: () => Map<string, DelegateRecord>, of: (ctx: any) => DelegateRecord | undefined): DelegateStore => ({
+// A store over records a host keeps in memory, by id; `of` finds the record of the delegate running in a context. `put` is the
+// host's own way to keep a record (to persist it, or to wake what waits for it); by default the record goes into `records()`.
+export const recordStore = (records: () => Map<string, DelegateRecord>, of: (ctx: any) => DelegateRecord | undefined, put: (record: DelegateRecord) => void = record => { records().set(record.id, record); }): DelegateStore => ({
 	records: () => [...records().values()],
 	get: id => records().get(id),
-	put: record => { records().set(record.id, record); },
+	put,
 	of,
 });
 
 export interface DelegatesEnv {
 	namespace: string;
+	host: DelegateHost;
+	clock(): number;
 	wording: ToolWording;
 	store: DelegateStore;
 	// Saves the lead's snapshot: called after every change to a record, so a cleanup the process never finished survives it.
@@ -245,19 +243,26 @@ export interface Delegates {
 	check(texts: string[], call: string | undefined, scope: Scope | undefined, within: Job): Promise<Reservation[]>;
 	// The call is over: what its spawns reserved and no delegate took is free again, and a check of it still running reserves nothing.
 	release(call: string): void;
+	// Reads what the texts of a call's spawns work (see check) against the lead's plan: the text of the refusal that makes the
+	// call refuse its spawns, or undefined. A check that fails otherwise (Kata unusable) is logged and the spawns run unreserved.
+	reserve(texts: string[], call: string | undefined, within: Job): Promise<string | undefined>;
+	// The delegate ran a tool: its first blocks the rollback at exit, and a use after the run ended (or while its assignment
+	// failed) goes on with the record. Resolves once that retry settled.
+	used(id: string, within: Job): Promise<void>;
 	// The issue the delegate running in `ctx` works, once assigned.
 	assignment(ctx: any): DelegateAssignment | undefined;
 	// Why `ctx` has no assignment, as the message its todo call reports.
 	unassigned(ctx: any): string;
 	// Whether a delegate that has not been handed back or settled holds the issue.
 	holds(ref: string): boolean;
+	// Whether the metadata marks the issue as held by a delegate.
+	heldBy(metadata: Record<string, unknown> | undefined): boolean;
 	// The lead renewed its claim on `ref` (named as the agent named it, a bare short id included) and the plugin dropped the TTL: an
 	// unfinished delegate's saved deadline for it becomes `expires`, so a rollback never shortens the renewal.
 	renewed(job: Job, ref: string, expires: string): void;
-	// Returns a closed issue a delegate still marks to the lead: its teammate, the delegate's outcome and the item's final status,
-	// then the delegate keys last. Each write is skipped when already in place and guarded by the chained revision. `exit` is the
-	// exiting delegate's own return; without it the lead recovers an item no unfinished delegate holds.
-	returnClosed(job: Job, ref: string, cwd: string, issue: KataIssue, lead: string, exit?: { teammate: string; outcome?: DelegateOutcome }): Promise<void>;
+	// Returns a closed issue no unfinished delegate holds to the lead: its teammate, the item's final status, then the delegate
+	// keys last. Each write is skipped when already in place and guarded by the chained revision.
+	returnClosed(job: Job, ref: string, cwd: string, issue: KataIssue, lead: string): Promise<void>;
 	// Started and not exited, tracked or not.
 	running(): boolean;
 	// Exited and not yet handed back or settled.
@@ -276,7 +281,8 @@ export interface Delegates {
 	settle(job: Job): Promise<void>;
 }
 
-// The report is for reading on the issue, not a transcript: a long one is cut, and so is a mission's task text.
+export const spawnText = ({ prompt, description, name }: { prompt?: string; description?: string; name?: string }) => [prompt, description, name].filter(Boolean).join("\n");
+
 const REPORT_LIMIT = 4000;
 const cut = (text: string) => text.length > REPORT_LIMIT ? `${text.slice(0, REPORT_LIMIT)}\n\n(cut at ${REPORT_LIMIT} characters)` : text;
 const REPORT_HEADING = "Report from subagent";
@@ -287,11 +293,23 @@ export const ownComment = (c: { teammate?: string; body?: string }, teammate: st
 export function createDelegates(env: DelegatesEnv): Delegates {
 	const ns = env.namespace;
 	const keySubagent = `${ns}.subagent_id`, keySession = sessionParentKeys(ns).session;
+	const host = env.host;
+	// The metadata an assignment writes on its issue, in write order, with each value. `capture` and `rollback` read the same list.
+	const MARKS: (readonly [string, (r: DelegateRecord) => string])[] = [
+		[keySubagent, r => r.id], [keySession, r => r.leadSessionId],
+		...(host.parentAgent ? [[host.parentAgent, (r: DelegateRecord) => r.parentAgentId || "main"] as const] : []),
+		...(host.status ? [[host.status, () => "running"] as const] : []),
+		[META.status, () => "in_progress"],
+	];
+	// What a rollback unsets or restores beside the status and teammate. The subagent id goes last: a partial rollback leaves the
+	// task marked delegated, and its absence marks a finished one.
+	const RELEASED = [...MARKS.map(([key]) => key).filter(key => key !== keySubagent && key !== META.status), keySubagent];
+	const HELD = [keySubagent, ...(host.alsoHeldBy ?? [])];
+	const heldBy = (metadata: Record<string, unknown> | undefined) => HELD.some(key => !!metadata?.[key]);
 	const failure = (error: unknown) => error instanceof Error ? error.message : String(error);
 	const refOf = (r: DelegateRecord) => r.ref ?? r.planRef;
 	const save = (job: Job, r: DelegateRecord) => { env.store.put(r); env.persist(job); };
 	const unfinished = () => env.store.records().filter(r => !FINAL.has(r.state));
-	// Running with no decision yet, or with an assignment to retry.
 	const undecided = (r: DelegateRecord) => !r.exited && (r.state === "started" || r.state === "failed");
 	// Whether the issue is this record's: its subagent id, under its lead's session. A fork's delegate can reuse a source
 	// delegate's name, so the id alone is not enough; a session key not yet written (or already rolled back) does not disown it.
@@ -324,7 +342,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const shown = await env.kata.show(job, scope.parent, workspace);
 			const actor = await env.actor(job, workspace, scope.parent);
 			const lead = scope.leadTeammate ?? "", mate = scope.teammate ?? "";
-			const foreign = (c: KataIssue) => heldByDelegate(ns, c.metadata) || (!!c.owner && (c.owner !== actor || ![lead, mate].includes(teammateOf(c))));
+			const foreign = (c: KataIssue) => heldBy(c.metadata) || (!!c.owner && (c.owner !== actor || ![lead, mate].includes(teammateOf(c))));
 			// Every open child of the parent can be named; the lead's lineage is the one session it names.
 			const tasks = tasksOf((shown.children ?? []).filter(c => c.status === "open"), scope.parent, { delegated: foreign, holder: c => heldBySession(c, scope.leadSession ? [scope.leadSession] : []) });
 			return { tasks, parent: scope.parent, workspace, label: scope.label, auto: false, local: false };
@@ -374,10 +392,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		}
 	}
 
-	const ompKeys = ns === "omp" ? ["omp.parent_agent_id", "omp.status"] : [];
 	function capture(issue: KataIssue): Restore {
-		const keys = [META.teammate, META.status, META.attention, keySubagent, keySession, ...ompKeys];
-		const meta: Record<string, unknown> = Object.fromEntries(keys.map(key => [key, issue.metadata?.[key]]));
+		const meta: Record<string, unknown> = Object.fromEntries([META.teammate, META.attention, ...MARKS.map(([key]) => key)].map(key => [key, issue.metadata?.[key]]));
 		// The sweep's message is saved only when there is one: `decide` may clear it, and a rollback must bring it back.
 		if (Object.hasOwn(issue.metadata ?? {}, META.attentionMsg)) meta[META.attentionMsg] = issue.metadata![META.attentionMsg];
 		return { claimed: !issue.owner, meta, ...(issue.owner && issue.assignment_expires_on ? { expires: issue.assignment_expires_on } : {}) };
@@ -438,10 +454,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		save(job, r);
 		if (retake) await env.kata.run(job, ["meta", "set", ref, META.teammate, r.teammate, "--if-match", String(issue.revision)], cwd);
 		if (issue.status !== "open") throw new Error(`Delegated task ${ref} is already closed.`);
-		const extras = ns === "omp" ? { "omp.parent_agent_id": r.parentAgentId || "main", "omp.status": "running" } : {};
-		for (const [key, value] of Object.entries({ [keySubagent]: r.id, [keySession]: r.leadSessionId, ...extras, [META.status]: "in_progress" })) {
-			await env.kata.run(job, ["meta", "set", ref, key, value], cwd);
-		}
+		for (const [key, value] of MARKS) await env.kata.run(job, ["meta", "set", ref, key, value(r)], cwd);
 		issue = await env.owned(job, ref, cwd, { who: { teammate: r.teammate, delegate: true } });
 		await env.clearExpiryFlag(job, ref, cwd, issue);
 		r.ref = ref;
@@ -484,7 +497,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// The status and the teammate go back while the teammate is still the delegate's, claim or not: left behind, they would refuse the lead.
 		current = (await env.kata.show(job, ref, cwd)).issue;
 		const { [META.teammate]: teammate, [META.status]: status } = restore.meta;
-		await giveBackTeammate(job, ref, cwd, current, { from: r.teammate, to: typeof teammate === "string" ? teammate : undefined, status: typeof status === "string" ? status : null });
+		await releaseTeammate(job, ref, cwd, current, { from: r.teammate, to: typeof teammate === "string" ? teammate : undefined, status: typeof status === "string" ? status : null });
 		// Only the actor's own claim is dropped, and only while it is still the actor's.
 		const actor = await env.actor(job, cwd, ref);
 		if (restore.claimed && current.owner === actor) await env.kata.run(job, ["unassign", ref, "--expect-owner", actor], cwd);
@@ -497,61 +510,77 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (!restore.claimed && restore.expires) {
 			const last = (await env.kata.show(job, ref, cwd)).issue;
 			if (last.status === "open" && last.owner === actor && !last.assignment_expires_on) {
-				const left = Math.ceil((Date.parse(restore.expires) - Date.now()) / 1000);
+				const left = Math.ceil((Date.parse(restore.expires) - env.clock()) / 1000);
 				const ttl = Number.isFinite(left) ? Math.min(RETIME_MAX_S, Math.max(RETIME_MIN_S, left)) : RETIME_MIN_S;
 				const out: { issue: KataIssue } = JSON.parse(await env.kata.run(job, ["claim", ref, "--ttl", `${ttl}s`], cwd));
 				if (!ownWriteLanded(out.issue, actor, last)) throw new Error(`Kata issue ${ref} changed while its claim was re-timed; the next settle retries.`);
 			}
 		}
-		// The subagent id goes last: a partial rollback leaves the task marked delegated, and its absence marks a finished one.
-		for (const key of [keySession, ...ompKeys, keySubagent]) await env.kata.run(job, set(key), cwd);
+		for (const key of RELEASED) await env.kata.run(job, set(key), cwd);
 	}
 
-	// Gives a plan task's teammate back: it goes from the delegate to `to` (a delegate that settles: the lead, or the one a rollback saved), but
-	// only while it is still the delegate's; a recovery of a closed item (`from` absent) takes it whatever it is. `issue` is a fresh read.
-	// With a `status` (`null` unsets it), that goes first and the teammate last, after a fresh read checks the teammate is still the one being
-	// replaced, and is written under that read's revision: a failure partway leaves the delegate's teammate in place, which is what a
-	// retry looks for. Returns the revision after the writes.
-	async function giveBackTeammate(job: Job, ref: string, cwd: string, issue: KataIssue, { from, to, status }: { from?: string; to: string | undefined; status?: string | null }): Promise<number> {
+	// Writes the teammate under the revision of the read it was checked against.
+	async function setTeammate(job: Job, ref: string, cwd: string, to: string | undefined, revision: number) {
+		await env.kata.run(job, [...(to === undefined ? ["meta", "unset", ref, META.teammate] : ["meta", "set", ref, META.teammate, to]), "--if-match", String(revision)], cwd);
+	}
+
+	// The lead takes back a closed item's teammate, whatever it is. `issue` is a fresh read. Returns the revision after the write.
+	async function recoverTeammate(job: Job, ref: string, cwd: string, issue: KataIssue, to: string | undefined): Promise<number> {
+		if (teammateOf(issue) === (to ?? "")) return issue.revision;
+		await setTeammate(job, ref, cwd, to, issue.revision);
+		return issue.revision + 1;
+	}
+
+	// A delegate gives its plan task's teammate back, from itself to `to` (the lead, or the one a rollback saved), but only while it
+	// is still the delegate's. `issue` is a fresh read. With a `status` (`null` unsets it), that goes first and the teammate last,
+	// after a fresh read checks the teammate is still the one being replaced, and is written under that read's revision: a failure
+	// partway leaves the delegate's teammate in place, which is what a retry looks for. Returns the revision after the writes.
+	async function releaseTeammate(job: Job, ref: string, cwd: string, issue: KataIssue, { from, to, status }: { from: string; to: string | undefined; status?: string | null }): Promise<number> {
 		const current = teammateOf(issue);
-		if (current === (to ?? "") || (from !== undefined && current !== from)) return issue.revision;
+		if (current === (to ?? "") || current !== from) return issue.revision;
 		let read = issue;
 		if (status !== undefined) {
 			await env.kata.run(job, [...(status === null ? ["meta", "unset", ref, META.status] : ["meta", "set", ref, META.status, status]), "--if-match", String(issue.revision)], cwd);
 			read = (await env.kata.show(job, ref, cwd)).issue;
 			if (teammateOf(read) !== current) return read.revision;
 		}
-		await env.kata.run(job, [...(to === undefined ? ["meta", "unset", ref, META.teammate] : ["meta", "set", ref, META.teammate, to]), "--if-match", String(read.revision)], cwd);
+		await setTeammate(job, ref, cwd, to, read.revision);
 		return read.revision + 1;
 	}
 
-	// A plan task returns to the lead (pending, the lead's teammate) only while it still carries the delegate's teammate;
-	// the subagent id goes last, so a partial failure leaves it marked delegated and a finished hand back no longer carries it.
+	// An open plan task returns to the lead for review, pending, only while it still carries the delegate's teammate.
 	async function handBack(job: Job, r: DelegateRecord, ref: string, cwd: string) {
 		const lead = r.leadTeammate;
 		const issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
-		if (issue.status === "open") await giveBackTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
+		if (issue.status === "open") await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
 		await env.kata.run(job, ["label", "add", ref, "needs-review"], cwd);
 		await env.kata.run(job, ["notify", ref, "--to", `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`, "--message", `Subagent ${nameOf(r)} ${r.exited} without closing ${ref}; review it, then close or reassign it.`], cwd);
 		if (issue.status === "open" && holding(r, issue)) await env.kata.run(job, ["meta", "unset", ref, keySubagent], cwd);
 	}
 
-	// A closed issue a delegate still marks returns to the lead: the lead's teammate, the delegate's outcome and the item's final
-	// status, so the lead can still retire it from a plan. Every write is skipped when in place and guarded by the revision chained
-	// from `issue`; the delegate keys go last, so a partial failure leaves the issue marked and a retry finishes it. An exiting
-	// delegate moves the teammate only while it is still its own, as hand back does; the lead's recovery takes it whatever it is.
-	async function returnClosed(job: Job, ref: string, cwd: string, issue: KataIssue, lead: string, exit?: { teammate: string; outcome?: DelegateOutcome }) {
+	// Writes what a closed issue the delegate held still carries, after its teammate went back: the delegate's outcome and the
+	// item's final status, so the lead can still retire it from a plan, then the delegate keys last, so a partial failure leaves the
+	// issue marked and a retry finishes it. Every write is skipped when in place and guarded by the revision chained from `issue`.
+	async function finishReturn(job: Job, ref: string, cwd: string, issue: KataIssue, revision: number, outcome?: DelegateOutcome) {
 		const meta = issue.metadata ?? {};
-		let revision = await giveBackTeammate(job, ref, cwd, issue, { from: exit?.teammate, to: lead || undefined });
 		const write = async (args: string[]) => { await env.kata.run(job, [...args, "--if-match", String(revision)], cwd); revision++; };
 		const setMeta = async (key: string, value: string) => { if (meta[key] !== value) await write(["meta", "set", ref, key, value]); };
-		const outcome = exit?.outcome;
-		if (ns === "omp") {
-			if (outcome) await setMeta("omp.status", outcome);
-			else if (meta["omp.status"] === "running") await setMeta("omp.status", "ended");
+		if (host.status) {
+			if (outcome) await setMeta(host.status, outcome);
+			else if (meta[host.status] === "running") await setMeta(host.status, "ended");
 		}
 		await setMeta(META.status, closedTaskStatus(issue.closed_reason));
-		for (const key of delegateKeys(ns)) if (meta[key]) await write(["meta", "unset", ref, key]);
+		for (const key of HELD) if (meta[key]) await write(["meta", "unset", ref, key]);
+	}
+
+	// The lead recovers a closed item no unfinished delegate holds.
+	async function returnClosed(job: Job, ref: string, cwd: string, issue: KataIssue, lead: string) {
+		await finishReturn(job, ref, cwd, issue, await recoverTeammate(job, ref, cwd, issue, lead || undefined));
+	}
+
+	// An exiting delegate returns the closed issue it holds; it moves the teammate only while it is still its own, as hand back does.
+	async function returnExited(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
+		await finishReturn(job, ref, cwd, issue, await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: r.leadTeammate || undefined }), r.exited);
 	}
 
 	// Posts the delegate's report on `ref` under its teammate; `note` says why it stands in for the delegate's own comment. Kata
@@ -606,8 +635,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		r.state = "recorded"; save(job, r);
 	}
 
-	// One exited delegate: a closed issue settles it, returned to the lead when the delegate held it; a delegate that never
-	// acted is rolled back; otherwise the open issue is commented, flagged and handed back. Every step can run again after a failure.
+	// One exited delegate settles; every step can run again after a failure.
 	async function settleOne(job: Job, r: DelegateRecord) {
 		// A delegate that exits before anything decided its target (no plan yet, or Kata could not be read) ran as an untracked one.
 		const ref = refOf(r);
@@ -626,7 +654,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Closed: the delegate holding the issue returns it to the lead; only an assigned delegate reports on it (a failed or
 		// cut-off assignment never did).
 		if (issue.status === "closed") {
-			if (holding(r, issue)) await returnClosed(job, ref, cwd, issue, r.leadTeammate, { teammate: r.teammate, outcome: r.exited });
+			if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue);
 			if (r.state === "assigned") await postReport(job, r, ref, cwd, shown);
 			return settled();
 		}
@@ -634,7 +662,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// so an id that is no longer its own means the cleanup already ran, maybe in another session.
 		if (r.state === "assigned" && !holding(r, issue)) return settled();
 		// A failed or cut-off assignment the issue's holder refused (another delegate holds it) has nothing to hand back.
-		if ((r.state === "failed" || r.state === "started") && heldByDelegate(ns, issue.metadata) && !holding(r, issue)) return settled();
+		if ((r.state === "failed" || r.state === "started") && heldBy(issue.metadata) && !holding(r, issue)) return settled();
 		const idle = (r.state === "assigned" || r.state === "started") && !r.ranTool;
 		// A failed or cut-off assignment without a restore point never got to its first write: the issue was not this delegate's
 		// (another teammate owns it, say), so nothing is handed back.
@@ -650,7 +678,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			return settled();
 		}
 		// Only observation metadata belongs to the parent; delegate work.* stays untouched.
-		if (ns === "omp" && issue.metadata?.["omp.status"] !== r.exited) await env.kata.run(job, ["meta", "set", ref, "omp.status", r.exited!, "--if-match", String(issue.revision)], cwd);
+		if (host.status && issue.metadata?.[host.status] !== r.exited) await env.kata.run(job, ["meta", "set", ref, host.status, r.exited!, "--if-match", String(issue.revision)], cwd);
 		await postReport(job, r, ref, cwd, shown);
 		await env.kata.run(job, ["comment", ref, "--idempotency-key", `${ns}-settle:${r.leadSessionId}:${r.id}:${r.exited}`,
 			"--body", `Subagent ${nameOf(r)} ${r.exited} without closing its Kata issue. Review the work and supply evidence before closing.`], cwd);
@@ -765,6 +793,19 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		start: (host, within) => apply({ type: "started", leadTeammate: env.teammate(), teammate: teammateFor(host.id, host.leadSessionId), ...host }, within),
 		check,
 		release: call => { reservations.delete(call); checks.delete(call); },
+		async reserve(texts, call, within) {
+			try { await check(texts, call, undefined, within); }
+			catch (error) {
+				if (error instanceof Refusal) return error.message;
+				env.debug(error);
+			}
+		},
+		used(id, within) {
+			const r = env.store.get(id);
+			if (r && !r.ranTool) void apply({ type: "ranTool", id }, within);
+			return r && (r.exited || r.state === "started" || r.state === "failed") ? apply({ type: "nextUse", id }, within) : Promise.resolve();
+		},
+		heldBy,
 		assignment(ctx) {
 			const r = env.store.of(ctx);
 			if (r?.state === "assigned" && r.ref && r.binding) return { ref: r.ref, workspace: r.binding.workspace, teammate: r.teammate, binding: r.binding };
