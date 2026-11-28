@@ -113,6 +113,12 @@ test("a commit behind env, command, time, if or ! is checked", async () => {
     expect(await check("bash", { command }), command).toEqual(["demo#ab3d"]);
 });
 
+test("a commit message in a <<- heredoc is checked with its tab-indented body and terminator", async () => {
+  const body = "\tsubject\n\n\tCloses demo#k9m2\n";
+  expect(await check("bash", { command: `git commit -F - <<-EOF\n${body}\tEOF` })).toEqual(["demo#k9m2"]);
+  expect(await check("bash", { command: `git commit -F - <<-'EOF'\n${body}\tEOF\ngit status` })).toEqual(["demo#k9m2"]);
+});
+
 test("a heredoc body belongs to the command whose line holds its <<", async () => {
   expect(await check("bash", { command: "git commit -F - <<'EOF' && git push\nCloses demo#k9m2\nEOF" })).toEqual(["demo#k9m2"]);
   expect(await check("bash", { command: "git push && cat <<'EOF' | git commit -F -\nCloses demo#k9m2\nEOF" })).toEqual(["demo#k9m2"]);

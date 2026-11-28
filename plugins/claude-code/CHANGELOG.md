@@ -4,6 +4,14 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+#### Repository content
+
+- A `kata` command after a `<<-` heredoc whose closing line is indented with tabs, as Kata's comment example writes it, is read again instead of being dropped with the rest of the command, and the heredoc's tabs are stripped from its text.
+  - The transcript pair is added to a `kata close` that follows such a heredoc.
+  - The reference guard checks a `git commit -F - <<-EOF` message written that way.
+
 ## [1.2.0] - 2026-11-26
 
 ### Added
