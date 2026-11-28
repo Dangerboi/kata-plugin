@@ -19,9 +19,6 @@ async function item(id: string, title: string): Promise<any> {
 type Work = (child: FakeSession, system: string) => Promise<string>;
 // `detached`: the call runs in the background as on OpenCode 2.4.2, which has no `background` input: it returns at once all the same.
 interface SpawnInput { prompt: string; description?: string; background?: boolean; detached?: boolean; sessionID?: string }
-// One `subagent` call as OpenCode runs it: the child session exists before its first context hook; a foreground call runs the
-// child to its reply inside the call; a background call returns at once and the test drives the child afterwards (`finish`).
-// `entered` settles once the call reached its execute, after `execute.before` and the plan check; `hold` keeps it there.
 // What `work` throws fails the test: the host would turn it into an error result a caller may not look at.
 function spawn(host: OpenCodeInstance, leadID: string, { detached, ...input }: SpawnInput, work?: Work, hold?: Promise<void>) {
 	let child: FakeSession | undefined;
@@ -59,6 +56,17 @@ async function finish(host: OpenCodeInstance, child: FakeSession, work: Work, ev
 const useTool = (host: OpenCodeInstance, child: FakeSession) => host.callTool(child.id, "shell", { command: "ls" }, { execute: () => "ok" });
 const turnEnd = (host: OpenCodeInstance, leadID: string) => host.emit("session.execution.succeeded", { sessionID: leadID });
 const notifiesAbout = (ref: string) => kataCalls().filter(call => call.startsWith("notify") && call.includes(ref.split("#")[1]));
+// Another plugin's `execute.before`, registered after Kata's: it refuses a `subagent` call once the plan check has reserved its
+// item, so OpenCode runs neither the tool nor `execute.after`. `refuse.on = false` lets the next call through.
+function refusing() {
+	const refuse = { on: true };
+	const plugin: typeof opencode = { id: opencode.id, async setup(ctx: any) {
+		const cleanup = await opencode.setup(ctx);
+		await ctx.tool.hook("execute.before", (event: any) => { if (event.tool === "subagent" && refuse.on) throw new Error("Refused by another plugin."); });
+		return cleanup;
+	} };
+	return { refuse, plugin };
+}
 
 test("a foreground spawn is bound to its plan item before the child's first model call, and its own close shows in the lead's next list", async () => {
 	const { host, id } = await startLead();
@@ -175,11 +183,9 @@ test("a spawn that names a ticket while Kata is unusable is not refused", async 
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"]));
 	kataDown();
-	try {
-		const { result, child } = await spawn(host, id, { prompt: `Work on ${ticket}.` }, async () => "Done.");
-		expect(result.executed).not.toBe(false);
-		expect(child).toBeDefined();
-	} finally { kataDown(false); }
+	const { result, child } = await spawn(host, id, { prompt: `Work on ${ticket}.` }, async () => "Done.");
+	expect(result.executed).not.toBe(false);
+	expect(child).toBeDefined();
 });
 
 test("a spawn naming an item another lead session holds is refused in todowrite's words", async () => {
@@ -443,21 +449,14 @@ test("a follow-up that runs no tool is rolled back, and its report stays on the 
 });
 
 test("a call another plugin's hook refuses after the plan check frees its item at the lead's turn end", async () => {
-	let refuse = true;
-	// Registered after Kata's hooks, so it refuses the call once the plan check has reserved the item: OpenCode then runs
-	// neither the tool nor `execute.after`.
-	const withRefusal: typeof opencode = { id: opencode.id, async setup(ctx: any) {
-		const cleanup = await opencode.setup(ctx);
-		await ctx.tool.hook("execute.before", (event: any) => { if (event.tool === "subagent" && refuse) throw new Error("Refused by another plugin."); });
-		return cleanup;
-	} };
+	const { refuse, plugin: withRefusal } = refusing();
 	const { host, id } = await startLead({ plugin: withRefusal });
 	await write(host, id, todos(["Implement parser module", "pending"]));
 	const refused = await spawn(host, id, { prompt: "Implement parser module please." }, async () => "never");
 	expect(refused.result.executed).toBe(false);
 	expect(refused.result.text).toContain("Refused by another plugin.");
 	await turnEnd(host, id);
-	refuse = false;
+	refuse.on = false;
 	const next = await spawn(host, id, { prompt: "Implement parser module please." }, async (_child, system) => { await closeAs(system); return "Done."; });
 	expect(next.result.status, next.result.text).toBe("completed");
 	expect(statusOf(await item(id, "Implement parser module"))).toBe("closed:done");
@@ -537,6 +536,8 @@ test("the late end event of a run that its call's result already ended does not 
 	});
 	// OpenCode made the first run's end event by now; the plugin gets to it only later.
 	const firstEnded = Date.now();
+	// The follow-up must start after the first run's end event was made, not in the same millisecond.
+	await until(() => Date.now() > firstEnded);
 	const ref = qref(await item(id, "Implement parser module"));
 	const { child } = await spawn(host, id, { prompt: "Now finish the rest.", sessionID: first.child.id, background: true });
 	const system = (await host.context(child.id)).system.join("\n");
@@ -626,44 +627,23 @@ test("a late child's follow-up that arrives before its first context hook does n
 	expect((await show(ref)).issue.metadata["opencode.subagent_id"]).toBe(call.child.id);
 });
 
-test("a call another plugin's hook refused does not bind a later child with the same prompt after the lead's turn ended", async () => {
-	let refuse = true;
-	const withRefusal: typeof opencode = { id: opencode.id, async setup(ctx: any) {
-		const cleanup = await opencode.setup(ctx);
-		await ctx.tool.hook("execute.before", (event: any) => { if (event.tool === "subagent" && refuse) throw new Error("Refused by another plugin."); });
-		return cleanup;
-	} };
-	const { host, id } = await startLead({ plugin: withRefusal });
-	await write(host, id, todos(["Implement parser module", "pending"]));
-	const refused = await spawn(host, id, { prompt: "Implement parser module in the background.", detached: true });
-	expect(refused.result.executed).toBe(false);
-	await turnEnd(host, id);
-	refuse = false;
-	const next = await spawn(host, id, { prompt: "Implement parser module in the background.", detached: true });
-	// Both calls name the item: the refused one holds nothing, so the new child gets the assignment from its own call.
-	expect(assignmentOf((await host.context(next.child.id)).system.join("\n")).ref).toBe(qref(await item(id, "Implement parser module")));
-});
-
-test("a background call another plugin's hook refused is dropped at the turn end and does not bind a later child with the same prompt", async () => {
-	let refuse = true;
-	const withRefusal: typeof opencode = { id: opencode.id, async setup(ctx: any) {
-		const cleanup = await opencode.setup(ctx);
-		await ctx.tool.hook("execute.before", (event: any) => { if (event.tool === "subagent" && refuse) throw new Error("Refused by another plugin."); });
-		return cleanup;
-	} };
-	const { host, id } = await startLead({ plugin: withRefusal });
-	await write(host, id, todos(["Implement parser module", "pending"]));
-	const refused = await spawn(host, id, { prompt: "Implement parser module in the background.", description: "Old call", background: true });
-	expect(refused.result.executed).toBe(false);
-	await turnEnd(host, id);
-	refuse = false;
-	const next = await spawn(host, id, { prompt: "Implement parser module in the background.", description: "New call", detached: true });
-	await turnEnd(host, id);
-	// Both calls are past the lead's turn: the refused one never ran, so only the new one can bind the child.
-	const system = (await host.context(next.child.id)).system.join("\n");
-	expect(system).toContain("You are subagent New call.");
-	expect(assignmentOf(system).ref).toBe(qref(await item(id, "Implement parser module")));
-});
+for (const [flag, label] of [["detached", "a detached call"], ["background", "a background call"]] as const) {
+	test(`${label} another plugin's hook refused is dropped at the turn end and does not bind a later child with the same prompt`, async () => {
+		const { refuse, plugin } = refusing();
+		const { host, id } = await startLead({ plugin });
+		await write(host, id, todos(["Implement parser module", "pending"]));
+		const refused = await spawn(host, id, { prompt: "Implement parser module in the background.", description: "Old call", [flag]: true });
+		expect(refused.result.executed).toBe(false);
+		await turnEnd(host, id);
+		refuse.on = false;
+		const next = await spawn(host, id, { prompt: "Implement parser module in the background.", description: "New call", detached: true });
+		await turnEnd(host, id);
+		// Both calls are past the lead's turn: the refused one never ran, so only the new one can bind the child.
+		const system = (await host.context(next.child.id)).system.join("\n");
+		expect(system).toContain("You are subagent New call.");
+		expect(assignmentOf(system).ref).toBe(qref(await item(id, "Implement parser module")));
+	});
+}
 
 test("a background delegate whose session is gone when its end event is handled still exits, and its issue goes back to the lead", async () => {
 	const { host, id } = await startLead();
