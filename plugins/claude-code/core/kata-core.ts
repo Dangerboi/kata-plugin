@@ -2249,18 +2249,19 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		for (const invocation of kataCommands(path, command, options.executable, options.executableVars, cwd)) {
 			const parsed = shellOptions(invocation.words), args = parsed.args;
 			let ref = args[0] === "claim" ? args[1] : args[0] === "meta" && args[1] === "set" && args[3] === "work.attention" && args[4] === "ok" ? args[2] : undefined;
-			const workspace = ref && !parsed.options.has("--as") ? invocationFolder(invocation, cwd) : undefined;
-			if (!ref || !workspace) continue;
+			if (!ref || parsed.options.has("--as")) continue;
+			// Only a bare id, which Kata resolves in a folder, and the adoption below need to know the folder; a qualified claim counts wherever it ran.
+			const workspace = invocationFolder(invocation, cwd);
 			if (!ref.includes("#") && parsed.value("--project")) ref = `${parsed.value("--project")}#${ref}`;
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the
 			// plan's project when the workspace is its own) and replaced by the ref Kata resolves it to, in the background: the hook never waits.
 			if (args[0] === "claim" && QUALIFIED_REF_ONLY.test(ref)) claimed.add(ref);
-			else if (args[0] === "claim" && SHORT_ID_ONLY.test(ref)) {
+			else if (workspace && args[0] === "claim" && SHORT_ID_ONLY.test(ref)) {
 				const bare = ref, session = currentId;
 				claimed.add(plan.parent && plan.workspace === workspace ? `${projectOf(plan.parent)}#${bare}` : bare);
 				void serial(job => kata.pin(job, bare, workspace)).then(pinned => { if (currentId === session) { claimed.delete(bare); claimed.add(pinned); } }).catch(debug);
 			}
-			if (configuredRef() || !invocation.proven || (!QUALIFIED_REF_ONLY.test(ref) && !SHORT_ID_ONLY.test(ref))) continue;
+			if (!workspace || configuredRef() || !invocation.proven || (!QUALIFIED_REF_ONLY.test(ref) && !SHORT_ID_ONLY.test(ref))) continue;
 			const target = ref;
 			await bounded(serial(async job => {
 				if (plan.tasks.some(t => hasRef(t, target))) return;

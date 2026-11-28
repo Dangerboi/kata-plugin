@@ -71,21 +71,20 @@ const GIT_MESSAGE_OPTIONS = new Map<string, { values: RegExp; trailer?: boolean 
   ["tag", { values: /[u]/, trailer: true }], ["notes", { values: /[Cc]/ }],
 ]);
 
-// The nearest segment before `index` at its own depth: a substitution's inner segments come after their word's segment, so the one just before may belong to it.
-function earlier(segments: Segment[], index: number) {
-	for (let n = index - 1; n >= 0 && segments[n].depth >= segments[index].depth; n--) if (segments[n].depth === segments[index].depth) return segments[n];
-	return undefined;
-}
-
 // Messages and trailers supplied to Git, including heredocs and here-strings read from stdin. Other words
 // such as --author and pathspecs are not messages. `cwd`: where the bash call runs.
 function gitMessages(command: string, cwd: string | undefined): Added[] {
 	const added: Added[] = [];
 	// Where each command runs: the call's folder, moved by a `cd` before it in its own shell, then by `git -C` values in order (absolute replaces, relative appends).
 	const segments = commandSegments(command), folders = segmentFolders(segments, cwd);
-	for (const [index, { words, bodies: own }] of segments.entries()) {
+	// The nearest segment before each at its own depth: a substitution's inner segments come after their word's segment, so the one just before may belong to it.
+	const last: Segment[] = [];
+	for (const [index, { words, bodies: own, depth }] of segments.entries()) {
+		last.length = Math.min(last.length, depth + 1);
+		const earlier = last[depth];
+		last[depth] = segments[index];
 		// Stdin is the heredoc of this command, or of the one before it (`cat <<EOF | git commit -F -`).
-		const bodies = own.length ? own : earlier(segments, index)?.bodies ?? [];
+		const bodies = own.length ? own : earlier?.bodies ?? [];
 		const context = commandContext(words);
 		if (!context) continue;
 		let at = context.index;
