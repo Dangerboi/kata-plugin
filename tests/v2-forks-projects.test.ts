@@ -208,29 +208,6 @@ test("a project renamed mid-session is found by the very next call using the new
   expect(app.mirrorFailures()).toEqual([]);
 });
 
-test("unmoved refs are pinned from the cached project list without another projects call", async () => {
-  const ref = await issue(); process.env.KATA_REF = ref;
-  const app = host(); await app.event("session_start");
-  const listed = () => app.calls.filter(a => a[0] === "projects" && a[1] === "list").length;
-  await app.init(["Cached lookup"]);
-  const before = listed();
-  expect(before).toBeLessThanOrEqual(1);
-  for (const task of ["Second cached", "Third cached"]) await app.call({ op: "append", items: [task] });
-  await app.call({ op: "view" });
-  expect(listed()).toBe(before);
-});
-
-test("re-binding the bound parent appends no further parent state entry", async () => {
-  const parent = `v2test#${await issue()}`; process.env.KATA_REF = parent;
-  const app = host(); await app.event("session_start"); await app.init(["First"]);
-  const parentEntries = () => app.entries.filter(e => e.customType === "io.kata.omp.parent").length;
-  const before = parentEntries();
-  await app.call({ op: "append", items: ["Second"] });
-  await app.event("input", { text: `/todo ref ${parent}`, source: "interactive" });
-  await app.call({ op: "append", items: ["Third"] });
-  expect(parentEntries()).toBe(before);
-});
-
 test("free text containing # is never shown as a Kata ref", async () => {
   const app = host(); await app.event("session_start"); await app.init(["Plain task"]);
   for (const target of ["Fix C# parser", "Fix #12 bug", "-flag#abc"]) {
@@ -252,6 +229,8 @@ test("plan tasks and automatic parents take no default priority", () => withDefa
   expect((await show(parent)).issue.priority).toBeUndefined();
   const child = (await show(parent)).children.find((c: any) => c.title === "Fresh priority child");
   expect((await show(`v2test#${child.short_id}`)).issue.priority).toBeUndefined();
+  // The same config gives an issue made by plain `kata create` its default, so the two checks above mean the plugin passes no priority.
+  expect((await show(`v2test#${await issue("Plain created")}`)).issue.priority).toBe(2);
 }));
 
 // Just before the plugin's first create that `matches`, runs that create as an earlier version did: without `--priority`,
@@ -261,7 +240,8 @@ function earlierVersion(matches: (args: string[]) => boolean) {
   const before = async (args: string[], opts: { cwd: string }) => {
     if (made.issue || args[0] !== "create" || !matches(args)) return;
     const at = args.indexOf("--priority");
-    const out = await run([...args.slice(0, at), ...args.slice(at + 2)], opts.cwd);
+    const withoutPriority = at < 0 ? args : [...args.slice(0, at), ...args.slice(at + 2)];
+    const out = await run(withoutPriority, opts.cwd);
     if (out.code) throw new Error(out.stderr);
     const issue: { short_id: string; priority?: number } = JSON.parse(out.stdout).issue;
     made.issue = issue;

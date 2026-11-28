@@ -4,8 +4,6 @@ import { v2Fixture } from "./v2-fixture";
 import { kataViews } from "./omp-host";
 import { isRead } from "../core/kata-cli";
 
-// The omp adapter against a real Kata, driven through omp's native todo: plan items that name tickets (their guard, mirror and
-// comments), delegates working a ticket an item names, and the guard's check of an init against the plan's open tasks.
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in pi-tickets.test.ts.
 const { scratch, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf } = v2Fixture();
 const namingPlan = (a: string, b: string) => [
