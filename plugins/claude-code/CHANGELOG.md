@@ -8,9 +8,9 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Plans
 
-- A main-agent `kata claim <ref>` (or `kata meta set <ref> work.attention ok`) inside a compound shell command binds the issue only when the command's success proves the claim ran: at the top level, not right after `||`, in no pipeline, block or background job, and followed only by `&&` up to the last command. `cd repo && kata claim <ref>` and `make; kata claim <ref>` bind; `kata claim <ref>; kata show <ref>` and `kata claim <ref> || true` record the claim without binding. Several proven claims bind in order, and the last becomes the parent.
+- A main-agent `kata claim <ref>` (or `kata meta set <ref> work.attention ok`) inside a compound shell command binds the issue only when the command's success proves the claim ran: at the top level, not right after `||`, in no pipeline, block or background job, and followed only by `&&` up to the last command. `cd repo && kata claim <ref>` and `make; kata claim <ref>` bind; `kata claim <ref>; kata show <ref>` and `kata claim <ref> || true` record the claim without binding. Several proven claims bind in order, and a claimed item that is already in the plan stays an item instead of becoming the parent. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
   - `kata claim --ttl 2h <ref>` binds `<ref>`, not `2h`, and a ref the shell expands (`$ID`) binds nothing.
-- The shell reader keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions in one command, so a `kata` call in them is found or ignored correctly.
+- The shell reader keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions in one command, so a `kata` call in them is found or ignored correctly, and a newline ends the command before it after a closing `)` or backtick. A `kata claim` before a heredoc that never ends binds nothing. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
 
 ## [1.2.0] - 2026-11-26
 
