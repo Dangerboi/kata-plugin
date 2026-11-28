@@ -488,3 +488,9 @@ test("a cd inside a brace group chained after && keeps its folder until the grou
   expect(dirs("x && { cd a; }; kata claim kp#abcd")).toEqual([null]);
   expect(dirs("x && { cd a; } || kata claim kp#abcd")).toEqual([null]);
 });
+
+test("a brace group between two cds is not a cd, so the second cd stays conditional", () => {
+  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/w").map(c => c.dir);
+  expect(dirs("cd a && { make; } && cd b; kata claim kp#abcd")).toEqual([null]);
+  expect(dirs("test -d a && { cd a; make; }; kata claim kp#abcd")).toEqual([null]);
+});
