@@ -87,6 +87,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - At most one `kata inbox` read every 15 seconds, set with `KATA_INBOX_POLL_SECONDS` (`0` for every result). The read never holds up the result; a failed read sends nothing.
   - `task` results and nested script calls carry no block. The main session is unchanged, with live delivery on or off: it gets its requests from the host.
 
+#### Delegates
+
+- The plan section of the system prompt tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for subagents to claim, and says the plugin claims and assigns the issue and a subagent never runs `kata claim`. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
+
 ## [3.1.0] - 2026-11-26
 
 ### Added

@@ -72,6 +72,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - At most one `kata inbox` read every 15 seconds, set with `KATA_INBOX_POLL_SECONDS` (`0` for every result). The read never holds up the result; a failed read sends nothing.
   - Nested script calls carry no block. Under Kata's native pi adapter, which delivers the inbox itself, tool results carry no block.
 
+#### Delegates
+
+- The `todo` tool's description tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for subagents to claim, and says the plugin claims and assigns the issue and a subagent never runs `kata claim`. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
+
 ## [1.13.0] - 2026-11-26
 
 ### Added

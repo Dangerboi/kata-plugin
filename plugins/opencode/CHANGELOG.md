@@ -37,6 +37,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - The ref guard also checks a `shell` `git commit` behind these prefixes. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
 
+#### Delegates
+
+- The `todowrite` tool's description tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for subagents to claim, and says the plugin claims and assigns the issue and a subagent never runs `kata claim`. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
+
 ## [1.3.0] - 2026-11-26
 
 ### Added

@@ -59,6 +59,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - The live inbox no longer shows an empty or partial inbox before its first read of the pending requests succeeds, and it retries a malformed first read until it lands, so requests that existed at session start are not missed. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
 
+#### Delegates
+
+- The `todo` tool's description tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for subagents to claim, and says the plugin claims and assigns the issue and a subagent never runs `kata claim`. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
+
 ## [1.2.0] - 2026-11-26
 
 ### Added
