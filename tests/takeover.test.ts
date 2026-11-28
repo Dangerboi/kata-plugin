@@ -209,8 +209,8 @@ test("the contract is injected once even when something already put it in the pr
 });
 
 test("a failed contract fetch adds a stub only when the prompt has no contract already", async () => {
-  const dir = repo("stubrepo");
-  expect((await run(["init", "--project", "stubrepo"], dir)).code).toBe(0);
+  const dir = repo("contractrepo");
+  expect((await run(["init", "--project", "contractrepo"], dir)).code).toBe(0);
   const failing = (a: string[]) => a[0] === "agent-contract-hook" ? { code: 1, stdout: "", stderr: "hook broke" } : undefined;
   const bare = host({ cwd: dir, before: failing });
   await bare.event("session_start"); await bare.contractReady;
