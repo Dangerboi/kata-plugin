@@ -63,7 +63,6 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Settings
 
 - An empty `KATA_CLOSE_TRANSCRIPT_ENABLED` in Claude Code's environment is passed to Kata as empty, so Kata's config decides whether a close records the session, per-project entries included. It was read as unset, so the plugin sent `true`.
-- `KATA_CLAUDE_LIVE_INBOX` turns live inbox delivery off when it is `0`, `false`, `off` or `no`, any case, and on for `1`, `true`, `on` or `yes`, as the other switches do; before, only `0` turned it off and any other value left it on.
 
 #### Plans
 
