@@ -4,6 +4,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+#### Inbox and attention
+
+- The live inbox no longer shows an empty or partial inbox before its first read of the pending requests succeeds, and it retries a malformed first read until it lands, so requests that existed at session start are not missed. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
+
 ## [1.2.0] - 2026-11-26
 
 ### Added
