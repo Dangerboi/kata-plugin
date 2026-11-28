@@ -2648,9 +2648,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			},
 			// The session ended for good on a host that keeps sessions (deleted, archived): the shutdown of an ending lead. True while
 			// the host must keep what the session saved (see `holdsWork`): it ends again once the owed closes can be made.
-			async end(ctx: HostContext): Promise<boolean> {
+			// `resumable: false` (a session that can never come back, such as a deleted one) keeps only what is owed.
+			async end(ctx: HostContext, { resumable = true }: { resumable?: boolean } = {}): Promise<boolean> {
 				await shutdown(ctx);
-				return holdsWork(snapshotNow(), owing());
+				return resumable ? holdsWork(snapshotNow(), owing()) : owing();
 			},
 			shutdown,
 			// What the next prompt carries. `context: false` leaves the contract and inbox to another extension; `inbox: false` says the host shows a delegate no inbox section, so none is read nor named.

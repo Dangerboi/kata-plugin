@@ -70,7 +70,8 @@ export interface Lead extends Planner {
 	// With nothing left to keep it forgets its saved state and returns true. While the core says the session must be kept (see
 	// `session.end`) it stays saved as an ended session and returns false; it ends again when its core saves a change and
 	// OpenCode still says the session ended, and at the next setup.
-	end(): Promise<boolean>;
+	// `resumable`: false for a deleted session, which can never come back and so keeps only what it owes; an archived one also keeps open plan tasks.
+	end(resumable?: boolean): Promise<boolean>;
 	// What OpenCode says of the session now decides whether it ended. One it no longer holds ended, whether or not an instance saw
 	// that, and is finished like `end()`. An archived one ended only when it is saved as an ended session: a session can run after
 	// its archive, and then it is alive. An alive one is no ended session any more (unarchived, or its own hook ran), so nothing
@@ -163,12 +164,12 @@ export function createLead(deps: LeadDeps): Lead {
 
 	// One end at a time. A change saved while it runs may be later than its last look at the core, so it ends once more.
 	let ending: Promise<boolean> | undefined;
-	function end(): Promise<boolean> {
+	function end(resumable = true): Promise<boolean> {
 		return ending ??= (async () => {
 			releaseAll();
 			await bound;
 			if (state.kind === "owing") state.changed = false;
-			const keep = await core.session.end(ctx);
+			const keep = await core.session.end(ctx, { resumable });
 			await log.settled();
 			if (keep) {
 				await storage.setEnded(id, true);
@@ -200,7 +201,8 @@ export function createLead(deps: LeadDeps): Lead {
 	}
 	async function revive(fate: Fate) {
 		if (fate === "alive") await clearEnded();
-		else if (fate === "gone" || (fate === "archived" && await flagged())) await end();
+		else if (fate === "gone") await end(false);
+		else if (fate === "archived" && await flagged()) await end();
 	}
 	async function clearEnded() {
 		if (state.kind === "ended" || (state.kind === "live" && state.flagged === false)) return;

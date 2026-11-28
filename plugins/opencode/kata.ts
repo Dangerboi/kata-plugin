@@ -52,11 +52,11 @@ export default {
 			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { context: false });
 			if (sections.todo) event.system.push({ type: "text", text: sections.todo });
 		});
-		const onLead = (types: readonly string[], act: (lead: Lead) => Promise<unknown>) => seam.events(types, async (_event, role) => {
-			if (role.kind === "lead") await act(role.lead);
+		const onLead = (types: readonly string[], act: (lead: Lead, type: string) => Promise<unknown>) => seam.events(types, async (event, role) => {
+			if (role.kind === "lead") await act(role.lead, event.type);
 		});
 		onLead(Object.keys(EXECUTION_ENDED), lead => lead.settle());
-		onLead(SESSION_ENDED, lead => lead.end());
+		onLead(SESSION_ENDED, (lead, type) => lead.end(type !== "session.deleted"));
 		onLead(["session.unarchived"], lead => lead.revive("alive"));
 		for (const install of MODULES) await install(seam);
 

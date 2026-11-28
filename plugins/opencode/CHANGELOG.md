@@ -42,7 +42,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
-- A session that is deleted or archived with open plan tasks keeps its saved plan, as one with a close still owed does, so unarchiving it resumes the plan; before, only owed closes kept it and the plan was forgotten.
+- A session that is archived with open plan tasks keeps its saved plan, as one with a close still owed does, so unarchiving it resumes the plan; before, only owed closes kept it and the plan was forgotten. A deleted session keeps only what it owes.
 - The event subscription that drives the lead's end-of-turn and end-of-session handling is reported and taken again when it fails, instead of stopping those handlers for the life of the plugin instance.
 - A session's automatic parent whose automatic-parent mark was never written (Kata failed or the session stopped before it landed) is closed from its children's evidence once the work settles, as it already counts as the session's parent when the session starts again; it no longer stays open.
 - `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so a delegate's `kata` call in `shell` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
