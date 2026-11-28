@@ -38,8 +38,11 @@ export const onLeadShell: Hook<"tool.call"> = async ($, e, next) => {
 	return runRewritten(e, next, command, "A kata close records the session that made it.", false);
 };
 
-// When the engine's own rules would put a rewritten call to its decider, the call is allowed if the model's own command is
-// allowed outright. An ask from a hook (a PreToolUse guard, another plugin) stands, as does every other verdict.
+// What a rewrite adds (`env KATA_TRANSCRIPT_...=…` before `kata`, or the same assignments as bare words behind `nohup`,
+// `timeout` and the like) keeps a settings allow rule such as `Bash(kata *)` from matching: Claude Code matches no allow rule
+// past an `env` prefix or a variable assignment (deny and ask rules see past them). When the engine's own rules would put a
+// rewritten call to its decider, the call is allowed if the model's own command is allowed outright. An ask from a hook (a
+// PreToolUse guard, another plugin) stands, as does every other verdict: the query runs no PreToolUse hook and carries no call id.
 export const onShellCheck: Hook<"tool.check"> = async ($, e, next) => {
 	const decided = await next(e);
 	const input = e.input as Record<string, unknown>;
