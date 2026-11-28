@@ -62,7 +62,6 @@ try {
 	if (issue.owner === guard.owner && teammateOf(issue) === guard.teammate) execFileSync(file, args, { stdio: "ignore", timeout: 5000 });
 } catch {}`;
 
-// The detached child's command, as `spawn` takes it.
 function spawnArgs(file: string, args: string[], { cwd, env, guard }: { cwd: string; env?: Record<string, string>; guard?: OwnerGuard }): [string, string[], SpawnOptions] {
 	const spawned: SpawnOptions = { cwd, env: { ...process.env, ...env }, detached: true, stdio: "ignore", windowsHide: true };
 	return guard ? [process.execPath, ["-e", GUARDED, file, JSON.stringify(guard), JSON.stringify(args)], { ...spawned, env: { ...spawned.env, BUN_BE_BUN: "1" } }] : [file, args, spawned];

@@ -99,7 +99,6 @@ export function trustedInbox(requests: unknown, mine: string, recipient: string,
 // A request as Kata stores it in the slot `notify.<base64url(address)>` of one issue.
 type Slot = { from: string; message: string; re?: string; kind?: string; broadcast?: boolean };
 export type InboxStream = { lines: AsyncIterable<string>; exited: Promise<unknown>; kill(): void };
-/** What a host gives the core to follow a session inbox live: the event stream child, and where a delivered request goes. */
 export type LiveInbox = {
 	/** Runs `argv` (the core's Kata executable, then `events --tail --json …`, which the follower parses) in `cwd`: its output lines, a promise of its exit, a way to stop it. */
 	spawn(argv: string[], cwd: string): InboxStream;

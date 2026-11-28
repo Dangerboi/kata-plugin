@@ -50,7 +50,6 @@ export type Reservation = { ref?: string; ticket?: boolean; title?: string };
 // `wait`: the spawn names a task of a local plan, which has no issue until the plan is replayed.
 type Resolved = Reservation & { wait?: true };
 
-// How a refusal calls a spawn that no check() numbered.
 const THE_TASK = "The task";
 
 // The one decision of what a spawn's text works in a plan, for check() and for a delegate that starts with nothing reserved.
@@ -101,7 +100,6 @@ export type DelegateState = "started" | "assigned" | "failed" | "untracked" | "h
 export const FINAL: ReadonlySet<DelegateState> = new Set(["handed-back", "settled", "recorded"]);
 export const isUntracked = (r: DelegateRecord | undefined): r is DelegateRecord & { state: "untracked" | "recorded" } => r?.state === "untracked" || r?.state === "recorded";
 
-// The tickets and plan items a refused spawn named, when it named several (see Refusal).
 export type Refused = Pick<Refusal, "targets">;
 
 // The issue's state before the assignment wrote anything; rollback puts back the claim, the metadata and the lead's claim deadline.
@@ -111,9 +109,8 @@ const RETIME_MIN_S = 60, RETIME_MAX_S = 24 * 60 * 60;
 
 export interface DelegateRecord {
 	id: string;
-	// What messages call it, when that is not its id: a pi child's name (see childName in kata-core.ts).
+	// What messages call it, when that is not its id: a pi child's name (see childName in pi-child.ts).
 	name?: string;
-	// The delegate's own session, the key the delegate side finds its record by.
 	sessionId: string;
 	leadSessionId: string;
 	leadTeammate: string;
@@ -171,17 +168,14 @@ export type DelegateEvent =
 	// What it reported last, superseding an earlier report.
 	| { type: "reported"; id: string; text: string }
 	| { type: "exited"; id: string; outcome: DelegateOutcome };
-// What a host says of a delegate that began: `Delegates.start` adds the lead's teammate and the delegate's own.
 type DelegateStart = Omit<Extract<DelegateEvent, { type: "started" }>, "type" | "leadTeammate" | "teammate">;
 
 export type DelegateAssignment = { ref: string; workspace: string; teammate: string; binding: Binding };
 
-// Where delegate records live: in the host's memory for a lead, in the session branch for a pi child.
 export interface DelegateStore {
 	records(): DelegateRecord[];
 	get(id: string): DelegateRecord | undefined;
 	put(record: DelegateRecord): void;
-	// The record of the delegate running in this extension context.
 	of(ctx: any): DelegateRecord | undefined;
 }
 // A store over records a host keeps in memory, by id; `of` finds the record of the delegate running in a context. `put` is the
@@ -205,7 +199,6 @@ export interface DelegatesEnv {
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
 	work(job: Job, ref: string, key: string, value: string | boolean | undefined, cwd: string, expected: KataIssue): Promise<KataIssue>;
-	// Sets `work.attention` to ok and drops the claim-expiry message if the issue carries it; returns the issue as written.
 	clearExpiryFlag(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue>;
 	// Queues `fn` as one job of the core. Called with the job of the code that queues it, a job queued inside a batch joins it.
 	serial<T>(fn: (job: Job) => Promise<T>, within: Job): Promise<T>;
@@ -213,7 +206,6 @@ export interface DelegatesEnv {
 	load(job: Job, cwd: string): Promise<unknown>;
 	drain(job: Job): Promise<void>;
 	cwd(): string;
-	// The lead's own teammate: what its delegates report to.
 	teammate(): string;
 	// The plan parent an untracked delegate's mission goes under, for a lead's delegate: the plan's own, else the automatic parent
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
@@ -249,13 +241,9 @@ export interface Delegates {
 	// The delegate ran a tool: its first blocks the rollback at exit, and a use after the run ended (or while its assignment
 	// failed) goes on with the record. Resolves once that retry settled.
 	used(id: string, within: Job): Promise<void>;
-	// The issue the delegate running in `ctx` works, once assigned.
 	assignment(ctx: any): DelegateAssignment | undefined;
-	// Why `ctx` has no assignment, as the message its todo call reports.
 	unassigned(ctx: any): string;
-	// Whether a delegate that has not been handed back or settled holds the issue.
 	holds(ref: string): boolean;
-	// Whether the metadata marks the issue as held by a delegate.
 	heldBy(metadata: Record<string, unknown> | undefined): boolean;
 	// The lead renewed its claim on `ref` (named as the agent named it, a bare short id included) and the plugin dropped the TTL: an
 	// unfinished delegate's saved deadline for it becomes `expires`, so a rollback never shortens the renewal.
@@ -265,11 +253,9 @@ export interface Delegates {
 	returnClosed(job: Job, ref: string, cwd: string, issue: KataIssue, lead: string): Promise<void>;
 	// Started and not exited, tracked or not.
 	running(): boolean;
-	// Exited and not yet handed back or settled.
 	cleanupPending(): boolean;
 	// The ids of those delegates: a turn end that waits for them stops once a pass leaves the same ones.
 	pendingIds(): string[];
-	// Whether a delegate with something written to Kata is still to settle.
 	owes(): boolean;
 	// The records the lead's snapshot keeps: the unfinished ones with something written to Kata, and the ended ones a later
 	// run can resume (see resumable).
@@ -328,14 +314,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 	// The spawn a record began as: a check that finishes after the delegate started leaves its reservation to be taken at decide.
 	const spawnOf = new WeakMap<DelegateRecord, { call: string; index: number }>();
-	// The refs other spawns and delegates hold: every unfinished record's but `r`'s own, and every reservation but `call`'s.
 	const taken = (r?: DelegateRecord, call?: string) => new Set([
 		...unfinished().filter(other => other !== r).map(refOf),
 		...[...reservations].filter(([id]) => id !== call).flatMap(([, spawns]) => spawns.map(reserved => reserved?.ref)),
 	].filter((ref): ref is string => !!ref));
 
 	type Source = Pick<Plan, "tasks" | "parent" | "workspace" | "label" | "auto"> & { local: boolean };
-	// The plan a spawn is read against: the lead's own, or (a pi child) the open children of the parent it was told.
 	async function source(job: Job, scope: Scope): Promise<Source> {
 		if (scope.parent) {
 			const workspace = scope.workspace!;
@@ -548,7 +532,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return read.revision + 1;
 	}
 
-	// An open plan task returns to the lead for review, pending, only while it still carries the delegate's teammate.
 	async function handBack(job: Job, r: DelegateRecord, ref: string, cwd: string) {
 		const lead = r.leadTeammate;
 		const issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
@@ -573,7 +556,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		for (const key of HELD) if (meta[key]) await write(["meta", "unset", ref, key]);
 	}
 
-	// The lead recovers a closed item no unfinished delegate holds.
 	async function returnClosed(job: Job, ref: string, cwd: string, issue: KataIssue, lead: string) {
 		await finishReturn(job, ref, cwd, issue, await recoverTeammate(job, ref, cwd, issue, lead || undefined));
 	}
@@ -596,7 +578,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		await commentReport(job, r, ref, cwd, r.followUp ? "after a follow-up" : "it left no comment of its own");
 	}
 
-	// The same on an issue the delegate never held (its mission, a target it named): one a person deleted since takes nothing.
 	async function reportOn(job: Job, r: DelegateRecord, ref: string, cwd: string, note?: string) {
 		try { await commentReport(job, r, ref, cwd, note); }
 		catch (error) { if (!isKataCode(error, "issue_not_found")) throw error; }
@@ -617,7 +598,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			"--meta", `${missionKey(ns)}=true`, "--meta", `${ns}.mission_subagent_id=${r.id}`, ...(r.agent ? ["--meta", `${ns}.mission_agent=${r.agent}`] : []),
 			"--body", `Subagent ${nameOf(r)}${r.agent ? ` (agent ${r.agent})` : ""} ran this task for ${ns} session ${r.leadSessionId} with no plan item or ticket of its own; its report is in the comments.\n\n${cut(r.text)}`,
 			"--", `Subagent ${nameOf(r)}${task ? `: ${task}` : ""}`.slice(0, TITLE_MAX)], where.workspace);
-		// A person deleted it: there is nothing left to record on.
 		if (!created) return;
 		const { ref, issue } = created;
 		r.mission = { ref, workspace: where.workspace };
@@ -637,7 +617,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// One exited delegate settles; every step can run again after a failure.
 	async function settleOne(job: Job, r: DelegateRecord) {
-		// A delegate that exits before anything decided its target (no plan yet, or Kata could not be read) ran as an untracked one.
 		const ref = refOf(r);
 		if (r.state === "untracked" || !ref) return settleUntracked(job, r);
 		const settled = () => { r.state = "settled"; save(job, r); };
@@ -646,7 +625,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let shown: KataShow;
 		try { shown = await env.kata.show(job, ref, cwd); }
 		catch (error) {
-			// A deleted issue has nothing left to hand back.
 			if (isKataCode(error, "issue_not_found")) return settled();
 			throw error;
 		}
@@ -746,7 +724,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return track(assigning, r.id, env.serial(async queued => { if (undecided(r)) await assign(queued, r); }, job).catch(env.debug));
 	}
 
-	// What an event changes at once, before the queued writes run.
 	function note(job: Job, event: Exclude<DelegateEvent, Started>): DelegateRecord | undefined {
 		const r = env.store.get(event.id);
 		switch (event.type) {

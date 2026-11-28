@@ -31,7 +31,6 @@ export const CLAIM_EXPIRED = "claim expired without hand-off";
 // An issue carrying the sweep's mark, owned or not; claimed again, it is still marked until recovered.
 export const sweepMarked = (issue: KataIssue) => issue.metadata?.[META.attention] === "needs-human" && issue.metadata?.[META.attentionMsg] === CLAIM_EXPIRED;
 export const swept = (issue: KataIssue) => !issue.owner && sweepMarked(issue);
-// The longest issue title the plugin writes (automatic parents, missions).
 export const TITLE_MAX = 120;
 // The `work.attention` values Kata 0.24 accepts on a write; an older Kata stored any string.
 export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"];
@@ -75,7 +74,6 @@ export function heldBySession(issue: Pick<KataIssue, "status" | "metadata">, own
 	if (!own.length || issue.status !== "open" || typeof meta?.[META.phase] !== "string" || typeof session !== "string" || !session) return undefined;
 	return WORKING.has(openTaskStatus(meta[META.status])) && !own.includes(session) ? session : undefined;
 }
-// The start of every refusal for a plan task another session holds.
 export const heldMessage = (ref: string, holder: string) => `Plan task ${ref} was started by another session (${holder}), which has not released it`;
 
 // Whether an issue carries `label`; Kata lists labels as strings or as `{ label }` objects.
@@ -135,9 +133,7 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 	{ kind: "duplicate-of", field: "issue_ref" },
 	{ kind: "superseded-by", field: "issue_ref" },
 ];
-// An `--evidence` value.
 export const evidenceValue = (kind: string, value: string) => `${kind}:${value}`;
-// The evidence types as `--evidence` values, for the model to supply.
 export const EVIDENCE_FORMS = EVIDENCE.filter(e => e.hint).map(e => `${e.kind}:${e.hint}${e.note ? ` (${e.note})` : ""}`).join(", ");
 // The evidence flags of `kata close` as the model reads them: the test form first, the rest as alternatives, the limited ones last.
 export const CLOSE_EVIDENCE_FLAGS = (() => {
@@ -146,7 +142,6 @@ export const CLOSE_EVIDENCE_FLAGS = (() => {
 	return `--test '<command>' (or ${flags.slice(0, -1).join(", ")}, or ${flags.at(-1)})`;
 })();
 
-// The sentence of a delegate's context that names its issue and teammate, and its reader.
 export const assignmentText = (ref: string, teammate: string) => `Your Kata issue is ${ref}; your teammate is ${teammate}.`;
 export function parseAssignment(text: string): { ref: string; teammate: string } | undefined {
 	const match = /Your Kata issue is ([^;\s]+); your teammate is (\S+?)\.(?:\s|$)/.exec(text);

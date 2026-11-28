@@ -1,5 +1,4 @@
 export function quote(value: string): string { return `'${value.replace(/'/g, "'\\''")}'`; }
-// `value` as is when it matches `plain` (a pattern of safe shell words), else quoted.
 export const quoteIfNeeded = (value: string, plain: RegExp) => plain.test(value) ? value : quote(value);
 
 export const isShellTool = (tool: string) => /^(bash|shell)$/i.test(tool);
@@ -7,7 +6,6 @@ export const isShellTool = (tool: string) => /^(bash|shell)$/i.test(tool);
 export type ShellWord = { value: string; start: number; end: number };
 export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 export const assignedName = (word: string) => word.slice(0, word.indexOf("=")).replace(/\+$/, "");
-// The words of one simple command, and the bodies of the heredocs fed to it.
 type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean; fresh?: boolean };
 export const RESERVED = new Set(["if", "then", "elif", "do", "else", "while", "until", "!", "{"]);
 const PREFIXES = new Set(["command", "env", "time", "nohup", "exec", "timeout"]);
@@ -72,14 +70,13 @@ export function commandContext(words: ShellWord[]): { index: number; assignments
 	}
 	return undefined;
 }
+type CaseState = "head" | "pattern" | "body";
+type Frame = { kind: "group" | "paren" | "backtick"; owner: Segment; word?: ShellWord; at: number; cases: CaseState[] };
 // Splits a command at `;`, `&`, `|`, parentheses and newlines. Quoted arguments are data, except a substitution inside double
 // quotes, and so are heredoc bodies (a body belongs to the command whose line holds its `<<`); this lexer never infers whether a
 // test/commit command proves completion. A substitution (`$( )`, backticks, `$(( ))`), quoted or not, stays inside the word it
 // sits in, which continues after it; its commands are segments at depth + 1, listed after the segment of that word. A segment
 // that opens a subshell or substitution is `fresh`.
-// The state of one `case` statement: awaiting `in`, reading patterns, or in a body.
-type CaseState = "head" | "pattern" | "body";
-type Frame = { kind: "group" | "paren" | "backtick"; owner: Segment; word?: ShellWord; at: number; cases: CaseState[] };
 export function commandSegments(command: string): Segment[] {
 	const segments: Segment[] = [{ words: [], bodies: [], end: "", depth: 0 }];
 	let cur = segments[0], lastSplit = "";
@@ -133,7 +130,6 @@ export function commandSegments(command: string): Segment[] {
 		state.end = end;
 		state.joined = undefined;
 	};
-	// The substitution `frame` ends at `end`: its word takes the text and the word's segment takes the next words again.
 	const close = (frame: Frame, end: number) => {
 		cur.unsafe = true; cur.end = ")";
 		cur = frame.owner;
@@ -141,7 +137,6 @@ export function commandSegments(command: string): Segment[] {
 		append(word, frame.at, end); word.end = end;
 		lastWord = joinable = word;
 	};
-	// The word a substitution opening at `at` belongs to: the one that ends right there, else a new one.
 	const wordAt = (at: number) => {
 		if (lastWord?.end === at) return lastWord;
 		const word = { value: "", start: at, end: at };
@@ -178,7 +173,6 @@ export function commandSegments(command: string): Segment[] {
 			value += char; i++;
 		}
 		if (wantDelimiter) { heredoc = value; dashed = wantDash; heredocQuoted = /['"\\]/.test(command.slice(start, i)); owner = cur; wantDelimiter = false; return; }
-		// A here-string is the next word, fed to the command as its input.
 		if (hereString || (resumed && pendingHereStrings.has(resumed))) {
 			hereString = false;
 			const word = resumed ?? { value, start, end: i };
@@ -395,7 +389,6 @@ export function segmentFolders(segments: Segment[], callFolder?: string): { dir:
 	});
 }
 
-// True when the lexer found one command without shell control, redirects or substitutions.
 export function loneCommand(command: string): boolean {
 	const segments = commandSegments(command);
 	return segments.filter(segment => segment.words.length).length === 1 && segments.every(segment => !segment.unsafe);

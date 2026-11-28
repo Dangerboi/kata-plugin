@@ -42,14 +42,12 @@ export interface Platform {
 	env: { get(name: CoreEnvName): string | undefined; set(name: CoreEnvName, value: string | undefined): void };
 	cwd(): string;
 	path: PathOps;
-	// The host process Kata's attention hook is told about.
 	pid: number;
 	// Timers for work that must not outlive the host; a Node host unrefs them. `clearTimer` takes what `setTimer` returned.
 	setTimer(fire: () => void, ms: number): unknown;
 	clearTimer(handle: unknown): void;
 	// The canonical path (symlinks resolved), rejecting when nothing exists there (a Node host wraps fs.realpathSync). Required: the core compares workspaces by what they resolve to.
 	realpath(path: string): Promise<string>;
-	// Appends to the debug file.
 	appendFile(file: string, text: string): void;
 	// A file's text, rejecting when it cannot be read (the ref guard compares an edit with what the file holds). Read whole: callers bound the wait.
 	readFile(file: string): Promise<string>;
@@ -82,7 +80,6 @@ export async function waitAtMost<T>(promise: Promise<T>, ms: number, onError: (e
 	finally { timers.clearTimer(timer); }
 }
 
-// What a `kata close` reads to record the session that made it: the session pair and the switch that turns recording on.
 export const TRANSCRIPT_ENV = ["KATA_TRANSCRIPT_AGENT", "KATA_TRANSCRIPT_SESSION_ID", "KATA_CLOSE_TRANSCRIPT_ENABLED"] as const;
 const [AGENT, SESSION, ENABLED] = TRANSCRIPT_ENV;
 // The environment that makes a close record `sessionId`. The switch stays as the launching environment set it (read from
