@@ -49,6 +49,9 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
+- A delegate that exits having done nothing gives the lead's claim its deadline back. Assigning the delegate drops the claim's TTL, and the rollback used to leave the claim untimed.
+  - The rollback re-times the claim to the time left to the deadline the issue had before the assignment, with a minimum of 1 minute and a maximum of 24 hours; a deadline already passed gives 1 minute.
+  - It does so only while the lead still owns the issue. A restore point saved by an earlier version has no deadline and leaves the claim untimed, as does a hand back after the delegate did work.
 - A delegate's rollback no longer stalls when the issue's saved `work.attention` is a value Kata 0.24 refuses (one an older Kata stored, such as `waiting`).
   - It restores the attention as unset and goes on with the task status, teammate, unassign and delegate keys. Only `ok`, `needs-human` and `stuck` are restored as saved.
 - A delegate whose claim the expiry sweep took back (unowned, `needs-human` with the sweep's message) settles: its rollback or hand back claims the issue again first.
