@@ -54,8 +54,15 @@ export function teammateOf(issue: { metadata?: Record<string, unknown> }): strin
 export type Who = { teammate?: string; delegate?: boolean; takeover?: boolean; ticket?: boolean };
 
 // What an ownership check may do. `mayClaim`: claim an unowned issue (`true`), or only accept it unowned (`"check"`). `allowClosed`: a closed
-// issue passes. `revision`: the issue must still be at it. `who`: see Who.
-export type OwnedOptions = { mayClaim?: boolean | "check"; allowClosed?: boolean; revision?: number; who?: Who };
+// issue passes. `revision`: the issue must still be at it. `who`: see Who. `onDropped`: called with the deadline of the claim's expiry when
+// the check drops it (`mayClaim: true` on an issue the actor holds with a TTL).
+export type OwnedOptions = { mayClaim?: boolean | "check"; allowClosed?: boolean; revision?: number; who?: Who; onDropped?: (expires: string) => void };
+
+// A ref as a plan names it or as the agent typed it: the full ref, or the short id after its `#`.
+export const hasRef = (ref: string, target: string) => ref === target || ref.split("#")[1] === target;
+
+// Whether `after`, a write's output, shows that write alone changed the issue read as `read`: still `owner`'s, revision one higher.
+export const wroteOnce = (after: KataIssue, owner: string, read: KataIssue) => after.owner === owner && after.revision === read.revision + 1;
 
 type KataComment = { body: string; teammate?: string };
 export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: KataComment[] };

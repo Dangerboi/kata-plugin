@@ -4,7 +4,7 @@ import { holdKata } from "./kata-fixture";
 import { piFixture } from "./pi-fixture";
 
 // The pi adapter's own todo tool against a real Kata: hosted reads and refreshes, view results, explicit parents and
-// project errors, the stop reminder during a pending refresh, blank evidence, the TTL a bound parent loses, and the
+// project errors, the stop reminder during a pending refresh, blank evidence, the TTL an explicit parent loses, and the
 // recovery of a swept parent by the agent's claim. omp's native todo has none of these.
 const { outside, kata, show, issue, sweptClaim, expiry, unique, host, evidence, message } = piFixture();
 const hostedIssue = async () => `pitest#${await issue(`Explicit parent ${unique()}`)}`;
@@ -178,10 +178,10 @@ test("a parent claimed with a TTL loses it when todo init names it with ref", as
   expect(await expiry(parent)).toBeNull();
 });
 
-test("a session's first todo call naming a parent with ref binds to it and drops the TTL the actor holds", async () => {
+test("a session's first todo call naming a parent with ref adopts it and drops the TTL the actor holds", async () => {
   const parent = await hostedIssue();
   await kata(["claim", parent, "--ttl", "1m", "--json"]);
-  // No session start and no items: only the bind names the parent, so nothing after it could drop the TTL.
+  // No session start and no items: only that call names the parent, so nothing after it could drop the TTL.
   const app = await host();
   const view = await app.call({ op: "view", ref: parent });
   expect(view.isError, view.content[0].text).toBeUndefined();
@@ -189,7 +189,7 @@ test("a session's first todo call naming a parent with ref binds to it and drops
   expect(await expiry(parent)).toBeNull();
 });
 
-test("a KATA_REF bind whose TTL drop fails still binds, loads the plan's tasks and leaves the TTL in place", async () => {
+test("a KATA_REF parent whose TTL drop fails is still adopted, loads the plan's tasks and leaves the TTL in place", async () => {
   const parent = await hostedIssue();
   await issue("Planned task of the parent", { parent, meta: ["todo.phase=Tasks", "todo.status=pending"] });
   await kata(["claim", parent, "--ttl", "1m", "--json"]);

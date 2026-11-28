@@ -351,3 +351,52 @@ test("a rollback from a restore point saved without the claim deadline leaves th
   expect(view.issue.assignment_expires_on).toBeFalsy();
   expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
 });
+
+test("a renewal that lands while the assignment drops the claim's TTL becomes the deadline an idle delegate's rollback gives back", async () => {
+  const a = lead(); const { ref, expires } = await leadClaim(a, "Build the koppa widget");
+  // The renewal lands after the assignment's first read of the issue, before the read the TTL drop checks the claim on.
+  let shows = 0;
+  fault.holding = async args => { if (args[0] === "show" && args.includes(ref) && ++shows === 2) await kata(["claim", ref, "--ttl", "3h", "--json"]); };
+  await a.delegates.apply(a.started("koppa", "Build the koppa widget"), NO_JOB);
+  fault.holding = undefined;
+  expect(shows).toBeGreaterThanOrEqual(2);
+  const renewed = (await show(ref)).issue;
+  expect(renewed.assignment_expires_on).toBeFalsy();
+  await a.delegates.apply({ type: "exited", id: "koppa", outcome: "ended" }, NO_JOB);
+  const view = (await show(ref)).issue;
+  expect(view.owner).toBe("lead-actor");
+  expect(Date.parse(view.assignment_expires_on) - expires).toBeGreaterThan(50 * 60_000);
+  expect(view.metadata["omp.subagent_id"]).toBeUndefined();
+});
+
+test("a write between the rollback's read and its re-time makes the revision check throw, and the next settle does not re-time again", async () => {
+  const a = lead(); const { ref } = await leadClaim(a, "Build the sho widget");
+  await a.delegates.apply(a.started("sho2", "Build the sho widget"), NO_JOB);
+  let claims = 0, wrote = false;
+  fault.holding = async args => {
+    if (args[0] !== "claim" || !args.includes("--ttl")) return;
+    claims++;
+    if (!wrote) { wrote = true; await kata(["meta", "set", ref, "note", "a person's write", "--json"]); }
+  };
+  await a.delegates.apply({ type: "exited", id: "sho2", outcome: "ended" }, NO_JOB);
+  expect(claims).toBe(1);
+  expect((await show(ref)).issue.metadata["omp.subagent_id"]).toBe("sho2");
+  await a.view();
+  fault.holding = undefined;
+  expect(claims).toBe(1);
+  const view = (await show(ref)).issue;
+  expect(view.assignment_expires_on).toBeTruthy();
+  expect(view.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(a.core.session.owes()).toBe(false);
+});
+
+test("a renewal the agent made with the short id of the issue becomes the deadline an idle delegate's rollback gives back", async () => {
+  const a = lead(); const { ref, expires } = await leadClaim(a, "Build the digamma widget");
+  await a.delegates.apply(a.started("digamma", "Build the digamma widget"), NO_JOB);
+  await kata(["claim", ref, "--ttl", "3h", "--json"]);
+  const short = ref.split("#")[1];
+  await a.core.tools.result(a.ctx, { toolName: "bash", input: { command: `kata claim ${short} --ttl 3h` }, isError: false, details: { exitCode: 0 } });
+  await a.delegates.apply({ type: "exited", id: "digamma", outcome: "ended" }, NO_JOB);
+  const view = (await show(ref)).issue;
+  expect(Date.parse(view.assignment_expires_on) - expires).toBeGreaterThan(50 * 60_000);
+});

@@ -1,4 +1,4 @@
-import { ATTENTION_VALUES, closedTaskStatus, digest, heldBySession, heldMessage, itemTicket, missionCloseArgs, missionKey, OPEN, projectOf, qualifiedRefs, swept, tasksOf, TITLE_MAX, TODO_WORDING, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, type ToolWording } from "./model";
+import { ATTENTION_VALUES, closedTaskStatus, digest, hasRef, heldBySession, heldMessage, itemTicket, missionCloseArgs, missionKey, OPEN, projectOf, qualifiedRefs, swept, tasksOf, TITLE_MAX, TODO_WORDING, wroteOnce, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, type ToolWording } from "./model";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 
 // The delegate lifecycle, shared by every host: an omp or OpenCode lead and the pi child (see GLOSSARY.md: Delegate,
@@ -425,7 +425,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const before = r.restore ?? capture(issue);
 		const retake = issue.metadata?.teammate !== r.teammate || issue.owner !== await env.actor(job, cwd);
 		// A ticket keeps the actor and teammate rule alone, as check() decided; a plan task another session holds is refused.
-		if (retake) issue = await env.owned(job, ref, cwd, { mayClaim: true, who: { teammate: r.leadTeammate, ticket: r.ticket } });
+		// The check drops the lead's claim TTL; the deadline it drops is the one a rollback gives back, so a renewal that landed after
+		// the read above is kept, which `renewed` cannot do before the restore point exists.
+		const dropped: { expires?: string } = {};
+		if (retake) issue = await env.owned(job, ref, cwd, { mayClaim: true, who: { teammate: r.leadTeammate, ticket: r.ticket }, onDropped: expires => { dropped.expires = expires; } });
+		if (dropped.expires && !before.claimed) before.expires = dropped.expires;
 		// The restore point is saved before the delegate's own first write, so an assignment cut off by a crash is rolled back
 		// on resume. An assignment the ownership check refused has none: nothing of the delegate's is on the issue.
 		r.restore = before;
@@ -478,35 +482,35 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// The status and the teammate go back while the teammate is still the delegate's, claim or not: left behind, they would refuse the lead.
 		current = (await env.kata.show(job, ref, cwd)).issue;
 		const { teammate, "todo.status": status } = restore.meta;
-		await returnTask(job, ref, cwd, current, { from: r.teammate, to: typeof teammate === "string" ? teammate : undefined, status: typeof status === "string" ? status : null });
+		await giveBackTeammate(job, ref, cwd, current, { from: r.teammate, to: typeof teammate === "string" ? teammate : undefined, status: typeof status === "string" ? status : null });
 		// Only the actor's own claim is dropped, and only while it is still the actor's.
 		const actor = await env.actor(job, cwd, ref);
 		if (restore.claimed && current.owner === actor) await env.kata.run(job, ["unassign", ref, "--expect-owner", actor], cwd);
 		// The lead's claim lost its TTL when the delegate was assigned: give it the time left to the saved deadline. `claim --ttl` has no
 		// owner guard and takes an unowned issue, so it runs only after a read taken right before it shows the actor still owns the issue
-		// and the claim still untimed (a renewal the lead made since keeps its own deadline). Its output revision must be that read's + 1,
-		// as `dropExpiry` checks, or it throws and the next settle retries; what remains is the single call between that read and the
-		// claim. It is harmless to run twice, so a retry after a failure later in this rollback repeats it. A restore point saved by an
-		// earlier version has no deadline and leaves the claim untimed.
+		// and the claim still untimed (a renewal the lead made since keeps its own deadline). Its output must show the owner and the
+		// revision of that read + 1, as `dropExpiry` checks, or it throws and the next settle retries; what remains is the single call
+		// between that read and the claim. A retry after a failure later in this rollback finds the claim timed and skips it. A restore
+		// point saved by an earlier version has no deadline and leaves the claim untimed.
 		if (!restore.claimed && restore.expires) {
 			const last = (await env.kata.show(job, ref, cwd)).issue;
 			if (last.status === "open" && last.owner === actor && !last.assignment_expires_on) {
 				const left = Math.ceil((Date.parse(restore.expires) - Date.now()) / 1000);
 				const ttl = Number.isFinite(left) ? Math.min(RETIME_MAX_S, Math.max(RETIME_MIN_S, left)) : RETIME_MIN_S;
 				const out: { issue: KataIssue } = JSON.parse(await env.kata.run(job, ["claim", ref, "--ttl", `${ttl}s`], cwd));
-				if (out.issue.owner !== actor || out.issue.revision !== last.revision + 1) throw new Error(`Kata issue ${ref} changed while its claim was re-timed; the next settle retries.`);
+				if (!wroteOnce(out.issue, actor, last)) throw new Error(`Kata issue ${ref} changed while its claim was re-timed; the next settle retries.`);
 			}
 		}
 		// The subagent id goes last: a partial rollback leaves the task marked delegated, and its absence marks a finished one.
 		for (const key of [keySession, ...ompKeys, keySubagent]) await env.kata.run(job, set(key), cwd);
 	}
 
-	// Returns a plan task to a holder: its teammate goes back from the delegate to `to` (a delegate that settles: the lead, or the one a rollback saved), but
+	// Gives a plan task's teammate back: it goes from the delegate to `to` (a delegate that settles: the lead, or the one a rollback saved), but
 	// only while it is still the delegate's; a recovery of a closed item (`from` absent) takes it whatever it is. `issue` is a fresh read.
 	// With a `status` (`null` unsets it), that goes first and the teammate last, after a fresh read checks the teammate is still the one being
 	// replaced, and is written under that read's revision: a failure partway leaves the delegate's teammate in place, which is what a
 	// retry looks for. Returns the revision after the writes.
-	async function returnTask(job: Job, ref: string, cwd: string, issue: KataIssue, { from, to, status }: { from?: string; to: string | undefined; status?: string | null }): Promise<number> {
+	async function giveBackTeammate(job: Job, ref: string, cwd: string, issue: KataIssue, { from, to, status }: { from?: string; to: string | undefined; status?: string | null }): Promise<number> {
 		const teammateOf = (shown: KataIssue) => (shown.metadata?.teammate as string | undefined) || "";
 		const current = teammateOf(issue);
 		if (current === (to ?? "") || (from !== undefined && current !== from)) return issue.revision;
@@ -525,7 +529,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function handBack(job: Job, r: DelegateRecord, ref: string, cwd: string) {
 		const lead = r.leadTeammate;
 		const issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
-		if (issue.status === "open") await returnTask(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
+		if (issue.status === "open") await giveBackTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
 		await env.kata.run(job, ["label", "add", ref, "needs-review"], cwd);
 		await env.kata.run(job, ["notify", ref, "--to", `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`, "--message", `Subagent ${nameOf(r)} ${r.exited} without closing ${ref}; review it, then close or reassign it.`], cwd);
 		if (issue.status === "open" && holding(r, issue)) await env.kata.run(job, ["meta", "unset", ref, keySubagent], cwd);
@@ -537,7 +541,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// delegate moves the teammate only while it is still its own, as hand back does; the lead's recovery takes it whatever it is.
 	async function returnClosed(job: Job, ref: string, cwd: string, issue: KataIssue, lead: string, exit?: { teammate: string; outcome?: DelegateOutcome }) {
 		const meta = issue.metadata ?? {};
-		let revision = await returnTask(job, ref, cwd, issue, { from: exit?.teammate, to: lead || undefined });
+		let revision = await giveBackTeammate(job, ref, cwd, issue, { from: exit?.teammate, to: lead || undefined });
 		const write = async (args: string[]) => { await env.kata.run(job, [...args, "--if-match", String(revision)], cwd); revision++; };
 		const setMeta = async (key: string, value: string) => { if (meta[key] !== value) await write(["meta", "set", ref, key, value]); };
 		const outcome = exit?.outcome;
@@ -774,7 +778,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		renewed(job, ref, expires) {
 			for (const r of unfinished()) {
 				const held = refOf(r);
-				if (!r.restore?.expires || !held || (held !== ref && held.split("#")[1] !== ref)) continue;
+				if (!r.restore?.expires || !held || !hasRef(held, ref)) continue;
 				r.restore.expires = expires;
 				save(job, r);
 			}
