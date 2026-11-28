@@ -2256,17 +2256,27 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// Keep the reserved source for the default: some Kata builds need this exact form.
 				let source = "kata-agent-contract-hook";
 				const configured = setting("KATA_CONTRACT_SOURCE")?.trim();
+				const warnOnce = (text: string) => {
+					if (entry.sourceWarned || !uiOf(ctx)?.notify) return;
+					entry.sourceWarned = true;
+					uiOf(ctx)?.notify?.(text, "warning");
+				};
 				if (configured) {
-					const absolute = source = path.resolve(cwd, configured);
-					try { await platform.realpath(absolute); }
-					catch {
-						if (!entry.sourceWarned && uiOf(ctx)?.notify) {
-							entry.sourceWarned = true;
-							uiOf(ctx)?.notify?.(`Kata contract source ${absolute} could not be checked. Kata uses its built-in contract when the file is missing.`, "warning");
-						}
-					}
+					// Kata resolves a relative value against the session folder and keeps it inside; only the check resolves here.
+					source = configured;
+					try { await platform.realpath(path.resolve(cwd, configured)); }
+					catch { warnOnce(`Kata contract source \`${configured}\` does not exist; Kata uses its built-in contract.`); }
 				}
-				const out = await kata.run(job, ["agent-contract-hook", "--source", source], cwd, { timeout: 1000, workspace: false }).then(out => JSON.parse(out)?.hookSpecificOutput?.additionalContext);
+				let out: unknown;
+				try {
+					out = JSON.parse(await kata.run(job, ["agent-contract-hook", "--source", source], cwd, { timeout: 1000, workspace: false }))?.hookSpecificOutput?.additionalContext;
+				} catch (error) {
+					if (configured) {
+						const reason = (error instanceof Error ? error.message : String(error)).replace(/^kata agent-contract-hook failed: /, "").replace(/\s+/g, " ").trim();
+						warnOnce(`Kata refused contract source \`${configured}\`: ${reason.length > 200 ? `${reason.slice(0, 199)}…` : reason}`);
+					}
+					throw error;
+				}
 				if (typeof out === "string") entry.contract = out;
 			})().catch(debug).finally(() => { entry.pending = undefined; });
 		}
