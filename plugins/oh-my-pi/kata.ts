@@ -23,6 +23,7 @@ import { delegateCommand, kataCommands as parseKataCommands } from "./shell";
 import { FINAL, isUntracked, Refusal, teammateFor } from "./delegates";
 import { textOf } from "./model";
 import { loadPluginSettings, resolveSettings } from "./settings";
+import { KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 import type { DelegateOutcome, DelegateRecord, Delegates, DelegateStore } from "./delegates";
 import type { Setting } from "@oh-my-pi/pi-coding-agent/config/registry";
 
@@ -312,6 +313,17 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				return { handled: true };
 			}
 		}
+	});
+
+	// /kata is not built in. omp's command context may carry no agent: only the person types a command, so it answers for
+	// the main session the latest event came from.
+	pi.registerCommand?.("kata", {
+		description: KATA_DESCRIPTION,
+		async handler(args: string, ctx: any) {
+			const at = main(ctx) ? ctx : !ctx?.agent && seen && main(seen) ? seen : undefined;
+			try { ctx?.ui?.notify?.(at ? await kataCommand(core.session, at, args) : MAIN_ONLY, "info"); }
+			catch (error) { debug(error); ctx?.ui?.notify?.(`Kata could not answer /kata: ${error instanceof Error ? error.message : String(error)}`, "warning"); }
+		},
 	});
 
 	// The Delegates that owns a delegate's record is the lead's, on the main thread; a worker's copy reaches it over the channel.

@@ -1,5 +1,5 @@
 import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent } from "./plan-parent";
-import { createInboxFollower, escapeMarkup, knownProjectHead, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
+import { countInbox, createInboxFollower, escapeMarkup, inboxRequests, knownProjectHead, trustedInbox, type InboxCounts, type InboxFollower, type LiveInbox } from "./inbox";
 import { createDelegates, FINAL, heldByDelegate as heldBy, isUntracked, nameOf, Refusal, teammateFor, type DelegateAssignment, type DelegateStore, type Refused, type Reservation, type SavedDelegate, type Who } from "./delegates";
 import { createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot } from "./settlement";
 import { createKata, debugTo, type CORE_ENV, isKataCode, refGuardOff, isUnusable, KataError, NO_JOB, waitAtMost, type Batch, type Exec, type Job, type OwnerGuard, type PathOps, type Platform, type Timers } from "./kata-cli";
@@ -32,6 +32,15 @@ export interface HostContext {
 	// The main session's UI: the plan widget and warnings.
 	ui?: { setWidget?(key: string, content: unknown): void; notify?(message: string, level?: string): void };
 }
+
+export type SessionView = {
+	workspace: string; scope: string; outage: string; project?: string;
+	actor?: string; actorError?: string; teammate: string;
+	inbox: { address?: string; none?: "unset" | "personal"; delivery?: "live" | "per prompt" | "failed" | "kata" };
+	refs: string[]; contract: "off" | "not-fetched" | number; counts?: InboxCounts;
+	settings: { executable: string; refGuard: boolean; liveInbox: boolean; debug: boolean };
+};
+export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; native?: true };
 
 // The host's callbacks get the context back as the host passed it, so they see their own type.
 interface CoreHost {
@@ -2620,10 +2629,51 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		})(), closing.delegate ? DELEGATE_SHUTDOWN_MS : SHUTDOWN_BOUND_MS);
 	}
 
+	const candidateRefs = () => [...new Set([plan.parent, configuredRef(), ...claimed].filter((ref): ref is string => !!ref))];
+	const inboxAddress = (): SessionView["inbox"] => {
+		const user = setting("KATA_INBOX_USER");
+		return !user ? { none: "unset" } : !isSessionAddress(user) ? { none: "personal" } : { address: user, delivery: host.liveInbox ? "live" : "per prompt" };
+	};
+	const messageOf = (error: unknown) => (error as Error)?.message ?? String(error);
+	// A real call, whatever the session knew before: a Kata that stopped mid-session is noticed here.
+	async function pingKata(cwd: string): Promise<void> {
+		try {
+			if (scope === "unknown" || scope === "down") await probe(NO_JOB, cwd);
+			else await kata.run(NO_JOB, ["list", "--limit", "1"], cwd, { timeout: 15_000 });
+		} catch (error) { if (isUnusable(error)) wentDown(error); else debug(error); }
+	}
+	async function sessionInbox(ctx: HostContext, opts: { nativeInbox?: boolean } = {}): Promise<InboxView> {
+		const inbox = inboxAddress();
+		const native = opts.nativeInbox ? { native: true as const } : {};
+		if (!inbox.address) return { none: inbox.none, ...native };
+		try {
+			const mine = await actor(NO_JOB, ctx.cwd);
+			const requests = inboxRequests(JSON.parse(await kata.run(NO_JOB, ["inbox", "--for", inbox.address], ctx.cwd)));
+			return { address: inbox.address, text: trustedInbox(requests, mine, inbox.address, ""), counts: countInbox(requests, mine), ...native };
+		} catch (error) { return { address: inbox.address, failed: messageOf(error), ...native }; }
+	}
+	async function sessionView(ctx: HostContext, opts: { context?: boolean; nativeInbox?: boolean } = {}): Promise<SessionView> {
+		await pingKata(ctx.cwd);
+		const down = scope === "down";
+		const identity: { who?: string; error?: string } = down ? { error: outage } : await actor(NO_JOB, ctx.cwd).then(who => ({ who, error: undefined }), error => ({ who: undefined, error: messageOf(error) }));
+		const read = down || opts.nativeInbox ? undefined : await sessionInbox(ctx);
+		const inbox = inboxAddress();
+		if (inbox.address && opts.nativeInbox) inbox.delivery = "kata";
+		if (read?.failed !== undefined) inbox.delivery = "failed";
+		const contract = leadReads.get(leadKey(sid(ctx)))?.contract;
+		return { workspace: path.resolve(ctx.cwd), scope, outage, project: plan.parent ? projectOf(plan.parent) : candidate(ctx.cwd).project,
+			actor: identity.who, actorError: identity.error, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
+			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
+			settings: { executable: options.executable, refGuard: !refGuardOff(setting("KATA_REF_GUARD")), liveInbox: !!host.liveInbox, debug: !!options.debugFile } };
+	}
+
 	const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: path.resolve(currentCtx?.cwd ?? platform.cwd()), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);
 
 	return {
 		session: {
+			// What `/kata status` and `/kata inbox` show, read when asked and kept nowhere.
+			view: sessionView,
+			inbox: sessionInbox,
 			// The session began or switched: bind the plan, follow the inbox live when the host can, start attention.
 			// `after` is host work (a delegate's assignment retry) the first context read waits for.
 			// `child`: the workspace of a pi child still to join its parent; when Kata does not answer there, nothing starts and the result is undefined: the host runs the session as a main session and starts it again.

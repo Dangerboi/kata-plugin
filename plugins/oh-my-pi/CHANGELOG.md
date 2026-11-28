@@ -91,6 +91,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - The plan section of the system prompt tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for subagents to claim, and says the plugin claims and assigns the issue and a subagent never runs `kata claim`. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
 
+- `/kata inbox` shows the trusted inbox as the next prompt would carry it, without delivering it or changing the prompt, as a reply only the person sees. It answers in the main session only. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
+
+#### Display
+
+- `/kata status` shows, as a reply only the person sees, this session's workspace (saying Kata is unavailable when a call made at that moment fails), actor, teammate, inbox address, refs, contract, trusted and foreign request counts and the settings that change behaviour; another word prints the usage line. It answers in the main session only and draws nothing between commands. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
+
 ## [3.1.0] - 2026-11-26
 
 ### Added

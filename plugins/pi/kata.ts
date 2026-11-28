@@ -6,6 +6,7 @@ import { exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host"
 import { delegateCommand, kataCommands, quote } from "./shell";
 import type { DelegateRecord, DelegateStore } from "./delegates";
 import { lastText } from "./model";
+import { KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 
 const NAMESPACE = "pi";
 
@@ -153,6 +154,18 @@ export default async function piKata(pi: ExtensionAPI) {
 			const text = await core.todo.command(ctx, args);
 			// Custom messages remain observable in print/JSON as well as the TUI.
 			pi.sendMessage({ customType: "kata.todo.command", content: text, display: true }, { triggerTurn: false });
+		},
+	});
+	// /kata answers the person through notify: sendMessage would hand the text to the model as a user message.
+	pi.registerCommand("kata", {
+		description: KATA_DESCRIPTION,
+		async handler(args, ctx) {
+			try {
+				// Kata's native pi adapter, when active here, supplies the contract and the inbox (unfiltered).
+				const native = nativeContractActive(ctx.cwd);
+				ctx.ui.notify(inherited ? MAIN_ONLY : await kataCommand(core.session, ctx, args, { context: !native, nativeInbox: native }), "info");
+			}
+			catch (error) { ctx.ui.notify(`Kata could not answer /kata: ${error instanceof Error ? error.message : String(error)}`, "warning"); }
 		},
 	});
 	pi.on("input", async (event) => {
