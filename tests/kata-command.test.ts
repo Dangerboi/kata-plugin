@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { realKata, unique } from "./kata-fixture";
-import { ompHost } from "./omp-host";
+import { ompHost, setPluginSettings } from "./omp-host";
 import { TRANSCRIPT_ENV } from "../core/kata-cli";
 import type { SessionView } from "../core/kata-core";
 import { inboxText, kataCommand, statusText, USAGE } from "../core/session-status";
@@ -77,12 +77,12 @@ test("an unknown /kata subcommand prints the usage and reads nothing", async () 
 const store = realKata({ prefix: "kcmd", author: "v2-builder", project: "omp-v2-kcmd", adopt: true });
 const { scratch, cwd, run, kata } = store;
 const apps: { event: (name: string, data?: any, ctx?: any) => Promise<any> }[] = [];
-afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); });
+afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); setPluginSettings(() => ({})); });
 
-function omp(options: { agent?: object } = {}) {
+function omp(options: { agent?: object; live?: boolean } = {}) {
 	const sid = `kcmd-${unique()}`, statuses: [string, string | undefined][] = [];
 	const outage = { down: false };
-	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), before: () => outage.down ? daemonUnavailable() : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent,
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), before: () => outage.down ? daemonUnavailable() : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent, ...options.live && { sendUserMessage: () => {} },
 		afterEvent: () => { for (const key of TRANSCRIPT_ENV) delete process.env[key]; } });
 	Object.assign(app.ctx, { hasUI: true });
 	app.ctx.ui.setStatus = (key: string, value: string | undefined) => statuses.push([key, value]);
@@ -170,4 +170,17 @@ test("omp /kata status shows a failed contract fetch's reason and the custom sou
 		expect(status).toContain("contract   unavailable from missing-folder-source — hook broke");
 		expect(status).toContain("contract source missing-folder-source");
 	} finally { delete process.env.KATA_CONTRACT_SOURCE; }
+});
+
+test("omp /kata status shows the stored live inbox and ref guard settings", async () => {
+	process.env.KATA_INBOX_USER = "v2-builder/status-settings";
+	const settingsLine = async (stored: object) => {
+		setPluginSettings(() => stored);
+		const app = omp({ live: true });
+		await app.event("session_start");
+		await app.command("status");
+		return app.notes().at(-1)!.split("\n").find(line => line.startsWith("settings"))!;
+	};
+	expect(await settingsLine({ liveInbox: true, refGuard: "off" })).toContain("· ref guard off · live inbox on ·");
+	expect(await settingsLine({ liveInbox: false, refGuard: "block" })).toContain("· ref guard on · live inbox off ·");
 });

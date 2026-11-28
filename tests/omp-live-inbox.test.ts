@@ -16,7 +16,9 @@ function host(options: { agent?: object; sessionFile?: string } = {}) {
 		sendUserMessage: (...args) => { sent.push(args); },
 		afterEvent: () => { for (const key of TRANSCRIPT_ENV) delete process.env[key]; } });
 	const section = async () => await app.event("before_agent_start", { systemPrompt: ["base"] }).then((result: any) => [...(result?.systemPrompt ?? []), result?.message?.content ?? ""].join("\n"));
-	return { sent, calls: app.calls, event: app.event, section, emit: app.emit, ctx: app.ctx };
+	Object.assign(app.ctx, { hasUI: true });
+	const shown = async () => { await app.commands.get("kata").handler("inbox", app.ctx); return String(app.notices.filter((n: any[]) => n[1] === "info").at(-1)?.[0]); };
+	return { sent, calls: app.calls, event: app.event, section, shown, emit: app.emit, ctx: app.ctx };
 }
 
 const apps: ReturnType<typeof host>[] = [];
@@ -129,4 +131,35 @@ test("a bare actor address starts no follower", async () => {
 	expect(app.calls.some(a => a[0] === "events")).toBe(false);
 	expect(app.sent).toEqual([]);
 	await kata(["notify", ref, "--to", "v2-builder", "--clear", "--json"]);
+});
+
+test("/kata inbox lists the lines the next prompt carries when the live follower runs, and a fresh read when none does", async () => {
+	const address = "v2-builder/live-view";
+	const [first, second, late] = [await issue(), await issue(), await issue()];
+	const notify = (ref: string, message: string, teammate?: string) => kata([...teammate ? ["--teammate", teammate] : [], "notify", ref, "--to", address, "--message", message, "--json"]);
+	await notify(second, "seeded-view-2", "helper-a");
+	await notify(first, "seeded-view-1");
+	const app = await open(address);
+	expect(await until(() => app.calls.some(a => a[0] === "inbox"))).toBe(true);
+	await notify(late, "arrived-view-3", "helper-b");
+	await eventually(async () => (await app.section()).includes("arrived-view-3"), true);
+	const lines = (text: string) => text.split("\n").filter(line => line.startsWith("- issue="));
+	const carried = lines(await app.section());
+	expect(carried).toHaveLength(3);
+	const reads = app.calls.filter(a => a[0] === "inbox").length;
+	const live = await app.shown();
+	expect(lines(live)).toEqual(carried);
+	expect(app.calls.filter(a => a[0] === "inbox").length).toBe(reads);
+	for (const ref of [first, second, late]) await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+
+	// No follower: the person's view is a fresh read, which lists what Kata holds with its teammates.
+	process.env.KATA_OMP_LIVE_INBOX = "0";
+	try {
+		const per = await open("v2-builder/live-view-fresh");
+		await kata(["--teammate", "helper-c", "notify", first, "--to", "v2-builder/live-view-fresh", "--message", "fresh-view-4", "--json"]);
+		const text = await per.shown();
+		expect(text).toContain("fresh-view-4");
+		expect(text).toContain("teammate=\"helper-c\"");
+		await kata(["notify", first, "--to", "v2-builder/live-view-fresh", "--clear", "--json"]);
+	} finally { delete process.env.KATA_OMP_LIVE_INBOX; }
 });

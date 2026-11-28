@@ -35,6 +35,11 @@ export type KataIssue = {
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
 	revision: number; owner?: string; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
 };
+// The teammate an issue carries in its metadata: a string, "" when it has none or holds anything else. Self-contained: a detached end's script embeds its source.
+export function teammateOf(issue: { metadata?: Record<string, unknown> }): string {
+	const teammate = issue.metadata?.teammate;
+	return typeof teammate === "string" ? teammate : "";
+}
 type KataComment = { body: string; teammate?: string };
 export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: KataComment[] };
 

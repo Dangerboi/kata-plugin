@@ -18,7 +18,7 @@ test("result polling coalesces a held read and skips task and nested results", a
   process.env.KATA_INBOX_POLL_SECONDS = "0";
   let armed = false;
   const returned = Promise.withResolvers<void>();
-  const held = holdKata(args => armed && args[0] === "inbox", () => ({ code: 0, stdout: JSON.stringify({ requests: [
+  const held = holdKata(args => armed && args[0] === "inbox", () => ({ code: 0, stdout: JSON.stringify({ kata_api_version: 1, requests: [
     { ref: "v2test#own", from: "v2-builder", message: "own-message" },
   ] }), stderr: "" }));
   const { worker: app } = await delegate("coalesce-result", { before: async (args: string[], opts: any) => {
@@ -53,7 +53,7 @@ test("prompt delivery, invalid interval fallback, failure, and A to B to A chang
   const { worker: app } = await delegate("timed-result", { before: (args: string[]) => {
     if (args[0] !== "inbox") return undefined;
     reads++;
-    return fail ? { code: 1, stdout: "", stderr: "offline" } : { code: 0, stdout: JSON.stringify({ requests: text ? [{ ref: "v2test#clock", from: "v2-builder", message: text }] : [] }), stderr: "" };
+    return fail ? { code: 1, stdout: "", stderr: "offline" } : { code: 0, stdout: JSON.stringify({ kata_api_version: 1, requests: text ? [{ ref: "v2test#clock", from: "v2-builder", message: text }] : [] }), stderr: "" };
   } });
   const event = { toolName: "read", content: [{ type: "text", text: "original" }], isError: false };
   const waitFor = async (condition: () => boolean) => {
@@ -109,7 +109,7 @@ test("a personal inbox, an unrecorded advisor and the main session do not poll o
   process.env.KATA_INBOX_USER = "v2-builder/advisor-result";
   let message = "lead-first";
   const lead = host({ before: (args: string[]) => args[0] === "inbox" ?
-    { code: 0, stdout: JSON.stringify({ requests: [{ ref: "v2test#advisor", from: "v2-builder", message }] }), stderr: "" } : undefined });
+    { code: 0, stdout: JSON.stringify({ kata_api_version: 1, requests: [{ ref: "v2test#advisor", from: "v2-builder", message }] }), stderr: "" } : undefined });
   await lead.event("session_start");
   expect(JSON.stringify(await lead.event("before_agent_start", { systemPrompt: ["base"] }))).toContain("lead-first");
   message = "lead-changed";
