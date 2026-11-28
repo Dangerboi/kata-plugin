@@ -358,8 +358,8 @@ export function segmentFolders(segments: Segment[], callFolder?: string): { dir:
 		const before = ends[depth] ?? "";
 		ends[depth] = segment.end;
 		const pipedIn = ["|", "|&"].includes(before), chained = ["&&", "||"].includes(before);
-		// A cd that may not have run is unknown from the end of its list.
-		if (conditional[depth] && !chained && !pipedIn) { folders[depth] = null; conditional[depth] = false; }
+		// A cd that may not have run is unknown from the end of its list, or at a `||` after it.
+		if (conditional[depth] && (before === "||" || (!chained && !pipedIn))) { folders[depth] = null; conditional[depth] = false; }
 		const dir = folders[depth];
 		// An and-or list starts after anything but `&&`, `||` and `|`; its folder at that point is where a trailing `&` returns to.
 		if (!pipedIn && !chained) starts[depth] = dir;
@@ -379,7 +379,7 @@ export function segmentFolders(segments: Segment[], callFolder?: string): { dir:
 		const group = segment.words[0]?.value === "}" ? stack.pop() : undefined;
 		if (group) { starts[depth] = group.start; conditional[depth] = group.outerConditional; afterCd[depth] = false; }
 		if (segment.end === "&") { folders[depth] = starts[depth]; conditional[depth] = false; }
-		if (group && (group.piped || ["|", "|&"].includes(segment.end))) folders[depth] = group.saved;
+		if (group && segment.end !== "&" && (group.piped || ["|", "|&"].includes(segment.end))) folders[depth] = group.saved;
 		else if (group?.conditional && segment.end !== "&" && folders[depth] !== group.saved) {
 			// A cd in a group that may not have run: unknown at once before `||`, else once the outer list ends.
 			if (segment.end === "||") folders[depth] = null; else conditional[depth] = true;
