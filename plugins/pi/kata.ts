@@ -247,7 +247,11 @@ export default async function piKata(pi: ExtensionAPI) {
 		startedAsChild = !!inherited;
 		liveAllowed = !startedAsChild && (ctx.mode === "tui" || ctx.mode === "rpc") && !nativeContractActive(ctx.cwd);
 		let next = await core.session.start(ctx, { child: inherited && !inherited.ref ? inherited.workspace : undefined, forked });
-		if (!next) { inherited = undefined; next = await core.session.start(ctx, { forked }) as Lead; } // Kata does not answer from the child's workspace
+		if (!next) { // Kata does not answer from the child's workspace: this is a main session now, but KATA_INBOX_USER is still the lead's address. Dropping it keeps this process's follower, tool results, prompts and /kata inbox, and a session that replaces this one here, off the lead's inbox. Its own children set theirs when they join.
+			inherited = undefined;
+			delete process.env.KATA_INBOX_USER;
+			next = await core.session.start(ctx, { forked }) as Lead;
+		}
 		if (inherited?.provider && inherited.model) {
 			const inherit = inheritsModel(process.argv);
 			const model = inherit.model ? ctx.modelRegistry?.find(inherited.provider, inherited.model) : undefined;
