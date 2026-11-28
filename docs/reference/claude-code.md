@@ -32,6 +32,8 @@ Every close records the lead's session ([Record agent sessions on closes](../how
 
 ## Delegates
 
+A guide for a lead working `kata ready` under the plugin: [Work a ready queue](../how-to/work-a-ready-queue.md).
+
 A delegate is an agent the lead starts: an `Agent` call, a Workflow agent or a teammate. The mod matches it to a plan item or a named ticket with the rules of the [oh-my-pi reference](oh-my-pi.md): the same naming rules, the same refusals, the same hand back. What differs is how Claude Code lets the mod see each step.
 
 | Step | What the mod does |
