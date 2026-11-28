@@ -14,6 +14,7 @@ import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { SmokeBlock } from "./smoke-provider";
+import { META, parseAssignment } from "../core/model";
 import { cleanEnv, closeCount, closeEvent, closeEvidence, closeTranscript, commentsOn, defer, eventsOf, kataProject, labelled, lastLines, option, pickScenarios, report, reportChecks, runToEnd, scratchRoot, teardown, verdict, type Check, type Issue } from "./smoke-lib";
 import { MODEL, PROVIDER, startProvider, type Request, type Turn } from "./smoke-opencode-provider";
 import { SUBAGENT_PREFIX } from "../plugins/opencode/subagents";
@@ -121,13 +122,13 @@ function delegateChecks(store: Store, issues: Issue[], marker: string, report: s
 	const one = issues.find(i => i.title.includes(DELEGATE_PLAN[0]));
 	const two = issues.find(i => i.title.includes(DELEGATE_PLAN[1]));
 	const child = store.requests().filter(r => r.agent === marker);
-	const assignment = child[0]?.system.match(/You are subagent [^\n]*Your Kata issue is ([^;]+); your teammate is ([^.\s]+)\./);
+	const assignment = parseAssignment(child[0]?.system ?? "");
 	const events = (i?: Issue) => i?.events.map(e => e.type) ?? [];
 	return [
-		{ name: "the delegate's system prompt carries the assignment naming item 1 and its teammate", ok: !!assignment && !!one && assignment[1].endsWith(`#${one.ref}`), detail: JSON.stringify([assignment, one?.ref, child[0]?.system.slice(-600)]) },
+		{ name: "the delegate's system prompt carries the assignment naming item 1 and its teammate", ok: !!assignment && !!one && assignment.ref.endsWith(`#${one.ref}`), detail: JSON.stringify([assignment, one?.ref, child[0]?.system.slice(-600)]) },
 		{ name: "the delegate ran a tool and ended with text", ok: child.length === 2 && child[0].tools.includes("read"), detail: `${child.length} child requests` },
-		{ name: "item 1 was assigned to the delegate's teammate while it ran", ok: !!assignment && JSON.stringify(one?.events ?? []).includes(assignment[2]), detail: JSON.stringify(one?.events) },
-		{ name: "item 1 is open again and not owned by the delegate", ok: one?.status === "open" && !!assignment && one.metadata.teammate !== assignment[2], detail: JSON.stringify([one?.status, one?.metadata]) },
+		{ name: "item 1 was assigned to the delegate's teammate while it ran", ok: !!assignment && JSON.stringify(one?.events ?? []).includes(assignment.teammate), detail: JSON.stringify(one?.events) },
+		{ name: "item 1 is open again and not owned by the delegate", ok: one?.status === "open" && !!assignment && one.metadata[META.teammate] !== assignment.teammate, detail: JSON.stringify([one?.status, one?.metadata]) },
 		{ name: "item 1 carries needs-review", ok: labelled(one), detail: JSON.stringify(events(one)) },
 		{ name: "the delegate's report is a comment on item 1", ok: commentsOn(one).some(c => c.includes(report)), detail: JSON.stringify(commentsOn(one)) },
 		{ name: "item 2 was left alone", ok: two?.status === "open" && !commentsOn(two).length, detail: JSON.stringify([two?.status, events(two)]) },
@@ -256,7 +257,7 @@ SCENARIOS.push({
 		const child = requests.filter(r => r.agent === "[smoke:dc-child]");
 		const one = issues.find(i => i.title.includes(DELEGATE_PLAN[0]));
 		const two = issues.find(i => i.title.includes(DELEGATE_PLAN[1]));
-		const assignment = child[0]?.system.match(/Your Kata issue is ([^;]+); your teammate is ([^.\s]+)\./);
+		const assignment = parseAssignment(child[0]?.system ?? "");
 		const leadSession = store.events().find(e => e.sessionID)?.sessionID;
 		const childSession = childOf(lead[2]?.toolResults ?? []);
 		const closed = closeEvent(one);
@@ -268,9 +269,9 @@ SCENARIOS.push({
 			{ name: "the --as call ended as an error and ran nothing", ok: /--as is not permitted/.test(asResult) && !all.includes("DC-AS"), detail: asResult },
 			{ name: "item 1 closed done with the delegate's message and evidence", ok: one?.status === "closed" && closed?.reason === "done" && String(closed?.message).includes(DC_MESSAGE) && closeEvidence(one).some(e => e.type === "test" && e.command === "bun test parser"), detail: JSON.stringify(closed) },
 			{ name: "the close carries agent opencode and the child's session, not the lead's", ok: !!childSession && childSession !== leadSession && closeTranscript(one)?.agent === "opencode" && closeTranscript(one)?.session_id === childSession, detail: JSON.stringify([leadSession, childSession, closeTranscript(one)]) },
-			{ name: "the close and the comment are the delegate's teammate's", ok: !!assignment && JSON.stringify([...eventsOf(one, "issue.closed"), ...eventsOf(one, "issue.commented")]).includes(assignment[2]) && !!one?.events.some(e => e.type === "issue.commented" && String(e.payload?.body).includes("DC-REPORT")), detail: JSON.stringify([assignment, one?.events]) },
+			{ name: "the close and the comment are the delegate's teammate's", ok: !!assignment && JSON.stringify([...eventsOf(one, "issue.closed"), ...eventsOf(one, "issue.commented")]).includes(assignment.teammate) && !!one?.events.some(e => e.type === "issue.commented" && String(e.payload?.body).includes("DC-REPORT")), detail: JSON.stringify([assignment, one?.events]) },
 			{ name: "the lead's resend with item 1 completed and no fields was accepted", ok: resend !== "" && !resend.includes("Refused"), detail: resend },
-			{ name: "item 2 is in progress", ok: two?.status === "open" && two.metadata["todo.status"] === "in_progress", detail: JSON.stringify([two?.status, two?.owner, two?.metadata]) },
+			{ name: "item 2 is in progress", ok: two?.status === "open" && two.metadata[META.status] === "in_progress", detail: JSON.stringify([two?.status, two?.owner, two?.metadata]) },
 			{ name: "item 1 has no needs-review", ok: !labelled(one), detail: JSON.stringify(one?.events.map(e => e.type)) },
 		];
 	},

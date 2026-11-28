@@ -12,8 +12,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ownComment } from "../core/delegates";
+import { META, parseAssignment, sessionParentKeys } from "../core/model";
+import { shortIdOf } from "../core/refs";
 import { closeCount, closeEvent, closeEvidence, closeTranscript, closingTeammate, eventsOf, labelled, type Check, type Issue } from "./smoke-lib";
 import type { SmokeContext, SmokeTurn } from "./smoke-provider";
+
+const OMP = sessionParentKeys("omp");
 
 export type TurnContext = SmokeContext & {
 	/** Every agent prompt recorded so far, oldest first. */
@@ -106,7 +110,7 @@ const notified = (i?: Issue) => Object.keys(i?.metadata ?? {}).some(key => key.s
 // Old inbox copies remain in the transcript; only the newest inbox update is current.
 const latestInbox = (request?: Request) => (request?.messages ?? []).filter(m => m.role === "developer" && (m.text.includes("<kata_inbox>") || m.text.includes("Kata inbox is now empty"))).at(-1)?.text ?? "";
 // A delegate that closed its issue and exited: bound by the lead's session, outcome completed, no subagent key.
-const returnedToLead = (i?: Issue) => !!i?.metadata["omp.session_id"] && i.metadata["omp.status"] === "completed" && !i.metadata["omp.subagent_id"];
+const returnedToLead = (i?: Issue) => !!i?.metadata[OMP.session] && i.metadata["omp.status"] === "completed" && !i.metadata["omp.subagent_id"];
 
 const evidence = "test:bun smoke scenario ran";
 const recorded = { type: "test", command: "bun smoke scenario ran" }; // how Kata stores it
@@ -163,7 +167,7 @@ export const SCENARIOS: Scenario[] = [{
 		[SUB]: [
 			// The binding block in the system prompt names the delegate's own issue.
 			ctx => {
-				const ref = lastRef({ ...ctx, texts: [ctx.system] }, /Your Kata issue is ([\w#-]+)/)?.replace("Your Kata issue is ", "");
+				const ref = parseAssignment(ctx.system)?.ref;
 				if (!ref) return ["No Kata binding in system prompt."];
 				return [{ tool: "bash", args: { command: `kata close ${ref} --done --message '${message}' --evidence '${evidence}'` } }];
 			},
@@ -173,8 +177,8 @@ export const SCENARIOS: Scenario[] = [{
 	async check(store, ids) {
 		const issues = await store.issues();
 		const bashClosed = issues.find(i => i.ref.endsWith(ids.bashClosed));
-		const children = issues.filter(i => i.metadata["todo.phase"]);
-		const parent = issues.find(i => i.metadata["omp.auto_parent"] === true);
+		const children = issues.filter(i => i.metadata[META.phase]);
+		const parent = issues.find(i => i.metadata[OMP.auto] === true);
 		const parser = children.find(i => i.title === "Implement parser module");
 		const tests = children.find(i => i.title === "Write parser tests");
 		const hasRecorded = (e: { type?: string; command?: string }) => e.type === recorded.type && e.command === recorded.command;
@@ -314,7 +318,7 @@ export const SCENARIOS: Scenario[] = [{
 		await session.fork();
 		await session.prompt("extend the plan");
 		const issues: any[] = JSON.parse(session.kata(["list", "--status", "all", "--json"])).issues;
-		const parents = issues.filter(i => i.metadata?.["omp.auto_parent"] === true);
+		const parents = issues.filter(i => i.metadata?.[OMP.auto] === true);
 		const children: any[] = parents.length === 1 ? JSON.parse(session.kata(["show", parents[0].short_id, "--json"])).children : [];
 		return [
 			{ name: "a forked session creates no second automatic parent", ok: parents.length === 1, detail: `${parents.length} parents` },
@@ -365,7 +369,7 @@ export const SCENARIOS: Scenario[] = [{
 		],
 		[SUB]: [
 			ctx => {
-				const ref = lastRef({ ...ctx, texts: [ctx.system] }, /Your Kata issue is ([\w#.-]+)/)?.replace("Your Kata issue is ", "");
+				const ref = parseAssignment(ctx.system)?.ref;
 				if (!ref) return ["No Kata binding in system prompt."];
 				return [{ tool: "bash", args: { command: `kata close ${ref} --done --message '${message}' --evidence '${evidence}'` } }];
 			},
@@ -378,13 +382,13 @@ export const SCENARIOS: Scenario[] = [{
 		const [alpha, beta, gamma] = [byId(a), byId(b), byId(c)];
 		const comments = (i?: Issue) => eventsOf(i, "issue.commented");
 		const closed = eventsOf(alpha, "issue.closed");
-		const parents = issues.filter(i => i.metadata["omp.auto_parent"] === true);
+		const parents = issues.filter(i => i.metadata[OMP.auto] === true);
 		const changelog = issues.find(i => i.title === "update CHANGELOG");
 		const results = store.requests().filter(r => r.agent === MAIN).flatMap(r => r.results);
 		return [
 			{ name: "items naming tickets create no issue; only the plain item and its parent are new", ok: issues.length === 5 && parents.length === 1 && !!changelog, detail: issues.map(i => i.title).join(", ") },
-			{ name: "the plain item is a child of the automatic parent", ok: !!changelog?.metadata["todo.phase"] && parents.length === 1, detail: JSON.stringify(changelog?.metadata) },
-			{ name: "named tickets never join a plan (no todo.phase)", ok: [alpha, beta, gamma].every(i => !i?.metadata["todo.phase"]), detail: JSON.stringify([alpha, beta, gamma].map(i => i?.metadata)) },
+			{ name: "the plain item is a child of the automatic parent", ok: !!changelog?.metadata[META.phase] && parents.length === 1, detail: JSON.stringify(changelog?.metadata) },
+			{ name: "named tickets never join a plan (no todo.phase)", ok: [alpha, beta, gamma].every(i => !i?.metadata[META.phase]), detail: JSON.stringify([alpha, beta, gamma].map(i => i?.metadata)) },
 			{ name: "todo done on the ticket's last open plan item was refused until the ticket was closed", ok: results.some(t => t.includes(a) && t.includes("kata close")), detail: results.filter(t => t.includes(a)).join(" | ") || `${results.length} tool results, none naming the ticket` },
 			{ name: "the ticket's own kata close is its only close, with that evidence", ok: alpha?.status === "closed" && closed.length === 1 && JSON.stringify(closed[0].payload.evidence) === JSON.stringify([{ type: "test", command: "bun smoke scenario second" }]), detail: JSON.stringify(closed) },
 			{ name: "completing the first item left a comment on the ticket", ok: comments(alpha).length >= 1, detail: `${comments(alpha).length} comments` },
@@ -451,9 +455,9 @@ export const SCENARIOS: Scenario[] = [{
 	},
 	async check(store) {
 		const issues = await store.issues();
-		const children = issues.filter(i => i.metadata["todo.phase"]);
+		const children = issues.filter(i => i.metadata[META.phase]);
 		const missions = issues.filter(i => i.metadata["omp.mission"] === "true");
-		const parent = issues.find(i => i.metadata["omp.session_id"] && !i.metadata["todo.phase"]);
+		const parent = issues.find(i => i.metadata[OMP.session] && !i.metadata[META.phase]);
 		const requests = issues.filter(notified).map(i => i.ref);
 		const review = issues.filter(labelled);
 		const mission = missions[0];
@@ -494,7 +498,7 @@ export const SCENARIOS: Scenario[] = [{
 		],
 		[WORKER]: [
 			ctx => {
-				const ref = ctx.system.match(/Your Kata issue is ([\w#-]+)/)?.[1];
+				const ref = parseAssignment(ctx.system)?.ref;
 				if (!ref) return ["No Kata binding in system prompt."];
 				const role = workerRole(PORTS.findIndex(port => ctx.texts.some(text => text.includes(port))) + 1, ctx.prompts());
 				if (role === "rollback") return ["Nothing to change for this port."];
@@ -506,13 +510,13 @@ export const SCENARIOS: Scenario[] = [{
 	},
 	async check(store) {
 		const issues = await store.issues();
-		const children = issues.filter(i => i.metadata["todo.phase"]);
-		const parent = issues.find(i => i.metadata["omp.session_id"] && !i.metadata["todo.phase"]);
+		const children = issues.filter(i => i.metadata[META.phase]);
+		const parent = issues.find(i => i.metadata[OMP.session] && !i.metadata[META.phase]);
 		const first = new Map<string, Prompt>();
 		for (const prompt of store.prompts()) if (/^Port\d+$/.test(prompt.agent) && !first.has(prompt.agent)) first.set(prompt.agent, prompt);
 		const taskOf = (n: number) => children.find(c => c.title === PORTS[n - 1]);
 		const wrong = PORTS.map((_, i) => {
-			const ref = first.get(`Port${i + 1}`)?.system.match(/Your Kata issue is [\w-]+#([\w]+)/)?.[1];
+			const assignment = parseAssignment(first.get(`Port${i + 1}`)?.system ?? ""), ref = assignment && shortIdOf(assignment.ref);
 			const task = taskOf(i + 1);
 			return !task || ref !== task.ref ? `Port${i + 1}: ${ref ?? "none"} for ${task?.ref ?? "no task"}` : undefined;
 		}).filter(Boolean);
@@ -526,7 +530,7 @@ export const SCENARIOS: Scenario[] = [{
 		// Hand back: a delegate that ran a tool and left its task open; one whose tool use never reached the lead is rolled back instead, unlabelled.
 		const handedBack = (n: number) => {
 			const task = taskOf(n);
-			return labelled(task) && task?.metadata["work.attention"] === "needs-human" && notified(task) && tools.some(t => t.agent === `Port${n}` && t.tool === "bash");
+			return labelled(task) && task?.metadata[META.attention] === "needs-human" && notified(task) && tools.some(t => t.agent === `Port${n}` && t.tool === "bash");
 		};
 		const rolledBack = (n: number) => {
 			const task = taskOf(n);
@@ -556,7 +560,7 @@ export const SCENARIOS: Scenario[] = [{
 		const workedThroughTodo = (n: number) => used(n, "init") && used(n, "done") && stepOf(n)?.status === "closed" && taskOf(n)?.status === "closed";
 		const sessionOf = (i?: Issue) => closeTranscript(i)?.session_id;
 		// The todo close and the bash close of one delegate both carry that delegate's own session; a delegate whose session is unknown records none.
-		const ownSession = (n: number) => !!sessionOf(stepOf(n)) && sessionOf(stepOf(n)) === sessionOf(taskOf(n)) && sessionOf(taskOf(n)) !== parent?.metadata["omp.session_id"];
+		const ownSession = (n: number) => !!sessionOf(stepOf(n)) && sessionOf(stepOf(n)) === sessionOf(taskOf(n)) && sessionOf(taskOf(n)) !== parent?.metadata[OMP.session];
 		return [...checks,
 			{ name: "a delegate on a worker thread planned, finished and closed through its own todo and kata close", ok: onWorkerOf(closers).length > 0 && onWorkerOf(closers).every(workedThroughTodo), detail: `worker delegates ${onWorker.join(", ")}; ${describe(onWorkerOf(closers), workedThroughTodo)}` },
 			{ name: "a worker delegate's todo close and kata close record its own omp session, not the lead's", ok: onWorkerOf(closers).length > 0 && onWorkerOf(closers).every(ownSession), detail: onWorkerOf(closers).filter(n => !ownSession(n)).map(n => `Port${n}: step ${sessionOf(stepOf(n)) ?? "none"}, issue ${sessionOf(taskOf(n)) ?? "none"}, lead ${parent?.metadata["omp.session_id"]}`).join("; ") },
@@ -607,7 +611,7 @@ export const SCENARIOS: Scenario[] = [{
 		const tools = store.tools();
 		return [
 			{ name: "the cut delegates ran as scripted: ResumeOne finished a bash call, ResumeTwo none", ok: tools.some(t => t.agent === "ResumeOne" && t.tool === "bash") && !tools.some(t => t.agent === "ResumeTwo"), detail: JSON.stringify(tools.filter(t => /^Resume(One|Two)$/.test(t.agent)).map(t => [t.agent, t.tool])) },
-			{ name: "the delegate that ran a tool was handed back after the resume: needs-review, needs-human, an inbox request, omp.status aborted", ok: labelled(handBack) && handBack?.metadata["work.attention"] === "needs-human" && notified(handBack) && handBack?.metadata["omp.status"] === "aborted", detail: JSON.stringify({ labelled: labelled(handBack), attention: handBack?.metadata["work.attention"], notified: notified(handBack), status: handBack?.metadata["omp.status"] }) },
+			{ name: "the delegate that ran a tool was handed back after the resume: needs-review, needs-human, an inbox request, omp.status aborted", ok: labelled(handBack) && handBack?.metadata[META.attention] === "needs-human" && notified(handBack) && handBack?.metadata["omp.status"] === "aborted", detail: JSON.stringify({ labelled: labelled(handBack), attention: handBack?.metadata[META.attention], notified: notified(handBack), status: handBack?.metadata["omp.status"] }) },
 			{ name: "the delegate that ran no tool was rolled back after the resume: open, no needs-review, no omp.subagent_id", ok: rollBack?.status === "open" && !labelled(rollBack) && !rollBack.metadata["omp.subagent_id"] && !notified(rollBack), detail: JSON.stringify({ status: rollBack?.status, labelled: labelled(rollBack), subagent: rollBack?.metadata["omp.subagent_id"], notified: notified(rollBack) }) },
 			{ name: "no stray issue", ok: issues.length === 3, detail: `${issues.length} issues: ${issues.map(i => i.title).join(", ")}` },
 		];

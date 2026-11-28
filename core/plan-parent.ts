@@ -2,6 +2,7 @@
 // the sources the core gathers; it never reads the environment or calls Kata.
 // Reachability of Kata (the core's `scope`) and the local plan stay outside.
 import type { PathOps } from "./kata-cli";
+import { shortIdOf } from "./refs";
 
 // A plan parent remembered from an earlier bind: the session's saved state, the
 // fork source's, or an automatic parent found in Kata by session id.
@@ -9,12 +10,12 @@ export type SavedParent = { parent: string; workspace?: string; sessionId?: stri
 
 export type ParentSources = {
 	path: Pick<PathOps, "resolve">;
-	cwd: string; // the session's cwd at bind time
+	cwd: string;
 	assigned?: { ref?: string; workspace?: string }; // a delegate's assignment
 	explicit?: string; // the `explicitRef` option, else KATA_REF
-	initRef?: string; // the `ref` of an init
+	initRef?: string;
 	stored?: SavedParent; // the session's own snapshot, else the fork source's
-	session?: () => Promise<SavedParent | undefined>; // asked only when nothing earlier decides
+	session?: () => Promise<SavedParent | undefined>;
 };
 
 export type PlanParent = {
@@ -31,7 +32,6 @@ export type PlanParent = {
 
 export const isExplicitParent = (choice: PlanParent) => choice.provenance === "assigned" || choice.provenance === "explicit" || choice.provenance === "init";
 
-// The explicit sources alone: an assignment, then `explicit`, then init's `ref`.
 export function explicitParent({ path, cwd, assigned, explicit, initRef }: ParentSources): PlanParent | undefined {
 	const here = path.resolve(cwd);
 	if (assigned?.ref) return { parent: assigned.ref, provenance: "assigned", workspace: assigned.workspace || here, overridden: initRef };
@@ -53,5 +53,5 @@ export async function decidePlanParent(sources: ParentSources): Promise<PlanPare
 // before `kata move`, or its short id alone.
 export function namesPlanParent(parent: string | undefined, former: ReadonlySet<string>, ref: string): boolean {
 	if (!parent) return false;
-	return ref.includes("#") ? ref === parent || former.has(ref) : parent.split("#").pop() === ref;
+	return ref.includes("#") ? ref === parent || former.has(ref) : shortIdOf(parent) === ref;
 }

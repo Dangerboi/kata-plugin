@@ -3,6 +3,7 @@
 // through one trust rule and one render, and a live follower owns the retry and backoff policy for the
 // reads and the stream. The host supplies Kata and the process: reads, spawning the stream, timers, the clock.
 
+import { qualify, shortIdOf } from "./refs";
 import { quoteIfNeeded } from "./shell";
 
 const INBOX_MESSAGE_LIMIT = 1024;
@@ -23,7 +24,6 @@ function base64url(bytes: Uint8Array): string {
 	return out;
 }
 
-/** `value` as text, cut to `limit` bytes on a character boundary with a trailing ellipsis. */
 function capText(value: unknown, limit: number): Capped {
 	const text = String(value ?? ""), bytes = encoder.encode(text);
 	if (bytes.length <= limit) return { text, truncated: false };
@@ -39,17 +39,14 @@ function capText(value: unknown, limit: number): Capped {
 // handling differ slightly, so the text is not byte-identical. One more difference: `&`, `<` and `>`
 // are written as entities so a request cannot close the host's tag.
 const INBOX_BUDGET = 8 * 1024, INBOX_LIMITS = { ref: 256, title: 256, from: 128, message: INBOX_MESSAGE_LIMIT, teammate: 64 };
-// One quoted field, cut to `limit` bytes on a character boundary. Escaping comes last so a cut never splits an entity.
 function capField(value: unknown, limit: number): Capped {
 	const c = capText(value, limit);
 	return { text: escapeMarkup(JSON.stringify(c.text)), truncated: c.truncated };
 }
-/** The one trust rule: a request counts only when its writer is the session's own actor. */
 const isTrusted = (request: { from?: unknown }, mine: string | undefined) => typeof request.from === "string" && request.from === mine;
 
 type Request = { ref: string; message: string; from?: unknown; teammate?: unknown; re?: unknown; broadcast?: unknown; kind?: unknown; title?: unknown };
 const requestsOf = (requests: unknown): Request[] => (Array.isArray(requests) ? requests : []).filter((r): r is Request => r && typeof r.ref === "string" && typeof r.message === "string");
-/** The requests of a `kata inbox` reply this plugin can read: Kata's schema 1 with a request list. */
 export function inboxRequests(out: unknown): unknown[] {
 	const record = asRecord(out);
 	if (record?.kata_api_version !== 1 || !Array.isArray(record.requests)) throw new Error("kata inbox answered with a schema this plugin cannot read");
@@ -106,7 +103,6 @@ export type InboxStream = { lines: AsyncIterable<string>; exited: Promise<unknow
 export type LiveInbox = {
 	/** Runs `argv` (the core's Kata executable, then `events --tail --json …`, which the follower parses) in `cwd`: its output lines, a promise of its exit, a way to stop it. */
 	spawn(argv: string[], cwd: string): InboxStream;
-	/** Hands one request to the session as an aside. */
 	deliver(text: string): void | Promise<unknown>;
 };
 type SlotState = { eventId?: number; identity: string | null; slot?: Slot; title?: string; ref: string; streamed: number; seeded: boolean };
@@ -162,16 +158,15 @@ export function parseStreamLine(line: string, key: string): StreamEvent | undefi
 	if (parsed.type !== "issue.metadata_updated" || typeof parsed.event_id !== "number" || typeof parsed.issue_short_id !== "string") return undefined;
 	const change = asRecord(asRecord(asRecord(parsed.payload)?.diff)?.[key]);
 	if (!change) return undefined;
-	const ref = typeof parsed.project_name === "string" && parsed.project_name ? `${parsed.project_name}#${parsed.issue_short_id}` : parsed.issue_short_id;
+	const ref = qualify(parsed.issue_short_id, typeof parsed.project_name === "string" ? parsed.project_name : undefined);
 	if (change.to === null) return { type: "slot", key: parsed.issue_short_id, ref, eventId: parsed.event_id, to: null };
 	const to = toSlot(change.to);
 	return to ? { type: "slot", key: parsed.issue_short_id, ref, eventId: parsed.event_id, to } : undefined;
 }
 
 // The issue's qualified ref when it is a plain word; else its short id, which resolves in the workspace's own project.
-const clearRef = (ref: string) => /^[\w.][\w.-]*#[A-Za-z0-9]+$/.test(ref) ? ref : quoteIfNeeded(ref.slice(ref.lastIndexOf("#") + 1), /^[A-Za-z0-9]+$/);
+const clearRef = (ref: string) => /^[\w.][\w.-]*#[A-Za-z0-9]+$/.test(ref) ? ref : quoteIfNeeded(shortIdOf(ref), /^[A-Za-z0-9]+$/);
 
-/** What the agent is told when a request arrives. */
 export function deliveryText(ref: string, address: string, slot: Slot): string {
 	// The sender, comment, kind and message are the request's, and a project can be renamed to carry markup, so the ref is escaped
 	// in the header. The clear command is run, not read: the ref adds no markup (the short id stands in for an odd ref), and the

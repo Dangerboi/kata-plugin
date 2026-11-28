@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
-import { itemTicket, qualifiedRefs, type Status, type Task } from "../core/model";
+import { itemTicket, type Status, type Task } from "../core/model";
+import { qualifiedRefs } from "../core/refs";
 import { namedTargets, namedTasks, Refusal, resolve } from "../core/delegates";
 
 const task = (ref: string, content: string, status: Status = "pending", extra: Partial<Task> = {}): Task => ({ ref, content, phase: "Tasks", status, ...extra });

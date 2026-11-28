@@ -1,5 +1,6 @@
 import { isUnusable, type Job, type Kata } from "./kata-cli";
-import { isMission, missionCloseArgs, projectOf, qualifiedRef, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
+import { EVIDENCE, evidenceValue, isAutomaticParent, isMission, missionCloseArgs, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
+import { projectOf, qualifiedRef } from "./refs";
 
 // Settlement: the closes the plugin still owes a session. Throttled task closes,
 // ticket closes waiting on open children, and the automatic parent's close (with
@@ -75,10 +76,9 @@ function proofArgs(items: any[]): string[] {
 	const values = new Set<string>();
 	for (const item of items) {
 		if (item.type === "attachment") continue; // Kata only accepts attachments linked on the closed issue itself, so a child's never carries over.
-		const key: Record<string, string> = { commit: "sha", pr: "url", test: "command", external: "account", "no-change-audit": "rationale", "duplicate-of": "issue_ref", "superseded-by": "issue_ref" };
-		const value = item[key[item.type]];
-		if (typeof value === "string" && value.trim()) values.add(`${item.type}:${value}`);
-		else if (item.type === "reviewed-paths" && Array.isArray(item.paths) && item.paths.length) for (const file of item.paths) { if (typeof file !== "string" || !file.trim()) throw new Error("Malformed Kata evidence"); values.add(`reviewed-paths:${file}`); }
+		const value = item[EVIDENCE.find(spec => spec.kind === item.type)?.field ?? ""];
+		if (typeof value === "string" && value.trim()) values.add(evidenceValue(item.type, value));
+		else if (item.type === "reviewed-paths" && Array.isArray(item.paths) && item.paths.length) for (const file of item.paths) { if (typeof file !== "string" || !file.trim()) throw new Error("Malformed Kata evidence"); values.add(evidenceValue("reviewed-paths", file)); }
 		else throw new Error("Malformed or unknown Kata evidence");
 	}
 	return [...values].flatMap(value => ["--evidence", value]);
@@ -86,15 +86,13 @@ function proofArgs(items: any[]): string[] {
 
 export function createSettlement(deps: SettlementDeps): Settlement {
 	const { namespace, kata, owned, clock, debug } = deps;
-	const keys = sessionParentKeys(namespace);
 	const autoParents = new Map<string, Binding>();
 	const retries = new Map<string, TaskClose>();
 	const pendingCloses = new Map<string, PendingClose>();
-	// Drains a pending close has failed (not throttled), in memory only.
 	const failures = new Map<string, number>();
-	// Audited and flagged at this revision with these children: not audited again until either changes. In memory only.
+	// Audited and flagged at this revision with these children: not audited again until either changes.
 	const flagged = new Map<string, string>();
-	// Automatic parents the last audit finished with: nothing more to close. In memory only; a parent not yet audited is owed.
+	// Automatic parents the last audit finished with: nothing more to close; a parent not yet audited is owed.
 	const parentDone = new Set<string>();
 	const verdictKey = (view: KataShow, revision = view.issue.revision) => `${revision}|${(view.children ?? []).map(c => `${c.uid}:${c.revision}`).sort().join(",")}`;
 	let cancelTimer: (() => void) | undefined;
@@ -158,7 +156,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			try {
 				if (deps.delegatesRunning()) return;
 				initial = await kata.show(job, parent, workspace);
-				if (initial.issue.status === "closed" || initial.issue.metadata?.[keys.auto] !== true || initial.issue.metadata?.[keys.session] !== binding.sessionId) { parentDone.add(parent); continue; }
+				if (initial.issue.status === "closed" || !isAutomaticParent(namespace, initial.issue, binding.sessionId, binding.auto)) { parentDone.add(parent); continue; }
 				// A mission whose delegate's settle never closed it (cut off at shutdown, killed, its close throttled) would hold the
 				// parent open for good: the audit closes it once nothing else is open. No revision guard: the close decides nothing, and
 				// one that lands after the delegate's own close (a pi child settling in its own process) changes nothing.
@@ -198,7 +196,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				const runsPhrase = `${missionCount} recorded subagent run${missionCount === 1 ? "" : "s"}`;
 				let verdict: string[], basis: string;
 				if (!proven.length && missionCount) {
-					verdict = ["--audit-no-change", "--evidence", `no-change-audit:The plan had no work beyond ${runsPhrase}; any change a run made is the lead's to verify.`];
+					verdict = ["--audit-no-change", "--evidence", evidenceValue("no-change-audit", `The plan had no work beyond ${runsPhrase}; any change a run made is the lead's to verify.`)];
 					basis = `The plan had no work of its own beyond ${runsPhrase}.`;
 				} else {
 					const proof = proofArgs(evidence);
