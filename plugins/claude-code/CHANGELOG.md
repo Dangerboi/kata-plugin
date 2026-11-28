@@ -40,6 +40,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Fixed
 
+#### Settings
+
+- An empty `KATA_CLOSE_TRANSCRIPT_ENABLED` in Claude Code's environment is passed to Kata as empty, so Kata's config decides whether a close records the session, per-project entries included. It was read as unset, so the plugin sent `true`.
+
 #### Plans
 
 - `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so the ref is the issue a claim adopts as the plan parent (not `2h`), and a delegate's `kata` call in `Bash` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).

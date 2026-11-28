@@ -12,6 +12,10 @@ export async function readEnv($: EngineInterface): Promise<Map<string, string>> 
 	const note = (name: string, value: string | undefined) => {
 		if (value !== undefined && value !== "") found.set(name, value);
 	};
+	// An empty close switch is kept: Kata reads it as "let the config decide", which the plugin must pass through.
+	const keepEmpty = (name: string, value: string | undefined) => {
+		if (value !== undefined) found.set(name, value);
+	};
 	note("KATA_REF", await $.env.get("KATA_REF"));
 	note("KATA_DEFAULT_PROJECT", await $.env.get("KATA_DEFAULT_PROJECT"));
 	note("KATA_AUTHOR", await $.env.get("KATA_AUTHOR"));
@@ -20,7 +24,7 @@ export async function readEnv($: EngineInterface): Promise<Map<string, string>> 
 	note("KATA_INBOX_POLL_SECONDS", await $.env.get("KATA_INBOX_POLL_SECONDS"));
 	note("KATA_HOME", await $.env.get("KATA_HOME"));
 	note("KATA_ATTENTION_HOST", await $.env.get("KATA_ATTENTION_HOST"));
-	note("KATA_CLOSE_TRANSCRIPT_ENABLED", await $.env.get("KATA_CLOSE_TRANSCRIPT_ENABLED"));
+	keepEmpty("KATA_CLOSE_TRANSCRIPT_ENABLED", await $.env.get("KATA_CLOSE_TRANSCRIPT_ENABLED"));
 	note("KATA_REF_GUARD", await $.env.get("KATA_REF_GUARD"));
 	note("KATA_CONTRACT_SOURCE", await $.env.get("KATA_CONTRACT_SOURCE"));
 	note("HOME", await $.env.get("HOME"));
