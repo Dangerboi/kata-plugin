@@ -121,7 +121,8 @@ test("an unreachable Kata keeps omp's list and a local plan, and replays the pla
   expect(first.isError).toBeUndefined();
   await app.call({ op: "done", task: "Written offline" });
   expect(app.list()[0].tasks.map(t => t.status)).toEqual(["completed", "in_progress"]);
-  expect(warnings(app).filter(n => !String(n[0]).includes("Kata contract was unavailable")).map(n => String(n[0]))).toEqual([expect.stringContaining("Kata is unreachable")]);
+  expect(warnings(app)).toHaveLength(1);
+  expect(warnings(app)[0][0]).toContain("Kata is unreachable");
   expect(await projects()).not.toContain("outagerepo");
   down = false;
   // The next change of omp's list reaches Kata and brings the local plan with it.
@@ -132,7 +133,7 @@ test("an unreachable Kata keeps omp's list and a local plan, and replays the pla
   expect(shown.children.map((c: any) => c.title).sort()).toEqual(["Also offline", "Online again", "Written offline"]);
   // Completed while Kata was away, with no evidence: the replay cannot close it.
   expect(shown.children.find((c: any) => c.title === "Written offline").status).toBe("open");
-  expect(warnings(app).filter(n => !String(n[0]).includes("Kata contract was unavailable"))).toHaveLength(1);
+  expect(warnings(app)).toHaveLength(1);
 });
 
 test("a replay that fails partway keeps the local plan and finishes on the next change", async () => {
@@ -189,7 +190,7 @@ test("a missing executable is an outage too", async () => {
   await app.event("session_start");
   await app.call({ op: "init", items: ["No binary"] });
   expect(app.list()[0].tasks.map(t => t.content)).toEqual(["No binary"]);
-  expect(warnings(app).filter(n => !String(n[0]).includes("Kata contract was unavailable")).map(n => String(n[0]))).toEqual([expect.stringContaining("Kata is unreachable")]);
+  expect(warnings(app)).toHaveLength(1);
 });
 
 test("the contract is injected once even when something already put it in the prompt", async () => {
@@ -205,6 +206,29 @@ test("the contract is injected once even when something already put it in the pr
   expect(prompt.split(contract)).toHaveLength(2);
   expect(prompt).not.toContain("<kata_contract>");
   expect(prompt.split("<kata_todo>")).toHaveLength(2);
+});
+
+test("a failed contract fetch adds a stub only when the prompt has no contract already", async () => {
+  const dir = repo("stubrepo");
+  expect((await run(["init", "--project", "stubrepo"], dir)).code).toBe(0);
+  const failing = (a: string[]) => a[0] === "agent-contract-hook" ? { code: 1, stdout: "", stderr: "hook broke" } : undefined;
+  const bare = host({ cwd: dir, before: failing });
+  await bare.event("session_start"); await bare.contractReady;
+  const without = await bare.event("before_agent_start", { systemPrompt: ["base"] });
+  expect(without.systemPrompt.join("\n")).toContain("Kata contract is unavailable");
+  const held = host({ cwd: dir, before: failing });
+  await held.event("session_start"); await held.contractReady;
+  const base = ["base\n<kata_contract>\nthe real contract\n</kata_contract>"];
+  const withContract = await held.event("before_agent_start", { systemPrompt: base });
+  expect((withContract?.systemPrompt ?? base).join("\n")).not.toContain("Kata contract is unavailable");
+});
+
+test("an unreachable Kata in a folder without .kata.toml adds no contract stub and no contract warning", async () => {
+  const app = host({ cwd: repo("quietrepo"), before: () => daemonUnavailable() });
+  await app.event("session_start");
+  const result = await app.event("before_agent_start", { systemPrompt: ["base"] });
+  expect((result?.systemPrompt ?? ["base"]).join("\n")).not.toContain("kata_contract");
+  expect(warnings(app).filter(n => String(n[0]).includes("contract"))).toEqual([]);
 });
 
 test("a folder without .kata.toml gets no contract section at all", async () => {

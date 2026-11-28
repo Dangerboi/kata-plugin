@@ -8,8 +8,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Inbox and attention
 
-- A failed Kata contract fetch is no longer silent: until a fetch succeeds, `<kata_contract>` names the reason and tells the model to run `kata quickstart --format contract` (with the configured Kata executable in place of `kata`), and the main session shows one warning with the reason, once per session. Each prompt retries the fetch.
-  - A folder without a `.kata.toml` (empty contract) and an incompatible Kata stay quiet, as before. Under Kata's native pi adapter, which inserts the contract itself, nothing changes.
+- A failed Kata contract fetch is no longer silent: until a fetch succeeds, `<kata_contract>` names the reason and tells the model to run `kata quickstart --format contract` (with the configured Kata executable in place of `kata`), and the main session shows one warning with the reason, once per session. Each prompt retries the fetch. Thanks to @salmonumbrella ([#107](https://github.com/Dangerboi/kata-plugin/pull/107)).
+  - A folder without a `.kata.toml` (empty contract), an incompatible Kata and an unreachable Kata stay quiet, as before. Under Kata's native pi adapter, which inserts the contract itself, nothing changes.
   - The contract fetch now waits up to 10 seconds instead of 1, so a slow Kata still delivers one in the background; the main prompt still waits 250 ms, and a delegate's prompt up to 1 second, on the contract.
 
 ## [1.13.0] - 2026-11-26

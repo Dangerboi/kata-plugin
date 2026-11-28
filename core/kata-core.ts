@@ -2263,7 +2263,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		if (!entry.pending && !entry.contract) {
 			entry.pending = (async () => {
-				if (!await probe(job, cwd)) throw new Error(outage);
+				if (!await probe(job, cwd)) return;
 				// Exactly these arguments: some Kata builds print nothing for any other form.
 				const raw = await kata.run(job, ["agent-contract-hook", "--source", "kata-agent-contract-hook"], cwd, { timeout: 10_000, workspace: false });
 				let output: any;

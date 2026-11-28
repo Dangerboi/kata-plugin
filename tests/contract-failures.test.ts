@@ -104,14 +104,14 @@ for (const [name, output, reason] of [
   expect((await a.core.session.beforePrompt(a.context())).sections.contract).toContain(reason);
 });
 
-test("probe outage yields a stub and retries after recovery", async () => {
+test("an unreachable Kata stays quiet: no stub and no warning, and the contract arrives after recovery", async () => {
   let down = true;
   const a = fixture(() => success("recovered"), { probe: () => down ? { code: 7, stdout: "", stderr: "daemon unavailable" } : { code: 0, stdout: "{}" } }), ctx = a.context();
-  expect((await a.core.session.beforePrompt(ctx)).sections.contract).toContain("daemon unavailable");
-  expect(a.warnings).toHaveLength(1);
+  expect((await a.core.session.beforePrompt(ctx)).sections.contract).toBeUndefined();
+  expect(a.warnings).toEqual([]);
   down = false;
   expect((await a.core.session.beforePrompt(ctx)).sections.contract).toBe("recovered");
-  expect(a.warnings).toHaveLength(1);
+  expect(a.warnings).toEqual([]);
 });
 
 test("disabled context fetches nothing", async () => {
