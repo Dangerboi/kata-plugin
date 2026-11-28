@@ -27,7 +27,7 @@
     "contractSource": {
       "type": "string",
       "title": "Kata contract source",
-      "description": "A file whose text replaces the Kata contract. Applies only with `contract` on. A relative path is read from the session folder. Blank: KATA_CONTRACT_SOURCE, else Kata's built-in contract. A file that does not exist gets one warning and the built-in contract."
+      "description": "A file whose text replaces the Kata contract. Applies only with `contract` on. A relative path is read from the session folder and must stay inside it; use an absolute path otherwise. Blank: KATA_CONTRACT_SOURCE, else Kata's built-in contract. A file that does not exist gets one warning and the built-in contract."
     },
     "kataExecutable": {
       "type": "string",
