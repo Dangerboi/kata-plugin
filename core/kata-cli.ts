@@ -1,4 +1,5 @@
-import { projectOf, type KataIssue, type KataShow } from "./model";
+import type { KataIssue, KataShow } from "./model";
+import { projectOf } from "./refs";
 import type { Exec, ExecResult, PathOps } from "./platform";
 
 // The Kata CLI runner: argument building, one call and its error envelope, and the reads an operation reuses.

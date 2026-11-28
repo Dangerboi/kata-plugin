@@ -1,6 +1,6 @@
 // Generated from core/ref-guard.ts; edit there.
-import { commandContext, commandSegments, foldDir, links, segmentFolders } from "./shell";
-import { projectOf, qualifiedRefs } from "./model";
+import { commandContext, commandSegments, foldDir, foldDirs, isShellTool, links, segmentFolders } from "./shell-lex";
+import { projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 
 // Kata refs resolve only in the local tracker, so a write or commit that puts one into the repository is refused. This module is the
 // pure part: which refs a tool call would add, never ones the text it replaces, or the file it changes, already holds.
@@ -9,7 +9,6 @@ import { projectOf, qualifiedRefs } from "./model";
 // repository content. `old` is the text it replaces; the call's refs are held by that and by what the files already say.
 type Added = { files?: string[]; text: string; old?: string };
 
-const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const asString = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
 const fields = (value: unknown): Record<string, unknown> => value && typeof value === "object" ? value as Record<string, unknown> : {};
 const records = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.map(fields) : [];
@@ -87,7 +86,7 @@ function gitMessages(command: string, cwd: string | undefined): Added[] {
 		if (!context) continue;
 		let at = context.index;
 		if (!/(^|\/)git$/.test(words[at]?.value ?? "")) continue;
-		let place = context.directories.reduce(foldDir, folders[index].dir);
+		let place = foldDirs(folders[index].dir, context.directories);
 		for (at++; at < words.length && words[at].value.startsWith("-"); at += GIT_VALUE_OPTIONS.has(words[at].value) ? 2 : 1) if (words[at].value === "-C" && words[at + 1]) place = foldDir(place, words[at + 1].value);
 		const subcommand = words[at]?.value, options = GIT_MESSAGE_OPTIONS.get(subcommand);
 		if (!options) continue;
@@ -115,7 +114,6 @@ function gitMessages(command: string, cwd: string | undefined): Added[] {
 	return added;
 }
 
-// What a call adds to files. A tool this does not know adds nothing.
 function addedBy(tool: string, input: unknown): Added[] {
 	const call = fields(input), file = asString(call.path) ?? asString(call.file_path) ?? asString(call.notebook_path);
 	const files = file ? [file] : undefined;
@@ -125,6 +123,7 @@ function addedBy(tool: string, input: unknown): Added[] {
 		const added = asString(edit.newText) ?? asString(edit.new_string) ?? asString(edit.newString) ?? asString(edit.new_text) ?? asString(edit.new_str);
 		return added === undefined ? [] : [{ files, text: added, old: asString(edit.oldText) ?? asString(edit.old_string) ?? asString(edit.oldString) ?? asString(edit.old_text) ?? asString(edit.old_str) }];
 	};
+	if (isShellTool(tool)) return typeof call.command === "string" ? gitMessages(call.command, asString(call.cwd) ?? asString(call.workdir)) : [];
 	switch (tool.toLowerCase()) {
 		case "write": return whole(call.content);
 		case "edit": case "multiedit": {
@@ -143,7 +142,6 @@ function addedBy(tool: string, input: unknown): Added[] {
 			const paths = (Array.isArray(call.paths) ? call.paths : [call.paths ?? call.path]).filter((p): p is string => typeof p === "string");
 			return records(call.ops).flatMap(op => typeof op.out === "string" ? [{ files: paths.length ? paths : ["."], text: op.out }] : []);
 		}
-		case "bash": case "shell": return typeof call.command === "string" ? gitMessages(call.command, asString(call.cwd) ?? asString(call.workdir)) : [];
 		default: return [];
 	}
 }
@@ -166,7 +164,7 @@ export interface RefGuardCall {
 // or a known short id on its own (the `namedTasks` boundary).
 function refsIn(body: string, projects: ReadonlySet<string>, shortIds: readonly string[]): string[] {
 	const found = qualifiedRefs(body, projects);
-	for (const id of shortIds) if (new RegExp(`(?<![\\w./#-])${escape(id)}(?![\\w-])`).test(body)) found.push(id);
+	for (const id of shortIds) if (wholeRef(id).test(body)) found.push(id);
 	return found;
 }
 
@@ -176,7 +174,7 @@ export async function offendingRefs(call: RefGuardCall): Promise<string[]> {
 	const adds = addedBy(call.tool, call.input).filter(added => added.text);
 	if (!adds.length) return [];
 	const known = [...await call.known()];
-	const shortIds = [...new Set(known.map(ref => ref.slice(ref.lastIndexOf("#") + 1)))];
+	const shortIds = [...new Set(known.map(shortIdOf))];
 	const projects = new Set(known.filter(ref => ref.includes("#")).map(ref => projectOf(ref)));
 	for (const project of await call.projects?.() ?? []) projects.add(project);
 	if (!shortIds.length && !projects.size) return [];

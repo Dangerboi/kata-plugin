@@ -1,5 +1,6 @@
 import { closeEnv, type Platform } from "./platform";
-import { projectOf, QUALIFIED_REF_ONLY, SHORT_ID_ONLY, type Binding } from "./model";
+import type { Binding } from "./model";
+import { projectOf, QUALIFIED_REF_ONLY, SHORT_ID_ONLY } from "./refs";
 import { ASSIGNMENT, assignedName, commandContext, commandSegments, loneCommand, quote, RESERVED, segmentFolders, type ShellWord } from "./shell-lex";
 
 // Kata invocations inside a bash command, and the rewrite that pins a delegate's to its teammate.

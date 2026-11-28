@@ -174,11 +174,11 @@ test("command -p keeps its default executable search through lead and delegate r
   const dir = mkdtempSync(join(tmpdir(), "kata-command-p-"));
   try {
     writeFileSync(join(dir, "kata"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    for (const shell of new Set(["/bin/bash", Bun.which("bash")].filter((s): s is string => !!s))) {
+    for (const bash of new Set(["/bin/bash", Bun.which("bash")].filter((s): s is string => !!s))) {
       for (const input of ["command -p kata close ab12", "time -p command -p kata close ab12", "if command -p kata close ab12; then :; else exit $?; fi"]) {
         for (const command of [input, shell.withTranscript(input, own), shell.delegate(input, "tm-1", undefined, own)]) {
-          const out = spawnSync([shell, "-c", command], { env: { HOME: dir, PATH: dir }, stdout: "ignore", stderr: "ignore" });
-          expect(out.exitCode, `${shell}: ${command}`).toBe(127);
+          const out = spawnSync([bash, "-c", command], { env: { HOME: dir, PATH: dir }, stdout: "ignore", stderr: "ignore" });
+          expect(out.exitCode, `${bash}: ${command}`).toBe(127);
         }
       }
     }

@@ -86,14 +86,14 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 	return [...children]
 		.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
 		.map(c => {
-			const meta = c.metadata ?? {};
+			const meta = c.metadata ?? {}, phase = meta[META.phase];
 			let status: Status;
 			if (c.status === "closed") status = meta[META.status] === "abandoned" ? "abandoned" : closedTaskStatus(c.closed_reason);
 			else status = openTaskStatus(meta[META.status]);
 			return {
 				ref: qualifiedRef(c, parent),
 				content: c.title,
-				phase: typeof meta[META.phase] === "string" ? meta[META.phase] : "",
+				phase: typeof phase === "string" ? phase : "",
 				revision: c.revision,
 				at: Date.parse(c.created_at),
 				delegated: rule.delegated(c),

@@ -1,7 +1,9 @@
 // Generated from core/kata-cli.ts; edit there.
-import { projectOf, type KataIssue, type KataShow } from "./model";
+import type { KataIssue, KataShow } from "./model";
+import { projectOf } from "./refs";
+import type { Exec, ExecResult, PathOps } from "./platform";
 
-// Running the Kata CLI: every call, its error envelope, and the registered projects it reads refs against.
+// The Kata CLI runner: argument building, one call and its error envelope, and the reads an operation reuses.
 
 // A failed Kata call. Kata's own error envelope (`--json`: {error:{kind,code,
 // hint,message,exit_code,data}}) and its documented exit code are kept so callers
@@ -21,71 +23,6 @@ export class KataError extends Error {
 export const isUnusable = (error: unknown) => error instanceof KataError && error.unusable;
 export const isKataCode = (error: unknown, code: string) => error instanceof KataError && error.code === code;
 
-// The path operations the core uses. A Node host passes node:path (`nodePlatform.path`), so a Windows host keeps its separators
-// and drive letters; a host without Node passes `posixPath` (core/posix-path.ts).
-export interface PathOps {
-	resolve(...segments: string[]): string;
-	join(...segments: string[]): string;
-	basename(path: string): string;
-	dirname(path: string): string;
-}
-
-export type Timers = Pick<Platform, "setTimer" | "clearTimer">;
-
-// Every environment variable the core reads or sets (see `setting` in kata-core.ts); a host asks its own environment for exactly these.
-export const CORE_ENV = ["KATA_REF", "KATA_TEAMMATE", "KATA_AUTHOR", "USER", "KATA_DEFAULT_PROJECT", "KATA_INBOX_USER", "KATA_INBOX_POLL_SECONDS", "KATA_HOME", "KATA_ATTENTION_HOST", "KATA_CLOSE_TRANSCRIPT_ENABLED", "KATA_REF_GUARD", "KATA_CONTRACT_SOURCE"] as const;
-
-// What the core needs from the machine it runs on, so that it imports nothing from Node. A Node host passes node-host.ts's
-// `nodePlatform`; a host without a process environment, timers or a synchronous filesystem supplies what it has.
-export interface Platform {
-	// The environment Kata calls and the shell commands the host runs inherit. `set` exports a value to them (undefined
-	// removes it). A host with no process environment keeps the values and need not pass them on.
-	env: { get(name: (typeof CORE_ENV)[number]): string | undefined; set(name: (typeof CORE_ENV)[number], value: string | undefined): void };
-	cwd(): string;
-	path: PathOps;
-	// The host process Kata's attention hook is told about.
-	pid: number;
-	// Timers for work that must not outlive the host; a Node host unrefs them. `clearTimer` takes what `setTimer` returned.
-	setTimer(fire: () => void, ms: number): unknown;
-	clearTimer(handle: unknown): void;
-	// The canonical path (symlinks resolved), rejecting when nothing exists there (a Node host wraps fs.realpathSync). Required: the core compares workspaces by what they resolve to.
-	realpath(path: string): Promise<string>;
-	// Appends to the debug file.
-	appendFile(file: string, text: string): void;
-	// A file's text, rejecting when it cannot be read (the ref guard compares an edit with what the file holds). Read whole: callers bound the wait.
-	readFile(file: string): Promise<string>;
-	// The user's home folder, where a leading `~` of a path points; absent when the host knows none.
-	home?: string;
-}
-
-// A switch's value as a variable or a setting spells it: `1`/`true`/`on` or `0`/`false`/`off`, any case, trimmed; anything else is unreadable.
-export const switchValue = (value: unknown): boolean | undefined => {
-	if (typeof value === "boolean") return value;
-	if (typeof value !== "string") return undefined;
-	switch (value.trim().toLowerCase()) {
-		case "1": case "true": case "on": return true;
-		case "0": case "false": case "off": return false;
-		default: return undefined;
-	}
-};
-
-// Whether a KATA_REF_GUARD value (or a host option's text) switches the ref guard off: `off` or `0`.
-export const refGuardOff = (value: string | undefined): boolean => ["off", "0"].includes((value ?? "").trim().toLowerCase());
-
-// The sink for errors the plugin survives: a line in `file`, nothing without one. Debugging must never interrupt work.
-export const debugTo = (file: string | undefined, append: Platform["appendFile"]) => (error: unknown) => {
-	if (!file) return;
-	try { append(file, `${new Date().toISOString()} ${String(error)}\n`); } catch { /* Ignored: see above. */ }
-};
-
-// Waits for `promise` at most `ms`: undefined when the time runs out or the promise rejects (the error goes to `onError`).
-// The promise itself is never cancelled.
-export async function waitAtMost<T>(promise: Promise<T>, ms: number, onError: (error: unknown) => void, timers: Timers): Promise<T | undefined> {
-	let timer: unknown;
-	try { return await Promise.race([promise.catch(error => { onError(error); return undefined; }), new Promise<undefined>(resolve => { timer = timers.setTimer(() => resolve(undefined), ms); })]); }
-	finally { timers.clearTimer(timer); }
-}
-
 const MINIMUM = [0, 23, 0];
 
 // Whether a reported Kata version is at least MINIMUM; undefined when it names no release (`dev`, a commit hash).
@@ -99,26 +36,6 @@ function meetsMinimum(version: string): boolean | undefined {
 	return order > 0 || (order === 0 && !match[4]);
 }
 
-// What a `kata close` reads to record the session that made it: the session pair and the switch that turns recording on.
-export const TRANSCRIPT_ENV = ["KATA_TRANSCRIPT_AGENT", "KATA_TRANSCRIPT_SESSION_ID", "KATA_CLOSE_TRANSCRIPT_ENABLED"] as const;
-const [AGENT, SESSION, ENABLED] = TRANSCRIPT_ENV;
-// The environment that makes a close record `sessionId`. The switch stays as the launching environment set it (read from
-// `env`), so `KATA_CLOSE_TRANSCRIPT_ENABLED=false` opts out.
-export function transcriptEnv(env: Pick<Platform["env"], "get">, agent: string, sessionId: string): Record<(typeof TRANSCRIPT_ENV)[number], string> {
-	return { [AGENT]: agent, [SESSION]: sessionId, [ENABLED]: env.get(ENABLED) ?? "true" };
-}
-// The environment a Kata call carries for a close to record the session that made it; undefined for any other call. With
-// no session id (a delegate whose own session is not known yet) recording is switched off: the process carries the lead's
-// pair, which that close must not record.
-export function closeEnv(env: Pick<Platform["env"], "get">, args: readonly string[], agent: string, sessionId: string | undefined): Record<string, string> | undefined {
-	if (args[0] !== "close") return undefined;
-	return sessionId ? transcriptEnv(env, agent, sessionId) : { [ENABLED]: "false" };
-}
-
-export type ExecResult = { code: number; stdout: string; stderr?: string; killed?: boolean };
-// What a detached end checks first, from the issue as attention began: its owner and teammate must still be these.
-export type OwnerGuard = { show: string[]; owner: string; teammate: string };
-export type Exec = (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: any; env?: Record<string, string> }) => Promise<ExecResult>;
 
 type Project = { id: number; name: string };
 
@@ -134,9 +51,6 @@ const writes = ((globalThis as Record<symbol, unknown>)[Symbol.for("kata.plugin.
 // read at. Callbacks and timers that hold the job of an operation may run long after it, so the store serves reads only
 // while its operation runs (`open`).
 type Reads = { open: boolean; seen: Map<string, { writes: number; out: Promise<string> }> };
-// A job queued from inside a batch joins it: it runs after the batch's earlier jobs, in the batch's place in the queue
-// and with its Kata reads. It ends once the batch's function and every job queued inside it have ended.
-export type Batch = { open: boolean; tail: Promise<unknown> };
 // What a Kata call serves, passed explicitly down every call chain that started in it; nothing is ambient.
 export interface Job {
 	// The context of the host event whose call this is, handed to `exec`: another identity's event may move the core's latest
@@ -144,8 +58,6 @@ export interface Job {
 	readonly ctx?: any;
 	// The operation the call belongs to and reuses reads in. Absent (an event handler, a timer, a poll): every read reaches Kata.
 	readonly reads?: Reads;
-	// The batch a job queued from this one joins (see the core's `serial`).
-	readonly batch?: Batch;
 }
 // A call made by code that no operation or todo call started.
 export const NO_JOB: Job = {};

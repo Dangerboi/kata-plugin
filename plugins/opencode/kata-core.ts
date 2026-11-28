@@ -3,15 +3,18 @@ import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent } f
 import { countInbox, createInboxFollower, escapeMarkup, inboxRequests, knownProjectHead, trustedInbox, type InboxCounts, type InboxFollower, type LiveInbox } from "./inbox";
 import { createDelegates, FINAL, heldByDelegate as heldBy, isUntracked, nameOf, Refusal, teammateFor, type DelegateAssignment, type DelegateStore, type Refused, type Reservation, type SavedDelegate } from "./delegates";
 import { createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot } from "./settlement";
-import { createKata, debugTo, type CORE_ENV, isKataCode, refGuardOff, isUnusable, KataError, NO_JOB, waitAtMost, type Batch, type Exec, type Job, type OwnerGuard, type PathOps, type Platform, type Timers } from "./kata-cli";
+import { createKata, isKataCode, isUnusable, KataError, NO_JOB, type Job } from "./kata-cli";
+import { debugTo, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
-import { callRefs, kataCommands, loneCommand, quote, quoteIfNeeded, shellOptions } from "./shell";
-import { CLAIM_EXPIRED, closedTaskStatus, digest, FULL_ID_REF, hasLabel, hasRef, heldBySession, heldMessage, itemTicket, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, projectOf, proofProblem, QUALIFIED_REF_ONLY, qualifiedRef, SESSION_KEY, SHORT_ID_ONLY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type ToolWording, type Who } from "./model";
-import { diffNativeList, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./todo-list";
+import { kataShell, type KataCall } from "./shell";
+import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
+import { assignmentText, CLAIM_EXPIRED, CLOSE_EVIDENCE_FLAGS, closedTaskStatus, digest, EVIDENCE_FORMS, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, META, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, proofProblem, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type ToolWording, type Who } from "./model";
+import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY } from "./refs";
+import { diffNativeList, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 
 // What omp's own todo list holds, as `todo.mirror` takes it.
-export type { NativePhase, NativeStatus } from "./todo-list";
+export type { NativePhase, NativeStatus } from "./native-mirror";
 
 // Canonical shared source. scripts/vendor-core.ts copies it, and the core modules it imports, into each self-contained
 // plugin; host adapters own their event/schema/identity APIs.
@@ -66,6 +69,11 @@ interface CoreHost {
 	// Absent: the inbox is read once per turn.
 	liveInbox?: LiveInbox;
 }
+// A job queued from inside a batch joins it: it runs after the batch's earlier jobs, in the batch's place in the queue
+// and with its Kata reads. It ends once the batch's function and every job queued inside it have ended.
+type Batch = { open: boolean; tail: Promise<unknown> };
+type QueuedJob = Job & { readonly batch?: Batch };
+
 interface CoreOptions {
 	namespace: string;
 	executable: string;
@@ -81,9 +89,9 @@ interface CoreOptions {
 	widget?: ((line: string, view: PlanView, ctx: any) => unknown);
 	// false: the core never starts a pending task on its own after a change (OpenCode's todowrite list says what is in progress).
 	autoStart?: boolean;
-	// Where the settings a host keeps per session live (KATA_REF, KATA_TEAMMATE, KATA_AUTHOR, KATA_DEFAULT_PROJECT, KATA_INBOX_USER, USER): asked first, then the platform environment.
-	// A host that serves several sessions from one process cannot hold them in the process environment.
-	env?(name: string): string | undefined;
+	// The host's own lookup of the settings it keeps per session or takes from its options (the `CORE_SETTINGS` variables, KATA_INBOX_USER, USER): asked first, then the platform environment.
+	// A host that serves several sessions from one process cannot hold them in the process environment. A switch is answered as `on` or `off`.
+	env?(name: CoreEnvName): string | undefined;
 	// "shutdown": the automatic parent closes only when the lead's session ends (shutdown without `continues`/`forking`), never in a turn's settle or a drain. Default "drain".
 	closeParent?: "drain" | "shutdown";
 	// How the host's todo tool is named and used, for the advice in the core's messages. Default: the `todo` tool's, or omp's own tool's (NATIVE_WORDING) when `native`.
@@ -214,7 +222,7 @@ const CLAIM_DROP_MARGIN_MS = 15_000;
 // and how a call is repeated.
 export const RULES = {
 	summary: "Track multi-step work as a todo list stored in Kata.",
-	evidence: "commit:<sha>, test:<cmd>, pr:<url> (a merged PR only), reviewed-paths:<path>",
+	evidence: EVIDENCE_FORMS,
 	ticketItem: "An item that works an existing ticket starts with its qualified ref: `<project>#<short_id>: <action>`",
 	ticketError: "A ref that does not resolve, or a closed ticket, is an error.",
 	// `named`: how the host's agent can name the plan parent (a `ref`, KATA_REF, `/todo ref`). `host`: whether its agent's own `kata claim` reaches the plugin (`feedsClaims`).
@@ -233,7 +241,7 @@ export const RULES = {
 
 const OPEN_PR_BLOCK = RULES.openPr("block the task instead of marking it done");
 
-// The todo tool's ops and parameter descriptions; each host builds its schema from them.
+// The todo tool's ops and parameter descriptions, and its input schema.
 export const TODO_OPS = ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "view"] as const;
 // The subcommands `/todo` accepts after the bare form (the op names are `TODO_OPS`).
 export const TODO_COMMANDS = ["start", "done", "drop", "rm", "append", "block", "unblock", "takeover"] as const;
@@ -242,6 +250,7 @@ export const NATIVE_TODO_COMMANDS = ["takeover", "ref"] as const;
 export const TODO_PARAMS = {
 	list: "phases for init",
 	task: "verbatim task content or Kata ref",
+	phase: "append: phase the items go to (default \"Tasks\"); done/drop/rm/takeover without task: every task of this phase",
 	items: "tasks for flat init or append",
 	reason: "blocker note for block",
 	ref: "existing Kata issue this plan serves (init)",
@@ -250,6 +259,31 @@ export const TODO_PARAMS = {
 	message: `done: what changed and how it was verified (${PROOF_MIN}+ characters); drop/rm: reason; init without ref: title for the automatic parent`,
 	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
+
+const strings = (description?: string) => ({ type: "array", items: { type: "string" }, ...(description ? { description } : {}) });
+/** The `todo` tool's input as one JSON Schema object; every host that takes ops passes it on as it is. */
+export const TODO_SCHEMA = {
+	type: "object",
+	properties: {
+		op: { type: "string", enum: [...TODO_OPS] },
+		list: {
+			type: "array",
+			description: TODO_PARAMS.list,
+			items: { type: "object", properties: { phase: { type: "string" }, items: { ...strings(), minItems: 1 } }, required: ["phase", "items"] },
+		},
+		task: { type: "string", description: TODO_PARAMS.task },
+		phase: { type: "string", description: TODO_PARAMS.phase },
+		items: strings(TODO_PARAMS.items),
+		reason: { type: "string", description: TODO_PARAMS.reason },
+		ref: { type: "string", description: TODO_PARAMS.ref },
+		replace: { type: "boolean", description: TODO_PARAMS.replace },
+		takeover: { type: "boolean", description: TODO_PARAMS.takeover },
+		message: { type: "string", description: TODO_PARAMS.message },
+		evidence: strings(TODO_PARAMS.evidence),
+	},
+	required: ["op"],
+};
+export const TODO_COMMAND_DESCRIPTION = "View or update the Kata plan: start, done, drop, rm, append, block, unblock";
 
 export const DESCRIPTION = `${RULES.summary} Tasks are identified by verbatim content (or Kata ref), NEVER generated IDs. Unique, stable task/phase names; lost text: view, NEVER guess.
 Before work, init for 3+ steps, requested task sets, or new instructions. MUST list EVERY user item separately; NEVER omit or remember leftovers.
@@ -270,7 +304,7 @@ Kata specifics:
 - drop and rm close those tasks as wontfix (Kata never deletes). Automatic session parents close from their children’s Kata-recorded evidence once all work has settled. Explicit/claimed parents remain yours to close. Folders with no Kata project use KATA_DEFAULT_PROJECT (labeled with the repo) or register their inferred project; the plan is session-local only while Kata is unreachable and replays when it returns.`;
 
 // The command that closes a Kata issue with its evidence, as the model reads it.
-const closeCommand = (ref: string) => `kata close ${ref} --done --message '<what changed and how it was verified, ${PROOF_MIN}+ characters>' --test '<command>' (or --commit, --reviewed, or --pr for a merged PR only)`;
+const closeCommand = (ref: string) => `kata close ${ref} --done --message '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${CLOSE_EVIDENCE_FLAGS}`;
 
 // The prompt section of a host whose own todo list is mirrored into Kata: the rules `todo.guard` enforces, so the model meets them before a refusal.
 const NATIVE_TODO_RULES = [
@@ -287,7 +321,7 @@ const NATIVE_TODO_RULES = [
 
 function delegateContext(executable: string, name: string, ref: string, teammate: string, binding: Binding, inbox?: string): string {
 	const command = `${quote(executable)} --workspace ${quote(binding.workspace)} --project ${quote(projectOf(binding.parent))} --teammate ${quote(teammate)}`;
-	return `You are subagent ${name}. Your Kata issue is ${ref}; your teammate is ${teammate}. Keep the existing actor and use this issue instead of inherited KATA_REF. Track attention on your own issue. Before you finish, whatever the outcome, YOU must comment on your issue what you did, since other subagents may work it before or after you: ${command} comment ${quote(ref)} --body-stdin <<'EOF'\n<what you changed, how you verified it, and what remains, in a few sentences>\nEOF\nWhen verified, YOU must then run: ${command} close ${quote(ref)} --done --message '<describe this task and its verification in at least ${PROOF_MIN} characters>' --evidence '<typed evidence for your actual verification>'. Exception: if your task text tells you not to close issues, or to leave this issue open, do not close it; the lead closes it after its own checks. If unfinished, leave it open; your comment says what remains. ${RULES.openPr("leave your issue open and say so in your comment")}${inboxLine(inbox)}`;
+	return `You are subagent ${name}. ${assignmentText(ref, teammate)} Keep the existing actor and use this issue instead of inherited KATA_REF. Track attention on your own issue. Before you finish, whatever the outcome, YOU must comment on your issue what you did, since other subagents may work it before or after you: ${command} comment ${quote(ref)} --body-stdin <<'EOF'\n<what you changed, how you verified it, and what remains, in a few sentences>\nEOF\nWhen verified, YOU must then run: ${command} close ${quote(ref)} --done --message '<describe this task and its verification in at least ${PROOF_MIN} characters>' --evidence '<typed evidence for your actual verification>'. Exception: if your task text tells you not to close issues, or to leave this issue open, do not close it; the lead closes it after its own checks. If unfinished, leave it open; your comment says what remains. ${RULES.openPr("leave your issue open and say so in your comment")}${inboxLine(inbox)}`;
 }
 
 const inboxLine = (address?: string) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
@@ -420,7 +454,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const WIDGET = `${namespace}-kata`;
 	const MAX_REMINDERS = 3;
 	const main = (ctx: HostContext | undefined) => host.isMain?.(ctx) ?? true;
-	const setting = (name: (typeof CORE_ENV)[number]) => options.env?.(name) ?? platform.env.get(name);
+	const setting = (name: CoreEnvName) => options.env?.(name) ?? platform.env.get(name);
+	const refGuardOn = () => switchValue(setting("KATA_REF_GUARD")) !== false;
 	// A leading `~/` is expanded here: omp's stored setting reaches no shell. A relative value stays relative, for Kata to resolve against the folder.
 	const contractSourceSetting = () => { const value = setting("KATA_CONTRACT_SOURCE")?.trim(); return value ? home(value) : undefined; };
 	const sid = (ctx: HostContext | undefined): string | undefined => ctx?.sessionManager?.getSessionId?.();
@@ -544,7 +579,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// of the code that queues this one. It lends its context, and when it is a batch's job that is still open, this one joins
 	// the batch: it runs after the batch's earlier jobs, in the batch's place in the queue and with its Kata reads. A job that
 	// holds the batch's job after the batch ended (a timer, a callback) queues as usual.
-	function serial<T>(fn: (job: Job) => Promise<T>, within: Job = NO_JOB): Promise<T> {
+	function serial<T>(fn: (job: Job) => Promise<T>, within: QueuedJob = NO_JOB): Promise<T> {
 		const joined = within.batch?.open ? within.batch : undefined;
 		const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => kata.operation({ ctx: within.ctx }, fn));
 		const settled = run.catch(() => undefined);
@@ -554,7 +589,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// One job that keeps its place in the queue while `fn` queues further jobs, through the job it is given (see todo.batch). It
 	// ends once `fn` and every job queued inside it have ended: one nothing waited for (a bind's background restore) still
 	// belongs to it.
-	function batch<T>(ctx: HostContext, fn: (job: Job) => Promise<T>): Promise<T> {
+	function batch<T>(ctx: HostContext, fn: (job: QueuedJob) => Promise<T>): Promise<T> {
 		return serial(async job => {
 			const own: Batch = { open: true, tail: Promise.resolve() };
 			try { return await fn({ ...job, batch: own }); }
@@ -620,7 +655,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			issue = (await kata.show(job, ref, cwd)).issue;
 			if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || issue.owner !== currentActor) throw new Error(`Kata issue ${ref} is no longer owned by ${currentActor}; no work metadata was written.`);
 			if (teammate && !teammateOf(issue)) {
-				await kata.run(job, ["meta", "set", ref, "teammate", teammate, "--if-absent", "--if-match", String(issue.revision)], cwd);
+				await kata.run(job, ["meta", "set", ref, META.teammate, teammate, "--if-absent", "--if-match", String(issue.revision)], cwd);
 				issue = (await kata.show(job, ref, cwd)).issue;
 			}
 		}
@@ -675,8 +710,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// `ok`, and the sweep's message dropped if that is what the issue says.
 	async function clearExpiryFlag(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue> {
-		issue = await work(job, ref, "work.attention", "ok", cwd, issue);
-		return issue.metadata?.["work.attention_msg"] === CLAIM_EXPIRED ? work(job, ref, "work.attention_msg", undefined, cwd, issue) : issue;
+		issue = await work(job, ref, META.attention, "ok", cwd, issue);
+		return issue.metadata?.[META.attentionMsg] === CLAIM_EXPIRED ? work(job, ref, META.attentionMsg, undefined, cwd, issue) : issue;
 	}
 
 	// Keep the validated decision through each conditional write. Any intervening
@@ -723,7 +758,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// A lead's plan tasks: the children with a phase that were not removed. A task is delegated when a delegate of another
 	// teammate holds it, and held by a session that started it and is none of this session's lineage.
-	const planTasks = (children: KataIssue[], parent: string) => tasksOf(children.filter(c => typeof c?.metadata?.["todo.phase"] === "string" && c.metadata["todo.removed"] !== true), parent, {
+	const planTasks = (children: KataIssue[], parent: string) => tasksOf(children.filter(c => typeof c?.metadata?.[META.phase] === "string" && c.metadata[META.removed] !== true), parent, {
 		delegated: c => heldByDelegate(c.metadata) && teammateOf(c) !== ownTeammate(),
 		holder: c => heldBySession(c, ownSessions),
 	});
@@ -902,7 +937,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// Creation records session identity before the guarded claim can finish.
 		const here = await canonicalPath(platform, cwd, cwd), candidates = [];
 		for (const issue of list) {
-			if ((issue.metadata?.[keys.auto] === true || issue.metadata?.[keys.auto] === undefined) && issue.metadata?.[keys.session] === id && await canonicalPath(platform, issue.metadata?.[keys.workspace] || ".", cwd) === here) candidates.push(issue);
+			if (isAutomaticParent(namespace, issue, id, true) && await canonicalPath(platform, issue.metadata?.[keys.workspace] || ".", cwd) === here) candidates.push(issue);
 		}
 		if (candidates.length === 1) return { parent: candidates[0].qualified_id, workspace: candidates[0].metadata[keys.workspace], sessionId: id, auto: true, label: where.label };
 	}
@@ -994,9 +1029,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				});
 			if (shown) {
 				const { qualified, issue } = shown;
-				const marker = issue.metadata?.[keys.auto];
 				const owner = saved?.auto && typeof saved.sessionId === "string" && saved.sessionId !== id ? saved.sessionId : id;
-				const auto = !isExplicitParent(choice) && saved?.auto !== false && (marker === true || (saved?.auto === true && marker === undefined)) && issue.metadata?.[keys.session] === owner;
+				const auto = !isExplicitParent(choice) && isAutomaticParent(namespace, issue, owner, saved?.auto);
 				setParent({ parent: qualified, workspace, sessionId: owner, auto, label: saved?.label });
 				// An explicit parent loses its claim expiry for the session, as `adopt` does, though bind does not adopt it. A drop that
 				// fails leaves the claim to Kata's sweep and must not fail the bind.
@@ -1069,7 +1103,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		const event = out?.event ?? out?.original_event;
 		if (typeof out?.issue?.short_id !== "string" || !event?.project_name) throw new Error("kata create returned no issue identity");
-		return { ref: `${event.project_name}#${out.issue.short_id}`, issue: out.issue };
+		return { ref: qualify(out.issue.short_id, event.project_name), issue: out.issue };
 	}
 
 	// Reopens a closed issue and checks it again at the revision the reopen leaves, so any other change in between refuses.
@@ -1082,16 +1116,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	async function create(job: Job, phase: string, content: string, cwd: string): Promise<void> {
 		const created = await keyedCreate(job, `${namespace}-kata:${digest(plan.parent!, phase, content)}`, [
 			"--parent", plan.parent!, "--project", projectOf(plan.parent!), "--body", `Todo task in phase "${phase}".`,
-			"--meta", `todo.phase=${phase}`, "--meta", "todo.status=pending", ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
+			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
 			...(plan.label ? ["--label", plan.label] : []), "--", content,
 		], cwd);
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
 		// Replays may restore removed work, but never another writer's task.
-		if (issue.status === "closed" || issue.metadata?.["todo.removed"] === true) {
+		if (issue.status === "closed" || issue.metadata?.[META.removed] === true) {
 			let decision = await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: issue.revision });
-			if (decision.status === "closed") decision = await work(job, ref, "todo.status", "pending", cwd, await reopen(job, ref, cwd, decision, "check"));
-			await work(job, ref, "todo.removed", undefined, cwd, decision);
+			if (decision.status === "closed") decision = await work(job, ref, META.status, "pending", cwd, await reopen(job, ref, cwd, decision, "check"));
+			await work(job, ref, META.removed, undefined, cwd, decision);
 		}
 	}
 
@@ -1101,14 +1135,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (session && !task.ticket && WORKING.has(to)) decision = await work(job, ref, SESSION_KEY, session, cwd, decision);
 		if (to === "blocked") {
 			const reason = change.reason || "Blocked in the todo plan.";
-			decision = await work(job, ref, "work.attention", "stuck", cwd, decision);
-			decision = await work(job, ref, "work.attention_msg", reason, cwd, decision);
+			decision = await work(job, ref, META.attention, "stuck", cwd, decision);
+			decision = await work(job, ref, META.attentionMsg, reason, cwd, decision);
 			task.blocker = reason;
 		} else if (to === "in_progress" || from === "blocked") {
-			decision = await work(job, ref, "work.attention", "ok", cwd, decision);
-			decision = await work(job, ref, "work.attention_msg", undefined, cwd, decision);
+			decision = await work(job, ref, META.attention, "ok", cwd, decision);
+			decision = await work(job, ref, META.attentionMsg, undefined, cwd, decision);
 		}
-		return work(job, ref, "todo.status", to, cwd, decision);
+		return work(job, ref, META.status, to, cwd, decision);
 	}
 
 	async function transition(job: Job, task: Task, to: Status, change: Change, cwd: string, validated?: KataIssue): Promise<void> {
@@ -1148,7 +1182,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				for (const e of change.evidence!) args.push("--evidence", e);
 				task.revision = decision.revision;
 				await closeTask(job, args, task, to, change, cwd);
-				decision = await work(job, ref, "todo.status", "completed", cwd, { ...decision, status: "closed", revision: decision.revision + 1 });
+				decision = await work(job, ref, META.status, "completed", cwd, { ...decision, status: "closed", revision: decision.revision + 1 });
 				// Kata accepted the close with evidence; an earlier review request is settled.
 				if (task.review) { await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: decision.revision }); await kata.run(job, ["label", "rm", ref, "needs-review"], cwd); task.review = false; }
 				break;
@@ -1156,7 +1190,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			case "abandoned":
 				task.revision = decision.revision;
 				await closeTask(job, ["close", ref, "--wontfix", "--if-match", String(decision.revision), "--message", wontfix("Dropped", task, change)], task, to, change, cwd);
-				decision = await work(job, ref, "todo.status", "abandoned", cwd, { ...decision, status: "closed", revision: decision.revision + 1 });
+				decision = await work(job, ref, META.status, "abandoned", cwd, { ...decision, status: "closed", revision: decision.revision + 1 });
 				break;
 		}
 		task.revision = decision.revision;
@@ -1266,8 +1300,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const args = ["close", ticket, "--done", "--if-match", String(decision.revision), "--idempotency-key", request.key, "--message", request.message];
 		for (const e of request.evidence) args.push("--evidence", e);
 		await kata.run(job, args, request.cwd);
-		if (decision.metadata?.["todo.status"] !== undefined) {
-			await owned(job, ticket, request.cwd, { mayClaim: "check", allowClosed: true, who: TICKET }).then(closed => work(job, ticket, "todo.status", "completed", request.cwd, closed)).catch(debug);
+		if (decision.metadata?.[META.status] !== undefined) {
+			await owned(job, ticket, request.cwd, { mayClaim: "check", allowClosed: true, who: TICKET }).then(closed => work(job, ticket, META.status, "completed", request.cwd, closed)).catch(debug);
 		}
 	}
 
@@ -1294,7 +1328,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			await transition(job, task, "abandoned", { ...change, remove: true }, cwd);
 		}
 		const decision = await owned(job, task.ref, cwd, { mayClaim: "check", allowClosed: true, revision: task.revision });
-		await work(job, task.ref, "todo.removed", true, cwd, decision);
+		await work(job, task.ref, META.removed, true, cwd, decision);
 		settlement.cancelTaskClose(task.ref);
 	}
 
@@ -1376,7 +1410,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// made for its lead and leaves the lead's work.* alone (`attention: false`).
 	async function markAutomaticParent(job: Job, ref: string, cwd: string, decision: KataIssue, attention = true): Promise<void> {
 		if (decision.metadata?.[keys.auto] === undefined) decision = await work(job, ref, keys.auto, true, cwd, decision);
-		if (attention && decision.metadata?.["work.attention"] === undefined) await work(job, ref, "work.attention", "ok", cwd, decision);
+		if (attention && decision.metadata?.[META.attention] === undefined) await work(job, ref, META.attention, "ok", cwd, decision);
 	}
 
 	async function ensureParent(job: Job, params: any, ctx: HostContext): Promise<string | undefined> {
@@ -1684,8 +1718,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (!plan.local) {
 					for (const child of children) {
 						const ref = qualifiedRef(child, plan.parent!);
-						if (child.metadata?.["todo.phase"] === phase && items.includes(child.title) &&
-							(child.status === "closed" || child.metadata?.["todo.removed"] === true)) {
+						if (child.metadata?.[META.phase] === phase && items.includes(child.title) &&
+							(child.status === "closed" || child.metadata?.[META.removed] === true)) {
 							await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: child.revision });
 						}
 					}
@@ -2187,47 +2221,43 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		return plan.parent && await canonicalPath(platform, plan.workspace, plan.workspace) === await canonicalPath(platform, origin, origin) ? projectOf(plan.parent) : undefined;
 	}
-	// The workspace folder a Kata call acts on (its folder, the directories its prefix command sets, and `--workspace`), or undefined when a `cd` left the folder unknown.
-	function invocationFolder(invocation: ReturnType<typeof kataCommands>[number], cwd: string): string | undefined {
-		if (invocation.dir === null) return undefined;
-		return path.resolve(home(invocation.dir || cwd), ...invocation.directories.map(home), home(shellOptions(invocation.words).value("--workspace") || "."));
-	}
-	async function invocationProject(invocation: ReturnType<typeof kataCommands>[number], cwd: string): Promise<string | undefined> {
-		const folder = invocationFolder(invocation, cwd);
-		return shellOptions(invocation.words).value("--project") || (folder === undefined ? undefined : workspaceProject(folder));
+	const shell = kataShell({ basename: file => path.basename(file), executable: options.executable, vars: options.executableVars });
+	// The workspace folder a Kata call acts on, or undefined when a `cd` left the folder unknown.
+	const callFolder = (call: KataCall) => call.folder && path.resolve(...call.folder.map(home));
+	async function callProject(call: KataCall): Promise<string | undefined> {
+		const folder = callFolder(call);
+		return call.project || (folder === undefined ? undefined : workspaceProject(folder));
 	}
 	async function learnCall(ctx: HostContext, call: { tool: string; input: unknown }): Promise<void> {
 		const input = call.input as { command?: unknown; cwd?: string; workdir?: string } | undefined;
-		if (!main(ctx) || !/^(bash|shell)$/i.test(call.tool) || typeof input?.command !== "string") return;
+		if (!main(ctx) || !isShellTool(call.tool) || typeof input?.command !== "string") return;
 		const cwd = input.cwd || input.workdir || ctx.cwd;
-		for (const invocation of kataCommands(path, input.command, options.executable, options.executableVars, cwd)) {
-			const refs = callRefs(invocation.words), project = await invocationProject(invocation, cwd);
+		for (const found of shell.call(input.command, cwd).calls) {
+			const project = await callProject(found);
 			if (project) learnedProjects.add(project);
-			for (const ref of refs) learned.add(ref.includes("#") || !project ? ref : `${project}#${ref}`);
+			for (const ref of found.refs) learned.add(qualify(ref, project));
 		}
 	}
 	async function learn(ctx: HostContext, event: { toolName: string; input?: any; content?: unknown; isError?: boolean; details?: any }): Promise<void> {
 		if (event.isError || (event.details?.exitCode !== undefined && event.details.exitCode !== 0)) return;
-		if (!main(ctx) || event.toolName !== "bash" || typeof event.input?.command !== "string") return;
-		const command: string = event.input.command;
-		if (!loneCommand(command)) return;
+		if (!main(ctx) || !isShellTool(event.toolName) || typeof event.input?.command !== "string") return;
 		const cwd = event.input.cwd || event.input.workdir || ctx.cwd;
-		const invocations = kataCommands(path, command, options.executable, options.executableVars, cwd);
-		if (invocations.length !== 1) return;
-		const invocation = invocations[0], kind = shellOptions(invocation.words).args[0];
-		if (!["show", "create", "next", "claim", "list", "search"].includes(kind)) return;
+		const { calls, lone } = shell.call(event.input.command, cwd);
+		if (!lone || calls.length !== 1) return;
+		const [found] = calls, kind = found.kind;
+		if (!kind || !["show", "create", "next", "claim", "list", "search"].includes(kind)) return;
 		const output = outputRefs(textOf(event.content));
 		if (kind === "list" || kind === "search") { for (const ref of output.refs) learnedProjects.add(projectOf(ref)); return; }
-		const project = await invocationProject(invocation, cwd);
-		for (const ref of output.lines) learned.add(ref.includes("#") || !project ? ref : `${project}#${ref}`);
+		const project = await callProject(found);
+		for (const ref of output.lines) learned.add(qualify(ref, project));
 		// Only the issue the command prints is this session's work; every other ref in its text (links, children, parent, prose) teaches its project.
 		for (const ref of output.refs) learnedProjects.add(projectOf(ref));
 	}
 	// Called before a tool runs: the text that refuses a call that would put a Kata ref into the repository, or undefined to let it run. It
-	// never rejects: an error, a slow check or an off switch (KATA_REF_GUARD=off or 0) lets the call through. `also`: refs a host knows that
+	// never rejects: an error, a slow check or an off switch (KATA_REF_GUARD=off, 0 or false) lets the call through. `also`: refs a host knows that
 	// this core does not (a delegate on another thread asks its lead); called once, inside the bound, and only for a call that adds text.
 	function refGuard(ctx: HostContext, call: { tool: string; input: unknown }, also: MoreRefs = () => undefined): Promise<string | undefined> {
-		if (refGuardOff(setting("KATA_REF_GUARD"))) return Promise.resolve(undefined);
+		if (!refGuardOn()) return Promise.resolve(undefined);
 		return bounded((async () => {
 			const cwd = ctx.cwd ?? platform.cwd();
 			await learnCall(ctx, call);
@@ -2292,7 +2322,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const supported: Record<"" | (typeof TODO_COMMANDS)[number], any> = {
 			"": { op: "view" },
 			start: { op: "start", task: arg },
-			done: { op: "done", task: arg, message: `Marked done by ${user} through /todo in ${namespace}; the user attests the work is complete.`, evidence: [`external:${user}`] },
+			done: { op: "done", task: arg, message: `Marked done by ${user} through /todo in ${namespace}; the user attests the work is complete.`, evidence: [evidenceValue("external", user)] },
 			drop: { op: "drop", task: arg, message: `dropped by ${user} through /todo` },
 			rm: { op: "rm", task: arg, message: `removed by ${user} through /todo` },
 			append: { op: "append", items: arg ? [arg] : [] },
@@ -2310,27 +2340,27 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	async function observeToolResult(event: any, ctx: HostContext) {
 		progressed = true;
-		if (!main(ctx) || event.toolName !== "bash" || event.isError || (event.details?.exitCode !== undefined && event.details.exitCode !== 0)) return;
+		if (!main(ctx) || !isShellTool(event.toolName) || event.isError || (event.details?.exitCode !== undefined && event.details.exitCode !== 0)) return;
 		const command = event.input?.command;
 		if (typeof command !== "string") return;
 		const cwd = event.input.cwd || event.input.workdir || ctx.cwd;
-		for (const invocation of kataCommands(path, command, options.executable, options.executableVars, cwd)) {
-			const parsed = shellOptions(invocation.words), args = parsed.args;
-			let ref = args[0] === "claim" ? args[1] : args[0] === "meta" && args[1] === "set" && args[3] === "work.attention" && args[4] === "ok" ? args[2] : undefined;
-			if (!ref || parsed.options.has("--as")) continue;
+		for (const found of shell.call(command, cwd).calls) {
+			if (!found.target || found.as) continue;
+			let ref = found.target;
+			const claiming = found.kind === "claim";
 			// Only a bare id, which Kata resolves in a folder, and the adoption below need to know the folder; a qualified claim counts wherever it ran.
-			const workspace = invocationFolder(invocation, cwd);
-			if (!ref.includes("#") && parsed.value("--project")) ref = `${parsed.value("--project")}#${ref}`;
+			const workspace = callFolder(found);
+			ref = qualify(ref, found.project);
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the
 			// plan's project when the workspace is its own) and replaced by the ref Kata resolves it to, in the background: the hook never waits.
-			if (args[0] === "claim" && QUALIFIED_REF_ONLY.test(ref)) claimed.add(ref);
-			else if (workspace && args[0] === "claim" && SHORT_ID_ONLY.test(ref)) {
+			if (claiming && QUALIFIED_REF_ONLY.test(ref)) claimed.add(ref);
+			else if (workspace && claiming && SHORT_ID_ONLY.test(ref)) {
 				const bare = ref, session = currentId;
-				claimed.add(plan.parent && plan.workspace === workspace ? `${projectOf(plan.parent)}#${bare}` : bare);
+				claimed.add(qualify(bare, plan.parent && plan.workspace === workspace ? projectOf(plan.parent) : undefined));
 				void serial(job => kata.pin(job, bare, workspace)).then(pinned => { if (currentId === session) { claimed.delete(bare); claimed.add(pinned); } }).catch(debug);
 			}
-			if (!workspace || !invocation.proven || (!QUALIFIED_REF_ONLY.test(ref) && !SHORT_ID_ONLY.test(ref))) continue;
-			const target = ref, claiming = args[0] === "claim";
+			if (!workspace || !found.proven || (!QUALIFIED_REF_ONLY.test(ref) && !SHORT_ID_ONLY.test(ref))) continue;
+			const target = ref;
 			await bounded(serial(async job => {
 				const inPlan = plan.tasks.some(t => hasRef(t.ref, target) || (t.ticket !== undefined && hasRef(t.ticket, target)));
 				const configuredParent = !!configuredRef() && namesPlanParent(plan.parent, aliases, target);
@@ -2605,7 +2635,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		startingRef(session, parent, 1);
 		try {
 			const parentIssue = await owned(job, parent, plan.workspace);
-			const flag = parentIssue.metadata?.["work.attention"];
+			const flag = parentIssue.metadata?.[META.attention];
 			// Kata's start clears its own claim-expiry flag, so that state is no flag to leave alone.
 			if (flag === "stuck" || (flag === "needs-human" && !sweepMarked(parentIssue))) return "skipped";
 			// Recorded first: a start that times out after Kata wrote ok must still be ended.
@@ -2793,7 +2823,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			actor: identity.who, actorError: identity.error, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
 			contractError: opts.context === false || contract ? undefined : reads?.contractError, contractSource: opts.context === false ? undefined : contractSource,
-			settings: { executable: options.executable, refGuard: !refGuardOff(setting("KATA_REF_GUARD")), liveInbox: !!host.liveInbox, debug: !!options.debugFile, contractSource } };
+			settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!options.debugFile, contractSource } };
 	}
 
 	const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: path.resolve(currentCtx?.cwd ?? platform.cwd()), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);

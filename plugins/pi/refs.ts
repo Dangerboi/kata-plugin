@@ -1,0 +1,36 @@
+// Generated from core/refs.ts; edit there.
+// Kata's ref grammar: qualified refs, short ids, and the helpers every core module reads them with.
+
+// One character of a Kata id: lowercase Crockford base32 (no i, l, o, u).
+const ID_CHAR = "[0-9a-hjkmnp-tv-z]";
+// Kata's qualified ref `<project>#<short_id>`. A short_id is 4 to 26 id
+// characters; a project name is one token of word characters, dots and
+// dashes (Kata allows more, but a token that can be told apart in prose
+// needs no spaces). The source is anchored by lookarounds only, so the one
+// source parses a strict prefix (`itemTicket`) and scans text for
+// whole-token refs (`qualifiedRefs`).
+export const QUALIFIED_REF = `(?<![\\w./#-])[A-Za-z0-9_][\\w.-]*#${ID_CHAR}{4,26}(?![\\w-])`;
+export const QUALIFIED_REF_ONLY = new RegExp(`^${QUALIFIED_REF}$`, "i");
+// An issue's short id on its own; a shell word that holds `$` or a glob is no ref.
+export const SHORT_ID_ONLY = new RegExp(`^${ID_CHAR}{4,26}$`, "i");
+// A ref that ends in an issue's full 26-character id, bare or after a project: a plan task's ref carries the short id, so Kata resolves this one.
+export const FULL_ID_REF = new RegExp(`(?:^|#)${ID_CHAR}{26}$`, "i");
+
+export const projectOf = (ref: string) => ref.split("#")[0];
+export const shortIdOf = (ref: string) => ref.slice(ref.lastIndexOf("#") + 1);
+// `ref` with `project` in front when it is a bare short id and a project is known.
+export const qualify = (ref: string, project?: string) => ref.includes("#") || !project ? ref : `${project}#${ref}`;
+export const qualifiedRef = (issue: { qualified_id?: string; short_id: string }, parent: string) => issue.qualified_id || qualify(issue.short_id, projectOf(parent));
+
+export const hasRef = (ref: string, target: string) => ref === target || shortIdOf(ref) === target;
+
+export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// `id` as a whole token: not inside a longer word, path, ref or hashline tag.
+export const wholeRef = (id: string, flags?: string) => new RegExp(`(?<![\\w./#-])${escapeRegExp(id)}(?![\\w-])`, flags);
+
+// Distinct qualified refs in order of appearance. Prose holds look-alikes
+// (`README.md#tasks`), so with `projects` only refs of those projects count.
+export function qualifiedRefs(text: string, projects?: ReadonlySet<string>): string[] {
+	const refs = [...new Set([...text.matchAll(new RegExp(QUALIFIED_REF, "g"))].map(match => match[0]))];
+	return projects ? refs.filter(ref => projects.has(projectOf(ref))) : refs;
+}

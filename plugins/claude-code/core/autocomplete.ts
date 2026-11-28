@@ -1,5 +1,6 @@
 // Generated from core/autocomplete.ts; edit there.
-import { isKataCode, NO_JOB, type Kata, type Timers } from "./kata-cli";
+import { isKataCode, NO_JOB, type Kata } from "./kata-cli";
+import type { Timers } from "./platform";
 
 // `#` ticket completion: `offer` adds it to the host's editor (omp, pi), `suggest` serves a host that draws its own menu
 // (Claude Code). Both read the per-session ticket lists below.

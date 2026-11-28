@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { teammateOf } from "./model";
-import { transcriptEnv, type ExecResult, type OwnerGuard, type Platform } from "./kata-cli";
+import { transcriptEnv, type ExecResult, type OwnerGuard, type Platform } from "./platform";
 
 // The Node implementations of what the core takes from its host. Only adapters that run on Node import this module:
 // the core itself never does.
