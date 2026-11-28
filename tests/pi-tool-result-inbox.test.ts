@@ -46,3 +46,21 @@ test("a native pi main gets nothing on tool results: Kata's adapter owns its inb
     expect(app.calls.filter((args: string[]) => args[0] === "inbox")).toHaveLength(reads);
   }
 });
+
+test("a child that fell back to main mode never reads the lead's inbox on a tool result", async () => {
+  const address = process.env.KATA_INBOX_USER = `pi-builder/fallback-${pi.unique()}`;
+  process.env.KATA_INBOX_POLL_SECONDS = "0";
+  pi.asChild(JSON.stringify({ pid: process.pid, sessionId: "parent", workspace: pi.cwd, teammate: "" }));
+  let failed = false;
+  const app = await pi.host({ before: (args: string[]) => {
+    if (!failed && args[0] === "list") { failed = true; return pi.down(); }
+  } });
+  await app.event("session_start", { reason: "startup" });
+  expect(failed).toBe(true);
+  const ref = await pi.issue("Fallback child request");
+  await pi.kata(["notify", ref, "--to", address, "--message", "for-the-lead-7731", "--json"]);
+  for (let i = 0; i < 6; i++) {
+    expect(await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
+    await settle();
+  }
+});

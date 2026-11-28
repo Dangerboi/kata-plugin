@@ -1,19 +1,11 @@
-import { refGuardOff } from "./kata-cli";
+import { refGuardOff, switchValue } from "./kata-cli";
 
 export const PLUGIN_NAME = "@dangerboi/kata-omp";
 export const REF_GUARD_VALUES = ["block", "off"] as const;
 
 type Parser<T> = (value: unknown) => T | undefined;
 const text: Parser<string> = value => typeof value === "string" ? value : undefined;
-const boolean: Parser<boolean> = value => {
-	if (typeof value === "boolean") return value;
-	if (typeof value !== "string") return undefined;
-	switch (value.trim().toLowerCase()) {
-		case "1": case "true": case "on": return true;
-		case "0": case "false": case "off": return false;
-		default: return undefined;
-	}
-};
+const boolean: Parser<boolean> = switchValue;
 const refGuard: Parser<typeof REF_GUARD_VALUES[number]> = value => {
 	if (typeof value !== "string") return undefined;
 	if (refGuardOff(value)) return "off";
@@ -34,14 +26,15 @@ export async function loadPluginSettings(cwd: string): Promise<StoredSettings> {
 	} catch { return {}; }
 }
 export function resolveSettings(stored: StoredSettings, env: Record<string, string | undefined> = process.env) {
-	function fallback<T>(key: { default: T; parse: Parser<T> }, name: string): T {
-		return key.parse(stored[name]) ?? key.default;
-	}
-	const project = fallback(KEYS.defaultProject, "defaultProject"), guard = fallback(KEYS.refGuard, "refGuard"), live = fallback(KEYS.liveInbox, "liveInbox"), source = fallback(KEYS.contractSource, "contractSource");
+	type Value<K extends keyof typeof KEYS> = NonNullable<ReturnType<typeof KEYS[K]["parse"]>>;
+	const resolved = {} as { [K in keyof typeof KEYS]: Value<K> };
+	const read = <K extends keyof typeof KEYS>(name: K, source: unknown) => KEYS[name].parse(source) as Value<K> | undefined;
+	for (const name of Object.keys(KEYS) as (keyof typeof KEYS)[]) (resolved as any)[name] = read(name, stored[name]) ?? KEYS[name].default;
 	return {
-		get liveInbox() { return KEYS.liveInbox.parse(env[KEYS.liveInbox.env]) ?? live; },
-		env: (name: string) => name === KEYS.defaultProject.env ? KEYS.defaultProject.parse(env[name]) ?? project
-			: name === KEYS.refGuard.env ? KEYS.refGuard.parse(env[name]) ?? guard
-			: name === KEYS.contractSource.env ? KEYS.contractSource.parse(env[name]) ?? source : undefined,
+		get liveInbox() { return read("liveInbox", env[KEYS.liveInbox.env]) ?? resolved.liveInbox; },
+		env: (name: string): string | undefined => {
+			for (const setting of ["defaultProject", "refGuard", "contractSource"] as const) if (KEYS[setting].env === name) return read(setting, env[name]) ?? resolved[setting];
+			return undefined;
+		},
 	};
 }

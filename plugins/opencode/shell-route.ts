@@ -25,7 +25,7 @@ export function install(seam: Seam): void {
 	seam.after(async event => {
 		if (event.tool !== "shell") return;
 		const role = await seam.roleOf(event.sessionID);
-		if (role.kind === "lead") await role.lead.learn(event.input, typeof event.result === "string" ? event.result : event.result?.content);
+		if (role.kind === "lead") await role.lead.learn(event.input, typeof event.result === "string" ? event.result : event.result?.content, event.status === "error");
 	});
 
 	seam.before(async event => {

@@ -79,7 +79,7 @@ export function spawnDetached(file: string, args: string[], options: { cwd: stri
 
 // The follower never holds the host process open; its owner stops it on shutdown.
 export function spawnEvents([file, ...args]: string[], cwd: string): InboxStream {
-	const proc = spawn(file, args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
+	const proc = spawn(file, args, { cwd, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
 	const exited = new Promise<void>(resolve => { proc.on("error", () => resolve()); proc.on("close", () => resolve()); });
 	proc.unref();
 	if ("unref" in proc.stdout! && typeof proc.stdout.unref === "function") proc.stdout.unref();
