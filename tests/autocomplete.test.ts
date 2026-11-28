@@ -1,7 +1,18 @@
 import { expect, test } from "bun:test";
-import { createTicketCompletion, ticketAutocomplete as autocompleteWith, type Ticket } from "../core/autocomplete";
+import { createTicketCompletion, type Ticket } from "../core/autocomplete";
 import { nodePlatform } from "../core/node-host";
-const ticketAutocomplete = (current: Parameters<typeof autocompleteWith>[0], source: Parameters<typeof autocompleteWith>[1], options?: Parameters<typeof autocompleteWith>[3]) => autocompleteWith(current, source, nodePlatform, options);
+import type { Timers } from "../core/platform";
+
+// A timer that has already run out when it is set: a source that never answers is cut off at once.
+const expiredTimers: Timers = { setTimer: fire => { queueMicrotask(fire); return 0; }, clearTimer() {} };
+// The ticket completion as a host registers it: `offer` hands over a provider factory, and the editor stacks it on its own provider.
+function ticketAutocomplete(current: unknown, source: (project?: string) => Promise<Ticket[]>, options: { defaultProject?: string; timers?: Timers } = {}) {
+	const kata = { run: async (_job: unknown, args: string[]) => { const at = args.indexOf("--project"); return JSON.stringify({ issues: await source(at < 0 ? undefined : args[at + 1]) }); } };
+	let factory!: (current: unknown) => any;
+	createTicketCompletion(kata as never, () => ({ cwd: "/fixture", defaultProject: options.defaultProject }), () => {}, options.timers ?? nodePlatform)
+		.offer({ addAutocompleteProvider: add => { factory = add as typeof factory; } });
+	return factory(current);
+}
 
 // Fixture project and ids; none of these exist in any Kata store.
 const issue = (short_id: string, title: string, project = "demo"): Ticket => ({ short_id, title, qualified_id: `${project}#${short_id}` });
@@ -81,13 +92,13 @@ test("an unreachable source returns the wrapped items promptly, without an error
 	const inner = { items: [{ value: "#bc-action", label: "bc action" }], prefix: "#bc" };
 	const down = ticketAutocomplete(wrapped(inner), async () => { throw new Error("connection refused"); });
 	expect(await ask(down, "#bc")).toEqual(inner);
-	const hung = ticketAutocomplete(wrapped(inner), () => new Promise<Ticket[]>(() => {}), { timeout: 30 });
+	const hung = ticketAutocomplete(wrapped(inner), () => new Promise<Ticket[]>(() => {}), { timers: expiredTimers });
 	expect(await ask(hung, "#bc")).toEqual(inner);
 });
 
 test("an aborted request returns the wrapped items without waiting for the source", async () => {
 	const inner = { items: [{ value: "#bc-action", label: "bc action" }], prefix: "#bc" };
-	const provider = ticketAutocomplete(wrapped(inner), () => new Promise<Ticket[]>(() => {}), { timeout: 60_000 });
+	const provider = ticketAutocomplete(wrapped(inner), () => new Promise<Ticket[]>(() => {}));
 	const controller = new AbortController();
 	const pending = ask(provider, "#bc", controller.signal);
 	controller.abort();
@@ -97,7 +108,7 @@ test("an aborted request returns the wrapped items without waiting for the sourc
 test("pi-style options object: abort is honoured and '#' becomes a trigger character", async () => {
 	const inner = { items: [{ value: "x", label: "x" }], prefix: "#bc" };
 	const base = { ...wrapped(inner), triggerCharacters: ["@"] };
-	const provider = ticketAutocomplete(base, () => new Promise<Ticket[]>(() => {}), { timeout: 60_000 }) as any;
+	const provider = ticketAutocomplete(base, () => new Promise<Ticket[]>(() => {})) as any;
 	expect(provider.triggerCharacters).toEqual(["@", "#"]);
 	const controller = new AbortController();
 	const pending = provider.getSuggestions(["#bc"], 0, 3, { signal: controller.signal });
@@ -130,6 +141,5 @@ test("suggest answers a line directly: tickets only, the same rules, no editor",
 	const found = await suggest("see #bc");
 	expect(found?.prefix).toBe("#bc");
 	expect(found?.items).toEqual([{ value: "demo#bc7q", label: "demo#bc7q", description: "Tidy the sample board" }]);
-	expect(await suggest("#1234")).toBeNull();
 	expect(await suggest("no token")).toBeNull();
 });

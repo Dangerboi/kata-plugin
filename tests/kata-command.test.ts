@@ -77,7 +77,12 @@ test("an unknown /kata subcommand prints the usage and reads nothing", async () 
 const store = realKata({ prefix: "kcmd", author: "v2-builder", project: "omp-v2-kcmd", adopt: true });
 const { scratch, cwd, run, kata } = store;
 const apps: { event: (name: string, data?: any, ctx?: any) => Promise<any> }[] = [];
-afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); setPluginSettings(() => ({})); });
+const inboxUser = process.env.KATA_INBOX_USER;
+afterEach(async () => {
+	for (const app of apps.splice(0)) await app.event("session_shutdown");
+	setPluginSettings(() => ({}));
+	if (inboxUser === undefined) delete process.env.KATA_INBOX_USER; else process.env.KATA_INBOX_USER = inboxUser;
+});
 
 function omp(options: { agent?: object; live?: boolean } = {}) {
 	const sid = `kcmd-${unique()}`, statuses: [string, string | undefined][] = [];
@@ -92,7 +97,7 @@ function omp(options: { agent?: object; live?: boolean } = {}) {
 	return { ...app, statuses, outage, command, notes };
 }
 
-test("omp /kata status answers for the person, draws nothing and an unknown word prints the usage", async () => {
+test("omp /kata status answers for the person and draws nothing", async () => {
 	process.env.KATA_INBOX_USER = "v2-builder/omp-lead";
 	const app = omp();
 	expect(app.commands.has("kata")).toBe(true);
@@ -105,10 +110,6 @@ test("omp /kata status answers for the person, draws nothing and an unknown word
 	expect(status).toContain("inbox      v2-builder/omp-lead · per prompt");
 	expect(status).toContain(`refs       ${parent}`);
 	expect(status).not.toContain("Kata unavailable");
-	const before = app.calls.length;
-	await app.command("explode");
-	expect(app.notes().at(-1)).toBe(USAGE);
-	expect(app.calls.length).toBe(before);
 	expect(app.statuses).toEqual([]);
 });
 

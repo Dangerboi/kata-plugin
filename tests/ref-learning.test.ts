@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createKataCore } from '../core/kata-core';
 import { nodePlatform } from '../core/node-host';
-import { memoryDelegateStore } from './kata-fixture';
+import { eventually, memoryDelegateStore, until } from './kata-fixture';
 import { assertIsolated } from './isolation';
 assertIsolated();
 function setup(isMain: (ctx: any) => boolean = () => true, home?: string) {
@@ -38,19 +38,18 @@ test('symlinked plan workspace supplies project to a canonical invocation', asyn
  expect(core.tools.refs(ctx).refs).toContain('demo#z7x2');
 });
 
-test('call-time learning', async () => {
- {
+test('a claim and a commit in one command learn the ref before the commit is checked', async () => {
  const h = setup(); expect(await h.call('kata comment q7x2 -m ok && git commit -m "fix q7x2"')).toContain('q7x2');
- }
- {
+});
+
+test('a looked-up qualified ref and a qualified message learn their refs', async () => {
  const h = setup(); await h.call('kata search foreign#r7x2'); await h.call('kata comment q7x2 -m foreign#t7x2');
  expect(await h.commit('r7x2')).toContain('r7x2'); expect(await h.commit('t7x2')).toContain('t7x2');
- }
- {
+});
+
+test('a ref looked at after cd is filed under the folder it ran in', async () => {
  const h = setup(), sub = path.join(h.cwd, 'sub'); mkdirSync(sub); writeFileSync(path.join(sub, '.kata.toml'), 'version = 1\n[project]\nname = "inner"\n');
  await h.call('cd sub && kata comment q7x2 -m done'); expect(await h.commit('inner#r7x2')).toContain('inner#r7x2');
- }
-
 });
 
 test('a home-relative cd files a looked-at ref under the folder it names', async () => {
@@ -70,8 +69,7 @@ test('a claim after cd resolves the ticket where the command ran', async () => {
  const h = setup(), repo = path.join(h.cwd, 'repo');
  mkdirSync(repo);
  await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd repo && kata claim q7x2' }, isError: false } as any);
- await new Promise(resolve => setTimeout(resolve, 50));
- expect(h.kataCalls.some(call => call.cwd === repo)).toBe(true);
+ expect(await until(() => h.kataCalls.some(call => call.cwd === repo))).toBe(true);
  expect(h.kataCalls.some(call => call.cwd === h.cwd && call.args.includes('q7x2'))).toBe(false);
 });
 
@@ -79,9 +77,7 @@ test('a call whose folder a cd made unknown teaches no project and adopts no bar
  const h = setup();
  await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd - && kata claim demo#c7x2' }, isError: false } as any);
  await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd - && kata claim q7x2' }, isError: false } as any);
- await new Promise(resolve => setTimeout(resolve, 50));
- expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2']);
- expect(h.kataCalls.some(call => call.args.includes('q7x2'))).toBe(false);
+ await eventually(async () => (await h.core.session.view(h.ctx)).refs, ['demo#c7x2']);
  const sub = path.join(h.cwd, 'sub'); mkdirSync(sub); writeFileSync(path.join(sub, '.kata.toml'), 'version = 1\n[project]\nname = "inner"\n');
  await h.call('cd sub && cd - && kata comment q7x2 -m done');
  expect(await h.commit('inner#r7x2')).toBeUndefined();
@@ -89,6 +85,7 @@ test('a call whose folder a cd made unknown teaches no project and adopts no bar
  expect(await h.commit('inner#r7x2')).toContain('inner#r7x2');
  await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd sub; kata claim demo#d7x2' }, isError: false } as any);
  expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2', 'demo#d7x2']);
+ expect(h.kataCalls.some(call => call.args.includes('q7x2'))).toBe(false);
 });
 
 test('refs the session only looked at stay out of its status, and a claim stays in', async () => {
@@ -102,76 +99,82 @@ test('refs the session only looked at stay out of its status, and a claim stays 
  expect(h.core.tools.refs(h.ctx).refs).toContain('demo#c7x2');
 });
 
-test('lone output learns', async () => {
- {
+test('a lone next result teaches its ref', async () => {
  const h = setup(); await h.result('kata next --json', '{"issue":{"short_id":"q7x2"}}');
  expect(await h.commit('q7x2')).toContain('q7x2');
- }
- {
- const h = setup(); await h.result('kata list --all --agent', '- issue=other#data status=open title=test'); expect(await h.commit('other#data')).toContain('other#data'); expect(await h.commit('data')).toBeUndefined();
- }
- {
+});
+
+test('a list line teaches only its qualified id', async () => {
+ const h = setup(); await h.result('kata list --all --agent', '- issue=other#data status=open title=test');
+ expect(await h.commit('other#data')).toContain('other#data');
+ expect(await h.commit('data')).toBeUndefined();
+});
+
+test('agent output learns bare ids under the project of its command', async () => {
  const h = setup();
  await h.result('kata create title --agent', 'OK create a7x2');
  await h.result('kata next --agent --project other', 'OK next issue=b7x2');
  for (const id of ['a7x2', 'b7x2']) expect(await h.commit(id)).toContain(id);
  expect(h.core.tools.refs(h.ctx).refs).toContain('other#b7x2');
  expect(h.core.tools.refs(h.ctx).refs).not.toContain('demo#b7x2');
- }
- {
+});
+
+test('a search result teaches only its qualified id', async () => {
  const h = setup();
  await h.result('kata search data', '{"issues":[{"qualified_id":"other#data","short_id":"data"}]}');
  expect(await h.commit('other#data')).toContain('other#data');
  expect(await h.commit('data')).toBeUndefined();
- }
+});
 
- {
+test('a show result in agent form teaches the shown ticket and qualified links only', async () => {
  const h = setup();
  await h.result('kata show q7x2 --agent', 'OK show q7x2\nLinks:\n  type=related issue=other#r7x2\n  type=related issue=third#t7x2');
  expect(await h.commit('q7x2')).toContain('q7x2');
  expect(await h.commit('other#r7x2')).toContain('other#r7x2');
  expect(await h.commit('r7x2')).toBeUndefined();
  expect(await h.commit('t7x2')).toBeUndefined();
- }
- {
+});
+
+test('a show result in JSON teaches the shown ticket and a qualified id in its body, not links or look-alikes', async () => {
  const h = setup();
  await h.result('kata show q7x2 --json', JSON.stringify({ issue: { short_id: 'q7x2' }, links: [{ issue: 'other#r7x2' }], children: [{ short_id: 't7x2' }], body: 'see README.md#tasks and third#w7x2' }));
  expect(await h.commit('q7x2')).toContain('q7x2');
  for (const word of ['r7x2', 't7x2', 'tasks', 'w7x2']) expect(await h.commit(word)).toBeUndefined();
  expect(await h.commit('third#w7x2')).toContain('third#w7x2');
- }
- {
+});
+
+test('a failed command teaches nothing', async () => {
  const h = setup();
  await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'kata show q7x2 --agent' }, content: 'OK show q7x2', isError: true } as any);
  await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'kata next --agent' }, content: 'OK next issue=z7x2', details: { exitCode: 1 } } as any);
  expect(await h.commit('q7x2')).toBeUndefined();
  expect(await h.commit('z7x2')).toBeUndefined();
- }
 });
 
-test('workspace file uses v1 and stops at a nested git root', async () => {
- {
+test('an indented workspace file names the project', async () => {
  const h = setup();
  writeFileSync(path.join(h.cwd, '.kata.toml'), '  version = 1\n  [project] # workspace\n  name = "indented"\n');
  expect(await h.commit('indented#z7x2')).toContain('indented#z7x2');
- }
- {
+});
+
+test('a name under another table is not the project', async () => {
  const h = setup();
  writeFileSync(path.join(h.cwd, '.kata.toml'), 'version = 1\n[project]\n  [other]\n  name = "other"\n');
  expect(await h.commit('other#z7x2')).toBeUndefined();
- }
- {
+});
+
+test('a nested git root stops the workspace file search', async () => {
  const h = setup();
  const nested = path.join(h.cwd, 'nested'); mkdirSync(nested); mkdirSync(path.join(nested, '.git'));
  const nestedGuard = (command: string) => h.core.tools.refGuard({ cwd: nested }, { tool: 'bash', input: { command } });
  await nestedGuard('kata comment b7x2');
  expect(await nestedGuard('git commit -m "demo#r7x2"')).toBeUndefined();
- }
- {
+});
+
+test('a workspace file of a future version is not read', async () => {
  const h = setup();
  writeFileSync(path.join(h.cwd, '.kata.toml'), 'version = 2\n[project]\nversion = 1\nname = "future"\n');
  expect(await h.commit('future#z7x2')).toBeUndefined();
- }
 });
 
 test('a qualified claim from a folder the text does not show stays in the status', async () => {
