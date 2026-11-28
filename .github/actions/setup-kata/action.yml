@@ -1,10 +1,14 @@
 name: Install Bun and public Kata
-description: Installs the pinned Bun and the public Kata release the plugins support as their minimum, verified against the release's checksums.
+description: Installs the pinned Bun and a public Kata release, the minimum the plugins support unless asked for another, verified against the release's checksums.
 
 inputs:
   bin:
     description: Directory that receives the kata binary and joins PATH.
     required: true
+  kata-version:
+    description: The Kata release to install; the plugins' minimum when not given.
+    required: false
+    default: "0.23.0"
 
 runs:
   using: composite
@@ -13,7 +17,7 @@ runs:
       env:
         BIN: ${{ inputs.bin }}
         BUN_VERSION: "1.4.4"
-        KATA_VERSION: "0.23.0"
+        KATA_VERSION: ${{ inputs.kata-version }}
       run: |
         npm install --global "bun@$BUN_VERSION"
         downloads=$(mktemp -d "$RUNNER_TEMP/kata-download.XXXXXX")
