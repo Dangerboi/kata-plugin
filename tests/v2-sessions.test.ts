@@ -326,7 +326,7 @@ test("omp refuses a write or commit that names a ref of the plan, for the lead a
 
 test("omp keeps the refs a shell claim named across /tree and qualifies a bare claimed id", async () => {
   const app = host(); await app.event("session_start");
-  const short = await issue(), ref = `v2test#${short}`;
+  const short = await issue(), ref = `v2test#${short}`, foreign = "elsewhere#q7x2";
   const write = (content: string) => app.event("tool_call", { toolName: "write", input: { path: `${cwd}/claimed.ts`, content } });
   // The unexecuted claim is recorded; a bare id is recorded with the project it resolves in.
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${short} && echo claimed` }, isError: false, details: { exitCode: 0 } });
@@ -334,11 +334,15 @@ test("omp keeps the refs a shell claim named across /tree and qualifies a bare c
   await eventually(async () => !!(await write(`// ${ref}`))?.block, true);
   await app.event("session_tree");
   expect(await write(`// ${ref}`)).toMatchObject({ block: true });
+  // A claim of another project's issue is recorded as written.
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${foreign} && echo claimed` }, isError: false, details: { exitCode: 0 } });
+  expect(await write(`// ${foreign}`)).toMatchObject({ block: true });
   // A fork shares its source's claims; any other new session starts with none.
   await app.switchSession("claims-fork", { fork: true });
   expect(await write(`// ${ref}`)).toMatchObject({ block: true });
+  expect(await write(`// ${foreign}`)).toMatchObject({ block: true });
   await app.switchSession("claims-new");
-  expect(await write(`// ${ref} and ${short}`)).toBeUndefined();
+  expect(await write(`// ${foreign} and ${short}`)).toBeUndefined();
 });
 
 test("a claimed bare id is known at once, though Kata is slow to resolve it, and the hook does not wait", async () => {
@@ -524,3 +528,15 @@ test("proven claims adopt in order and invalid refs never reach show", async () 
   for (const ref of ["$ID", "2h"]) await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref}` }, isError: false });
   expect(app.calls.slice(calls).filter(c => c[0] === "show")).toEqual([]);
 });
+
+test("worker guard receives projects learned by its lead from list output", async () => {
+  const app = host(); await app.event("session_start"); await app.init(["Worker project propagation", "Lead work"]);
+  await app.event("tool_result", { toolName: "bash", input: { command: "kata list --all" }, content: [{ type: "text", text: "otherproject#d7x2" }] });
+  const sessionFile = `${scratch}/r6-worker-${crypto.randomUUID()}.jsonl`, id = `r6-worker-${crypto.randomUUID()}`;
+  app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Worker project propagation" });
+  const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id, parentId: app.ctx.agent.id, guardCommand: 'git commit -m "otherproject#z7x2"' } } as any);
+  try {
+    const answer = await new Promise<any>((resolve, reject) => { worker.addEventListener("message", event => resolve(event.data), { once: true }); worker.addEventListener("error", reject, { once: true }); });
+    expect(answer.result).toMatchObject({ block: true });
+  } finally { await worker.terminate(); }
+}, 20_000);

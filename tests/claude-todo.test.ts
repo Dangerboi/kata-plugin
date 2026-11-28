@@ -490,3 +490,10 @@ test("Claude adopts a claim proved by the Bash result", async () => {
   await h.todo({ op: "init", items: ["Shell child"] });
   expect((await show(ref)).children?.some((child: any) => child.title === "Shell child") ?? false).toBe(true);
 });
+
+test("Claude learns lone stdout issue", async () => {
+  const h = host(); await h.start();
+  const call = (command: string, result: unknown = "ok") => h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, () => ({ result }));
+  await call("kata next --agent", { stdout: "OK next issue=z7x2" });
+  expect((await call('git commit -m "fix z7x2"')).deny).toBeDefined();
+});

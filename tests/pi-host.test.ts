@@ -276,3 +276,10 @@ test("real native adapter starts and ends attention once each on the lead's issu
   expect(attentionCalls(app)).toEqual([["start", `pitest#${ref}`], ["end", `pitest#${ref}`]]);
   globalRegistry[nativeKey] = { adapters: new Map(), active: new Map() };
 });
+
+test("pi learns lone issue output", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const call = (command: string) => app.event("tool_call", { toolName: "bash", input: { command } });
+  await app.event("tool_result", { toolName: "bash", input: { command: "kata next --agent" }, content: [{ type: "text", text: "OK next issue=z7x2" }] });
+  expect(await call('git commit -m "fix z7x2"')).toMatchObject({ block: true });
+});
