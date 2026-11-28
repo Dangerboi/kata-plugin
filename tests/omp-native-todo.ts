@@ -7,10 +7,10 @@
  */
 
 export type TodoStatus = "pending" | "in_progress" | "completed" | "abandoned";
-export type TodoItem = { content: string; status: TodoStatus };
+type TodoItem = { content: string; status: TodoStatus };
 export type TodoPhase = { name: string; tasks: TodoItem[] };
-export type TodoOperation = "init" | "start" | "done" | "rm" | "drop" | "append" | "view";
-export interface TodoParams {
+type TodoOperation = "init" | "start" | "done" | "rm" | "drop" | "append" | "view";
+interface TodoParams {
   op: TodoOperation;
   list?: { phase: string; items: string[] }[];
   task?: string | string[];
@@ -18,14 +18,14 @@ export interface TodoParams {
   items?: string[];
   [key: string]: unknown;
 }
-export interface TodoCompletionTransition { phase: string; content: string }
+interface TodoCompletionTransition { phase: string; content: string }
 export interface TodoResult {
   content: { type: "text"; text: string }[];
   details: { op?: TodoOperation; phases?: TodoPhase[]; storage?: "session" | "memory"; completedTasks?: TodoCompletionTransition[] };
   isError?: true;
 }
 /** The outcome of one native call: the tool result, and the list the call committed (undefined for errors and `view`). */
-export interface TodoOutcome { result: TodoResult; committed?: TodoPhase[] }
+interface TodoOutcome { result: TodoResult; committed?: TodoPhase[] }
 
 const OPS: readonly string[] = ["init", "start", "done", "rm", "drop", "append", "view"];
 const DEFAULT_INIT_PHASE = "Tasks"; // todo.ts, initPhases
@@ -58,7 +58,7 @@ function splitTaskList(content: string, known: ReadonlySet<string>): string[] {
   return partial ?? [content];
 }
 /** The task contents a `task` arg targets (tui todo.ts, `todoTaskTargets`): a verbatim name is one target, a flattened list splits; absent, `""` and `[]` target none. */
-export function todoTaskTargets(phases: readonly TodoPhase[], task: string | readonly string[] | undefined): string[] {
+function todoTaskTargets(phases: readonly TodoPhase[], task: string | readonly string[] | undefined): string[] {
   if (task === undefined || task === "") return [];
   const known = new Set(phases.flatMap(phase => phase.tasks.map(item => item.content)));
   return (typeof task === "string" ? [task] : task).flatMap(content => splitTaskList(content, known));
@@ -88,7 +88,7 @@ function getCompletionTransitions(previous: TodoPhase[], updated: TodoPhase[]): 
 }
 
 /** todo.ts, `normalizeInProgressTask`: the first in_progress task stays and later ones go back to pending; with none, the first pending task starts. */
-export function normalizeInProgressTask(phases: TodoPhase[]): void {
+function normalizeInProgressTask(phases: TodoPhase[]): void {
   const ordered = phases.flatMap(phase => phase.tasks);
   if (ordered.length === 0) return;
   const inProgress = ordered.filter(task => task.status === "in_progress");
@@ -257,7 +257,7 @@ function schemaProblems(raw: unknown): string[] {
 }
 
 /** todo.ts, `resolveTodoParams`: validate, repairing an omitted `op` next to an unambiguous payload; else the schema error text. Unknown keys stay. */
-export function resolveTodoParams(raw: unknown, hasExistingPhases: boolean): TodoParams | string {
+function resolveTodoParams(raw: unknown, hasExistingPhases: boolean): TodoParams | string {
   const problems = schemaProblems(raw);
   if (problems.length === 0) return raw as TodoParams;
   if (isRecord(raw) && raw.op === undefined) {
@@ -268,7 +268,7 @@ export function resolveTodoParams(raw: unknown, hasExistingPhases: boolean): Tod
 }
 
 /** todo.ts, `applyParams`: the op, then normalization (also on a failing call, whose result is discarded). */
-export function applyParams(phases: TodoPhase[], params: TodoParams): { phases: TodoPhase[]; errors: string[] } {
+function applyParams(phases: TodoPhase[], params: TodoParams): { phases: TodoPhase[]; errors: string[] } {
   const errors: string[] = [];
   const next = applyEntry(phases, params, errors);
   normalizeInProgressTask(next);

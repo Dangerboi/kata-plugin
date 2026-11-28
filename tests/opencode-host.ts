@@ -14,9 +14,9 @@ export interface OpenCodePlugin {
 	readonly setup: (ctx: any) => Promise<(() => Promise<void> | void) | void> | (() => Promise<void> | void) | void;
 }
 
-export type ToolExecute = (input: any, context: any) => Promise<any> | any;
+type ToolExecute = (input: any, context: any) => Promise<any> | any;
 
-export interface OpenCodeHostOptions {
+interface OpenCodeHostOptions {
 	plugin: OpenCodePlugin;
 	/** `ctx.options`. */
 	options?: Record<string, unknown>;
@@ -35,14 +35,14 @@ export interface FakeSession {
 	archived?: number;
 }
 
-export interface CreateSessionInput {
+interface CreateSessionInput {
 	id?: string;
 	parentID?: string;
 	title?: string;
 	messages?: any[];
 }
 
-export interface ToolCallOptions {
+interface ToolCallOptions {
 	/** Executor for this call only; takes precedence over the registered tool. */
 	execute?: ToolExecute;
 }
@@ -371,11 +371,11 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 			// has a defect.
 			const stuck = Symbol("stuck");
 			const timer = Promise.withResolvers<typeof stuck>();
-			const handle = setTimeout(() => timer.resolve(stuck), 30_000);
+			const handle = setTimeout(() => timer.resolve(stuck), 10_000);
 			const handled = Promise.all(receivers.map((subscriber) => subscriber.idle())).then(() => cleanup?.eventsHandled?.());
 			const outcome = await Promise.race([handled, timer.promise]);
 			clearTimeout(handle);
-			if (outcome === stuck) throw new Error(`fake OpenCode host: the plugin did not finish handling ${type} within 30 s`);
+			if (outcome === stuck) throw new Error(`fake OpenCode host: the plugin did not finish handling ${type} within 10 s`);
 			await tick();
 		},
 		async shutdown() {

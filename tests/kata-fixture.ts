@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { assertIsolated, SCRUBBED_ENV } from "./isolation";
+import { assertIsolated } from "./isolation";
+import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 import { recordStore, type DelegateRecord, type DelegateStore } from "../core/delegates";
 import { CLAIM_EXPIRED } from "../core/model";
 import { RETRY_MS } from "../core/settlement";
@@ -17,8 +18,8 @@ export function memoryDelegateStore(): DelegateStore & { drop(id: string): void 
 }
 
 const exec = promisify(execFile);
-// One Kata call may take this long, well inside a test's 15 s.
-const EXEC_TIMEOUT = 5000;
+// One Kata call may take this long; the runner's per-test timeout is longer.
+export const EXEC_TIMEOUT = 5000;
 export function isolatedKata(binary: string, env: NodeJS.ProcessEnv, cwd: string) {
   return async (args: string[], workspace = cwd, timeout = EXEC_TIMEOUT, extraEnv: NodeJS.ProcessEnv = {}) => {
     assertIsolated(env);
@@ -61,7 +62,6 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
       after = page.next_after_id;
     }
   }
-  /** Creates an issue and returns its short id. */
   async function issue(title: string, options: { parent?: string; meta?: string[]; owner?: string; project?: string; body?: string; workspace?: string } = {}): Promise<string> {
     const args = ["create", title, "--force-new", "--json"];
     if (options.parent) args.push("--parent", options.parent);
@@ -77,7 +77,6 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
     await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
     await kata(["meta", "set", ref, "work.attention_msg", CLAIM_EXPIRED, "--json"]);
   };
-  /** The claim's expiry (`assignment_expires_on`), or null for an untimed claim. */
   const expiry = async (ref: string) => (await show(ref)).issue.assignment_expires_on ?? null;
   const deleteIssue = (ref: string) => kata(["delete", ref, "--force", "--confirm", `DELETE ${ref}`, "--json"]);
   const commentsOf = async (ref: string): Promise<string[]> => ((await show(ref)).comments ?? []).map((comment: any) => comment.body);
@@ -85,7 +84,6 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
   async function sessionParents(namespace: string, sid: string, label = false): Promise<any[]> {
     return (await kata(["list", "--status", "all", "--meta", `${namespace}.session_id=${sid}`, ...(label ? ["--label", `${namespace}-session`] : []), "--json"])).issues;
   }
-  /** The close events of an issue (a short or a qualified ref), oldest first, with their payloads. */
   async function closesOf(ref: string): Promise<any[]> {
     const shortId = ref.split("#").pop();
     return (await events()).filter(event => event.type === "issue.closed" && event.issue_short_id === shortId);
@@ -93,7 +91,7 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
   return { binary, scratch, cwd, home, env, run, text, kata, show, events, issue, sweptClaim, expiry, deleteIssue, commentsOf, sessionParents, closesOf };
 }
 
-export interface RealKataOptions {
+interface RealKataOptions {
   /** Names the scratch directory. */
   prefix: string;
   author: string;
@@ -221,7 +219,7 @@ export function fakeHost(options: FakeHostOptions) {
  * The omp adapter spawns its own transcript closes itself, outside the fake host's exec, using the
  * process environment and the default executable name. Returns the restore function.
  */
-export function adoptIsolatedKata(binary: string, home: string): () => void {
+function adoptIsolatedKata(binary: string, home: string): () => void {
   assertIsolated({ ...process.env, KATA_HOME: home });
   const bin = path.join(path.dirname(home), "bin");
   mkdirSync(bin, { recursive: true });
@@ -256,7 +254,6 @@ async function poll<T>(read: () => T | Promise<T>, done: (value: T) => boolean, 
 }
 /** Polls `condition` until it holds or `ms` pass; returns its final value. */
 export const until = (condition: () => boolean, ms = 8000): Promise<boolean> => poll(condition, Boolean, ms);
-/** Stream followers for this fixture workspace. */
 export const inboxChildren = (cwd: string): string[] => Bun.spawnSync(["pgrep", "-f", `events --tail --json --workspace ${cwd}`]).stdout.toString().split("\n").filter(Boolean);
 /**
  * Reads `read()` until it equals `expected` or `ms` pass, then asserts on the last value, so a wrong
@@ -334,8 +331,7 @@ export function holdNext(applies: (args: string[], opts: any) => boolean = () =>
   };
 }
 
-/** A value as one word of a POSIX shell command. */
-export const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
+export { quote } from "../core/shell-lex";
 
 /**
  * What the delegate's prompt holds for it: its issue, its teammate and the close command it is told to run, with the two
