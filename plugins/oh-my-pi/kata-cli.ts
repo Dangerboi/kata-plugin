@@ -58,7 +58,6 @@ export interface Platform {
 	home?: string;
 }
 
-// Whether a KATA_REF_GUARD value (or a host option's text) switches the ref guard off: `off` or `0`.
 // A switch's value as a variable or a setting spells it: `1`/`true`/`on` or `0`/`false`/`off`, any case, trimmed; anything else is unreadable.
 export const switchValue = (value: unknown): boolean | undefined => {
 	if (typeof value === "boolean") return value;
@@ -69,6 +68,8 @@ export const switchValue = (value: unknown): boolean | undefined => {
 		default: return undefined;
 	}
 };
+
+// Whether a KATA_REF_GUARD value (or a host option's text) switches the ref guard off: `off` or `0`.
 export const refGuardOff = (value: string | undefined): boolean => ["off", "0"].includes((value ?? "").trim().toLowerCase());
 
 // The sink for errors the plugin survives: a line in `file`, nothing without one. Debugging must never interrupt work.
