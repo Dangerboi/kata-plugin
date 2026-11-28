@@ -18,7 +18,7 @@ test("a padded legacy guard variable overrides a stored block setting", async ()
   expect(await app.event("tool_call", { toolName: "write", input: { path: `${cwd}/padded.ts`, content: ref } })).toBeUndefined();
 });
 
-test("an environment variable beats the stored setting, and an unrecognised one reads as off", () => {
+test("an environment variable beats the stored setting, and an unrecognised one falls back to the stored setting", () => {
   const stored = { defaultProject: " Mixed Project ", liveInbox: "false", refGuard: "block" };
   expect(resolveSettings(stored, {}).env("KATA_DEFAULT_PROJECT")).toBe(" Mixed Project ");
   expect(resolveSettings(stored, { KATA_DEFAULT_PROJECT: "" }).env("KATA_DEFAULT_PROJECT")).toBe("");
@@ -26,7 +26,8 @@ test("an environment variable beats the stored setting, and an unrecognised one 
   expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: " YES " }).env("KATA_REF_GUARD")).toBe("on");
   expect(resolveSettings(stored, { KATA_REF_GUARD: "0" }).env("KATA_REF_GUARD")).toBe("off");
   expect(resolveSettings(stored, { KATA_OMP_LIVE_INBOX: "bad", KATA_REF_GUARD: "bogus" })).toMatchObject({ liveInbox: false });
-  expect(resolveSettings(stored, { KATA_REF_GUARD: "bogus" }).env("KATA_REF_GUARD")).toBe("off");
+  expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: "bogus" }).env("KATA_REF_GUARD")).toBe("off");
+  expect(resolveSettings(stored, { KATA_REF_GUARD: "bogus" }).env("KATA_REF_GUARD")).toBe("on");
   expect(resolveSettings({}, {}).env("KATA_REF_GUARD")).toBe("on");
 });
 

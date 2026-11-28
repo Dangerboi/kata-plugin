@@ -345,7 +345,7 @@ test("a later session start pages forward from the head already known for its pr
 	expect([first, again, sibling, other]).toEqual([25_000, 25_040, 25_040, 7]);
 	expect(calls).toEqual([
 		{ workspace: a2, after: "0" }, { workspace: a2, after: "25040" },
-		{ workspace: "workspace-b", after: "0" },
+		{ workspace: b, after: "0" },
 	]);
 });
 

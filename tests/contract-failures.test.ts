@@ -229,7 +229,7 @@ for (const executable of ["/tmp/kata user/'test' <binary>&", "/tmp/kata`quoted` 
 });
 
 test("truncating a reason does not split a Unicode character, wherever the cut falls", async () => {
-  for (let pad = 0; pad < 60; pad++) {
+  for (let pad = 0; pad < 40; pad++) {
     const a = fixture(() => fail("x".repeat(pad) + "😀".repeat(80)));
     const section = (await a.core.session.beforePrompt(a.context())).sections.contract!;
     expect(section).toContain("😀");

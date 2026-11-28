@@ -9,6 +9,8 @@ export const assignedName = (word: string) => word.slice(0, word.indexOf("=")).r
 type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean; fresh?: boolean };
 export const RESERVED = new Set(["if", "then", "elif", "do", "else", "while", "until", "!", "{"]);
 const PREFIXES = new Set(["command", "env", "time", "nohup", "exec", "timeout"]);
+// Set lookups hash the whole string, and a word holding nested substitutions is as long as its text: longer words skip them.
+const KEYWORD_MAX = Math.max(...[...RESERVED, ...PREFIXES, "/usr/bin/env"].map(word => word.length));
 const PREFIX_VALUES: Record<string, Set<string>> = {
 	env: new Set(["-u", "--unset", "-C", "--chdir", "-a", "--argv0", "--env0-from"]), exec: new Set(["-a"]),
 	timeout: new Set(["-s", "--signal", "-k", "--kill-after"]),
@@ -25,9 +27,10 @@ export function commandContext(words: ShellWord[]): { index: number; assignments
 	while (at < words.length) {
 		const word = words[at].value;
 		if (ASSIGNMENT.test(word)) { assignments.set(assignedName(word), words[at++]); continue; }
-		if (RESERVED.has(word)) { at++; continue; }
+		const short = word.length <= KEYWORD_MAX;
+		if (short && RESERVED.has(word)) { at++; continue; }
 		if (afterEnv) { envSlot = words[at].start; afterEnv = false; }
-		if (!PREFIXES.has(word) && word !== "/usr/bin/env") {
+		if (!(short && PREFIXES.has(word)) && word !== "/usr/bin/env") {
 			const slot = envSlot ?? chainStart;
 			return { index: at, assignments: [...assignments.values()], directories, inject: slot !== undefined ? { at: slot, raw: true } : { at: words[at].start, raw: false } };
 		}

@@ -288,17 +288,19 @@ test("finished unclosed delegates remain open needs-review, with no parent proof
 });
 
 test("a delegate on a worker thread that runs a tool before its assignment reaches it is handed back, not rolled back", async () => {
-  // The race is between two threads and real Kata processes, which fake timers cannot order: the lead's assignment write is held until
-  // the lead has heard the worker's tool use, so the worker's copy has no record yet when its delegate runs a tool.
+  // The lead's assignment write is held, so the worker's copy has no record yet when its delegate runs a tool. The worker's tool call waits a
+  // bounded time for the assignment before it runs, and its report reaches the lead only once the assignment has landed: no event marks the
+  // end of that wait, so the hold outlasts it. The race is between two threads and real Kata processes, which fake timers cannot order.
   const sessionFile = `${scratch}/delegate-worker.jsonl`, id = "Worker.Delegate";
   const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
   const { promise: reported, resolve: heard } = Promise.withResolvers<void>();
   channel.onmessage = event => { if (event.data?.kind === "ranTool" && event.data.id === id) heard(); };
-  const app = host({ before: async (args: string[]) => { if (args[0] === "meta" && args[3] === "omp.subagent_id") await reported; } });
+  const app = host({ before: async (args: string[]) => { if (args[0] === "meta" && args[3] === "omp.subagent_id") await Bun.sleep(1500); } });
   await app.event("session_start"); const parent = await app.init(["Worker delegated work", "Lead keeps working"]);
   app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Worker delegated work" });
   const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id, parentId: app.ctx.agent.id } } as any);
-  const ran = new Promise(resolve => worker.addEventListener("message", resolve, { once: true }));
+  const { promise: ran, resolve: toolRan } = Promise.withResolvers<unknown>();
+  worker.addEventListener("message", toolRan, { once: true });
   try {
     await reported;
     await ran;
