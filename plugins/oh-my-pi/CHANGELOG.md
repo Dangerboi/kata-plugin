@@ -8,11 +8,11 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
-- A `kata` command behind `nohup`, `exec`, `timeout`, `env`, `command` or `time` (with their common options) is handled like a bare one: a `task` delegate's command gets its `--teammate`, `--workspace`, `--project` and close transcript and refuses `--as`, and a claim is recorded.
+- A `kata` command behind `nohup`, `exec`, `timeout`, `env`, `command` or `time` (with their common options) is handled like a bare one: a `task` delegate's command gets its `--teammate`, `--workspace`, `--project` and close transcript and refuses `--as`, and a claim is recorded. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
 
 #### Repository content
 
-- The ref guard also checks a `bash` `git commit` behind these prefixes.
+- The ref guard also checks a `bash` `git commit` behind these prefixes. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
 
 ## [3.1.0] - 2026-11-26
 
