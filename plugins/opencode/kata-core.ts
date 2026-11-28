@@ -1486,7 +1486,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		reminders = 0;
 		const previous = attentionSession;
 		if (options.attentionHarness && id && previous?.id !== id) {
-			if (previous) await attention(job, "end", previous);
+			if (previous) { departing = previous; await attention(job, "end", previous); previous.guard = undefined; }
 			const current: NonNullable<typeof attentionSession> = attentionSession = { id, cwd: plan.workspace, ref: explicit && plan.parent, hostCwd: path.resolve(ctx.cwd), hostRef: explicit, attended: new Map(), starting: new Map() };
 			// Both refs this step may start stay marked until its carry-over below is done.
 			const marked = [current.ref, plan.parent].filter((ref): ref is string => !!ref);
@@ -1509,7 +1509,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				previous.attended.delete(plan.parent);
 			}
 			for (const ref of marked) startingRef(current, ref, -1);
-			if (previous) await endAttended(job, previous);
+			if (previous) { await endAttended(job, previous); departing = undefined; }
 		}
 		await moveMarks(job, ending, undefined);
 		// No tasks left by a pi source: the fork's own view of the tasks the source holds in the plan it bound.
@@ -2485,6 +2485,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// Each stays until the session ends or switches: Kata's end flags a ticket still on `ok`, and does nothing to a closed one.
 	type Attended = Map<string, { cwd: string; sessions: Set<string> }>;
 	let attentionSession: { id: string; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number> } | undefined;
+	// The session a switch is replacing while the new one starts: its refs' ends wait behind that start, so a quit in the meantime ends them from here.
+	let departing: typeof attentionSession;
 	// A ref's attention start that has not finished: a shutdown leaves its end to the queue, behind that start, and ends every other ref at once.
 	const startingRef = (session: NonNullable<typeof attentionSession>, ref: string, by: 1 | -1) => {
 		const count = (session.starting.get(ref) ?? 0) + by;
@@ -2645,6 +2647,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (forking) forkSources.set(forking.session, forking);
 		// The detached ends of every ref whose start finished go before the queue is entered: a slow job queued ahead (a turn end's drain) must not delay them past the host's shutdown cap.
 		// A ref whose start is still running keeps its place: its end waits behind it, so the marker it publishes is the one that is withdrawn.
+		if (departing && host.detached) { detachAttention(departing); departing = undefined; }
 		const held = attentionSession;
 		if (held && host.detached) { detachAttention(held); if (!held.starting.size) attentionSession = undefined; }
 		await bounded((async () => {

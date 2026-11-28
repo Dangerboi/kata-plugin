@@ -208,6 +208,29 @@ test("shutdown ends a ref whose attention start finished while another ref's sta
   } finally { held.release(); await Promise.all([claim, stop]); }
 });
 
+test("a quit during the next session's slow attention start ends the previous session's claimed ticket at once", async () => {
+  delete process.env.KATA_REF;
+  const pinned = await fresh(); await text(["claim", pinned]);
+  const claimedRef = await fresh();
+  let hold = false, release!: () => void;
+  const gate = new Promise<void>(resolve => release = resolve);
+  let entered!: () => void;
+  const reached = new Promise<void>(resolve => entered = resolve);
+  const app = host(async args => { if (hold && args[1] === "attention-native" && args[3] === "start") { entered(); await gate; } });
+  await app.event("session_start");
+  await app.event("input", { text: `/todo ref ${pinned}`, source: "interactive" });
+  await eventually(async () => (await attention(pinned)).state, "ok");
+  await claimed(app, claimedRef);
+  hold = true;
+  const move = app.event("session_switch", { reason: "fork" }, switched(app, "attention-slow-next", app.sid));
+  let stop: Promise<unknown> | undefined;
+  try {
+    await reached;
+    stop = app.event("session_shutdown");
+    await eventually(async () => (await attention(claimedRef)).state, "needs-human");
+  } finally { release(); await Promise.all([move, stop]); }
+});
+
 test("a claimed ticket closed before shutdown stays closed and is not flagged", async () => {
   delete process.env.KATA_REF;
   const ref = await fresh(); const app = host(); await app.event("session_start");
