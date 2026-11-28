@@ -156,3 +156,12 @@ test("blank evidence entries are dropped before the close, and evidence that is 
   expect(blank.isError).toBe(true);
   expect(blank.content[0].text).toContain("evidence");
 });
+
+test("binding to a KATA_REF parent the session owns without a TTL asks Kata for no status and makes no assign", async () => {
+  const ref = await issue(`Plain parent ${unique()}`);
+  await kata(["claim", ref, "--json"]);
+  process.env.KATA_REF = ref;
+  const app = await host();
+  await app.event("session_start", { reason: "startup" });
+  expect(app.calls.filter(args => args[0] === "status" || args[0] === "assign")).toEqual([]);
+});

@@ -124,6 +124,19 @@ test("a claim due within the margin gets no assign and is left to lapse", async 
   expect(await expiry(parent)).not.toBeNull();
 });
 
+test("a claim that comes due while the actor is looked up gets no assign", async () => {
+  const calls: string[][] = [];
+  const now = Date.now;
+  // The actor lookup is the `status` call: while it runs the plugin's clock moves 50 s on, so the 1 m claim read as outside the margin is inside it afterwards.
+  const app = await begin({ before: (args: string[]) => { calls.push(args); if (args[0] === "status") Date.now = () => now() + 50_000; return undefined; } });
+  const parent = await issue("Due while looked up");
+  await kata(["claim", parent, "--ttl", "1m", "--json"]);
+  try { await adopt(app, `v2test#${parent}`); } finally { Date.now = now; }
+  expect(calls.filter(args => args[0] === "status").length).toBeGreaterThan(0);
+  expect(calls.filter(args => args[0] === "assign")).toEqual([]);
+  expect(await expiry(parent)).not.toBeNull();
+});
+
 test("the agent's kata claim of a planned ticket whose claim lapsed recovers it", async () => {
   const app = await begin();
   const ticket = `v2test#${await issue("Lapsed ticket")}`;
