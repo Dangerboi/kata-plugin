@@ -36,6 +36,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - The `todo` tool's description tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for delegates to claim. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
   - It says the plugin claims and assigns the issue and a delegate never runs `kata claim`.
+- A delegate's prompt tells it to write its closing report as a quoted heredoc (`kata comment <ref> --body-stdin <<'EOF'`), so an apostrophe, backtick or `$` in the text stays literal in the comment.
 
 #### Repository content
 
