@@ -42,6 +42,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
+- A session's automatic parent whose automatic-parent mark was never written (Kata failed or the session stopped before it landed) is closed from its children's evidence once the work settles, as it already counts as the session's parent when the session starts again; it no longer stays open.
 - `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so a delegate's `kata` call in `shell` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
 - The shell reader keeps arithmetic, redirections and nested substitutions in one command, so a `kata` call in them is found or ignored correctly. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
   - It keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions, and a newline ends the command before it after a closing `)` or backtick.

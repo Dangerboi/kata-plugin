@@ -1,4 +1,5 @@
-import { ATTENTION_VALUES, closedTaskStatus, digest, hasRef, heldBySession, heldMessage, itemTicket, missionCloseArgs, missionKey, OPEN, projectOf, qualifiedRefs, swept, tasksOf, TITLE_MAX, TODO_WORDING, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, type ToolWording } from "./model";
+import { ATTENTION_VALUES, closedTaskStatus, digest, heldBySession, heldMessage, itemTicket, META, missionCloseArgs, missionKey, OPEN, sessionParentKeys, swept, tasksOf, teammateOf, TITLE_MAX, TODO_WORDING, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, type ToolWording } from "./model";
+import { escapeRegExp, hasRef, projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 
 // The delegate lifecycle, shared by every host: an omp or OpenCode lead and the pi child (see GLOSSARY.md: Delegate,
@@ -8,8 +9,6 @@ import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 
 // ------------------------------------------------------------------ what a spawn works
 
-const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
 // The open tasks a text names: title (case-insensitive, whole words; a one- or
 // two-word title only quoted or as the whole text), qualified ref, short id
 // after a marker, since a bare id can be an ordinary word ("test"), or for a
@@ -18,14 +17,14 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // names yields to the longer one; a task named only by a ref shadows nothing.
 export function namedTasks(tasks: Task[], text: string, parent?: string): Task[] {
 	const titled = (title: string) => {
-		const phrase = escape(title.trim());
+		const phrase = escapeRegExp(title.trim());
 		if (text.trim().toLowerCase() === title.trim().toLowerCase()) return true;
 		if (new RegExp(`["'\`\u201c\u2018]\\s*${phrase}\\s*["'\`\u201d\u2019]`, "i").test(text)) return true;
 		return title.trim().split(/\s+/).length >= 3 && new RegExp(`(?<![\\w])${phrase}(?![\\w])`, "i").test(text);
 	};
-	const cited = (ref: string) => new RegExp(`(?<![\\w./#-])${escape(ref)}(?![\\w-])`).test(text);
+	const cited = (ref: string) => wholeRef(ref).test(text);
 	const named = tasks.filter(t => OPEN.has(t.status) && (titled(t.content) || cited(t.ref) || (!!t.ticket && t.ticket !== parent && cited(t.ticket)) ||
-		new RegExp(`(?:\\b(?:issue|kata|ref|task)\\b\\s*[:=]?\\s*|(?<![\\w.-])#)${escape(t.ref.split("#").pop()!)}(?![\\w-])`, "i").test(text)));
+		new RegExp(`(?:\\b(?:issue|kata|ref|task)\\b\\s*[:=]?\\s*|(?<![\\w.-])#)${escapeRegExp(shortIdOf(t.ref))}(?![\\w-])`, "i").test(text)));
 	const byTitle = named.filter(t => titled(t.content));
 	return named.filter(t => !byTitle.some(other => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));
 }
@@ -286,7 +285,7 @@ export const ownComment = (c: { teammate?: string; body?: string }, teammate: st
 
 export function createDelegates(env: DelegatesEnv): Delegates {
 	const ns = env.namespace;
-	const keySubagent = `${ns}.subagent_id`, keySession = `${ns}.session_id`;
+	const keySubagent = `${ns}.subagent_id`, keySession = sessionParentKeys(ns).session;
 	const failure = (error: unknown) => error instanceof Error ? error.message : String(error);
 	const refOf = (r: DelegateRecord) => r.ref ?? r.planRef;
 	const save = (job: Job, r: DelegateRecord) => { env.store.put(r); env.persist(job); };
@@ -324,7 +323,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const shown = await env.kata.show(job, scope.parent, workspace);
 			const actor = await env.actor(job, workspace, scope.parent);
 			const lead = scope.leadTeammate ?? "", mate = scope.teammate ?? "";
-			const foreign = (c: KataIssue) => heldByDelegate(ns, c.metadata) || (!!c.owner && (c.owner !== actor || ![lead, mate].includes((c.metadata?.teammate as string | undefined) || "")));
+			const foreign = (c: KataIssue) => heldByDelegate(ns, c.metadata) || (!!c.owner && (c.owner !== actor || ![lead, mate].includes(teammateOf(c))));
 			// Every open child of the parent can be named; the lead's lineage is the one session it names.
 			const tasks = tasksOf((shown.children ?? []).filter(c => c.status === "open"), scope.parent, { delegated: foreign, holder: c => heldBySession(c, scope.leadSession ? [scope.leadSession] : []) });
 			return { tasks, parent: scope.parent, workspace, label: scope.label, auto: false, local: false };
@@ -376,10 +375,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	const ompKeys = ns === "omp" ? ["omp.parent_agent_id", "omp.status"] : [];
 	function capture(issue: KataIssue): Restore {
-		const keys = ["teammate", "todo.status", "work.attention", keySubagent, keySession, ...ompKeys];
+		const keys = [META.teammate, META.status, META.attention, keySubagent, keySession, ...ompKeys];
 		const meta: Record<string, unknown> = Object.fromEntries(keys.map(key => [key, issue.metadata?.[key]]));
 		// The sweep's message is saved only when there is one: `decide` may clear it, and a rollback must bring it back.
-		if (Object.hasOwn(issue.metadata ?? {}, "work.attention_msg")) meta["work.attention_msg"] = issue.metadata!["work.attention_msg"];
+		if (Object.hasOwn(issue.metadata ?? {}, META.attentionMsg)) meta[META.attentionMsg] = issue.metadata![META.attentionMsg];
 		return { claimed: !issue.owner, meta, ...(issue.owner && issue.assignment_expires_on ? { expires: issue.assignment_expires_on } : {}) };
 	}
 
@@ -423,7 +422,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
 		if (issue.status !== "open" && r.followUp) { r.ref = ref; r.state = "assigned"; return; }
 		const before = r.restore ?? capture(issue);
-		const retake = issue.metadata?.teammate !== r.teammate || issue.owner !== await env.actor(job, cwd);
+		const retake = issue.metadata?.[META.teammate] !== r.teammate || issue.owner !== await env.actor(job, cwd);
 		// A ticket keeps the actor and teammate rule alone, as check() decided; a plan task another session holds is refused.
 		// The check drops the lead's claim TTL and reports it through `renewed`, which keeps the deadline a rollback gives back in the
 		// restore point: set here before the check, and `renewed` may save it, so that a renewal that landed after the read above is kept.
@@ -436,10 +435,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// The restore point is saved before the delegate's own first write, so an assignment cut off by a crash is rolled back
 		// on resume. An assignment the ownership check refused has none: nothing of the delegate's is on the issue.
 		save(job, r);
-		if (retake) await env.kata.run(job, ["meta", "set", ref, "teammate", r.teammate, "--if-match", String(issue.revision)], cwd);
+		if (retake) await env.kata.run(job, ["meta", "set", ref, META.teammate, r.teammate, "--if-match", String(issue.revision)], cwd);
 		if (issue.status !== "open") throw new Error(`Delegated task ${ref} is already closed.`);
 		const extras = ns === "omp" ? { "omp.parent_agent_id": r.parentAgentId || "main", "omp.status": "running" } : {};
-		for (const [key, value] of Object.entries({ [keySubagent]: r.id, [keySession]: r.leadSessionId, ...extras, "todo.status": "in_progress" })) {
+		for (const [key, value] of Object.entries({ [keySubagent]: r.id, [keySession]: r.leadSessionId, ...extras, [META.status]: "in_progress" })) {
 			await env.kata.run(job, ["meta", "set", ref, key, value], cwd);
 		}
 		issue = await env.owned(job, ref, cwd, { who: { teammate: r.teammate, delegate: true } });
@@ -461,7 +460,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// is made only while the issue is still unowned when `owned` reads it; the sweep mark itself is checked on the earlier read, so a
 	// stale snapshot may claim an issue that has since lost its mark, and a claim that finds an owner refuses until the next settle.
 	async function claimForSettle(job: Job, ref: string, cwd: string, issue: KataIssue, teammate: string): Promise<KataIssue | undefined> {
-		if (issue.metadata?.teammate !== teammate) return undefined;
+		if (issue.metadata?.[META.teammate] !== teammate) return undefined;
 		const isSwept = swept(issue);
 		if (issue.owner !== await env.actor(job, cwd, ref) && !isSwept) return undefined;
 		return env.owned(job, ref, cwd, { mayClaim: isSwept, who: { teammate, delegate: true } });
@@ -476,14 +475,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let current = mine ?? issue;
 		if (mine) {
 			// A value Kata 0.24 refuses to write (one an older Kata stored) restores as unset, so the rollback goes on.
-			const saved = restore.meta["work.attention"];
-			current = await env.work(job, ref, "work.attention", typeof saved === "string" && ATTENTION_VALUES.includes(saved) ? saved : undefined, cwd, mine);
+			const saved = restore.meta[META.attention];
+			current = await env.work(job, ref, META.attention, typeof saved === "string" && ATTENTION_VALUES.includes(saved) ? saved : undefined, cwd, mine);
 			// A restore point saved before the message was captured has no such key: the message stays as it is.
-			if (Object.hasOwn(restore.meta, "work.attention_msg")) current = await env.work(job, ref, "work.attention_msg", restore.meta["work.attention_msg"] as string | undefined, cwd, current);
+			if (Object.hasOwn(restore.meta, META.attentionMsg)) current = await env.work(job, ref, META.attentionMsg, restore.meta[META.attentionMsg] as string | undefined, cwd, current);
 		}
 		// The status and the teammate go back while the teammate is still the delegate's, claim or not: left behind, they would refuse the lead.
 		current = (await env.kata.show(job, ref, cwd)).issue;
-		const { teammate, "todo.status": status } = restore.meta;
+		const { [META.teammate]: teammate, [META.status]: status } = restore.meta;
 		await giveBackTeammate(job, ref, cwd, current, { from: r.teammate, to: typeof teammate === "string" ? teammate : undefined, status: typeof status === "string" ? status : null });
 		// Only the actor's own claim is dropped, and only while it is still the actor's.
 		const actor = await env.actor(job, cwd, ref);
@@ -513,16 +512,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// replaced, and is written under that read's revision: a failure partway leaves the delegate's teammate in place, which is what a
 	// retry looks for. Returns the revision after the writes.
 	async function giveBackTeammate(job: Job, ref: string, cwd: string, issue: KataIssue, { from, to, status }: { from?: string; to: string | undefined; status?: string | null }): Promise<number> {
-		const teammateOf = (shown: KataIssue) => (shown.metadata?.teammate as string | undefined) || "";
 		const current = teammateOf(issue);
 		if (current === (to ?? "") || (from !== undefined && current !== from)) return issue.revision;
 		let read = issue;
 		if (status !== undefined) {
-			await env.kata.run(job, [...(status === null ? ["meta", "unset", ref, "todo.status"] : ["meta", "set", ref, "todo.status", status]), "--if-match", String(issue.revision)], cwd);
+			await env.kata.run(job, [...(status === null ? ["meta", "unset", ref, META.status] : ["meta", "set", ref, META.status, status]), "--if-match", String(issue.revision)], cwd);
 			read = (await env.kata.show(job, ref, cwd)).issue;
 			if (teammateOf(read) !== current) return read.revision;
 		}
-		await env.kata.run(job, [...(to === undefined ? ["meta", "unset", ref, "teammate"] : ["meta", "set", ref, "teammate", to]), "--if-match", String(read.revision)], cwd);
+		await env.kata.run(job, [...(to === undefined ? ["meta", "unset", ref, META.teammate] : ["meta", "set", ref, META.teammate, to]), "--if-match", String(read.revision)], cwd);
 		return read.revision + 1;
 	}
 
@@ -551,7 +549,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (outcome) await setMeta("omp.status", outcome);
 			else if (meta["omp.status"] === "running") await setMeta("omp.status", "ended");
 		}
-		await setMeta("todo.status", closedTaskStatus(issue.closed_reason));
+		await setMeta(META.status, closedTaskStatus(issue.closed_reason));
 		for (const key of delegateKeys(ns)) if (meta[key]) await write(["meta", "unset", ref, key]);
 	}
 
@@ -644,7 +642,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			// An assignment that never got to a tool did nothing: roll back what it wrote. Nothing of this delegate's is left once
 			// the issue carries neither its teammate nor its subagent id (someone else claimed it since). A cut right after the
 			// claim looks the same, so that claim stays, held by the lead's actor and teammate.
-			const ours = r.state === "assigned" || issue.metadata?.teammate === r.teammate || holding(r, issue);
+			const ours = r.state === "assigned" || issue.metadata?.[META.teammate] === r.teammate || holding(r, issue);
 			// A follow-up's answer is the only copy of its report, so it is posted before the rollback drops the claim.
 			if (r.followUp) await postReport(job, r, ref, cwd, shown);
 			if (idle && r.restore && ours) await rollback(job, r, issue, r.restore);
@@ -657,8 +655,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			"--body", `Subagent ${nameOf(r)} ${r.exited} without closing its Kata issue. Review the work and supply evidence before closing.`], cwd);
 		const decision = await claimForSettle(job, ref, cwd, issue, r.teammate);
 		if (decision) {
-			const flagged = await env.work(job, ref, "work.attention", "needs-human", cwd, decision);
-			await env.work(job, ref, "work.attention_msg", `Subagent ${nameOf(r)} ${r.exited} without closing its issue; review its report and verification.`, cwd, flagged);
+			const flagged = await env.work(job, ref, META.attention, "needs-human", cwd, decision);
+			await env.work(job, ref, META.attentionMsg, `Subagent ${nameOf(r)} ${r.exited} without closing its issue; review its report and verification.`, cwd, flagged);
 		}
 		await handBack(job, r, ref, cwd);
 		r.state = "handed-back"; save(job, r);
