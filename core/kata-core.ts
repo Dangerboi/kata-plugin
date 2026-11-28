@@ -667,32 +667,35 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	});
 
 	// An item follows its ticket: closed by anyone (a delegate, the user) it is completed,
-	// or abandoned when closed as wontfix. A ticket that cannot be read keeps its item as is.
-	async function followTickets(job: Job, cwd: string) {
+	// or abandoned when closed as wontfix. A ticket that cannot be read keeps its item as is. False when Kata answered nothing
+	// (it is down), so the statuses held are not known to be current.
+	async function followTickets(job: Job, cwd: string): Promise<boolean> {
+		let answered = true;
 		const open = named.filter(t => OPEN.has(t.status));
 		for (const ticket of new Set(open.map(t => t.ticket!))) {
 			try {
 				const shown: KataIssue = (await kata.show(job, ticket, cwd)).issue;
 				if (shown.status !== "closed") continue;
 				for (const task of open) if (task.ticket === ticket) { task.status = closedTaskStatus(shown.closed_reason); task.blocker = undefined; }
-			} catch (error) { debug(error); }
+			} catch (error) { debug(error); if (isUnusable(error)) answered = false; }
 		}
+		return answered;
 	}
 
 	// The plan is known once a step of this bound session read it from Kata or set its parent; a bind still running leaves it unknown.
 	const markPlanRead = () => { if (bound) planRead = true; };
 	async function load(job: Job, cwd: string): Promise<KataIssue[]> {
 		if (plan.local) { delete plan.error; plan.tasks = withNamed(plan.tasks); return []; }
-		if (!plan.parent) { if (named.length) { delete plan.error; await followTickets(job, cwd); markPlanRead(); } plan.tasks = withNamed([]); return []; }
+		if (!plan.parent) { if (named.length) { if (await followTickets(job, cwd)) { delete plan.error; markPlanRead(); } } plan.tasks = withNamed([]); return []; }
 		const ref = plan.parent;
 		try {
 			const shown = await showParent(job, ref, cwd);
 			await rehome(job, shown, ref, cwd);
 			const children = shown.children ?? [];
-			await followTickets(job, cwd);
+			const followed = await followTickets(job, cwd);
 			plan.tasks = withNamed(planTasks(children, plan.parent));
 			delete plan.error;
-			markPlanRead();
+			if (followed) markPlanRead();
 			return children;
 		} catch (error) {
 			if (isDeletedAutomaticParent(error, ref)) { forget(ref); return load(job, cwd); }

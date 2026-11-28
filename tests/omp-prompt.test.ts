@@ -212,6 +212,28 @@ test("a session that started while Kata was down sends a plan of only ticket ite
   } finally { await app.event("session_shutdown"); }
 });
 
+test("a resumed plan of only ticket items is not sent from saved statuses while Kata stays down, and is sent once Kata answers", async () => {
+  const ticket = await issue("Resumed ticket only plan");
+  const a = host(); await a.event("session_start");
+  await a.init([`v2test#${ticket}: Resumed ticket item`]);
+  const entries = structuredClone(a.ctx.sessionManager.getBranch());
+  await a.event("session_shutdown");
+
+  let down = true;
+  const resumed = host({ sid: a.sid, entries, before: () => down ? daemonUnavailable() : undefined });
+  await resumed.event("session_start");
+  try {
+    expect((await prompt(resumed))?.message?.content ?? "").not.toContain("Current plan");
+    await resumed.event("session_stop", { signal: undefined });
+    expect((await prompt(resumed))?.message?.content ?? "").not.toContain("Current plan");
+    down = false;
+    await resumed.event("session_stop", { signal: undefined });
+    const sent = await prompt(resumed);
+    expect(sent.message.content).toContain("Current plan (refs in parentheses)");
+    expect(sent.message.content).toContain(`v2test#${ticket}`);
+  } finally { await resumed.event("session_shutdown"); }
+});
+
 test("a per-prompt inbox read in a schema this plugin cannot read changes nothing, and the same requests in schema 1 reach the prompt", async () => {
   process.env.KATA_INBOX_USER = "v2-builder/schema-read";
   process.env.KATA_OMP_LIVE_INBOX = "0";
