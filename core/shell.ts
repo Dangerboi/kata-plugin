@@ -54,7 +54,7 @@ export function callRefs(words: ShellWord[]): string[] {
 export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean };
 
 // Applies edits from the end, so offsets stay valid. A removed range can hold a Kata call of its own; that call's edits go with the text they would change.
-export function splice(command: string, edits: readonly Edit[]): string {
+function splice(command: string, edits: readonly Edit[]): string {
 	const cuts = edits.filter(edit => edit.end > edit.start);
 	const kept = edits.filter(edit => !cuts.some(cut => cut !== edit && cut.start <= edit.start && edit.start < cut.end && edit.end <= cut.end));
 	for (const edit of kept.sort((a, b) => b.start - a.start)) command = command.slice(0, edit.start) + edit.value + command.slice(edit.end);
@@ -177,10 +177,8 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	return {
 		commands, call, withTranscript,
 		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv)),
-		routed(command: string, teammate: string, binding?: Binding, transcript?: Transcript): boolean {
-			try { return !delegateEdits(command, teammate, binding, transcript, {}).length; }
-			catch { return false; }
-		},
+		// Each bare `kata` word that runs Kata, as the configured executable.
+		useExecutable: (command: string) => executable === "kata" ? command : splice(command, commands(command).filter(invocation => invocation.executable.value === "kata").map(invocation => ({ start: invocation.executable.start, end: invocation.executable.end, value: quote(executable) }))),
 	};
 }
 

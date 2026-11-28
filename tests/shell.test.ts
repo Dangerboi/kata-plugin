@@ -70,7 +70,6 @@ const pinned = (command: string) => shell.commands(command).map(invocation => {
 test("the prompt's own heredoc comment and close, with its full prefix, are both routed and keep exactly one --teammate each", () => {
   const command = PROMPT_COMMAND("tm-1");
   expect(pinned(command)).toEqual([{ teammates: 1, workspaces: 1, projects: 1, teammate: "tm-1" }, { teammates: 1, workspaces: 1, projects: 1, teammate: "tm-1" }]);
-  expect(shell.routed(command, "tm-1", BINDING)).toBe(true);
   const rewritten = shell.delegate(command, "tm-1", BINDING);
   expect(pinned(rewritten)).toEqual(pinned(command));
   expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
@@ -79,11 +78,10 @@ test("the prompt's own heredoc comment and close, with its full prefix, are both
 });
 test("a heredoc comment and close with another teammate's prefix are not routed, and the rewrite leaves each with exactly one --teammate", () => {
   const command = PROMPT_COMMAND("someone-else");
-  expect(shell.routed(command, "tm-1", BINDING)).toBe(false);
   const rewritten = shell.delegate(command, "tm-1", BINDING);
   expect(pinned(rewritten)).toEqual([{ teammates: 1, workspaces: 1, projects: 1, teammate: "tm-1" }, { teammates: 1, workspaces: 1, projects: 1, teammate: "tm-1" }]);
   expect(rewritten).not.toContain("someone-else");
-  expect(shell.routed(rewritten, "tm-1", BINDING)).toBe(true);
+  expect(shell.delegate(rewritten, "tm-1", BINDING)).toBe(rewritten);
 });
 test("the configured executable variable is recognized without evaluating shell code", () => {
   expect(omp.commands('"$KATA_OMP_EXECUTABLE" list')).toHaveLength(1);
