@@ -5,17 +5,17 @@
 // calls Kata's rules forbid. Scripts therefore send native params only, and they close
 // a plan task with a `kata close` bash call before `todo done`. Assertions read the
 // store, or the tool results a request carried, never a todo result's details.
-// Add a scenario by appending an entry to SCENARIOS. The driver and the scripted
-// provider need changes only for a scenario that restarts omp (`restart`: kill and
-// `--resume`), needs a new RPC command, or needs a model call that hangs (`{ hang: true }`).
 
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ownComment } from "../core/delegates";
-import { closeCount, closeEvent, closeEvidence, closeTranscript, closingTeammate, eventsOf, labelled, type Check, type Issue } from "./smoke-lib";
+import { closeCount, closeEvent, closeEvidence, closeTranscript, closingTeammate, eventsOf, labelled, waitFor, type Check, type Issue } from "./smoke-lib";
 import type { SmokeContext, SmokeTurn } from "./smoke-provider";
+import { SMOKE_ENV } from "./smoke-records";
 
-export type TurnContext = SmokeContext & {
+type TurnContext = SmokeContext & {
 	/** Every agent prompt recorded so far, oldest first. */
 	prompts(): Prompt[];
 };
@@ -70,6 +70,10 @@ export type Scenario = {
 	ompConfig?: string;
 	/** Environment for the omp child. */
 	env?: Record<string, string>;
+	/** Runs omp with its own HOME and XDG directories, and without the other agents' config variables: the scenario installs a plugin into them. */
+	isolated?: boolean;
+	/** Installs the plugin under test and returns the extension file omp loads, with checks about the installation. It may change `host.env`. */
+	install?(host: { omp(...args: string[]): string; root: string; work: string; dir: string; env: NodeJS.ProcessEnv }): { extension: string; checks?: Check[] };
 	/** Scripted turns keyed by a marker that appears in the agent's first user message. */
 	scripts: Record<string, Turn[]>;
 	/** Creates tickets before omp starts; the returned short ids reach the scripts as KATA_SMOKE_VARS (JSON) and `check`. */
@@ -91,7 +95,6 @@ const RESUME_ROLL_BACK = "Resume roll back item";
 // worker.
 const PORTS = ["lexer", "parser", "printer", "checker", "linker", "loader", "emitter", "resolver", "formatter", "bundler", "planner", "scheduler", "tracer", "profiler"].map(part => `Port ${part} module`);
 const ROLES = ["close", "handBack", "rollback"] as const;
-// A scripted delegate closes its issue, runs a tool and leaves it open (hand back), or answers without a tool (rollback).
 // Delegates on a worker thread take the roles in turn, in the order they started, so any three of them cover every role
 // wherever omp places them; main-thread delegates go by number.
 const workerRole = (n: number, prompts: Prompt[]) => {
@@ -99,17 +102,16 @@ const workerRole = (n: number, prompts: Prompt[]) => {
 	const turn = onWorker.indexOf(`Port${n}`);
 	return ROLES[(turn >= 0 ? turn : n) % ROLES.length];
 };
-const vars = (): Record<string, string> => JSON.parse(process.env.KATA_SMOKE_VARS ?? "{}");
+const vars = (): Record<string, string> => JSON.parse(process.env[SMOKE_ENV.vars] ?? "{}");
 const lastRef = (ctx: TurnContext, pattern: RegExp) => ctx.texts.join("\n").match(pattern)?.[0];
-// kata notify stores a request as notify.<recipient> metadata.
 const notified = (i?: Issue) => Object.keys(i?.metadata ?? {}).some(key => key.startsWith("notify."));
 // Old inbox copies remain in the transcript; only the newest inbox update is current.
 const latestInbox = (request?: Request) => (request?.messages ?? []).filter(m => m.role === "developer" && (m.text.includes("<kata_inbox>") || m.text.includes("Kata inbox is now empty"))).at(-1)?.text ?? "";
-// A delegate that closed its issue and exited: bound by the lead's session, outcome completed, no subagent key.
 const returnedToLead = (i?: Issue) => !!i?.metadata["omp.session_id"] && i.metadata["omp.status"] === "completed" && !i.metadata["omp.subagent_id"];
 
-const evidence = "test:bun smoke scenario ran";
-const recorded = { type: "test", command: "bun smoke scenario ran" }; // how Kata stores it
+const TEST = "bun smoke scenario ran";
+const evidence = `test:${TEST}`;
+const recorded = { type: "test", command: TEST };
 const message = "Verified the smoke scenario by running it end to end against a real omp and a real Kata daemon.";
 
 export const PROJECT = "omp-smoke";
@@ -153,15 +155,12 @@ export const SCENARIOS: Scenario[] = [{
 			// The task's Kata child is still open, so the plugin refuses the call and the model is told which issue to close.
 			[{ tool: "todo", args: { op: "done", task: "Write parser tests" } }],
 			[{ tool: "bash", args: { command: showChild("Write parser tests") } }],
-			[{ tool: "bash", args: { command: closeChild("Write parser tests", "bun smoke scenario ran") } }],
+			[{ tool: "bash", args: { command: closeChild("Write parser tests", TEST) } }],
 			[{ tool: "todo", args: { op: "done", task: "Write parser tests" } }],
 			[{ tool: "bash", args: { command: `kata close ${vars().bashClosed} --done --message '${message}' --evidence '${evidence}'` } }],
 			["All parser work is finished."],
-			// omp wakes the lead when the background delegate reports back.
-			["The delegate has reported back."],
 		],
 		[SUB]: [
-			// The binding block in the system prompt names the delegate's own issue.
 			ctx => {
 				const ref = lastRef({ ...ctx, texts: [ctx.system] }, /Your Kata issue is ([\w#-]+)/)?.replace("Your Kata issue is ", "");
 				if (!ref) return ["No Kata binding in system prompt."];
@@ -212,14 +211,13 @@ export const SCENARIOS: Scenario[] = [{
 	// The notify sender and the session share this actor, so the trust rule accepts the requests.
 	env: { KATA_INBOX_USER: "smoke-user/lead", KATA_AUTHOR: "smoke-user" },
 	// A prompt containing "slow-work" runs a slow bash step; every other turn just answers.
-	scripts: { [MAIN]: Array.from({ length: 60 }, () => (ctx: TurnContext) => ctx.texts.at(-1)?.includes("slow-work") ? [{ tool: "bash", args: { command: "sleep 4" } }] : ["noted"]) },
+	scripts: { [MAIN]: [(ctx: TurnContext) => ctx.texts.at(-1)?.includes("slow-work") ? [{ tool: "bash", args: { command: "sleep 4" } }] : ["noted"]] },
 	async drive(session) {
 		const checks: Check[] = [];
 		const target = JSON.parse(session.kata(["create", "Inbox target", "--json"])).issue.short_id;
 		const main = () => session.requests().filter(r => r.agent === MAIN);
 		const carrying = (mark: string) => main().filter(r => r.users.some(u => u.includes(mark)));
 		const shows = (mark: string) => latestInbox(main().at(-1)).includes("<kata_inbox>") && latestInbox(main().at(-1)).includes(mark);
-		const until = async (condition: () => boolean, ms = 20_000) => { for (const end = Date.now() + ms; !condition() && Date.now() < end;) await sleep(100); return condition(); };
 		const notify = (message: string) => session.kata(["notify", target, "--to", "smoke-user/lead", "--message", message]);
 		const clear = () => session.kata(["notify", target, "--to", "smoke-user/lead", "--clear"]);
 		await session.prompt(`${MAIN} start`);
@@ -227,11 +225,10 @@ export const SCENARIOS: Scenario[] = [{
 
 		// An idle agent: nobody types, yet a turn starts on the request.
 		notify("smoke-idle-marker");
-		const idle = await until(() => carrying("smoke-idle-marker").length > 0);
+		const idle = await waitFor(() => carrying("smoke-idle-marker").length > 0, 20_000);
 		checks.push({ name: "a notify to an idle agent starts a turn carrying it", ok: idle, detail: "no request carried the message" });
 		const text = carrying("smoke-idle-marker")[0]?.users.find(u => u.includes("smoke-idle-marker")) ?? "";
 		checks.push({ name: "the delivered message names the sender, the issue and how to clear it", ok: text.includes("smoke-user") && text.includes(`omp-smoke#${target}`) && text.includes(`kata notify omp-smoke#${target} --to smoke-user/lead --clear`), detail: text });
-		// Let the turn the request started finish before the next prompt.
 		await sleep(1500);
 		await session.prompt("after the idle delivery");
 		checks.push({ name: "the inbox section shows the request on the next prompt", ok: shows("smoke-idle-marker"), detail: JSON.stringify(main().at(-1)?.messages) });
@@ -272,7 +269,7 @@ export const SCENARIOS: Scenario[] = [{
 	name: "inbox-per-turn",
 	// KATA_OMP_LIVE_INBOX=0 is what tern-kata sets for the agents it starts: it delivers there itself.
 	env: { KATA_INBOX_USER: "smoke-user/lead", KATA_AUTHOR: "smoke-user", KATA_OMP_LIVE_INBOX: "0" },
-	scripts: { [MAIN]: Array.from({ length: 12 }, () => ["noted"]) },
+	scripts: { [MAIN]: [["noted"]] },
 	async drive(session) {
 		const MARK = "smoke-inbox-marker";
 		const target = JSON.parse(session.kata(["create", "Inbox target", "--json"])).issue.short_id;
@@ -306,8 +303,8 @@ export const SCENARIOS: Scenario[] = [{
 	// The prompt is one of the last two texts: the plugin's hidden `kata-prompt` message can follow it.
 	scripts: { [MAIN]: [
 		[{ tool: "todo", args: { op: "init", items: ["Shared plan item one", "Shared plan item two"] } }],
-		...Array.from({ length: 12 }, () => (ctx: TurnContext) => ctx.texts.slice(-2).some(text => text.includes("extend the plan"))
-			? [{ tool: "todo", args: { op: "append", items: ["Added after the fork"] } }] : ["Noted."]),
+		(ctx: TurnContext) => ctx.texts.slice(-2).some(text => text.includes("extend the plan"))
+			? [{ tool: "todo", args: { op: "append", items: ["Added after the fork"] } }] : ["Noted."],
 	] },
 	async drive(session) {
 		await session.prompt(`${MAIN} plan the work`);
@@ -355,13 +352,9 @@ export const SCENARIOS: Scenario[] = [{
 			() => [{ tool: "todo", args: { op: "append", items: [`omp-smoke#${vars().c}: write the widget parser`], phase: "Gamma" } }],
 			() => [{ tool: "task", args: { name: "WidgetParser", agent: "task", task: `${SUB} Write the widget parser (omp-smoke#${vars().c}) and close its ticket.`, solutionSpace: "one fix: nothing to change, just close the ticket" } }],
 			[{ tool: "todo", args: { op: "append", items: ["update CHANGELOG"], phase: "Gamma" } }],
-			[{ tool: "bash", args: { command: closeChild("update CHANGELOG", "bun smoke scenario ran") } }],
+			[{ tool: "bash", args: { command: closeChild("update CHANGELOG", TEST) } }],
 			[{ tool: "todo", args: { op: "done", task: "update CHANGELOG" } }],
 			["The tickets are worked."],
-			["The delegate has reported back."],
-			["Nothing else to do."],
-			["Nothing else to do."],
-			["Nothing else to do."],
 		],
 		[SUB]: [
 			ctx => {
@@ -410,13 +403,11 @@ export const SCENARIOS: Scenario[] = [{
 			() => [{ tool: "bash", args: { command: `kata claim omp-smoke#${vars().t}` } }],
 			() => [{ tool: "todo", args: { op: "init", items: [`omp-smoke#${vars().t}: write the greeting`, "Add the ignore file"] } }],
 			// The ticket cannot close while its plan child is open, so the child closes first.
-			[{ tool: "bash", args: { command: closeChild("Add the ignore file", "bun smoke scenario ran") } }],
+			[{ tool: "bash", args: { command: closeChild("Add the ignore file", TEST) } }],
 			() => [{ tool: "bash", args: { command: closeIssue(`omp-smoke#${vars().t}`, "bun smoke scenario ticket item") } }],
 			() => [{ tool: "todo", args: { op: "done", task: `omp-smoke#${vars().t}: write the greeting` } }],
 			[{ tool: "todo", args: { op: "done", task: "Add the ignore file" } }],
 			["The ticket is worked."],
-			["Nothing else to do."],
-			["Nothing else to do."],
 		],
 	},
 	async check(store, { t }) {
@@ -444,8 +435,6 @@ export const SCENARIOS: Scenario[] = [{
 			[{ tool: "bash", args: { command: closeChild("Refresh release notes", "bun smoke scenario second") } }],
 			[{ tool: "todo", args: { op: "done", task: "Refresh release notes" } }],
 			["All docs work is finished."],
-			["The scout has reported back."],
-			["Nothing else to do."],
 		],
 		[SCOUT]: [["The repository has no interesting layout."]],
 	},
@@ -487,10 +476,8 @@ export const SCENARIOS: Scenario[] = [{
 		[MAIN]: [
 			[{ tool: "todo", args: { op: "init", list: [{ phase: "Ports", items: PORTS }] } }],
 			[{ tool: "task", args: { context: "Smoke port work: nothing to change, just close your Kata issue.", tasks: PORTS.map((port, i) => ({ name: `Port${i + 1}`, agent: "task", task: `${WORKER} ${port}`, solutionSpace: "one fix: nothing to change, just close the issue" })) } }],
+			// omp wakes the lead as background delegates report back; each wake only acknowledges, and the run ends after the hand backs and rollbacks are written.
 			["The ports are delegated."],
-			// omp wakes the lead as background delegates report back. Each turn only acknowledges; the end of the turn
-			// waits for the hand backs and rollbacks, so the run cannot end before they are written.
-			...Array.from({ length: 2 * PORTS.length }, () => ["Noted."]),
 		],
 		[WORKER]: [
 			ctx => {
@@ -580,7 +567,7 @@ export const SCENARIOS: Scenario[] = [{
 			// messages, so a turn chooses by what it was last told rather than by its position. The resumed lead's turn waits in
 			// omp's bash tool until the background settle has written the hand back and the rollback: a native `todo view` does
 			// not pass through the plugin, so it cannot be used to wait for the settle.
-			...Array.from({ length: 24 }, () => (ctx: TurnContext) => ctx.texts.at(-1)?.includes(RESUMED) ? [{ tool: "bash", args: { command: waitSettled(RESUME_HAND_BACK, RESUME_ROLL_BACK) } }] : ["Noted."]),
+			(ctx: TurnContext) => ctx.texts.at(-1)?.includes(RESUMED) ? [{ tool: "bash", args: { command: waitSettled(RESUME_HAND_BACK, RESUME_ROLL_BACK) } }] : ["Noted."],
 		],
 		// ResumeOne: one finished tool, then a bash call that outlives the process. ResumeTwo: its model call never answers,
 		// because the plugin counts a delegate's tool call (not its result) as a tool run, which would hand it back.
@@ -593,10 +580,9 @@ export const SCENARIOS: Scenario[] = [{
 		await session.prompt(`${MAIN} plan the work and delegate it`);
 		const bothHeld = (h: { metadata?: Record<string, string> }[]) => h.length === 2 && h.every(i => i.metadata?.["omp.subagent_id"] && i.metadata["omp.status"] === "running");
 		let held = tasks();
-		for (let end = Date.now() + 30_000; Date.now() < end && !bothHeld(held); held = tasks()) await sleep(250);
-		const holding = bothHeld(held);
+		const holding = await waitFor(() => bothHeld(held = tasks()), 30_000, 250);
 		// The tool use reaches the snapshot at the call, the tool record at its result: wait for both before the cut.
-		for (let end = Date.now() + 30_000; Date.now() < end && !session.tools().some(t => t.agent === "ResumeOne" && t.tool === "bash");) await sleep(100);
+		await waitFor(() => session.tools().some(t => t.agent === "ResumeOne" && t.tool === "bash"), 30_000);
 		await session.restart('"ranTool":true');
 		await session.prompt(RESUMED);
 		return [{ name: "before the resume, both delegates' issues are still held by a delegate that never finished (omp.subagent_id set, omp.status running)", ok: holding, detail: JSON.stringify(held.map(i => [i.title, i.metadata?.["omp.subagent_id"], i.metadata?.["omp.status"]])) }];
@@ -620,10 +606,55 @@ const workers = SCENARIOS.find(s => s.name === "workers")!;
 SCENARIOS.push({ ...workers, name: "workers-slow-kata", livePrompt: undefined,
 	env: { KATA_OMP_EXECUTABLE: fileURLToPath(new URL("./smoke-slow-kata.sh", import.meta.url)) } });
 
-// These use omp's actual plugin installation and config commands in the driver.
-for (const [name, blocked] of [["settings-package", false], ["settings-marketplace", false], ["settings-project", true], ["settings-env", true]] as const) {
+// The ref guard setting reaches the plugin through omp's own plugin install and config commands, one scenario per
+// place it can come from. Each installs the plugin its own way, turns the guard off in omp's plugin config, and then
+// either leaves that to apply or overrides it.
+const MARKETPLACE_ID = "kata@kata-plugin";
+const pluginName = (root: string): string => JSON.parse(readFileSync(path.join(root, "plugins/oh-my-pi/package.json"), "utf8")).name;
+type Host = Parameters<NonNullable<Scenario["install"]>>[0];
+const linked = ({ omp, root, dir }: Host) => {
+	omp("plugin", "link", path.join(root, "plugins/oh-my-pi"));
+	return path.join(dir, ".omp", "plugins", "node_modules", pluginName(root), "kata.ts");
+};
+const marketplace = ({ omp, root }: Host) => {
+	omp("plugin", "marketplace", "add", root);
+	omp("plugin", "install", MARKETPLACE_ID);
+	const list = JSON.parse(omp("plugin", "list", "--json"));
+	return path.join(list.marketplace.find((item: any) => item.id === MARKETPLACE_ID).entries[0].installPath, "kata.ts");
+};
+const guardOff = ({ omp, root }: Host) => void omp("plugin", "config", "set", pluginName(root), "refGuard", "off");
+const guardListed = ({ omp, root }: Host): Check[] => {
+	const list = omp("plugin", "config", "list", pluginName(root));
+	return [{ name: "config list shows refGuard off and its variable", ok: /refGuard:\s*off/.test(list) && list.includes("KATA_REF_GUARD"), detail: list }];
+};
+const SETTINGS: [string, boolean, NonNullable<Scenario["install"]>][] = [
+	["settings-package", false, host => {
+		const extension = linked(host);
+		guardOff(host);
+		return { extension, checks: guardListed(host) };
+	}],
+	["settings-marketplace", false, host => {
+		const extension = marketplace(host);
+		guardOff(host);
+		return { extension, checks: guardListed(host) };
+	}],
+	["settings-project", true, host => {
+		const extension = linked(host);
+		guardOff(host);
+		mkdirSync(path.join(host.work, ".omp"), { recursive: true });
+		writeFileSync(path.join(host.work, ".omp/plugin-overrides.json"), JSON.stringify({ settings: { [pluginName(host.root)]: { refGuard: "block" } } }));
+		return { extension };
+	}],
+	["settings-env", true, host => {
+		const extension = linked(host);
+		guardOff(host);
+		host.env.KATA_REF_GUARD = "block";
+		return { extension };
+	}],
+];
+for (const [name, blocked, install] of SETTINGS) {
 	SCENARIOS.push({
-		name, prompt: `${MAIN} Exercise the configured ref guard.`,
+		name, isolated: true, install, prompt: `${MAIN} Exercise the configured ref guard.`,
 		scripts: { [MAIN]: [
 			[{ tool: "todo", args: { op: "init", items: ["Settings guard smoke"] } }],
 			[{ tool: "bash", args: { command: showChild("Settings guard smoke") } }],

@@ -1,45 +1,48 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Each plugin directory gets the core modules its own files import, and the core modules those import in turn, under a
-// first line that names the source. A copy no longer reached is an orphan: the build deletes it, and the check rejects it.
 // The Claude Code mod runtime has no Node, so it keeps its copies in their own folder; it never imports the Node host.
 // publish-pi.yml runs this file with plain `node`, which only strips types: keep it erasable (no enums, no parameter properties).
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const check = process.argv.includes("--check");
 const GENERATED = "// Generated from core/";
-const marker = (name: string) => `// Generated from core/${name}; edit there.\n`;
+const marker = (name: string) => `${GENERATED}${name}; edit there.\n`;
 const coreDir = path.join(root, "core");
 const core = new Set(readdirSync(coreDir).filter(name => name.endsWith(".ts")));
 const targets = [
-	{ dir: "plugins/oh-my-pi", importers: ["plugins/oh-my-pi"] },
-	{ dir: "plugins/pi", importers: ["plugins/pi"] },
-	{ dir: "plugins/opencode", importers: ["plugins/opencode"] },
-	{ dir: "plugins/claude-code/core", importers: ["plugins/claude-code/hooks"] },
+	{ dir: "plugins/oh-my-pi", importer: "plugins/oh-my-pi" },
+	{ dir: "plugins/pi", importer: "plugins/pi" },
+	{ dir: "plugins/opencode", importer: "plugins/opencode" },
+	{ dir: "plugins/claude-code/core", importer: "plugins/claude-code/hooks" },
 ];
 
-const SPECIFIER = /(?:from|import\s*\()\s*"(\.[^"]*)"/g;
+const SPECIFIER = /(?:from|import\s*\(?)\s*["'](\.[^"']*)["']/g;
 const sourcesIn = (dir: string): string[] =>
 	readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
 		const file = path.join(dir, entry.name);
 		return entry.isFile() && /\.tsx?$/.test(entry.name) && !readFileSync(file, "utf8").startsWith(GENERATED) ? [file] : [];
 	});
-const importsOf = (file: string) => [...readFileSync(file, "utf8").matchAll(SPECIFIER)].map(match => path.resolve(path.dirname(file), match[1]));
+const importsOf = (file: string) => [...readFileSync(file, "utf8").matchAll(SPECIFIER)].map(match => ({ specifier: match[1], resolved: path.resolve(path.dirname(file), match[1].replace(/\.ts$/, "")) }));
+const isFile = (file: string) => existsSync(file) && statSync(file).isFile();
+const resolves = (resolved: string) => ["", ".ts", ".tsx", ".js", ".mjs", ".json"].some(ext => isFile(resolved + ext)) || isFile(path.join(resolved, "index.ts"));
 
-function reached(target: { dir: string; importers: string[] }): string[] {
+function reached(target: { dir: string; importer: string }): string[] {
 	const seen = new Set<string>();
 	const visit = (resolved: string) => {
 		const name = path.basename(resolved) + ".ts";
 		if (!core.has(name) || seen.has(name)) return;
 		seen.add(name);
-		for (const next of importsOf(path.join(coreDir, name))) if (path.dirname(next) === coreDir) visit(next);
+		for (const next of importsOf(path.join(coreDir, name))) if (path.dirname(next.resolved) === coreDir) visit(next.resolved);
 	};
 	const here = path.join(root, target.dir);
-	for (const importer of target.importers) {
-		const dir = path.join(root, importer);
-		if (!existsSync(dir)) continue;
-		for (const file of sourcesIn(dir)) for (const next of importsOf(file)) if (path.dirname(next) === here) visit(next);
+	const dir = path.join(root, target.importer);
+	if (!existsSync(dir)) return [];
+	for (const file of sourcesIn(dir)) {
+		for (const next of importsOf(file)) {
+			if (path.dirname(next.resolved) === here && core.has(path.basename(next.resolved) + ".ts")) visit(next.resolved);
+			else if (!resolves(next.resolved)) throw new Error(`${path.relative(root, file)} imports ${next.specifier}, which is no file${path.dirname(next.resolved) === here ? " in the plugin folder and no core module" : ""}.`);
+		}
 	}
 	return [...seen].sort();
 }

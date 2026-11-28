@@ -3,11 +3,11 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import { cleanEnv, kataProject, linesIn, scratchRoot, teardown } from "./smoke-lib";
+import { cleanEnv, kataProject, scratchRoot, syntheticHome, teardown, waitFor } from "./smoke-lib";
+import { linesIn } from "./smoke-records";
 const repo = path.resolve(import.meta.dirname, ".."), scratch = scratchRoot("omp-attention-");
 const pi = process.env.PI_BIN || path.join(repo, "node_modules/.bin/pi"), omp = process.env.OMP_BIN || "omp";
-const env = { ...cleanEnv(/^(CODEX_HOME|CLAUDE_CONFIG_DIR|OMP_AGENT_DIR)$/), HOME: scratch, XDG_CONFIG_HOME: path.join(scratch, "config"), XDG_DATA_HOME: path.join(scratch, "data"), XDG_STATE_HOME: path.join(scratch, "state"), XDG_CACHE_HOME: path.join(scratch, "cache"), KATA_HOME: path.join(scratch, "kata"), KATA_AUTHOR: "probe", PI_CODING_AGENT_DIR: path.join(scratch, "agent") };
+const env = { ...cleanEnv(/^(CODEX_HOME|CLAUDE_CONFIG_DIR|OMP_AGENT_DIR)$/), ...syntheticHome(scratch), KATA_HOME: path.join(scratch, "kata"), KATA_AUTHOR: "probe", PI_CODING_AGENT_DIR: path.join(scratch, "agent") };
 const work = path.join(scratch, "repo"); mkdirSync(work); mkdirSync(env.PI_CODING_AGENT_DIR);
 const project = kataProject(env, work, "session-probe"), kata = project.kata;
 function run(file: string, args: string[], extra = {}) {
@@ -19,7 +19,6 @@ try {
   project.init();
   kata(["agent-hook", "install", "pi", "--scope", "project", "--executable", "kata"]);
   const native = path.join(work, ".pi/extensions/kata.js"), provider = path.join(scratch, "provider.ts"), driver = path.join(scratch, "child.ts"), results = path.join(scratch, "results.jsonl");
-  // This driver is executed ONLY by the host's bash tool, inheriting its cached environment.
   writeFileSync(driver, `import {spawnSync} from 'node:child_process';
 import {appendFileSync} from 'node:fs';
 const show=ref=>{const r=spawnSync('kata',['show',ref,'--json'],{encoding:'utf8',timeout:15000});if(r.status!==0)throw Error(r.stderr);return JSON.parse(r.stdout).issue.metadata;};
@@ -51,8 +50,7 @@ export default function(api){registerSmokeProvider(api,AssistantMessageEventStre
       if (linesIn<{ host: string }>(results).at(-1)?.host !== "omp") throw new Error("OMP live lead and child proof did not complete before shutdown check");
       const ended = (m: Record<string, unknown>) => m["work.attention"] === "needs-human" && String(m["work.attention_session"] ?? "").startsWith("ended:") && m["work.attention_msg"] === "session ended without hand-off";
       let metadata: Record<string, unknown> = {};
-      for (const end = Date.now() + 20_000; Date.now() < end && !ended(metadata); await sleep(100)) metadata = JSON.parse(kata(["show", refs[0], "--json"])).issue.metadata ?? {};
-      if (!ended(metadata)) throw new Error("OMP lead attention did not end after exit: " + JSON.stringify(metadata));
+      if (!await waitFor(() => ended(metadata = JSON.parse(kata(["show", refs[0], "--json"])).issue.metadata ?? {}), 20_000)) throw new Error("OMP lead attention did not end after exit: " + JSON.stringify(metadata));
       console.log("OMP lead attention ended after exit");
     }
   }

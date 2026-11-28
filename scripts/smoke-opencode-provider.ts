@@ -26,8 +26,7 @@ type ChatMessage = { role: string; content?: string | { text?: string }[]; tool_
 type ChatRequest = { model: string; messages?: ChatMessage[]; tools?: { function?: { name?: string } }[] };
 
 export const PROVIDER = "smoke";
-export const MODEL = "scripted";
-export const TITLE = "Kata smoke session";
+const TITLE = "Kata smoke session";
 
 const textOf = (message: ChatMessage): string => {
 	const content = typeof message.content === "string" ? message.content
@@ -36,7 +35,7 @@ const textOf = (message: ChatMessage): string => {
 	return [content, ...calls].filter(Boolean).join("\n");
 };
 
-export type Provider = { url: string; requests: Request[]; stop(): void };
+type Provider = { url: string; requests: Request[]; stop(): void };
 
 /** Starts the server on a free local port. `scripts` maps an agent marker to its turns. */
 export async function startProvider(scripts: Record<string, Turn[]>): Promise<Provider> {

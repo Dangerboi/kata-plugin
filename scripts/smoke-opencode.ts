@@ -5,17 +5,14 @@
 // Each run gets a fresh Git folder, a throwaway KATA_HOME, HOME and XDG_* directories, and an opencode.json that registers
 // the repo's plugins/opencode folder directly and a scripted OpenAI-compatible provider (scripts/smoke-opencode-provider.ts,
 // started in this process). No credentials or network are needed.
-//
-// Add a scenario by appending an entry to SCENARIOS: scripted turns per agent (keyed by a marker in the agent's first user
-// message) plus assertions over the throwaway Kata store. The driver changes only for a scenario that restarts OpenCode.
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import type { SmokeBlock } from "./smoke-provider";
-import { cleanEnv, closeCount, closeEvent, closeEvidence, closeTranscript, commentsOn, defer, eventsOf, kataProject, labelled, lastLines, option, pickScenarios, report, reportChecks, runToEnd, scratchRoot, teardown, verdict, type Check, type Issue } from "./smoke-lib";
-import { MODEL, PROVIDER, startProvider, type Request, type Turn } from "./smoke-opencode-provider";
+import { cleanEnv, closeCount, closeEvent, closeEvidence, closeTranscript, commentsOn, defer, eventsOf, kataProject, labelled, lastLines, option, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check, type Issue } from "./smoke-lib";
+import { PROVIDER, startProvider, type Request, type Turn } from "./smoke-opencode-provider";
+import { MODEL } from "./smoke-provider";
 import { SUBAGENT_PREFIX } from "../plugins/opencode/subagents";
 
 type Store = {
@@ -57,9 +54,7 @@ SCENARIOS.push({
 	scripts: {
 		"[smoke:plan]": [
 			[{ tool: "todowrite", args: { todos: [{ content: PLAN[0], status: "in_progress" }, { content: PLAN[1], status: "pending" }, { content: PLAN[2], status: "pending" }] } }],
-			// Completing without message/evidence: refused.
 			[{ tool: "todowrite", args: { todos: [{ content: PLAN[0], status: "completed" }, { content: PLAN[1], status: "pending" }, { content: PLAN[2], status: "pending" }] } }],
-			// Resend on top of the list the refusal carried.
 			ctx => {
 				const list = refusedList(ctx.texts);
 				return [{ tool: "todowrite", args: { todos: list.map((t: any) => t.content === PLAN[0]
@@ -99,7 +94,6 @@ SCENARIOS.push({
 			{ name: "item 2 closed done with its evidence", ok: two?.status === "closed" && closeEvent(two)?.reason === "done" && hasTest(two, "bun test cli"), detail: JSON.stringify(closeEvent(two)) },
 			{ name: "item 3 closed wontfix", ok: three?.status === "closed" && closeEvent(three)?.reason === "wontfix", detail: JSON.stringify(closeEvent(three)) },
 			{ name: "closes carry a transcript of agent opencode and the lead's session", ok: !!sessionID && [one, two].every(i => closeTranscript(i)?.agent === "opencode" && closeTranscript(i)?.session_id === sessionID), detail: JSON.stringify([sessionID, closeTranscript(one), closeTranscript(two)]) },
-			// The refusal came before the resend: a close it had let through would be item 1's first close, without the resend's message and evidence.
 			{ name: "the refused call changed nothing", ok: closeCount(one) === 1 && closeCount(two) === 1 && closeCount(three) === 1 && String(closeEvent(one)?.message).includes("Parser written") && hasTest(one, "bun test parser"), detail: JSON.stringify([one, two, three].map(i => i?.events.map(e => e.type))) },
 			{ name: "the plan section is in the system prompt after the first accepted list", ok: !requests[0].system.includes("Current plan:") && requests.slice(1).every(r => r.system.includes("The todowrite tool is backed by Kata. Current plan:")), detail: JSON.stringify(requests.map(r => r.system.includes("Current plan:"))) },
 		];
@@ -181,11 +175,10 @@ SCENARIOS.push({
 	},
 });
 // The lead's turns after a subagent call, for an action that needs the child's end: on 2.4.2 the lead says `wait` and acts on the wake;
-// on 2.2.7 it acts at once. The last turns end the lead.
+// on 2.2.7 it acts at once. The last turn ends the lead.
 const afterChildEnds = (wait: string, act: (texts: string[]) => SmokeBlock[]): Turn[] => [
 	ctx => waits(ctx.texts) ? [wait] : act(ctx.texts),
 	ctx => woken(ctx.texts) ? act(ctx.texts) : ["lead done"],
-	["lead done"],
 	["lead done"],
 ];
 const followUp = (texts: string[]): SmokeBlock[] => [{ tool: "subagent", args: { agent: "general", description: "Build parser", sessionID: childOf(texts), prompt: "[smoke:fu-more] Also add a changelog line." } }];
@@ -290,8 +283,7 @@ const tmp = scratchRoot("opencode-kata-smoke-");
 function sandbox(name: string, extra: NodeJS.ProcessEnv = {}) {
 	const dir = path.join(tmp, name), work = path.join(dir, "repo"), kataHome = path.join(dir, "kata"), home = path.join(dir, "home");
 	for (const d of [work, kataHome, home]) mkdirSync(d, { recursive: true });
-	const xdg = Object.fromEntries(["config", "data", "cache", "state"].map(k => [`XDG_${k.toUpperCase()}_HOME`, path.join(home, `.${k}`)]));
-	const env: NodeJS.ProcessEnv = { ...base, ...extra, ...xdg, HOME: home, KATA_HOME: kataHome, PWD: work };
+	const env: NodeJS.ProcessEnv = { ...base, ...extra, ...syntheticHome(home), KATA_HOME: kataHome, PWD: work };
 	return { dir, work, env };
 }
 
@@ -372,14 +364,11 @@ async function runShared() {
 		writeConfig(work, provider.url, { defaultProject: SHARED_PROJECT });
 
 		const port = await freePort(), url = `http://127.0.0.1:${port}`;
-		let serverLog = "";
-		const server = spawn("opencode", ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { env, cwd: work, stdio: ["ignore", "pipe", "pipe"] });
-		// Registered before any lead starts, so a teardown kills the leads first.
-		stopServer = defer(() => void server.kill("SIGKILL"));
-		server.stdout.on("data", d => serverLog += d);
-		server.stderr.on("data", d => serverLog += d);
-		const up = async () => { for (let n = 0; n < 150; n++) { try { await fetch(url); return true; } catch { await sleep(200); } } return false; };
-		report("opencode serve is reachable", await up(), lastLines(serverLog, 10));
+		// Started before any lead, so a teardown kills the leads first.
+		const server = startChild("opencode", ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { env, cwd: work });
+		stopServer = () => void server.proc.kill("SIGKILL");
+		const up = () => waitFor(() => fetch(url).then(() => true, () => false), 30_000, 200);
+		report("opencode serve is reachable", await up(), lastLines(server.output.text, 10));
 
 		const runs = await Promise.all(tags.map(tag => opencodeRun(env, work, ["--server", url], `[smoke:${tag}] Plan and do the ${tag} work.`)));
 		runs.forEach((r, n) => report(`lead ${tags[n]} exited cleanly`, r.code === 0, `exit ${r.code}\n${lastLines(r.output)}`));
