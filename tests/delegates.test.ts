@@ -323,7 +323,7 @@ test("a delegate whose assignment failed is handed back when it exits, even with
   const view = await show(ref);
   expect(labels(view)).toContain("needs-review");
   expect(view.issue.metadata.teammate).toBe(LEAD);
-  expect(await a.delegated("Build the eta widget")).toBe(false);
+  expect(a.core.session.owes()).toBe(false);
 });
 
 test("a rollback that failed partway finishes on the next settle instead of refusing the lead", async () => {
@@ -516,7 +516,7 @@ test("a delegate whose claim expired while it ran has its idle rollback finish: 
   const a = lead(); const parent = await a.plan(["Build the omega widget", "Lead step"]);
   const ref = await refOf(parent, "Build the omega widget");
   await a.delegates.apply(a.started("omega", "Build the omega widget"), NO_JOB);
-  await kata(["unassign", ref, "--json"]);
+  await sweptClaim(ref);
   await a.delegates.apply({ type: "exited", id: "omega", outcome: "ended" }, NO_JOB);
   const view = await show(ref);
   for (const key of ["omp.subagent_id", "omp.session_id", "omp.status", "omp.parent_agent_id"]) expect(view.issue.metadata[key]).toBeUndefined();
@@ -529,13 +529,53 @@ test("a delegate whose claim expired while it ran has its hand back finish: need
   const ref = await refOf(parent, "Build the digamma widget");
   await a.delegates.apply(a.started("digamma", "Build the digamma widget"), NO_JOB);
   await a.delegates.apply({ type: "ranTool", id: "digamma" }, NO_JOB);
-  await kata(["unassign", ref, "--json"]);
+  await sweptClaim(ref);
   await a.delegates.apply({ type: "exited", id: "digamma", outcome: "completed" }, NO_JOB);
   const view = await show(ref);
   expect(labels(view)).toContain("needs-review");
   expect(view.issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "pending", "work.attention": "needs-human" });
   expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
   expect(await a.delegated("Build the digamma widget")).toBe(false);
+});
+
+test("a delegate's idle rollback does not undo a person's deliberate unassign, and the delegate keys clear", async () => {
+  const a = lead(); const parent = await a.plan(["Build the zeta widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the zeta widget");
+  await a.delegates.apply(a.started("zeta", "Build the zeta widget"), NO_JOB);
+  await kata(["unassign", ref, "--json"]);
+  await a.delegates.apply({ type: "exited", id: "zeta", outcome: "ended" }, NO_JOB);
+  const view = await show(ref);
+  expect(view.issue.owner ?? null).toBeNull();
+  expect(view.issue.metadata["work.attention"]).toBe("ok");
+  for (const key of ["omp.subagent_id", "omp.session_id", "omp.status", "omp.parent_agent_id"]) expect(view.issue.metadata[key]).toBeUndefined();
+  expect(a.core.session.owes()).toBe(false);
+});
+
+test("a delegate's hand back does not undo a person's deliberate unassign, and the delegate keys clear", async () => {
+  const a = lead(); const parent = await a.plan(["Build the eta widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the eta widget");
+  await a.delegates.apply(a.started("eta", "Build the eta widget"), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "eta" }, NO_JOB);
+  await kata(["unassign", ref, "--json"]);
+  await a.delegates.apply({ type: "exited", id: "eta", outcome: "completed" }, NO_JOB);
+  const view = await show(ref);
+  expect(view.issue.owner ?? null).toBeNull();
+  expect(view.issue.metadata["work.attention"]).toBe("ok");
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(a.core.session.owes()).toBe(false);
+});
+
+test("another actor's claim after the sweep does not stall the settle and stays theirs", async () => {
+  const a = lead(); const parent = await a.plan(["Build the theta widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the theta widget");
+  await a.delegates.apply(a.started("theta", "Build the theta widget"), NO_JOB);
+  await sweptClaim(ref);
+  await kata(["assign", ref, "later-actor", "--json"]);
+  await a.delegates.apply({ type: "exited", id: "theta", outcome: "ended" }, NO_JOB);
+  const view = await show(ref);
+  expect(view.issue.owner).toBe("later-actor");
+  for (const key of ["omp.subagent_id", "omp.session_id", "omp.status", "omp.parent_agent_id"]) expect(view.issue.metadata[key]).toBeUndefined();
+  expect(a.core.session.owes()).toBe(false);
 });
 
 test("a rollback of a delegate assigned to a swept issue leaves it needs-human with the sweep's message", async () => {

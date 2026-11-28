@@ -448,16 +448,26 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		save(job, r);
 	}
 
+	// The issue a settle may write the delegate's attention to: the actor's own, or one the claim-expiry sweep took back (unowned, with
+	// its mark), which is claimed again. An issue a person unassigned, one Kata 0.23's sweep freed without a mark, or one another actor
+	// holds is left alone: its attention is not the delegate's to write, and the settle goes on to clear the delegate keys.
+	async function holdForSettle(job: Job, ref: string, cwd: string, issue: KataIssue, teammate: string): Promise<KataIssue | undefined> {
+		const meta = issue.metadata ?? {};
+		const swept = !issue.owner && meta["work.attention"] === "needs-human" && meta["work.attention_msg"] === CLAIM_EXPIRED;
+		if (issue.owner !== await env.actor(job, cwd, ref) && !swept) return undefined;
+		return env.owned(job, ref, cwd, true, false, undefined, { teammate, delegate: true });
+	}
+
 	// A delegate that exited having run no tool did nothing: put the issue back as it was.
 	// `issue` is the current state: each step runs only while it is still undone, so a rollback that failed partway finishes on the next settle.
 	async function rollback(job: Job, r: DelegateRecord, issue: KataIssue, restore: Restore) {
 		const ref = refOf(r)!, cwd = r.binding!.workspace;
 		const set = (key: string) => restore.meta[key] === undefined ? ["meta", "unset", ref, key] : ["meta", "set", ref, key, String(restore.meta[key])];
-		let owner = issue.owner;
-		if (issue.metadata?.teammate === r.teammate) {
-			// A claim that expired while the delegate ran left no owner: claim it again, as `decide` does, so the rollback goes on.
-			const mine = await env.owned(job, ref, cwd, true, false, undefined, { teammate: r.teammate, delegate: true });
-			owner = mine.owner;
+		const ownTeammate = issue.metadata?.teammate === r.teammate;
+		const mine = ownTeammate ? await holdForSettle(job, ref, cwd, issue, r.teammate) : undefined;
+		// Another actor's claim is never dropped here.
+		let owner = ownTeammate ? mine?.owner : issue.owner;
+		if (mine) {
 			// A value Kata 0.24 refuses to write (one an older Kata stored) restores as unset, so the rollback goes on.
 			const saved = restore.meta["work.attention"];
 			const now = await env.work(job, ref, "work.attention", typeof saved === "string" && ATTENTION.includes(saved) ? saved : undefined, cwd, mine);
@@ -606,9 +616,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		await postReport(job, r, ref, cwd, shown);
 		await env.kata.run(job, ["comment", ref, "--idempotency-key", `${ns}-settle:${r.leadSessionId}:${r.id}:${r.exited}`,
 			"--body", `Subagent ${nameOf(r)} ${r.exited} without closing its Kata issue. Review the work and supply evidence before closing.`], cwd);
-		if (issue.metadata?.teammate === r.teammate) {
-			// The delegate's claim may have expired meanwhile: claim it again so the hand back can finish.
-			const decision = await env.owned(job, ref, cwd, true, false, undefined, { teammate: r.teammate, delegate: true });
+		const decision = issue.metadata?.teammate === r.teammate ? await holdForSettle(job, ref, cwd, issue, r.teammate) : undefined;
+		if (decision) {
 			const flagged = await env.work(job, ref, "work.attention", "needs-human", cwd, decision);
 			await env.work(job, ref, "work.attention_msg", `Subagent ${nameOf(r)} ${r.exited} without closing its issue; review its report and verification.`, cwd, flagged);
 		}

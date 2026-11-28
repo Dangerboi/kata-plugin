@@ -26,7 +26,7 @@ Every call is compared with the Kata plan. A call that disagrees with it is refu
 - An item Kata has closed (a delegate closed its own issue, or the user did) stays completed or cancelled: resend it with that status and no message, evidence or reason.
 - ${RULES.ticketItem}. It creates no issue: starting it claims the ticket, completing it comments on it, and the last completed item of a ticket closes it with that item's evidence. ${RULES.ticketError}
 - Every other item becomes a child issue of one parent issue. On the first call pass \`ref\` with the Kata issue this plan serves (${RULES.search}); without it the session gets its own parent issue.
-- ${RULES.heldClaims("the first call's `ref` or KATA_REF")}
+- ${RULES.heldClaims("the first call's `ref` or KATA_REF", false)}
 - The tool does the Kata bookkeeping for its items (claims, attention, closes). ${RULES.bookkeeping("an item")}
 - ${RULES.delegate} A \`subagent\` call is bound to an item ${RULES.named("prompt", "content")} A prompt that names neither ${RULES.untracked}, and you complete the item yourself. A bound delegate closes ${RULES.ownClose("prompt")}; the item then shows completed.
 - An item another session started stays that session's until it ends: a call that changes it is refused. ${RULES.takeover("send the list again")}

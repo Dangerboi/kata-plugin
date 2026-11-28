@@ -599,6 +599,7 @@ test("OpenCode's todowrite description and evidence field carry the merged-only 
 test("OpenCode's todowrite description says which claims the plugin holds", async () => {
 	const host = await startHost();
 	const text = host.tool("todowrite").description;
-	expect(text).toContain("drops the TTL of the plan parent and of the tickets its items name");
-	expect(text).toContain("A parent named through the first call's `ref` or KATA_REF that nobody owns stays unowned");
+	expect(text).toContain("drops the TTL of a ticket when its item starts and of the plan parent when it adopts it, if this session holds it");
+	expect(text).toContain("A parent named through the first call's `ref` or KATA_REF that nobody owns stays unowned.");
+	expect(text).not.toContain("kata claim <ref>");
 });

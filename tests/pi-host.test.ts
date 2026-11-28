@@ -55,7 +55,7 @@ test("a host with a todo tool says pr: is for a merged PR and tells the agent to
 });
 
 test("the todo description says which claims the plugin holds and that an unowned named parent stays unowned", () => {
-  expect(DESCRIPTION).toContain("drops the TTL of the plan parent and of the tickets its items name");
+  expect(DESCRIPTION).toContain("drops the TTL of a ticket when its item starts and of the plan parent when it adopts it");
   expect(DESCRIPTION).toContain("stays unowned until you run `kata claim <ref>`");
 });
 
