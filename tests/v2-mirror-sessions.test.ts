@@ -5,8 +5,6 @@ import { clearTranscriptEnv, kataViews, mirrorFailures, ompHost, rawOmpHost as r
 import { createKataCore, snapshotEntry } from "../core/kata-core";
 import { nodePlatform } from "../core/node-host";
 
-// The omp adapter against a real Kata, on omp's native `todo`: how the mirror and the session's task ownership hold up when the
-// session changes under it (/new, a fork, /tree) or Kata is away. One behaviour per test.
 const { binary: kataBinary, scratch, cwd, run, show, issue, host, down, commentsOf, kata, unique } = v2Fixture();
 
 // Every test names its own tasks: a title shared with another test would let the harness's title lookup find that test's plan.
@@ -34,8 +32,8 @@ test("a /new whose list reaches the backend before session_switch still releases
   // Another lead, which started nothing, is not refused the task.
   const other = lead(parent); await other.event("session_start");
   await other.edit([{ name: "Tasks", tasks: [{ content: parserTask, status: "in_progress" }] }]);
-  const result = await other.call({ op: "done", task: parserTask });
-  expect(result.content[0].text).not.toContain("another session");
+  const result = await other.done(parserTask);
+  expect(result.isError, result.content[0].text).toBeUndefined();
 });
 
 test("a fork whose list reaches the backend before session_switch holds the tasks its source started", async () => {
