@@ -56,11 +56,19 @@ test("prompt delivery, invalid interval fallback, failure, and A to B to A chang
     return fail ? { code: 1, stdout: "", stderr: "offline" } : { code: 0, stdout: JSON.stringify({ kata_api_version: 1, requests: text ? [{ ref: "v2test#clock", from: "v2-builder", message: text }] : [] }), stderr: "" };
   } });
   const event = { toolName: "read", content: [{ type: "text", text: "original" }], isError: false };
+  // `until` and `eventually` time out on performance.now, which this test pins, so the waits here run on the wall clock.
   const waitFor = async (condition: () => boolean) => {
     const end = Date.now() + 5000;
-    while (!condition() && Date.now() < end) await Bun.sleep(10);
+    while (!condition() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10));
     expect(condition()).toBe(true);
-    await Bun.sleep(20);
+  };
+  const deliveredWith = async (needle: string) => {
+    const end = Date.now() + 5000;
+    for (;;) {
+      const delivered = JSON.stringify(await app.event("tool_result", event) ?? {});
+      if (delivered.includes(needle) || Date.now() > end) return expect(delivered).toContain(needle);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
   };
   try {
     const prompt = await app.event("before_agent_start", { systemPrompt: ["base"] });
@@ -69,22 +77,22 @@ test("prompt delivery, invalid interval fallback, failure, and A to B to A chang
     expect(await app.event("tool_result", event)).toBeUndefined();
     clock += 14999;
     expect(await app.event("tool_result", event)).toBeUndefined();
-    await Bun.sleep(20);
+    await settle();
     expect(reads).toBe(first);
     fail = true; clock += 1;
     expect(await app.event("tool_result", event)).toBeUndefined();
     await waitFor(() => reads === first + 1);
     fail = false; text = "B-message"; clock += 14999;
+    await settle();
     expect(await app.event("tool_result", event)).toBeUndefined();
-    await Bun.sleep(20);
+    await settle();
     expect(reads).toBe(first + 1);
     clock += 1; await app.event("tool_result", event);
     await waitFor(() => reads === first + 2);
-    const b = await app.event("tool_result", event);
-    expect(JSON.stringify(b)).toContain("B-message");
+    await deliveredWith("B-message");
     text = "A-message"; clock += 15000; await app.event("tool_result", event);
     await waitFor(() => reads === first + 3);
-    expect(JSON.stringify(await app.event("tool_result", event))).toContain("A-message");
+    await deliveredWith("A-message");
     text = "";
     const beforeClear = reads;
     const emptyPrompt = await app.event("before_agent_start", { systemPrompt: ["base"] });

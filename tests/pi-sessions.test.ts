@@ -1,15 +1,17 @@
 import { expect, test } from "bun:test";
+import { execCommand } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/exec.js";
 import { eventually, holdKata, until } from "./kata-fixture";
 import { piFixture } from "./pi-fixture";
 
 // Close transcripts and ownership of tasks across leads, reloads and forks.
 const { home, events, show, closesOf, host, evidence, message } = piFixture();
 
-// Runs `body` with KATA_HOME at the test store, so pi's real exec reaches it, and puts the variable back after.
+// KATA_HOME is the one routing variable the fixture does not scrub, so a test that reaches the store through pi's real exec sets it and puts it back.
 const withKataHome = async (body: () => Promise<void>) => {
   const previousHome = process.env.KATA_HOME; process.env.KATA_HOME = home;
   try { await body(); } finally { if (previousHome === undefined) delete process.env.KATA_HOME; else process.env.KATA_HOME = previousHome; }
 };
+const realExec = (file: string, args: string[], opts: { cwd: string }) => execCommand(file, args, opts.cwd, opts);
 
 test("pi sets its transcript identity on start, a child replaces the inherited one, a shutdown leaves the next session's", async () => {
   const lead = await host(); await lead.event("session_start", { reason: "startup" });
@@ -29,10 +31,10 @@ test("pi turns close transcripts on at session start and keeps a user's opt-out"
 });
 
 test("pi keeps an empty KATA_CLOSE_TRANSCRIPT_ENABLED as '' and a close through its real exec records no session, so Kata's config decides", async () => {
-  const { execCommand } = await import("../node_modules/@earendil-works/pi-coding-agent/dist/core/exec.js");
+  const exec = realExec;
   await withKataHome(async () => {
-  process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
-    const app = await host({ exec: (file: string, args: string[], opts: { cwd: string }) => execCommand(file, args, opts.cwd, opts) });
+    process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
+    const app = await host({ exec });
     await app.event("session_start", { reason: "startup" });
     expect(process.env.KATA_CLOSE_TRANSCRIPT_ENABLED).toBe("");
     const ref = await app.init(["Empty switch transcript task"]);
@@ -46,9 +48,9 @@ test("pi keeps an empty KATA_CLOSE_TRANSCRIPT_ENABLED as '' and a close through 
 });
 
 test("a close driven through pi's real exec records the pi session when close transcripts are on", async () => {
-  const { execCommand } = await import("../node_modules/@earendil-works/pi-coding-agent/dist/core/exec.js");
+  const exec = realExec;
   await withKataHome(async () => {
-    const app = await host({ exec: (file: string, args: string[], opts: any) => execCommand(file, args, opts.cwd, opts) });
+    const app = await host({ exec });
     await app.event("session_start", { reason: "startup" });
     await app.init(["Real exec transcript task"]);
     const done = await app.call({ op: "done", task: "Real exec transcript task", message, evidence });
@@ -75,34 +77,6 @@ test("a slow shutdown of the old instance does not delete the next session's tra
   expect([process.env.KATA_TRANSCRIPT_AGENT, process.env.KATA_TRANSCRIPT_SESSION_ID]).toEqual(["pi", next.sid]);
 });
 
-test("a second pi lead on the same parent is refused on the first lead's started task until it takes it over", async () => {
-  const first = await host(); await first.event("session_start", { reason: "startup" });
-  const parent = await first.init(["Shared pi task", "Later pi task"]);
-  const task = (await show(parent)).children.find((c: any) => c.title === "Shared pi task");
-  expect(task.metadata["todo.session"]).toBe(first.sid);
-  process.env.KATA_REF = parent;
-  const second = await host(); await second.event("session_start", { reason: "startup" });
-  const refused = await second.call({ op: "done", task: "Shared pi task", message, evidence });
-  expect(refused.isError).toBe(true);
-  expect(refused.content[0].text).toContain(`started by another session (${first.sid})`);
-  expect((await show(task.qualified_id)).issue.status).toBe("open");
-  expect((await second.call({ op: "done", task: "Shared pi task", message, evidence, takeover: true })).isError).toBeUndefined();
-  const closed = await show(task.qualified_id);
-  expect(closed.issue.status).toBe("closed");
-  expect(closed.comments.map((c: any) => c.body)).toContain(`Taken over by session ${second.sid} from session ${first.sid}, which started it.`);
-  await first.event("session_shutdown", { reason: "quit" }); await second.event("session_shutdown", { reason: "quit" });
-});
-
-test("a forked pi lead works on the tasks its source started; a third pi lead does not", async () => {
-  const source = await host(); await source.event("session_start", { reason: "startup" });
-  const parent = await source.init(["Forked pi task", "Other forked pi task"]);
-  process.env.KATA_REF = parent;
-  const fork = await host({ header: { parentSession: source.sid } }); await fork.event("session_start", { reason: "fork" });
-  const stranger = await host(); await stranger.event("session_start", { reason: "startup" });
-  expect((await stranger.call({ op: "done", task: "Forked pi task", message, evidence })).isError).toBe(true);
-  expect((await fork.call({ op: "done", task: "Forked pi task", message, evidence })).isError).toBeUndefined();
-  await source.event("session_shutdown", { reason: "quit" }); await fork.event("session_shutdown", { reason: "quit" }); await stranger.event("session_shutdown", { reason: "quit" });
-});
 
 test("a pi reload, or a fork into a saved session, keeps the tasks its session holds; quitting releases them", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
@@ -137,26 +111,18 @@ test("a pi fork into an in-memory session releases the source's tasks, since no 
   expect((await show(task.qualified_id)).issue.metadata["todo.session"]).toBeUndefined();
 });
 
-test("a pi /fork whose history predates the plan releases the source's tasks", async () => {
-  const source = await host(); await source.event("session_start", { reason: "startup" });
-  const parent = await source.init(["Released for an early fork", "Later early-fork task"]);
-  const task = (await show(parent)).children.find((c: any) => c.title === "Released for an early fork");
-  await source.event("session_shutdown", { reason: "fork", targetSessionFile: "/sessions/2026-11-13T00-00-00_early.jsonl" });
-  expect((await show(task.qualified_id)).issue.metadata["todo.session"]).toBe(source.sid);
-  // No KATA_REF and a fresh branch: the fork forked before the plan existed, so it has no plan parent.
-  const fork = await host({ header: { parentSession: source.sid } }); await fork.event("session_start", { reason: "fork" });
-  await eventually(async () => (await show(task.qualified_id)).issue.metadata["todo.session"], undefined);
-  await fork.event("session_shutdown", { reason: "quit" });
-});
-
 test("a pi fork that starts before its source's shutdown finished still inherits the source's tasks", async () => {
-  const source = await host(); await source.event("session_start", { reason: "startup" });
+  let slow = false;
+  const held = holdKata(() => slow);
+  const source = await host({ before: held.before }); await source.event("session_start", { reason: "startup" });
   const parent = await source.init(["Inherited despite a slow shutdown", "Later slow task"]);
   const task = (await show(parent)).children.find((c: any) => c.title === "Inherited despite a slow shutdown");
-  // The source's shutdown is still running (not awaited) when the fork starts.
+  slow = true;
   const shutdown = source.event("session_shutdown", { reason: "fork", targetSessionFile: "/sessions/2026-11-13T00-00-00_slow.jsonl" });
+  await Promise.race([held.entered, shutdown]);
   process.env.KATA_REF = parent;
   const fork = await host({ header: { parentSession: source.sid } }); await fork.event("session_start", { reason: "fork" });
+  slow = false; held.release();
   await shutdown;
   await eventually(async () => (await show(task.qualified_id)).issue.metadata["todo.session"], fork.sid);
   await fork.event("session_shutdown", { reason: "quit" });

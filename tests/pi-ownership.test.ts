@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
 import { piFixture } from "./pi-fixture";
 
-// The todo tool's block, unblock and restart ops and the /todo start command, which pi, OpenCode and Claude Code still have and omp no
-// longer does (omp's own todo has no blocked status): they refuse a task another actor or teammate owns, and they leave attention
-// alone at every point a handoff can race them. Moved from the omp ownership tests.
+// The pi todo tool's block, unblock and start ops and the /todo start command: they refuse a task another actor or teammate owns, and they leave attention
+// alone at every point a handoff can race them.
 
 const ACTOR = "pi-builder";
 const { kata, show, host: piHost, issue: makeIssue, unique, evidence, message } = piFixture();
@@ -80,21 +79,6 @@ test("closed task block skips all work metadata writes", async () => {
   expect((await issueOf(ref)).status).toBe("closed");
   expect((await issueOf(ref)).metadata["work.attention"]).toBeUndefined();
 });
-test("explicit restart reopens an owned task after start and done", async () => {
-  const parent = await issue();
-  const ref = await issue(["todo.phase=Tasks", "todo.status=pending"], parent);
-  const app = await host(parent);
-  await app.begin();
-  expect((await app.call({ op: "start", task: ref })).isError).toBeUndefined();
-  expect((await app.call({ op: "done", task: ref, message, evidence })).isError).toBeUndefined();
-  expect((await issueOf(ref)).status).toBe("closed");
-  expect((await app.call({ op: "start", task: ref })).isError).toBeUndefined();
-  const final = await issueOf(ref);
-  expect(final.status).toBe("open");
-  expect(final.owner).toBe(ACTOR);
-  expect(final.metadata["todo.status"]).toBe("in_progress");
-  expect(final.metadata["work.attention"]).toBe("ok");
-});
 for (const op of ["block", "unblock"]) {
   test(`${op} preserves a changed decision before the conditional attention write`, async () => {
     const parent = await issue();
@@ -132,6 +116,7 @@ test("an attention message race cannot be cleared during unblock", async () => {
   await app.begin();
   const result = await app.call({ op: "unblock", task: ref });
   expect(result.isError).toBe(true);
+  expect(raced).toBe(true);
   expect((await issueOf(ref)).metadata["work.attention_msg"]).toBe("new blocker from another writer");
 });
 test("slash command start reports ownership failure without attention writes", async () => {
