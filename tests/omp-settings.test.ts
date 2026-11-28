@@ -53,9 +53,11 @@ test("resolution caches stored settings and reads environment values live", () =
 });
 
 test("loader ignores malformed results and errors", async () => {
-  for (const result of [null, "invalid", []]) { setPluginSettings(() => result); expect(await loadPluginSettings(cwd)).toEqual({}); }
+  for (const result of [null, "invalid", []]) { setPluginSettings(() => result); expect(await loadPluginSettings(cwd, () => {})).toEqual({}); }
   setPluginSettings(() => { throw new Error("unavailable"); });
-  expect(await loadPluginSettings(cwd)).toEqual({});
+  const reported: unknown[] = [];
+  expect(await loadPluginSettings(cwd, error => reported.push(error))).toEqual({});
+  expect(reported).toHaveLength(1);
 });
 
 test("the real settings loader tolerates an absent omp module", () => {
@@ -67,7 +69,7 @@ test("the real settings loader tolerates an absent omp module", () => {
     let absent = false;
     try { await import("@oh-my-pi/pi-coding-agent/extensibility/plugins"); } catch { absent = true; }
     const { loadPluginSettings } = await import("./plugins/oh-my-pi/settings.ts");
-    console.log(JSON.stringify({ absent, settings: await loadPluginSettings(${JSON.stringify(home)}) }));
+    console.log(JSON.stringify({ absent, settings: await loadPluginSettings(${JSON.stringify(home)}, () => {}) }));
   `], { cwd: process.cwd(), env, stdout: "pipe", stderr: "pipe" });
   expect(child.exitCode).toBe(0);
   const result = JSON.parse(child.stdout.toString());

@@ -10,12 +10,21 @@ export const KEYS = {
 	contractSource: { env: "KATA_CONTRACT_SOURCE", default: "" },
 } as const;
 export type StoredSettings = Record<string, unknown>;
-export async function loadPluginSettings(cwd: string): Promise<StoredSettings> {
+const moduleMissing = (error: unknown) => (error as { code?: unknown } | null)?.code === "ERR_MODULE_NOT_FOUND" || /Cannot find (module|package)/.test(String((error as Error | null)?.message));
+/** The settings omp stored for this plugin; none outside omp (its module is absent there). Any other failure goes to `debug`. */
+export async function loadPluginSettings(cwd: string, debug: (error: unknown) => void): Promise<StoredSettings> {
+	let load: typeof import("@oh-my-pi/pi-coding-agent/extensibility/plugins").getPluginSettings;
 	try {
-		const { getPluginSettings } = await import("@oh-my-pi/pi-coding-agent/extensibility/plugins");
-		const value = await getPluginSettings(PLUGIN_NAME, cwd);
+		// The module resolves only inside omp.
+		({ getPluginSettings: load } = await import("@oh-my-pi/pi-coding-agent/extensibility/plugins"));
+	} catch (error) {
+		if (!moduleMissing(error)) debug(error);
+		return {};
+	}
+	try {
+		const value = await load(PLUGIN_NAME, cwd);
 		return value && typeof value === "object" && !Array.isArray(value) ? value as StoredSettings : {};
-	} catch { return {}; }
+	} catch (error) { debug(error); return {}; }
 }
 // A key resolves as variable, then setting, then default; a value that cannot be read is skipped for the next source.
 export function resolveSettings(stored: StoredSettings, env: Record<string, string | undefined> = process.env) {
