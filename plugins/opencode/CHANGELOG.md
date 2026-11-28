@@ -17,7 +17,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - Each `kata` command in a lead's `shell` call teaches, before it runs, every argument that is a whole qualified ref, the bare id it takes as an issue and the project it runs under, so `kata comment q7x2 -m done && git commit -am "fix q7x2"` is refused.
   - A `kata show`, `create`, `next` or `claim` the lead runs alone teaches only the issue it prints as a ref.
   - Every other ref in its output (linked issues, children, the parent, refs in the text) and every ref `kata list` or `kata search` prints teaches only its project, so such a bare id stays an ordinary word.
-  - A failed command and the output of a chained command teach nothing. The plugin now reads `shell` output for this.
+  - A failed command (a non-zero exit, a signal, a kill or a timeout) and the output of a chained command teach nothing. The plugin now reads `shell` output for this.
 
 ### Fixed
 

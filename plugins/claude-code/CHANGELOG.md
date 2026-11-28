@@ -47,6 +47,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A proven claim is at the top level, not right after `||`, in no pipeline, block or background job, and followed only by `&&` up to the last command.
   - `make && kata claim <ref>` and `make; kata claim <ref>` are adopted; `kata claim <ref>; kata show <ref>`, `kata claim <ref> || true` and `nohup kata claim <ref> &` record the claim without adopting it.
   - Several proven claims are adopted in order, and a claimed item that is already in the plan stays an item instead of becoming the parent. A ref the shell expands (`$ID`) is never adopted.
+  - A claim after a `cd` or `env -C` earlier in the same shell is adopted in that folder; after a `cd` the plugin cannot read (`cd -`, a bare `cd`, `pushd`, `popd`, a target with `$` or a backtick, or a `cd` that may not run because of `||`) a call adopts no claim and teaches no project.
 - The shell reader keeps arithmetic, redirections and nested substitutions in one command, so a `kata` call in them is found or ignored correctly. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
   - It keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions, and a newline ends the command before it after a closing `)` or backtick.
   - A `kata claim` before a heredoc that never ends is not adopted.

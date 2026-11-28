@@ -194,3 +194,14 @@ test("OpenCode learns nothing from a shell call that exited non-zero, and a writ
 	await call("kata next --agent", 0, "OK next issue=z7x2");
 	expect((await call('git commit -m "fix z7x2"', 0)).status).toBe("error");
 });
+
+test("OpenCode learns nothing from a shell call a signal, kill or timeout ended, or one that errored", async () => {
+	const { host, id } = await startLead();
+	const call = (command: string, metadata: unknown, text = "OK next issue=z7x2") => host.callTool(id, "shell", { command }, { execute: () => ({ output: { exitCode: null }, content: [{ type: "text", text }], metadata }) });
+	for (const metadata of [{ signal: "SIGTERM" }, { killed: true }, { timeout: 1000 }]) {
+		await call("kata next --agent", metadata);
+		expect((await host.callTool(id, "shell", { command: 'git commit -m "fix z7x2"' }, { execute: () => ({ output: { exitCode: 0 }, content: [{ type: "text", text: "" }] }) })).status).toBe("completed");
+	}
+	await host.callTool(id, "shell", { command: "kata next --agent" }, { execute: () => { throw new Error("OK next issue=z7x2"); } });
+	expect((await host.callTool(id, "shell", { command: 'git commit -m "fix z7x2"' }, { execute: () => ({ output: { exitCode: 0 }, content: [{ type: "text", text: "" }] }) })).status).toBe("completed");
+});
