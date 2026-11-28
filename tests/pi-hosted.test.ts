@@ -167,7 +167,7 @@ test("binding to a KATA_REF parent the session owns without a TTL asks Kata for 
   expect(app.calls.filter(args => args[0] === "status" || args[0] === "assign")).toEqual([]);
 });
 
-test("a parent claimed with a TTL loses it when todo init names it with ref", async () => {
+test("a parent whose claim has a TTL loses the TTL when todo init names it with ref", async () => {
   const parent = await hostedIssue();
   await kata(["claim", parent, "--ttl", "1m", "--json"]);
   expect(await expiry(parent)).not.toBeNull();

@@ -191,7 +191,7 @@ async function bindReads(held: string[]) {
   return { parent, reads };
 }
 
-test("binding a parent another actor holds with a TTL costs no read beyond one it holds without", async () => {
+test("adopting a KATA_REF parent another actor holds with a TTL costs no read beyond one it holds without", async () => {
   const bare = await bindReads(["--as", "someone-else"]);
   const timed = await bindReads(["--as", "someone-else", "--ttl", "1h"]);
   expect((await show(timed.parent)).issue.owner).toBe("someone-else");

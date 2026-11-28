@@ -530,7 +530,7 @@ test("Claude learns lone stdout issue", async () => {
 // What the engine's Bash does with a command once the hook has seen it: the shell runs it and the result goes back.
 const runs = (command: string) => async () => ({ isError: (await sh(command)).code !== 0 });
 
-test("a parent claimed with a TTL loses it when todo init names it with ref", async () => {
+test("a parent whose claim has a TTL loses the TTL when todo init names it with ref", async () => {
   const parent = `${PROJECT}#${await issue("Timed parent")}`;
   await kata(["claim", parent, "--ttl", "1m", "--json"]);
   expect(await expiry(parent)).not.toBeNull();
