@@ -179,6 +179,8 @@ test("a ref whose attention start is still pending when shutdown begins is not l
   await held.entered;
   const stop = app.event("session_shutdown");
   try {
+    // A real Kata round trip outlasts every microtask and timer the shutdown's early step runs on, which would have spawned the end by now.
+    await text(["version"]);
     // The early detached end must not run ahead of the start it ends: it would find nothing, and the start would then leave the ref ok.
     expect(app.calls.some(a => a[1] === "attention-native" && a[3] === "end")).toBe(false);
     held.release(); await Promise.all([todo, stop]);

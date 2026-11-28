@@ -1,11 +1,25 @@
 import fc from "fast-check";
 import { expect, test } from "bun:test";
+import { LIMITS } from "../core/limits";
 import { holdKata } from "./kata-fixture";
 import { piFixture } from "./pi-fixture";
 
 // The pi todo tool against a real Kata: hosted reads and refreshes, view results, explicit parents and project errors, the stop reminder during a pending refresh, blank evidence and the TTL an explicit parent loses.
 const { outside, kata, show, issue, expiry, unique, host, evidence, message } = piFixture();
 const hostedIssue = async () => `pitest#${await issue(`Explicit parent ${unique()}`)}`;
+
+// Hosted reads routinely take longer than the old one-second process deadline.
+test("hosted show lasting over one second completes todo init", async () => {
+  const ref = await hostedIssue();
+  const app = await host({ before: async (args: string[], opts: any) => {
+    if (args[0] !== "show") return;
+    if (opts.timeout <= LIMITS.contractReadMs) return { code: 0, killed: true, stdout: "", stderr: "" };
+  } });
+  const result = await app.call({ op: "init", ref, items: ["Slow hosted read"] });
+  expect(result.isError).toBeUndefined();
+  expect(result.details.kata.parent).toBe(ref);
+  expect((await show(ref)).children[0].title).toBe("Slow hosted read");
+});
 
 test("failed refresh never presents cached tasks as current and recovers on view", async () => {
   let unavailable = false;

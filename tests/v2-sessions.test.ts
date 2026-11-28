@@ -343,11 +343,16 @@ test("omp refuses a write or commit that names a ref of the plan, for the lead a
   expect(refused).toMatchObject({ block: true });
   expect(refused.reason).toContain(ref);
   expect(refused.reason).toContain("KATA_REF_GUARD=off");
+  expect(await write(app, "// tracked as README.md#tasks")).toBeUndefined();
   expect(await app.event("tool_call", { toolName: "write", input: { path: `${outside}/notes.ts`, content: ref } })).toBeUndefined();
   expect(await app.event("tool_call", { toolName: "bash", input: { command: `git commit -m "fix ${ref}"` } })).toMatchObject({ block: true });
+  expect(await app.event("tool_call", { toolName: "bash", input: { command: `kata comment ${ref} -m "note ${ref}"` } })).toBeUndefined();
   const child = { ...app.ctx, agent: { kind: "sub", id: "guard-child", parentId: app.ctx.agent.id } };
   expect(await app.event("tool_call", { toolName: "write", input: { path: `${cwd}/child.ts`, content: `// ${ref}` } }, child)).toMatchObject({ block: true });
-  // A new folder under a symlinked cwd and a path in the home folder are judged by where they land.
+  // What the file already holds is not added; a new folder under a symlinked cwd and a path in the home folder are judged by where they land.
+  writeFileSync(`${cwd}/held.md`, `see ${ref} here\n`);
+  expect(await app.event("tool_call", { toolName: "write", input: { path: `${cwd}/held.md`, content: `see ${ref} here, and more\n` } })).toBeUndefined();
+  expect(await app.event("tool_call", { toolName: "edit", input: { path: `${cwd}/held.md`, old_string: `see ${ref}`, new_string: `read ${ref}` } })).toBeUndefined();
   const link = `${scratch}/cwd-link`; symlinkSync(cwd, link);
   expect(await app.event("tool_call", { toolName: "write", input: { path: `${link}/new/dir/x.ts`, content: `// ${ref}` } })).toMatchObject({ block: true });
   expect(await app.event("tool_call", { toolName: "write", input: { path: "~/kata-guard-notes.md", content: `// ${ref}` } })).toBeUndefined();

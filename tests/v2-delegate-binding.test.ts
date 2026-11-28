@@ -29,6 +29,13 @@ test("batch delegates bind named plan tasks by spawn index without duplicates", 
   }
 });
 
+test("a delegated plan task cannot be assigned to a second subagent", async () => {
+  const app = host(); await app.event("session_start"); await app.init(["One worker only"]);
+  const input = { task: 'Complete "One worker only"' };
+  await app.event("tool_call", { toolName: "task", toolCallId: "first-worker", input });
+  expect(await app.event("tool_call", { toolName: "task", toolCallId: "second-worker", input })).toMatchObject({ block: true });
+});
+
 test("a task prompt naming a plan item by ref binds it though the text describes another item", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement widget", "Write widget tests"]);
@@ -211,6 +218,22 @@ test("an unrelated delegation never takes the lead's active task and creates not
   await eventually(async () => (await show(ref)).issue.status, "closed");
 });
 
+test("an untracked scout's run is recorded as a closed mission with its agent and its last report", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement gadget"]);
+  await app.event("tool_call", { toolName: "task", toolCallId: "survey", input: { tasks: [{ name: "Survey", agent: "scout", task: "Survey the repository layout and report the top-level directories." }] } });
+  const sessionFile = `${scratch}/survey.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "started", sessionFile, parentToolCallId: "survey", index: 0 });
+  await app.call({ op: "view" });
+  app.emit("task:subagent:event", { id: "Survey", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Top level: core, docs, plugins." }] } } });
+  app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "completed", sessionFile });
+  await eventually(async () => (await missionOf(ref))?.status, "closed");
+  const mission = (await show(ref)).children.find((c: any) => c.metadata["omp.mission"] === "true");
+  expect(mission).toMatchObject({ status: "closed", closed_reason: "audit-no-change", metadata: { "omp.mission_subagent_id": "Survey", "omp.mission_agent": "scout" } });
+  expect(mission.title).toBe("Subagent Survey: Survey the repository layout and report the top-level directories.");
+  expect(await commentsOf(`v2test#${mission.short_id}`)).toEqual(["Report from subagent Survey:\n\nTop level: core, docs, plugins."]);
+});
+
 test("a cancelled subagent lifecycle ends its delegate as aborted, like a cancelled job", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement widget"]);
@@ -236,6 +259,14 @@ async function untrackedDelegate(id: string, options: any = {}) {
   const worker = host({ sessionFile, agent: { kind: "sub", id, parentId: lead.ctx.agent.id }, ...options });
   return { lead, ref, worker };
 }
+
+test("an untracked delegate's todo is omp's own: it keeps its list and makes no Kata calls", async () => {
+  const { worker } = await untrackedDelegate("untracked-native");
+  const result = await worker.call({ op: "init", list: [{ phase: "Scout", items: ["Read the tree"] }] });
+  expect(result.isError).toBeUndefined();
+  expect(worker.list()).toEqual([{ name: "Scout", tasks: [{ content: "Read the tree", status: "in_progress" }] }]);
+  expect(worker.calls.some(a => ["create", "meta", "claim", "close", "comment"].includes(a[0]))).toBe(false);
+});
 
 test("another lead's spawn keeps a running untracked delegate's identity", async () => {
   const { worker } = await untrackedDelegate("untracked-survives");
@@ -316,6 +347,11 @@ test("a delegate whose assignment failed is handed back when it exits, and the a
   await app.call({ op: "view" });
   app.emit("task:subagent:lifecycle", { id: "binding-failed", status: "completed", sessionFile });
   await eventually(async () => needsReview(`v2test#${(await show(ref)).children.find((c: any) => c.title === "Delegated plan task").short_id}`), true);
+  const task = (await show(ref)).children.find((c: any) => c.title === "Delegated plan task");
+  const settled = await show(`v2test#${task.short_id}`);
+  expect(settled.labels.some((l: any) => l.label === "needs-review")).toBe(true);
+  expect(settled.issue.metadata.teammate).toBe("lead-mate");
+  expect((await kata(["inbox", "--for", "v2-builder/lead-mate", "--json"])).requests.some((r: any) => r.ref.endsWith(task.short_id))).toBe(true);
   expect((await app.done("Delegated plan task")).isError).toBeUndefined();
   expect((await app.done("Lead step")).isError).toBeUndefined();
   await app.event("session_stop");

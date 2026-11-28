@@ -5,7 +5,7 @@ import { openCodeKata, qref, todos } from "./opencode-fixture";
 import { SUBAGENT_PREFIX } from "../plugins/opencode/subagents";
 import { teammateFor } from "../core/delegates";
 
-const { binary, cwd, kata, sh, closeEvents, startHost, startLead, parentOf } = openCodeKata("opencode-shell");
+const { binary, cwd, kata, sh, closeEvents, startHost, startLead, parentOf, itemsOf } = openCodeKata("opencode-shell");
 
 // A foreground delegate bound to a plan item. `work` gets its session and its prompt's system text; what it throws fails
 // the test, because the host turns an error thrown inside a tool's execute into an error result the caller never sees.
@@ -86,22 +86,33 @@ test("a child session the lead does not track runs Kata under a teammate derived
 	}
 });
 
-test("a lead's command carries the author, and a close the transcript pair, and nothing else is rewritten", async () => {
+test("a lead's command is unchanged apart from the author and the close transcript pair", async () => {
 	const { host, id } = await startLead({ executable: binary });
 	await host.callTool(id, "todowrite", todos(["Lead item", "pending"]));
 	const author = "KATA_AUTHOR='opencode-builder'";
-	const pair = [`KATA_TRANSCRIPT_AGENT='opencode'`, `KATA_TRANSCRIPT_SESSION_ID='${id}'`, `KATA_CLOSE_TRANSCRIPT_ENABLED='true'`];
+	const pair = `env KATA_TRANSCRIPT_AGENT='opencode' KATA_TRANSCRIPT_SESSION_ID='${id}' KATA_CLOSE_TRANSCRIPT_ENABLED='true' ${author} `;
 	let result = await shell(host, id, "kata close x#1 --done --as someone");
-	for (const part of [...pair, author]) expect(result.input.command).toContain(part);
-	expect(result.input.command).toEndWith("kata close x#1 --done --as someone");
+	expect(result.input.command).toBe(`${pair}kata close x#1 --done --as someone`);
 	result = await shell(host, id, "kata list --agent && kata show x#1");
-	expect(result.input.command).not.toContain("KATA_TRANSCRIPT");
-	expect(result.input.command.split(author)).toHaveLength(3);
+	expect(result.input.command).toBe(`env ${author} kata list --agent && env ${author} kata show x#1`);
 	result = await shell(host, id, `'${binary}' close x#1`);
-	for (const part of [...pair, author]) expect(result.input.command).toContain(part);
+	expect(result.input.command).toBe(`${pair}'${binary}' close x#1`);
 	result = await shell(host, id, `exec -a named '${binary}' close x#1`);
-	for (const part of [...pair, author]) expect(result.input.command).toContain(part);
-	expect(result.input.command).toContain(`exec -a named '${binary}' close x#1`);
+	expect(result.input.command).toBe(`${pair.replace("env ", "")}exec -a named '${binary}' close x#1`);
+});
+
+test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches a lead's shell close as '', so Kata's config decides and none is recorded", async () => {
+	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
+	const { host, id } = await startLead({ executable: binary });
+	await host.callTool(id, "todowrite", todos(["Lead item", "in_progress"]));
+	const [item] = await itemsOf(id);
+	const ran = await shell(host, id, closeCommand(qref(item)));
+	expect(ran.input.command).toContain("KATA_CLOSE_TRANSCRIPT_ENABLED=''");
+	expect(ran.input.command).not.toContain("KATA_CLOSE_TRANSCRIPT_ENABLED='true'");
+	const out = await sh(ran.input.command);
+	expect(out.code, out.stderr).toBe(0);
+	const close = (await closeEvents()).find(e => e.issue_uid === item.uid);
+	expect(close.payload.transcript).toBeUndefined();
 });
 
 test("commands that are not Kata are untouched", async () => {
@@ -169,7 +180,18 @@ test("a write, patch or commit that names a ref of the plan is refused until the
 			expect(result.text).toContain(ref);
 			expect(result.text).toContain("KATA_REF_GUARD=off");
 		}
+		for (const [tool, input] of [["write", { path: file, content: "// README.md#tasks" }], ["write", { path: "/tmp/outside-notes.ts", content: ref }], ["shell", { command: `kata comment ${ref} -m "note ${ref}"` }]] as const) {
+			const result = await call(host, id, tool, { ...input });
+			expect(result.status, result.text).toBe("completed");
+		}
 	}
+});
+
+test("OpenCode learns lone issue output", async () => {
+  const { host, id } = await startLead();
+  const call = (command: string, result: unknown = "ok") => host.callTool(id, "shell", { command }, { execute: () => result });
+  await call("kata next --agent", { content: [{ type: "text", text: "OK next issue=z7x2" }] });
+  expect((await call('git commit -m "fix z7x2"')).status).toBe("error");
 });
 
 test("OpenCode learns nothing from a shell call that exited non-zero, and a write with its bare id passes", async () => {

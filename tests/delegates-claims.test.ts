@@ -7,8 +7,7 @@ const { kata, show, sweptClaim, labels, fault, lead, LEAD, refOf, resume, savedD
 
 const DELEGATE_KEYS = ["omp.subagent_id", "omp.session_id", "omp.status", "omp.parent_agent_id"];
 const expectNoDelegateKeys = (metadata: Record<string, unknown>) => { for (const key of DELEGATE_KEYS) expect(metadata[key]).toBeUndefined(); };
-// Kata re-times a claim to whole seconds left, so the deadline a rollback restores drifts by the latency of its calls: well under a minute.
-const sameDeadline = (a: number, b: number) => Math.abs(a - b) < 60_000;
+const sameDeadline = (a: number, b: number) => Math.abs(a - b) < 10_000;
 
 test("a rollback whose saved work.attention is a value Kata 0.24 refuses unsets it and restores the rest", async () => {
   const a = lead(); const parent = await a.plan(["Build the chi widget", "Lead step"]);
@@ -289,7 +288,7 @@ for (const spelling of ["qualified", "short"] as const) test(`a renewal the clai
   await a.delegates.apply(a.started("omicron", `Build the omicron ${spelling} widget`), NO_JOB);
   await kata(["claim", ref, "--ttl", "3h", "--json"]);
   const renewed = Date.parse((await show(ref)).issue.assignment_expires_on);
-  expect(renewed).toBeGreaterThan(expires);
+  expect(renewed - expires).toBeGreaterThan(50 * 60_000);
   const named = spelling === "short" ? ref.split("#")[1] : ref;
   await a.core.tools.result(a.ctx, { toolName: "bash", input: { command: `kata claim ${named} --ttl 3h` }, isError: false, details: { exitCode: 0 } });
   expect((await show(ref)).issue.assignment_expires_on).toBeFalsy();
@@ -331,7 +330,9 @@ test("a rollback after the lead's deadline passed during the run re-times the cl
   fault.skew = undefined;
   const view = await show(ref);
   expect(view.issue.owner).toBe("lead-actor");
-  expect(view.issue.assignment_expires_on).toBeTruthy();
+  const left = Date.parse(view.issue.assignment_expires_on) - Date.now();
+  expect(left).toBeGreaterThan(30_000);
+  expect(left).toBeLessThanOrEqual(65_000);
   expect(expires - Date.parse(view.issue.assignment_expires_on)).toBeGreaterThan(3_600_000);
 });
 
@@ -361,7 +362,7 @@ test("a renewal that lands while the assignment drops the claim's TTL becomes th
   await a.delegates.apply({ type: "exited", id: "koppa", outcome: "ended" }, NO_JOB);
   const view = (await show(ref)).issue;
   expect(view.owner).toBe("lead-actor");
-  expect(Date.parse(view.assignment_expires_on)).toBeGreaterThan(expires);
+  expect(Date.parse(view.assignment_expires_on) - expires).toBeGreaterThan(50 * 60_000);
   expect(view.metadata["omp.subagent_id"]).toBeUndefined();
 });
 

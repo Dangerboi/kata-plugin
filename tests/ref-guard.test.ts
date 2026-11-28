@@ -223,6 +223,13 @@ test("git -C values fold in order, and a cd moves the folder of later commands",
   expect(await check("bash", { command: `cd /tmp/x && git commit ${msg}` })).toEqual([]);
   expect(await check("bash", { command: `cd /tmp/x; cd /work; git commit ${msg}` })).toEqual(["demo#ab3d"]);
   expect(await check("bash", { command: `(cd /tmp/x && ls); git commit ${msg}` })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `(cd /tmp/x); (cd /tmp/y); git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `cd /tmp/x | cat; git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `{ cd /tmp; } | cat; git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `[ -d /tmp ] && cd /tmp; git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  // A folder the guard cannot tell is checked, not let through.
+  expect(await check("bash", { command: `cd - && git commit ${msg}`, cwd: "/tmp/x" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `cd "$REPO" && git commit ${msg}`, cwd: "/tmp/x" })).toEqual(["demo#ab3d"]);
   expect(await check("bash", { command: `cd /tmp/x && make & git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
   expect(await check("bash", { command: `cd sub && git commit ${msg}`, cwd: "/tmp/x" })).toEqual([]);
   expect(await check("bash", { command: `cd .. && git -C work commit ${msg}`, cwd: "/work/sub" })).toEqual(["demo#ab3d"]);
