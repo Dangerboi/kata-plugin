@@ -3,7 +3,7 @@ import { createKataCore } from "../core/kata-core";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { type DelegateEvent } from "../core/delegates";
-import { type ToolWording } from "../core/model";
+import { type ToolWording } from "../core/wording";
 import { EVIDENCE, MESSAGE, memoryDelegateStore, planParent, realKata, unique } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
 

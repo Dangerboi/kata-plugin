@@ -1,4 +1,4 @@
-import type { ToolWording } from "./model";
+import type { ToolWording } from "./wording";
 
 export const WORDING: ToolWording = {
 	tool: "todowrite",

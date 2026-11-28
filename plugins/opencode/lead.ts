@@ -6,7 +6,7 @@ import { recordStore, teammateFor, type DelegateAssignment, type DelegateEvent, 
 import type { SessionStorage } from "./saved";
 import { EXECUTABLE_VARS, NAMESPACE, type Settings } from "./settings";
 import type { KataExec } from "./spawn";
-import { WORDING } from "./wording";
+import { WORDING } from "./host-wording";
 
 // How long a hook waits for a session's first binding to its plan before it carries on without the plan.
 const READY_MS = 10_000;
@@ -209,7 +209,7 @@ export function createLead(deps: LeadDeps): Lead {
 		delegatePlan: sessionID => plannerOf(core.delegate(sessionID), contextOf(sessionID, true), sessionID),
 		checkSpawn: (call, text) => core.todo.batch(ctx, async job => { await core.delegates.check([text], call, undefined, job); }),
 		learn: (input, content, isError) => core.tools.learn(ctx, { toolName: "shell", input, content, isError }),
-		guard: (sessionID, call) => core.tools.guard(contextOf(sessionID, sessionID !== id), call),
+		guard: (sessionID, call) => core.tools.refGuard(contextOf(sessionID, sessionID !== id), call),
 		releaseSpawn: call => core.delegates.release(call),
 		began: (sessionID, spawn) => core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn }, NO_JOB),
 		delegateEvent: event => core.delegates.apply(event, NO_JOB),
@@ -226,7 +226,7 @@ export function createLead(deps: LeadDeps): Lead {
 		async suspend() {
 			suspended = true;
 			await ready;
-			await core.session.shutdown(ctx, { continues: true });
+			await core.session.shutdown(ctx, { kind: "reload" });
 			await writes;
 		},
 	};

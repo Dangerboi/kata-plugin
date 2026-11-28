@@ -1,4 +1,5 @@
-import { ATTENTION_VALUES, closedTaskStatus, digest, heldBySession, heldMessage, itemTicket, META, missionCloseArgs, missionKey, OPEN, sessionParentKeys, swept, tasksOf, teammateOf, TITLE_MAX, TODO_WORDING, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task, type ToolWording } from "./model";
+import { ATTENTION_VALUES, closedTaskStatus, digest, heldBySession, heldMessage, itemTicket, META, missionCloseArgs, missionKey, OPEN, sessionParentKeys, swept, tasksOf, teammateOf, TITLE_MAX, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
+import { TODO_WORDING, type ToolWording } from "./wording";
 import { escapeRegExp, hasRef, projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 

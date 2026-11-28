@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
 import { teammateFor } from "../core/delegates";
-import { TODO_WORDING } from "../core/model";
+import { TODO_WORDING } from "../core/wording";
 import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
