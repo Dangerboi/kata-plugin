@@ -7,7 +7,7 @@ import { assertIsolated } from "./isolation";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 import { recordStore, type DelegateRecord, type DelegateStore } from "../core/delegates";
 import { CLAIM_EXPIRED, parseAssignment } from "../core/model";
-import { RETRY_MS } from "../core/settlement";
+import { LIMITS } from "../core/limits";
 import type { PlanView } from "../core/kata-core";
 
 export function memoryDelegateStore(): DelegateStore & { drop(id: string): void } {
@@ -233,11 +233,11 @@ function adoptIsolatedKata(binary: string, home: string): () => void {
 }
 
 /** What a deferred close tells the model about its retry, as the core words it. */
-export const retryNote = `retry after ${RETRY_MS / 1000} seconds`;
+export const retryNote = `retry after ${LIMITS.retryMs / 1000} seconds`;
 
 /** A retry deadline passes while `fn` runs, without sleeping: a throttled close is due again. */
 export async function later<T>(fn: () => Promise<T>): Promise<T> {
-	setSystemTime(new Date(Date.now() + 2 * RETRY_MS));
+	setSystemTime(new Date(Date.now() + 2 * LIMITS.retryMs));
 	try { return await fn(); } finally { setSystemTime(); }
 }
 

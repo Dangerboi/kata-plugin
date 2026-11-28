@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import { diffTodoList as diffList, listOf, type ListItem, type ListStatus } from "../core/list-diff";
+import { diffTodoList as diffList, listOf, type ListItem, type ListOp, type ListStatus } from "../core/list-diff";
 import { diffNativeList, nativeTargets, type NativeItem, type NativeStatus, type NativeStep } from "../core/native-mirror";
 import type { PlanItem } from "../core/plan-copies";
 import type { Task } from "../core/model";

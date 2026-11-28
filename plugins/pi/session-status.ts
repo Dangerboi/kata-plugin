@@ -1,5 +1,6 @@
 // Generated from core/session-status.ts; edit there.
 import type { InboxCounts } from "./inbox";
+import { messageOf } from "./platform";
 
 // What `/kata status` and `/kata inbox` show the person: plain text from the core's plain data. Nothing here runs Kata.
 
@@ -13,7 +14,7 @@ export type SessionView = {
 export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; native?: true };
 
 export const KATA_SUBCOMMANDS = ["status", "inbox"] as const;
-export type KataSubcommand = (typeof KATA_SUBCOMMANDS)[number];
+type KataSubcommand = (typeof KATA_SUBCOMMANDS)[number];
 export const USAGE = `Usage: /kata [${KATA_SUBCOMMANDS.join("|")}]`;
 export const KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract";
 export const MAIN_ONLY = "/kata answers in the main session only.";
@@ -74,7 +75,7 @@ export function inboxText(result: InboxView): string {
 	return `Kata inbox for ${name} (${result.native ? `this plugin's trusted view; ${native}` : "shown here only; the next prompt is unchanged"})\n${lines}${foreign}`;
 }
 
-export type KataStatusSource = {
+type KataStatusSource = {
 	view(ctx: any, opts?: { context?: boolean; nativeInbox?: boolean }): Promise<SessionView>;
 	inbox(ctx: any, opts?: { nativeInbox?: boolean }): Promise<InboxView>;
 };
@@ -95,6 +96,6 @@ export async function answerKataCommand(answer: () => Promise<string>): Promise<
 	try {
 		return { text: await answer() };
 	} catch (error) {
-		return { text: `Kata could not answer /kata: ${error instanceof Error ? error.message : String(error)}`, error };
+		return { text: `Kata could not answer /kata: ${messageOf(error)}`, error };
 	}
 }

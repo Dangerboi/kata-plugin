@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createKataCore, delegateKeys, entryName, PROMPT_TAGS, TODO_COMMAND_DESCRIPTION, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
+import { createKataCore, delegateKeys, entryName, PROMPT_TAGS, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
 import { DESCRIPTION } from "./wording";
 import type { ChildParent } from "./pi-child";
 import { NO_JOB } from "./kata-cli";
@@ -159,7 +159,7 @@ export default async function piKata(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("todo", {
-		description: TODO_COMMAND_DESCRIPTION,
+		description: "View or update the Kata plan: start, done, drop, rm, append, block, unblock",
 		async handler(args, ctx) {
 			const text = await core.todo.command(ctx, args);
 			// Custom messages remain observable in print/JSON as well as the TUI.

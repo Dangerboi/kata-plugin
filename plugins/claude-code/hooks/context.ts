@@ -28,7 +28,7 @@ export interface Runtime {
 export const TODO_TOOL_NAME = "todo";
 
 // What a `todo` call answers: the core's result as text and whether it failed.
-export const todoAnswer = (out: Parameters<typeof todoText>[0]) => ({ text: todoText(out), isError: out.isError === true });
+export const todoAnswer = (out: Parameters<typeof todoText>[0] & { isError?: boolean }) => ({ text: todoText(out), isError: out.isError === true });
 export const todoFailed = (error: unknown) => `Kata todo could not run: ${error instanceof Error ? error.message : String(error)}`;
 
 export type Entered = { rt: Runtime; ctx: RunContext };

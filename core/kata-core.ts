@@ -1735,7 +1735,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			for (const f of members) state.notices.add(shownKey(f));
 			const tasks = [...new Map(members.flatMap(f => f.task ? [[f.task.content, f.task] as const] : [])).values()];
 			const names = tasks.map(t => `"${t.content}"`).join(", "), many = tasks.length > 1;
-			const closes = tasks.map(t => `\`${wontfixCommand(t.ref)}\``).join(", ");
+			const closes = tasks.map(t => `\`${wontfixCommand(String(t.ref))}\``).join(", ");
 			const stays = !tasks.length
 				? `The change stays in ${listName}; the next change tries again.`
 				: removed === "ticket"

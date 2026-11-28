@@ -4,6 +4,7 @@
 // through one trust rule and one render, and a live follower owns the retry and backoff policy for the
 // reads and the stream. The host supplies Kata and the process: reads, spawning the stream, timers, the clock.
 
+import { LIMITS } from "./limits";
 import { qualify, shortIdOf } from "./refs";
 import { quoteIfNeeded } from "./shell-lex";
 
@@ -127,9 +128,6 @@ export type InboxFollowerDeps = {
 	debug(error: unknown): void;
 };
 
-const MIN_BACKOFF_MS = 1000, MAX_BACKOFF_MS = 30_000;
-// A stream that ended after staying up this long was healthy: only then does the restart backoff start over.
-const HEALTHY_STREAM_MS = 30_000;
 export const slotKey = (address: string) => "notify." + base64url(encoder.encode(address));
 const identityOf = (slot: Slot) => JSON.stringify([slot.from, slot.message, slot.re ?? "", slot.kind ?? "", slot.broadcast ?? false]);
 const asRecord = (value: unknown): Record<string, unknown> | undefined => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -237,8 +235,8 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 	const key = slotKey(deps.address);
 	const states = new Map<string, SlotState>();
 	let running = false, generation = 0, mine: string | undefined, seededOnce = false, headed = false;
-	let child: InboxStream | undefined, timer: unknown, cursor = 0, backoff = MIN_BACKOFF_MS;
-	let reading = false, readAgain = false, readTimer: unknown, readBackoff = MIN_BACKOFF_MS;
+	let child: InboxStream | undefined, timer: unknown, cursor = 0, backoff: number = LIMITS.streamBackoffMinMs;
+	let reading = false, readAgain = false, readTimer: unknown, readBackoff: number = LIMITS.streamBackoffMinMs;
 	// Counts slot events from the stream, so a read leaves alone the issues the stream changed while it ran.
 	let streamed = 0;
 
@@ -288,7 +286,7 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 	function scheduleSeedRetry(gen: number) {
 		if (seededOnce || gen !== generation || readTimer !== undefined) return;
 		const delay = readBackoff;
-		readBackoff = Math.min(readBackoff * 2, MAX_BACKOFF_MS);
+		readBackoff = Math.min(readBackoff * 2, LIMITS.streamBackoffMaxMs);
 		readTimer = deps.setTimer(() => { readTimer = undefined; if (gen === generation && !seededOnce) void readInbox(); }, delay);
 	}
 
@@ -322,13 +320,13 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 			await stream.exited;
 		} catch (error) { deps.debug(error); }
 		if (gen !== generation) return;
-		scheduleRestart(gen, deps.now() - startedAt >= HEALTHY_STREAM_MS);
+		scheduleRestart(gen, deps.now() - startedAt >= LIMITS.streamHealthyMs);
 	}
 
 	function scheduleRestart(gen: number, healthy: boolean) {
-		if (healthy) backoff = MIN_BACKOFF_MS;
+		if (healthy) backoff = LIMITS.streamBackoffMinMs;
 		const delay = backoff;
-		backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
+		backoff = Math.min(backoff * 2, LIMITS.streamBackoffMaxMs);
 		timer = deps.setTimer(() => { timer = undefined; if (gen === generation) void boot(gen); }, delay);
 	}
 
@@ -353,7 +351,7 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 			if (running) return;
 			running = true;
 			generation++;
-			backoff = readBackoff = MIN_BACKOFF_MS;
+			backoff = readBackoff = LIMITS.streamBackoffMinMs;
 			void boot(generation);
 		},
 		stop() {

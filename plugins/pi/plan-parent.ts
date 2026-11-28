@@ -20,7 +20,7 @@ export type ParentSources = {
 	session?: () => Promise<SavedParent | "down" | undefined>;
 };
 
-export type PlanParent = {
+type PlanParent = {
 	// The parent that decided it, or none: a plan of only ticket items has no parent.
 	parent?: string;
 	// "down": Kata was unreachable when the session's parent was looked for.

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { KataError, NO_JOB } from "../core/kata-cli";
 import { missionCloseArgs, missionKey } from "../core/model";
-import { createSettlement, MAX_FAILURES, RETRY_MS, type CloseRequest, type TaskClose } from "../core/settlement";
+import { LIMITS } from "../core/limits";
+import { createSettlement, MAX_FAILURES, type CloseRequest, type TaskClose } from "../core/settlement";
 import { EVIDENCE, MESSAGE as message, realKata, retryNote, unique } from "./kata-fixture";
 const PROJECT = "settlement-test";
 const store = realKata({ prefix: "settlement", author: "actor-a", project: PROJECT });
@@ -70,7 +71,7 @@ test("a throttled task close waits out the retry window, then runs once and leav
   expect(s.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd)).toContain(retryNote);
   expect(s.timers.size).toBe(1);
   expect(s.settlement.snapshot().retries.map(([ref]) => ref)).toEqual([child]);
-  s.advance(RETRY_MS - 1);
+  s.advance(LIMITS.retryMs - 1);
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toEqual([]);
   s.advance(1);
@@ -87,7 +88,7 @@ test("the timer wakes the core, and a close that is throttled again is pending a
   s.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
   s.fire();
   expect(s.dueCount()).toBe(1);
-  for (let i = 0; i < MAX_FAILURES + 1; i++) { s.advance(RETRY_MS + 1); await s.settlement.drain(NO_JOB); }
+  for (let i = 0; i < MAX_FAILURES + 1; i++) { s.advance(LIMITS.retryMs + 1); await s.settlement.drain(NO_JOB); }
   expect(s.performed).toHaveLength(MAX_FAILURES + 1);
   expect(s.timers.size).toBe(1);
   expect(s.flagged).toEqual([]);
@@ -99,7 +100,7 @@ test("a pending close that Kata no longer needs is dropped without running", asy
   const s = build();
   s.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
   await closeDone(child);
-  s.advance(RETRY_MS + 1);
+  s.advance(LIMITS.retryMs + 1);
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toEqual([]);
   expect(s.settlement.snapshot().retries).toEqual([]);
@@ -121,11 +122,11 @@ test("a close is never dropped for the drains Kata was unreachable, and complete
   const outage = new KataError("daemon unavailable", { exit: 7, code: "daemon_unavailable" });
   const s = build({ fail: args => down && args[0] === "show" ? outage : undefined });
   s.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
-  for (let i = 0; i < MAX_FAILURES + 2; i++) { s.advance(RETRY_MS + 1); await s.settlement.drain(NO_JOB); }
+  for (let i = 0; i < MAX_FAILURES + 2; i++) { s.advance(LIMITS.retryMs + 1); await s.settlement.drain(NO_JOB); }
   expect(s.flagged).toEqual([]);
   expect(s.settlement.snapshot().retries.map(([ref]) => ref)).toEqual([child]);
   down = false;
-  s.advance(RETRY_MS + 1);
+  s.advance(LIMITS.retryMs + 1);
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toEqual([child]);
   expect((await show(child)).issue.status).toBe("closed");
@@ -138,17 +139,17 @@ test("a pending close that fails for another reason is retried on three drains, 
   s.handlers.task = async pending => { s.performed.push(pending.task.ref); throw refusal; };
   s.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
   for (let i = 1; i < MAX_FAILURES; i++) {
-    s.advance(RETRY_MS + 1);
+    s.advance(LIMITS.retryMs + 1);
     await s.settlement.drain(NO_JOB);
     expect(s.flagged).toEqual([]);
     expect(s.settlement.hasTaskClose(child)).toBe(true);
   }
-  s.advance(RETRY_MS + 1);
+  s.advance(LIMITS.retryMs + 1);
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toHaveLength(MAX_FAILURES);
   expect(s.flagged).toEqual([{ ref: child, error: refusal }]);
   expect(s.settlement.snapshot().retries).toEqual([]);
-  s.advance(RETRY_MS + 1);
+  s.advance(LIMITS.retryMs + 1);
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toHaveLength(MAX_FAILURES);
 });
@@ -252,7 +253,7 @@ test("a running delegate pauses only the automatic-parent audit", async () => {
   const s = build({ running: () => running });
   s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
   s.settlement.pendTaskClose(await taskOf(other), "completed", change, cwd);
-  s.advance(RETRY_MS + 1);
+  s.advance(LIMITS.retryMs + 1);
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toEqual([other]);
   expect((await show(parent)).issue.status).toBe("open");

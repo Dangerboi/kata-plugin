@@ -11,7 +11,7 @@ import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
 import type { SmokeBlock } from "./smoke-provider";
 import { META, parseAssignment } from "../core/model";
-import { cleanEnv, closeCount, closeEvent, closeEvidence, closeTranscript, commentsOn, defer, eventsOf, kataProject, labelled, lastLines, option, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check, type Issue } from "./smoke-lib";
+import { cleanEnv, closeCount, closeEvent, closeEvidence, closeTranscript, commentsOn, defer, eventsOf, FOREIGN_AGENT_ENV, kataProject, labelled, lastLines, option, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check, type Issue } from "./smoke-lib";
 import { parseRefusal } from "./smoke-records";
 import { PROVIDER, startProvider, type Request, type Turn } from "./smoke-opencode-provider";
 import { MODEL } from "./smoke-provider";

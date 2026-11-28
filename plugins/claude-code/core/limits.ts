@@ -43,4 +43,23 @@ export const LIMITS = {
 	inboxPollMs: 15_000,
 	// Stop reminders a turn end may add before the model has made progress.
 	maxReminders: 3,
+	// What a Kata call is given when its caller names no budget, the version probe, and `projects create`.
+	kataCallMs: 120_000,
+	versionProbeMs: 3000,
+	projectCreateMs: 20_000,
+	// How long a throttled task close waits before it is tried again; a close that failed for another reason waits the same.
+	retryMs: 60_000,
+	// The live inbox's stream restart backoff, from the first to the longest wait, and how long a stream must stay up to count as healthy.
+	streamBackoffMinMs: 1000,
+	streamBackoffMaxMs: 30_000,
+	streamHealthyMs: 30_000,
+	// `#` ticket completion: how long a keystroke waits for Kata's list, how long a project's list is served before it is read
+	// again, how soon after a failed read it is tried again, and what that read is given.
+	ticketSearchMs: 400,
+	ticketStaleMs: 30_000,
+	ticketRetryMs: 5000,
+	ticketListMs: 5000,
+	// A delegate's claim that is given back is re-timed to what is left of its deadline, between these two bounds, in seconds.
+	retimeMinS: 60,
+	retimeMaxS: 24 * 60 * 60,
 } as const;
