@@ -224,7 +224,9 @@ export default async function piKata(pi: ExtensionAPI) {
 		// A /fork replaces the source session in this process: the fork takes the tasks the source holds.
 		const forked = event?.reason === "fork";
 		liveCwd = ctx.cwd;
-		liveAllowed = (ctx.mode === "tui" || ctx.mode === "rpc") && !nativeContractActive(ctx.cwd);
+		// A child that falls back to main below still shares the lead's inbox address, so it never follows it.
+		const child = !!inherited;
+		liveAllowed = !child && (ctx.mode === "tui" || ctx.mode === "rpc") && !nativeContractActive(ctx.cwd);
 		let next = await core.session.start(ctx, { child: inherited && !inherited.ref ? inherited.workspace : undefined, forked });
 		if (!next) { inherited = undefined; next = await core.session.start(ctx, { forked }) as Lead; } // Kata does not answer from the child's workspace
 		if (inherited?.provider && inherited.model) {

@@ -54,14 +54,19 @@ test("a native contract active at startup prevents a follower", async () => {
   expect(children()).toHaveLength(0);
 });
 
-test("a child that cannot reach its parent workspace falls back to a live main session", async () => {
+test("a child that cannot reach its parent workspace falls back to a main session without live delivery", async () => {
   asChild(JSON.stringify({ pid: process.pid, sessionId: "parent", workspace: cwd, teammate: "" }));
   let failed = false;
-  await open("pi-builder/live-fallback", { before: (args: string[]) => {
+  const address = "pi-builder/live-fallback";
+  const app = await open(address, { before: (args: string[]) => {
     if (!failed && args[0] === "list") { failed = true; return down(); }
   } });
   expect(failed).toBe(true);
-  expect(await until(() => children().length === 1)).toBe(true);
+  const ref = await issue("Fallback child delivery");
+  await kata(["notify", ref, "--to", address, "--message", "for the lead only", "--json"]);
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  expect(children()).toHaveLength(0);
+  expect(app.messages).toEqual([]);
 });
 
 test("a late native adapter suppresses delivery and stops the follower at the next prompt", async () => {
