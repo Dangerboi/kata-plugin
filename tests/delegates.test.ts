@@ -3,7 +3,7 @@ import { createKataCore } from "../core/kata-core";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { teammateFor, type DelegateEvent } from "../core/delegates";
-import { TODO_WORDING, type ToolWording } from "../core/model";
+import { swept, TODO_WORDING, type ToolWording } from "../core/model";
 import { eventually, EVIDENCE, holdKata, holdNext, MESSAGE, memoryDelegateStore, planParent, realKata, unique } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
 
@@ -323,6 +323,7 @@ test("a delegate whose assignment failed is handed back when it exits, even with
   const view = await show(ref);
   expect(labels(view)).toContain("needs-review");
   expect(view.issue.metadata.teammate).toBe(LEAD);
+  expect(await a.delegated("Build the eta widget")).toBe(false);
   expect(a.core.session.owes()).toBe(false);
 });
 
@@ -541,6 +542,7 @@ test("a delegate whose claim expired while it ran has its hand back finish: need
 test("a delegate's idle rollback does not undo a person's deliberate unassign, and the delegate keys clear", async () => {
   const a = lead(); const parent = await a.plan(["Build the zeta widget", "Lead step"]);
   const ref = await refOf(parent, "Build the zeta widget");
+  const before = await show(ref);
   await a.delegates.apply(a.started("zeta", "Build the zeta widget"), NO_JOB);
   await kata(["unassign", ref, "--json"]);
   await a.delegates.apply({ type: "exited", id: "zeta", outcome: "ended" }, NO_JOB);
@@ -548,6 +550,29 @@ test("a delegate's idle rollback does not undo a person's deliberate unassign, a
   expect(view.issue.owner ?? null).toBeNull();
   expect(view.issue.metadata["work.attention"]).toBe("ok");
   for (const key of ["omp.subagent_id", "omp.session_id", "omp.status", "omp.parent_agent_id"]) expect(view.issue.metadata[key]).toBeUndefined();
+  // The delegate's teammate and status do not stay behind: the lead starts the item again.
+  expect(view.issue.metadata.teammate).toBe(LEAD);
+  expect(view.issue.metadata["todo.status"]).toEqual(before.issue.metadata["todo.status"]);
+  expect(swept(view.issue)).toBe(false);
+  expect(a.core.session.owes()).toBe(false);
+  const again = await a.core.todo.apply(a.ctx, "start", { task: "Build the zeta widget" }, NO_JOB);
+  expect(again.isError, again.content[0].text).toBeUndefined();
+});
+
+test("a rollback retried after a person assigned the issue to someone else leaves that claim", async () => {
+  const a = lead(); const parent = await a.plan(["Build the ypsilon widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the ypsilon widget");
+  // Unowned when the delegate starts, so the delegate's claim is one its rollback owes a release.
+  await kata(["unassign", ref, "--json"]);
+  await a.delegates.apply(a.started("ypsilon", "Build the ypsilon widget"), NO_JOB);
+  failing = args => args[0] === "unassign";
+  await a.delegates.apply({ type: "exited", id: "ypsilon", outcome: "ended" }, NO_JOB);
+  failing = undefined;
+  await kata(["assign", ref, "later-actor", "--json"]);
+  await a.view();
+  const view = await show(ref);
+  expect(view.issue.owner).toBe("later-actor");
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
   expect(a.core.session.owes()).toBe(false);
 });
 

@@ -28,6 +28,10 @@ export function proofProblem(change: { message?: string; evidence?: string[] }):
 }
 // The message Kata's claim-expiry sweep writes to `work.attention_msg` beside `work.attention: needs-human`.
 export const CLAIM_EXPIRED = "claim expired without hand-off";
+// An issue carrying the sweep's mark, owned or not; claimed again, it is still marked until recovered.
+export const sweepMarked = (issue: KataIssue) => issue.metadata?.["work.attention"] === "needs-human" && issue.metadata?.["work.attention_msg"] === CLAIM_EXPIRED;
+// An issue the claim-expiry sweep took back: unowned, with its mark.
+export const swept = (issue: KataIssue) => !issue.owner && sweepMarked(issue);
 // The longest issue title the plugin writes (automatic parents, missions).
 export const TITLE_MAX = 120;
 // The `work.attention` values Kata 0.24 accepts on a write; an older Kata stored any string.

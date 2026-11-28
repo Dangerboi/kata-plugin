@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { sweepMarked } from "../core/model";
 import { v2Fixture } from "./v2-fixture";
 
 // The omp adapter against a real Kata: what it does with an issue it holds whose claim has an expiry, or has already expired.
@@ -10,7 +11,7 @@ const expiry = async (ref: string) => (await show(ref)).issue.assignment_expires
 test("a parent claimed with a TTL loses it when the session adopts the parent", async () => {
   const app = await begin();
   const parent = await issue("Timed parent");
-  await kata(["claim", parent, "--ttl", "2m", "--json"]);
+  await kata(["claim", parent, "--ttl", "1m", "--json"]);
   expect(await expiry(parent)).not.toBeNull();
   await adopt(app, `v2test#${parent}`);
   expect((await show(parent)).issue.owner).toBe("v2-builder");
@@ -20,7 +21,7 @@ test("a parent claimed with a TTL loses it when the session adopts the parent", 
 test("a ticket claimed with a TTL loses it when an item starts it", async () => {
   const app = await begin();
   const ticket = await issue("Timed ticket");
-  await kata(["claim", ticket, "--ttl", "2m", "--json"]);
+  await kata(["claim", ticket, "--ttl", "1m", "--json"]);
   expect(await expiry(ticket)).not.toBeNull();
   const init = await app.call({ op: "init", items: [`v2test#${ticket}: write the greeting`] });
   expect(init.isError, init.content[0].text).toBeUndefined();
@@ -68,7 +69,7 @@ test("a write that lands between the plugin's read and its assign stops the star
     await kata(["meta", "set", ticket, "work.attention", "needs-human", "--json"]);
     return undefined;
   } });
-  await kata(["claim", ticket, "--ttl", "2m", "--json"]);
+  await kata(["claim", ticket, "--ttl", "1m", "--json"]);
   // The plugin reads attention `ok`; the write that follows leaves it `needs-human` by the time `assign` runs.
   await kata(["meta", "set", ticket, "work.attention", "ok", "--json"]);
   await app.call({ op: "init", items: [`v2test#${ticket}: write the greeting`] });
@@ -86,9 +87,9 @@ test("the agent's own kata claim --ttl on the KATA_REF parent or a planned ticke
   const init = await app.call({ op: "init", items: [`${ticket}: write the greeting`] });
   expect(init.isError, init.content[0].text).toBeUndefined();
   for (const ref of [parent, ticket]) {
-    await kata(["claim", ref, "--ttl", "2m", "--json"]);
+    await kata(["claim", ref, "--ttl", "1m", "--json"]);
     expect(await expiry(ref)).not.toBeNull();
-    await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref} --ttl 2m` }, isError: false, details: { exitCode: 0 } });
+    await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref} --ttl 1m` }, isError: false, details: { exitCode: 0 } });
     expect(await expiry(ref)).toBeNull();
   }
 });
@@ -99,16 +100,16 @@ test("a parent named with /todo ref that nobody owns is adopted when the agent c
   await app.init(["Implement fixture"]);
   await adopt(app, parent);
   expect((await show(parent)).issue.owner).toBeUndefined();
-  await kata(["claim", parent, "--ttl", "2m", "--json"]);
+  await kata(["claim", parent, "--ttl", "1m", "--json"]);
   await kata(["meta", "set", parent, "work.attention", "needs-human", "--json"]);
   await kata(["meta", "set", parent, "work.attention_msg", "claim expired without hand-off", "--json"]);
-  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${parent} --ttl 2m` }, isError: false, details: { exitCode: 0 } });
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${parent} --ttl 1m` }, isError: false, details: { exitCode: 0 } });
   const after = (await show(parent)).issue;
   expect(after.owner).toBe("v2-builder");
   expect(after.assignment_expires_on ?? null).toBeNull();
   expect(after.metadata["work.attention"]).toBe("ok");
   // Kata 0.23 writes no such mark, and its attention start leaves a hand-written message in place.
-  if (!/0\.23/.test(process.env.KATA_TEST_EXECUTABLE ?? "")) expect(after.metadata["work.attention_msg"]).toBeUndefined();
+  if (!(await kata(["version", "--json"])).version.startsWith("v0.23.")) expect(sweepMarked(after)).toBe(false);
 });
 
 test("a claim due within the margin gets no assign and is left to lapse", async () => {
@@ -116,7 +117,35 @@ test("a claim due within the margin gets no assign and is left to lapse", async 
   const app = await begin({ before: (args: string[]) => { calls.push(args); return undefined; } });
   const parent = await issue("Due parent");
   await kata(["claim", parent, "--ttl", "1m", "--json"]);
-  await adopt(app, `v2test#${parent}`);
+  // 50 s later by the plugin's clock: 10 s of the minute are left, inside the 15 s margin.
+  const now = Date.now;
+  Date.now = () => now() + 50_000;
+  try { await adopt(app, `v2test#${parent}`); } finally { Date.now = now; }
   expect(calls.filter(args => args[0] === "assign")).toEqual([]);
   expect(await expiry(parent)).not.toBeNull();
+});
+
+test("the agent's kata claim of a planned ticket whose claim lapsed recovers it", async () => {
+  const app = await begin();
+  const ticket = `v2test#${await issue("Lapsed ticket")}`;
+  const init = await app.call({ op: "init", items: [`${ticket}: write the greeting`, "Other step"] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  await kata(["unassign", ticket, "--json"]);
+  await kata(["meta", "set", ticket, "work.attention", "needs-human", "--json"]);
+  await kata(["meta", "set", ticket, "work.attention_msg", "claim expired without hand-off", "--json"]);
+  await kata(["claim", ticket, "--ttl", "1m", "--json"]);
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ticket} --ttl 1m` }, isError: false, details: { exitCode: 0 } });
+  const after = (await show(ticket)).issue;
+  expect(after.metadata["work.attention"]).toBe("ok");
+  expect(sweepMarked(after)).toBe(false);
+  expect(await expiry(ticket)).toBeNull();
+});
+
+test("a KATA_REF parent the actor claimed with a TTL loses it when the session binds to it", async () => {
+  const parent = `v2test#${await issue("Bound parent")}`;
+  await kata(["claim", parent, "--ttl", "1m", "--json"]);
+  expect(await expiry(parent)).not.toBeNull();
+  process.env.KATA_REF = parent;
+  await begin();
+  expect(await expiry(parent)).toBeNull();
 });
