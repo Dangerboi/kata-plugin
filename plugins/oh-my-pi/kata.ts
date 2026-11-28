@@ -21,15 +21,15 @@ import { execKata, exportTranscriptSession, nodePlatform, sessionKey, spawnDetac
 import { NO_JOB } from "./kata-cli";
 import { closeEnv, debugTo } from "./platform";
 import { kataShell } from "./shell";
-import { FINAL, isUntracked, Refusal, teammateFor } from "./delegates";
+import { FINAL, isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
 import { textOf } from "./model";
 import { loadPluginSettings, resolveSettings } from "./settings";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
-import type { DelegateOutcome, DelegateRecord, Delegates, DelegateStore } from "./delegates";
+import type { DelegateOutcome, DelegateRecord, Delegates } from "./delegates";
 import type { Setting } from "@oh-my-pi/pi-coding-agent/config/registry";
 
 // What the lead's Delegates takes from an adapter other than the lead itself: a delegate's next use runs in the lead's queue.
-type DelegateEvents = Pick<Delegates, "apply" | "start">;
+type DelegateEvents = Pick<Delegates, "apply" | "start" | "used">;
 
 const NAMESPACE = "omp";
 const BACKEND_ID = "kata";
@@ -115,7 +115,9 @@ async function answerWorker(message: DelegateWire) {
 	const record = recordsBySession.get(message.key);
 	if (message.kind === "refsAsk") return delegateChannel.postMessage({ kind: "refsAnswer", req: message.req, known: record ? leadRefs.get(record.leadSessionId)?.() : undefined } satisfies DelegateWire);
 	if (record?.id !== message.id) return message.kind === "nextUse" ? delegateChannel.postMessage({ kind: "record", req: message.req } satisfies DelegateWire) : undefined;
-	await leads.get(record.leadSessionId)?.apply({ type: message.kind, id: message.id }, NO_JOB);
+	const lead = leads.get(record.leadSessionId);
+	if (message.kind === "ranTool") await lead?.used(message.id, NO_JOB);
+	else await lead?.apply({ type: "nextUse", id: message.id }, NO_JOB);
 	if (message.kind === "nextUse") delegateChannel.postMessage({ kind: "record", req: message.req, record: recordsBySession.get(message.key) } satisfies DelegateWire);
 }
 let requestCount = 0;
@@ -176,16 +178,15 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (main(ctx)) backendWatchers.add(offWatcher);
 	};
 	const leadSession = () => seen && main(seen) ? sessionId(seen) : undefined;
-	const store: DelegateStore = {
-		records: () => [...recordsBySession.values()].filter(record => record.leadSessionId === leadSession()),
-		get: id => store.records().find(record => record.id === id),
-		put: putRecord,
-		of: ctx => {
+	const store = recordStore(
+		() => new Map([...recordsBySession.values()].filter(record => record.leadSessionId === leadSession()).map(record => [record.id, record])),
+		ctx => {
 			const key = sessionKeyOf(ctx);
 			const record = key ? recordsBySession.get(key) : undefined;
 			return record?.id === ctx.agent?.id ? record : undefined;
 		},
-	};
+		putRecord,
+	);
 	let resolved = resolveSettings({});
 	const reload = async (ctx: any) => { resolved = resolveSettings(await loadPluginSettings(ctx.cwd)); };
 	const core = createKataCore({
@@ -218,7 +219,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			return { spawn: spawnEvents, deliver: (text: string) => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }) };
 		},
 	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: process.env.KATA_OMP_DEBUG, attentionHarness: "pi", prefetch: true,
-		native: true });
+		native: true, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" } });
 	// The task calls of the lead session `callsLead` that are not over yet.
 	const taskCalls = new Map<string, TaskCall>();
 	let callsLead: string | undefined;
@@ -338,7 +339,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		return record ? leads.get(record.leadSessionId)?.apply({ type: "nextUse", id: record.id }, NO_JOB) : undefined;
 	};
 	const ranTool = (record: DelegateRecord) => {
-		if (isMainThread) void leads.get(record.leadSessionId)?.apply({ type: "ranTool", id: record.id }, NO_JOB);
+		if (isMainThread) void leads.get(record.leadSessionId)?.used(record.id, NO_JOB);
 		else delegateChannel.postMessage({ kind: "ranTool", key: record.sessionId, id: record.id } satisfies DelegateWire);
 	};
 	// A worker's copy holds a delegate's record only once the main thread answered: wait for an answer still on its way,
@@ -372,7 +373,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			const index = event.index ?? 0;
 			void lead.delegates.start({
 				id: event.id, sessionId: event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : `${lead.id}:${event.id}`, leadSessionId: lead.id,
-				text: [taskCalls.get(event.parentToolCallId)?.texts[index], event.description].filter(Boolean).join("\n"),
+				text: spawnText({ prompt: taskCalls.get(event.parentToolCallId)?.texts[index], description: event.description }),
 				agent: typeof event.agent === "string" && event.agent ? event.agent : undefined, parentAgentId: ctx.agent?.id, call: event.parentToolCallId, index,
 			}, NO_JOB);
 		} else if (OUTCOME[event.status]) {
@@ -415,16 +416,15 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		}
 		if (main(ctx) && event.toolName === "task" && event.toolCallId) {
 			const items: any[] = Array.isArray(event.input?.tasks) ? event.input.tasks : [event.input];
-			const texts = items.map(item => [item?.task, item?.description, item?.name].filter(value => typeof value === "string").join("\n"));
+			const texts = items.map(item => spawnText({ prompt: item?.task, description: item?.description, name: item?.name }));
 			forLead(leadSession());
 			taskCalls.set(event.toolCallId, { texts });
 			// A spawn Kata could not be asked about runs unreserved: its delegate decides from its text when it starts.
-			return core.delegates.check(texts, event.toolCallId, undefined, NO_JOB)
-				.then(() => undefined, error => {
-					if (!(error instanceof Refusal)) { debug(error); return; }
-					over(event.toolCallId);
-					return { block: true, reason: String(error) };
-				});
+			return core.delegates.reserve(texts, event.toolCallId, NO_JOB).then(reason => {
+				if (!reason) return;
+				over(event.toolCallId);
+				return { block: true, reason };
+			});
 		}
 		if (ctx.agent?.kind !== "sub" || event.toolName !== "bash" || typeof event.input?.command !== "string") return;
 		// Every delegate bash call goes through delegateCommand: omp keeps one shell per session, so an identity variable set without

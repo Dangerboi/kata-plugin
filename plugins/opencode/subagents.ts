@@ -1,4 +1,4 @@
-import { Refusal, type DelegateOutcome } from "./delegates";
+import { spawnText, type DelegateOutcome } from "./delegates";
 import { lastText, textOf } from "./model";
 import type { Lead } from "./lead";
 import { CallRefused, EXECUTION_ENDED, SESSION_ENDED, type Seam } from "./seam";
@@ -30,8 +30,6 @@ interface Call {
 	// The run it started, once the child's first context hook bound it.
 	run?: Run;
 }
-// Everything the lead gave the spawn, as the core reads it for what it names.
-const textFor = (call: Call) => [call.prompt, call.description].filter(Boolean).join("\n");
 
 // The call a child's first message comes from: the one whose prompt is the whole message after OpenCode's preamble, else the
 // one with the longest prompt the message ends with (one prompt can be the end of another).
@@ -78,7 +76,7 @@ export function install(seam: Seam): void {
 		const role = await seam.roleOf(event.sessionID);
 		if (role.kind === "delegate") {
 			// A delegate's tool call: it did something, so its assignment is no longer rolled back at exit.
-			if (role.record && !role.record.ranTool) await role.lead.delegateEvent({ type: "ranTool", id: role.record.id });
+			if (role.record) await role.lead.used(role.record.id);
 			return;
 		}
 		if (role.kind !== "lead" || event.tool !== "subagent") return;
@@ -95,12 +93,9 @@ export function install(seam: Seam): void {
 		// A follow-up stays on its delegate's record and issue: nothing is matched or reserved for it.
 		if (typeof input.sessionID === "string" && input.sessionID) call.followUp = input.sessionID;
 		else {
-			try { await lead.checkSpawn(call.id, textFor(call)); }
-			catch (error) {
-				if (error instanceof Refusal) throw new CallRefused(error.message);
-				// A spawn Kata could not be asked about runs unreserved: its child decides from the call's text when it starts.
-				seam.debug(error);
-			}
+			// A spawn Kata could not be asked about runs unreserved: its child decides from the call's text when it starts.
+			const refusal = await lead.checkSpawn(call.id, spawnText(call)).catch(error => { seam.debug(error); });
+			if (refusal) throw new CallRefused(refusal);
 		}
 		callsOf(lead.id).push(call);
 	});
@@ -118,7 +113,7 @@ export function install(seam: Seam): void {
 		const begins = !!call && (!!role.record || !call.followUp);
 		if (call && begins) {
 			runs.set(event.sessionID, call.run = { childID: event.sessionID, startedAt: Date.now(), over: false });
-			await lead.began(event.sessionID, { text: textFor(call), name: call.description || undefined, agent: call.agent, call: call.id, untracked: !!call.followUp });
+			await lead.began(event.sessionID, { text: spawnText(call), name: call.description || undefined, agent: call.agent, call: call.id, untracked: !!call.followUp });
 		}
 		// A background call has returned by now: nothing is left to wait for.
 		if (call?.background) drop(lead, call);

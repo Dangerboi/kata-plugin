@@ -6,7 +6,7 @@ import { switchValue } from "./platform";
 import { exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host";
 import { kataShell, splice } from "./shell";
 import { quote } from "./shell-lex";
-import type { DelegateRecord, DelegateStore } from "./delegates";
+import { recordStore, type DelegateRecord } from "./delegates";
 import { lastText } from "./model";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 
@@ -74,15 +74,14 @@ export default async function piKata(pi: ExtensionAPI) {
 		const { parentMarker: marker, ...record } = data;
 		return { record, marker };
 	}
-	const store: DelegateStore = {
-		records: () => current ? [current] : [],
-		get: id => current?.id === id ? current : undefined,
-		put: record => { current = record; pi.appendEntry(DELEGATE_ENTRY, { ...record, parentMarker: inherited }); },
-		of: ctx => {
+	const store = recordStore(
+		() => new Map<string, DelegateRecord>(current ? [[current.id, current]] : []),
+		ctx => {
 			if (current?.sessionId !== ctx.sessionManager.getSessionId()) current = savedOf(ctx)?.record ?? current;
 			return current?.sessionId === ctx.sessionManager.getSessionId() ? current : undefined;
 		},
-	};
+		record => { current = record; pi.appendEntry(DELEGATE_ENTRY, { ...record, parentMarker: inherited }); },
+	);
 	const { Type } = await import("typebox");
 	const EXECUTABLE_VARS = ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"];
 	const executable = process.env.KATA_PI_EXECUTABLE || process.env.KATA_OMP_EXECUTABLE || "kata";
@@ -104,7 +103,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		allowUI: ctx => ctx.hasUI === true,
 		isMain: () => !inherited,
 		delegateStore: store,
-	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, explicitRef: () => inherited ? undefined : explicit, debugFile: process.env.KATA_PI_DEBUG || process.env.KATA_OMP_DEBUG });
+	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, explicitRef: () => inherited ? undefined : explicit, debugFile: process.env.KATA_PI_DEBUG || process.env.KATA_OMP_DEBUG, delegateHost: { alsoHeldBy: ["omp.subagent_id"] } });
 
 	// Where the lead's plan lives, as the latest core call reported it.
 	let lead: Lead = { workspace: path.resolve(process.cwd()) };
@@ -167,7 +166,7 @@ export default async function piKata(pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (inherited && current) void core.delegates.apply({ type: "ranTool", id: current.id }, NO_JOB);
+		if (inherited && current) void core.delegates.used(current.id, NO_JOB);
 		const refused = await core.tools.guard(ctx, { tool: event.toolName, input: event.input });
 		if (refused) return { block: true, reason: refused };
 		const bash = event.toolName === "bash" && typeof event.input.command === "string";
