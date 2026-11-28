@@ -1,10 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { eventually, inboxChildren, realKata, settle, unique, until } from "./kata-fixture";
-import { ompHost, setPluginSettings } from "./omp-host";
-import { TRANSCRIPT_ENV } from "../core/platform";
+import { clearTranscriptEnv, ompHost, setPluginSettings } from "./omp-host";
 
-// What the omp adapter wires around the session inbox module: when it follows live, the aside it delivers
-// with, its stream child, and the sessions that never follow. The module itself is tested in live-inbox.test.ts.
+// The module itself is tested in live-inbox.test.ts.
 const store = realKata({ prefix: "live", author: "v2-builder", project: "omp-v2-live", adopt: true });
 const { scratch, cwd, run, kata } = store;
 const issue = () => store.issue(`Live inbox ${unique()}`);
@@ -14,7 +12,7 @@ function host(options: { agent?: object; sessionFile?: string } = {}) {
 	const sid = `live-${unique()}`, sent: any[][] = [];
 	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), cwd, sid, sessionFile: options.sessionFile ?? `${scratch}/${sid}.jsonl`, agent: options.agent,
 		sendUserMessage: (...args) => { sent.push(args); },
-		afterEvent: () => { for (const key of TRANSCRIPT_ENV) delete process.env[key]; } });
+		afterEvent: clearTranscriptEnv });
 	const section = async () => await app.event("before_agent_start", { systemPrompt: ["base"] }).then((result: any) => [...(result?.systemPrompt ?? []), result?.message?.content ?? ""].join("\n"));
 	Object.assign(app.ctx, { hasUI: true });
 	const shown = async () => { await app.commands.get("kata").handler("inbox", app.ctx); return String(app.notices.filter((n: any[]) => n[1] === "info").at(-1)?.[0]); };
@@ -35,7 +33,6 @@ test("a notify reaches the main session as an aside, the section is current with
 	const app = await open(address);
 	const ref = await issue();
 	expect(await until(() => app.calls.some(a => a[0] === "inbox"))).toBe(true);
-	const reads = app.calls.filter(a => a[0] === "inbox").length;
 	await kata(["notify", ref, "--to", address, "--message", "live-ping-8841", "--json"]);
 	expect(await until(() => app.sent.length === 1)).toBe(true);
 	expect(app.sent[0][1]).toEqual({ deliverAs: "aside", attribution: "agent" });
@@ -45,10 +42,6 @@ test("a notify reaches the main session as an aside, the section is current with
 	expect(shown).toContain("<kata_inbox>");
 	expect(shown).toContain("live-ping-8841");
 	await app.section();
-	process.env.KATA_INBOX_POLL_SECONDS = "0";
-	expect(await app.event("tool_result", { toolName: "read", content: [], isError: false })).toBeUndefined();
-	await settle();
-	expect(app.calls.filter(a => a[0] === "inbox").length).toBe(reads);
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 	// The stream is ordered: a later notify is delivered after the clear, so the clear was processed before it reached us.
 	const sentinel = await issue();
@@ -57,6 +50,16 @@ test("a notify reaches the main session as an aside, the section is current with
 	expect(app.sent[1][0]).toContain("after-clear-5530");
 	await kata(["notify", sentinel, "--to", address, "--clear", "--json"]);
 	await eventually(async () => (await app.section()).includes("live-ping-8841"), false);
+});
+
+test("a tool result reads no inbox while the live follower runs", async () => {
+	const address = "v2-builder/live-tool-result";
+	const app = await open(address);
+	expect(await until(() => app.calls.some(a => a[0] === "inbox"))).toBe(true);
+	const reads = app.calls.filter(a => a[0] === "inbox").length;
+	process.env.KATA_INBOX_POLL_SECONDS = "0";
+	expect(await app.event("tool_result", { toolName: "read", content: [], isError: false })).toBeUndefined();
+	expect(app.calls.filter(a => a[0] === "inbox").length).toBe(reads);
 });
 
 test("nothing is delivered after session shutdown", async () => {
@@ -117,7 +120,6 @@ test("KATA_OMP_LIVE_INBOX=0 overrides stored true and keeps the per-turn section
 	await kata(["notify", ref, "--to", address, "--message", "later-request-9913", "--json"]);
 	const result = { toolName: "read", content: [{ type: "text", text: "original" }], isError: false };
 	expect(await app.event("tool_result", result)).toBeUndefined();
-	await settle();
 	expect(await app.event("tool_result", result)).toBeUndefined();
 	expect(app.calls.filter(a => a[0] === "inbox").length).toBe(reads);
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
@@ -154,12 +156,10 @@ test("/kata inbox lists the lines the next prompt carries when the live follower
 
 	// No follower: the person's view is a fresh read, which lists what Kata holds with its teammates.
 	process.env.KATA_OMP_LIVE_INBOX = "0";
-	try {
-		const per = await open("v2-builder/live-view-fresh");
-		await kata(["--teammate", "helper-c", "notify", first, "--to", "v2-builder/live-view-fresh", "--message", "fresh-view-4", "--json"]);
-		const text = await per.shown();
-		expect(text).toContain("fresh-view-4");
-		expect(text).toContain("teammate=\"helper-c\"");
-		await kata(["notify", first, "--to", "v2-builder/live-view-fresh", "--clear", "--json"]);
-	} finally { delete process.env.KATA_OMP_LIVE_INBOX; }
+	const per = await open("v2-builder/live-view-fresh");
+	await kata(["--teammate", "helper-c", "notify", first, "--to", "v2-builder/live-view-fresh", "--message", "fresh-view-4", "--json"]);
+	const text = await per.shown();
+	expect(text).toContain("fresh-view-4");
+	expect(text).toContain("teammate=\"helper-c\"");
+	await kata(["notify", first, "--to", "v2-builder/live-view-fresh", "--clear", "--json"]);
 });

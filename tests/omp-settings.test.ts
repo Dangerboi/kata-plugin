@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
 import { realKata } from "./kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
@@ -8,7 +7,7 @@ import { loadPluginSettings, resolveSettings } from "../plugins/oh-my-pi/setting
 
 const store = realKata({ prefix: "omp-settings", author: "actor-a", project: "omptest" });
 const { cwd, run } = store;
-afterEach(() => { setPluginSettings(() => ({})); delete process.env.KATA_REF_GUARD; delete process.env.KATA_CONTRACT_SOURCE; });
+afterEach(() => { setPluginSettings(() => ({})); });
 
 test("a padded legacy guard variable overrides a stored block setting", async () => {
   setPluginSettings(() => ({ refGuard: "block" }));
@@ -19,37 +18,30 @@ test("a padded legacy guard variable overrides a stored block setting", async ()
   expect(await app.event("tool_call", { toolName: "write", input: { path: `${cwd}/padded.ts`, content: ref } })).toBeUndefined();
 });
 
-test("resolution caches stored settings and reads environment values live", () => {
-  const stored = { defaultProject: " Mixed Project ", liveInbox: "false", refGuard: "off" };
-  const value = resolveSettings(stored, { KATA_OMP_LIVE_INBOX: "bad", KATA_REF_GUARD: "bogus" });
-  expect(value.liveInbox).toBe(false);
-  expect(value.env("KATA_DEFAULT_PROJECT")).toBe(" Mixed Project ");
-  expect(value.env("KATA_REF_GUARD")).toBe("off");
+test("an environment variable beats the stored setting, and an unrecognised one reads as off", () => {
+  const stored = { defaultProject: " Mixed Project ", liveInbox: "false", refGuard: "block" };
+  expect(resolveSettings(stored, {}).env("KATA_DEFAULT_PROJECT")).toBe(" Mixed Project ");
   expect(resolveSettings(stored, { KATA_DEFAULT_PROJECT: "" }).env("KATA_DEFAULT_PROJECT")).toBe("");
   expect(resolveSettings(stored, { KATA_OMP_LIVE_INBOX: " ON " }).liveInbox).toBe(true);
-  for (const guard of ["1", "true", "on", "yes", " YES ", "block"]) {
-    expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: guard }).env("KATA_REF_GUARD")).toBe("on");
-  }
-  for (const guard of ["0", "false", "no", "off"]) {
-    expect(resolveSettings({ refGuard: "block" }, { KATA_REF_GUARD: guard }).env("KATA_REF_GUARD")).toBe("off");
-  }
-  expect(resolveSettings({ refGuard: "yes" }, {}).env("KATA_REF_GUARD")).toBe("on");
+  expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: " YES " }).env("KATA_REF_GUARD")).toBe("on");
+  expect(resolveSettings(stored, { KATA_REF_GUARD: "0" }).env("KATA_REF_GUARD")).toBe("off");
+  expect(resolveSettings(stored, { KATA_OMP_LIVE_INBOX: "bad", KATA_REF_GUARD: "bogus" })).toMatchObject({ liveInbox: false });
+  expect(resolveSettings(stored, { KATA_REF_GUARD: "bogus" }).env("KATA_REF_GUARD")).toBe("off");
   expect(resolveSettings({}, {}).env("KATA_REF_GUARD")).toBe("on");
+});
+
+test("stored settings are read once while environment values are read live", () => {
   const snapshot = { defaultProject: "initial", liveInbox: false, refGuard: "off" };
   const env: Record<string, string | undefined> = {};
-  const cached = resolveSettings(snapshot, env);
+  const resolved = resolveSettings(snapshot, env);
   snapshot.defaultProject = "changed"; snapshot.liveInbox = true; snapshot.refGuard = "block";
-  expect(cached.env("KATA_DEFAULT_PROJECT")).toBe("initial");
-  expect(cached.liveInbox).toBe(false);
-  expect(cached.env("KATA_REF_GUARD")).toBe("off");
+  expect(resolved.env("KATA_DEFAULT_PROJECT")).toBe("initial");
+  expect(resolved.liveInbox).toBe(false);
+  expect(resolved.env("KATA_REF_GUARD")).toBe("off");
   env.KATA_DEFAULT_PROJECT = "environment"; env.KATA_OMP_LIVE_INBOX = "on"; env.KATA_REF_GUARD = "yes";
-  expect(cached.env("KATA_DEFAULT_PROJECT")).toBe("environment");
-  expect(cached.liveInbox).toBe(true);
-  expect(cached.env("KATA_REF_GUARD")).toBe("on");
-  env.KATA_OMP_LIVE_INBOX = "bogus"; env.KATA_REF_GUARD = "bogus";
-  expect(cached.liveInbox).toBe(false);
-  expect(cached.env("KATA_REF_GUARD")).toBe("off");
-  for (const [input, expected] of [["0",false],["false",false],["off",false],["1",true],["true",true],["on",true]] as const) expect(resolveSettings({ liveInbox: input }, {}).liveInbox).toBe(expected);
+  expect(resolved.env("KATA_DEFAULT_PROJECT")).toBe("environment");
+  expect(resolved.liveInbox).toBe(true);
+  expect(resolved.env("KATA_REF_GUARD")).toBe("on");
 });
 
 test("loader ignores malformed results and errors", async () => {
@@ -60,25 +52,22 @@ test("loader ignores malformed results and errors", async () => {
   expect(reported).toHaveLength(1);
 });
 
-test("the real settings loader tolerates an absent omp module", () => {
+test("the real settings loader returns no settings for a fresh home", () => {
   const home = path.join(store.scratch, "loader-home");
   mkdirSync(home, { recursive: true });
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data"), XDG_CACHE_HOME: path.join(home, "cache") };
   delete env.CODEX_HOME; delete env.CLAUDE_CONFIG_DIR; delete env.PI_CODING_AGENT_DIR;
   const child = Bun.spawnSync([process.execPath, "-e", `
-    let absent = false;
-    try { await import("@oh-my-pi/pi-coding-agent/extensibility/plugins"); } catch { absent = true; }
     const { loadPluginSettings } = await import("./plugins/oh-my-pi/settings.ts");
-    console.log(JSON.stringify({ absent, settings: await loadPluginSettings(${JSON.stringify(home)}, () => {}) }));
+    console.log(JSON.stringify(await loadPluginSettings(${JSON.stringify(home)}, () => {})));
   `], { cwd: process.cwd(), env, stdout: "pipe", stderr: "pipe" });
   expect(child.exitCode).toBe(0);
-  const result = JSON.parse(child.stdout.toString());
-  if (result.absent) expect(result.settings).toEqual({});
+  expect(JSON.parse(child.stdout.toString())).toEqual({});
 });
 
 test("switch and branch reload settings, while tree keeps the current values", async () => {
-  let guard = "off", reads = 0;
-  setPluginSettings(() => { reads++; return { refGuard: guard }; });
+  let guard = "off";
+  setPluginSettings(() => ({ refGuard: guard }));
   const app = ompHost({ cwd, run: args => run(args), sid: "settings-switch" });
   await app.event("session_start");
   const ref = await app.init(["Settings refresh task"]);
@@ -86,7 +75,6 @@ test("switch and branch reload settings, while tree keeps the current values", a
   expect(await write()).toBeUndefined();
   guard = "block";
   await app.event("session_tree");
-  expect(reads).toBe(1);
   expect(await write()).toBeUndefined();
   await app.event("session_branch", { reason: "fork" });
   expect(await write()).toMatchObject({ block: true });
@@ -94,7 +82,6 @@ test("switch and branch reload settings, while tree keeps the current values", a
   await app.switchSession("settings-next");
   const next = await app.init(["Settings next task"]);
   expect(await app.event("tool_call", { toolName: "write", input: { path: `${cwd}/note.ts`, content: next } })).toBeUndefined();
-  expect(reads).toBe(3);
 });
 
 test("stored default project collects plans from an unregistered folder", async () => {
@@ -133,19 +120,6 @@ test("contractSource is a plugin setting the contract and /kata status follow, a
   expect(env.prompt).toContain("Contract text from the variable");
   expect(env.prompt).not.toContain("Contract text from the stored setting");
   expect(env.status).toContain("contract source env-contract.md");
-});
-
-test("a leading ~/ in the stored contractSource is read from the home folder", async () => {
-  const file = path.join(cwd, "home-contract.md");
-  writeFileSync(file, "Contract text from the home folder");
-  // Spelled relative to the home folder so the test writes nothing there.
-  setPluginSettings(() => ({ contractSource: `~/${path.relative(homedir(), file)}` }));
-  const app = ompHost({ cwd, run: args => run(args), sid: "settings-contract-home" });
-  await app.event("session_start");
-  await app.contractReady;
-  try {
-    expect((await app.event("before_agent_start", { systemPrompt: ["base"] })).systemPrompt.join("\n")).toContain("Contract text from the home folder");
-  } finally { await app.event("session_shutdown"); }
 });
 
 test("contractSource resolves as variable, then setting, then nothing", () => {

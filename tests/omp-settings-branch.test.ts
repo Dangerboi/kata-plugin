@@ -1,12 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { fakeHost, memoryDelegateStore, realKata, until } from "./kata-fixture";
-import { createKataCore } from "../core/kata-core";
-import { nodePlatform } from "../core/node-host";
+import { inboxChildren, realKata, until } from "./kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
 
 const store = realKata({ prefix: "omp-settings-branch", author: "v2-builder", project: "omp-v2-live", adopt: true });
 const apps: ReturnType<typeof ompHost>[] = [];
-afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); setPluginSettings(() => ({})); delete process.env.KATA_INBOX_USER; });
+afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); setPluginSettings(() => ({})); });
 
 for (const [initial, next] of [[false, true], [true, false]] as const) test(`branch applies liveInbox ${initial} -> ${next}`, async () => {
   let liveInbox = initial;
@@ -26,37 +24,28 @@ for (const [initial, next] of [[false, true], [true, false]] as const) test(`bra
   // follows that head read, so notify only once that read is issued.
   const reads = () => app.calls.filter(a => a[0] === "inbox").length, before = reads();
   if (next) expect(await until(() => reads() > before)).toBe(true);
+  if (!next) expect(await until(() => inboxChildren(store.cwd).length === 0)).toBe(true);
   await store.kata(["notify", refs[0], "--to", process.env.KATA_INBOX_USER!, "--message", "branch-message", "--json"]);
-  const delivered = await until(() => sent.some(text => text.includes("branch-message")));
-  expect(delivered).toBe(next);
-  if (next) expect(sent.some(text => text.includes("already-present"))).toBe(false);
-  else {
+  if (next) {
+    expect(await until(() => sent.some(text => text.includes("branch-message")))).toBe(true);
+    expect(sent.some(text => text.includes("already-present"))).toBe(false);
+  } else {
     const prompt = await app.event("before_agent_start", { systemPrompt: ["base"] });
     const section = [...(prompt?.systemPrompt ?? []), prompt?.message?.content ?? ""].join("\n");
     expect(section).toContain("branch-message");
+    expect(sent).toEqual([]);
   }
 });
 
 test("an unchanged live setting keeps the existing follower on branch", async () => {
+  setPluginSettings(() => ({ liveInbox: true }));
   process.env.KATA_INBOX_USER = "v2-builder/branch-unchanged";
-  const host = fakeHost({ cwd: store.cwd, sid: "branch-unchanged", run: (args, opts) => store.run(args, opts.cwd, opts.timeout) });
-  let spawns = 0, killed = 0, finish!: () => void;
-  const exited = new Promise<void>(resolve => { finish = resolve; });
-  const core = createKataCore({
-    platform: nodePlatform,
-    appendEntry: host.api.appendEntry,
-    exec: host.api.exec,
-    delegateStore: memoryDelegateStore(),
-    liveInbox: {
-      spawn: () => { spawns++; return { lines: (async function* () { await exited; })(), exited, kill: () => { killed++; finish(); } }; },
-      deliver: () => {},
-    },
-  }, { namespace: "omp", executable: store.binary, executableVars: ["KATA_OMP_EXECUTABLE"] });
-  try {
-    await core.session.start(host.ctx);
-    expect(await until(() => spawns === 1)).toBe(true);
-    await core.session.branch(host.ctx);
-    expect(spawns).toBe(1);
-    expect(killed).toBe(0);
-  } finally { await core.session.shutdown(host.ctx); }
+  const app = ompHost({ cwd: store.cwd, sid: "branch-unchanged", run: (args, opts) => store.run(args, opts.cwd, opts.timeout) });
+  apps.push(app);
+  await app.event("session_start");
+  expect(await until(() => inboxChildren(store.cwd).length === 1)).toBe(true);
+  const [first] = inboxChildren(store.cwd);
+  app.ctx.sessionManager.switchTo("branch-unchanged-new", {});
+  await app.event("session_branch");
+  expect(inboxChildren(store.cwd)).toEqual([first]);
 });

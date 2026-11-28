@@ -69,7 +69,7 @@ test("a lead and a delegate preparing their prompts together each get their own 
 });
 
 for (const [name, setting] of [["unset", undefined], ["a bare actor", "v2-builder"]] as const) test(`with KATA_INBOX_USER ${name}, a delegate has no inbox and is told of none`, async () => {
-  if (setting) process.env.KATA_INBOX_USER = setting; else delete process.env.KATA_INBOX_USER;
+  if (setting) process.env.KATA_INBOX_USER = setting;
   const { workers: [worker] } = await team(["no-inbox"]);
   const ref = await issue();
   await notify(ref, "v2-builder", "person-only-8041");
@@ -192,5 +192,10 @@ test("a clear a delegate's prompt announced is not announced again on its tool r
   await eventually(async () => (await committing(worker)).includes("clear-ping-5201"), true);
   await kata(["notify", ref, "--to", address, "--clear", "--json"]);
   await eventually(async () => (await committing(worker)).includes("now empty"), true);
-  for (let i = 0; i < 6; i++) { expect(await resultText(worker)).not.toContain("now empty"); await Bun.sleep(50); }
+  // The inbox poll is ordered: a request sent after the clear shows up on a later result, so every result read up to it has been checked.
+  await notify(ref, address, "clear-after-5202");
+  const seen: string[] = [];
+  await eventually(async () => { const text = await resultText(worker); seen.push(text); return text.includes("clear-after-5202"); }, true);
+  expect(seen.some(text => text.includes("now empty"))).toBe(false);
+  await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });

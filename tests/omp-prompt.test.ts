@@ -100,8 +100,6 @@ test("inbox updates and clearing are sent once, and branch changes replay them",
   commit(app, planCleared);
   expect((await prompt(app)).message).toBeUndefined();
   await app.event("session_shutdown");
-  delete process.env.KATA_OMP_LIVE_INBOX;
-  delete process.env.KATA_INBOX_USER;
 });
 
 test("unknown inbox reads preserve the snapshot until an authoritative empty result", async () => {
@@ -250,7 +248,7 @@ test("a per-prompt inbox read in a schema this plugin cannot read changes nothin
     version = 1;
     await prompt(app);
     expect((await prompt(app))?.message?.content).toContain("schema-request-7731");
-  } finally { await app.event("session_shutdown"); delete process.env.KATA_INBOX_USER; delete process.env.KATA_OMP_LIVE_INBOX; }
+  } finally { await app.event("session_shutdown"); }
 });
 
 test("omp's system prompt carries the merged-only rule, the work.pr_url instruction and the claims the plugin holds", async () => {

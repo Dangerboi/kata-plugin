@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, expect, jest, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { eventually, finishes, holdKata, memoryDelegateStore, realKata, unique } from "./kata-fixture";
+import { eventually, holdKata, memoryDelegateStore, realKata, unique, until } from "./kata-fixture";
 import { ompHost } from "./omp-host";
 import { nodePlatform, spawnDetached } from "../core/node-host";
 import { createKataCore } from "../core/kata-core";
+import { LIMITS } from "../core/limits";
 const store = realKata({ prefix: "omp-attention", author: "v2-builder", project: "omptest", adopt: true });
 const { binary, scratch, cwd, env, run, text, kata } = store;
 mkdirSync(path.join(cwd, "sub"));
@@ -12,25 +13,26 @@ const issue = async () => {
   const ref = `omptest#${await store.issue("OMP attention lead")}`;
   await text(["claim", ref]); return ref;
 };
+const kataRun = (args: string[], opts: Parameters<NonNullable<Parameters<typeof ompHost>[0]["run"]>>[1]) => run(args, opts.cwd, opts.timeout, opts.env);
 const apps: ReturnType<typeof ompHost>[] = [];
 function host(before?: Parameters<typeof ompHost>[0]["before"], dir = cwd) {
-  const app = ompHost({ cwd: dir, sid: `attention-${unique()}`, before, run: (args, opts) => run(args, opts.cwd, opts.timeout, opts.env) });
+  const app = ompHost({ cwd: dir, sid: `attention-${unique()}`, before, run: kataRun });
   apps.push(app); return app;
 }
 beforeAll(async () => { await text(["agent-hook", "install", "pi", "--scope", "project", "--executable", binary]); });
 afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); });
 
-// Removing the producer, or restoring the foreground startup race, fails this assertion at handler return.
 test("OMP publishes the native marker before session_start returns", async () => {
   const ref = await issue(); process.env.KATA_REF = ref;
-  const app = host(async args => { if (args[1] === "attention-native" && args[3] === "start") await new Promise(r => setTimeout(r, 400)); }); await app.event("session_start");
+  const held = holdKata(args => args[1] === "attention-native" && args[3] === "start");
+  const app = host(held.before);
+  const start = app.event("session_start"); await held.entered; held.release(); await start;
   const route = await kata(["daemon", "locate", "--json"]);
   expect(process.env.KATA_ATTENTION_HOST).toBeDefined();
   expect(JSON.parse(process.env.KATA_ATTENTION_HOST!)).toEqual({ pid: process.pid, identity: JSON.stringify({ ref, daemon: route.request_base_url || route.address, cwd }) });
   await app.event("session_shutdown"); expect(process.env.KATA_ATTENTION_HOST).toBeUndefined();
 });
 
-// The same host's context under another session id, as a switch or fork delivers it; the entries (the saved plan parent) carry over.
 function switched(app: ReturnType<typeof host>, id: string, parentSession?: string) {
   const sm = app.ctx.sessionManager;
   return { ...app.ctx, sessionManager: { getSessionFile: () => sm.getSessionFile(), getEntries: () => sm.getEntries(), getBranch: () => sm.getBranch(), getHeader: () => parentSession ? { parentSession } : sm.getHeader(), getSessionId: () => id } };
@@ -63,13 +65,11 @@ test("switch selects the previous baseline after pending startup", async () => {
   expect(app.calls.filter(a => a[1] === "attention-native").map(a => a[3])).toEqual(["start", "end", "start"]);
 });
 
-test("failed start or locate publishes no marker", async () => {
-  for (const failure of ["start", "locate"]) {
-    process.env.KATA_REF = await issue();
-    const app = host(args => (failure === "start" ? args[1] === "attention-native" && args[3] === "start" : args[0] === "daemon" && args[1] === "locate") ? { code: 1, stdout: "", stderr: "fixture failure" } : undefined);
-    await app.event("session_start"); expect(process.env.KATA_ATTENTION_HOST).toBeUndefined();
-    await app.event("session_shutdown");
-  }
+for (const failure of ["start", "locate"]) test(`failed ${failure} publishes no marker`, async () => {
+  process.env.KATA_REF = await issue();
+  const app = host(args => (failure === "start" ? args[1] === "attention-native" && args[3] === "start" : args[0] === "daemon" && args[1] === "locate") ? { code: 1, stdout: "", stderr: "fixture failure" } : undefined);
+  await app.event("session_start"); expect(process.env.KATA_ATTENTION_HOST).toBeUndefined();
+  await app.event("session_shutdown");
 });
 
 test("failed end releases our marker and preserves a replacement marker", async () => {
@@ -87,7 +87,7 @@ test("no explicit ref keeps bounded startup and makes no daemon locate call", as
   const start = app.event("session_start");
   try {
     await held.entered;
-    expect(await finishes(start, 1000)).toBe(true);
+    await start;
     expect(app.calls.some(a => a[0] === "daemon" && a[1] === "locate")).toBe(false);
     expect(process.env.KATA_ATTENTION_HOST).toBeUndefined();
   } finally { held.release(); await start; }
@@ -103,7 +103,7 @@ test("a hung attention start holds explicit-ref startup for the attention bound 
   const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
   try {
     await held.entered;
-    jest.advanceTimersByTime(9_999); await settle();
+    jest.advanceTimersByTime(LIMITS.attentionStartMs - 1); await settle();
     expect(returned).toBe(false);
     jest.advanceTimersByTime(1); await settle();
     expect(returned).toBe(true);
@@ -143,7 +143,6 @@ test("native child whitespace and cwd resolution match the producer identity", a
   }
 });
 
-// A ticket the lead claims or names mid-session (no KATA_REF): attention starts for it and ends with the session.
 const meta = async (ref: string) => (await kata(["show", ref, "--json"])).issue;
 const attention = async (ref: string) => { const m = (await meta(ref)).metadata ?? {}; return { state: m["work.attention"], session: m["work.attention_session"], message: m["work.attention_msg"] }; };
 const fresh = async () => `omptest#${await store.issue("OMP mid-session attention")}`;
@@ -155,7 +154,6 @@ const claimed = async (app: ReturnType<typeof host>, ref: string, waitForAttenti
 };
 
 test("a ticket the lead claims mid-session gets attention, and shutdown leaves it for a human", async () => {
-  delete process.env.KATA_REF;
   const ref = await fresh(); const app = host(); await app.event("session_start");
   await claimed(app, ref);
   const live = await attention(ref);
@@ -165,7 +163,6 @@ test("a ticket the lead claims mid-session gets attention, and shutdown leaves i
 });
 
 test("/todo ref starts attention for the issue it pins", async () => {
-  delete process.env.KATA_REF;
   const ref = await fresh(); await text(["claim", ref]);
   const app = host(); await app.event("session_start");
   await app.event("input", { text: `/todo ref ${ref}`, source: "interactive" });
@@ -175,7 +172,6 @@ test("/todo ref starts attention for the issue it pins", async () => {
 });
 
 test("a ref whose attention start is still pending when shutdown begins is not left ok", async () => {
-  delete process.env.KATA_REF;
   const ref = await fresh(); await text(["claim", ref]);
   const held = holdKata(args => args[1] === "attention-native" && args[3] === "start");
   const app = host(held.before); await app.event("session_start");
@@ -184,14 +180,13 @@ test("a ref whose attention start is still pending when shutdown begins is not l
   const stop = app.event("session_shutdown");
   try {
     // The early detached end must not run ahead of the start it ends: it would find nothing, and the start would then leave the ref ok.
-    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(app.calls.some(a => a[1] === "attention-native" && a[3] === "end")).toBe(false);
     held.release(); await Promise.all([todo, stop]);
     await eventually(async () => (await attention(ref)).state, "needs-human");
   } finally { held.release(); await Promise.all([todo, stop]); }
 });
 
 test("shutdown ends a ref whose attention start finished while another ref's start is still pending", async () => {
-  delete process.env.KATA_REF;
   const settled = await fresh(), starting = await fresh();
   const held = holdKata(args => args[1] === "attention-native" && args[3] === "start" && args.includes(starting));
   const app = host(held.before); await app.event("session_start");
@@ -209,7 +204,6 @@ test("shutdown ends a ref whose attention start finished while another ref's sta
 });
 
 test("a quit during the next session's slow attention start ends the previous session's claimed ticket at once", async () => {
-  delete process.env.KATA_REF;
   const pinned = await fresh(); await text(["claim", pinned]);
   const claimedRef = await fresh();
   let hold = false, release!: () => void;
@@ -232,7 +226,6 @@ test("a quit during the next session's slow attention start ends the previous se
 });
 
 test("a claimed ticket closed before shutdown stays closed and is not flagged", async () => {
-  delete process.env.KATA_REF;
   const ref = await fresh(); const app = host(); await app.event("session_start");
   await claimed(app, ref);
   await text(["close", ref, "--done", "--message", "Finished the work before the session ended.", "--commit", "deadbeef"]);
@@ -242,7 +235,6 @@ test("a claimed ticket closed before shutdown stays closed and is not flagged", 
 });
 
 test("a ticket already flagged needs-human keeps its flag when the lead claims it", async () => {
-  delete process.env.KATA_REF;
   const ref = await fresh(); await text(["meta", "set", ref, "work.attention", "needs-human"]);
   const stuck = await fresh(); await text(["meta", "set", stuck, "work.attention", "stuck"]);
   const app = host(); await app.event("session_start");
@@ -255,7 +247,6 @@ test("a ticket already flagged needs-human keeps its flag when the lead claims i
 });
 
 test("a needs-human a person sets on the attended ticket survives a fork", async () => {
-  delete process.env.KATA_REF;
   const ref = await fresh(); const app = host(); await app.event("session_start");
   await claimed(app, ref);
   await text(["meta", "set", ref, "work.attention", "needs-human"]);
@@ -267,7 +258,6 @@ test("a needs-human a person sets on the attended ticket survives a fork", async
 });
 
 test("a fork whose start fails leaves the ticket ok, and the next claim takes it over", async () => {
-  delete process.env.KATA_REF;
   let failing = false;
   const ref = await fresh();
   const app = host(args => failing && args[1] === "attention-native" && args[3] === "start" ? { code: 1, stdout: "", stderr: "fixture failure" } : undefined);
@@ -285,7 +275,6 @@ test("a fork whose start fails leaves the ticket ok, and the next claim takes it
 });
 
 test("a session switch ends the refs the old session started attention for", async () => {
-  delete process.env.KATA_REF;
   const ref = await fresh(); const app = host(); await app.event("session_start");
   await claimed(app, ref);
   expect((await attention(ref)).state).toBe("ok");
@@ -294,7 +283,6 @@ test("a session switch ends the refs the old session started attention for", asy
 });
 
 test("a fork whose plan parent is the claimed ticket keeps it ok under the new session", async () => {
-  delete process.env.KATA_REF;
   const ref = await fresh(); const app = host(); await app.event("session_start");
   await claimed(app, ref);
   const before = (await attention(ref)).session;
@@ -305,7 +293,6 @@ test("a fork whose plan parent is the claimed ticket keeps it ok under the new s
 });
 
 test("a ticket Kata flagged when its session ended stays needs-human when the lead claims it in a new session", async () => {
-  delete process.env.KATA_REF;
   const ref = await fresh(); const first = host(); await first.event("session_start");
   await claimed(first, ref); await first.event("session_shutdown");
   const second = host(); await second.event("session_start");
@@ -316,7 +303,6 @@ test("a ticket Kata flagged when its session ended stays needs-human when the le
 });
 
 test("kata meta set work.attention ok clears a needs-human flag and starts attention", async () => {
-  delete process.env.KATA_REF;
   const ref = await fresh(); await text(["claim", ref]); await text(["meta", "set", ref, "work.attention", "needs-human"]);
   const app = host(); await app.event("session_start");
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref}`, cwd }, isError: false });
@@ -332,7 +318,6 @@ test("kata meta set work.attention ok clears a needs-human flag and starts atten
 });
 
 test("two claimed tickets keep attention until shutdown, then both are flagged", async () => {
-  delete process.env.KATA_REF;
   const [one, two] = [await fresh(), await fresh()]; const app = host(); await app.event("session_start");
   await claimed(app, one); await claimed(app, two);
   await app.event("session_shutdown");
@@ -340,7 +325,6 @@ test("two claimed tickets keep attention until shutdown, then both are flagged",
 });
 
 test("a start that failed is retried by the next claim", async () => {
-  delete process.env.KATA_REF;
   const ref = await fresh(); let failed = false;
   const app = host(args => {
     if (args[1] !== "attention-native" || args[3] !== "start" || failed) return;
@@ -355,10 +339,8 @@ test("a start that failed is retried by the next claim", async () => {
   await claimed(app, ref);
 });
 
-// The fork's start fails either at the hook or, earlier, when its ownership read of the parent (the fork session's actor lookup) throws.
 for (const [how, make] of [["start fails", () => (args: string[]) => args[1] === "attention-native" && args[3] === "start"], ["ownership read fails", () => (args: string[]) => args[0] === "status"]] as const) {
   test(`a fork whose ${how} and never claims again still has the ticket flagged when it ends`, async () => {
-    delete process.env.KATA_REF;
     let failing = false; const fails = make(); const ref = await fresh();
     const app = host(args => failing && fails(args) ? { code: 1, stdout: "", stderr: "fixture failure" } : undefined);
     await app.event("session_start"); await claimed(app, ref);
@@ -372,7 +354,6 @@ for (const [how, make] of [["start fails", () => (args: string[]) => args[1] ===
 }
 
 test("switching back after a fork whose start failed keeps the ticket ok", async () => {
-  delete process.env.KATA_REF;
   let failing = false; const ref = await fresh();
   const app = host(args => failing && args[1] === "attention-native" && args[3] === "start" ? { code: 1, stdout: "", stderr: "fixture failure" } : undefined);
   await app.event("session_start"); await claimed(app, ref);
@@ -387,7 +368,6 @@ test("switching back after a fork whose start failed keeps the ticket ok", async
 });
 
 test("two failed fork starts in a row still leave the ticket flagged when the last fork ends", async () => {
-  delete process.env.KATA_REF;
   let failing = false; const ref = await fresh();
   const app = host(args => failing && args[1] === "attention-native" && args[3] === "start" ? { code: 1, stdout: "", stderr: "fixture failure" } : undefined);
   await app.event("session_start"); await claimed(app, ref);
@@ -413,46 +393,51 @@ test("shutdown preserves reassigned attention after returning to the original se
   expect(await attention(ref)).toMatchObject({ state: "ok", session: started.session });
 });
 
-test("shutdown ends attention before held cleanup", async () => {
-  for (const scenario of ["missed delegate exit", "parent-close sweep"] as const) {
-    let recent: any[] = [], slow = false;
-    const held = holdKata(args => slow && (scenario === "parent-close sweep" ? args[0] === "close" : ["show", "label", "comment", "close"].includes(args[0])));
-    let ref: string;
-    if (scenario === "missed delegate exit") ref = await issue();
-    else { delete process.env.KATA_REF; ref = ""; }
-    if (ref) process.env.KATA_REF = ref;
-    const app = ompHost({ cwd, sid: `held-cleanup-${unique()}`, snapshot: () => ({ running: [], recent }), before: held.before, run: (args, opts) => run(args, opts.cwd, opts.timeout, opts.env) });
-    apps.push(app);
-    await app.event("session_start");
-    if (scenario === "missed delegate exit") {
-      await app.init(["Implement the widget", "Verify the widget"]);
-      const id = `child-${unique()}`, sessionFile = `${scratch}/${id}.jsonl`;
-      app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Implement the widget" });
-      await app.call({ op: "view" });
-      const child = ompHost({ cwd, sid: `sub-${unique()}`, sessionFile, agent: { kind: "sub", id, parentId: app.ctx.agent.id }, run: (args, opts) => run(args, opts.cwd, opts.timeout, opts.env) });
-      apps.push(child);
-      await child.event("tool_call", { toolName: "read", input: { path: "README.md" } });
-      await eventually(async () => app.entries.some(e => e.data?.delegates?.some((d: any) => d.id === id && d.state === "assigned")), true);
-      recent = [{ id, type: "task", status: "completed" }];
-    } else {
-      await app.init(["Complete the parent task"]);
-      ref = await fresh(); await claimed(app, ref);
-      await app.done("Complete the parent task");
-    }
-    slow = true;
-    const stop = app.event("session_shutdown");
-    try {
-      await held.entered;
-      if (scenario === "parent-close sweep") await new Promise(r => setTimeout(r, 2100));
-      expect(app.calls.some(a => a[1] === "attention-native" && a[3] === "end" && a.includes(ref))).toBe(true);
-      if (scenario === "missed delegate exit") expect(process.env.KATA_ATTENTION_HOST).toBeUndefined();
-      await eventually(async () => (await attention(ref)).state, "needs-human");
-    } finally { held.release(); await stop; }
-  }
-}, 30000);
+test("shutdown ends attention before the held cleanup of a missed delegate exit", async () => {
+  const ref = await issue(); process.env.KATA_REF = ref;
+  let recent: Record<string, unknown>[] = [], slow = false;
+  const held = holdKata(args => slow && ["show", "label", "comment", "close"].includes(args[0]));
+  const app = ompHost({ cwd, sid: `held-cleanup-${unique()}`, snapshot: () => ({ running: [], recent }), before: held.before, run: kataRun });
+  apps.push(app);
+  await app.event("session_start");
+  await app.init(["Implement the widget", "Verify the widget"]);
+  const id = `child-${unique()}`, sessionFile = `${scratch}/${id}.jsonl`;
+  app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Implement the widget" });
+  await app.call({ op: "view" });
+  const child = ompHost({ cwd, sid: `sub-${unique()}`, sessionFile, agent: { kind: "sub", id, parentId: app.ctx.agent.id }, run: kataRun });
+  apps.push(child);
+  await child.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => app.entries.some(e => e.data?.delegates?.some((d: any) => d.id === id && d.state === "assigned")), true);
+  recent = [{ id, type: "task", status: "completed" }];
+  slow = true;
+  const stop = app.event("session_shutdown");
+  try {
+    await held.entered;
+    expect(app.calls.some(a => a[1] === "attention-native" && a[3] === "end" && a.includes(ref))).toBe(true);
+    expect(process.env.KATA_ATTENTION_HOST).toBeUndefined();
+    await eventually(async () => (await attention(ref)).state, "needs-human");
+  } finally { held.release(); await stop; }
+});
 
-test("real detached spawn ends held attention and checks actor and teammate", async () => {
-  for (const change of ["none", "actor", "teammate"] as const) {
+test("shutdown ends attention before the held parent-close sweep", async () => {
+  let slow = false;
+  const held = holdKata(args => slow && args[0] === "close");
+  const app = ompHost({ cwd, sid: `held-cleanup-${unique()}`, snapshot: () => ({ running: [], recent: [] }), before: held.before, run: kataRun });
+  apps.push(app);
+  await app.event("session_start");
+  await app.init(["Complete the parent task"]);
+  const ref = await fresh(); await claimed(app, ref);
+  await app.done("Complete the parent task");
+  slow = true;
+  const stop = app.event("session_shutdown");
+  try {
+    await held.entered;
+    expect(app.calls.some(a => a[1] === "attention-native" && a[3] === "end" && a.includes(ref))).toBe(true);
+    await eventually(async () => (await attention(ref)).state, "needs-human");
+  } finally { held.release(); await stop; }
+});
+
+for (const change of ["none", "actor", "teammate"] as const) test(`real detached spawn ends held attention and checks actor and teammate (${change})`, async () => {
     const ref = await issue(); process.env.KATA_REF = ref;
     const processHost = Bun.spawn(["/bin/sleep", "30"], { stdout: "ignore", stderr: "ignore" });
     const pidFile = path.join(scratch, `guard-pid-${unique()}`), wrapper = path.join(scratch, `guard-kata-${unique()}`);
@@ -499,7 +484,6 @@ test("real detached spawn ends held attention and checks actor and teammate", as
         expect(await attention(ref)).toMatchObject({ state: "ok", session: held.session });
       }
     } finally { processHost.kill(); await processHost.exited; }
-  }
 });
 
 test("a host with a detached spawn gets its detached ends at once, whatever slow work is queued ahead of the shutdown", async () => {
@@ -520,7 +504,7 @@ test("a host with a detached spawn gets its detached ends at once, whatever slow
   const turnEnd = core.session.settle(ctx);
   const stop = core.session.shutdown(ctx);
   try {
-    await new Promise(resolve => setTimeout(resolve, 150));
+    await until(() => spawned.some(args => args.includes("end") && args.includes(ref)));
     expect(spawned.some(args => args.includes("end") && args.includes(ref))).toBe(true);
   } finally { release(); await Promise.all([turnEnd, stop]); }
 });
