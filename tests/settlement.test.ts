@@ -24,7 +24,7 @@ const closeDone = (ref: string) => kata(["close", ref, "--done", "--message", me
 const closeMission = (ref: string) => kata(missionCloseArgs(ref));
 const closeWontfix = (ref: string) => kata(["close", ref, "--wontfix", "--message", `${message} The task was intentionally retired without asserting completion.`]);
 const labels = async (ref: string) => (await show(ref)).labels.map((l: any) => l.label);
-const throttled = () => Object.assign(new Error("sibling-close throttle"), { code: "sibling_throttle" });
+const throttled = () => new KataError("sibling-close throttle", { exit: 1, code: "sibling_throttle" });
 const change = { message, evidence: ["test:x"] };
 const taskOf = async (ref: string) => ({ ref, content: "A task", phase: "Phase", status: "in_progress" as const, revision: (await show(ref)).issue.revision });
 const request: CloseRequest = { key: "k", message, evidence: ["test:x"] };

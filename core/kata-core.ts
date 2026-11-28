@@ -1,7 +1,7 @@
 import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent } from "./plan-parent";
 import { countInbox, createInboxFollower, escapeMarkup, inboxRequests, knownProjectHead, trustedInbox, type InboxCounts, type InboxFollower, type LiveInbox } from "./inbox";
-import { createDelegates, FINAL, heldByDelegate as heldBy, isUntracked, nameOf, Refusal, teammateFor, type DelegateAssignment, type DelegateStore, type Refused, type Reservation, type SavedDelegate } from "./delegates";
-import { createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot } from "./settlement";
+import { createDelegates, FINAL, isUntracked, nameOf, Refusal, teammateFor, type DelegateAssignment, type DelegateHost, type DelegateStore, type Refused, type Reservation, type SavedDelegate } from "./delegates";
+import { createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
 import { createKata, isKataCode, isUnusable, KataError, NO_JOB, type Job } from "./kata-cli";
 import { debugTo, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { createTicketCompletion } from "./autocomplete";
@@ -99,6 +99,8 @@ interface CoreOptions {
 	// rules forbid. The plan follows that list, so the core never starts a task on its own, and the prompt carries the rules even before a plan exists.
 	// The host's own list shows the plan, so the core sets no widget; `/todo ref` is routed to `todo.command`.
 	native?: true;
+	// The host's own metadata on its delegates' issues: observed run state, parent agent, other hosts' keys that also mark an issue as held. Default: none.
+	delegateHost?: DelegateHost;
 }
 
 // Where the session's plan lives: the host hands it to child processes it starts.
@@ -446,7 +448,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// The logger of a failure the caller goes on past: `prefix`, then the error's message.
 	const logFailure = (prefix: string) => (error: unknown) => debug(`${prefix}: ${(error as Error).message}`);
 	const bounded = <T>(promise: Promise<T>, ms = 250) => waitAtMost(promise, ms, debug, platform);
-	const heldByDelegate = (metadata: Record<string, unknown> | undefined) => heldBy(namespace, metadata);
 	const PARENT_ENTRY = `io.kata.${namespace}.parent`;
 	const SNAPSHOT_ENTRY = snapshotEntry(namespace);
 	const keys = sessionParentKeys(namespace);
@@ -538,7 +539,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// The plan's tasks: Kata children (or the local plan) merged with named items by creation time.
 	const withNamed = (base: Task[]) => named.length ? [...base.filter(t => !t.ticket), ...named].sort((a, b) => (a.at || 0) - (b.at || 0)) : base;
 	const delegates = createDelegates({
-		namespace, wording, store: host.delegateStore, persist, kata,
+		namespace, host: options.delegateHost ?? {}, wording, store: host.delegateStore, persist, kata,
 		actor, owned, work, clearExpiryFlag, serial, plan: () => plan,
 		load, drain, cwd: () => path.resolve(currentCtx?.cwd ?? platform.cwd()), teammate: ownTeammate,
 		async missionParent(job) {
@@ -630,7 +631,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		let issue: KataIssue = (await kata.show(job, ref, cwd)).issue;
 		if (revision !== undefined && issue.revision !== revision) throw new Error(`Kata issue ${ref} changed since the task was selected; no work metadata was written.`);
 		const currentActor = await actor(job, cwd, ref);
-		if (!who?.delegate && isLeadCall(job) && heldByDelegate(issue.metadata)) {
+		if (!who?.delegate && isLeadCall(job) && delegates.heldBy(issue.metadata)) {
 			// A closed item left marked (its delegate was killed after closing, its lead never resumed, or another session owns the
 			// plan) returns to the lead, unless an unfinished delegate of this session still holds it.
 			if (!(allowClosed && issue.status === "closed" && !delegates.holds(ref) && issue.owner === currentActor)) throw new Error(`Kata issue ${ref} belongs to a delegate; no work metadata was written.`);
@@ -660,7 +661,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		const unclaimed = mayClaim === "check" && !issue.owner;
 		if ((issue.status !== "open" && !(allowClosed && issue.status === "closed")) || (!unclaimed && (issue.owner !== currentActor || teammateOf(issue) !== teammate)) ||
-			(!who?.delegate && isLeadCall(job) && heldByDelegate(issue.metadata))) {
+			(!who?.delegate && isLeadCall(job) && delegates.heldBy(issue.metadata))) {
 			throw new Error(`Kata issue ${ref} is not owned by actor ${currentActor} and teammate ${teammate || "(none)"}; no work metadata was written.`);
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new Error(`Kata issue ${ref} has no valid metadata revision; no work metadata was written.`);
@@ -758,7 +759,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// A lead's plan tasks: the children with a phase that were not removed. A task is delegated when a delegate of another
 	// teammate holds it, and held by a session that started it and is none of this session's lineage.
 	const planTasks = (children: KataIssue[], parent: string) => tasksOf(children.filter(c => typeof c?.metadata?.[META.phase] === "string" && c.metadata[META.removed] !== true), parent, {
-		delegated: c => heldByDelegate(c.metadata) && teammateOf(c) !== ownTeammate(),
+		delegated: c => delegates.heldBy(c.metadata) && teammateOf(c) !== ownTeammate(),
 		holder: c => heldBySession(c, ownSessions),
 	});
 
@@ -1477,7 +1478,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 	}
 
-	async function performTask(job: Job, pending: { task: Task; to: Status; change: Change; cwd: string }) {
+	async function performTask(job: Job, pending: TaskClose) {
 		const { task, change, cwd } = pending;
 		if (change.remove) await remove(job, task, change, cwd);
 		else await transition(job, task, pending.to, change, cwd);
@@ -1485,7 +1486,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	async function flagDropped(job: Job, ref: string, cwd: string, error: unknown) {
-		const code = (error as KataError | undefined)?.code;
+		const code = error instanceof KataError ? error.code : undefined;
 		await kata.run(job, ["label", "add", ref, "needs-review"], cwd);
 		await kata.run(job, ["comment", ref, "--body", `The plugin gave up closing ${ref} after ${MAX_FAILURES} failed attempts (Kata error code: ${code ?? "none, not a Kata error"}): ${(error as Error)?.message ?? error}. Review it and close it yourself.`], cwd);
 	}
@@ -2987,6 +2988,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			assignment: delegates.assignment,
 			check: delegates.check,
 			release: delegates.release,
+			reserve: delegates.reserve,
+			used: delegates.used,
 			join,
 		},
 		// `offerTickets` adds `#` ticket completion to the editor of the current session, once per editor; `suggestTickets` is the

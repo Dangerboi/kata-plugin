@@ -51,9 +51,9 @@ export interface Lead extends Planner {
 	// The plan of a delegate's session under its issue. The core refuses a todo for a delegate with no assigned issue.
 	delegatePlan(sessionID: string): Planner;
 	// Reads a `subagent` call against the plan before it runs, after any todowrite call still running, and keeps what it names
-	// reserved under the call's id. Throws the core's Refusal when the plan refuses the spawn; any other rejection (Kata
+	// reserved under the call's id. Returns the text of the refusal when the plan refuses the spawn; any other failure (Kata
 	// unusable) is no refusal and the spawn runs, its delegate decided when it starts.
-	checkSpawn(call: string, text: string): Promise<void>;
+	checkSpawn(call: string, text: string): Promise<string | undefined>;
 	learn(input: unknown, content: unknown, isError: boolean): Promise<void>;
 	// The reason a tool call of the session (the lead's or a delegate's) is refused for putting a Kata ref into the repository, or undefined. Never rejects.
 	guard(sessionID: string, call: { tool: string; input: unknown }): Promise<string | undefined>;
@@ -64,6 +64,8 @@ export interface Lead extends Planner {
 	began(sessionID: string, spawn: { text: string; name?: string; agent?: string; call: string; untracked: boolean }): Promise<void>;
 	// Any later event of a delegate; its id is the child's session id.
 	delegateEvent(event: Exclude<DelegateEvent, { type: "started" }>): Promise<void>;
+	// A delegate ran a tool (see Delegates.used); its id is the child's session id.
+	used(sessionID: string): Promise<void>;
 	// What a delegate's system prompt says of its issue (or that it has none), once `after` settled.
 	assignmentSection(sessionID: string, after?: Promise<unknown>): Promise<string | undefined>;
 
@@ -207,12 +209,13 @@ export function createLead(deps: LeadDeps): Lead {
 			return { teammate: record?.teammate ?? teammateFor(sessionID, id), record, assignment: core.delegates.assignment(contextOf(sessionID, true)) };
 		},
 		delegatePlan: sessionID => plannerOf(core.delegate(sessionID), contextOf(sessionID, true), sessionID),
-		checkSpawn: (call, text) => core.todo.batch(ctx, async job => { await core.delegates.check([text], call, undefined, job); }),
+		checkSpawn: (call, text) => core.todo.batch(ctx, job => core.delegates.reserve([text], call, job)),
 		learn: (input, content, isError) => core.tools.learn(ctx, { toolName: "shell", input, content, isError }),
 		guard: (sessionID, call) => core.tools.guard(contextOf(sessionID, sessionID !== id), call),
 		releaseSpawn: call => core.delegates.release(call),
 		began: (sessionID, spawn) => core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn }, NO_JOB),
 		delegateEvent: event => core.delegates.apply(event, NO_JOB),
+		used: sessionID => core.delegates.used(sessionID, NO_JOB),
 		async assignmentSection(sessionID, after) {
 			return (await core.delegate(sessionID).session.beforePrompt(contextOf(sessionID, true), { context: false, after })).sections.assignment;
 		},

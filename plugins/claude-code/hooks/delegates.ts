@@ -1,10 +1,9 @@
 import type { AgentSpawnResult, EngineInterface, Hook, Next } from "claude-code";
 import { NO_JOB } from "../core/kata-cli";
-import { waitAtMost } from "../core/platform";
-import { Refusal, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
+import { spawnText, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
 import type { Binding } from "../core/model";
 import { tagged, todoText } from "../core/kata-core";
-import { timersOf, type Session } from "./host";
+import type { Session } from "./host";
 import { contextOf, enter, runtime, waitFor, type Entered, type Runtime } from "./lead";
 import { runRewritten } from "./shell";
 import { NAMESPACE } from "./settings";
@@ -62,18 +61,6 @@ async function find($: EngineInterface, agentId: string): Promise<Found | undefi
 	}
 	return { rt, session, record };
 }
-
-// What the delegate has done with Kata so far, as the core wants it told: its first tool call blocks the rollback at exit,
-// and a use after the run ended (or while its assignment failed) goes on with the record.
-async function used($: EngineInterface, rt: Runtime, record: DelegateRecord) {
-	const delegates = rt.core.delegates;
-	if (!record.ranTool) void delegates.apply({ type: "ranTool", id: record.id }, NO_JOB);
-	if (record.exited || record.state === "started" || record.state === "failed") {
-		await waitFor($, rt, delegates.apply({ type: "nextUse", id: record.id }, NO_JOB), EVENT_MS);
-	}
-}
-
-const textOf = (e: { prompt: string; description: string; name?: string }) => [e.prompt, e.description, e.name].filter(Boolean).join("\n");
 
 // What the agent's prompt gains: the assignment (its issue and commands, or that it has none) and, when the plugin owns the
 // contract, the contract.
@@ -141,21 +128,12 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	const nested = e.parentAgentId !== undefined;
 	const base = e.workflow ? `${e.tool_use_id || e.workflow.runId}.${e.workflow.agentIndex}` : e.tool_use_id || "spawn";
 	const id = `${base}-${(await $.clock.now()).toString(36)}`;
-	const text = textOf(e);
+	const text = spawnText({ prompt: e.prompt, description: e.description, name: e.name });
 	if (!nested) {
 		await waitFor($, rt, rt.core.tools.call(ctx, { startsChild: true }), await within(spend, ENGINE_MS));
-		let failure: unknown;
-		await waitAtMost(
-			rt.core.delegates.check([text], id, undefined, NO_JOB),
-			await within(spend, ENGINE_MS),
-			error => {
-				failure = error;
-				if (!(error instanceof Refusal)) rt.debug(error);
-			},
-			timersOf($)
-		);
 		// The rules refuse a spawn that names an item another delegate holds, or a ticket it cannot take.
-		if (failure instanceof Refusal) return { deny: failure.message };
+		const refusal = await waitFor($, rt, rt.core.delegates.reserve([text], id, NO_JOB), await within(spend, ENGINE_MS));
+		if (refusal) return { deny: refusal };
 	}
 	const host = {
 		id,
@@ -235,7 +213,7 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	let found: Found | undefined;
 	try {
 		found = await find($, e.agentId);
-		if (found?.record) await used($, found.rt, found.record);
+		if (found?.record) await waitFor($, found.rt, found.rt.core.delegates.used(found.record.id, NO_JOB), EVENT_MS);
 	} catch (error) {
 		runtime()?.debug(error);
 	}
@@ -261,7 +239,7 @@ export async function delegateTodo($: EngineInterface, agentId: string, op: stri
 	const { rt, session, record } = found;
 	if (!record) return { text: "This subagent has no Kata assignment: it is not one the lead tracks, so report your work in your reply.", isError: true };
 	try {
-		await used($, rt, record);
+		await waitFor($, rt, rt.core.delegates.used(record.id, NO_JOB), EVENT_MS);
 		const out = await rt.core.delegate(record.id).todo.apply(contextOf($, rt, session, record.id), op, params, NO_JOB);
 		return { text: todoText(out), isError: out.isError === true };
 	} catch (error) {
