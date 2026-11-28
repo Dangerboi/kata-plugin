@@ -73,7 +73,7 @@ test("the prompt's own heredoc comment and close, with its full prefix, are both
   expect(pinned(rewritten)).toEqual(pinned(command));
   expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
   expect(rewritten.match(/--workspace '\/work space'/g)).toHaveLength(2);
-  expect(rewritten).toContain("stay literal.\nEOF\nkata --teammate 'tm-1'");
+  expect(rewritten).toBe(command);
 });
 test("a heredoc comment and close with another teammate's prefix are not routed, and the rewrite leaves each with exactly one --teammate", () => {
   const command = PROMPT_COMMAND("someone-else");

@@ -8,6 +8,7 @@ const json = (name: string) => JSON.parse(readFileSync(path.join(root, name), "u
 // npm's trusted publisher names this one workflow file for every package. Its jobs, by name:
 const flow = readFileSync(path.join(root, ".github/workflows/publish-pi.yml"), "utf8");
 const publishJobs = Object.fromEntries(flow.split(/^jobs:\n/m)[1].split(/^(?=  [\w-]+:\n)/m).map(job => [job.match(/^  ([\w-]+):/)![1], job]));
+const packages: { prefix: string; dir: string }[] = JSON.parse(flow.match(/PACKAGES: '(.+)'/)![1]);
 
 test("host manifests expose only the intended host and declare pi's supplied peers", () => {
   const omp = json("plugins/oh-my-pi/package.json");
@@ -36,15 +37,15 @@ test("the OpenCode manifest resolves a local folder and an npm install to the pl
   expect(manifest.dependencies).toBeUndefined();
   // Trusted publishing names publish-pi.yml, so every package publishes from a job in that file.
   expect(existsSync(path.join(root, ".github/workflows/publish-opencode.yml"))).toBe(false);
-  expect(Object.keys(publishJobs)).toEqual(["verify", "publish-pi", "publish-omp", "publish-opencode"]);
+  expect(Object.keys(publishJobs)).toEqual(["verify", "publish"]);
   // The job with publish rights runs pinned actions, and only after the verify job.
-  for (const name of ["publish-pi", "publish-omp", "publish-opencode"]) expect(publishJobs[name]).toContain("needs: verify");
+  expect(publishJobs.publish).toContain("needs: verify");
   expect([...flow.matchAll(/uses: (\S+)/g)].map(match => match[1]).filter(use => !use.startsWith("./") && !/@[0-9a-f]{40}$/.test(use))).toEqual([]);
-  expect(publishJobs["publish-opencode"]).toContain("working-directory: plugins/opencode");
+  expect(packages).toContainEqual({ prefix: "opencode", dir: "opencode" });
   expect(flow).toContain("id-token: write");
 });
 
-test("the omp package is listed as an omp plugin and has a publish job of its own", () => {
+test("the omp package is listed as an omp plugin and publishes from the shared workflow", () => {
   const manifest = json("plugins/oh-my-pi/package.json");
   // omp keys installed plugins by package name; the marketplace and npm installs share it, so they cannot load twice.
   expect(manifest.name).toBe("@dangerboi/kata-omp");
@@ -52,7 +53,7 @@ test("the omp package is listed as an omp plugin and has a publish job of its ow
   expect(manifest.keywords).toContain("omp-plugin");
   expect(manifest.publishConfig.access).toBe("public");
   expect(manifest.dependencies).toBeUndefined();
-  expect(publishJobs["publish-omp"]).toContain("working-directory: plugins/oh-my-pi");
+  expect(packages).toContainEqual({ prefix: "omp", dir: "oh-my-pi" });
 });
 
 test("omp settings schema and reference match the resolver", async () => {
@@ -90,7 +91,9 @@ for (const plugin of ["pi", "oh-my-pi", "opencode"]) {
     const run = Bun.spawnSync(["npm", "pack", "--dry-run", "--json"], { cwd: dir, stderr: "pipe" });
     expect(run.exitCode).toBe(0);
     const out = run.stdout.toString();
-    const files = JSON.parse(out.slice(out.indexOf("[")))[0].files.map((f: { path: string }) => f.path);
+    // npm 11 prints an array of packs, npm 12 an object keyed by package name.
+    const packed = JSON.parse(out.slice(out.search(/^[[{]/m)));
+    const files = (Array.isArray(packed) ? packed[0] : Object.values<{ files: { path: string }[] }>(packed)[0]).files.map((f: { path: string }) => f.path);
     expect(files).toEqual(expect.arrayContaining(["LICENSE", "CHANGELOG.md", "README.md", "package.json"]));
     // Every module the entry reaches ships: the tarball holds each .ts file the folder has.
     for (const file of readdirSync(dir).filter(name => name.endsWith(".ts"))) expect(files).toContain(file);
