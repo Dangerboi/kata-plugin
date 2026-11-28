@@ -1,5 +1,5 @@
 // Generated from core/delegates.ts; edit there.
-import { ATTENTION, CLAIM_EXPIRED, closedTaskStatus, digest, heldBySession, heldMessage, itemTicket, missionCloseArgs, missionKey, OPEN, projectOf, qualifiedRefs, tasksOf, TITLE_MAX, TODO_WORDING, type Binding, type KataIssue, type KataShow, type Plan, type Task, type ToolWording } from "./model";
+import { ATTENTION, CLAIM_EXPIRED, closedTaskStatus, digest, heldBySession, heldMessage, itemTicket, missionCloseArgs, missionKey, OPEN, projectOf, qualifiedRefs, swept, tasksOf, TITLE_MAX, TODO_WORDING, type Binding, type KataIssue, type KataShow, type Plan, type Task, type ToolWording } from "./model";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 
 // The delegate lifecycle, shared by every host: an omp or OpenCode lead and the pi child (see GLOSSARY.md: Delegate,
@@ -450,12 +450,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// The issue a settle may write the delegate's attention to: the actor's own, or one the claim-expiry sweep took back (unowned, with
 	// its mark), which is claimed again. An issue a person unassigned, one Kata 0.23's sweep freed without a mark, or one another actor
-	// holds is left alone: its attention is not the delegate's to write, and the settle goes on to clear the delegate keys.
-	async function holdForSettle(job: Job, ref: string, cwd: string, issue: KataIssue, teammate: string): Promise<KataIssue | undefined> {
-		const meta = issue.metadata ?? {};
-		const swept = !issue.owner && meta["work.attention"] === "needs-human" && meta["work.attention_msg"] === CLAIM_EXPIRED;
-		if (issue.owner !== await env.actor(job, cwd, ref) && !swept) return undefined;
-		return env.owned(job, ref, cwd, true, false, undefined, { teammate, delegate: true });
+	// holds is left alone: its attention is not the delegate's to write, and the settle goes on to clear the delegate keys. The claim
+	// is made only if the issue is still swept when `owned` reads it, so a stale snapshot refuses and the next settle decides again.
+	async function claimForSettle(job: Job, ref: string, cwd: string, issue: KataIssue, teammate: string): Promise<KataIssue | undefined> {
+		if (issue.metadata?.teammate !== teammate) return undefined;
+		const isSwept = swept(issue);
+		if (issue.owner !== await env.actor(job, cwd, ref) && !isSwept) return undefined;
+		return env.owned(job, ref, cwd, isSwept, false, undefined, { teammate, delegate: true });
 	}
 
 	// A delegate that exited having run no tool did nothing: put the issue back as it was.
@@ -463,19 +464,25 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function rollback(job: Job, r: DelegateRecord, issue: KataIssue, restore: Restore) {
 		const ref = refOf(r)!, cwd = r.binding!.workspace;
 		const set = (key: string) => restore.meta[key] === undefined ? ["meta", "unset", ref, key] : ["meta", "set", ref, key, String(restore.meta[key])];
-		const ownTeammate = issue.metadata?.teammate === r.teammate;
-		const mine = ownTeammate ? await holdForSettle(job, ref, cwd, issue, r.teammate) : undefined;
-		// Another actor's claim is never dropped here.
-		let owner = ownTeammate ? mine?.owner : issue.owner;
+		const mine = await claimForSettle(job, ref, cwd, issue, r.teammate);
+		let current = mine ?? issue;
 		if (mine) {
 			// A value Kata 0.24 refuses to write (one an older Kata stored) restores as unset, so the rollback goes on.
 			const saved = restore.meta["work.attention"];
-			const now = await env.work(job, ref, "work.attention", typeof saved === "string" && ATTENTION.includes(saved) ? saved : undefined, cwd, mine);
+			current = await env.work(job, ref, "work.attention", typeof saved === "string" && ATTENTION.includes(saved) ? saved : undefined, cwd, mine);
 			// A restore point saved before the message was captured has no such key: the message stays as it is.
-			if (Object.hasOwn(restore.meta, "work.attention_msg")) await env.work(job, ref, "work.attention_msg", restore.meta["work.attention_msg"] as string | undefined, cwd, now);
-			for (const key of ["todo.status", "teammate"]) await env.kata.run(job, set(key), cwd);
+			if (Object.hasOwn(restore.meta, "work.attention_msg")) current = await env.work(job, ref, "work.attention_msg", restore.meta["work.attention_msg"] as string | undefined, cwd, current);
 		}
-		if (restore.claimed && owner) await env.kata.run(job, ["unassign", ref], cwd);
+		// The status and the teammate go back while the teammate is still the delegate's, claim or not: left behind, they would
+		// refuse the lead. The teammate goes last and is guarded by the revision read after the status write, as `handBack` guards it.
+		if (current.metadata?.teammate === r.teammate) {
+			await env.kata.run(job, set("todo.status"), cwd);
+			current = (await env.kata.show(job, ref, cwd)).issue;
+			if (current.metadata?.teammate === r.teammate) await env.kata.run(job, [...set("teammate"), "--if-match", String(current.revision)], cwd);
+		}
+		// Only the actor's own claim is dropped, and only while it is still the actor's.
+		const actor = await env.actor(job, cwd, ref);
+		if (restore.claimed && current.owner === actor) await env.kata.run(job, ["unassign", ref, "--expect-owner", actor], cwd);
 		// The subagent id goes last: a partial rollback leaves the task marked delegated, and its absence marks a finished one.
 		for (const key of [keySession, ...ompKeys, keySubagent]) await env.kata.run(job, set(key), cwd);
 	}
@@ -616,7 +623,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		await postReport(job, r, ref, cwd, shown);
 		await env.kata.run(job, ["comment", ref, "--idempotency-key", `${ns}-settle:${r.leadSessionId}:${r.id}:${r.exited}`,
 			"--body", `Subagent ${nameOf(r)} ${r.exited} without closing its Kata issue. Review the work and supply evidence before closing.`], cwd);
-		const decision = issue.metadata?.teammate === r.teammate ? await holdForSettle(job, ref, cwd, issue, r.teammate) : undefined;
+		const decision = await claimForSettle(job, ref, cwd, issue, r.teammate);
 		if (decision) {
 			const flagged = await env.work(job, ref, "work.attention", "needs-human", cwd, decision);
 			await env.work(job, ref, "work.attention_msg", `Subagent ${nameOf(r)} ${r.exited} without closing its issue; review its report and verification.`, cwd, flagged);

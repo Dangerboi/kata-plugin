@@ -97,7 +97,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - A `kata claim` before a heredoc that never ends is not adopted.
 - A claim with a TTL (`kata claim --ttl`) on an issue the session holds no longer expires under it.
   - The plugin removes the TTL when it adopts the plan parent (`kata claim`, `/todo ref`, `KATA_REF` or an init ref), starts an item on a ticket, or assigns a delegate to an issue the lead already owns. An issue without a TTL gets no extra write.
-  - It leaves a claim due within a minute to lapse, so it never takes a claim the expiry sweep is about to clear, and it writes only if nothing else changed the issue since it read it.
+  - It leaves a claim due within 15 s to lapse, so it never takes a claim the expiry sweep is about to clear; a daemon clock more than 15 s ahead of the host reopens that race. A parent skipped this way is recovered by the agent's own `kata claim` of it. If anything else changed the issue since it read it, it stops after its own write.
   - A `kata claim --ttl` the agent runs on the plan parent (the `KATA_REF` one too) or on a ticket in the plan loses its TTL again.
   - A claim the sweep already took back leaves the issue `needs-human` with "claim expired without hand-off". When the plugin claims it again or the agent runs `kata claim` on it, it sets `ok` and removes that message, as Kata's own attention start does; an adopted parent in that state no longer stops attention from starting.
 
@@ -106,6 +106,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A delegate's rollback no longer stalls when the issue's saved `work.attention` is a value Kata 0.24 refuses (one an older Kata stored, such as `waiting`).
   - It restores the attention as unset and goes on with the task status, teammate, unassign and delegate keys. Only `ok`, `needs-human` and `stuck` are restored as saved.
 - A delegate whose claim the expiry sweep took back (unowned, `needs-human` with the sweep's message) settles: its rollback or hand back claims the issue again first.
+  - The rollback puts back the task status and teammate whenever the teammate is still the delegate's, and drops only the actor's own claim.
   - An issue a person unassigned, one Kata 0.23 freed without that mark, or one another actor holds is left alone: the settle skips the delegate's attention writes and clears the delegate's keys.
 - A delegate's assignment clears the sweep's "claim expired without hand-off" message along with `needs-human`, and its rollback puts the message back.
   - A restore point saved by an earlier version holds no message, and the rollback leaves the issue's message as it is.

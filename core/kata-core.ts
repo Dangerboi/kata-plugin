@@ -6,7 +6,7 @@ import { createKata, debugTo, type CORE_ENV, isKataCode, refGuardOff, isUnusable
 import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { callRefs, kataCommands, loneCommand, quote, quoteIfNeeded, shellOptions } from "./shell";
-import { CLAIM_EXPIRED, closedTaskStatus, digest, FULL_ID_REF, hasLabel, heldBySession, heldMessage, itemTicket, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, projectOf, proofProblem, QUALIFIED_REF_ONLY, qualifiedRef, SESSION_KEY, SHORT_ID_ONLY, sessionParentKeys, slug, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, type Binding, type Change, type KataIssue, type KataShow, type Plan, type Status, type Task, type ToolWording } from "./model";
+import { CLAIM_EXPIRED, closedTaskStatus, digest, FULL_ID_REF, hasLabel, heldBySession, heldMessage, itemTicket, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, projectOf, proofProblem, QUALIFIED_REF_ONLY, qualifiedRef, SESSION_KEY, SHORT_ID_ONLY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, type Binding, type Change, type KataIssue, type KataShow, type Plan, type Status, type Task, type ToolWording } from "./model";
 import { diffNativeList, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./todo-list";
 
 // What omp's own todo list holds, as `todo.mirror` takes it.
@@ -203,8 +203,9 @@ const TURN_SETTLE_MS = 15_000;
 // passes on when the handler returns, so `KATA_ATTENTION_HOST` must be set by then. Kata's own pi hook allows 10 s per
 // call; a slower start sets the marker too late for bash, and native children track the issue as before.
 const ATTENTION_START_MS = 10_000;
-// An expiry closer than this is not dropped: Kata's sweep runs every 30 s, so `assign` cannot race it.
-const CLAIM_DROP_MARGIN_MS = 60_000;
+// An expiry closer than this is not dropped. Kata's sweep runs every 30 s, so a deadline at least 15 s away when it is read cannot be
+// cleared before the `assign` that follows. A daemon clock more than 15 s ahead of this host reopens that race.
+const CLAIM_DROP_MARGIN_MS = 15_000;
 
 // What every host's tool description says the same way; each host's description puts the rest in the words of its own tool.
 // The functions take the host's words: what an item is called in a plan, what a spawn's text and an item's text are called,
@@ -215,7 +216,7 @@ export const RULES = {
 	ticketItem: "An item that works an existing ticket starts with its qualified ref: `<project>#<short_id>: <action>`",
 	ticketError: "A ref that does not resolve, or a closed ticket, is an error.",
 	// `named`: how the host's agent can name the plan parent (a `ref`, KATA_REF, `/todo ref`). `claimSeen`: the host feeds the agent's own `kata claim` to the plugin.
-	heldClaims: (named: string, claimSeen: boolean) => `The plugin drops the TTL of a ticket when its item starts and of the plan parent when it adopts it${claimSeen ? " (a \`kata claim\` you run on either drops it again)" : ""}, if this session holds it. A parent named through ${named} that nobody owns stays unowned${claimSeen ? " until you run `kata claim <ref>`, which also recovers a parent whose claim expired" : ""}.`,
+	heldClaims: (named: string, claimSeen: boolean) => `The plugin drops the TTL of a ticket when its item starts and of the plan parent when it adopts it${claimSeen ? " (a `kata claim` you run on either drops it again)" : ""}, if this session holds it. A parent named through ${named} that nobody owns stays unowned${claimSeen ? " until you run `kata claim <ref>`, which also recovers a parent whose claim expired" : ""}.`,
 	search: 'search first: kata search "<terms>" --agent',
 	delegate: "Delegate by putting the work in the plan, not by creating child issues yourself (`kata create`) for delegates to claim. The plugin claims and assigns the issue; a delegate never runs `kata claim`.",
 	bookkeeping: (item: string) => `Do not run \`kata claim\`, \`kata meta set ... work.attention\` or \`kata close\` for them yourself, and never add such bookkeeping as ${item}. Recording an open PR with \`kata meta set <ref> work.pr_url <url>\` is yours to do.`,
@@ -632,14 +633,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	// An issue the actor holds with an expiry is held for the session: the plugin drops the expiry, so Kata's sweep never takes the claim
-	// back. `assign` takes no `--if-match` and no owner guard, so a claim due within CLAIM_DROP_MARGIN_MS is left to lapse: the sweep runs
-	// every 30 s, so a claim further out cannot be cleared between the read and the `assign`, and the plugin cannot take another actor's
-	// claim. The next claim the plugin makes of the issue recovers it. What `assign` prints is still checked: the issue it changed is the
-	// one this call read plus its own write, or another writer got in between and the call refuses. No expiry, no write.
+	// back. `assign` takes no `--if-match` and no owner guard, so a claim due within CLAIM_DROP_MARGIN_MS is left to lapse: a claim
+	// further out cannot be cleared between the read and the `assign`, so the plugin cannot take another actor's claim. A parent
+	// skipped this way is recovered by the agent's own `kata claim` of it, through the hook, on hosts that feed it; a ticket, by its
+	// next claim. `assign` writes first: if anything else changed the issue since the read, the call stops after its own write.
+	// No expiry, no write.
 	async function dropExpiry(job: Job, ref: string, cwd: string, shown?: KataIssue): Promise<KataIssue> {
 		const issue = shown ?? (await kata.show(job, ref, cwd)).issue;
 		const me = await actor(job, cwd, ref);
 		if (issue.status !== "open" || issue.owner !== me || !issue.assignment_expires_on) return issue;
+		// Negated so that a date that does not parse (NaN) is skipped too.
 		if (!(Date.parse(issue.assignment_expires_on) - Date.now() >= CLAIM_DROP_MARGIN_MS)) return issue;
 		const out: { issue: KataIssue } = JSON.parse(await kata.run(job, ["assign", ref, me], cwd));
 		if (out.issue.status !== "open" || out.issue.owner !== me || out.issue.revision !== issue.revision + 1) {
@@ -650,7 +653,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// A claim the sweep took back flags its issue `needs-human` with a fixed message. Claimed again, the issue is under way again, as in Kata's own attention start.
 	async function recoverExpired(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue> {
-		if (issue.status !== "open" || issue.metadata?.["work.attention"] !== "needs-human" || issue.metadata?.["work.attention_msg"] !== CLAIM_EXPIRED) return issue;
+		if (issue.status !== "open" || !sweepMarked(issue)) return issue;
 		issue = await work(job, ref, "work.attention", "ok", cwd, issue);
 		return work(job, ref, "work.attention_msg", undefined, cwd, issue);
 	}
@@ -974,6 +977,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const owner = saved?.auto && typeof saved.sessionId === "string" && saved.sessionId !== id ? saved.sessionId : id;
 				const auto = !isExplicitParent(choice) && saved?.auto !== false && (marker === true || (saved?.auto === true && marker === undefined)) && issue.metadata?.[keys.session] === owner;
 				setParent({ parent: qualified, workspace, sessionId: owner, auto, label: saved?.label });
+				// An explicit parent is held for the session as `adopt` holds it, though bind does not adopt it.
+				if (isExplicitParent(choice)) await dropExpiry(job, qualified, workspace, issue);
 				await load(job, workspace);
 			}
 		}
@@ -2307,19 +2312,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			await bounded(serial(async job => {
 				const inPlan = plan.tasks.some(t => hasRef(t, target) || (t.ticket !== undefined && hasRef({ ...t, ref: t.ticket }, target)));
 				const configuredParent = !!configuredRef() && namesPlanParent(plan.parent, aliases, target);
-				// A claim of a planned ticket or of the configured parent may bring a TTL back, as a renewal does; a claim of the parent also
-				// recovers its expired claim, since no attention start follows. Any other plan parent is adopted below.
+				// A claim of a planned ticket or of the configured parent may bring a TTL back, as a renewal does; the claim also recovers
+				// an expired one, since no attention start follows. Any other plan parent is adopted below.
 				if (inPlan || configuredRef()) {
 					if (claiming && (inPlan || configuredParent)) {
 						await dropExpiry(job, target, workspace);
-						if (configuredParent && !inPlan) await recoverExpired(job, target, workspace, await owned(job, target, workspace));
+						await recoverExpired(job, target, workspace, await owned(job, target, workspace));
 					}
 					return;
 				}
 				await owned(job, target, workspace);
-				await adoptParent(job, target, ctx, workspace);
+				await adopt(job, target, ctx, workspace);
 				// Without an attention start, nothing else recovers the parent's expired claim.
-				if (claiming && !(attentionSession && options.attentionHarness) && plan.parent) await recoverExpired(job, plan.parent, plan.workspace, await owned(job, plan.parent, plan.workspace));
+				const failed = await startParentAttention(job);
+				if (claiming && (failed || !(attentionSession && options.attentionHarness)) && plan.parent) await recoverExpired(job, plan.parent, plan.workspace, await owned(job, plan.parent, plan.workspace));
 			}));
 		}
 	}
