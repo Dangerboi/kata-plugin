@@ -111,6 +111,13 @@ test("a created file's patch body is checked whole, an updated file's only by it
 test("a commit behind env, command, time, if or ! is checked", async () => {
   for (const command of [`env GIT_X=1 git commit -m "demo#ab3d"`, `command git commit -m "demo#ab3d"`, `time git commit -m "demo#ab3d"`, `if git commit -m "demo#ab3d"; then echo ok; fi`, `! git commit -m "demo#ab3d"`])
     expect(await check("bash", { command }), command).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: "command -v git commit -m demo#ab3d" })).toEqual([]);
+});
+
+test("a commit message in a <<- heredoc is checked with its tab-indented body and terminator", async () => {
+  const body = "\tsubject\n\n\tCloses demo#k9m2\n";
+  expect(await check("bash", { command: `git commit -F - <<-EOF\n${body}\tEOF` })).toEqual(["demo#k9m2"]);
+  expect(await check("bash", { command: `git commit -F - <<-'EOF'\n${body}\tEOF\ngit status` })).toEqual(["demo#k9m2"]);
 });
 
 test("a heredoc body belongs to the command whose line holds its <<", async () => {
@@ -119,12 +126,50 @@ test("a heredoc body belongs to the command whose line holds its <<", async () =
   expect(await check("bash", { command: "git commit -m fix && cat <<'EOF'\nCloses demo#k9m2\nEOF" })).toEqual([]);
 });
 
-test("only the commit message is checked, in a workspace repo", async () => {
-  expect(await check("bash", { command: `git commit --author "ab3d <a@b.c>" --trailer "Ref: demo#k9m2" -m "fix" ab3d.ts` })).toEqual([]);
+test("commit messages and trailers are checked in a workspace repo", async () => {
+  expect(await check("bash", { command: `git commit --author "ab3d <a@b.c>" --trailer "Ref: demo#k9m2" -m "fix" ab3d.ts` })).toEqual(["demo#k9m2"]);
   expect(await check("bash", { command: `git commit -m "fix" -- ab3d.ts` })).toEqual([]);
+  expect(await check("bash", { command: `git commit -m fix -- --trailer demo#ab3d` })).toEqual([]);
   expect(await check("bash", { command: `git commit --message=demo#ab3d` })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `git commit --trailer=Ref:demo#ab3d -m fix` })).toEqual(["demo#ab3d"]);
   expect(await check("bash", { command: `git -C /tmp/elsewhere commit -m "demo#ab3d"` })).toEqual([]);
   expect(await check("bash", { command: `git -C /work commit -m "demo#ab3d"` })).toEqual(["demo#ab3d"]);
+});
+
+test("git message options and stdin are checked for commits, merges, tags and notes", async () => {
+  const commands = [
+    `git merge -m "merge demo#ab3d"`,
+    `git merge -F/dev/stdin <<< "demo#ab3d"`,
+    `git tag -am "demo#ab3d" v1`,
+    `git tag -m release --trailer "Ref: demo#ab3d" v1`,
+    `git notes add -m "demo#ab3d"`,
+    `git notes append --message=demo#ab3d`,
+    `git notes --ref=reviews add -m "demo#ab3d"`,
+    `git notes --ref reviews append -F - <<< "demo#ab3d"`,
+    `git commit --file=/dev/stdin <<< "demo#ab3d"`,
+    `git commit -F /dev/stdin <<< "demo#ab3d"`,
+    `git tag -F - v1 <<EOF\ndemo#ab3d\nEOF`,
+  ];
+  for (const command of commands) expect(await check("bash", { command }), command).toEqual(["demo#ab3d"]);
+});
+
+test("message-free git commands do not ask for known refs", async () => {
+  let calls = 0;
+  const inspect = (command: string) => offendingRefs({ tool: "bash", input: { command }, locate, read, known: async () => { calls++; return refs; } });
+  expect(await inspect(`git commit`)).toEqual([]);
+  expect(calls).toBe(0);
+  expect(await inspect(`git merge -m demo#ab3d`)).toEqual(["demo#ab3d"]);
+  expect(calls).toBe(1);
+});
+
+test("git non-message arguments pass", async () => {
+  for (const command of [
+    `git commit --author '--trailer=Ref:demo#ab3d <a@b>' -m fix`,
+    `git log -m demo#ab3d`,
+    // Synthetic attached values probe whether each value-taking flag consumes the rest of its cluster.
+    `git merge -sm" demo#ab3d" feature`, `git tag -um" demo#ab3d" v1`,
+    `git merge --no-commit --no-ff -Sm" demo#ab3d" feature`,
+  ]) expect(await check("bash", { command }), command).toEqual([]);
 });
 
 test("held refs are the replaced text's and the file's, for every kind of edit", async () => {
@@ -188,6 +233,11 @@ test("git -C values fold in order, and a cd moves the folder of later commands",
   expect(await check("bash", { command: `cd .. && git -C work commit ${msg}`, cwd: "/work/sub" })).toEqual(["demo#ab3d"]);
   expect(await check("bash", { command: `cd ../.. && git commit ${msg}`, cwd: "/work/sub" })).toEqual([]);
   expect(await check("bash", { command: `git -C ../../tmp commit ${msg}`, cwd: "/work/sub" })).toEqual([]);
+  for (const [cwd, command, expected] of [
+    ["/outside", "env -C /work git commit -m demo#ab3d", ["demo#ab3d"]],
+    ["/work", "env -C /outside git commit -m demo#ab3d", []],
+    ["/outside", "env --chdir=/work env -C src git -C .. commit -m demo#ab3d", ["demo#ab3d"]],
+  ] as const) expect(await check("bash", { cwd, command }), command).toEqual([...expected]);
 });
 
 test("a sloppy opener without a path continues the current file", async () => {
@@ -279,4 +329,58 @@ test("a spaced Edit File header, indented sloppy actions after Update File, and 
   files["src/m.md"] = "x\n";
   expect(await edit("*** Begin Patch\n*** Update File: src/m.md\n@@\n *** Find\n x\n+y\n*** Add File: /tmp/n.ts\n+// demo#ab3d\n*** End Patch\n")).toEqual([]);
   expect(await edit("*** Begin Patch\n*** Begin Patch\n[src/s.ts#1a2b]\nPUT 1.=1:\n+// demo#ab3d\n")).toEqual(["demo#ab3d"]);
+});
+
+test("a workspace project guards qualified refs before any issue is known", async () => {
+  const known = async () => new Set<string>();
+  const projects = async () => ['demo'];
+  expect(await offendingRefs({ tool: 'write', input: { path: 'a.ts', content: 'demo#q7x2' }, known, projects, locate, read } as any)).toEqual(['demo#q7x2']);
+  expect(await offendingRefs({ tool: 'write', input: { path: 'a.ts', content: 'q7x2' }, known, projects, locate, read } as any)).toEqual([]);
+});
+
+test("a cd in a subshell does not move the folder of later commands", async () => {
+  const msg = `-m "demo#ab3d"`;
+  expect(await check("bash", { command: `(cd /tmp/x && ls); git commit ${msg}` })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `(cd /tmp/x); (cd /tmp/y); git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `(cd /tmp/x && git commit ${msg})` })).toEqual([]);
+  expect(await check("bash", { command: `cd /tmp/x | cat; git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `cd - && git commit ${msg}`, cwd: "/tmp/x" })).toEqual(["demo#ab3d"]);
+});
+
+test("a heredoc reaches the commit through a substitution in the piped command, and a backgrounded cd does not move it", async () => {
+  const body = "Closes demo#k9m2\nEOF";
+  expect(await check("bash", { command: `cat $(echo /dev/stdin) <<EOF | git commit -F -\n${body}` })).toEqual(["demo#k9m2"]);
+  expect(await check("bash", { command: `cd /tmp && make & git commit -m "demo#ab3d"`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `{ cd /tmp; } | cat; git commit -m "demo#ab3d"`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+});
+
+test("a command substitution in a case pattern is checked, and a brace group in a backgrounded list does not move the commit", async () => {
+  const msg = `-m "demo#ab3d"`;
+  expect(await check("bash", { command: `case x in $(git commit ${msg})) ;; esac`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `{ cd /tmp; } && make & git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `[ -d /tmp ] && cd /tmp; git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+});
+
+test("a deeply nested command checks in linear time", async () => {
+  for (const command of ["(".repeat(25_000) + ")".repeat(25_000), "(git commit -m x; ".repeat(5_000) + ")".repeat(5_000)]) {
+    const start = performance.now();
+    await check("bash", { command });
+    expect(performance.now() - start, command.slice(0, 8)).toBeLessThan(200);
+  }
+});
+
+test("a commit in a folder reached by a cd inside a chained brace group stays in that folder", async () => {
+  const msg = `-m "demo#ab3d"`;
+  expect(await check("bash", { command: `git fetch && { cd /tmp/x; git commit ${msg}; }`, cwd: "/work" })).toEqual([]);
+  expect(await check("bash", { command: `test -d /tmp/x && { cd /tmp/x; git commit ${msg}; }`, cwd: "/work" })).toEqual([]);
+});
+
+test("a cd after a brace group in an && chain does not move the commit once the list ends", async () => {
+  expect(await check("bash", { command: `cd /work/sub && { make; } && cd /tmp/x; git commit -m 'fix demo#ab3d'`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+});
+
+test("a backgrounded piped group, or a || after a conditional cd, does not move the commit", async () => {
+  const msg = `-m 'fix demo#ab3d'`;
+  expect(await check("bash", { command: `cd /tmp/x && make | { cat; } & git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `make && cd /tmp/x && make || git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
 });

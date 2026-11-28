@@ -4,6 +4,45 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Changed
+
+#### Delegates
+
+- The `todowrite` tool's description tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for delegates to claim. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
+  - It says the plugin claims and assigns the issue and a delegate never runs `kata claim`.
+
+#### Repository content
+
+- The ref guard knows more refs. A `<project>#<id>` of the workspace project (from a version 1 `.kata.toml` as `kata init` writes it, else the plan parent's) counts before any of its issues is known. Thanks to @salmonumbrella ([#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
+  - Each `kata` command in a lead's `shell` call teaches, before it runs, every argument that is a whole qualified ref, the bare id it takes as an issue and the project it runs under, so `kata comment q7x2 -m done && git commit -am "fix q7x2"` is refused.
+  - A `kata show`, `create`, `next` or `claim` the lead runs alone teaches only the issue it prints as a ref.
+  - Every other ref in its output (linked issues, children, the parent, refs in the text) and every ref `kata list` or `kata search` prints teaches only its project, so such a bare id stays an ordinary word.
+  - A failed command (a non-zero exit, a signal, a kill or a timeout) and the output of a chained command teach nothing. The plugin now reads `shell` output for this.
+
+### Fixed
+
+#### Plans
+
+- `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so a delegate's `kata` call in `shell` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
+- The shell reader keeps arithmetic, redirections and nested substitutions in one command, so a `kata` call in them is found or ignored correctly. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
+  - It keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions, and a newline ends the command before it after a closing `)` or backtick.
+
+#### Delegates
+
+- A `kata` command after a `<<-` heredoc whose closing line is indented with tabs, as Kata's comment example writes it, is read again instead of being dropped with the rest of the command, so a delegate's `kata close` after such a comment gets its teammate.
+  - The reference guard checks a `git commit -F - <<-EOF` message written that way.
+- A `kata` command behind `nohup`, `exec`, `timeout`, `env`, `command` or `time` (with their common options) is handled like a bare one. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
+  - A `subagent`'s command gets its `--teammate`, `--workspace`, `--project` and close transcript and refuses `--as`, and the lead's close gets its transcript.
+- A `subagent` delegate's `shell` call is refused when it assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER`, because the plugin sets a delegate's identity. Thanks to @salmonumbrella ([#98](https://github.com/Dangerboi/kata-plugin/issues/98)).
+  - Refused: a `kata` command that assigns one as a prefix (also behind `env`), and a call that sets one in a way that outlives it (a bare assignment, `export`, `declare`, `typeset`, `readonly`, `local`).
+  - `env -u` and a prefix on another command are allowed.
+
+#### Repository content
+
+- The ref guard also reads more `git` messages, so a Kata ref the session works is refused there too. Thanks to @salmonumbrella ([#104](https://github.com/Dangerboi/kata-plugin/pull/104)).
+  - It reads `git commit` and `git tag` `--trailer` values, the messages of `git merge`, `git tag` and `git notes add` or `append`, and a heredoc or here-string message read with `-F -`, `-F /dev/stdin` or `--file=/dev/stdin`.
+- The ref guard also checks a `shell` `git commit` behind `nohup`, `exec`, `timeout`, `env`, `command` or `time`. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
+
 ## [1.3.0] - 2026-11-26
 
 ### Added

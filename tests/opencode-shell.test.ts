@@ -91,6 +91,8 @@ test("a lead's command is unchanged apart from the author and the close transcri
 	expect(result.input.command).toBe(`env ${author} kata list --agent && env ${author} kata show x#1`);
 	result = await shell(host, id, `'${binary}' close x#1`);
 	expect(result.input.command).toBe(`${pair}'${binary}' close x#1`);
+	result = await shell(host, id, `exec -a named '${binary}' close x#1`);
+	expect(result.input.command).toBe(`${pair.replace("env ", "")}exec -a named '${binary}' close x#1`);
 });
 
 test("commands that are not Kata are untouched", async () => {
@@ -163,4 +165,43 @@ test("a write, patch or commit that names a ref of the plan is refused until the
 			expect(result.status, result.text).toBe("completed");
 		}
 	}
+});
+
+test("OpenCode learns lone issue output", async () => {
+  const { host, id } = await startLead();
+  const call = (command: string, result: unknown = "ok") => host.callTool(id, "shell", { command }, { execute: () => result });
+  await call("kata next --agent", { content: [{ type: "text", text: "OK next issue=z7x2" }] });
+  expect((await call('git commit -m "fix z7x2"')).status).toBe("error");
+});
+
+test("a delegate is refused an identity assignment and the command does not run", async () => {
+	const { host, id } = await startLead({ executable: binary });
+	await host.callTool(id, "todowrite", todos(["Implement identity guard", "in_progress"]));
+	let refused: any;
+	await delegate(host, id, "Please implement identity guard.", async (child, system) => {
+		refused = await shell(host, child.id, `KATA_AUTHOR=boss kata close ${assignmentOf(system).ref} --done`);
+	});
+	expect(refused.status).toBe("error");
+	expect(refused.text).toContain("Do not assign KATA_AUTHOR");
+	expect(refused.executed).toBe(false);
+});
+
+test("OpenCode learns nothing from a shell call that exited non-zero, and a write with its bare id passes", async () => {
+	const { host, id } = await startLead();
+	const call = (command: string, exitCode: number | null, text = "") => host.callTool(id, "shell", { command }, { execute: () => ({ output: { exitCode }, content: [{ type: "text", text }] }) });
+	await call("kata next --agent", 1, "OK next issue=z7x2");
+	expect((await call('git commit -m "fix z7x2"', 0)).status).toBe("completed");
+	await call("kata next --agent", 0, "OK next issue=z7x2");
+	expect((await call('git commit -m "fix z7x2"', 0)).status).toBe("error");
+});
+
+test("OpenCode learns nothing from a shell call a signal, kill or timeout ended, or one that threw", async () => {
+	const { host, id } = await startLead();
+	const call = (command: string, metadata: unknown, text = "OK next issue=z7x2") => host.callTool(id, "shell", { command }, { execute: () => ({ output: { exitCode: null }, content: [{ type: "text", text }], metadata }) });
+	for (const metadata of [{ signal: "SIGTERM" }, { killed: true }, { timeout: 1000 }]) {
+		await call("kata next --agent", metadata);
+		expect((await host.callTool(id, "shell", { command: 'git commit -m "fix z7x2"' }, { execute: () => ({ output: { exitCode: 0 }, content: [{ type: "text", text: "" }] }) })).status).toBe("completed");
+	}
+	await host.callTool(id, "shell", { command: "kata next --agent" }, { execute: () => { throw new Error("OK next issue=z7x2"); } });
+	expect((await host.callTool(id, "shell", { command: 'git commit -m "fix z7x2"' }, { execute: () => ({ output: { exitCode: 0 }, content: [{ type: "text", text: "" }] }) })).status).toBe("completed");
 });

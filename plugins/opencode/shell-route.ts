@@ -1,4 +1,4 @@
-import { delegateCommand, envPrefix, kataCommands, shellOptions } from "./shell";
+import { delegateCommand, inject, kataCommands, shellOptions } from "./shell";
 import { closeEnv } from "./kata-cli";
 import { nodePlatform } from "./node-host";
 import { EXECUTABLE_VARS, NAMESPACE } from "./settings";
@@ -16,11 +16,24 @@ export function install(seam: Seam): void {
 	// A lead's Kata commands: edits go from the end of the command so earlier offsets stay valid.
 	function route(command: string, leadID: string): string {
 		for (const invocation of kataCommands(nodePlatform.path, command, executable, EXECUTABLE_VARS).reverse()) {
-			const prefix = envPrefix({ ...closeEnv(nodePlatform.env, shellOptions(invocation.words).args, NAMESPACE, leadID), ...seam.settings.kataEnv });
-			if (prefix) command = command.slice(0, invocation.executable.start) + prefix + command.slice(invocation.executable.start);
+			const prefix = inject(invocation, { ...closeEnv(nodePlatform.env, shellOptions(invocation.words).args, NAMESPACE, leadID), ...seam.settings.kataEnv });
+			if (prefix.text) command = command.slice(0, prefix.at) + prefix.text + command.slice(prefix.at);
 		}
 		return command;
 	}
+
+	seam.after(async event => {
+		if (event.tool !== "shell") return;
+		const role = await seam.roleOf(event.sessionID);
+		if (role.kind !== "lead") return;
+		// The shell tool reports a command that ran and failed as a completed call whose `output.exitCode` is not 0. A call a signal or the timeout ended has `exitCode: null` and metadata `signal`, `timeout` or `killed`, and its output is partial. A call that threw reaches this hook with an `error` and no `result`, so there is no output to learn from.
+		const result = typeof event.result === "string" ? undefined : event.result;
+		const exitCode = result?.output?.exitCode;
+		const meta = result?.metadata;
+		const stopped = !!meta && (meta.signal != null || !!meta.killed || !!meta.timeout);
+		const failed = stopped || (typeof exitCode === "number" && exitCode !== 0);
+		await role.lead.learn(event.input, typeof event.result === "string" ? event.result : event.result?.content, failed);
+	});
 
 	seam.before(async event => {
 		if (event.tool !== "shell" || typeof event.input?.command !== "string") return;

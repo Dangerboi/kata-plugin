@@ -7,6 +7,11 @@ import { clonePhases, executeTodo, type TodoPhase, type TodoResult } from "./omp
 /** omp's `todo.backend` setting. One settings object serves the whole process, so every host shares it and its listeners. */
 type SettingsListener = (next: string, prev: string) => unknown;
 const settings = { backend: "kata", listeners: new Set<SettingsListener>() };
+let pluginSettings: (cwd: string) => unknown | Promise<unknown> = () => ({});
+export function setPluginSettings(next: typeof pluginSettings) { pluginSettings = next; }
+mock.module("@oh-my-pi/pi-coding-agent/extensibility/plugins", () => ({
+  getPluginSettings: (_name: string, cwd: string) => pluginSettings(cwd),
+}));
 
 /** Sets the backend; the listeners fire only when the value changes. */
 async function setBackend(value: string): Promise<void> {
@@ -30,6 +35,8 @@ mock.module("@oh-my-pi/pi-coding-agent/config/registry", () => ({
 
 export interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   agent?: any;
+  /** Use the real runtime for a test of native execution failures. */
+  execKata?: typeof import("../core/node-host").execKata;
   /** Omitted: the session manager has no session file. */
   sessionFile?: string;
   /** Async-job snapshot; omitted: nothing is running. */
@@ -76,14 +83,25 @@ export const clearTranscriptEnv = () => { for (const key of TRANSCRIPT_ENV) dele
  * session manager over the host's entries (default: `FakeSessionManager`); `extra` is merged into the adapter's api.
  */
 function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => any, extra: Record<string, unknown> = {}) {
-  const host = fakeHost(options), bus = registry();
+  const host = fakeHost(options), bus = registry(), commands = new Map<string, any>();
   const { ctx } = host;
   ctx.sessionManager = makeManager ? makeManager(host.entries) : new FakeSessionManager(options.sid, host.entries, options.header, options.sessionFile);
   ctx.agent = options.agent || { kind: "main", id: `main-${options.sid}` };
   ctx.getAsyncJobSnapshot = () => options.snapshot?.() || { running: [], recent: [] };
   void setBackend("kata");
-  ompKata({ ...host.api, ...extra, pi: { settings }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage } });
-  return { host, bus };
+  const detached: Promise<any>[] = [];
+  const runtime = {
+    execKata: options.execKata ?? ((file: string, args: string[], opts: any) => host.api.exec(file, args, opts)),
+    spawnDetached: (file: string, args: string[], opts: any) => {
+      detached.push(host.api.exec(file, args, opts));
+    },
+  };
+  // omp's pi.exec ignores the env option; the separate runtime port is the path that can carry it.
+  const exec = (file: string, args: string[], { env: _env, ...opts }: any) => host.api.exec(file, args, opts);
+  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), ...extra, exec, pi: { settings }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage } }, runtime);
+  const event = host.event;
+  host.event = async (...args: Parameters<typeof event>) => { const result = await event(...args); await Promise.all(detached.splice(0)); return result; };
+  return { host, bus, commands };
 }
 
 /**
@@ -139,7 +157,7 @@ export function kataViews(show: (ref: string) => Promise<any>) {
  * `contractReady` settles once the adapter's contract read has answered.
  */
 export function ompHost(options: OmpHostOptions) {
-  const { host, bus } = loadAdapter(options);
+  const { host, bus, commands } = loadAdapter(options);
   const { ctx } = host;
   const manager = ctx.sessionManager as FakeSessionManager;
 
@@ -242,6 +260,8 @@ export function ompHost(options: OmpHostOptions) {
   }
 
   const app = { ctx, get sid() { return manager.getSessionId(); }, entries: host.entries, calls: host.calls, notices: host.notices, widgets: host.widgets,
+    /** The commands the adapter registered, by name. */
+    commands,
     contractReady: host.answered("agent-contract-hook"),
     /** Every warning the adapter showed except the backend-off one: a failing or refused mirror shows only here, because the adapter catches a failing `replace` and tells the user. */
     mirrorFailures: () => mirrorFailures(host.notices),

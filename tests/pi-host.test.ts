@@ -61,6 +61,7 @@ test("pi plans close from real Kata evidence with a typed pi parent exactly once
 });
 
 test("pi uses structured prompt sections, preserves other extensions, and caches fallback context", async () => {
+  process.env.KATA_PI_LIVE_INBOX = "0";
   process.env.KATA_INBOX_USER = "pi-builder/lead";
   const app = await host(); await app.event("session_start", { reason: "startup" }); const ref = await app.init();
   await app.event("before_agent_start", { systemPromptOptions: { sections: {} } });
@@ -275,4 +276,11 @@ test("real native adapter starts and ends attention once each on the lead's issu
   await app.event("session_shutdown", { reason: "quit" });
   expect(attentionCalls(app)).toEqual([["start", `pitest#${ref}`], ["end", `pitest#${ref}`]]);
   globalRegistry[nativeKey] = { adapters: new Map(), active: new Map() };
+});
+
+test("pi learns lone issue output", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const call = (command: string) => app.event("tool_call", { toolName: "bash", input: { command } });
+  await app.event("tool_result", { toolName: "bash", input: { command: "kata next --agent" }, content: [{ type: "text", text: "OK next issue=z7x2" }] });
+  expect(await call('git commit -m "fix z7x2"')).toMatchObject({ block: true });
 });

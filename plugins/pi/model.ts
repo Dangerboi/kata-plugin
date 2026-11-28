@@ -36,6 +36,11 @@ export type KataIssue = {
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
 	revision: number; owner?: string; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
 };
+// The teammate an issue carries in its metadata: a string, "" when it has none or holds anything else. Self-contained: a detached end's script embeds its source.
+export function teammateOf(issue: { metadata?: Record<string, unknown> }): string {
+	const teammate = issue.metadata?.teammate;
+	return typeof teammate === "string" ? teammate : "";
+}
 type KataComment = { body: string; teammate?: string };
 export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: KataComment[] };
 
@@ -170,6 +175,17 @@ export const FULL_ID_REF = new RegExp(`(?:^|#)${ID_CHAR}{26}$`, "i");
 export function qualifiedRefs(text: string, projects?: ReadonlySet<string>): string[] {
 	const refs = [...new Set([...text.matchAll(new RegExp(QUALIFIED_REF, "g"))].map(match => match[0]))];
 	return projects ? refs.filter(ref => projects.has(ref.slice(0, ref.lastIndexOf("#")))) : refs;
+}
+
+// Structured single-issue identities and qualified refs printed in output.
+export function outputRefs(text: string): { lines: string[]; refs: string[] } {
+	const lines: string[] = [];
+	for (const row of text.split("\n")) {
+		try { const issue = JSON.parse(row)?.issue; const ref = issue?.qualified_id || issue?.short_id; if (typeof ref === "string" && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) lines.push(ref); } catch { /* not JSON */ }
+		const match = /^OK (?:show|create|next|claim) (?:issue=)?(\S+)/.exec(row.trim());
+		if (match && (QUALIFIED_REF_ONLY.test(match[1]) || SHORT_ID_ONLY.test(match[1]))) lines.push(match[1]);
+	}
+	return { lines, refs: qualifiedRefs(text) };
 }
 
 // The ticket a todo item names: a strict `<project>#<short_id>: <action>` prefix.

@@ -382,3 +382,11 @@ test("a delegate is recorded for the session its spawn began in when the session
 	const [mission] = await missionsWith("found by the switching survey");
 	expect(mission.body).toContain(`session ${a}`);
 }, 30_000);
+
+test("a subagent is refused an identity assignment, with the identity reason", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-identity");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	const asked = await h.agentCall("agent-identity", "Bash", { command: `KATA_AUTHOR=boss kata close ${ref} --done` });
+	expect(asked.deny).toContain("Do not assign KATA_AUTHOR");
+});

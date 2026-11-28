@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import path from "node:path";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { EVIDENCE, eventually, holdKata, holdNext, MESSAGE, quote } from "./kata-fixture";
@@ -151,6 +152,14 @@ test("the contract section is added only when the plugin option asks for it", as
 	await on.start();
 	expect((await on.prompt()).context).toHaveLength(1);
 	expect((await on.prompt()).context).toBeUndefined();
+});
+
+test("contractSource option overrides the environment when contract is enabled", async () => {
+	const option = path.join(cwd, "option-contract.md"), fallback = path.join(cwd, "env-contract.md");
+	const h = host({ options: { kataExecutable: binary, contract: true, contractSource: option }, env: { KATA_CONTRACT_SOURCE: fallback } });
+	await h.start();
+	await h.prompt();
+	expect(h.calls.find((call: any) => call.argv.includes("agent-contract-hook"))?.argv).toContain(option);
 });
 
 test("stop reminds of open tasks three times at most, only after progress and not after a question", async () => {
@@ -476,4 +485,24 @@ test("a delegate's note names no inbox: the Claude path shows a delegate none", 
 	const spawned = await h.spawn({ prompt: "Note without inbox", description: "Noter" }, "agent-noter");
 	expect(spawned.prompt).toContain("Your Kata issue is");
 	expect(spawned.prompt).not.toContain("Your Kata inbox");
+});
+
+
+test("Claude adopts a claim proved by the Bash result", async () => {
+  const h = host(); await h.start();
+  const ref = await issue("Shell claim");
+  const command = `true; kata claim ${ref}`;
+  await h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, async () => {
+    const result = await sh(command);
+    return { isError: result.code !== 0 };
+  });
+  await h.todo({ op: "init", items: ["Shell child"] });
+  expect((await show(ref)).children?.some((child: any) => child.title === "Shell child") ?? false).toBe(true);
+});
+
+test("Claude learns lone stdout issue", async () => {
+  const h = host(); await h.start();
+  const call = (command: string, result: unknown = "ok") => h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, () => ({ result }));
+  await call("kata next --agent", { stdout: "OK next issue=z7x2" });
+  expect((await call('git commit -m "fix z7x2"')).deny).toBeDefined();
 });

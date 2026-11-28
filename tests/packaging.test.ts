@@ -19,7 +19,7 @@ test("host manifests expose only the intended host and declare pi's supplied pee
   expect(json("package.json").keywords).toContain("pi-package");
   expect(pi.keywords).toContain("pi-package");
   // pi supplies these at run time; bundling them would load a second copy.
-  expect(pi.peerDependencies).toMatchObject({ "@earendil-works/pi-coding-agent": "*", typebox: "*" });
+  expect(pi.peerDependencies).toMatchObject({ "@earendil-works/pi-coding-agent": ">=1.2.0", typebox: "*" });
   expect(pi.dependencies).toBeUndefined();
 });
 
@@ -53,6 +53,20 @@ test("the omp package is listed as an omp plugin and has a publish job of its ow
   expect(manifest.publishConfig.access).toBe("public");
   expect(manifest.dependencies).toBeUndefined();
   expect(publishJobs["publish-omp"]).toContain("working-directory: plugins/oh-my-pi");
+});
+
+test("omp settings schema and reference match the resolver", async () => {
+  const { KEYS, REF_GUARD_VALUES } = await import("../plugins/oh-my-pi/settings");
+  const settings = json("plugins/oh-my-pi/package.json").omp.settings;
+  const docs = readFileSync(path.join(root, "docs/reference/oh-my-pi.md"), "utf8");
+  expect(Object.keys(settings).sort()).toEqual(Object.keys(KEYS).sort());
+  for (const [name, key] of Object.entries(KEYS)) {
+    expect(settings[name].default).toBe(key.default);
+    expect(settings[name].env).toBe(key.env);
+    expect(settings[name].type).toBe(name === "refGuard" ? "enum" : typeof key.default);
+    expect(docs).toContain(`| \`${key.env}\` | \`${name}\` | \`${JSON.stringify(key.default)}\` |`);
+  }
+  expect(settings.refGuard.values).toEqual([...REF_GUARD_VALUES]);
 });
 
 test("each plugin's newest changelog release is the version its manifest ships", () => {

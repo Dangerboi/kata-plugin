@@ -208,6 +208,29 @@ test("the contract is injected once even when something already put it in the pr
   expect(prompt.split("<kata_todo>")).toHaveLength(2);
 });
 
+test("a failed contract fetch adds a stub only when the prompt has no contract already", async () => {
+  const dir = repo("contractrepo");
+  expect((await run(["init", "--project", "contractrepo"], dir)).code).toBe(0);
+  const failing = (a: string[]) => a[0] === "agent-contract-hook" ? { code: 1, stdout: "", stderr: "hook broke" } : undefined;
+  const bare = host({ cwd: dir, before: failing });
+  await bare.event("session_start"); await bare.contractReady;
+  const without = await bare.event("before_agent_start", { systemPrompt: ["base"] });
+  expect(without.systemPrompt.join("\n")).toContain("Kata contract is unavailable");
+  const held = host({ cwd: dir, before: failing });
+  await held.event("session_start"); await held.contractReady;
+  const base = ["base\n<kata_contract>\nthe real contract\n</kata_contract>"];
+  const withContract = await held.event("before_agent_start", { systemPrompt: base });
+  expect((withContract?.systemPrompt ?? base).join("\n")).not.toContain("Kata contract is unavailable");
+});
+
+test("an unreachable Kata in a folder without .kata.toml adds no contract stub and no contract warning", async () => {
+  const app = host({ cwd: repo("quietrepo"), before: () => daemonUnavailable() });
+  await app.event("session_start");
+  const result = await app.event("before_agent_start", { systemPrompt: ["base"] });
+  expect((result?.systemPrompt ?? ["base"]).join("\n")).not.toContain("kata_contract");
+  expect(warnings(app).filter(n => String(n[0]).includes("contract"))).toEqual([]);
+});
+
 test("a folder without .kata.toml gets no contract section at all", async () => {
   const app = host({ cwd: repo("nocontractrepo") });
   await app.event("session_start");

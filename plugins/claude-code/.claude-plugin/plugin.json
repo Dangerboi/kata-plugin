@@ -15,7 +15,7 @@
     "refGuard": {
       "type": "boolean",
       "title": "Refuse Kata refs in repository content",
-      "description": "Refuse a write, an edit or a git commit that puts a Kata ref the session knows into the repository: refs resolve only in the local tracker. On unless this is off or KATA_REF_GUARD=off (or 0); either one turns it off.",
+      "description": "Refuse a write, an edit or a Git commit, merge, tag or notes message that puts a Kata ref the session knows into the repository: refs resolve only in the local tracker. On unless this is off or KATA_REF_GUARD=off (or 0); either one turns it off.",
       "default": true
     },
     "contract": {
@@ -23,6 +23,11 @@
       "title": "Kata contract in prompts",
       "description": "Add the Kata contract and the inbox to each prompt from this plugin. Leave off when `kata agent-hook install claude` is set up: it owns both, and with both on the model reads the contract twice.",
       "default": false
+    },
+    "contractSource": {
+      "type": "string",
+      "title": "Kata contract source",
+      "description": "A file whose text replaces the Kata contract. Applies only with `contract` on. A relative path is read from the session folder and must stay inside it; use an absolute path otherwise. Blank: KATA_CONTRACT_SOURCE, else Kata's built-in contract. A file that does not exist gets one warning and the built-in contract."
     },
     "kataExecutable": {
       "type": "string",
