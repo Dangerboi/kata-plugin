@@ -7,7 +7,7 @@ import { createKata, debugTo, type CORE_ENV, isKataCode, refGuardOff, isUnusable
 import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { callRefs, kataCommands, loneCommand, quote, quoteIfNeeded, shellOptions } from "./shell";
-import { CLAIM_EXPIRED, closedTaskStatus, digest, FULL_ID_REF, hasLabel, heldBySession, heldMessage, itemTicket, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, projectOf, proofProblem, QUALIFIED_REF_ONLY, qualifiedRef, SESSION_KEY, SHORT_ID_ONLY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, type Binding, type Change, type KataIssue, type KataShow, type Plan, type Status, type Task, type ToolWording } from "./model";
+import { closedTaskStatus, digest, FULL_ID_REF, hasLabel, heldBySession, heldMessage, itemTicket, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, projectOf, proofProblem, QUALIFIED_REF_ONLY, qualifiedRef, SESSION_KEY, SHORT_ID_ONLY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, type Binding, type Change, type KataIssue, type KataShow, type Plan, type Status, type Task, type ToolWording } from "./model";
 import { diffNativeList, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./todo-list";
 
 // What omp's own todo list holds, as `todo.mirror` takes it.
@@ -204,8 +204,9 @@ const TURN_SETTLE_MS = 15_000;
 // passes on when the handler returns, so `KATA_ATTENTION_HOST` must be set by then. Kata's own pi hook allows 10 s per
 // call; a slower start sets the marker too late for bash, and native children track the issue as before.
 const ATTENTION_START_MS = 10_000;
-// An expiry closer than this is not dropped. Kata's sweep runs every 30 s, so a deadline at least 15 s away when it is read cannot be
-// cleared before the `assign` that follows. A daemon clock more than 15 s ahead of this host reopens that race.
+// An expiry closer than this is not dropped. A claim that has lapsed is cleared at once by Kata's own claim, so the sweep interval adds
+// no slack: the margin only has to cover how fast the `assign` after the read lands. A daemon clock more than 15 s ahead of this host
+// reopens that race.
 const CLAIM_DROP_MARGIN_MS = 15_000;
 
 // What every host's tool description says the same way; each host's description puts the rest in the words of its own tool.
@@ -633,18 +634,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return issue;
 	}
 
-	// An issue the actor holds with an expiry is held for the session: the plugin drops the expiry, so Kata's sweep never takes the claim
-	// back. `assign` takes no `--if-match` and no owner guard, so a claim due within CLAIM_DROP_MARGIN_MS is left to lapse: a claim
-	// further out cannot be cleared between the read and the `assign`, so the plugin cannot take another actor's claim. A parent
-	// skipped this way is recovered by the agent's own `kata claim` of it, through the hook, on hosts that feed it; a ticket, by its
-	// next claim. `assign` writes first: if anything else changed the issue since the read, the call stops after its own write.
-	// No expiry, no write.
+	// An issue the actor has claimed with an expiry is kept for the session: the plugin drops the expiry, so Kata's sweep never takes the claim
+	// back. `assign` takes no `--if-match` and no owner guard, so a claim due within CLAIM_DROP_MARGIN_MS is left to lapse: Kata's own
+	// claim clears a lapsed claim at once, so the sweep interval adds no slack and the margin only has to cover how fast the `assign`
+	// lands. A claim further out cannot be cleared between the read and the `assign`, so the plugin cannot take another actor's claim;
+	// a daemon clock running more than the margin ahead of this host reopens that. A parent skipped this way is recovered by the agent's
+	// own `kata claim` of it, through the hook, on hosts that feed it; a ticket, by its next claim. `assign` writes first: if anything
+	// else changed the issue since the read, the call stops after its own write. No expiry, no write, and no `kata status` for it.
 	async function dropExpiry(job: Job, ref: string, cwd: string, shown?: KataIssue): Promise<KataIssue> {
 		const issue = shown ?? (await kata.show(job, ref, cwd)).issue;
-		const me = await actor(job, cwd, ref);
-		if (issue.status !== "open" || issue.owner !== me || !issue.assignment_expires_on) return issue;
+		if (issue.status !== "open" || !issue.owner || !issue.assignment_expires_on) return issue;
 		// Negated so that a date that does not parse (NaN) is skipped too.
 		if (!(Date.parse(issue.assignment_expires_on) - Date.now() >= CLAIM_DROP_MARGIN_MS)) return issue;
+		const me = await actor(job, cwd, ref);
+		if (issue.owner !== me) return issue;
 		const out: { issue: KataIssue } = JSON.parse(await kata.run(job, ["assign", ref, me], cwd));
 		if (out.issue.status !== "open" || out.issue.owner !== me || out.issue.revision !== issue.revision + 1) {
 			throw new Error(`Kata issue ${ref} changed while its claim was held; no work metadata was written.`);
@@ -978,8 +981,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const owner = saved?.auto && typeof saved.sessionId === "string" && saved.sessionId !== id ? saved.sessionId : id;
 				const auto = !isExplicitParent(choice) && saved?.auto !== false && (marker === true || (saved?.auto === true && marker === undefined)) && issue.metadata?.[keys.session] === owner;
 				setParent({ parent: qualified, workspace, sessionId: owner, auto, label: saved?.label });
-				// An explicit parent is held for the session as `adopt` holds it, though bind does not adopt it.
-				if (isExplicitParent(choice)) await dropExpiry(job, qualified, workspace, issue);
+				// An explicit parent loses its claim expiry for the session, as `adopt` does, though bind does not adopt it. A drop that
+				// fails leaves the claim to Kata's sweep and must not fail the bind.
+				if (isExplicitParent(choice)) await dropExpiry(job, qualified, workspace, issue).catch(logSkip);
 				await load(job, workspace);
 			}
 		}
@@ -2584,10 +2588,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// Counted while it runs: a shutdown leaves this ref's end behind the start.
 		startingRef(session, parent, 1);
 		try {
-			const meta = (await owned(job, parent, plan.workspace)).metadata;
-			const flag = meta?.["work.attention"];
+			const parentIssue = await owned(job, parent, plan.workspace);
+			const flag = parentIssue.metadata?.["work.attention"];
 			// Kata's start clears its own claim-expiry flag, so that state is no flag to leave alone.
-			if (flag === "stuck" || (flag === "needs-human" && meta?.["work.attention_msg"] !== CLAIM_EXPIRED)) return false;
+			if (flag === "stuck" || (flag === "needs-human" && !sweepMarked(parentIssue))) return false;
 			// Recorded first: a start that times out after Kata wrote ok must still be ended.
 			const held = session.attended.get(parent) ?? { cwd: plan.workspace, sessions: new Set<string>() };
 			held.sessions.add(session.id); session.attended.set(parent, held);

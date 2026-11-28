@@ -451,7 +451,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// The issue a settle may write the delegate's attention to: the actor's own, or one the claim-expiry sweep took back (unowned, with
 	// its mark), which is claimed again. An issue a person unassigned, one Kata 0.23's sweep freed without a mark, or one another actor
 	// holds is left alone: its attention is not the delegate's to write, and the settle goes on to clear the delegate keys. The claim
-	// is made only if the issue is still swept when `owned` reads it, so a stale snapshot refuses and the next settle decides again.
+	// is made only while the issue is still unowned when `owned` reads it; the sweep mark itself is checked on the earlier read, so a
+	// stale snapshot may claim an issue that has since lost its mark, and a claim that finds an owner refuses until the next settle.
 	async function claimForSettle(job: Job, ref: string, cwd: string, issue: KataIssue, teammate: string): Promise<KataIssue | undefined> {
 		if (issue.metadata?.teammate !== teammate) return undefined;
 		const isSwept = swept(issue);

@@ -3,7 +3,7 @@ import { createKataCore } from "../core/kata-core";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { teammateFor, type DelegateEvent } from "../core/delegates";
-import { swept, TODO_WORDING, type ToolWording } from "../core/model";
+import { TODO_WORDING, type ToolWording } from "../core/model";
 import { eventually, EVIDENCE, holdKata, holdNext, MESSAGE, memoryDelegateStore, planParent, realKata, unique } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
 
@@ -553,7 +553,7 @@ test("a delegate's idle rollback does not undo a person's deliberate unassign, a
   // The delegate's teammate and status do not stay behind: the lead starts the item again.
   expect(view.issue.metadata.teammate).toBe(LEAD);
   expect(view.issue.metadata["todo.status"]).toEqual(before.issue.metadata["todo.status"]);
-  expect(swept(view.issue)).toBe(false);
+  expect(view.issue.metadata["work.attention_msg"]).toBeUndefined();
   expect(a.core.session.owes()).toBe(false);
   const again = await a.core.todo.apply(a.ctx, "start", { task: "Build the zeta widget" }, NO_JOB);
   expect(again.isError, again.content[0].text).toBeUndefined();

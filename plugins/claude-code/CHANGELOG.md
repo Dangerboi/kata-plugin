@@ -37,7 +37,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - The `todo` tool's description, the `evidence` parameter, the refusal for a `done` without proof and a delegate's assignment say `pr:<url>` is evidence only for a merged PR.
   - For an open PR the agent keeps the task open (or blocks it) and runs `kata meta set <ref> work.pr_url <url>` itself; the bookkeeping rule no longer reads as forbidding that write.
 - The `todo` tool's description says which claims the plugin holds.
-  - The plugin drops the TTL of a ticket when its item starts and of the plan parent when it adopts it, if the session holds it; a `kata claim` the agent runs on either drops it again. A parent named through an init `ref` or `KATA_REF` that nobody owns stays unowned until the agent runs `kata claim <ref>`, which also recovers a parent whose claim expired.
+  - The plugin drops the TTL of a ticket when its item starts and of the plan parent when it adopts it, if the session holds it. A `kata claim` the agent runs on either drops it again.
+  - A parent named through an init `ref` or `KATA_REF` that nobody owns stays unowned until the agent runs `kata claim <ref>`, which also recovers a parent whose claim expired.
 
 #### Delegates
 
@@ -73,7 +74,9 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A `kata claim` before a heredoc that never ends is not adopted.
 - A claim with a TTL (`kata claim --ttl`) on an issue the session holds no longer expires under it.
   - The plugin removes the TTL when it adopts the plan parent (`kata claim`, `KATA_REF` or an init ref), starts an item on a ticket, or assigns a delegate to an issue the lead already owns. An issue without a TTL gets no extra write.
-  - It leaves a claim due within 15 s to lapse, so it never takes a claim the expiry sweep is about to clear; a daemon clock more than 15 s ahead of the host reopens that race. A parent skipped this way is recovered by the agent's own `kata claim` of it. If anything else changed the issue since it read it, it stops after its own write.
+  - It leaves a claim due within 15 s to lapse, so it never takes a claim the expiry sweep is about to clear. A daemon clock more than 15 s ahead of the host reopens that race.
+  - A parent skipped this way is recovered by the agent's own `kata claim` of it.
+  - If anything else changed the issue since it read it, the plugin stops after its own write.
   - A `kata claim --ttl` the agent runs on the plan parent (the `KATA_REF` one too) or on a ticket in the plan loses its TTL again.
   - A claim the sweep already took back leaves the issue `needs-human` with "claim expired without hand-off". When the plugin claims it again or the agent runs `kata claim` on it, it sets `ok` and removes that message, as Kata's own attention start does.
 
