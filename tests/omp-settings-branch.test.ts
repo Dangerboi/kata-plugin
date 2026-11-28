@@ -27,7 +27,8 @@ for (const [initial, next] of [[false, true], [true, false]] as const) test(`bra
   expect(delivered).toBe(next);
   if (next) expect(sent.some(text => text.includes("already-present"))).toBe(false);
   else {
-    const section = ((await app.event("before_agent_start", { systemPrompt: ["base"] }))?.systemPrompt ?? []).join("\n");
+    const prompt = await app.event("before_agent_start", { systemPrompt: ["base"] });
+    const section = [...(prompt?.systemPrompt ?? []), prompt?.message?.content ?? ""].join("\n");
     expect(section).toContain("branch-message");
   }
 });

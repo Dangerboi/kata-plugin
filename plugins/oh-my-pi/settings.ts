@@ -23,6 +23,7 @@ export const KEYS = {
 	defaultProject: { env: "KATA_DEFAULT_PROJECT", default: "", parse: text },
 	liveInbox: { env: "KATA_OMP_LIVE_INBOX", default: true, parse: boolean },
 	refGuard: { env: "KATA_REF_GUARD", default: "block", parse: refGuard },
+	contractSource: { env: "KATA_CONTRACT_SOURCE", default: "", parse: text },
 } as const;
 export type StoredSettings = Record<string, unknown>;
 export async function loadPluginSettings(cwd: string): Promise<StoredSettings> {
@@ -36,10 +37,11 @@ export function resolveSettings(stored: StoredSettings, env: Record<string, stri
 	function fallback<T>(key: { default: T; parse: Parser<T> }, name: string): T {
 		return key.parse(stored[name]) ?? key.default;
 	}
-	const project = fallback(KEYS.defaultProject, "defaultProject"), guard = fallback(KEYS.refGuard, "refGuard"), live = fallback(KEYS.liveInbox, "liveInbox");
+	const project = fallback(KEYS.defaultProject, "defaultProject"), guard = fallback(KEYS.refGuard, "refGuard"), live = fallback(KEYS.liveInbox, "liveInbox"), source = fallback(KEYS.contractSource, "contractSource");
 	return {
 		get liveInbox() { return KEYS.liveInbox.parse(env[KEYS.liveInbox.env]) ?? live; },
 		env: (name: string) => name === KEYS.defaultProject.env ? KEYS.defaultProject.parse(env[name]) ?? project
-			: name === KEYS.refGuard.env ? KEYS.refGuard.parse(env[name]) ?? guard : undefined,
+			: name === KEYS.refGuard.env ? KEYS.refGuard.parse(env[name]) ?? guard
+			: name === KEYS.contractSource.env ? KEYS.contractSource.parse(env[name]) ?? source : undefined,
 	};
 }

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { realKata } from "./kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
@@ -7,7 +7,7 @@ import { loadPluginSettings, resolveSettings } from "../plugins/oh-my-pi/setting
 
 const store = realKata({ prefix: "omp-settings", author: "actor-a", project: "omptest" });
 const { cwd, run } = store;
-afterEach(() => { setPluginSettings(() => ({})); delete process.env.KATA_REF_GUARD; });
+afterEach(() => { setPluginSettings(() => ({})); delete process.env.KATA_REF_GUARD; delete process.env.KATA_CONTRACT_SOURCE; });
 
 test("a padded legacy guard variable overrides a stored block setting", async () => {
   setPluginSettings(() => ({ refGuard: "block" }));
@@ -102,4 +102,37 @@ test("stored default project collects plans from an unregistered folder", async 
   const found = await store.kata(["list", "--project", "omptest", "--status", "all", "--json"]);
   expect(found.issues.some((issue: any) => issue.title === "Stored project item")).toBe(true);
   await app.event("session_shutdown");
+});
+
+test("contractSource is a plugin setting the contract and /kata status follow, and the variable wins", async () => {
+  writeFileSync(path.join(cwd, "stored-contract.md"), "Contract text from the stored setting");
+  writeFileSync(path.join(cwd, "env-contract.md"), "Contract text from the variable");
+  setPluginSettings(() => ({ contractSource: "stored-contract.md" }));
+  const section = async (sid: string) => {
+    const app = ompHost({ cwd, run: args => run(args), sid });
+    app.ctx.ui.setStatus = () => {};
+    await app.event("session_start");
+    await app.contractReady;
+    const prompt = (await app.event("before_agent_start", { systemPrompt: ["base"] })).systemPrompt.join("\n");
+    await app.commands.get("kata").handler("", app.ctx);
+    const status = app.notices.filter((notice: any[]) => notice[1] === "info").map((notice: any[]) => String(notice[0])).at(-1)!;
+    return { prompt, status };
+  };
+  const stored = await section("settings-contract-stored");
+  expect(stored.prompt).toContain("Contract text from the stored setting");
+  expect(stored.status).toContain("contract   ");
+  expect(stored.status).toContain("from stored-contract.md");
+  expect(stored.status).toContain("contract source stored-contract.md");
+  process.env.KATA_CONTRACT_SOURCE = "env-contract.md";
+  const env = await section("settings-contract-env");
+  expect(env.prompt).toContain("Contract text from the variable");
+  expect(env.prompt).not.toContain("Contract text from the stored setting");
+  expect(env.status).toContain("contract source env-contract.md");
+});
+
+test("contractSource resolves as variable, then setting, then nothing", () => {
+  expect(resolveSettings({ contractSource: "stored.md" }, {}).env("KATA_CONTRACT_SOURCE")).toBe("stored.md");
+  expect(resolveSettings({ contractSource: "stored.md" }, { KATA_CONTRACT_SOURCE: "env.md" }).env("KATA_CONTRACT_SOURCE")).toBe("env.md");
+  expect(resolveSettings({}, {}).env("KATA_CONTRACT_SOURCE")).toBe("");
+  expect(resolveSettings({ contractSource: 7 }, {}).env("KATA_CONTRACT_SOURCE")).toBe("");
 });

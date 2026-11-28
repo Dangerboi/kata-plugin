@@ -15,12 +15,12 @@ Session start exports `KATA_CLOSE_TRANSCRIPT_ENABLED=true` (unless already set),
 | `KATA_INBOX_POLL_SECONDS` | | `15` | Seconds between inbox checks on tool results ([below](#inbox-on-tool-results)); `0` checks on every result. A value that is not a number of zero or more is ignored. |
 | `KATA_CLOSE_TRANSCRIPT_ENABLED` | | | `false` in the environment that launches omp stops closes recording the session; unset, session start sets `true`. |
 | `KATA_REF_GUARD` | `refGuard` | `"block"` | `off` (or `0`) stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)); `block` keeps it. |
-| `KATA_CONTRACT_SOURCE` | | | A file whose text replaces the Kata contract ([below](#hooks)). A relative path is read from the session folder and must stay inside it; use an absolute path otherwise. Unset: Kata's built-in contract. |
+| `KATA_CONTRACT_SOURCE` | `contractSource` | `""` | A file whose text replaces the Kata contract ([below](#hooks)). A relative path is read from the session folder and must stay inside it; use an absolute path otherwise. Empty: Kata's built-in contract. |
 | `KATA_OMP_DEBUG` | | | Optional append-only diagnostic log. |
 
 ## Settings
 
-`defaultProject`, `liveInbox` and `refGuard` are also omp plugin settings of the package `@dangerboi/kata-omp`, the key for an npm install and a marketplace install alike (`omp plugin config set kata …` finds no plugin). `omp plugin config list @dangerboi/kata-omp` shows them with their defaults and variables, and omp's plugins panel edits them.
+`defaultProject`, `liveInbox`, `contractSource` and `refGuard` are also omp plugin settings of the package `@dangerboi/kata-omp`, the key for an npm install and a marketplace install alike (`omp plugin config set kata …` finds no plugin). `omp plugin config list @dangerboi/kata-omp` shows them with their defaults and variables, and omp's plugins panel edits them.
 
 ```sh
 omp plugin config set @dangerboi/kata-omp defaultProject inbox
