@@ -6,10 +6,25 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ### Changed
 
+#### Requirements
+
+- Tested with Kata 0.24.0. The minimum stays 0.23.0.
+  - Kata 0.24.0 upgrades its SQLite schemas 51 through 55 in place, and older binaries cannot open schema 54. Back up `~/.kata` first if you may need to go back to an older Kata.
+  - A 0.23 `kata` refuses a 0.24 daemon. Remove stale `kata` binaries from your `PATH`, and update an `executable` setting (or `KATA_OPENCODE_EXECUTABLE`) that points at an old copy.
+  - Restart the Kata daemon after upgrading.
+
+#### Plans
+
+- The `todowrite` description, its `evidence` field and a delegate's assignment say `pr:<url>` is evidence only for a merged PR.
+  - For an open PR the agent keeps the item `in_progress` with a `blocker` and runs `kata meta set <ref> work.pr_url <url>` itself; the bookkeeping rule no longer reads as forbidding that write.
+- The `todowrite` description says which claims the plugin holds.
+  - The plugin drops the TTL of a ticket when its item starts and of the plan parent when it adopts it, if the session holds it. A parent named through the first call's `ref` or `KATA_REF` that nobody owns stays unowned.
+
 #### Delegates
 
 - The `todowrite` tool's description tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for delegates to claim. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
   - It says the plugin claims and assigns the issue and a delegate never runs `kata claim`.
+- A delegate's prompt tells it to write its closing report as a quoted heredoc (`kata comment <ref> --body-stdin <<'EOF'`), so an apostrophe, backtick or `$` in the text stays literal in the comment.
 
 #### Repository content
 
@@ -26,9 +41,21 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so a delegate's `kata` call in `shell` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
 - The shell reader keeps arithmetic, redirections and nested substitutions in one command, so a `kata` call in them is found or ignored correctly. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
   - It keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions, and a newline ends the command before it after a closing `)` or backtick.
+- A claim with a TTL (`kata claim --ttl`) on an issue the session holds no longer expires under it.
+  - The plugin removes the TTL when it adopts the plan parent (`KATA_REF` or the first call's `ref`), starts an item on a ticket, or assigns a delegate to an issue the lead already owns. An issue without a TTL gets no extra write.
+  - The plugin leaves a claim due within 15 s to lapse, so the `assign` that drops the TTL has time to land. That holds while the daemon clock is no more than 15 s ahead of the host.
+  - If anything else changed the issue since the plugin read it, it stops after its own write.
+  - A claim the sweep already took back leaves the issue `needs-human` with "claim expired without hand-off". When the plugin claims it again, it sets `ok` and removes that message, as Kata's own attention start does.
 
 #### Delegates
 
+- A delegate's rollback no longer stalls when the issue's saved `work.attention` is a value Kata 0.24 refuses (one an older Kata stored, such as `waiting`).
+  - It restores the attention as unset and goes on with the task status, teammate, unassign and delegate keys. Only `ok`, `needs-human` and `stuck` are restored as saved.
+- A delegate whose claim the expiry sweep took back (unowned, `needs-human` with the sweep's message) settles: its rollback or hand back claims the issue again first.
+  - The rollback puts back the task status and teammate whenever the teammate is still the delegate's, and drops only the actor's own claim.
+  - An issue a person unassigned, one Kata 0.23 freed without that mark, or one another actor holds is left alone: the settle skips the delegate's attention writes and clears the delegate's keys.
+- A delegate's assignment clears the sweep's "claim expired without hand-off" message along with `needs-human`, and its rollback puts the message back.
+  - A restore point saved by an earlier version holds no message, and the rollback leaves the issue's message as it is.
 - A `kata` command after a `<<-` heredoc whose closing line is indented with tabs, as Kata's comment example writes it, is read again instead of being dropped with the rest of the command, so a delegate's `kata close` after such a comment gets its teammate.
   - The reference guard checks a `git commit -F - <<-EOF` message written that way.
 - A `kata` call inside a command substitution in a double-quoted string, such as `echo "$t: $(kata show $t)"` or `REF="$(kata create …)"`, is read like one outside quotes: a `subagent` delegate's `shell` call there gets its teammate and close transcript, and `--as` or an identity assignment there is refused.

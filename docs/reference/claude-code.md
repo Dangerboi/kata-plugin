@@ -4,7 +4,7 @@ Plugin: `kata-cc` in the `kata-plugin` marketplace; entry: `plugins/claude-code`
 
 The plugin name shows wherever Claude Code names the source of a mod: a message the mod sends into the session (a live inbox request) is framed as "The kata-cc plugin sent a message", and its settings are listed under `kata-cc`.
 
-The mod replaces Claude Code's task tools with one Kata-backed `todo` tool, adds the plan to each prompt, gives each delegate (an `Agent` subagent, a Workflow agent or a teammate) its assignment from the plan ([Delegates](#delegates)), rewrites Kata commands in `Bash` ([Shell](#shell)), follows the session inbox live, and draws the plan in the terminal UI ([Display](#display)). It does not inject the Kata contract or session attention by default: `kata agent-hook install claude` supplies them (see [Use with Kata agent hooks](../how-to/use-with-kata-agent-hooks.md#claude-code)).
+The mod replaces Claude Code's task tools with one Kata-backed `todo` tool, adds the plan to each prompt, gives each delegate (an `Agent` subagent, a Workflow agent or a teammate) its assignment from the plan ([Delegates](#delegates)), rewrites Kata commands in `Bash` ([Shell](#shell)), follows the session inbox live, and draws the plan in the terminal UI ([Display](#display)). It does not inject the Kata contract or session attention by default: `kata agent-hook install claude --attention` supplies them; on Kata 0.24.0 or later `kata agent setup claude` installs the same hooks and prints a readiness report, and `kata doctor` checks them (it supports only `claude` and `codex`). See [Use with Kata agent hooks](../how-to/use-with-kata-agent-hooks.md#claude-code).
 
 ## Settings
 
@@ -29,7 +29,7 @@ The mod removes `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate` and `TodoWrite
 
 Each prompt carries the plan as hidden context after the user's text. A section the model already holds is not sent again until it changes or the conversation is compacted.
 
-Every close records the lead's session ([Record agent sessions on closes](../how-to/record-session-transcripts.md)): `KATA_TRANSCRIPT_AGENT=claude` and the lead's session id, plus `KATA_CLOSE_TRANSCRIPT_ENABLED=true` unless Claude Code's environment sets it. A close the plugin makes, a delegate's `todo` close included, carries them in that call's environment; a `kata close` the lead or a delegate runs in `Bash` carries them as variables the rewrite sets for that command ([Shell](#shell)). A delegate has no session of its own: its transcript is part of the lead's, so its closes record the lead's session. `KATA_CLOSE_TRANSCRIPT_ENABLED=false` in Claude Code's environment stops it.
+Every close records the lead's session ([Record agent sessions on closes](../how-to/record-session-transcripts.md)): `KATA_TRANSCRIPT_AGENT=claude` and the lead's session id, plus `KATA_CLOSE_TRANSCRIPT_ENABLED=true` unless Claude Code's environment sets it (an empty value included). A close the plugin makes, a delegate's `todo` close included, carries them in that call's environment; a `kata close` the lead or a delegate runs in `Bash` carries them as variables the rewrite sets for that command ([Shell](#shell)). A delegate has no session of its own: its transcript is part of the lead's, so its closes record the lead's session. `KATA_CLOSE_TRANSCRIPT_ENABLED=false` in Claude Code's environment stops it, and an empty value lets Kata's config decide.
 
 ## Delegates
 
@@ -49,7 +49,7 @@ A fork no tool call starts (`/btw`, `/fork`) is no delegation and runs as it is.
 
 ## Shell
 
-A `kata close` in a `Bash` call, the lead's or a delegate's, is rewritten to set `KATA_TRANSCRIPT_AGENT='claude'`, `KATA_TRANSCRIPT_SESSION_ID='<lead session id>'` and `KATA_CLOSE_TRANSCRIPT_ENABLED` (as Claude Code's environment sets it, else `'true'`) for that command, unless the command already sets those values.
+A `kata close` in a `Bash` call, the lead's or a delegate's, is rewritten to set `KATA_TRANSCRIPT_AGENT='claude'`, `KATA_TRANSCRIPT_SESSION_ID='<lead session id>'` and `KATA_CLOSE_TRANSCRIPT_ENABLED` (as Claude Code's environment sets it, an empty value included, else `'true'`) for that command, unless the command already sets those values.
 
 A delegate assigned an issue, and any delegate the mod can name, also runs `kata` commands in `Bash` under its own teammate: the command is rewritten to add `--teammate <teammate>` (an earlier one is replaced), and `--workspace` and `--project` of the assignment unless the command sets them. A delegate's `--as` and any assignment of `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` is refused. Only commands in command position are touched, and rewriting is lexical, not a sandbox.
 

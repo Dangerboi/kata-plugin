@@ -17,6 +17,8 @@ test("plan updates leave the system prompt stable and are delivered from committ
   expect(first.message.attribution).toBe("agent");
   expect(first.systemPrompt.join("\n")).not.toContain("Current plan");
   expect(first.systemPrompt.join("\n")).toContain("Your todo list is mirrored into Kata");
+  expect(first.systemPrompt.join("\n")).toContain("`kata comment <ref> --body-stdin <<'EOF'`");
+  expect(first.systemPrompt.join("\n")).not.toContain("--body '");
   // A discarded hook result must not count as delivered.
   expect((await prompt(app)).message).toEqual(first.message);
   commit(app, first);
@@ -248,4 +250,16 @@ test("a per-prompt inbox read in a schema this plugin cannot read changes nothin
     await prompt(app);
     expect((await prompt(app))?.message?.content).toContain("schema-request-7731");
   } finally { await app.event("session_shutdown"); delete process.env.KATA_INBOX_USER; delete process.env.KATA_OMP_LIVE_INBOX; }
+});
+
+const PR_URL = "kata meta set <ref> work.pr_url <url>";
+
+test("omp's system prompt carries the merged-only rule, the work.pr_url instruction and the claims the plugin holds", async () => {
+  const app = host(); await app.event("session_start"); await app.contractReady;
+  await app.init(["Open a PR"]);
+  const text = (await prompt(app)).systemPrompt.join("\n");
+  expect(text).toContain("A PR that is not merged yet is not evidence");
+  expect(text).toContain(PR_URL);
+  expect(text).toContain("drops the TTL of a ticket when its item starts and of the plan parent when it adopts it");
+  expect(text).toContain("A parent named through `/todo ref` or KATA_REF that nobody owns stays unowned until you run `kata claim <ref>`");
 });

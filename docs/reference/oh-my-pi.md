@@ -13,7 +13,7 @@ Session start exports `KATA_CLOSE_TRANSCRIPT_ENABLED=true` (unless already set),
 | `KATA_INBOX_USER` | | | The session's inbox address, `<actor>/<name>`. A bare `<actor>` is a personal inbox: the session reads none and says so once. Only requests from the session's own actor are shown. When this is a session address, each delegate reads `<actor>/<teammate>`, built from the lead's actor. |
 | `KATA_OMP_LIVE_INBOX` | `liveInbox` | `true` | Off turns off live delivery of inbox requests to the main session and keeps the per-turn read. tern-kata sets `0` for the agents it starts, because it delivers there itself; the variable beats a stored `true`. |
 | `KATA_INBOX_POLL_SECONDS` | | `15` | Seconds between inbox checks on tool results ([below](#inbox-on-tool-results)); `0` checks on every result. A value that is not a number of zero or more is ignored. |
-| `KATA_CLOSE_TRANSCRIPT_ENABLED` | | | `false` in the environment that launches omp stops closes recording the session; unset, session start sets `true`. |
+| `KATA_CLOSE_TRANSCRIPT_ENABLED` | | | `false` in the environment that launches omp stops closes recording the session; empty lets Kata's config decide; unset, session start sets `true`, which overrides the config. |
 | `KATA_REF_GUARD` | `refGuard` | `"block"` | `off` (or `0`) stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)); `block` keeps it. |
 | `KATA_CONTRACT_SOURCE` | `contractSource` | `""` | A file whose text replaces the Kata contract ([below](#hooks)). A relative path is read from the session folder and must stay inside it, and a path starting with `~/` from the home folder; use an absolute path otherwise. Empty: Kata's built-in contract. |
 | `KATA_OMP_DEBUG` | | | Optional append-only diagnostic log. |
@@ -53,7 +53,8 @@ Select the backend under `/settings` → Tools → Todos → Todo Backend, or se
 
 **Guard.** Before omp runs an `init`, `start`, `done`, `drop` or `rm`, the plugin reads Kata and refuses a call Kata's rules forbid; the model gets the reason as the tool's error.
 
-- `done` on a task whose issue is still open is refused. The reason names the issue's ref and the command: `kata close <ref> --done --message '<40+ characters>' --test '<command>'` (or `--commit`, `--pr`, `--reviewed-paths`). The agent closes the issue in its shell, then calls `done` again, so the evidence and message go on Kata's close, not on `todo`.
+- `done` on a task whose issue is still open is refused. The reason names the issue's ref and the command: `kata close <ref> --done --message '<40+ characters>' --test '<command>'` (or `--commit`, `--reviewed`, or `--pr` for a merged PR only). The agent closes the issue in its shell, then calls `done` again, so the evidence and message go on Kata's close, not on `todo`.
+- `--pr` and `pr:<url>` are for a merged PR only. For an open PR the todo rules tell the agent to leave the task and its issue open and to run `kata meta set <ref> work.pr_url <url>` itself.
 - `done` on a delegated task is refused: its delegate closes it.
 - `init` whose list leaves out open tasks is refused and lists them, also an empty list (`list: []`) and an `init` with `op` left out. For tasks omp's list held, drop them first (`todo drop`, which closes them as wontfix) in an earlier call, then `init`. For tasks omp never held (an open child of an adopted parent, of `KATA_REF` or of a claimed ticket), keep them in the list, or `append` them and then drop them.
 - Any op on a task another lead session holds is refused, telling the model to ask the user, who runs `/todo takeover <task>` (see [closing rules](closing-rules.md)).

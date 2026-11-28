@@ -2,6 +2,8 @@
 
 Kata's native hooks (Claude Code uses them directly: `kata agent-hook install claude --attention`, also with the Claude Code plugin) provide contract/inbox context and optional session attention. This repository adds delegated issue tracking or todo plans. These plugins require Kata 0.23.0.
 
+Kata 0.24.0 adds `kata agent setup`, which installs hooks and ends with a readiness report; `kata doctor` checks them too. It supports only `claude` and `codex`: for any other name, such as `opencode` or `pi`, it installs nothing, reports the hooks as unknown and exits 1. Use `kata agent-hook install` for those hosts. `kata agent setup --check` reports readiness without installing.
+
 ## Pi
 
 ```sh
@@ -30,4 +32,4 @@ Run it once for the contract, the inbox and session attention. The OpenCode plug
 kata agent-hook install claude --attention
 ```
 
-Run it once for the contract, the inbox and session attention. The Claude Code plugin (`kata-cc`) does not add them by default: its `contract` option is off, and the plugin sends only the plan section, so nothing needs configuring on the plugin side. Turn `contract` on only when you do not install Kata's hook; with both, the model reads the contract twice. The plugin's live inbox follower is separate from the hook; `KATA_CLAUDE_LIVE_INBOX=0` turns it off and leaves delivery to the hook ([reference](../reference/claude-code.md#live-inbox)).
+Run it once for the contract, the inbox and session attention. On Kata 0.24.0 or later, `kata agent setup claude` installs the same three hooks at user scope (the contract on session start, attention on start and end; checked against a throwaway `HOME`, where it wrote the same `~/.claude/settings.json` as the command above) and prints the readiness report; it does nothing when the hooks are already ready. It has no `--attention`, `--local` or `--contract-only` options, so use `kata agent-hook install claude --attention`, which stays valid, for those. The Claude Code plugin (`kata-cc`) does not add them by default: its `contract` option is off, and the plugin sends only the plan section, so nothing needs configuring on the plugin side. Turn `contract` on only when you do not install Kata's hook; with both, the model reads the contract twice. The plugin's live inbox follower is separate from the hook; `KATA_CLAUDE_LIVE_INBOX=0` turns it off and leaves delivery to the hook ([reference](../reference/claude-code.md#live-inbox)).

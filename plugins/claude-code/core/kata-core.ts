@@ -7,7 +7,7 @@ import { createKata, debugTo, type CORE_ENV, isKataCode, refGuardOff, isUnusable
 import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { callRefs, kataCommands, loneCommand, quote, quoteIfNeeded, shellOptions } from "./shell";
-import { closedTaskStatus, digest, FULL_ID_REF, hasLabel, heldBySession, heldMessage, itemTicket, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, projectOf, proofProblem, QUALIFIED_REF_ONLY, qualifiedRef, SESSION_KEY, SHORT_ID_ONLY, sessionParentKeys, slug, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, type Binding, type Change, type KataIssue, type KataShow, type Plan, type Status, type Task, type ToolWording } from "./model";
+import { closedTaskStatus, digest, FULL_ID_REF, hasLabel, heldBySession, heldMessage, itemTicket, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, projectOf, proofProblem, QUALIFIED_REF_ONLY, qualifiedRef, SESSION_KEY, SHORT_ID_ONLY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, type Binding, type Change, type KataIssue, type KataShow, type Plan, type Status, type Task, type ToolWording } from "./model";
 import { diffNativeList, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./todo-list";
 
 // What omp's own todo list holds, as `todo.mirror` takes it.
@@ -204,18 +204,26 @@ const TURN_SETTLE_MS = 15_000;
 // passes on when the handler returns, so `KATA_ATTENTION_HOST` must be set by then. Kata's own pi hook allows 10 s per
 // call; a slower start sets the marker too late for bash, and native children track the issue as before.
 const ATTENTION_START_MS = 10_000;
+// An expiry closer than this is not dropped. `assign` has no owner guard, so a claim that lapses and is taken by another actor before
+// it lands would be overwritten. The margin is checked right before the `assign`, so it covers only how fast that call lands, provided
+// the daemon clock is no more than 15 s ahead of this host.
+const CLAIM_DROP_MARGIN_MS = 15_000;
 
 // What every host's tool description says the same way; each host's description puts the rest in the words of its own tool.
 // The functions take the host's words: what an item is called in a plan, what a spawn's text and an item's text are called,
 // and how a call is repeated.
 export const RULES = {
 	summary: "Track multi-step work as a todo list stored in Kata.",
-	evidence: "commit:<sha>, test:<cmd>, pr:<url>, reviewed-paths:<path>",
+	evidence: "commit:<sha>, test:<cmd>, pr:<url> (a merged PR only), reviewed-paths:<path>",
 	ticketItem: "An item that works an existing ticket starts with its qualified ref: `<project>#<short_id>: <action>`",
 	ticketError: "A ref that does not resolve, or a closed ticket, is an error.",
+	// `named`: how the host's agent can name the plan parent (a `ref`, KATA_REF, `/todo ref`). `claimSeen`: the host feeds the agent's own `kata claim` to the plugin.
+	heldClaims: (named: string, claimSeen: boolean) => `The plugin drops the TTL of a ticket when its item starts and of the plan parent when it adopts it${claimSeen ? " (a `kata claim` you run on either drops it again)" : ""}, if this session holds it. A parent named through ${named} that nobody owns stays unowned${claimSeen ? " until you run `kata claim <ref>`, which also recovers a parent whose claim expired" : ""}.`,
 	search: 'search first: kata search "<terms>" --agent',
 	delegate: "Delegate by putting the work in the plan, not by creating child issues yourself (`kata create`) for delegates to claim. The plugin claims and assigns the issue; a delegate never runs `kata claim`.",
-	bookkeeping: (item: string) => `Do not run \`kata claim\`, \`kata meta set ... work.attention\` or \`kata close\` for them yourself, and never add such bookkeeping as ${item}.`,
+	bookkeeping: (item: string) => `Do not run \`kata claim\`, \`kata meta set ... work.attention\` or \`kata close\` for them yourself, and never add such bookkeeping as ${item}. Recording an open PR with \`kata meta set <ref> work.pr_url <url>\` is yours to do.`,
+	// `hold` is what the host's agent does with the work while its PR is open.
+	openPr: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, and run \`kata meta set <ref> work.pr_url <url>\` yourself to record it.`,
 	named: (text: string, title: string) => `only when its ${text} names that item: its exact ${title} in quotes, its ref, or for a ticket item its ticket's ref. Naming a ticket outside the plan by qualified ref binds it to that ticket.`,
 	untracked: "gets no issue to work, the plugin records its run and report as a closed child issue of the plan parent",
 	ownClose: (text: string) => `that issue itself, with its own evidence, once its work is verified, unless its ${text} says to leave the issue open`,
@@ -238,7 +246,7 @@ export const TODO_PARAMS = {
 	replace: "init: replace a plan that still has open tasks (they close as wontfix); without it init refuses",
 	takeover: "start/done/drop/rm/block/unblock: take over the named tasks from another session that started them and crashed or was killed (a session that ends normally releases its tasks); recorded on each issue",
 	message: `done: what changed and how it was verified (${PROOF_MIN}+ characters); drop/rm: reason; init without ref: title for the automatic parent`,
-	evidence: `required for done: ${RULES.evidence}`,
+	evidence: `required for done: ${RULES.evidence}. ${RULES.openPr("block the task instead of marking it done")}`,
 };
 
 export const DESCRIPTION = `${RULES.summary} Tasks are identified by verbatim content (or Kata ref), NEVER generated IDs. Unique, stable task/phase names; lost text: view, NEVER guess.
@@ -250,7 +258,8 @@ NEVER call todo alone: init with first work; done/start with next action.
 Kata specifics:
 - ${RULES.ticketItem} (for example \`myproj#a1b2: write the smoke script\`). It creates no issue: start claims the ticket and marks it in progress, done comments on it, and the last item of a ticket to be done closes it with that item's evidence (a ticket with open children stays open and gets a comment), drop/rm only comment and never close it. ${RULES.ticketError} Only that prefix names a ticket; a bare id is text. A plan whose items all name tickets creates no parent issue.
 - Every other task is a Kata child issue of one parent issue. On init pass \`ref\` with the Kata issue this plan serves (${RULES.search}); an explicit KATA_REF or a delegate's assignment must match it. Without a ref, use that issue, the session's existing parent, or a new parent titled by \`message\`.
-- done closes the issue (an item naming a ticket: see above). Kata requires \`evidence\` (${RULES.evidence}) and a \`message\` of ${PROOF_MIN}+ characters saying what changed and how it was verified. Unverified work: block it instead.
+- ${RULES.heldClaims("an init `ref` or KATA_REF", true)}
+- done closes the issue (an item naming a ticket: see above). Kata requires \`evidence\` (${RULES.evidence}) and a \`message\` of ${PROOF_MIN}+ characters saying what changed and how it was verified. Unverified work: block it instead. ${RULES.openPr("block the task instead of marking it done")}
 - The tool does the Kata bookkeeping for its tasks and ticket items: it claims them, sets \`work.attention\` (block: stuck with the reason; start/unblock: ok) and closes them on done. ${RULES.bookkeeping("a plan item")}
 - ${RULES.delegate} A delegate (a pi started from this session, or a Claude Code \`Agent\`) is bound to a plan item ${RULES.named("task text", "title")} A delegate whose text names neither is untracked: it ${RULES.untracked}, and you finish the item yourself with done. A bound delegate is told to close ${RULES.ownClose("task text")}. That close is expected: the item then shows done without your \`done\`, and a later \`done\` on it changes nothing. To close it yourself after your own checks, write "leave the Kata issue open" in the delegate's task text. A delegate that exits with its issue still open hands it back to you, labeled \`needs-review\`.
 - init whose new list leaves out open tasks changes nothing and returns an error listing the missing ones; pass \`replace: true\` only to deliberately drop them (they close as wontfix).
@@ -259,22 +268,24 @@ Kata specifics:
 - drop and rm close those tasks as wontfix (Kata never deletes). Automatic session parents close from their children’s Kata-recorded evidence once all work has settled. Explicit/claimed parents remain yours to close. Folders with no Kata project use KATA_DEFAULT_PROJECT (labeled with the repo) or register their inferred project; the plan is session-local only while Kata is unreachable and replays when it returns.`;
 
 // The command that closes a Kata issue with its evidence, as the model reads it.
-const closeCommand = (ref: string) => `kata close ${ref} --done --message '<what changed and how it was verified, ${PROOF_MIN}+ characters>' --test '<command>' (or --commit/--pr/--reviewed-paths)`;
+const closeCommand = (ref: string) => `kata close ${ref} --done --message '<what changed and how it was verified, ${PROOF_MIN}+ characters>' --test '<command>' (or --commit, --reviewed, or --pr for a merged PR only)`;
 
 // The prompt section of a host whose own todo list is mirrored into Kata: the rules `todo.guard` enforces, so the model meets them before a refusal.
 const NATIVE_TODO_RULES = [
 	"Your todo list is mirrored into Kata: each task is a Kata issue under one parent issue, and the plugin keeps them in step with your list.",
 	`- Close before done: close a task's issue yourself, with its evidence, then mark it done. Run ${closeCommand("<ref>")}, then call todo done. todo done on a task still open in Kata is refused, except a task delegated to a subagent: its subagent closes it. An item that names a ticket (\`<project>#<id>: <action>\`) works the same: the ticket's last open item needs the ticket closed first.`,
+	`- ${RULES.openPr("leave the task and its issue open")}`,
 	"- Leave no open task out of an init. A task your list holds: todo drop it first, in an earlier call, then init. A task your list never held (it came from Kata): keep it in the list, or todo append it and then todo drop it, in earlier calls. An init that leaves open Kata tasks out is refused.",
 	"- Set the plan parent before the first init: run `kata claim <ref>` on the issue this plan serves, or ask the user to run `/todo ref <ref>`. Without one the plugin makes a parent issue for this session.",
+	`- ${RULES.heldClaims("`/todo ref` or KATA_REF", true)}`,
 	`- ${RULES.delegate} A subagent you start with the task tool is bound to a plan item ${RULES.named("task text", "title")} A subagent whose text names neither is untracked: it ${RULES.untracked}, and you finish the item yourself with done. A bound subagent is told to close ${RULES.ownClose("task text")}. That close is expected: the item then shows done in Kata, so mark it done in your list without a close of your own. To close it yourself after your own checks, write "leave the Kata issue open" in the task text. A subagent that exits with its issue still open hands it back to you, labeled \`needs-review\`.`,
 	"- A task another session started stays that session's: ops on it are refused, and only the user's `/todo takeover <task>` moves it here.",
-	"- There is no blocked status. Record a wait with `kata comment <ref> --body '<what you wait for>'` and leave the task as it is.",
+	"- There is no blocked status. Record a wait by running `kata comment <ref> --body-stdin <<'EOF'` with what you wait for on the next line and a line holding only `EOF` after it, and leave the task as it is.",
 ].join("\n");
 
 function delegateContext(executable: string, name: string, ref: string, teammate: string, binding: Binding, inbox?: string): string {
 	const command = `${quote(executable)} --workspace ${quote(binding.workspace)} --project ${quote(projectOf(binding.parent))} --teammate ${quote(teammate)}`;
-	return `You are subagent ${name}. Your Kata issue is ${ref}; your teammate is ${teammate}. Keep the existing actor and use this issue instead of inherited KATA_REF. Track attention on your own issue. Before you finish, whatever the outcome, YOU must comment on your issue what you did, since other subagents may work it before or after you: ${command} comment ${quote(ref)} --body '<what you changed, how you verified it, and what remains, in a few sentences>'. When verified, YOU must then run: ${command} close ${quote(ref)} --done --message '<describe this task and its verification in at least ${PROOF_MIN} characters>' --evidence '<typed evidence for your actual verification>'. Exception: if your task text tells you not to close issues, or to leave this issue open, do not close it; the lead closes it after its own checks. If unfinished, leave it open; your comment says what remains.${inboxLine(inbox)}`;
+	return `You are subagent ${name}. Your Kata issue is ${ref}; your teammate is ${teammate}. Keep the existing actor and use this issue instead of inherited KATA_REF. Track attention on your own issue. Before you finish, whatever the outcome, YOU must comment on your issue what you did, since other subagents may work it before or after you: ${command} comment ${quote(ref)} --body-stdin <<'EOF'\n<what you changed, how you verified it, and what remains, in a few sentences>\nEOF\nWhen verified, YOU must then run: ${command} close ${quote(ref)} --done --message '<describe this task and its verification in at least ${PROOF_MIN} characters>' --evidence '<typed evidence for your actual verification>'. Exception: if your task text tells you not to close issues, or to leave this issue open, do not close it; the lead closes it after its own checks. If unfinished, leave it open; your comment says what remains. ${RULES.openPr("leave your issue open and say so in your comment")}${inboxLine(inbox)}`;
 }
 
 const inboxLine = (address?: string) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
@@ -597,7 +608,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (assignedTeammate !== teammate && (issue.owner || assignedTeammate)) {
 			throw new Error(`Kata issue ${ref} belongs to teammate ${assignedTeammate || "(none)"}, not ${teammate || "(none)"}; no work metadata was written.`);
 		}
-		if (!issue.owner && mayClaim === true) {
+		const claimedNow = !issue.owner && mayClaim === true;
+		if (claimedNow) {
 			// Never swallow a claim failure, including an ownership race.
 			await kata.run(job, ["claim", ref, "--if-unowned"], cwd);
 			// Read the issue again, not the one claim prints: a delegate marker another writer added right after the claim
@@ -615,7 +627,38 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			throw new Error(`Kata issue ${ref} is not owned by actor ${currentActor} and teammate ${teammate || "(none)"}; no work metadata was written.`);
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new Error(`Kata issue ${ref} has no valid metadata revision; no work metadata was written.`);
+		if (mayClaim === true) {
+			issue = await dropExpiry(job, ref, cwd, issue);
+			if (claimedNow) issue = await recoverExpired(job, ref, cwd, issue);
+		}
 		return issue;
+	}
+
+	// An issue the actor has claimed with an expiry is kept for the session: the plugin drops the expiry, so Kata's sweep never takes the claim
+	// back. `assign` has no `--if-match` and no owner guard, so the margin (see CLAIM_DROP_MARGIN_MS) is checked again after `actor()`,
+	// with the owner, right before it. A parent left to lapse is recovered by the agent's own `kata claim` of it, through the hook, on
+	// hosts that feed it; a ticket, by its next claim. `assign` writes first: if anything else changed the issue since the read, the call
+	// stops after its own write. No expiry, no write, and no `kata status` for it.
+	async function dropExpiry(job: Job, ref: string, cwd: string, shown?: KataIssue): Promise<KataIssue> {
+		const issue = shown ?? (await kata.show(job, ref, cwd)).issue;
+		if (issue.status !== "open" || !issue.owner || !issue.assignment_expires_on) return issue;
+		// Negated so that a date that does not parse (NaN) is skipped too.
+		const outsideMargin = () => Date.parse(issue.assignment_expires_on!) - Date.now() >= CLAIM_DROP_MARGIN_MS;
+		if (!outsideMargin()) return issue;
+		const me = await actor(job, cwd, ref);
+		if (issue.owner !== me || !outsideMargin()) return issue;
+		const out: { issue: KataIssue } = JSON.parse(await kata.run(job, ["assign", ref, me], cwd));
+		if (out.issue.status !== "open" || out.issue.owner !== me || out.issue.revision !== issue.revision + 1) {
+			throw new Error(`Kata issue ${ref} changed while its claim was held; no work metadata was written.`);
+		}
+		return out.issue;
+	}
+
+	// A claim the sweep took back flags its issue `needs-human` with a fixed message. Claimed again, the issue is under way again, as in Kata's own attention start.
+	async function recoverExpired(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue> {
+		if (issue.status !== "open" || !sweepMarked(issue)) return issue;
+		issue = await work(job, ref, "work.attention", "ok", cwd, issue);
+		return work(job, ref, "work.attention_msg", undefined, cwd, issue);
 	}
 
 	// Keep the validated decision through each conditional write. Any intervening
@@ -937,6 +980,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const owner = saved?.auto && typeof saved.sessionId === "string" && saved.sessionId !== id ? saved.sessionId : id;
 				const auto = !isExplicitParent(choice) && saved?.auto !== false && (marker === true || (saved?.auto === true && marker === undefined)) && issue.metadata?.[keys.session] === owner;
 				setParent({ parent: qualified, workspace, sessionId: owner, auto, label: saved?.label });
+				// An explicit parent loses its claim expiry for the session, as `adopt` does, though bind does not adopt it. A drop that
+				// fails leaves the claim to Kata's sweep and must not fail the bind.
+				if (isExplicitParent(choice)) await dropExpiry(job, qualified, workspace, issue).catch(err => debug(`Kata claim expiry not dropped: ${(err as Error).message}`));
 				await load(job, workspace);
 			}
 		}
@@ -958,6 +1004,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	async function adopt(job: Job, ref: string, ctx: HostContext, workspace = ctx.cwd) {
 		const parent = await kata.pin(job, ref, workspace);
+		await dropExpiry(job, parent, workspace);
 		if (plan.auto && plan.parent && plan.parent !== parent) {
 			// An automatic parent with no children only marks the session; retire it
 			// rather than leave an empty child that can never auto-close.
@@ -1102,7 +1149,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	function requireProof(task: Task, ref: string, change: Change): void {
 		const problem = proofProblem(change);
-		if (problem) throw new Error(`Kata needs ${problem} to close ${ref} ("${task.content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead.`);
+		if (problem) throw new Error(`Kata needs ${problem} to close ${ref} ("${task.content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead. ${RULES.openPr("block it")}`);
 	}
 
 	// ------------------------------------------------- items naming a ticket
@@ -2264,12 +2311,25 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				claimed.add(plan.parent && plan.workspace === workspace ? `${projectOf(plan.parent)}#${bare}` : bare);
 				void serial(job => kata.pin(job, bare, workspace)).then(pinned => { if (currentId === session) { claimed.delete(bare); claimed.add(pinned); } }).catch(debug);
 			}
-			if (!workspace || configuredRef() || !invocation.proven || (!QUALIFIED_REF_ONLY.test(ref) && !SHORT_ID_ONLY.test(ref))) continue;
-			const target = ref;
+			if (!workspace || !invocation.proven || (!QUALIFIED_REF_ONLY.test(ref) && !SHORT_ID_ONLY.test(ref))) continue;
+			const target = ref, claiming = args[0] === "claim";
 			await bounded(serial(async job => {
-				if (plan.tasks.some(t => hasRef(t, target))) return;
+				const inPlan = plan.tasks.some(t => hasRef(t, target) || (t.ticket !== undefined && hasRef({ ...t, ref: t.ticket }, target)));
+				const configuredParent = !!configuredRef() && namesPlanParent(plan.parent, aliases, target);
+				// A claim of a planned ticket or of the configured parent may bring a TTL back, as a renewal does; the claim also recovers
+				// an expired one, since no attention start follows. Any other plan parent is adopted below.
+				if (inPlan || configuredRef()) {
+					if (claiming && (inPlan || configuredParent)) {
+						await dropExpiry(job, target, workspace);
+						await recoverExpired(job, target, workspace, await owned(job, target, workspace));
+					}
+					return;
+				}
 				await owned(job, target, workspace);
-				await adoptParent(job, target, ctx, workspace);
+				await adopt(job, target, ctx, workspace);
+				// Without an attention start, nothing else recovers the parent's expired claim.
+				const failed = await startParentAttention(job);
+				if (claiming && (failed || !(attentionSession && options.attentionHarness)) && plan.parent) await recoverExpired(job, plan.parent, plan.workspace, await owned(job, plan.parent, plan.workspace));
 			}));
 		}
 	}
@@ -2527,8 +2587,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// Counted while it runs: a shutdown leaves this ref's end behind the start.
 		startingRef(session, parent, 1);
 		try {
-			const flag = (await owned(job, parent, plan.workspace)).metadata?.["work.attention"];
-			if (flag === "stuck" || flag === "needs-human") return false;
+			const parentIssue = await owned(job, parent, plan.workspace);
+			const flag = parentIssue.metadata?.["work.attention"];
+			// Kata's start clears its own claim-expiry flag, so that state is no flag to leave alone.
+			if (flag === "stuck" || (flag === "needs-human" && !sweepMarked(parentIssue))) return false;
 			// Recorded first: a start that times out after Kata wrote ok must still be ended.
 			const held = session.attended.get(parent) ?? { cwd: plan.workspace, sessions: new Set<string>() };
 			held.sessions.add(session.id); session.attended.set(parent, held);
