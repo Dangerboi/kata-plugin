@@ -567,3 +567,16 @@ test("a child whose start Kata could not check, refused on its retry, posts its 
   for (const task of (await show(ref)).children) expect((await reportsOn(`pitest#${task.short_id}`)).map(([teammate]: string[]) => teammate)).toEqual([record.teammate]);
   expect(await missionsUnder(ref)).toEqual([]);
 });
+
+test("a pi child is refused an identity assignment, with the identity reason", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Identity pi work"]);
+  const child = await childOf();
+  const prompt: any = { prompt: "Complete Identity pi work", systemPromptOptions: { sections: {} } };
+  await child.event("before_agent_start", prompt);
+  const record = child.entries.filter((e: any) => e.customType === "io.kata.pi.delegate").at(-1)?.data;
+  const refused = await child.event("tool_call", { toolName: "bash", input: { command: `KATA_AUTHOR=boss kata close ${record.ref} --done` } });
+  expect(refused.block).toBe(true);
+  expect(refused.reason).toContain("Do not assign KATA_AUTHOR");
+  leaveChild();
+});

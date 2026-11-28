@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { realpathSync } from "node:fs";
-import { eventually, settle } from "./kata-fixture";
+import { eventually, inboxChildren, settle } from "./kata-fixture";
 import { piFixture } from "./pi-fixture";
 const pi = piFixture();
 
@@ -63,4 +63,39 @@ test("a child that fell back to main mode never reads the lead's inbox on a tool
     expect(await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
     await settle();
   }
+});
+
+test("a child that fell back to main mode reads none of the lead's inbox: not per prompt, not by /kata inbox, and not after a session switch", async () => {
+  const address = process.env.KATA_INBOX_USER = `pi-builder/fallback-all-${pi.unique()}`;
+  process.env.KATA_INBOX_POLL_SECONDS = "0";
+  pi.asChild(JSON.stringify({ pid: process.pid, sessionId: "parent", workspace: pi.cwd, teammate: "" }));
+  let failed = false;
+  const app = await pi.host({ before: (args: string[]) => {
+    if (!failed && args[0] === "list") { failed = true; return pi.down(); }
+  } });
+  await app.event("session_start", { reason: "startup" });
+  expect(failed).toBe(true);
+  const ref = await pi.issue("Fallback child all paths");
+  await pi.kata(["notify", ref, "--to", address, "--message", "for-the-lead-5520", "--json"]);
+  const sections: any = {};
+  await app.event("before_agent_start", { prompt: "work", systemPromptOptions: { sections } });
+  await settle();
+  expect(JSON.stringify(sections)).not.toContain("for-the-lead-5520");
+  const notices: string[] = [];
+  app.ctx.ui.notify = (text: string) => notices.push(String(text));
+  await app.commands.get("kata").handler("inbox", app.ctx);
+  expect(notices.join("\n")).not.toContain("for-the-lead-5520");
+
+  // /new, /resume or /fork rebuild the extension in this process.
+  const next = await pi.host();
+  await next.event("session_start", { reason: "new" });
+  const after: any = {};
+  await next.event("before_agent_start", { prompt: "work", systemPromptOptions: { sections: after } });
+  for (let i = 0; i < 4; i++) {
+    expect(await next.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
+    await settle();
+  }
+  expect(JSON.stringify(after)).not.toContain("for-the-lead-5520");
+  expect(next.messages).toEqual([]);
+  expect(inboxChildren(pi.cwd)).toHaveLength(0);
 });
