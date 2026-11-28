@@ -1,4 +1,6 @@
 import { execFile, spawn, type SpawnOptions } from "node:child_process";
+import { createInterface } from "node:readline";
+import type { InboxStream } from "./inbox";
 import { appendFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -72,4 +74,13 @@ export function spawnDetached(file: string, args: string[], options: { cwd: stri
 		child.on("error", report);
 		child.unref();
 	} catch (error) { report(error); }
+}
+
+// The follower never holds the host process open; its owner stops it on shutdown.
+export function spawnEvents([file, ...args]: string[], cwd: string): InboxStream {
+	const proc = spawn(file, args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
+	const exited = new Promise<void>(resolve => { proc.on("error", () => resolve()); proc.on("close", () => resolve()); });
+	proc.unref();
+	if ("unref" in proc.stdout! && typeof proc.stdout.unref === "function") proc.stdout.unref();
+	return { lines: createInterface({ input: proc.stdout! }), exited, kill: () => { proc.kill("SIGKILL"); } };
 }

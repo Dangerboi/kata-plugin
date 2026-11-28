@@ -57,6 +57,16 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - The session keeps the contract it first gets: start a new session after editing the file or correcting its path.
   - No effect where Kata's native pi adapter covers the folder.
 
+- An interactive or RPC main session gets each new inbox request from its own actor as it arrives, even while idle or mid-run, as on omp. It is on by default: a request that reaches an idle session starts a turn that can run tools with nobody watching. Thanks to @salmonumbrella ([#103](https://github.com/Dangerboi/kata-plugin/pull/103)).
+  - Set `KATA_PI_LIVE_INBOX=0` to turn it off and read the inbox before each prompt instead.
+  - Print and JSON runs (`pi -p`), delegates (child pi processes) and sessions under Kata's native pi adapter still read the inbox before each prompt or leave it to Kata.
+
+### Changed
+
+#### Requirements
+
+- The package's peer dependency on `@earendil-works/pi-coding-agent` is now `>=1.2.0` instead of any version, so a package manager warns on an older pi. Thanks to @salmonumbrella ([#103](https://github.com/Dangerboi/kata-plugin/pull/103)).
+
 ## [1.13.0] - 2026-11-26
 
 ### Added
