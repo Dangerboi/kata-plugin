@@ -481,7 +481,8 @@ export default function ompKata(pi: any) {
 				await core.delegate(record.id).todo.mirror(ctx, event.details.phases);
 			}
 		}
-		if (event.toolName === "task" || event.parentToolCallId) return;
+		// The main session gets its requests from the host (live aside, or tern-kata's own delivery), so only a delegate checks here.
+		if (main(ctx) || event.toolName === "task" || event.parentToolCallId) return;
 		const notice = core.tools.inbox(ctx);
 		if (notice) return { content: [...event.content, { type: "text", text: notice }] };
 	});

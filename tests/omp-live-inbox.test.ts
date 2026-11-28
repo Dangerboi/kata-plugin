@@ -108,6 +108,15 @@ test("KATA_OMP_LIVE_INBOX=0 delivers nothing live and keeps the per-turn section
 	expect(await app.section()).toContain("per-turn-only-9912");
 	expect(app.calls.some(a => a[0] === "events")).toBe(false);
 	expect(app.sent).toEqual([]);
+	// The host delivers the lead's requests itself, so the main session's tool results carry none.
+	process.env.KATA_INBOX_POLL_SECONDS = "0";
+	const reads = app.calls.filter(a => a[0] === "inbox").length;
+	await kata(["notify", ref, "--to", address, "--message", "later-request-9913", "--json"]);
+	const result = { toolName: "read", content: [{ type: "text", text: "original" }], isError: false };
+	expect(await app.event("tool_result", result)).toBeUndefined();
+	await settle();
+	expect(await app.event("tool_result", result)).toBeUndefined();
+	expect(app.calls.filter(a => a[0] === "inbox").length).toBe(reads);
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 
