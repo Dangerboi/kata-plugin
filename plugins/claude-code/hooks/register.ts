@@ -7,6 +7,7 @@ import { onLeadShell, onShellCheck } from "./shell";
 import { GUARDED_TOOLS, onWriteGuard } from "./write-guard";
 import { onTurnComplete, onTurnStart } from "./turn";
 import { configure } from "./lead";
+import { TODO_TOOL_NAME } from "./context";
 import { onBand, onKataCommand, onTickets, onTodoCard, onTodoCommand, onTodoUse } from "./ui";
 
 // `claude plugin validate` follows `$` through a helper only when the helper is declared at the top of its file, so every
@@ -18,10 +19,11 @@ export const register: Register = (on, options) => {
 	on("session.end", onEnd);
 	// The task tools go out and `todo` comes in; the todo hook answers a call without `next`, so no later `tool.call` hook sees it.
 	on("tool.list", onToolList);
-	on("tool.call", { tool: /^todo$/ }, onTodoCall);
+	on("tool.call", { tool: TODO_TOOL_NAME }, onTodoCall);
 	on("tool.call", { agentId: /./ }, onDelegateCall);
 	on("tool.call", onToolCall);
-	// After `onToolCall`, which calls `next` first and so still sees a refusal.
+	// After `onToolCall`, which calls `next` first and so still sees a refusal. A delegate's call is guarded as `onDelegateCall`
+	// rewrote it; a lead's, before `onLeadShell` rewrites it.
 	on("tool.call", { tool: GUARDED_TOOLS }, onWriteGuard);
 	on("tool.call", { tool: "Bash" }, onLeadShell);
 	on("tool.check", { tool: "Bash" }, onShellCheck);

@@ -1,5 +1,5 @@
 import type { EngineInterface } from "claude-code";
-import { coreSetting, CORE_ENV, resolveCoreSetting, type CoreEnvName } from "../core/platform";
+import { coreSetting, CORE_ENV, resolveCoreSetting, switchValue, type CoreEnvName } from "../core/platform";
 
 // The host's name: the core's namespace (what it writes to Kata and to the saved entries) and the agent a close's transcript is for.
 export const NAMESPACE = "claude";
@@ -46,8 +46,8 @@ export interface Settings {
 	// With the contract and the live inbox both off, Kata's agent hook reads the inbox into each prompt, unfiltered.
 	nativeInbox: boolean;
 	liveInbox: boolean;
-	// The core's lookup for the settings the options carry (`refGuard`, `contractSource`): a text option wins over the variable,
-	// a switch option only turns the setting off; anything else is left to the core's environment.
+	// The core's lookup for its settings (`CORE_SETTINGS`), from the options plugin.json declares (`refGuard`, `contractSource`):
+	// a text option wins over the variable, a switch option only turns the setting off; anything else is left to the core's environment.
 	env(name: string): string | undefined;
 }
 
@@ -56,7 +56,7 @@ export const EXECUTABLE_VARS = ["KATA_CLAUDE_EXECUTABLE"];
 export function resolveSettings(options: Record<string, unknown> | undefined, env: Map<string, string>): Settings {
 	const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 	const context = options?.contract === true;
-	const liveInbox = options?.liveInbox !== false && env.get("KATA_CLAUDE_LIVE_INBOX") !== "0";
+	const liveInbox = options?.liveInbox !== false && switchValue(env.get("KATA_CLAUDE_LIVE_INBOX")) !== false;
 	return {
 		executable: text(options?.kataExecutable) ?? env.get("KATA_CLAUDE_EXECUTABLE") ?? "kata",
 		debugFile: text(options?.debugFile) ?? env.get("KATA_CLAUDE_DEBUG"),

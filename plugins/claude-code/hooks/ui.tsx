@@ -1,6 +1,6 @@
 import type { Hook, MatchedHook } from "claude-code";
 import type { PlanView } from "../core/kata-core";
-import type { Runtime } from "./context";
+import { todoFailed, TODO_TOOL_NAME, type Runtime } from "./context";
 import { enter, runtime } from "./lead";
 import { cardOf, planOf } from "./plan";
 import { answerKataCommand, kataCommand, parseKataCommand, USAGE } from "../core/session-status";
@@ -44,7 +44,7 @@ function callTitle(input: unknown): string {
 }
 
 export const onTodoUse: Render<"ToolUse"> = async ($, e, next) => {
-	if (e.props.tool !== "todo") return next(e);
+	if (e.props.tool !== TODO_TOOL_NAME) return next(e);
 	const { Box, Text } = $.ui.resolve(e);
 	return (
 		<Box>
@@ -57,7 +57,7 @@ export const onTodoUse: Render<"ToolUse"> = async ($, e, next) => {
 };
 
 export const onTodoCard: Render<"ToolResult"> = async ($, e, next) => {
-	if (e.props.tool !== "todo" || e.props.isErrored) return next(e);
+	if (e.props.tool !== TODO_TOOL_NAME || e.props.isErrored) return next(e);
 	const { value: card } = await cardOf($, e.props.tool_use_id);
 	const view = card?.view;
 	if (!view) return next(e);
@@ -130,7 +130,7 @@ export const onTodoCommand: Hook<"command.run"> = async ($, e) => {
 		const { rt, ctx } = await enter($);
 		return { text: await rt.core.todo.command(ctx, e.args), isTextDisplayOnly: true };
 	} catch (error) {
-		return { text: `Kata todo could not run: ${error instanceof Error ? error.message : String(error)}`, isTextDisplayOnly: true };
+		return { text: todoFailed(error), isTextDisplayOnly: true };
 	}
 };
 

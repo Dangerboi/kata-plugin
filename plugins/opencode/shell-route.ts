@@ -1,6 +1,5 @@
-import { kataShell } from "./shell";
 import { nodePlatform } from "./node-host";
-import { EXECUTABLE_VARS, NAMESPACE } from "./settings";
+import { NAMESPACE } from "./settings";
 import { CallRefused, type Seam } from "./seam";
 
 // Kata in the `shell` tool. A child session's commands run under its teammate (its delegate record's, or the one derived for
@@ -8,10 +7,8 @@ import { CallRefused, type Seam } from "./seam";
 // configured author (and a lead its teammate), because the server's environment may not hold them; a lead's `close` also
 // carries the lead's transcript pair (the server's environment cannot hold one per session). The command is otherwise left as
 // written, so bare `kata` stays `kata`; the configured executable only lets the plugin recognise Kata invocations here and
-// runs its own Kata calls.
+// runs its own Kata calls. Registered after the write guard (kata.ts), which sees the command as the agent wrote it.
 export function install(seam: Seam): void {
-	const shell = kataShell({ basename: file => nodePlatform.path.basename(file), executable: seam.settings.executable, vars: EXECUTABLE_VARS });
-
 	seam.after(async event => {
 		if (event.tool !== "shell") return;
 		const role = await seam.roleOf(event.sessionID);
@@ -27,11 +24,12 @@ export function install(seam: Seam): void {
 
 	seam.before(async event => {
 		if (event.tool !== "shell" || typeof event.input?.command !== "string") return;
-		let command: string = event.input.command;
-		if (!shell.commands(command).length) return;
 		const role = await seam.roleOf(event.sessionID);
 		// A session that cannot be read runs the command as written: a failed lookup never refuses a call.
 		if (role.kind === "other") return;
+		const { shell } = role.lead.core;
+		let command: string = event.input.command;
+		if (!shell.commands(command).length) return;
 		if (role.kind === "lead") command = shell.withTranscript(command, { env: nodePlatform.env, agent: NAMESPACE, id: event.sessionID }, seam.settings.kataEnv);
 		else {
 			const { KATA_AUTHOR } = seam.settings.kataEnv;

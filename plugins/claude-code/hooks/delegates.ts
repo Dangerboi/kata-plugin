@@ -2,8 +2,8 @@ import type { AgentSpawnResult, EngineInterface, Hook, Next } from "claude-code"
 import { NO_JOB } from "../core/kata-cli";
 import { spawnText, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
 import type { Binding } from "../core/model";
-import { PROMPT_SECTIONS, tagged, todoText } from "../core/kata-core";
-import { contextOf, waitFor, type Entered, type Runtime } from "./context";
+import { PROMPT_SECTIONS, tagged } from "../core/kata-core";
+import { contextOf, todoAnswer, TODO_TOOL_NAME, waitFor, type Entered, type Runtime } from "./context";
 import type { Session } from "./host";
 import { enter, runtime } from "./lead";
 import { runRewritten } from "./shell";
@@ -66,9 +66,15 @@ async function assignmentNote($: EngineInterface, rt: Runtime, session: Session,
 	}).join("\n\n") || undefined;
 }
 
+// The exit saves the report, so it goes first.
+async function finish(rt: Runtime, id: string, outcome: DelegateOutcome, report: string) {
+	if (report) await rt.core.delegates.apply({ type: "reported", id, text: report }, NO_JOB);
+	await rt.core.delegates.apply({ type: "exited", id, outcome }, NO_JOB);
+}
+
 async function abandon($: EngineInterface, rt: Runtime, id: string, ms = EVENT_MS) {
 	rt.core.delegates.release(id);
-	await waitFor($, rt, rt.core.delegates.apply({ type: "exited", id, outcome: "failed" }, NO_JOB), ms);
+	await waitFor($, rt, finish(rt, id, "failed", ""), ms);
 }
 
 export const onSpawn: Hook<"agent.spawn"> = async ($, e, next) => {
@@ -171,35 +177,23 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		const outcome: DelegateOutcome = e.isAborted || e.reason === "aborted" ? "aborted" : e.reason === "answer" ? "completed" : "failed";
 		const answer = e.answer.trim();
 		const report = answer || (outcome === "completed" ? "" : `Failed: ${e.reason}`);
-		const events = rt.core.delegates;
-		const work = (async () => {
-			if (report) await events.apply({ type: "reported", id: record.id, text: report }, NO_JOB);
-			await events.apply({ type: "exited", id: record.id, outcome }, NO_JOB);
-		})();
-		await waitFor($, rt, work, EVENT_MS);
+		await waitFor($, rt, finish(rt, record.id, outcome, report), EVENT_MS);
 	} catch (error) {
 		runtime()?.debug(error);
 	}
 }
 
-interface Routed {
-	command: string;
-	same: boolean;
-}
-
 // A close records the lead's session: a delegate has none of its own (its transcript is inside the lead's). Changes nothing,
 // so a refusal can name the exact command to run.
-function shellRoute(rt: Runtime, session: Session, command: string, teammate: string, binding?: Binding): Routed {
-	const transcript = { env: rt.platform.env, agent: NAMESPACE, id: session.id };
-	if (rt.shell.routed(command, teammate, binding, transcript)) return { command, same: true };
-	return { command: rt.shell.delegate(command, teammate, binding, transcript), same: false };
+function shellRoute(rt: Runtime, session: Session, command: string, teammate: string, binding?: Binding): string {
+	return rt.core.shell.delegate(command, teammate, binding, { env: rt.platform.env, agent: NAMESPACE, id: session.id });
 }
 
 // A subagent's tool calls: the first one tells the core the delegate did something, and its kata commands carry its teammate
 // (see `runRewritten` for auto mode). Its `todo` calls are answered by `delegateTodo`, which does the same bookkeeping: this
 // hook leaves them alone, so the order the two are registered in does not matter.
 export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
-	if (e.agentId === undefined || e.tool === "todo") return next(e);
+	if (e.agentId === undefined || e.tool === TODO_TOOL_NAME) return next(e);
 	let found: Found | undefined;
 	try {
 		found = await find($, e.agentId);
@@ -211,15 +205,15 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	const { rt, record, session } = found;
 	// An agent the lead does not track (an engine fork, a Workflow Code Review agent) keeps the teammate a record would give it.
 	const teammate = record?.teammate ?? teammateFor(e.agentId, session.id);
-	let routed: Routed;
+	let routed: string;
 	try {
 		routed = shellRoute(rt, session, e.command, teammate, record?.binding);
 	} catch (error) {
 		return { deny: error instanceof Error ? error.message : String(error) };
 	}
-	if (routed.same) return next(e);
+	if (routed === e.command) return next(e);
 	const why = "Kata subagents run every kata command under their own teammate, and a close records the session.";
-	return runRewritten(rt, e, next, routed.command, why, record !== undefined && session.autoMode.has(record.id));
+	return runRewritten(rt, e, next, routed, why, record !== undefined && session.autoMode.has(record.id));
 };
 
 export async function delegateTodo($: EngineInterface, agentId: string, op: string, params: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
@@ -230,7 +224,7 @@ export async function delegateTodo($: EngineInterface, agentId: string, op: stri
 	try {
 		await waitFor($, rt, rt.core.delegates.used(record.id, NO_JOB), EVENT_MS);
 		const out = await rt.core.delegate(record.id).todo.apply(contextOf($, rt, session, record.id), op, params, NO_JOB);
-		return { text: todoText(out), isError: out.isError === true };
+		return todoAnswer(out);
 	} catch (error) {
 		return { text: error instanceof Error ? error.message : String(error), isError: true };
 	}

@@ -1,7 +1,7 @@
 import type { EngineInterface } from "claude-code";
 import { closeEnv, type ExecResult, type Platform, type Timers } from "../core/platform";
 import type { DelegateRecord } from "../core/delegates";
-import type { HostContext } from "../core/kata-core";
+import type { HostContext } from "../core/host-types";
 import { sessionIdOf } from "../core/host-session";
 import { posixPath } from "../core/posix-path";
 import type { sessionWriter } from "./saved";

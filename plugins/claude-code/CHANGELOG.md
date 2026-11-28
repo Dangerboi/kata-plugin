@@ -107,6 +107,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Inbox and attention
 
+- `KATA_CLAUDE_LIVE_INBOX` turns live delivery off when it is `off`, `false` or `no`, as it does for `0`; before, only `0` did.
 - The live inbox shows nothing until its first read of the pending requests succeeds, and it retries a malformed first read until it lands. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
   - Requests that existed at session start are no longer missed, and an empty or partial inbox is no longer shown first.
 - With the `contract` option on, a failed Kata contract fetch is no longer silent. Thanks to @salmonumbrella ([#107](https://github.com/Dangerboi/kata-plugin/pull/107)).

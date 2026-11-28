@@ -28,19 +28,22 @@ export function resolveSettings(options: Record<string, unknown> | undefined): S
 		const [option, variable] = SETTINGS[key];
 		return text(options?.[option]) ?? text(environment[variable]);
 	};
-	// What the core's `env` lookup gets: each core setting from its option, else its variable. OpenCode has no contract source option; the core reads that variable itself.
+	// What the core's `env` lookup gets: each core setting from its option, else its variable. A setting with no host option is left to the core's own read of its variable.
 	const forCore: Record<string, string> = {};
 	for (const setting of CORE_SETTINGS) {
-		if (setting.option === "contractSource") continue;
-		for (const value of [options?.[setting.option], environment[setting.env]]) {
+		if ("hostOption" in setting && !setting.hostOption) continue;
+		for (const [fromOption, value] of [[true, options?.[setting.option]], [false, environment[setting.env]]] as const) {
 			const found = resolveCoreSetting(setting, setting.kind === "text" ? text(value) : value);
-			if (found !== undefined) { forCore[setting.env] = found; break; }
+			// A switch option only turns the setting off, so a variable that turns it off is not overridden by an option that leaves it on.
+			if (found === undefined || (fromOption && setting.kind === "switch" && found !== "off")) continue;
+			forCore[setting.env] = found;
+			break;
 		}
 	}
 	return {
 		executable: read("executable") ?? "kata",
 		debugFile: read("debugFile"),
 		env: name => forCore[name],
-		kataEnv: Object.fromEntries(["KATA_AUTHOR", "KATA_TEAMMATE"].flatMap(name => forCore[name] ? [[name, forCore[name]]] : [])),
+		kataEnv: Object.fromEntries(CORE_SETTINGS.flatMap(setting => "kataReads" in setting && setting.kataReads && forCore[setting.env] ? [[setting.env, forCore[setting.env]]] : [])),
 	};
 }

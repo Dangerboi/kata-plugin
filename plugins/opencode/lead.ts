@@ -1,7 +1,8 @@
 import { NO_JOB } from "./kata-cli";
 import { waitAtMost } from "./platform";
 import { nodePlatform } from "./node-host";
-import { createKataCore, todoText, type HostContext, type Job, type KataCore, type PlanView, type SavedEntry } from "./kata-core";
+import { createKataCore, todoText, type Job, type KataCore, type PlanView } from "./kata-core";
+import type { HostContext, SavedEntry } from "./host-types";
 import { entryLog, hostContext, sessionIdOf } from "./host-session";
 import { recordStore, teammateFor, type DelegateAssignment, type DelegateRecord } from "./delegates";
 import type { SessionStorage } from "./saved";

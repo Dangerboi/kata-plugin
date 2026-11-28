@@ -68,6 +68,7 @@ export function install(seam: Seam): void {
 		if (run.over) return;
 		run.over = true;
 		if (runs.get(run.childID) === run) runs.delete(run.childID);
+		// The exit saves the report, so it goes first.
 		if (report?.trim()) await delegateEvent(lead, { type: "reported", id: run.childID, text: report });
 		await delegateEvent(lead, { type: "exited", id: run.childID, outcome });
 	}

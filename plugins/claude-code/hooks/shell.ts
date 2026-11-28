@@ -29,7 +29,7 @@ export const onLeadShell: Hook<"tool.call"> = async ($, e, next) => {
 	const rt = runtime();
 	if (e.agentId !== undefined || typeof e.command !== "string" || !rt) return next(e);
 	const transcript = { env: rt.platform.env, agent: NAMESPACE, id: await $.session.id() };
-	const command = rt.shell.withTranscript(e.command, transcript);
+	const command = rt.core.shell.withTranscript(e.command, transcript);
 	if (command === e.command) return next(e);
 	return runRewritten(rt, e, next, command, "A kata close records the session that made it.", false);
 };
