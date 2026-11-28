@@ -34,6 +34,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 #### Requirements
 
 - The package's peer dependency on `@earendil-works/pi-coding-agent` is now `>=1.2.0` instead of any version, so a package manager warns on an older pi. Thanks to @salmonumbrella ([#103](https://github.com/Dangerboi/kata-plugin/pull/103)).
+- Tested with Kata 0.24.0. The minimum stays 0.23.0.
+  - Kata 0.24.0 upgrades its SQLite schemas 51 through 55 in place, and older binaries cannot open schema 54. Back up `~/.kata` first if you may need to go back to an older Kata.
+  - A 0.23 `kata` refuses a 0.24 daemon. Remove stale `kata` binaries from your `PATH`, and update a `KATA_PI_EXECUTABLE` (or `KATA_OMP_EXECUTABLE`) that points at an old copy.
+  - Restart the Kata daemon after upgrading.
 
 #### Delegates
 
