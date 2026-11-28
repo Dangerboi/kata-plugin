@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { piFixture } from "./pi-fixture";
 
-// Plan behaviour the omp adapter no longer drives through its own todo tool: blockers in a session-local plan, and the close comment.
+// Blockers in a session-local plan, and the close comment.
 const { outside, show, host, down, evidence, message, commentsOf } = piFixture();
 
 test("local plan and blockers survive extension recreation through session entries", async () => {

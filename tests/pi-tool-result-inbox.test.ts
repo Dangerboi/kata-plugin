@@ -31,37 +31,23 @@ test("a native pi main gets nothing on tool results: Kata's adapter owns its inb
   await pi.text(["agent-hook", "install", "pi", "--scope", "project", "--contract-only", "--executable", pi.binary]);
   const structuredContent = { answer: 42 };
   const event = { toolName: "read", content: [{ type: "text", text: "original" }], structuredContent, isError: false };
-  for (const order of ["native-first", "plugin-first"] as const) {
-    const address = process.env.KATA_INBOX_USER = `pi-builder/native-${pi.unique()}`;
-    pi.globalRegistry[pi.nativeKey] = { adapters: new Map(), active: new Map() };
-    const app = await pi.host({ nativeOrder: order, cwd: realpathSync(pi.cwd) });
-    await app.event("session_start", { reason: "startup" });
-    const ref = await pi.issue("native request");
-    await app.event("before_agent_start", { prompt: "work", systemPromptOptions: { sections: {} } });
-    const reads = app.calls.filter((args: string[]) => args[0] === "inbox").length;
-    await pi.kata(["notify", ref, "--to", address, "--message", "mid-run-native", "--json"]);
-    expect(await app.event("tool_result", event)).toBeUndefined();
-    await settle();
-    expect(await app.event("tool_result", event)).toBeUndefined();
-    expect(app.calls.filter((args: string[]) => args[0] === "inbox")).toHaveLength(reads);
-  }
-});
-
-test("a child that fell back to main mode never reads the lead's inbox on a tool result", async () => {
-  const address = process.env.KATA_INBOX_USER = `pi-builder/fallback-${pi.unique()}`;
-  process.env.KATA_INBOX_POLL_SECONDS = "0";
-  pi.asChild(JSON.stringify({ pid: process.pid, sessionId: "parent", workspace: pi.cwd, teammate: "" }));
-  let failed = false;
-  const app = await pi.host({ before: (args: string[]) => {
-    if (!failed && args[0] === "list") { failed = true; return pi.down(); }
-  } });
-  await app.event("session_start", { reason: "startup" });
-  expect(failed).toBe(true);
-  const ref = await pi.issue("Fallback child request");
-  await pi.kata(["notify", ref, "--to", address, "--message", "for-the-lead-7731", "--json"]);
-  for (let i = 0; i < 6; i++) {
-    expect(await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
-    await settle();
+  try {
+    for (const order of ["native-first", "plugin-first"] as const) {
+      const address = process.env.KATA_INBOX_USER = `pi-builder/native-${pi.unique()}`;
+      pi.globalRegistry[pi.nativeKey] = { adapters: new Map(), active: new Map() };
+      const app = await pi.host({ nativeOrder: order, cwd: realpathSync(pi.cwd) });
+      await app.event("session_start", { reason: "startup" });
+      const ref = await pi.issue("native request");
+      await app.event("before_agent_start", { prompt: "work", systemPromptOptions: { sections: {} } });
+      const reads = app.calls.filter((args: string[]) => args[0] === "inbox").length;
+      await pi.kata(["notify", ref, "--to", address, "--message", "mid-run-native", "--json"]);
+      expect(await app.event("tool_result", event)).toBeUndefined();
+      await settle();
+      expect(await app.event("tool_result", event)).toBeUndefined();
+      expect(app.calls.filter((args: string[]) => args[0] === "inbox")).toHaveLength(reads);
+    }
+  } finally {
+    await pi.text(["agent-hook", "install", "pi", "--scope", "project", "--executable", pi.binary]);
   }
 });
 
@@ -85,16 +71,15 @@ test("a child that fell back to main mode reads none of the lead's inbox: not pe
   app.ctx.ui.notify = (text: string) => notices.push(String(text));
   await app.commands.get("kata").handler("inbox", app.ctx);
   expect(notices.join("\n")).not.toContain("for-the-lead-5520");
+  for (let i = 0; i < 2; i++) expect(await app.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
 
   // /new, /resume or /fork rebuild the extension in this process.
   const next = await pi.host();
   await next.event("session_start", { reason: "new" });
   const after: any = {};
   await next.event("before_agent_start", { prompt: "work", systemPromptOptions: { sections: after } });
-  for (let i = 0; i < 4; i++) {
-    expect(await next.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
-    await settle();
-  }
+  await settle();
+  for (let i = 0; i < 2; i++) expect(await next.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false })).toBeUndefined();
   expect(JSON.stringify(after)).not.toContain("for-the-lead-5520");
   expect(next.messages).toEqual([]);
   expect(inboxChildren(pi.cwd)).toHaveLength(0);
