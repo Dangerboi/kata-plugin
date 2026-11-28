@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import path from "node:path";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE, quote } from "./kata-fixture";
+import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE } from "./kata-fixture";
+import { quote } from "../core/shell-lex";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
 const { host, show, closesOf, cwd, issue, binary, sessionParents, sh, expiry } = claudeKata("claude-todo");

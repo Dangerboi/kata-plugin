@@ -16,18 +16,24 @@ type Answer = Exclude<SmokeBlock, { hang: true }>;
 /**
  * The agent a model request belongs to and its next turn. The agent is the longest script marker its first user message
  * contains. Its next turn is the one after the assistant messages already in the request, so a provider keeps no state
- * per conversation. A script's last turn repeats, for the wake-ups a host sends after the script is done.
+ * per conversation. A script's last turn repeats, for the wake-ups a host sends after the script is done, when it is text
+ * or a hang; a tool call is not repeated.
  */
 export function pickTurn<C extends SmokeContext>(scripts: Record<string, SmokeTurn<C>[]>, messages: { role: string; text: string }[]) {
   const first = messages.find(m => m.role === "user")?.text ?? "";
   const marker: string | undefined = Object.keys(scripts).filter(key => first.includes(key)).sort((a, b) => b.length - a.length)[0];
   const index = messages.filter(m => m.role === "assistant").length;
   const script = marker === undefined ? undefined : scripts[marker];
-  const turn = script?.[Math.min(index, script.length - 1)];
+  const repeated = !!script && index >= script.length;
+  const turn = repeated ? script[script.length - 1] : script?.[index];
   return {
     /** The marker that identified the agent; "" for an unscripted agent. */
     agent: marker ?? "",
-    blocks: (ctx: C): SmokeBlock[] => typeof turn === "function" ? turn(ctx) : turn ?? [`(smoke script has no turn for ${marker ?? "this agent"})`],
+    blocks: (ctx: C): SmokeBlock[] => {
+      const blocks = typeof turn === "function" ? turn(ctx) : turn;
+      if (blocks && !(repeated && blocks.some(block => typeof block !== "string" && "tool" in block))) return blocks;
+      return [`(smoke script has no turn ${index} for ${marker ?? "this agent"})`];
+    },
   };
 }
 

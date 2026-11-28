@@ -12,6 +12,7 @@ import path from "node:path";
 import type { SmokeBlock } from "./smoke-provider";
 import { META, parseAssignment } from "../core/model";
 import { cleanEnv, closeCount, closeEvent, closeEvidence, closeTranscript, commentsOn, defer, eventsOf, kataProject, labelled, lastLines, option, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check, type Issue } from "./smoke-lib";
+import { parseRefusal } from "./smoke-records";
 import { PROVIDER, startProvider, type Request, type Turn } from "./smoke-opencode-provider";
 import { MODEL } from "./smoke-provider";
 import { SUBAGENT_PREFIX } from "../plugins/opencode/subagents";
@@ -19,7 +20,6 @@ import { SUBAGENT_PREFIX } from "../plugins/opencode/subagents";
 type Store = {
 	requests(): Request[];
 	events(): any[];
-	code: number | null;
 	issues(): Promise<Issue[]>;
 	children(ref: string): string[];
 };
@@ -36,13 +36,7 @@ const SCENARIOS: Scenario[] = [];
 
 const PLAN = ["Write the parser", "Wire the parser into the CLI", "Document the parser"];
 const PLAN_MSG = (what: string) => `${what}: implemented and verified by running the parser tests, all green.`;
-// The JSON list a refusal ends with. OpenCode hands a thrown tool error back as {"error":{"message":...},"content":[]}.
-const refusedList = (texts: string[]): any[] => {
-	const text = [...texts].reverse().find(t => t.includes("Refused: this list disagrees"))!;
-	let message = text;
-	try { message = JSON.parse(text).error.message; } catch {}
-	return JSON.parse(message.trim().split("\n").pop()!).todos;
-};
+const refusedList = (texts: string[]) => parseRefusal([...texts].reverse().find(t => t.includes("Refused: this list disagrees"))!);
 SCENARIOS.push({
 	name: "plan",
 	prompt: "[smoke:plan] Plan and do the parser work.",
@@ -271,7 +265,7 @@ const scenarios = pickScenarios(SCENARIOS, [SHARED]);
 
 const PROJECT = "opencode-smoke";
 const TIMEOUT_MS = 120_000;
-const base = cleanEnv(/^(OPENCODE|XDG)_/);
+const base = cleanEnv(FOREIGN_AGENT_ENV);
 const tmp = scratchRoot("opencode-kata-smoke-");
 
 /** The folders of one scenario under the run's root, and the environment that points OpenCode and Kata at them. */
@@ -311,7 +305,7 @@ async function run(scenario: Scenario) {
 		const { code, output, events } = await opencodeRun(env, work, ["--standalone"], scenario.prompt);
 		report("opencode exited cleanly", code === 0, `exit ${code}\n${lastLines(output)}`);
 		report("the provider saw a request", provider.requests.length > 0, "no model request reached the scripted provider");
-		const store: Store = { requests: () => provider.requests, events: () => events, code, children: project.children, issues: project.issues };
+		const store: Store = { requests: () => provider.requests, events: () => events, children: project.children, issues: project.issues };
 		await reportChecks(() => scenario.check?.(store) ?? []);
 	} catch (error) {
 		report("scenario setup", false, String(error));

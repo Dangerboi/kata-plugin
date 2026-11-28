@@ -4,6 +4,8 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { slotKey } from "../core/inbox";
+import { missionKey, sessionParentKeys } from "../core/model";
 import { SCRUBBED_ENV } from "./scrubbed-env";
 
 export type Issue = {
@@ -13,6 +15,14 @@ export type Issue = {
 	events: { type: string; payload: any }[];
 };
 export type Check = { name: string; ok: boolean; detail?: string };
+
+/** The metadata keys a plugin namespace writes. The session keys, mission key and inbox prefix come from the core; the delegate keys are spelled once here. */
+export const delegateKeys = (namespace: string) => ({
+	...sessionParentKeys(namespace), mission: missionKey(namespace),
+	subagent: `${namespace}.subagent_id`, status: `${namespace}.status`, missionAgent: `${namespace}.mission_agent`,
+});
+/** Every inbox request an issue carries is a metadata key with this prefix. */
+export const NOTIFY_PREFIX = slotKey("");
 
 export const eventsOf = (i: Issue | undefined, type: string) => i?.events.filter(e => e.type === type) ?? [];
 export const closeCount = (i?: Issue) => eventsOf(i, "issue.closed").length;
@@ -47,6 +57,8 @@ export function pickScenarios<S extends { name: string }>(all: S[], own: string[
 // ---- Environment and teardown ----
 // Inherited routing would point the child at someone else's Kata, an inherited transcript session would hide whether the
 // plugin exports its own, and an inherited identity would decide the teammate and actor a scenario sees.
+/** The other agents' configuration variables and the XDG directories; a run on a synthetic home drops them with `cleanEnv(FOREIGN_AGENT_ENV)`. */
+export const FOREIGN_AGENT_ENV = /^(CODEX_HOME|CLAUDE_CONFIG_DIR|OMP_AGENT_DIR|OPENCODE_.*|XDG_.*)$/;
 /** This process's environment without the variables Kata and the plugins read, and without the ones `also` matches. */
 export const cleanEnv = (also?: RegExp): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(process.env)
 	.filter(([key]) => key !== "KATA_HOME" && !SCRUBBED_ENV.includes(key) && !also?.test(key)));

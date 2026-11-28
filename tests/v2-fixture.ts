@@ -2,14 +2,14 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { EVIDENCE, MESSAGE, realKata, unique } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
-import { clearTranscriptEnv, ompHost } from "./omp-host";
+import { clearTranscriptEnv, ompHost, V2_PROJECT } from "./omp-host";
 
 /**
  * The omp adapter against a real Kata: a scratch workspace, its own store and daemon, and a fake omp host per call.
  * Call it once at the top of a test file; it registers that file's hooks, so every file gets its own store.
  */
 export function v2Fixture() {
-  const store = realKata({ prefix: "v2", author: "v2-builder", project: "v2test", adopt: true });
+  const store = realKata({ prefix: "v2", author: "v2-builder", project: V2_PROJECT, adopt: true });
   const { scratch, cwd, run, kata } = store;
   const outside = path.join(scratch, "outside");
   mkdirSync(outside);

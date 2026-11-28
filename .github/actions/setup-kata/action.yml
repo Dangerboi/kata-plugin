@@ -1,12 +1,13 @@
 name: Install Bun and public Kata
-description: Installs the pinned Bun and a public Kata release (the minimum the plugins support unless asked for another), verified against the release's checksums.
+description: Installs the pinned Bun and, unless asked for none, a public Kata release (the minimum the plugins support unless asked for another), verified against the release's checksums.
 
 inputs:
   bin:
-    description: Directory that receives the kata binary and joins PATH.
-    required: true
+    description: Directory that receives the kata binary and joins PATH. Unused with kata-version none.
+    required: false
+    default: ""
   kata-version:
-    description: A Kata release number, "latest" for the newest public release, or "minimum" for the release core/kata-cli.ts (MINIMUM) names.
+    description: A Kata release number, "minimum" for the release core/kata-cli.ts (MINIMUM) names, or "none" to install only Bun.
     required: false
     default: minimum
 
@@ -18,12 +19,11 @@ runs:
         BIN: ${{ inputs.bin }}
         BUN_VERSION: "1.4.4"
         REQUESTED: ${{ inputs.kata-version }}
-        GH_TOKEN: ${{ github.token }}
       run: |
         npm install --global "bun@$BUN_VERSION"
+        [ "$REQUESTED" = none ] && exit 0
         case "$REQUESTED" in
           minimum) KATA_VERSION=$(sed -nE 's/^const MINIMUM = \[([0-9]+), ([0-9]+), ([0-9]+)\].*/\1.\2.\3/p' "$GITHUB_WORKSPACE/core/kata-cli.ts") ;;
-          latest) KATA_VERSION=$(curl --fail --silent --show-error --retry 3 --header "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/kenn-io/kata/releases/latest | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).tag_name.replace(/^v/, "")') ;;
           *) KATA_VERSION=$REQUESTED ;;
         esac
         [ -n "$KATA_VERSION" ] || { echo "::error::No Kata version for '$REQUESTED'."; exit 1; }

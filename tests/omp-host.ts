@@ -1,3 +1,4 @@
+import { SESSION_KEY, sessionParentKeys } from "../core/model";
 import { TRANSCRIPT_ENV } from "../core/platform";
 import { mock } from "bun:test";
 import ompKata from "../plugins/oh-my-pi/kata";
@@ -133,9 +134,12 @@ export function rawOmpHost(sid: string, options: Omit<OmpHostOptions, "sid">) {
     moveToEntry: (id: string) => { branch = entries.slice(0, entries.findIndex((e: any) => e.id === id) + 1); leaf = id; } };
 }
 
+/** The project the v2 fixture creates its issues in. */
+export const V2_PROJECT = "v2test";
+
 /** The Kata views the omp tests share, over the fixture's `show`. */
 export function kataViews(show: (ref: string) => Promise<any>) {
-  const refOf = (short: string) => `v2test#${short}`;
+  const refOf = (short: string) => `${V2_PROJECT}#${short}`;
   const children = async (parent: string): Promise<any[]> => (await show(parent)).children ?? [];
   const childRef = async (parent: string, title: string): Promise<string> => {
     const child = (await children(parent)).find((c: any) => c.title === title);
@@ -234,15 +238,16 @@ export function ompHost(options: OmpHostOptions) {
     if (out.code) throw new Error(`kata ${args.join(" ")}: ${out.stderr}`);
     return JSON.parse(out.stdout);
   };
+  const OMP = sessionParentKeys("omp");
   /** The plan parent however it was bound: the parent of the issue titled `title`, in any project; the session's automatic parent when none is. */
   async function planParent(title?: string): Promise<any> {
     if (title) {
       const found = (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title === title && i.parent);
-      const issue = found.find((i: any) => i.metadata?.["todo.session"] === manager.getSessionId()) ?? found[0];
+      const issue = found.find((i: any) => i.metadata?.[SESSION_KEY] === manager.getSessionId()) ?? found[0];
       if (issue) return { qualified_id: issue.parent.qualified_id };
     }
     if (!manager.getSessionId()) throw new Error("This host has no session id.");
-    const find = async (label: boolean) => (await kata(["list", "--status", "all", "--meta", `omp.session_id=${manager.getSessionId()}`, ...label ? ["--label", "omp-session"] : [], "--json"])).issues[0];
+    const find = async (label: boolean) => (await kata(["list", "--status", "all", "--meta", `${OMP.session}=${manager.getSessionId()}`, ...label ? ["--label", OMP.label] : [], "--json"])).issues[0];
     const parent = await find(true) ?? await find(false);
     if (!parent) throw new Error(`Kata holds no plan parent for session ${manager.getSessionId()}.`);
     return parent;

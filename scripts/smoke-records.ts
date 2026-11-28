@@ -14,3 +14,10 @@ export const SMOKE_ENV = {
 export function linesIn<T>(file: string | undefined): T[] {
 	return file && existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 }
+
+/** The plan a `todowrite` refusal ends with, from the tool result as the host hands it back: plain text, or a thrown error wrapped as {"error":{"message":...}} (OpenCode). */
+export function parseRefusal(text: string): { content: string; status: string; [key: string]: unknown }[] {
+	let message = text;
+	try { message = JSON.parse(text).error.message; } catch {}
+	return JSON.parse(message.slice(message.lastIndexOf('{"todos"'))).todos;
+}

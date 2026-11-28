@@ -2,7 +2,9 @@ import { afterEach, beforeEach, expect } from "bun:test";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
-import { assignmentOf, EVIDENCE, MESSAGE, quote, realKata, unique } from "./kata-fixture";
+import { assignmentOf, EVIDENCE, MESSAGE, realKata, unique } from "./kata-fixture";
+import { quote } from "../core/shell-lex";
+import { parseRefusal } from "../scripts/smoke-records";
 import { openCodeHost, type FakeSession, type OpenCodePlugin, type OpenCodeInstance } from "./opencode-host";
 import opencode from "../plugins/opencode/kata";
 
@@ -19,7 +21,7 @@ export const write = (host: OpenCodeInstance, id: string, input: unknown) => hos
 export const qref = (issue: any): string => issue.qualified_id ?? `${PROJECT}#${issue.short_id}`;
 export const statusOf = (child: any) => (child.status === "closed" ? `closed:${child.closed_reason}` : child.metadata?.["todo.status"]);
 /** The list a refused todowrite ends with, to send back. */
-export const currentList = (text: string) => JSON.parse(text.slice(text.lastIndexOf('{"todos"'))).todos;
+export const currentList = parseRefusal;
 
 /**
  * A real Kata for OpenCode adapter tests (`realKata`, adopted, one project) and the pieces they share. The adapter's
