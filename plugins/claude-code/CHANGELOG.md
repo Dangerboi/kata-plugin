@@ -124,6 +124,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - It reads `git commit` and `git tag` `--trailer` values, the messages of `git merge`, `git tag` and `git notes add` or `append`, and a heredoc or here-string message read with `-F -`, `-F /dev/stdin` or `--file=/dev/stdin`.
 - The ref guard also checks a `Bash` `git commit` behind `nohup`, `exec`, `timeout`, `env`, `command` or `time`. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
 
+#### Guard and plan band
+
+- The ref guard also checks `MultiEdit` calls, and a plan band or toast that fails to update now leaves a line in the debug file.
+
 ## [1.2.0] - 2026-11-26
 
 ### Added

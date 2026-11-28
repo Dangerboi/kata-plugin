@@ -41,9 +41,10 @@ export async function readEnv($: EngineInterface): Promise<Map<string, string>> 
 export interface Settings {
 	executable: string;
 	debugFile?: string;
-	// Add the contract and inbox sections to prompts. Off by default: `kata agent-hook install claude` owns them.
-	contract: boolean;
-	// Follow the session inbox live. Off: the inbox is read once per prompt, as for a subagent.
+	// Whether the plugin adds the contract and inbox sections to prompts (the `contract` option): `kata agent-hook install claude` owns them otherwise.
+	context: boolean;
+	// With the contract and the live inbox both off, Kata's agent hook reads the inbox into each prompt, unfiltered.
+	nativeInbox: boolean;
 	liveInbox: boolean;
 	// The core's lookup for the settings the options carry (`refGuard`, `contractSource`): a text option wins over the variable,
 	// a switch option only turns the setting off; anything else is left to the core's environment.
@@ -54,11 +55,14 @@ export const EXECUTABLE_VARS = ["KATA_CLAUDE_EXECUTABLE"];
 
 export function resolveSettings(options: Record<string, unknown> | undefined, env: Map<string, string>): Settings {
 	const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+	const context = options?.contract === true;
+	const liveInbox = options?.liveInbox !== false && env.get("KATA_CLAUDE_LIVE_INBOX") !== "0";
 	return {
 		executable: text(options?.kataExecutable) ?? env.get("KATA_CLAUDE_EXECUTABLE") ?? "kata",
 		debugFile: text(options?.debugFile) ?? env.get("KATA_CLAUDE_DEBUG"),
-		contract: options?.contract === true,
-		liveInbox: options?.liveInbox !== false && env.get("KATA_CLAUDE_LIVE_INBOX") !== "0",
+		context,
+		nativeInbox: !context && !liveInbox,
+		liveInbox,
 		env: name => {
 			const setting = coreSetting(name);
 			if (!setting) return undefined;

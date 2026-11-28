@@ -1,5 +1,6 @@
 import type { On } from "claude-code";
 import { expect, mock, test } from "claude-code/testing";
+import { PLUGIN } from "../hooks/plan";
 
 // The band and the todo card draw from `$.state`, which the lead's plan fills (hooks/plan.ts); these tests fill it directly.
 // Kata and the lead's runtime are covered by tests/claude-ui.test.ts.
@@ -31,7 +32,7 @@ const VIEW: any = {
 };
 
 for (const surface of SURFACES) {
-	const band = { plugin: "kata-cc", surface, component: "AbovePrompt" } as const;
+	const band = { plugin: PLUGIN, surface, component: "AbovePrompt" } as const;
 	const props = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 8, bodyColumns: 100 };
 
 	test(`the band counts done tasks and names the active one on ${surface}`, async ($, on) => {
@@ -74,7 +75,7 @@ for (const surface of SURFACES) {
 	test(`the todo result is a checklist card with refs and blocker notes on ${surface}`, async ($, on) => {
 		standing(on, [["cards#tu1", { text: "the plan", notice: "Kata parent proj#gone was deleted.", view: copy(VIEW) }]]);
 		const ui = await $.ui.mount({
-			plugin: "kata-cc",
+			plugin: PLUGIN,
 			surface,
 			component: "ToolResult",
 			requestId: "tu1",
@@ -103,7 +104,7 @@ for (const surface of SURFACES) {
 			["tu2", false, "Bash"]
 		] as const) {
 			const ui = await $.ui.mount({
-				plugin: "kata-cc",
+				plugin: PLUGIN,
 				surface,
 				component: "ToolResult",
 				requestId: id,
@@ -117,7 +118,7 @@ for (const surface of SURFACES) {
 	test(`a todo call row reads Todo <op> <task> on ${surface}`, async ($, on) => {
 		standing(on, []);
 		const ui = await $.ui.mount({
-			plugin: "kata-cc",
+			plugin: PLUGIN,
 			surface,
 			component: "ToolUse",
 			requestId: "tu4",

@@ -121,6 +121,8 @@ export type PlanView = {
 export type PromptSections = { contract?: string; inbox?: string; todo?: string; assignment?: string; todoRules?: string; plan?: string; contractStub?: true };
 // The tag each section is wrapped in where a host's prompt has no structure of its own.
 export const PROMPT_TAGS = { contract: "kata_contract", inbox: "kata_inbox", assignment: "kata_binding", todo: "kata_todo" } as const satisfies Record<"contract" | "inbox" | "assignment" | "todo", string>;
+// The sections a host sends, in the order it sends them.
+export const PROMPT_SECTIONS = Object.keys(PROMPT_TAGS) as (keyof typeof PROMPT_TAGS)[];
 export const tagged = (name: keyof typeof PROMPT_TAGS, text: string) => `<${PROMPT_TAGS[name]}>\n${text}\n</${PROMPT_TAGS[name]}>`;
 // The session entry the core saves its state in: appended after each change, and the session's latest is read at the next bind.
 export const snapshotEntry = (namespace: string) => `io.kata.${namespace}.state`;
