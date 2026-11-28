@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { createKataCore } from "../core/kata-core";
 import { nodePlatform } from "../core/node-host";
 import { memoryDelegateStore } from "./kata-fixture";
@@ -8,18 +11,18 @@ import { commandSegments } from "../core/shell";
 const success = (text: string): ExecResult => ({ code: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: text } }) });
 const fail = (stderr = "boom"): ExecResult => ({ code: 1, stdout: "", stderr });
 const nextTick = () => new Promise<void>(resolve => setImmediate(resolve));
-function fixture(hook: (attempt: number) => ExecResult | Promise<ExecResult>, options: { version?: string; probe?: () => ExecResult; executable?: string; source?: string } = {}) {
+function fixture(hook: (attempt: number) => ExecResult | Promise<ExecResult>, options: { version?: string; probe?: () => ExecResult; executable?: string; source?: string; home?: string } = {}) {
   let attempts = 0;
-  const timeouts: number[] = [], warnings: string[] = [];
-  const context = (id = "lead", kind = "main", ui = true) => ({ cwd: "/tmp", agent: { kind }, sessionManager: { getSessionId: () => id, getBranch: () => [] }, ...(ui ? { ui: { notify: (message: string) => warnings.push(message) } } : {}) });
-  const platform = { ...nodePlatform, env: { get: (name: string) => name === "KATA_CONTRACT_SOURCE" ? options.source : undefined, set: () => {} } };
+  const timeouts: number[] = [], warnings: string[] = [], sources: string[] = [];
+  const context = (id = "lead", kind = "main", ui = true, cwd = "/tmp") => ({ cwd, agent: { kind }, sessionManager: { getSessionId: () => id, getBranch: () => [] }, ...(ui ? { ui: { notify: (message: string) => warnings.push(message) } } : {}) });
+  const platform = { ...nodePlatform, ...(options.home ? { home: options.home } : {}), env: { get: (name: string) => name === "KATA_CONTRACT_SOURCE" ? options.source : undefined, set: () => {} } };
   const core = createKataCore({ platform, appendEntry() {}, delegateStore: memoryDelegateStore(), isMain: ctx => ctx.agent.kind === "main", exec: async (_file, args, opts) => {
     if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: options.version ?? "0.24.0" }) };
     if (args[0] === "list" && options.probe) return options.probe();
-    if (args[0] === "agent-contract-hook") { timeouts.push(opts.timeout); return hook(++attempts); }
+    if (args[0] === "agent-contract-hook") { timeouts.push(opts.timeout); sources.push(args[2]); return hook(++attempts); }
     return { code: 0, stdout: "{}" };
   } }, { namespace: "omp", executable: options.executable ?? "kata", executableVars: [] });
-  return { core, context, warnings, timeouts, attempts: () => attempts };
+  return { core, context, warnings, timeouts, sources, attempts: () => attempts };
 }
 
 test("failed fetch supplies a stub, warns once, retries and recovers", async () => {
@@ -118,15 +121,32 @@ for (const [name, output] of [
   expect(a.warnings).toEqual([]);
 });
 
-test("a custom source Kata refuses stays quiet in a folder without a project file", async () => {
-  const unbound = { code: 4, stdout: "", stderr: '{"error":{"kind":"not_found","code":"project_not_initialized","message":"no .kata.toml ancestor and no git ancestor","exit_code":4}}' };
-  const quiet = fixture(() => fail("not a regular file"), { source: ".", probe: () => unbound });
-  const result = await quiet.core.session.beforePrompt(quiet.context());
-  expect(result.sections.contract).toBeUndefined();
-  expect(quiet.warnings).toEqual([]);
-  const bound = fixture(() => fail("not a regular file"), { source: "." });
-  expect((await bound.core.session.beforePrompt(bound.context())).sections.contract).toContain("not a regular file");
-  expect(bound.warnings).toHaveLength(1);
+const withFolders = async (run: (plain: string, project: string) => Promise<void>) => {
+  const root = mkdtempSync(path.join(tmpdir(), "contract-folders-"));
+  try {
+    const plain = path.join(root, "plain"), project = path.join(root, "project", "deep");
+    mkdirSync(plain); mkdirSync(project, { recursive: true });
+    writeFileSync(path.join(root, "project", ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
+    await run(plain, project);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+};
+
+test("a custom source Kata refuses is decided by the folder of the fetch: quiet without a .kata.toml above it, stub and one warning with one", async () => {
+  await withFolders(async (plain, project) => {
+    const unbound = { code: 4, stdout: "", stderr: '{"error":{"kind":"not_found","code":"project_not_initialized","message":"no .kata.toml ancestor and no git ancestor","exit_code":4}}' };
+    // Kata answers the probe here, as it does when a default project or a restored parent binds the plan: the session is not unbound.
+    for (const probe of [() => unbound, undefined]) {
+      const quiet = fixture(() => fail("not a regular file"), { source: ".", probe });
+      expect((await quiet.core.session.beforePrompt(quiet.context("lead", "main", true, plain))).sections.contract).toBeUndefined();
+      expect(quiet.warnings).toEqual([]);
+    }
+    const bound = fixture(() => fail("not a regular file"), { source: "." }), ctx = bound.context("lead", "main", true, project);
+    const first = await bound.core.session.beforePrompt(ctx);
+    expect(first.sections.contract).toContain("not a regular file");
+    expect(first.sections.contractStub).toBe(true);
+    await bound.core.session.beforePrompt(ctx);
+    expect(bound.warnings).toHaveLength(1);
+  });
 });
 
 test("the prompt says whether its contract section is the failure stub", async () => {
@@ -201,4 +221,21 @@ test("truncating a reason does not split a Unicode character", async () => {
   expect(section).toContain("😀");
   expect(section).not.toContain("\uFFFD");
   expect(section).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+});
+
+test("a contract source with a leading ~/ is read from the home folder, checked there and handed to Kata expanded; a relative one goes unchanged", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "contract-home-"));
+  try {
+    writeFileSync(path.join(home, "mine.md"), "my contract");
+    const at = fixture(() => success("my contract"), { source: "~/mine.md", home });
+    expect((await at.core.session.beforePrompt(at.context())).sections.contract).toBe("my contract");
+    expect(at.sources).toEqual([path.join(home, "mine.md")]);
+    expect(at.warnings).toEqual([]);
+    const missing = fixture(() => success("x"), { source: "~/absent.md", home });
+    await missing.core.session.beforePrompt(missing.context());
+    expect(missing.warnings).toEqual([`Kata contract source \`${path.join(home, "absent.md")}\` does not exist; Kata uses its built-in contract.`]);
+    const relative = fixture(() => success("x"), { source: "docs/mine.md", home });
+    await relative.core.session.beforePrompt(relative.context());
+    expect(relative.sources).toEqual(["docs/mine.md"]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

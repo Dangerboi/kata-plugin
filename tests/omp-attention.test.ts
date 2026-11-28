@@ -174,6 +174,22 @@ test("/todo ref starts attention for the issue it pins", async () => {
   expect((await attention(ref)).state).toBe("needs-human");
 });
 
+test("a ref whose attention start is still pending when shutdown begins is not left ok", async () => {
+  delete process.env.KATA_REF;
+  const ref = await fresh(); await text(["claim", ref]);
+  const held = holdKata(args => args[1] === "attention-native" && args[3] === "start");
+  const app = host(held.before); await app.event("session_start");
+  const todo = app.event("input", { text: `/todo ref ${ref}`, source: "interactive" });
+  await held.entered;
+  const stop = app.event("session_shutdown");
+  try {
+    // The early detached end must not run ahead of the start it ends: it would find nothing, and the start would then leave the ref ok.
+    await new Promise(resolve => setTimeout(resolve, 200));
+    held.release(); await Promise.all([todo, stop]);
+    await eventually(async () => (await attention(ref)).state, "needs-human");
+  } finally { held.release(); await Promise.all([todo, stop]); }
+});
+
 test("a claimed ticket closed before shutdown stays closed and is not flagged", async () => {
   delete process.env.KATA_REF;
   const ref = await fresh(); const app = host(); await app.event("session_start");

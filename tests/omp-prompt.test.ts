@@ -176,3 +176,39 @@ test("reset boundary replays the plan and inbox once", async () => {
     expect((await prompt(app)).message).toBeUndefined();
   } finally { await app.event("session_shutdown"); }
 });
+
+test("a session that started while Kata was down sends the plan with refs once Kata is back and the model saves a list", async () => {
+  let down = true;
+  const app = host({ before: () => down ? daemonUnavailable() : undefined });
+  await app.event("session_start");
+  try {
+    expect((await prompt(app))?.message?.content ?? "").not.toContain("Current plan");
+    down = false;
+    const parent = await app.init(["Late plan item", "Verify late plan"]);
+    expect(parent).toMatch(/#/);
+    const sent = await prompt(app);
+    expect(sent.message.content).toContain("Current plan (refs in parentheses)");
+    expect(sent.message.content).toMatch(/Late plan item \(\S+#\w+\)/);
+    commit(app, sent);
+    await app.done("Late plan item");
+    const next = await prompt(app);
+    expect(next.message.content).toContain("Current plan");
+    expect(next.message.content).not.toEqual(sent.message.content);
+  } finally { await app.event("session_shutdown"); }
+});
+
+test("a per-prompt inbox read in a schema this plugin cannot read changes nothing, and the same requests in schema 1 reach the prompt", async () => {
+  process.env.KATA_INBOX_USER = "v2-builder/schema-read";
+  process.env.KATA_OMP_LIVE_INBOX = "0";
+  let version: number | undefined;
+  const app = host({ before: (args: string[]) => args[0] === "inbox"
+    ? { code: 0, stdout: JSON.stringify({ ...version ? { kata_api_version: version } : {}, requests: [{ ref: "v2test#schema", from: "v2-builder", message: "schema-request-7731" }] }), stderr: "" } : undefined });
+  await app.event("session_start"); await app.contractReady;
+  try {
+    await prompt(app);
+    expect((await prompt(app))?.message?.content ?? "").not.toContain("schema-request-7731");
+    version = 1;
+    await prompt(app);
+    expect((await prompt(app))?.message?.content).toContain("schema-request-7731");
+  } finally { await app.event("session_shutdown"); delete process.env.KATA_INBOX_USER; delete process.env.KATA_OMP_LIVE_INBOX; }
+});

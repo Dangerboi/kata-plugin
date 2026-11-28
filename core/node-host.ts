@@ -5,6 +5,7 @@ import { appendFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { teammateOf } from "./model";
 import { transcriptEnv, type ExecResult, type OwnerGuard, type Platform } from "./kata-cli";
 
 // The Node implementations of what the core takes from its host. Only adapters that run on Node import this module:
@@ -53,11 +54,12 @@ export function execKata(file: string, args: string[], options: { cwd: string; t
 // Run by the host's own runtime when an end has a guard: the end follows only while the issue still has the owner and teammate attention began under.
 // A failed read ends nothing, as a failed awaited end would not. A compiled Bun host (omp) runs a script only with BUN_BE_BUN.
 const GUARDED = `const { execFileSync } = require("node:child_process");
+${teammateOf}
 const [file, guard, args] = process.argv.slice(1).map((value, index) => index ? JSON.parse(value) : value);
 delete process.env.BUN_BE_BUN;
 try {
 	const { issue } = JSON.parse(execFileSync(file, guard.show, { encoding: "utf8", timeout: 5000 }));
-	if (issue.owner === guard.owner && (issue.metadata?.teammate || "") === guard.teammate) execFileSync(file, args, { stdio: "ignore", timeout: 5000 });
+	if (issue.owner === guard.owner && teammateOf(issue) === guard.teammate) execFileSync(file, args, { stdio: "ignore", timeout: 5000 });
 } catch {}`;
 
 // The detached child's command, as `spawn` takes it.
