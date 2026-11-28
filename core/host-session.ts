@@ -1,9 +1,10 @@
-import { holdsWork, savedSnapshot, withEntry, type HostContext, type SavedEntry } from "./kata-core";
+import { holdsWork, savedSnapshot, withEntry } from "./kata-core";
+import type { HostContext, SavedEntry } from "./host-types";
 
 // The two things a host that keeps its sessions itself (OpenCode, Claude Code) builds around the core: the entries the core
 // saved for a session, and the context the core reads a session through.
 
-export interface EntryLog {
+interface EntryLog {
 	// The core's latest entry of each type (its snapshot and its parent binding), oldest first.
 	readonly entries: SavedEntry[];
 	// Replaces the latest entry of `customType` and saves them all. A failed save goes to `debug`; the next save writes the

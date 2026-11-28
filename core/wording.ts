@@ -1,4 +1,13 @@
-import { CLOSE_EVIDENCE_FLAGS, EVIDENCE_FORMS, PROOF_MIN } from "./model";
+import { EVIDENCE, NEEDS_REVIEW, PROOF_MIN, WONTFIX_MIN } from "./model";
+
+// What the model is told of Kata's evidence: the `<kind>:<value>` forms of the types it supplies, and the close flags that take them,
+// the test form first, the rest as alternatives, the limited ones last.
+const EVIDENCE_FORMS = EVIDENCE.filter(e => e.hint).map(e => `${e.kind}:${e.hint}${e.note ? ` (${e.note})` : ""}`).join(", ");
+const CLOSE_EVIDENCE_FLAGS = (() => {
+	const others = EVIDENCE.filter(e => e.flag && e.kind !== "test");
+	const flags = [...others.filter(e => !e.note), ...others.filter(e => e.note)].map(e => e.note ? `${e.flag} for ${e.note}` : e.flag!);
+	return `--test '<command>' (or ${flags.slice(0, -1).join(", ")}, or ${flags.at(-1)})`;
+})();
 
 // The words every host's model reads about the todo tool and the Kata rules behind it: the tool wording, the shared rule
 // sentences, the `todo` tool's description and parameters, and the rules a native host's prompt carries.
@@ -74,7 +83,6 @@ const OPEN_PR_BLOCK = RULES.openPr("block the task instead of marking it done");
 export const TODO_PARAMS = {
 	list: "phases for init",
 	task: "verbatim task content or Kata ref",
-	phase: "append: phase the items go to (default \"Tasks\"); done/drop/rm/takeover without task: every task of this phase",
 	items: "tasks for flat init or append",
 	reason: "blocker note for block",
 	ref: "existing Kata issue this plan serves (init)",
@@ -87,7 +95,7 @@ export const TODO_PARAMS = {
 // The plan-item paragraph on what a host's delegated agents do with the plan item they are bound to: the same sentences for the `todo` tool's
 // description and a native host's rules. `agent` is what the host calls them, `intro` names who is bound, `shown` how the item shows their close, `leaveIn` where "leave the Kata issue open" goes.
 const delegateRule = (host: { agent: string; intro: string; shown: string; leaveIn: string }) =>
-	`${RULES.delegate} ${host.intro} is bound to a plan item ${RULES.named("task text", "title")} A ${host.agent} whose text names neither is untracked: it ${RULES.untracked}, and you finish the item yourself with done. A bound ${host.agent} is told to close ${RULES.ownClose("task text")}. That close is expected: the item then shows done ${host.shown}. To close it yourself after your own checks, write "leave the Kata issue open" in ${host.leaveIn}. A ${host.agent} that exits with its issue still open hands it back to you, labeled \`needs-review\`.`;
+	`${RULES.delegate} ${host.intro} is bound to a plan item ${RULES.named("task text", "title")} A ${host.agent} whose text names neither is untracked: it ${RULES.untracked}, and you finish the item yourself with done. A bound ${host.agent} is told to close ${RULES.ownClose("task text")}. That close is expected: the item then shows done ${host.shown}. To close it yourself after your own checks, write "leave the Kata issue open" in ${host.leaveIn}. A ${host.agent} that exits with its issue still open hands it back to you, labeled \`${NEEDS_REVIEW}\`.`;
 
 export const DESCRIPTION = `${RULES.summary} Tasks are identified by verbatim content (or Kata ref), NEVER generated IDs. Unique, stable task/phase names; lost text: view, NEVER guess.
 Before work, init for 3+ steps, requested task sets, or new instructions. MUST list EVERY user item separately; NEVER omit or remember leftovers.
@@ -108,6 +116,7 @@ Kata specifics:
 - drop and rm close those tasks as wontfix (Kata never deletes). Automatic session parents close from their children’s Kata-recorded evidence once all work has settled. Explicit/claimed parents remain yours to close. Folders with no Kata project use KATA_DEFAULT_PROJECT (labeled with the repo) or register their inferred project; the plan is session-local only while Kata is unreachable and replays when it returns.`;
 
 export const closeCommand = (ref: string) => `kata close ${ref} --done --message '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${CLOSE_EVIDENCE_FLAGS}`;
+export const wontfixCommand = (ref: string) => `kata close ${ref} --wontfix --message '<${WONTFIX_MIN}+ characters>'`;
 
 // The prompt section of a host whose own todo list is mirrored into Kata: the rules `todo.guard` enforces, so the model meets them before a refusal.
 export const NATIVE_TODO_RULES = [

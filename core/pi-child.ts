@@ -1,4 +1,4 @@
-import { Refusal, teammateFor, type DelegateEvent, type DelegateStore, type Delegates, type Refused, type Reservation } from "./delegates";
+import { Refusal, teammateFor, TEAMMATE, type DelegateEvent, type DelegateStore, type Delegates, type Refused, type Reservation } from "./delegates";
 import { isUnusable, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { slug, type Binding, type KataIssue } from "./model";
@@ -8,7 +8,6 @@ export type ChildParent = { sessionId: string; ref?: string; workspace: string; 
 	// The teammate of the child that re-exported the lead's marker.
 	via?: string };
 
-const CHILD_TEAMMATE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const CHILD_NAME_LIMIT = 40;
 // A pi child's name: the session name it was started with (`pi --name`), else the task or ticket it was matched to, else
 // the end of its session id. Short enough to read in a comment heading.
@@ -17,7 +16,7 @@ function childName(sessionName: string | undefined, reserved: Reservation | unde
 	return short(sessionName?.trim()) ?? short(slug(reserved?.title)) ?? `pi-${id.replace(/[^a-z0-9]/gi, "").slice(-6).toLowerCase()}`;
 }
 
-export interface PiChildDeps {
+interface PiChildDeps {
 	namespace: string;
 	platform: Pick<Platform, "env">;
 	delegateStore: DelegateStore;
@@ -85,7 +84,7 @@ export function createPiChild(deps: PiChildDeps) {
 		const binding: Binding = { parent: await kata.pin(job, parent.ref, parent.workspace), workspace: parent.workspace, sessionId: parent.sessionId, auto: false, label: parent.label };
 		// Keep a teammate the lead chose for this child; otherwise derive a distinct one from its name, known once it is matched.
 		const chosen = deps.setting("KATA_TEAMMATE") || "";
-		const kept = chosen && chosen !== parent.teammate && chosen !== parent.via && CHILD_TEAMMATE.test(chosen) ? chosen : undefined;
+		const kept = chosen && chosen !== parent.teammate && chosen !== parent.via && TEAMMATE.test(chosen) ? chosen : undefined;
 		const salt = `${parent.teammate || deps.namespace}:${parent.sessionId}:${id}`;
 		// Matching reads which issues already carry this child's teammate: none yet, so any unused value matches the same.
 		const delegateScope = { parent: binding.parent, workspace: binding.workspace, label: binding.label, leadTeammate: parent.teammate, teammate: kept ?? teammateFor(salt), leadSession: parent.sessionId };

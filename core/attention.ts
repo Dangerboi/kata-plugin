@@ -8,10 +8,10 @@ import type { OwnerGuard, Platform } from "./platform";
 
 // What the core hands the attention of a session that starts: its id, the folder and ref its own start is for (`ref`, set only
 // with an explicit KATA_REF), the host's folder and explicit ref (published to the shell as the host marker), and the plan's parent.
-export type AttentionStart = { id: string; cwd: string; ref?: string; hostCwd: string; hostRef?: string; parent?: string };
+type AttentionStart = { id: string; cwd: string; ref?: string; hostCwd: string; hostRef?: string; parent?: string };
 export type ParentStart = "started" | "skipped" | "failed";
 
-export interface AttentionDeps {
+interface AttentionDeps {
 	// The harness name Kata's `agent-hook attention-native` is told; absent: no attention at all.
 	harness?: string;
 	// Names the launcher this process attends under (`<namespace>-<pid>-<start time>`), the same for every session it serves.

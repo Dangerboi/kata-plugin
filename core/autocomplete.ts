@@ -1,4 +1,5 @@
 import { isKataCode, NO_JOB, type Kata } from "./kata-cli";
+import { LIMITS } from "./limits";
 import type { Timers } from "./platform";
 
 // `#` ticket completion: `offer` adds it to the host's editor (omp, pi), `suggest` serves a host that draws its own menu
@@ -20,7 +21,7 @@ interface TicketAutocompleteProvider {
 const TICKET_TOKEN = /(?:^|[\s"'`(<=])#(?:([^\s#]+)#)?([^\s#]*)$/;
 const TICKET_LIMIT = 10;
 
-type TicketSearch = { defaultProject?: string; timeout?: number };
+type TicketSearch = { defaultProject?: string };
 // One menu row: omp's and pi's menus cap the label column at 32 cells and give the description the rest of the row.
 const rowOf = (t: Ticket) => ({ value: t.qualified_id, label: t.qualified_id, description: t.title });
 
@@ -41,7 +42,7 @@ async function findTickets(line: string, source: (project?: string) => Promise<T
 	async function search(project: string | undefined, token: string): Promise<Ticket[]> {
 		let resolve!: (value: undefined) => void;
 		const gone = new Promise<undefined>(done => { resolve = done; });
-		const timer = timers.setTimer(() => resolve(undefined), options.timeout ?? 400);
+		const timer = timers.setTimer(() => resolve(undefined), LIMITS.ticketSearchMs);
 		const onAbort = () => resolve(undefined);
 		if (signal?.aborted) resolve(undefined); else signal?.addEventListener("abort", onAbort);
 		try {
@@ -90,11 +91,6 @@ export function ticketAutocomplete(current: TicketAutocompleteProvider, source: 
 	};
 }
 
-// Open issues per project for ticket autocomplete: one list per session, served
-// from cache and refreshed in the background. Only the first load, or a load
-// after a failure, is awaited; the caller bounds that wait.
-const TICKET_STALE = 30_000, TICKET_RETRY = 5_000;
-
 // omp keeps every registered factory for the life of the process, and each session switch (/new, /resume)
 // registers again from a new UI context, at times from a reloaded copy of this module. Only the newest
 // registration offers tickets; older layers in the stack pass through. Symbol.for spans module copies.
@@ -106,22 +102,24 @@ const registry = globalThis as { [NEWEST_REGISTRATION]?: object };
 // `scope`: the session and cwd the tickets are listed for, and the project a bare `#` completes in (KATA_DEFAULT_PROJECT).
 export function createTicketCompletion(kata: Kata, scope: () => { session?: string; cwd: string; defaultProject?: string }, debug: (error: unknown) => void, timers: Timers) {
 	const ticketLists = new Map<string, { at: number; tickets: Ticket[]; pending?: Promise<void>; failedAt?: number; error?: unknown }>();
+	// Open issues per project: one list per session, served from cache and refreshed in the background. Only the first load, or a
+	// load after a failure, is awaited; the caller bounds that wait.
 	function tickets(project?: string): Promise<Ticket[]> {
 		const { session, cwd } = scope();
 		const key = `${session ?? ""}\0${cwd}\0${project ?? ""}`;
 		let entry = ticketLists.get(key);
 		if (!entry) ticketLists.set(key, entry = { at: 0, tickets: [] });
 		const list = entry;
-		if (list.failedAt && Date.now() - list.failedAt < TICKET_RETRY && !list.at) return Promise.reject(list.error);
-		if (!list.pending && Date.now() - list.at > TICKET_STALE) {
-			list.pending = kata.run(NO_JOB, ["list", "--limit", "1000", ...(project ? ["--project", project] : [])], cwd, { timeout: 5_000, workspace: !project }).then(out => {
+		if (list.failedAt && Date.now() - list.failedAt < LIMITS.ticketRetryMs && !list.at) return Promise.reject(list.error);
+		if (!list.pending && Date.now() - list.at > LIMITS.ticketStaleMs) {
+			list.pending = kata.run(NO_JOB, ["list", "--limit", "1000", ...(project ? ["--project", project] : [])], cwd, { timeout: LIMITS.ticketListMs, workspace: !project }).then(out => {
 				list.tickets = (JSON.parse(out).issues ?? []).map((i: Ticket) => ({ short_id: i.short_id, title: i.title, qualified_id: i.qualified_id }));
 				list.at = Date.now(); delete list.failedAt;
 			}, error => {
 				if (isKataCode(error, "project_not_initialized")) { list.at = Date.now(); list.tickets = []; return; }
 				debug(error);
 				list.failedAt = Date.now(); list.error = error;
-				if (list.at) list.at = Date.now() - TICKET_STALE + TICKET_RETRY;
+				if (list.at) list.at = Date.now() - LIMITS.ticketStaleMs + LIMITS.ticketRetryMs;
 			}).finally(() => { list.pending = undefined; });
 		}
 		if (list.at) return Promise.resolve(list.tickets);

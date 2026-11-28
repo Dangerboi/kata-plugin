@@ -65,8 +65,11 @@ export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: Ka
 
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
-// The Kata metadata keys the plugin reads and writes on plan tasks, delegates and parents (`teammateOf` below keeps its own literal: a detached end embeds its source).
+// The Kata metadata keys the plugin reads and writes on plan tasks, delegates and parents (`teammateOf` above keeps its own literal: a detached end embeds its source).
 export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", teammate: "teammate" } as const;
+// The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
+export const NEEDS_REVIEW = "needs-review";
+export const reviewLabelArgs = (ref: string, on = true) => ["label", on ? "add" : "rm", ref, NEEDS_REVIEW];
 // The session holding an open, started or blocked plan task, when it is none of `own` (this session and the sessions it was
 // forked from). Pending and closed tasks, tasks without the key and other issues are held by no session. No `own`: unknown.
 export function heldBySession(issue: Pick<KataIssue, "status" | "metadata">, own: readonly string[]): string | undefined {
@@ -99,7 +102,7 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 				delegated: rule.delegated(c),
 				holder: rule.holder(c),
 				released: status === "in_progress" && !meta[SESSION_KEY] ? true : undefined,
-				review: hasLabel(c, "needs-review"),
+				review: hasLabel(c, NEEDS_REVIEW),
 				status,
 				blocker: status === "blocked" ? meta[META.attentionMsg] as string | undefined : undefined,
 			};
@@ -119,6 +122,12 @@ export const missionCloseArgs = (ref: string) => ["close", ref, "--audit-no-chan
 // What marks a session's automatic parent, the issue the plugin makes for a plan that serves no existing one: its metadata
 // keys (the flag, the session that owns it, the workspace it was made from) and its label.
 export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, workspace: `${namespace}.workspace`, label: `${namespace}-session` });
+// The metadata a delegate's issue carries under the host's namespace: the subagent that holds it, the mission recording its run
+// and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
+export const delegateKeys = (namespace: string) => ({
+	subagent: `${namespace}.subagent_id`, missionSubagent: `${namespace}.mission_subagent_id`, missionAgent: `${namespace}.mission_agent`,
+	status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
+});
 
 // Every evidence type Kata's `close` takes. `field`: where the type's value sits on a recorded evidence item (a list for paths).
 // `flag`, `hint`, `note`: the types the model is told to supply, by close flag, by `<kind>:<value>` form and by what limits them.
@@ -134,13 +143,10 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 	{ kind: "superseded-by", field: "issue_ref" },
 ];
 export const evidenceValue = (kind: string, value: string) => `${kind}:${value}`;
-export const EVIDENCE_FORMS = EVIDENCE.filter(e => e.hint).map(e => `${e.kind}:${e.hint}${e.note ? ` (${e.note})` : ""}`).join(", ");
-// The evidence flags of `kata close` as the model reads them: the test form first, the rest as alternatives, the limited ones last.
-export const CLOSE_EVIDENCE_FLAGS = (() => {
-	const others = EVIDENCE.filter(e => e.flag && e.kind !== "test");
-	const flags = [...others.filter(e => !e.note), ...others.filter(e => e.note)].map(e => e.note ? `${e.flag} for ${e.note}` : e.flag!);
-	return `--test '<command>' (or ${flags.slice(0, -1).join(", ")}, or ${flags.at(-1)})`;
-})();
+export const evidenceArgs = (values: Iterable<string>) => [...values].flatMap(value => ["--evidence", value]);
+// What Kata's close as done takes: the revision it must still be at, the message, an optional idempotency key and comment, and the evidence.
+export const doneCloseArgs = (ref: string, revision: number, message: string, evidence: readonly string[], extra: { key?: string; comment?: string } = {}) =>
+	["close", ref, "--done", "--if-match", String(revision), ...(extra.key ? ["--idempotency-key", extra.key] : []), "--message", message, ...(extra.comment ? ["--comment", extra.comment] : []), ...evidenceArgs(evidence)];
 
 export const assignmentText = (ref: string, teammate: string) => `Your Kata issue is ${ref}; your teammate is ${teammate}.`;
 export function parseAssignment(text: string): { ref: string; teammate: string } | undefined {

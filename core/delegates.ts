@@ -1,7 +1,9 @@
-import { ATTENTION_VALUES, closedTaskStatus, digest, heldBySession, heldMessage, itemTicket, META, missionCloseArgs, missionKey, OPEN, sessionParentKeys, swept, tasksOf, teammateOf, TITLE_MAX, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
-import { TODO_WORDING, type ToolWording } from "./wording";
+import { ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, heldBySession, heldMessage, itemTicket, META, missionCloseArgs, missionKey, OPEN, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, TITLE_MAX, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
+import type { ToolWording } from "./wording";
 import { escapeRegExp, hasRef, projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
+import { LIMITS } from "./limits";
+import { messageOf } from "./platform";
 
 // The delegate lifecycle, shared by every host: an omp or OpenCode lead and the pi child (see GLOSSARY.md: Delegate,
 // Assignment, Untracked delegate, Mission, Hand back, Report). Adapters translate host events into DelegateEvents;
@@ -54,7 +56,7 @@ const THE_TASK = "The task";
 
 // The one decision of what a spawn's text works in a plan, for check() and for a delegate that starts with nothing reserved.
 // `spawn` is how a refusal calls the spawn; its advice is in the words of the host's todo tool.
-export function resolve(text: string, plan: Pick<Plan, "tasks" | "parent" | "local">, taken: ReadonlySet<string>, projects: ReadonlySet<string>, spawn = THE_TASK, wording: ToolWording = TODO_WORDING): Resolved {
+export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local">, taken: ReadonlySet<string>, projects: ReadonlySet<string>, spawn: string, wording: ToolWording): Resolved {
 	const { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent);
 	const targets = [...new Set([...named.map(t => t.ticket ?? t.ref), ...others])];
 	if (targets.length > 1) throw new Refusal(`${spawn} names more than one ticket or plan item (${targets.join(", ")}). Name one ticket per task and split the work across tasks.`, targets);
@@ -87,16 +89,19 @@ export function resolve(text: string, plan: Pick<Plan, "tasks" | "parent" | "loc
 export type DelegateHost = { status?: string; parentAgent?: string; alsoHeldBy?: readonly string[] };
 
 // A delegate's teammate. The salt (a session id) keeps reused agent names distinct across sessions.
+// A teammate is lowercase letters, digits and `._-`, starting with a letter or digit, at most TEAMMATE_LENGTH characters.
+const TEAMMATE_LENGTH = 64, SALT_LENGTH = 6;
+export const TEAMMATE = new RegExp(`^[a-z0-9][a-z0-9._-]{0,${TEAMMATE_LENGTH - 1}}$`);
 export function teammateFor(id: string, salt?: string): string {
 	const base = id.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "") || "agent";
-	return `${base.slice(0, 57)}-${digest(salt ? `${salt}:${id}` : id).slice(0, 6)}`;
+	return `${base.slice(0, TEAMMATE_LENGTH - 1 - SALT_LENGTH)}-${digest(salt ? `${salt}:${id}` : id).slice(0, SALT_LENGTH)}`;
 }
 
 export type DelegateOutcome = "completed" | "failed" | "aborted" | "ended";
 // untracked: no assignment (it named nothing, or the rules refused it), the lead tracks its work. recorded: a delegate that
 // exited with no issue (untracked, or never decided) and was settled: its report went on its mission or its targets, or it
 // had none to record (see settleUntracked).
-export type DelegateState = "started" | "assigned" | "failed" | "untracked" | "handed-back" | "settled" | "recorded";
+type DelegateState = "started" | "assigned" | "failed" | "untracked" | "handed-back" | "settled" | "recorded";
 export const FINAL: ReadonlySet<DelegateState> = new Set(["handed-back", "settled", "recorded"]);
 export const isUntracked = (r: DelegateRecord | undefined): r is DelegateRecord & { state: "untracked" | "recorded" } => r?.state === "untracked" || r?.state === "recorded";
 
@@ -105,7 +110,6 @@ export type Refused = Pick<Refusal, "targets">;
 // The issue's state before the assignment wrote anything; rollback puts back the claim, the metadata and the lead's claim deadline.
 // `expires` is the lead's claim deadline: the assignment drops it, so a rollback re-times the claim from it. Absent in a restore point saved by an earlier version.
 type Restore = { claimed: boolean; meta: Record<string, unknown>; expires?: string };
-const RETIME_MIN_S = 60, RETIME_MAX_S = 24 * 60 * 60;
 
 export interface DelegateRecord {
 	id: string;
@@ -187,7 +191,7 @@ export const recordStore = (records: () => Map<string, DelegateRecord>, of: (ctx
 	of,
 });
 
-export interface DelegatesEnv {
+interface DelegatesEnv {
 	namespace: string;
 	host: DelegateHost;
 	clock(): number;
@@ -278,7 +282,7 @@ export const ownComment = (c: { teammate?: string; body?: string }, teammate: st
 
 export function createDelegates(env: DelegatesEnv): Delegates {
 	const ns = env.namespace;
-	const keySubagent = `${ns}.subagent_id`, keySession = sessionParentKeys(ns).session;
+	const keys = delegateKeys(ns), keySubagent = keys.subagent, keySession = sessionParentKeys(ns).session;
 	const host = env.host;
 	// The metadata an assignment writes on its issue, in write order, with each value. `capture` and `rollback` read the same list.
 	const MARKS: (readonly [string, (r: DelegateRecord) => string])[] = [
@@ -292,7 +296,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const RELEASED = [...MARKS.map(([key]) => key).filter(key => key !== keySubagent && key !== META.status), keySubagent];
 	const HELD = [keySubagent, ...(host.alsoHeldBy ?? [])];
 	const heldBy = (metadata: Record<string, unknown> | undefined) => HELD.some(key => !!metadata?.[key]);
-	const failure = (error: unknown) => error instanceof Error ? error.message : String(error);
 	const refOf = (r: DelegateRecord) => r.ref ?? r.planRef;
 	const save = (job: Job, r: DelegateRecord) => { env.store.put(r); env.persist(job); };
 	const unfinished = () => env.store.records().filter(r => !FINAL.has(r.state));
@@ -346,7 +349,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		catch (error) {
 			// An unusable Kata says nothing about the ticket: it is not a refusal, so the delegate is retried on its next use.
 			if (isUnusable(error)) throw error;
-			throw new Refusal(`${which} names ${found.ref}, which cannot be delegated: ${failure(error)}`); }
+			throw new Refusal(`${which} names ${found.ref}, which cannot be delegated: ${messageOf(error)}`); }
 		found.title ??= ticket.title;
 	}
 
@@ -363,7 +366,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				const reserved: Reservation[] = [];
 				for (const [index, text] of texts.entries()) {
 					const which = `Task ${index + 1}`;
-					const found: Reservation = resolve(text, plan, held, projects, which, env.wording);
+					const found: Reservation = resolveSpawn(text, plan, held, projects, which, env.wording);
 					await reserve(job, found, which, src.workspace, scope.leadTeammate);
 					if (found.ref) held.add(found.ref);
 					reserved.push(found);
@@ -398,7 +401,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			// one batch, and a background spawn can start after its call was released).
 			src = await source(job, scope);
 			let found: Resolved;
-			try { found = resolve(r.text, src, taken(r), await env.kata.projectNames(job, src.workspace), THE_TASK, env.wording); await reserve(job, found, THE_TASK, src.workspace, r.leadTeammate); }
+			try { found = resolveSpawn(r.text, src, taken(r), await env.kata.projectNames(job, src.workspace), THE_TASK, env.wording); await reserve(job, found, THE_TASK, src.workspace, r.leadTeammate); }
 			catch (error) {
 				if (!(error instanceof Refusal)) throw error;
 				env.debug(error);
@@ -448,7 +451,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function assign(job: Job, r: DelegateRecord) {
 		r.error = undefined;
 		try { await decide(job, r); }
-		catch (error) { r.state = "failed"; r.error = failure(error); env.debug(error); }
+		catch (error) { r.state = "failed"; r.error = messageOf(error); env.debug(error); }
 		save(job, r);
 	}
 
@@ -495,7 +498,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const last = (await env.kata.show(job, ref, cwd)).issue;
 			if (last.status === "open" && last.owner === actor && !last.assignment_expires_on) {
 				const left = Math.ceil((Date.parse(restore.expires) - env.clock()) / 1000);
-				const ttl = Number.isFinite(left) ? Math.min(RETIME_MAX_S, Math.max(RETIME_MIN_S, left)) : RETIME_MIN_S;
+				const ttl = Number.isFinite(left) ? Math.min(LIMITS.retimeMaxS, Math.max(LIMITS.retimeMinS, left)) : LIMITS.retimeMinS;
 				const out: { issue: KataIssue } = JSON.parse(await env.kata.run(job, ["claim", ref, "--ttl", `${ttl}s`], cwd));
 				if (!ownWriteLanded(out.issue, actor, last)) throw new Error(`Kata issue ${ref} changed while its claim was re-timed; the next settle retries.`);
 			}
@@ -536,7 +539,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const lead = r.leadTeammate;
 		const issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
 		if (issue.status === "open") await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
-		await env.kata.run(job, ["label", "add", ref, "needs-review"], cwd);
+		await env.kata.run(job, reviewLabelArgs(ref), cwd);
 		await env.kata.run(job, ["notify", ref, "--to", `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`, "--message", `Subagent ${nameOf(r)} ${r.exited} without closing ${ref}; review it, then close or reassign it.`], cwd);
 		if (issue.status === "open" && holding(r, issue)) await env.kata.run(job, ["meta", "unset", ref, keySubagent], cwd);
 	}
@@ -595,7 +598,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const task = r.text.split("\n").map(line => line.replace(/^[\s#>*-]+/, "").trim()).find(Boolean);
 		const created = await env.create(job, `${ns}-mission:${r.leadSessionId}:${r.id}`, [
 			"--parent", where.parent, "--project", projectOf(where.parent), ...(where.label ? ["--label", where.label] : []),
-			"--meta", `${missionKey(ns)}=true`, "--meta", `${ns}.mission_subagent_id=${r.id}`, ...(r.agent ? ["--meta", `${ns}.mission_agent=${r.agent}`] : []),
+			"--meta", `${missionKey(ns)}=true`, "--meta", `${keys.missionSubagent}=${r.id}`, ...(r.agent ? ["--meta", `${keys.missionAgent}=${r.agent}`] : []),
 			"--body", `Subagent ${nameOf(r)}${r.agent ? ` (agent ${r.agent})` : ""} ran this task for ${ns} session ${r.leadSessionId} with no plan item or ticket of its own; its report is in the comments.\n\n${cut(r.text)}`,
 			"--", `Subagent ${nameOf(r)}${task ? `: ${task}` : ""}`.slice(0, TITLE_MAX)], where.workspace);
 		if (!created) return;
