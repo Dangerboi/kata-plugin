@@ -33,7 +33,7 @@ export function delegatesFixture() {
       exec: async (_file, args, opts) => { await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : run(args, opts.cwd); },
       isMain: ctx => ctx.agent?.kind === "main",
       delegateStore: store,
-    }, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], wording });
+    }, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], wording, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" } });
     const core = agent();
     // omp's ctx timer: the settlement's retries are armed here and fired by the test.
     const timers: (() => void)[] = [];
