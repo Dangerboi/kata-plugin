@@ -161,8 +161,10 @@ test("queued close survives extension recreation and retries only after its dead
   expect(snapshot?.data.retries.some(([ref]: [string, unknown]) => ref === task)).toBe(true);
   expect((await show(task)).issue.status).toBe("open");
   const resumed = host({ sid: app.sid, entries }); await resumed.event("session_start");
+  // The view queues behind the restart's bind and drain, so no close sent before the deadline is missed here.
+  await resumed.call({ op: "view" });
   expect(resumed.calls.some(a => a[0] === "close" && a.includes(task))).toBe(false);
-  // The retry runs in the background after the restart: wait for it while the deadline still counts as passed.
+  // Past the deadline, wait for the retried close to land while the clock still counts the deadline as passed.
   await later(async () => { const restarted = host({ sid: app.sid, entries }); await restarted.event("session_start"); await restarted.call({ op: "view" }); await eventually(async () => (await show(task)).issue.status, "closed"); });
   expect((await show(task)).issue.status).toBe("closed");
   expect(await closesOf(task)).toHaveLength(1);
