@@ -1,11 +1,10 @@
 // omp-kata: the adapter between oh-my-pi's extension API and the Kata core. What it does is described in docs/reference/oh-my-pi.md.
 
 import { closeSync, openSync, readSync } from "node:fs";
-import { createKataCore, NATIVE_TODO_COMMANDS, snapshotEntry } from "./kata-core";
+import { createKataCore, delegateKeys, NATIVE_TODO_COMMANDS, snapshotEntry } from "./kata-core";
 import { execKata, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
 import { NO_JOB } from "./kata-cli";
 import { closeEnv, debugTo } from "./platform";
-import { kataShell } from "./shell";
 import { isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
 import { textOf } from "./model";
 import { loadPluginSettings, resolveSettings } from "./settings";
@@ -19,7 +18,6 @@ const NAMESPACE = "omp";
 const BACKEND_ID = "kata";
 const EXECUTABLE = process.env.KATA_OMP_EXECUTABLE || "kata";
 const EXECUTABLE_VARS = ["KATA_OMP_EXECUTABLE"];
-const shell = kataShell({ basename: file => nodePlatform.path.basename(file), executable: EXECUTABLE, vars: EXECUTABLE_VARS });
 
 // How a finished task job or lifecycle status ends its delegate; a status not listed is still running.
 const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "completed", failed: "failed", aborted: "aborted", cancelled: "aborted" };
@@ -84,7 +82,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			return { spawn: spawnEvents, deliver: (text: string) => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }) };
 		},
 	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: process.env.KATA_OMP_DEBUG, attentionHarness: "pi", prefetch: true,
-		native: true, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" } });
+		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status } });
 	const taskCalls = new Map<string, TaskCall>();
 	let callsLead: string | undefined;
 	const over = (call: string) => { taskCalls.delete(call); core.delegates.release(call); };
@@ -216,11 +214,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const leadOf = (ctx: any): { id: string; delegates?: bus.DelegateEvents } | undefined => {
 		if (main(ctx)) {
 			const id = sessionId(ctx);
-			if (id) {
-				bus.registerLead(id, core.delegates, () => { try { return core.tools.refs(seen); } catch (error) { debug(error); return undefined; } });
-				return { id, delegates: core.delegates };
-			}
-			return undefined;
+			return id ? { id, delegates: core.delegates } : undefined;
 		}
 		const owner = store.of(ctx);
 		return owner ? { id: owner.leadSessionId, delegates: bus.leadDelegates(owner.leadSessionId) } : undefined;
@@ -233,6 +227,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (!lead?.delegates) return;
 		if (event.status === "started") {
 			forLead(lead.id);
+			bus.releaseOthers(lead.id);
 			const index = event.index ?? 0;
 			void lead.delegates.start({
 				id: event.id, sessionId: event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : `${lead.id}:${event.id}`, leadSessionId: lead.id,
@@ -305,7 +300,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const teammate = record?.teammate || teammateFor(ctx.agent.id, leadSession());
 		const pair = transcriptPairOf(ctx);
 		try {
-			const command = shell.delegate(event.input.command, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair });
+			const command = core.shell.delegate(event.input.command, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair });
 			return command === event.input.command ? undefined : { input: { ...event.input, command } };
 		}
 		catch (error) { return { block: true, reason: String(error) }; }
@@ -386,6 +381,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	async function begin(ctx: any) {
 		await reload(ctx);
 		if (!main(ctx)) { await core.session.start(ctx, { after: nextUseOf(ctx) }); return; }
+		const id = sessionId(ctx);
+		if (id) bus.registerLead(id, core.delegates, () => { try { return core.tools.refs(seen); } catch (error) { debug(error); return undefined; } });
 		unwatch ??= watchBackend(offWatcher);
 		core.offerTickets(ctx.ui);
 		exportTranscriptSession(NAMESPACE, sessionId(ctx));

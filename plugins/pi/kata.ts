@@ -1,18 +1,17 @@
 import path from "node:path";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createKataCore, PROMPT_TAGS, TODO_COMMAND_DESCRIPTION, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
+import { createKataCore, delegateKeys, entryName, PROMPT_TAGS, TODO_COMMAND_DESCRIPTION, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
 import { DESCRIPTION } from "./wording";
 import type { ChildParent } from "./pi-child";
 import { NO_JOB } from "./kata-cli";
 import { debugTo, switchValue } from "./platform";
 import { exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host";
-import { kataShell, splice } from "./shell";
-import { quote } from "./shell-lex";
 import { recordStore, type DelegateRecord } from "./delegates";
 import { lastText } from "./model";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 
 const NAMESPACE = "pi";
+const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
 
 // pi also reads omp's names for the executable and the debug file; KATA_PI_LIVE_INBOX has no omp fallback.
 const ENV = { executable: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], debug: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], liveInbox: "KATA_PI_LIVE_INBOX" } as const;
@@ -88,7 +87,6 @@ export default async function piKata(pi: ExtensionAPI) {
 	// isolation separate from the native adapter's session-attention ownership.
 	if (initial) delete process.env.KATA_REF;
 	const debug = debugTo(firstSet(ENV.debug), nodePlatform.appendFile);
-	const DELEGATE_ENTRY = "io.kata.pi.delegate";
 	let current: DelegateRecord | undefined;
 	function savedOf(ctx: ExtensionContext): { record: DelegateRecord; marker?: PiParent } | undefined {
 		const data = (ctx.sessionManager.getBranch() as any[]).filter(e => e.type === "custom" && e.customType === DELEGATE_ENTRY && e.data?.id === ctx.sessionManager.getSessionId()).at(-1)?.data;
@@ -107,7 +105,6 @@ export default async function piKata(pi: ExtensionAPI) {
 	const { Type } = await import("typebox");
 	const EXECUTABLE_VARS = [...ENV.executable];
 	const executable = firstSet(ENV.executable) || "kata";
-	const shell = kataShell({ basename: file => nodePlatform.path.basename(file), executable, vars: EXECUTABLE_VARS });
 	// The folder of a main session that may follow the live inbox, set at session start.
 	let liveCwd: string | undefined;
 	const core = createKataCore({
@@ -125,7 +122,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		allowUI: ctx => ctx.hasUI === true,
 		isMain: () => role.kind !== "child",
 		delegateStore: store,
-	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, explicitRef: () => childParent() ? undefined : explicit, debugFile: firstSet(ENV.debug), delegateHost: { alsoHeldBy: ["omp.subagent_id"] } });
+	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, explicitRef: () => childParent() ? undefined : explicit, debugFile: firstSet(ENV.debug), delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent] } });
 
 	let lead: Lead = { workspace: path.resolve(process.cwd()) };
 	function follow(next: Lead, ctx: ExtensionContext) {
@@ -197,10 +194,10 @@ export default async function piKata(pi: ExtensionAPI) {
 		let command = event.input.command as string;
 		if (childParent()) {
 			if (!current) return { block: true, reason: "Kata child binding is unavailable; retry after parent startup." };
-			try { command = shell.delegate(command, current.teammate, current.binding); }
+			try { command = core.shell.delegate(command, current.teammate, current.binding); }
 			catch (error) { return { block: true, reason: String(error) }; }
 		}
-		if (executable !== "kata") command = splice(command, shell.commands(command).filter(invocation => invocation.executable.value === "kata").map(({ executable: word }) => ({ start: word.start, end: word.end, value: quote(executable) })));
+		command = core.shell.useExecutable(command);
 		event.input.command = command;
 	});
 	pi.on("tool_result", async (event, ctx) => {
