@@ -195,7 +195,7 @@ test("OpenCode learns nothing from a shell call that exited non-zero, and a writ
 	expect((await call('git commit -m "fix z7x2"', 0)).status).toBe("error");
 });
 
-test("OpenCode learns nothing from a shell call a signal, kill or timeout ended, or one that errored", async () => {
+test("OpenCode learns nothing from a shell call a signal, kill or timeout ended, or one that threw", async () => {
 	const { host, id } = await startLead();
 	const call = (command: string, metadata: unknown, text = "OK next issue=z7x2") => host.callTool(id, "shell", { command }, { execute: () => ({ output: { exitCode: null }, content: [{ type: "text", text }], metadata }) });
 	for (const metadata of [{ signal: "SIGTERM" }, { killed: true }, { timeout: 1000 }]) {
