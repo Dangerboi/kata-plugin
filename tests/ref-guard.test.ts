@@ -337,3 +337,12 @@ test("a workspace project guards qualified refs before any issue is known", asyn
   expect(await offendingRefs({ tool: 'write', input: { path: 'a.ts', content: 'demo#q7x2' }, known, projects, locate, read } as any)).toEqual(['demo#q7x2']);
   expect(await offendingRefs({ tool: 'write', input: { path: 'a.ts', content: 'q7x2' }, known, projects, locate, read } as any)).toEqual([]);
 });
+
+test("a cd in a subshell does not move the folder of later commands", async () => {
+  const msg = `-m "demo#ab3d"`;
+  expect(await check("bash", { command: `(cd /tmp/x && ls); git commit ${msg}` })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `(cd /tmp/x); (cd /tmp/y); git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `(cd /tmp/x && git commit ${msg})` })).toEqual([]);
+  expect(await check("bash", { command: `cd /tmp/x | cat; git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `cd - && git commit ${msg}`, cwd: "/tmp/x" })).toEqual(["demo#ab3d"]);
+});

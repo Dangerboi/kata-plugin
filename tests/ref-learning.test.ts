@@ -75,6 +75,22 @@ test('a claim after cd resolves the ticket where the command ran', async () => {
  expect(h.kataCalls.some(call => call.cwd === h.cwd && call.args.includes('q7x2'))).toBe(false);
 });
 
+test('a call whose folder a cd made unknown teaches no project and adopts no claim', async () => {
+ const h = setup();
+ await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd - && kata claim demo#c7x2' }, isError: false } as any);
+ await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd - && kata claim q7x2' }, isError: false } as any);
+ await new Promise(resolve => setTimeout(resolve, 50));
+ expect((await h.core.session.view(h.ctx)).refs).toEqual([]);
+ expect(h.kataCalls.some(call => call.args.includes('q7x2'))).toBe(false);
+ const sub = path.join(h.cwd, 'sub'); mkdirSync(sub); writeFileSync(path.join(sub, '.kata.toml'), 'version = 1\n[project]\nname = "inner"\n');
+ await h.call('cd sub && cd - && kata comment q7x2 -m done');
+ expect(await h.commit('inner#r7x2')).toBeUndefined();
+ await h.call('cd sub && kata comment q7x2 -m done');
+ expect(await h.commit('inner#r7x2')).toContain('inner#r7x2');
+ await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd sub; kata claim demo#d7x2' }, isError: false } as any);
+ expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#d7x2']);
+});
+
 test('refs the session only looked at stay out of its status, and a claim stays in', async () => {
  const h = setup();
  await h.call('kata show q7x2');
