@@ -4,7 +4,22 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Added
+
+#### Inbox and attention
+
+- `KATA_CONTRACT_SOURCE` (or the `contractSource` option) names a file whose text replaces the Kata contract the mod adds with `contract` on. Thanks to @salmonumbrella ([#101](https://github.com/Dangerboi/kata-plugin/pull/101)).
+  - A relative path is read from the session folder and must stay inside it; use an absolute path otherwise.
+  - A file that does not exist gets one warning and the built-in contract. A file Kata refuses (a folder, an unreadable or non-UTF-8 file) gets one warning naming the file and Kata's reason.
+  - The session keeps the contract it first gets: start a new session after editing the file or correcting its path.
+- The live inbox no longer shows an empty or partial inbox before its first read of the pending requests succeeds, and it retries a malformed first read until it lands, so requests that existed at session start are not missed. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
+
 ### Changed
+
+#### Delegates
+
+- The `todo` tool's description tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for subagents to claim, and says the plugin claims and assigns the issue and a subagent never runs `kata claim`. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
+- `/kata inbox` shows the trusted inbox as the next prompt would carry it, without delivering it or changing the prompt, as display-only text. It answers in the main session only. With `contract` and `liveInbox` both off, the inbox line says Kata's agent hook supplies it. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
 
 #### Repository content
 
@@ -12,24 +27,16 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - Each `kata` command in a lead's `Bash` call teaches, before it runs, every argument that is a whole qualified ref, the bare id it takes as an issue and the project it runs under, so `kata comment q7x2 -m done && git commit -am "fix q7x2"` is refused.
   - A `kata show`, `create`, `next` or `claim` the lead runs alone teaches only the issue it prints as a ref; every other ref in its output (linked issues, children, the parent, refs in the text) and every ref `kata list` or `kata search` prints teaches only its project, so such a bare id stays an ordinary word. A failed command teaches nothing. Output of a chained command teaches nothing. The mod now reads the `Bash` result's `stdout` for this.
 
+#### Display
+
+- `/kata status` shows, as display-only text, this session's workspace (saying Kata is unavailable when a call made at that moment fails), actor, teammate, inbox address, refs, contract (with the reason when its fetch failed, and the custom source when one is set), trusted and foreign request counts and the settings that change behaviour, the contract source among them; another word prints the usage line. It answers in the main session only and draws nothing between commands. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
+
 ### Fixed
 
 #### Plans
 
-- `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so the ref is the issue it adopts as the plan parent, and a delegate's `kata` call in `Bash` is rewritten around them. Thanks to @salmonumbrella ([#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
-
-#### Repository content
-
-- A `kata` command after a `<<-` heredoc whose closing line is indented with tabs, as Kata's comment example writes it, is read again instead of being dropped with the rest of the command, and the heredoc's tabs are stripped from its text.
-  - The transcript pair is added to a `kata close` that follows such a heredoc.
-  - The reference guard checks a `git commit -F - <<-EOF` message written that way.
-
-- The ref guard also reads `git commit` and `git tag` `--trailer` values, the messages of `git merge`, `git tag` and `git notes add` or `append`, and a heredoc or here-string message read with `-F -`, `-F /dev/stdin` or `--file=/dev/stdin`, so a Kata ref the session works is denied there too. Thanks to @salmonumbrella ([#104](https://github.com/Dangerboi/kata-plugin/pull/104)).
-
-#### Plans
-
-- A main-agent `kata claim <ref>` (or `kata meta set <ref> work.attention ok`) inside a compound shell command binds the issue only when the command's success proves the claim ran: at the top level, not right after `||`, in no pipeline, block or background job, and followed only by `&&` up to the last command. `cd repo && kata claim <ref>` and `make; kata claim <ref>` bind; `kata claim <ref>; kata show <ref>` and `kata claim <ref> || true` record the claim without binding. Several proven claims bind in order, and a claimed item that is already in the plan stays an item instead of becoming the parent. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
-  - `kata claim --ttl 2h <ref>` binds `<ref>`, not `2h`, and a ref the shell expands (`$ID`) binds nothing.
+- `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so the ref is the issue a claim adopts as the plan parent (not `2h`), and a delegate's `kata` call in `Bash` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
+- A main-agent `kata claim <ref>` (or `kata meta set <ref> work.attention ok`) inside a compound shell command binds the issue only when the command's success proves the claim ran: at the top level, not right after `||`, in no pipeline, block or background job, and followed only by `&&` up to the last command. `cd repo && kata claim <ref>` and `make; kata claim <ref>` bind; `kata claim <ref>; kata show <ref>`, `kata claim <ref> || true` and `nohup kata claim <ref> &` record the claim without binding. Several proven claims bind in order, and a claimed item that is already in the plan stays an item instead of becoming the parent. A ref the shell expands (`$ID`) binds nothing. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
 - The shell reader keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions in one command, so a `kata` call in them is found or ignored correctly, and a newline ends the command before it after a closing `)` or backtick. A `kata claim` before a heredoc that never ends binds nothing. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
 
 #### Delegates
@@ -37,38 +44,20 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A `kata` command behind `nohup`, `exec`, `timeout`, `env`, `command` or `time` (with their common options) is handled like a bare one: an `Agent` delegate's command gets its `--teammate`, `--workspace`, `--project` and close transcript and refuses `--as`, and the lead's close gets its transcript. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
 - An `Agent` delegate's bash call is refused when a `kata` command in it assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` (as a prefix, also behind `env`), or the call sets one in a way that outlives it (a bare assignment, `export`, `declare`, `typeset`, `readonly`, `local`), because the mod sets a delegate's identity. `env -u` and a prefix on another command are allowed. Thanks to @salmonumbrella ([#98](https://github.com/Dangerboi/kata-plugin/issues/98)).
 
-#### Repository content
-
-- The ref guard also checks a `Bash` `git commit` behind these prefixes. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
-
-### Fixed
-
 #### Inbox and attention
 
 - With the `contract` option on, a failed Kata contract fetch is no longer silent: until a fetch succeeds, `<kata_contract>` names the reason and tells the model to run `kata quickstart --format contract` (with the configured Kata executable in place of `kata`), and the main session shows one warning toast with the reason, once per session. Each prompt retries the fetch. Thanks to @salmonumbrella ([#107](https://github.com/Dangerboi/kata-plugin/pull/107)).
   - A folder without a `.kata.toml` (empty contract), an incompatible Kata and an unreachable Kata stay quiet, as before.
+  - When `KATA_CONTRACT_SOURCE` (or the `contractSource` option) is set, the warning names the source and Kata's reason, and the section tells the model to read that source instead of running `kata quickstart --format contract`.
   - The contract fetch now waits up to 10 seconds instead of 1, so a slow Kata still delivers one in the background; the main prompt still waits 250 ms, and a delegate's prompt up to 1 second, on the contract.
 
-### Added
+#### Repository content
 
-#### Inbox and attention
-
-- `KATA_CONTRACT_SOURCE` (or the `contractSource` option) names a file whose text replaces the Kata contract the mod adds with `contract` on. Thanks to @salmonumbrella ([#101](https://github.com/Dangerboi/kata-plugin/pull/101)).
-  - A relative path is read from the session folder and must stay inside it; use an absolute path otherwise.
-  - A file that does not exist, or one Kata refuses, gets one warning and the built-in contract.
-  - The session keeps the contract it first gets: start a new session after editing the file or correcting its path.
-
-- The live inbox no longer shows an empty or partial inbox before its first read of the pending requests succeeds, and it retries a malformed first read until it lands, so requests that existed at session start are not missed. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
-
-#### Delegates
-
-- The `todo` tool's description tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for subagents to claim, and says the plugin claims and assigns the issue and a subagent never runs `kata claim`. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
-
-- `/kata inbox` shows the trusted inbox as the next prompt would carry it, without delivering it or changing the prompt, as display-only text. It answers in the main session only. With `contract` and `liveInbox` both off, the inbox line says Kata's agent hook supplies it. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
-
-#### Display
-
-- `/kata status` shows, as display-only text, this session's workspace (saying Kata is unavailable when a call made at that moment fails), actor, teammate, inbox address, refs, contract, trusted and foreign request counts and the settings that change behaviour; another word prints the usage line. It answers in the main session only and draws nothing between commands. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
+- A `kata` command after a `<<-` heredoc whose closing line is indented with tabs, as Kata's comment example writes it, is read again instead of being dropped with the rest of the command, and the heredoc's tabs are stripped from its text.
+  - The transcript pair is added to a `kata close` that follows such a heredoc.
+  - The reference guard checks a `git commit -F - <<-EOF` message written that way.
+- The ref guard also reads `git commit` and `git tag` `--trailer` values, the messages of `git merge`, `git tag` and `git notes add` or `append`, and a heredoc or here-string message read with `-F -`, `-F /dev/stdin` or `--file=/dev/stdin`, so a Kata ref the session works is denied there too. Thanks to @salmonumbrella ([#104](https://github.com/Dangerboi/kata-plugin/pull/104)).
+- The ref guard also checks a `Bash` `git commit` behind these prefixes. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
 
 ## [1.2.0] - 2026-11-26
 
