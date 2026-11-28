@@ -22,7 +22,6 @@ export interface AttentionDeps {
 	kata: Kata;
 	// Spawns a command that outlives the host's shutdown; absent: the ends run inside the shutdown's bounded work.
 	detached?(file: string, args: string[], options: { cwd: string; env?: Record<string, string>; guard?: OwnerGuard }): void;
-	// The issue with the session's ownership checked; throws when it is not the session's to track.
 	owned(job: Job, ref: string, cwd: string): Promise<KataIssue>;
 	log(error: unknown): void;
 }

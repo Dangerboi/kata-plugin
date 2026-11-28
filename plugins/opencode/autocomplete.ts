@@ -7,7 +7,6 @@ import type { Timers } from "./platform";
 
 export type Ticket = { short_id: string; title: string; qualified_id: string };
 type Suggestions = { items: { value: string; label: string; description?: string }[]; prefix: string } | null;
-// Structural slice of omp's and pi's autocomplete provider; both hosts share it.
 interface TicketAutocompleteProvider {
 	// omp passes the AbortSignal itself plus onPartial; pi passes `{ signal, force }`.
 	getSuggestions(lines: string[], cursorLine: number, cursorCol: number, signal?: AbortSignal | { signal?: AbortSignal }, onPartial?: (suggestions: NonNullable<Suggestions>) => void): Promise<Suggestions>;
@@ -120,11 +119,10 @@ export function createTicketCompletion(kata: Kata, scope: () => { session?: stri
 				list.tickets = (JSON.parse(out).issues ?? []).map((i: Ticket) => ({ short_id: i.short_id, title: i.title, qualified_id: i.qualified_id }));
 				list.at = Date.now(); delete list.failedAt;
 			}, error => {
-				// An unregistered folder simply has no bound project to list.
 				if (isKataCode(error, "project_not_initialized")) { list.at = Date.now(); list.tickets = []; return; }
 				debug(error);
 				list.failedAt = Date.now(); list.error = error;
-				if (list.at) list.at = Date.now() - TICKET_STALE + TICKET_RETRY; // keep serving the old list, retry soon
+				if (list.at) list.at = Date.now() - TICKET_STALE + TICKET_RETRY;
 			}).finally(() => { list.pending = undefined; });
 		}
 		if (list.at) return Promise.resolve(list.tickets);
@@ -142,7 +140,6 @@ export function createTicketCompletion(kata: Kata, scope: () => { session?: stri
 			const active = () => registry[NEWEST_REGISTRATION] === registration;
 			ui.addAutocompleteProvider(current => ticketAutocomplete(current, tickets, timers, searchOptions({ active })));
 		},
-		// The tickets `line` (up to the cursor) completes to, for a host that draws its own menu; null when there are none.
 		async suggest(line: string, signal?: AbortSignal): Promise<{ prefix: string; items: { value: string; label: string; description?: string }[] } | null> {
 			const found = await findTickets(line, tickets, timers, searchOptions(), signal);
 			return found?.tickets.length ? { prefix: found.prefix, items: found.tickets.map(rowOf) } : null;

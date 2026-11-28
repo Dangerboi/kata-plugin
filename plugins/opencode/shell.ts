@@ -6,7 +6,6 @@ import { ASSIGNMENT, assignedName, commandContext, commandSegments, loneCommand,
 
 // Kata invocations inside a bash command, and the rewrite that pins a delegate's to its teammate.
 
-// One Kata invocation: its executable, the words after it, and the `NAME=value` assignments before it.
 type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean }; proven: boolean; dir: string | null | undefined };
 type Edit = { start: number; end: number; value: string };
 type Transcript = { env: Pick<Platform["env"], "get">; agent: string; id: string | undefined };
@@ -69,7 +68,6 @@ const SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
 
 // `executable` and `vars` (names without `$`) are the spellings of Kata besides a path ending in `kata`, which `basename` tells.
 export function kataShell({ basename, executable, vars }: { basename: (path: string) => string; executable: string; vars: readonly string[] }) {
-	// Inspect command positions only.
 	function commands(command: string, callFolder?: string): Invocation[] {
 		const found: Invocation[] = [];
 		const segments = commandSegments(command);
@@ -180,7 +178,6 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	return {
 		commands, call, withTranscript,
 		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv)),
-		// Whether `delegate` would leave `command` as it is. A command it refuses is not routed.
 		routed(command: string, teammate: string, binding?: Binding, transcript?: Transcript): boolean {
 			try { return !delegateEdits(command, teammate, binding, transcript, {}).length; }
 			catch { return false; }

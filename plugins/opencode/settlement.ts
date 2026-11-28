@@ -27,14 +27,10 @@ export interface SettlementDeps {
 	kata: Pick<Kata, "run" | "show" | "projects" | "fresh">;
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
 	clock(): number;
-	// Calls `fire` once after `ms` and returns what cancels it.
 	timer(fire: () => void, ms: number): () => void;
-	// The timer fired: the core runs its drain as a job of its serial queue.
 	due(): void;
 	delegatesRunning(): boolean;
-	// Whether the session still has an open item naming this ticket.
 	itemsOpen(ticket: string): boolean;
-	// Re-run a throttled close (the transition or removal), then reload and advance the plan.
 	performTask(job: Job, pending: TaskClose): Promise<void>;
 	performTicket(job: Job, ticket: string, request: PendingClose): Promise<void>;
 	// A close was dropped: label the issue needs-review and comment with Kata's error code.
@@ -53,7 +49,6 @@ export interface Settlement {
 	dropAutoParent(parent: string): void;
 	// The plan parent was deleted: drop its automatic parent's close and its plan tasks' pending closes.
 	dropPlan(parent: string): void;
-	// Whether a plan task of this plan parent has a pending close.
 	hasPlanCloses(parent: string): boolean;
 	// The plan parent moved: its automatic parent's close and its plan tasks' pending closes follow it.
 	renamePlan(old: string, current: string): void;

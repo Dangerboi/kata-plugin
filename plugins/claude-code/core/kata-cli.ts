@@ -17,7 +17,6 @@ export class KataError extends Error {
 		notRun?: boolean; // Kata never ran: missing executable
 	}) { super(message); }
 	get code() { return this.info.code; }
-	// Kata cannot serve requests: not runnable, timed out, or daemon unreachable (exit 7).
 	get unusable() { return Boolean(this.info.notRun || this.info.killed || this.info.code === "daemon_unavailable" || this.info.exit === 7); }
 }
 export const isUnusable = (error: unknown) => error instanceof KataError && error.unusable;
@@ -90,7 +89,6 @@ export function createKata(env: {
 	path: Pick<PathOps, "resolve">;
 	executable: string;
 	teammate(): string | undefined;
-	// The context `exec` gets for a call whose job carries none: the latest event's.
 	ctx(): any;
 	// The session the registered-project list was read for: a new one reads it again.
 	session(): string | undefined;

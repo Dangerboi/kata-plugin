@@ -147,7 +147,6 @@ function addedBy(tool: string, input: unknown): Added[] {
 }
 
 export interface RefGuardCall {
-	// The host's tool name and its input, as the tool receives them.
 	tool: string;
 	input: unknown;
 	// The canonical path of a file or folder as the call wrote it, when it lies in the session's workspace; undefined outside it.

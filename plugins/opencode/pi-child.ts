@@ -5,22 +5,19 @@ import { LIMITS } from "./limits";
 import { slug, type Binding, type KataIssue } from "./model";
 import type { CoreEnvName, Platform } from "./platform";
 
-// A pi child's view of the session that started it.
 export type ChildParent = { sessionId: string; ref?: string; workspace: string; label?: string; teammate: string;
 	// The teammate of the child that re-exported the lead's marker.
 	via?: string };
 
 const CHILD_TEAMMATE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const CHILD_NAME_LIMIT = 40;
 // A pi child's name: the session name it was started with (`pi --name`), else the task or ticket it was matched to, else
 // the end of its session id. Short enough to read in a comment heading.
-const CHILD_NAME_LIMIT = 40;
 function childName(sessionName: string | undefined, reserved: Reservation | undefined, id: string): string {
 	const short = (text: string | undefined) => text?.slice(0, CHILD_NAME_LIMIT).replace(/[-._\s]+$/, "") || undefined;
-	// The --name is shown as typed; teammateFor cleans it for the teammate.
 	return short(sessionName?.trim()) ?? short(slug(reserved?.title)) ?? `pi-${id.replace(/[^a-z0-9]/gi, "").slice(-6).toLowerCase()}`;
 }
 
-// What the child needs of the core it joins through.
 export interface PiChildDeps {
 	namespace: string;
 	platform: Pick<Platform, "env">;
