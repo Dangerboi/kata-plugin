@@ -1,4 +1,5 @@
-import { spawnText, type DelegateOutcome } from "./delegates";
+import { spawnText, type DelegateEvent, type DelegateOutcome } from "./delegates";
+import { NO_JOB } from "./kata-cli";
 import { lastText, textOf } from "./model";
 import type { Lead } from "./lead";
 import { CallRefused, EXECUTION_ENDED, SESSION_ENDED, type Seam } from "./seam";
@@ -12,7 +13,7 @@ interface Run {
 	startedAt: number;
 	over: boolean;
 }
-// A `subagent` call a lead made: read against the plan before it runs (the core keeps what it reserved under the call's id),
+// A `subagent` call a lead made: read against the plan before it runs (the lead keeps what it reserved under the call's id),
 // then matched to the child session it creates.
 interface Call {
 	id: string;
@@ -50,38 +51,42 @@ function reportOf(result: any): string {
 	return /^<subagent\b[^>]*>\n?([\s\S]*?)\n?<\/subagent>$/.exec(text.trim())?.[1] ?? text;
 }
 
-// Binds a lead's `subagent` calls to its plan items and settles them: the core's delegate rules decide what a spawn works,
-// the child session's first context hook binds it before its first model call, and the lead's turn end hands back what is left open.
+// A lead's turn and session end free every reservation (see Lead.settle, Lead.end), so this file only keeps its own list of calls.
 export function install(seam: Seam): void {
 	// A lead's calls still waiting for their child (or, foreground, for their result), in creation order.
 	const calls = new Map<string, Call[]>();
 	const callsOf = (leadID: string) => calls.get(leadID) ?? (calls.set(leadID, []), calls.get(leadID)!);
-	const drop = (lead: Lead, call: Call) => {
+	const forget = (lead: Lead, call: Call) => {
 		const list = calls.get(lead.id);
 		const index = list?.indexOf(call) ?? -1;
 		if (index >= 0) list!.splice(index, 1);
-		lead.releaseSpawn(call.id);
 	};
+	// The call is over: it waits for nothing and what it reserved and no child took is free.
+	const drop = (lead: Lead, call: Call) => {
+		forget(lead, call);
+		lead.release(call.id);
+	};
+	const delegateEvent = (lead: Lead, event: DelegateEvent) => lead.core.delegates.apply(event, NO_JOB);
 	const runs = new Map<string, Run>();
 	// A run ends once, with its report: by its foreground call's result or by the child's own end, whichever comes first.
 	async function exit(lead: Lead, run: Run, outcome: DelegateOutcome, report?: string) {
 		if (run.over) return;
 		run.over = true;
 		if (runs.get(run.childID) === run) runs.delete(run.childID);
-		if (report?.trim()) await lead.delegateEvent({ type: "reported", id: run.childID, text: report });
-		await lead.delegateEvent({ type: "exited", id: run.childID, outcome });
+		if (report?.trim()) await delegateEvent(lead, { type: "reported", id: run.childID, text: report });
+		await delegateEvent(lead, { type: "exited", id: run.childID, outcome });
 	}
 
 	seam.before(async event => {
 		const role = await seam.roleOf(event.sessionID);
 		if (role.kind === "delegate") {
 			// A delegate's tool call: it did something, so its assignment is no longer rolled back at exit.
-			if (role.record) await role.lead.used(role.record.id);
+			if (role.record) await role.lead.core.delegates.used(role.record.id, NO_JOB);
 			return;
 		}
 		if (role.kind !== "lead" || event.tool !== "subagent") return;
 		const { lead } = role;
-		await lead.ready;
+		await lead.ready();
 		const input = event.input ?? {};
 		const call: Call = {
 			id: event.id,
@@ -94,7 +99,7 @@ export function install(seam: Seam): void {
 		if (typeof input.sessionID === "string" && input.sessionID) call.followUp = input.sessionID;
 		else {
 			// A spawn Kata could not be asked about runs unreserved: its child decides from the call's text when it starts.
-			const refusal = await lead.checkSpawn(call.id, spawnText(call)).catch(error => { seam.debug(error); });
+			const refusal = await lead.reserve(call.id, spawnText(call)).catch(error => { seam.debug(error); });
 			if (refusal) throw new CallRefused(refusal);
 		}
 		callsOf(lead.id).push(call);
@@ -104,7 +109,7 @@ export function install(seam: Seam): void {
 		const role = await seam.roleOf(event.sessionID);
 		if (role.kind !== "delegate") return;
 		const { lead } = role;
-		await lead.ready;
+		await lead.ready();
 		const pending = callsOf(lead.id).filter(call => !call.run);
 		// A child with no record yet is bound from the call that spawned it, also when a follow-up to it was sent first.
 		const call = (!role.record && first ? callFor(pending, event.messages?.[0]) : undefined) ?? pending.find(other => other.followUp === event.sessionID);
@@ -119,11 +124,11 @@ export function install(seam: Seam): void {
 		if (call?.background) drop(lead, call);
 		if (!role.record && !begins) return;
 		// A later prompt retries an assignment that failed; the first one already waited for the binding.
-		const text = await lead.assignmentSection(event.sessionID, call ? undefined : lead.delegateEvent({ type: "nextUse", id: event.sessionID }));
-		if (text) event.system.push({ type: "text", text });
+		const after = call ? undefined : delegateEvent(lead, { type: "nextUse", id: event.sessionID });
+		const { sections } = await lead.core.delegate(event.sessionID).session.beforePrompt(lead.contextOf(event.sessionID), { context: false, after });
+		if (sections.assignment) event.system.push({ type: "text", text: sections.assignment });
 	});
 
-	// A foreground call ends with its result; a background one is still running (its child's end event ends it).
 	seam.after(async event => {
 		if (event.tool !== "subagent") return;
 		const role = await seam.roleOf(event.sessionID);
@@ -144,14 +149,14 @@ export function install(seam: Seam): void {
 	seam.events(Object.keys(EXECUTION_ENDED), async (event, role) => {
 		const sessionID = event.data.sessionID;
 		if (role.kind === "lead") {
-			// The lead's turn ended. A call still without a child either was refused by a later hook (neither the tool nor
-			// `execute.after` ran) or has a background child that has not reached a context hook yet (every call on OpenCode 2.4.2).
-			// What it reserved is free again. A call `execute.after` reported running stays matchable until the lead's session
+			// The lead's turn ended (and freed every reservation). A call still without a child either was refused by a later
+			// hook (neither the tool nor `execute.after` ran) or has a background child that has not reached a context hook yet
+			// (every call on OpenCode 2.4.2). A call `execute.after` reported running stays matchable until the lead's session
 			// ends, so a child that starts now binds from it and the core resolves its text again; any other is dropped.
 			for (const call of [...callsOf(role.lead.id)]) {
 				if (call.run) continue;
-				if (call.running) { call.late = true; role.lead.releaseSpawn(call.id); }
-				else drop(role.lead, call);
+				if (call.running) call.late = true;
+				else forget(role.lead, call);
 			}
 			return;
 		}
@@ -170,8 +175,6 @@ export function install(seam: Seam): void {
 
 	seam.events(SESSION_ENDED, async (event, role) => {
 		const sessionID = event.data.sessionID;
-		// The lead's calls end with it: what they reserved is free again, for a lead that stays in memory (see Lead.end) and is unarchived.
-		if (role.kind === "lead") for (const call of [...callsOf(sessionID)]) drop(role.lead, call);
 		calls.delete(sessionID);
 		// A delegate's own session ended under it: nothing more runs there.
 		const run = runs.get(sessionID);

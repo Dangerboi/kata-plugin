@@ -1,4 +1,4 @@
-import { createSeam, EXECUTION_ENDED, SESSION_ENDED, type Seam } from "./seam";
+import { createSeam, EXECUTION_ENDED, SESSION_ENDED, type Module } from "./seam";
 import type { Lead } from "./lead";
 import { resolveSettings } from "./settings";
 import { install as installShellRoute } from "./shell-route";
@@ -10,13 +10,24 @@ import { install as installTodowrite } from "./todowrite";
 // Plugin options (opencode.json) and their environment fallbacks are listed in settings.ts.
 // The Kata contract and inbox reach the agent through `kata agent-hook install opencode`, not through this plugin.
 
-// Installed in this order (see Seam in seam.ts).
-const MODULES: ((seam: Seam) => void | Promise<unknown>)[] = [
+// The order matters: handlers run in registration order, and the write guard must see a shell command as the agent wrote it,
+// before shell-route rewrites `event.input` (see shell-route.ts). Every other module is independent of the rest.
+const MODULES: Module[] = [
 	installWriteGuard,
 	installTodowrite,
 	installSubagents,
 	installShellRoute,
 ];
+
+// How long the event consumer waits before it subscribes again.
+const RESUBSCRIBE_MS = 1000;
+
+// Resolves after `ms`, or at once when `signal` aborts.
+const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
+	if (signal.aborted) return resolve();
+	const timer = setTimeout(resolve, ms);
+	signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+});
 
 export default {
 	id: "kata",
@@ -36,10 +47,11 @@ export default {
 			const role = await seam.roleOf(event.sessionID);
 			if (role.kind !== "lead") return;
 			await role.lead.revive("alive");
-			const text = await role.lead.planSection();
-			if (text) event.system.push({ type: "text", text });
+			await role.lead.ready();
+			const { lead } = role;
+			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { context: false });
+			if (sections.todo) event.system.push({ type: "text", text: sections.todo });
 		});
-		// Events of sessions that are not leads of this instance find no lead and do nothing.
 		const onLead = (types: readonly string[], act: (lead: Lead) => Promise<unknown>) => seam.events(types, async (_event, role) => {
 			if (role.kind === "lead") await act(role.lead);
 		});
@@ -54,18 +66,28 @@ export default {
 
 		const stream = new AbortController();
 		const types = registry.eventTypes();
+		// A failed or ended subscription would stop every lead's settle, end and unarchive handling for the life of the
+		// instance, so it is reported and taken again.
 		const consumer = (async () => {
-			for await (const event of ctx.event.subscribe({ types, signal: stream.signal })) registry.dispatchEvent(event);
-		})().catch(seam.debug);
+			while (!stream.signal.aborted) {
+				try {
+					for await (const event of ctx.event.subscribe({ types, signal: stream.signal })) registry.dispatchEvent(event);
+				} catch (error) {
+					if (!stream.signal.aborted) seam.debug(error);
+				}
+				await pause(RESUBSCRIBE_MS, stream.signal);
+			}
+		})();
 		// Saved work resumes in the background: a slow or unreachable Kata never holds OpenCode's boot of the location.
 		registry.resumeSaved();
 
-		// Location eviction or server exit: the session may resume later, so nothing is closed or released.
-		return async () => {
+		// Location eviction or server exit: the session may resume later, so nothing is closed or released. `eventsHandled`
+		// settles once the events dispatched so far are handled: OpenCode itself never waits for them, a test host does.
+		return Object.assign(async () => {
 			stream.abort();
 			await consumer;
 			await registry.eventsHandled();
 			await registry.suspendAll();
-		};
+		}, { eventsHandled: registry.eventsHandled });
 	},
 };

@@ -180,10 +180,12 @@ function savedParent(branch: readonly any[], namespace: string, owner: string | 
 	}
 	return stored;
 }
-// Whether a saved session has work a resume would take up: what the core owes, or a plan that still has open tasks, whatever
-// holds it (an automatic parent, an explicit one, named tickets or a session-local plan).
-export const holdsWork = (snapshot: Partial<Snapshot> | undefined): boolean =>
-	owes(snapshot) || [...(snapshot?.plan?.tasks ?? []), ...(snapshot?.named ?? [])].some(task => OPEN.has(task.status));
+// The one rule for whether a host keeps what an ended session saved: it has work a resume would take up. That is what the core
+// owes (`owing`: its live answer, which also counts an automatic parent's close the snapshot does not), what the snapshot says
+// is owed, or a plan that still has open tasks, whatever holds it (an automatic parent, an explicit one, named tickets or a
+// session-local plan).
+export const holdsWork = (snapshot: Partial<Snapshot> | undefined, owing = false): boolean =>
+	owing || owes(snapshot) || [...(snapshot?.plan?.tasks ?? []), ...(snapshot?.named ?? [])].some(task => OPEN.has(task.status));
 export const todoText = (result: { content: readonly { text: string }[] }): string => result.content.map(part => part.text).join("\n");
 
 // `file` against `cwd` with symlinks resolved: the path itself when it exists, else the nearest existing ancestor within `levels` folders up
@@ -509,10 +511,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		debug,
 		clock: now,
 	});
+	const snapshotNow = (): Snapshot => writeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.plan, named: state.named, deletedParent: state.deletedParent,
+		settlement: settlement.snapshot(), delegates: delegates.saved(), native: savedNative(state.native) });
 	function persist(job: Job): boolean {
 		if (!currentId || !isLeadCall(job)) return false;
-		const data = writeSnapshot({ sessionId: currentId, ownSessions: state.ownSessions, plan: state.plan, named: state.named, deletedParent: state.deletedParent,
-			settlement: settlement.snapshot(), delegates: delegates.saved(), native: savedNative(state.native) });
+		const data = snapshotNow();
 		const encoded = JSON.stringify(data);
 		if (encoded === state.lastSnapshot) return false;
 		// `leaf` is the entry whose branch the mirror memory describes; a reload takes only snapshots whose leaf is on its branch. It moves
@@ -2642,10 +2645,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				return remind(messages, ctx, signal);
 			},
 			// The session ended for good on a host that keeps sessions (deleted, archived): the shutdown of an ending lead. True while
-			// it still owes closes (see `owes`): the host keeps what the session saved and ends it again once they can be made.
+			// the host must keep what the session saved (see `holdsWork`): it ends again once the owed closes can be made.
 			async end(ctx: HostContext): Promise<boolean> {
 				await shutdown(ctx);
-				return owing();
+				return holdsWork(snapshotNow(), owing());
 			},
 			shutdown,
 			// What the next prompt carries. `context: false` leaves the contract and inbox to another extension; `inbox: false` says the host shows a delegate no inbox section, so none is read nor named.

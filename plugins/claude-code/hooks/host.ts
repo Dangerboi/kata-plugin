@@ -2,6 +2,7 @@ import type { EngineInterface } from "claude-code";
 import { closeEnv, type ExecResult, type Platform, type Timers } from "../core/platform";
 import type { DelegateRecord } from "../core/delegates";
 import type { HostContext } from "../core/kata-core";
+import { sessionIdOf } from "../core/host-session";
 import { posixPath } from "../core/posix-path";
 import type { sessionWriter } from "./saved";
 import { NAMESPACE } from "./settings";
@@ -84,7 +85,7 @@ export function platformOf($: EngineInterface, env: Map<string, string>, state: 
 export function execOf($: EngineInterface, env: Map<string, string>, latest: () => RunContext | undefined) {
 	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext }): Promise<ExecResult> => {
 		const ctx = options.ctx ?? latest();
-		const pair = closeEnv({ get: name => env.get(name) }, args, NAMESPACE, ctx?.sessionManager?.getSessionId?.());
+		const pair = closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(ctx));
 		const begun = await $.clock.now();
 		try {
 			const run = ctx?.run ?? ((argv, init) => $.process.run(argv, init));

@@ -2,6 +2,7 @@ import { diffTodoList, LIST_STATUSES, listOf, planTail, type ListItem, type List
 import { RULES } from "./wording";
 import { PROOF_MIN } from "./model";
 import type { PlanItem } from "./plan-copies";
+import { NO_JOB } from "./kata-cli";
 import type { Planner, TodoResult } from "./lead";
 import type { Seam } from "./seam";
 import { WORDING } from "./host-wording";
@@ -125,7 +126,7 @@ export function install(seam: Seam): Promise<unknown> {
 			if (role.kind === "other") throw new Error("todowrite could not read this session from OpenCode, so it changed nothing. Send the list again.");
 			// A delegate bound to an issue plans under it, through its own core; one that is not bound has no plan, and the lead tracks its work.
 			if (!role.record) throw new Error("todowrite is for the lead session: a delegate reports its work in its reply, and the lead tracks it.");
-			await role.lead.delegateEvent({ type: "nextUse", id: role.record.id });
+			await role.lead.core.delegates.apply({ type: "nextUse", id: role.record.id }, NO_JOB);
 			return write(seam, role.lead.delegatePlan(context.sessionID), input);
 		},
 	}));
