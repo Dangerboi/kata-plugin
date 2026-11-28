@@ -17,15 +17,10 @@ import { MODEL } from "./smoke-provider";
 import { SUBAGENT_PREFIX } from "../plugins/opencode/subagents";
 
 type Store = {
-	/** Requests recorded by the scripted provider, oldest first. */
 	requests(): Request[];
-	/** Every `--format json` event OpenCode printed, oldest first. */
 	events(): any[];
-	/** Exit code of `opencode run`. */
 	code: number | null;
-	/** Every issue in the project. */
 	issues(): Promise<Issue[]>;
-	/** Short ids of the children of an issue. */
 	children(ref: string): string[];
 };
 type Scenario = {
@@ -34,7 +29,6 @@ type Scenario = {
 	prompt: string;
 	/** Scripted turns keyed by a marker that appears in the agent's first user message (the lead's prompt; a subagent's prompt). */
 	scripts: Record<string, Turn[]>;
-	/** Assertions run after OpenCode has exited. */
 	check?(store: Store): Promise<Check[]>;
 };
 

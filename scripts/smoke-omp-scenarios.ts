@@ -20,27 +20,22 @@ import { SMOKE_ENV } from "./smoke-records";
 const OMP = sessionParentKeys("omp");
 
 type TurnContext = SmokeContext & {
-	/** Every agent prompt recorded so far, oldest first. */
 	prompts(): Prompt[];
 };
 export type Turn = SmokeTurn<TurnContext>;
 
-/** One model request as the scripted provider saw it. */
 export type Request = { agent: string; system: string; /** Text of every user-role message in the request. */ users: string[]; /** Role of every message in the request, in order. */ roles: string[]; /** Model-visible messages in their original order. */ messages: { role: string; text: string }[]; /** Text of every tool-result message in the request: what the agent was told about its tool calls, refusals included. */ results: string[] };
 /** One agent prompt: the system prompt the plugin left, and whether the agent ran on omp's main thread. */
 export type Prompt = { agent: string; system: string; mainThread: boolean };
 /** One finished tool call of an agent; `op` is a todo call's operation. */
 export type ToolUse = { agent: string; tool: string; op?: string; isError: boolean; mainThread: boolean };
 export type Store = {
-	/** Requests recorded by the scripted provider, oldest first. */
 	requests(): Request[];
 	/** Every agent prompt, oldest first (live runs too). */
 	prompts(): Prompt[];
 	/** Every finished tool call, oldest first (live runs too). */
 	tools(): ToolUse[];
-	/** A real model did the work (--live). */
 	live: boolean;
-	/** Every issue in the project. */
 	issues(): Promise<Issue[]>;
 };
 
@@ -54,9 +49,7 @@ export type Session = {
 	restart(saved: string): Promise<void>;
 	/** Runs kata against the throwaway store, from outside omp. */
 	kata(args: string[], env?: NodeJS.ProcessEnv): string;
-	/** Requests recorded so far. */
 	requests(): Request[];
-	/** Finished tool calls recorded so far. */
 	tools(): ToolUse[];
 };
 

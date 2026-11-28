@@ -17,10 +17,8 @@ export type Check = { name: string; ok: boolean; detail?: string };
 export const eventsOf = (i: Issue | undefined, type: string) => i?.events.filter(e => e.type === type) ?? [];
 export const closeCount = (i?: Issue) => eventsOf(i, "issue.closed").length;
 export const commentsOn = (i?: Issue) => eventsOf(i, "issue.commented").map(e => String(e.payload?.body ?? ""));
-/** Whether a label event added `needs-review` to an issue. */
 export const labelled = (i?: Issue) => !!i?.events.some(e => /label/.test(e.type) && JSON.stringify(e.payload).includes("needs-review"));
 export const closeEvent = (i?: Issue) => eventsOf(i, "issue.closed")[0]?.payload;
-/** Evidence recorded by the first close. */
 export const closeEvidence = (i?: Issue): { type?: string; command?: string }[] => closeEvent(i)?.evidence ?? [];
 /** The teammate an issue carried when it first closed, replayed from its creation and metadata events. */
 export const closingTeammate = (i?: Issue) => {
@@ -32,7 +30,6 @@ export const closingTeammate = (i?: Issue) => {
 	}
 	return teammate;
 };
-/** Transcript (agent, session_id) recorded by the first close. */
 export const closeTranscript = (i?: Issue): { agent?: string; session_id?: string } | undefined => closeEvent(i)?.transcript;
 
 // ---- Command line ----
@@ -79,13 +76,11 @@ export function scratchRoot(prefix: string): string {
 	return root;
 }
 
-/** HOME and the XDG directories of a run, all under `dir`. */
 export const syntheticHome = (dir: string) => ({
 	HOME: dir,
 	XDG_CONFIG_HOME: path.join(dir, "config"), XDG_DATA_HOME: path.join(dir, "data"), XDG_CACHE_HOME: path.join(dir, "cache"), XDG_STATE_HOME: path.join(dir, "state"),
 });
 
-/** Polls `condition` every `step` ms until it holds or `ms` passed; whether it holds. */
 export async function waitFor(condition: () => boolean | Promise<boolean>, ms: number, step = 100): Promise<boolean> {
 	for (const end = Date.now() + ms; !(await condition());) {
 		if (Date.now() >= end) return false;
@@ -128,7 +123,6 @@ export function kataProject(env: NodeJS.ProcessEnv, cwd: string, name: string) {
 }
 
 // ---- Child processes ----
-/** The last lines of a child's output, for the detail of a failed check. */
 export const lastLines = (output: string, count = 20) => output.trim().split("\n").slice(-count).join("\n");
 export type Child = { proc: ChildProcess; closed: Promise<number | null>; output: { text: string } };
 /**
@@ -148,7 +142,6 @@ export function startChild(file: string, args: string[], options: { env: NodeJS.
 	const closed = new Promise<number | null>(resolve => proc.on("close", code => { clearTimeout(timer); release(); resolve(code); }));
 	return { proc, closed, output };
 }
-/** Runs a command to its end and returns its exit code with its stdout and stderr as one text, printed under --verbose. */
 export async function runToEnd(file: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd: string; timeout: number }): Promise<{ code: number | null; output: string }> {
 	const child = startChild(file, args, options);
 	const code = await child.closed;
@@ -169,7 +162,6 @@ export async function reportChecks(run: () => Check[] | Promise<Check[]>, name =
 	catch (error) { checks = [{ name, ok: false, detail: String(error) }]; }
 	for (const check of checks) report(check.name, check.ok, check.detail);
 }
-/** Prints the run's verdict and returns its exit code. */
 export function verdict(): number {
 	console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 	return failures ? 1 : 0;
