@@ -175,10 +175,32 @@ export function transcriptCommand(path: Pick<PathOps, "basename">, command: stri
 	return command;
 }
 
+// The variables Kata reads for who a call is attributed to and whose inbox it reads; a delegate's plugin sets them, so a delegate may not.
+const IDENTITY_VARS = new Set(["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"]);
+const SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
+const nameOf = (word: string) => word.split("=", 1)[0];
+// The identity variable `command` sets for a Kata call (as prefix words or behind `env`, unless `env -u`/`-i` clears it) or for
+// the shell that runs it past the segment: a bare assignment-only segment or an export/declare/typeset/readonly/local naming it.
+// Prefix assignments on any other command stay with that command and are not looked at.
+function identityAssignment(path: Pick<PathOps, "basename">, command: string, executable: string, executableVars: readonly string[]): string | undefined {
+	for (const invocation of kataCommands(path, command, executable, executableVars)) {
+		for (const word of invocation.assignments) if (IDENTITY_VARS.has(nameOf(word.value))) return nameOf(word.value);
+	}
+	for (const segment of commandSegments(command)) {
+		const words = segment.words.filter(word => !RESERVED.has(word.value));
+		const first = words.findIndex(word => !ASSIGNMENT.test(word.value));
+		// Bare assignments persist; behind a setter builtin, its operands do. Anything else keeps them with that command.
+		const set = first < 0 ? words : SETTERS.has(words[first].value) ? words.slice(first + 1) : [];
+		for (const word of set) if (IDENTITY_VARS.has(nameOf(word.value))) return nameOf(word.value);
+	}
+	return undefined;
+}
+
 // Whether every Kata invocation of `command` already carries what `delegateCommand` would add (exactly the teammate, with a
 // binding `--workspace` and `--project`, and a close's transcript pair) and none uses `--as`, which it refuses. Kept beside
 // `delegateCommand`: what it adds must be checked here too.
 export function delegateRouted(path: Pick<PathOps, "basename">, command: string, executable: string, executableVars: readonly string[], teammate: string, binding?: Binding, transcript?: Transcript): boolean {
+	if (identityAssignment(path, command, executable, executableVars)) return false;
 	return kataCommands(path, command, executable, executableVars).every(invocation => {
 		const parsed = shellOptions(invocation.words);
 		return !parsed.options.has("--as") && (parsed.occurrences.get("--teammate")?.length ?? 0) === 1 && parsed.value("--teammate") === teammate
@@ -188,6 +210,8 @@ export function delegateRouted(path: Pick<PathOps, "basename">, command: string,
 }
 
 export function delegateCommand(path: Pick<PathOps, "basename">, command: string, executable: string, executableVars: readonly string[], teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}): string {
+	const assigned = identityAssignment(path, command, executable, executableVars);
+	if (assigned) throw new Error(`Kata subagents keep the current actor, and the plugin sets your identity. Do not assign ${assigned}; KATA_AUTHOR, KATA_TEAMMATE and KATA_INBOX_USER are not permitted.`);
 	const edits: { start: number; end: number; value: string }[] = [];
 	for (const invocation of kataCommands(path, command, executable, executableVars)) {
 		const parsed = shellOptions(invocation.words);

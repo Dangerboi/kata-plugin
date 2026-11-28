@@ -65,6 +65,19 @@ test("command positions behind shell prefixes and their options", () => {
   expect(() => delegateCommand(nodePlatform.path, "nohup kata --as boss comment abcd -m hi", "kata", [], "dev-1")).toThrow("--as is not permitted");
 });
 
+test("a delegate may not assign the variables that set its identity, behind env or in a way that outlives the call", () => {
+  const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  const refused = ["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"].flatMap(name => [`${name}=x kata close abc`, `env ${name}=x kata comment abc -m hi`, `env -u FOO ${name}=x kata inbox`, `env FOO=1 ${name}=x kata list`, `env -i ${name}=x kata list`, `FOO=1 ${name}=x env kata list`, `${name}=x; kata list`, `${name}=x\nkata list`, `export ${name}=x`, `declare -x ${name}=x`, `typeset -x ${name}=x`, `readonly ${name}=x`, `local ${name}=x`, `export FOO=1 ${name}`, `if true; then ${name}=x; fi`, `echo hi && ${name}=x`]);
+  for (const command of refused) expect(() => delegate(command), command).toThrow("the plugin sets your identity");
+  for (const command of ["FOO=1 kata close abc", "env -u KATA_AUTHOR kata close abc", "env -i kata list", "KATA_AUTHOR=x bun test", "env KATA_AUTHOR=x bun test", "export FOO=1", "echo KATA_AUTHOR=x", "kata comment abc -m KATA_AUTHOR=x", "env -u KATA_AUTHOR KATA_TEAMMATE=x bun test"]) {
+    expect(() => delegate(command), command).not.toThrow();
+  }
+  // The lead is never rewritten or refused.
+  for (const command of ["KATA_AUTHOR=boss kata show abc", "env KATA_TEAMMATE=other kata show abc", "export KATA_AUTHOR=x"]) {
+    expect(transcriptCommand(nodePlatform.path, command, "kata", [], { env: { get: () => undefined }, agent: "omp", id: undefined }), command).toBe(command);
+  }
+});
+
 test("command -p keeps its default executable search through lead and delegate rewrites", () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-command-p-"));
   try {
