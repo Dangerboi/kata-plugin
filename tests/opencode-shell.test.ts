@@ -91,6 +91,8 @@ test("a lead's command is unchanged apart from the author and the close transcri
 	expect(result.input.command).toBe(`env ${author} kata list --agent && env ${author} kata show x#1`);
 	result = await shell(host, id, `'${binary}' close x#1`);
 	expect(result.input.command).toBe(`${pair}'${binary}' close x#1`);
+	result = await shell(host, id, `exec -a named '${binary}' close x#1`);
+	expect(result.input.command).toBe(`${pair.replace("env ", "")}exec -a named '${binary}' close x#1`);
 });
 
 test("commands that are not Kata are untouched", async () => {

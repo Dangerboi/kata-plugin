@@ -21,6 +21,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - `kata claim --ttl 2h <ref>` binds `<ref>`, not `2h`, and a ref the shell expands (`$ID`) binds nothing.
 - The shell reader keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions in one command, so a `kata` call in them is found or ignored correctly, and a newline ends the command before it after a closing `)` or backtick. A `kata claim` before a heredoc that never ends binds nothing. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
 
+- A `kata` command behind `nohup`, `exec`, `timeout`, `env`, `command` or `time` (with their common options) is handled like a bare one: a `task` delegate's command gets its `--teammate`, `--workspace`, `--project` and close transcript and refuses `--as`, and a claim is recorded. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
+
+#### Repository content
+
+- The ref guard also checks a `bash` `git commit` behind these prefixes. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
+
 ## [3.1.0] - 2026-11-26
 
 ### Added

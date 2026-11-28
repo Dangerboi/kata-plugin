@@ -14,12 +14,73 @@ export function envPrefix(vars: Record<string, string>): string {
 
 type ShellWord = { value: string; start: number; end: number };
 // One Kata invocation: its executable, the words after it, and the `NAME=value` assignments before it.
-type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: ShellWord[]; proven: boolean };
+type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean }; proven: boolean };
 export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // The words of one simple command, and the bodies of the heredocs fed to it.
 type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number };
-// Words that may stand before a command without being it.
-export const PREFIXES = ["if", "then", "elif", "do", "else", "!", "command", "env", "time"];
+const RESERVED = new Set(["if", "then", "elif", "do", "else", "while", "until", "!", "{"]);
+const PREFIXES = new Set(["command", "env", "time", "nohup", "exec", "timeout"]);
+const PREFIX_VALUES: Record<string, Set<string>> = {
+	env: new Set(["-u", "--unset", "-C", "--chdir", "-a", "--argv0", "--env0-from"]), exec: new Set(["-a"]),
+	timeout: new Set(["-s", "--signal", "-k", "--kill-after"]),
+};
+
+// Find the executable without losing the original words' offsets. Prefix options belong to their own command,
+// and timeout also consumes a duration. Inspection and split-string modes, and lookup-changing forms we cannot rewrite, are left unseen.
+export function commandContext(words: ShellWord[]): { index: number; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean } } | undefined {
+	let at = 0;
+	const assignments = new Map<string, ShellWord>(), directories: string[] = [];
+	// Where bare `NAME=value` words reach Kata: after the last `env`'s options and assignments (past any clearing option),
+	// else before the first prefix other than `time` (nothing in the chain clears them), else `env NAME=value` right before the executable.
+	let chainStart: number | undefined, envSlot: number | undefined, afterEnv = false;
+	while (at < words.length) {
+		const word = words[at].value;
+		if (ASSIGNMENT.test(word)) { assignments.set(word.slice(0, word.indexOf("=")), words[at++]); continue; }
+		if (RESERVED.has(word)) { at++; continue; }
+		if (afterEnv) { envSlot = words[at].start; afterEnv = false; }
+		if (!PREFIXES.has(word) && word !== "/usr/bin/env") {
+			const slot = envSlot ?? chainStart;
+			return { index: at, assignments: [...assignments.values()], directories, inject: slot !== undefined ? { at: slot, raw: true } : { at: words[at].start, raw: false } };
+		}
+		const prefix = word === "/usr/bin/env" ? "env" : word;
+		if (prefix !== "time") chainStart ??= words[at].start;
+		if (prefix === "env") afterEnv = true;
+		let directory: string | undefined;
+		at++;
+		while (at < words.length && words[at].value.startsWith("-") && (words[at].value !== "-" || prefix === "env")) {
+			const option = words[at++].value;
+			if (option === "--") break;
+			if (option === "-") { assignments.clear(); continue; }
+			if (option.startsWith("--")) {
+				const [flag, ...parts] = option.split("="), attached = parts.length ? parts.join("=") : undefined;
+				if (prefix === "env" && flag === "--split-string") return undefined;
+				if (prefix === "env" && (flag === "--ignore-environment" || flag === "--env0-from")) assignments.clear();
+				if (PREFIX_VALUES[prefix]?.has(flag)) {
+					const value = attached ?? words[at++]?.value;
+					if (value === undefined) return undefined;
+					if (prefix === "env" && flag === "--unset") assignments.delete(value);
+					if (prefix === "env" && flag === "--chdir") directory = value;
+				}
+				continue;
+			}
+			for (let n = 1; n < option.length; n++) {
+				const flag = `-${option[n]}`;
+				if ((prefix === "command" && (flag === "-v" || flag === "-V")) || (prefix === "env" && (flag === "-S" || flag === "-P")) || (prefix === "exec" && flag === "-c")) return undefined;
+				if (prefix === "env" && flag === "-i") assignments.clear();
+				if (PREFIX_VALUES[prefix]?.has(flag)) {
+					const value = option.slice(n + 1) || words[at++]?.value;
+					if (value === undefined) return undefined;
+					if (prefix === "env" && flag === "-u") assignments.delete(value);
+					if (prefix === "env" && flag === "-C") directory = value;
+					break;
+				}
+			}
+		}
+		if (directory !== undefined) directories.push(directory);
+		if (prefix === "timeout") at++;
+	}
+	return undefined;
+}
 // Splits a command at `;`, `&`, `|`, parentheses and newlines. Quoted arguments and heredoc bodies are data (a body belongs to the
 // command whose line holds its `<<`); this lexer never infers whether a test/commit command proves completion.
 export function commandSegments(command: string): Segment[] {
@@ -124,12 +185,13 @@ export function kataCommands(path: Pick<PathOps, "basename">, command: string, c
 	for (let index = 0; index < segments.length; index++) {
 		const { words: segment, depth } = segments[index];
 		const before = index ? segments[index - 1].end : "";
-		let j = 0;
-		while (j < segment.length && (ASSIGNMENT.test(segment[j].value) || PREFIXES.includes(segment[j].value))) j++;
+		const context = commandContext(segment);
+		if (!context) continue;
+		const j = context.index;
 		const executable = segment[j];
 		const proven = !depth && !["||", "|", "|&"].includes(before)
 			&& !segment.slice(0, j).some(word => word.value === "!") && suffix[index];
-		if (executable && (path.basename(executable.value) === "kata" || executable.value === configuredExecutable || executableVars.some(name => executable.value === `$${name}` || executable.value === `\${${name}}`))) commands.push({ executable, words: segment.slice(j + 1), assignments: segment.slice(0, j).filter(word => ASSIGNMENT.test(word.value)), proven });
+		if (executable && (path.basename(executable.value) === "kata" || executable.value === configuredExecutable || executableVars.some(name => executable.value === `$${name}` || executable.value === `\${${name}}`))) commands.push({ executable, words: segment.slice(j + 1), assignments: context.assignments, directories: context.directories, inject: context.inject, proven });
 	}
 	return commands;
 }
@@ -154,6 +216,11 @@ export function shellOptions(words: ShellWord[]) {
 // Whose session a close records: `id` under `agent`, with the recording switch read from `env` (see `closeEnv`).
 type Transcript = { env: Pick<Platform["env"], "get">; agent: string; id: string | undefined };
 
+export function inject(invocation: Invocation, vars: Record<string, string>): { at: number; text: string } {
+	const text = invocation.inject.raw ? Object.entries(vars).map(([name, value]) => `${name}=${quote(value)}`).join(" ") : envPrefix(vars).trimEnd();
+	return { at: invocation.inject.at, text: text ? `${text} ` : "" };
+}
+
 // The pair `transcript` gives a close, or nothing for any other command and for a close whose own assignments already set
 // that pair (the last assignment of a name is the one Kata gets).
 function owedPair(invocation: Invocation, args: readonly string[], transcript: Transcript | undefined): Record<string, string> | undefined {
@@ -167,7 +234,7 @@ function owedPair(invocation: Invocation, args: readonly string[], transcript: T
 export function transcriptCommand(path: Pick<PathOps, "basename">, command: string, executable: string, executableVars: readonly string[], transcript: Transcript): string {
 	for (const invocation of kataCommands(path, command, executable, executableVars).reverse()) {
 		const owed = owedPair(invocation, shellOptions(invocation.words).args, transcript);
-		if (owed) command = command.slice(0, invocation.executable.start) + envPrefix(owed) + command.slice(invocation.executable.start);
+		if (owed) { const edit = inject(invocation, owed); command = command.slice(0, edit.at) + edit.text + command.slice(edit.at); }
 	}
 	return command;
 }
@@ -198,8 +265,8 @@ export function delegateCommand(path: Pick<PathOps, "basename">, command: string
 		edits.push({ start: invocation.executable.end, end: invocation.executable.end, value: flags });
 		// The session the host names for the delegate: its own where it has one, else the lead's that holds its transcript.
 		// Without it a close would record whatever pair the process carries.
-		const prefix = envPrefix({ ...owedPair(invocation, parsed.args, transcript), ...extraEnv });
-		if (prefix) edits.push({ start: invocation.executable.start, end: invocation.executable.start, value: prefix });
+		const prefix = inject(invocation, { ...owedPair(invocation, parsed.args, transcript), ...extraEnv });
+		if (prefix.text) edits.push({ start: prefix.at, end: prefix.at, value: prefix.text });
 	}
 	for (const edit of edits.sort((a, b) => b.start - a.start)) command = command.slice(0, edit.start) + edit.value + command.slice(edit.end);
 	return command;
