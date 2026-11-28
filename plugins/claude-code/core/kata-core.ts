@@ -2528,7 +2528,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	async function sessionView(ctx: HostContext, opts: { context?: boolean; nativeInbox?: boolean } = {}): Promise<SessionView> {
 		await pingKata(ctx.cwd);
 		const down = scope === "down";
-		const identity = down ? { error: outage } : await actor(NO_JOB, ctx.cwd).then(who => ({ who, error: undefined }), error => ({ who: undefined, error: messageOf(error) }));
+		const identity: { who?: string; error?: string } = down ? { error: outage } : await actor(NO_JOB, ctx.cwd).then(who => ({ who, error: undefined }), error => ({ who: undefined, error: messageOf(error) }));
 		const read = down || opts.nativeInbox ? undefined : await sessionInbox(ctx);
 		const inbox = inboxAddress();
 		if (inbox.address && opts.nativeInbox) inbox.delivery = "kata";

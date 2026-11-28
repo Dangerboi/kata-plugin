@@ -47,7 +47,7 @@ function capField(value: unknown, limit: number): Capped {
 /** The one trust rule: a request counts only when its writer is the session's own actor. */
 const isTrusted = (request: { from?: unknown }, mine: string | undefined) => typeof request.from === "string" && request.from === mine;
 
-type Request = { ref: string; message: string; from?: unknown };
+type Request = { ref: string; message: string; from?: unknown; teammate?: unknown; re?: unknown; broadcast?: unknown; kind?: unknown; title?: unknown };
 const requestsOf = (requests: unknown): Request[] => (Array.isArray(requests) ? requests : []).filter((r): r is Request => r && typeof r.ref === "string" && typeof r.message === "string");
 /** The requests of a `kata inbox` reply this plugin can read: Kata's schema 1 with a request list. */
 export function inboxRequests(out: unknown): unknown[] {
