@@ -214,6 +214,17 @@ test("a delegate's close still runs after a skipped prefix word, or through an e
 });
 
 
+test("a claim behind a prefix is seen, and proven only where its success decides the command", () => {
+  for (const [command, proven] of [
+    ["nohup kata claim abcd &", false], ["nohup kata claim abcd", true], ["timeout 30 kata claim abcd && true", true],
+    ["env -u FOO nohup kata claim abcd; true", false], ["exec kata claim abcd | tee log", false],
+  ] as const) {
+    const claims = coreCommands(nodePlatform.path, command).filter(c => shellOptions(c.words).args[0] === "claim");
+    expect(claims.map(c => shellOptions(c.words).args), command).toEqual([["claim", "abcd"]]);
+    expect(claims[0].proven, command).toBe(proven);
+  }
+});
+
 test("claim positions prove success only through a top-level && suffix", () => {
   for (const [command, proven] of [
     ["cd x && kata claim abcd", true], ["make; kata claim abcd", true],
