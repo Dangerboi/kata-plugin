@@ -9,7 +9,7 @@
     "liveInbox": {
       "type": "boolean",
       "title": "Live inbox",
-      "description": "Deliver requests sent to this session through kata notify as they arrive, without waiting for the next prompt. On unless this is off or KATA_CLAUDE_LIVE_INBOX=0; either one turns it off. When off, the inbox is read once per prompt.",
+      "description": "Deliver requests sent to this session through kata notify as they arrive, without waiting for the next prompt. On unless this is off or KATA_CLAUDE_LIVE_INBOX is off, 0, false or no; either one turns it off. When off, the inbox is read once per prompt.",
       "default": true
     },
     "refGuard": {

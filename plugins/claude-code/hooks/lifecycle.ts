@@ -1,5 +1,5 @@
 import type { EngineInterface, Hook } from "claude-code";
-import { TODO_COMMAND_DESCRIPTION, TODO_COMMANDS } from "../core/kata-core";
+import { TODO_COMMANDS } from "../core/kata-core";
 import { KATA_DESCRIPTION, KATA_SUBCOMMANDS } from "../core/session-status";
 import { contextOf, waitFor } from "./context";
 import { enter, runtime } from "./lead";
@@ -8,7 +8,7 @@ async function registerCommands($: EngineInterface) {
 	try {
 		await $.command.register({
 			name: "todo",
-			description: TODO_COMMAND_DESCRIPTION,
+			description: "Show or change the Kata plan",
 			argumentHint: `[${TODO_COMMANDS.join("|")}] [task]`
 		});
 		await $.command.register({ name: "kata", description: KATA_DESCRIPTION, argumentHint: `[${KATA_SUBCOMMANDS.join("|")}]` });

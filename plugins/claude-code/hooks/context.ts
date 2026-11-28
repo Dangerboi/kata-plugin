@@ -1,7 +1,6 @@
 import type { EngineInterface } from "claude-code";
-import type { KataShell } from "../core/shell";
 import { waitAtMost, type Platform } from "../core/platform";
-import type { KataCore } from "../core/kata-core";
+import { todoText, type KataCore } from "../core/kata-core";
 import { hostContext } from "../core/host-session";
 import { timersOf, type RunContext, type Session } from "./host";
 import { planUi, type CardQueue } from "./plan";
@@ -12,7 +11,6 @@ export interface Runtime {
 	settings: Settings;
 	platform: Platform;
 	debug: (error: unknown) => void;
-	shell: KataShell;
 	state: { cwd: string };
 	// The context of the latest event. Its session changes at /clear, /resume and /branch, which fire no `session.start`.
 	latest?: RunContext;
@@ -25,6 +23,13 @@ export interface Runtime {
 	rewrites: Map<string, string>;
 	cards: CardQueue;
 }
+
+// The tool the Kata plan runs through, replacing Claude Code's task tools.
+export const TODO_TOOL_NAME = "todo";
+
+// What a `todo` call answers: the core's result as text and whether it failed.
+export const todoAnswer = (out: Parameters<typeof todoText>[0]) => ({ text: todoText(out), isError: out.isError === true });
+export const todoFailed = (error: unknown) => `Kata todo could not run: ${error instanceof Error ? error.message : String(error)}`;
 
 export type Entered = { rt: Runtime; ctx: RunContext };
 

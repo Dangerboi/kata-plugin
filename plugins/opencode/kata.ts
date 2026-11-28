@@ -7,7 +7,7 @@ import { install as installSubagents } from "./subagents";
 import { install as installTodowrite } from "./todowrite";
 
 // Kata plans for OpenCode: `todowrite` backed by Kata, one core per lead session, state saved in `ctx.storage`.
-// Plugin options (opencode.json) and their environment fallbacks are listed in settings.ts.
+// Plugin options (opencode.json) and their environment fallbacks are listed in settings.ts and in the core's settings table (core/platform.ts).
 // The Kata contract and inbox reach the agent through `kata agent-hook install opencode`, not through this plugin.
 
 // The order matters: handlers run in registration order, and the write guard must see a shell command as the agent wrote it,

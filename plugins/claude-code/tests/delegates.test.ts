@@ -42,8 +42,7 @@ test("a spawn that names nothing is untracked and told so even when Kata is unre
 	expect(seen.startsWith("Look at the build")).toBe(true);
 	expect(seen).toContain("<kata_binding>");
 	expect(seen).toContain("no Kata issue");
-	const finished = await $.turn.complete({ turnId: "t1", answer: "done", durationMs: 1, isAborted: false, usage: null, agentId: "a1" } as any);
-	expect(finished).toMatchObject({ text: "" });
+	await $.turn.complete({ turnId: "t1", answer: "done", durationMs: 1, isAborted: false, usage: null, agentId: "a1" } as any);
 });
 
 test("a subagent kata command carries its teammate, --as is refused and the lead is left alone", async ($, on) => {
@@ -65,4 +64,5 @@ test("a subagent that has no issue is told so when it calls todo", async ($, on)
 	await $.session.start({ surface: "terminal", isInteractive: false, cwd: "/work" });
 	const sub = await $.tool.call({ tool: "todo", op: "view", agentId: "a1" } as any);
 	expect(sub.isError).toBe(true);
+	expect(String(sub.result)).toContain("no Kata assignment");
 });

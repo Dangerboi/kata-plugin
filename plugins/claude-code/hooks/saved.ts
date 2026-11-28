@@ -1,6 +1,6 @@
 import type { EngineInterface } from "claude-code";
 import { entryLog, keepsSaved } from "../core/host-session";
-import type { SavedEntry } from "../core/kata-core";
+import type { SavedEntry } from "../core/host-types";
 import { NAMESPACE } from "./settings";
 
 // `$.store` is one JSON file for every Claude session on the machine, 4 MiB in all, and reading then writing a key is not
@@ -37,19 +37,17 @@ export function sessionWriter($: EngineInterface, id: string, now: () => Promise
 		debug,
 	});
 	return {
-		get entries() {
-			return log.entries;
-		},
-		append: log.append,
+		...log,
 		async end(owed: boolean) {
 			endedAt = await now();
 			if (keepsSaved(log.entries, NAMESPACE, owed)) await log.flush();
 			else {
 				await log.settled();
+				// A core save after the end must not bring the deleted record back.
+				log.freeze();
 				await $.store.delete(keyOf(id));
 			}
 		},
-		settled: log.settled,
 	};
 }
 

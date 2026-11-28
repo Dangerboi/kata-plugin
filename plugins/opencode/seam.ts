@@ -1,7 +1,8 @@
 import { debugTo, waitAtMost } from "./platform";
 import { nodePlatform } from "./node-host";
 import { createLead, type Child, type Fate, type Lead } from "./lead";
-import { owes, savedSnapshot, type SavedEntry } from "./kata-core";
+import { owes, savedSnapshot } from "./kata-core";
+import type { SavedEntry } from "./host-types";
 import { sessionStorage, type SessionStorage } from "./saved";
 import type { DelegateOutcome } from "./delegates";
 import { createKataExec } from "./spawn";

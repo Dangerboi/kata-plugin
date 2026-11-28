@@ -1,9 +1,9 @@
 import type { EngineInterface, Hook } from "claude-code";
-import { todoText, TODO_SCHEMA } from "../core/kata-core";
+import { TODO_SCHEMA } from "../core/kata-core";
 import { DESCRIPTION } from "../core/wording";
 import { NO_JOB } from "../core/kata-cli";
 import { delegateTodo } from "./delegates";
-import { contextOf } from "./context";
+import { contextOf, todoAnswer, todoFailed, TODO_TOOL_NAME } from "./context";
 import { enter, runtime } from "./lead";
 import { rememberCard } from "./plan";
 
@@ -11,7 +11,7 @@ import { rememberCard } from "./plan";
 const REPLACED = new Set(["TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "TodoWrite"]);
 
 const TODO_TOOL = {
-	name: "todo",
+	name: TODO_TOOL_NAME,
 	description: DESCRIPTION,
 	mcp: false,
 	inputSchema: TODO_SCHEMA,
@@ -37,19 +37,19 @@ export async function onTodoCall($: EngineInterface, e: Record<string, unknown> 
 	const op = String(params.op);
 	// A subagent shares the tool pool but not the lead's plan: its call reaches the core of its own issue.
 	if (agentId !== undefined) {
-		const out = await delegateTodo($, agentId, op, params);
-		return out.isError ? failure(out.text) : { result: out.text };
+		const { text, isError } = await delegateTodo($, agentId, op, params);
+		return isError ? failure(text) : { result: text };
 	}
 	try {
 		const { rt, ctx } = await enter($);
 		const out = await rt.core.todo.apply(ctx, op, params, NO_JOB);
-		await rt.core.tools.result(ctx, { toolName: "todo", isError: out.isError === true });
-		const text = todoText(out);
-		if (out.isError === true) return failure(text);
+		const { text, isError } = todoAnswer(out);
+		await rt.core.tools.result(ctx, { toolName: TODO_TOOL_NAME, isError });
+		if (isError) return failure(text);
 		await rememberCard($, rt.cards, String(callId), text, out.details.kata).catch(rt.debug);
 		return { result: text };
 	} catch (error) {
-		return failure(`Kata todo could not run: ${error instanceof Error ? error.message : String(error)}`);
+		return failure(todoFailed(error));
 	}
 }
 

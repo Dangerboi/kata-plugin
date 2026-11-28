@@ -1,4 +1,4 @@
-import type { SavedEntry } from "./kata-core";
+import type { SavedEntry } from "./host-types";
 
 // `ctx.storage` is one key-value store per plugin id, shared by every location and kept across server restarts, so every
 // key is `session/<sessionID>/<part>`. This file names the parts and is the only one that reads or writes them.

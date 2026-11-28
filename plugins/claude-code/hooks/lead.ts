@@ -1,6 +1,4 @@
 import type { EngineInterface } from "claude-code";
-import { posixPath } from "../core/posix-path";
-import { kataShell } from "../core/shell";
 import { debugTo } from "../core/platform";
 import { recordStore } from "../core/delegates";
 import { canonicalPath, createKataCore } from "../core/kata-core";
@@ -41,7 +39,6 @@ async function create($: EngineInterface): Promise<Runtime> {
 		busy: false,
 		rewrites: new Map(),
 		cards: cardQueue(),
-		shell: kataShell({ basename: file => posixPath.basename(file), executable: settings.executable, vars: EXECUTABLE_VARS }),
 		core: createKataCore(
 			{
 				platform,
