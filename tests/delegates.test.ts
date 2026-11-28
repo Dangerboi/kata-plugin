@@ -505,6 +505,64 @@ test("a rollback whose saved work.attention is a value Kata 0.24 refuses unsets 
   expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
 });
 
+// The sweep's state on an expired claim: no owner, flagged for a person with a fixed message.
+const sweptClaim = async (ref: string) => {
+  await kata(["unassign", ref, "--json"]);
+  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  await kata(["meta", "set", ref, "work.attention_msg", "claim expired without hand-off", "--json"]);
+};
+
+test("a delegate whose claim expired while it ran has its idle rollback finish: the issue is claimed again and the delegate's keys clear", async () => {
+  const a = lead(); const parent = await a.plan(["Build the omega widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the omega widget");
+  await a.delegates.apply(a.started("omega", "Build the omega widget"), NO_JOB);
+  await kata(["unassign", ref, "--json"]);
+  await a.delegates.apply({ type: "exited", id: "omega", outcome: "ended" }, NO_JOB);
+  const view = await show(ref);
+  for (const key of ["omp.subagent_id", "omp.session_id", "omp.status", "omp.parent_agent_id"]) expect(view.issue.metadata[key]).toBeUndefined();
+  expect(view.issue.metadata.teammate).toBe(LEAD);
+  expect(await a.delegated("Build the omega widget")).toBe(false);
+});
+
+test("a delegate whose claim expired while it ran has its hand back finish: needs-review, needs-human, the delegate's keys clear", async () => {
+  const a = lead(); const parent = await a.plan(["Build the digamma widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the digamma widget");
+  await a.delegates.apply(a.started("digamma", "Build the digamma widget"), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "digamma" }, NO_JOB);
+  await kata(["unassign", ref, "--json"]);
+  await a.delegates.apply({ type: "exited", id: "digamma", outcome: "completed" }, NO_JOB);
+  const view = await show(ref);
+  expect(labels(view)).toContain("needs-review");
+  expect(view.issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "pending", "work.attention": "needs-human" });
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(await a.delegated("Build the digamma widget")).toBe(false);
+});
+
+test("a rollback of a delegate assigned to a swept issue leaves it needs-human with the sweep's message", async () => {
+  const a = lead(); const parent = await a.plan(["Build the koppa widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the koppa widget");
+  await sweptClaim(ref);
+  await a.delegates.apply(a.started("koppa", "Build the koppa widget"), NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "koppa", outcome: "ended" }, NO_JOB);
+  const view = await show(ref);
+  expect(view.issue.metadata["work.attention"]).toBe("needs-human");
+  expect(view.issue.metadata["work.attention_msg"]).toBe("claim expired without hand-off");
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+});
+
+test("a rollback from a restore point saved before attention_msg was captured leaves the message alone", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sampi widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the sampi widget");
+  await a.delegates.apply(a.started("sampi", "Build the sampi widget"), NO_JOB);
+  await kata(["meta", "set", ref, "work.attention_msg", "a person's note", "--json"]);
+  const cut = withSnapshot(a.entries, record => { record.state = "started"; delete record.ref; delete record.restore.meta["work.attention_msg"]; });
+  const b = await resume(a, { entries: cut });
+  await b.view();
+  const view = await show(ref);
+  expect(view.issue.metadata["work.attention_msg"]).toBe("a person's note");
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+});
+
 test("a new process resuming from an older snapshot leaves an issue a later holder took untouched", async () => {
   const a = lead(); const parent = await a.plan(["Build the phi widget", "Lead step"]);
   const ref = await refOf(parent, "Build the phi widget");

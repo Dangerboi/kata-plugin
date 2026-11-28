@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Value } from "typebox/value";
+import { DESCRIPTION, RULES, TODO_PARAMS } from "../core/kata-core";
 import { finishes, holdKata } from "./kata-fixture";
 import { piFixture } from "./pi-fixture";
 
@@ -39,6 +40,23 @@ test("pi's tool schema accepts valid todo calls and rejects malformed ones", asy
   expect(Value.Check(app.tool.parameters, { op: "invented" })).toBe(false);
   expect(Value.Check(app.tool.parameters, { op: "done", evidence: "wrong" })).toBe(false);
   expect(Value.Check(app.tool.parameters, { op: "init", list: [{ phase: "Empty", items: [] }] })).toBe(false);
+});
+
+const PR_URL = "kata meta set <ref> work.pr_url <url>";
+const MERGED = "pr:<url> (a merged PR only)";
+
+test("a host with a todo tool says pr: is for a merged PR and tells the agent to record an open one in work.pr_url", () => {
+  expect(DESCRIPTION).toContain(MERGED);
+  expect(DESCRIPTION).toContain(PR_URL);
+  expect(TODO_PARAMS.evidence).toContain(MERGED);
+  expect(TODO_PARAMS.evidence).toContain(PR_URL);
+  // The bookkeeping ban no longer reads as forbidding that write.
+  expect(RULES.bookkeeping("a plan item")).toContain(PR_URL);
+});
+
+test("the todo description says which claims the plugin holds and that an unowned named parent stays unowned", () => {
+  expect(DESCRIPTION).toContain("drops the TTL of the plan parent and of the tickets its items name");
+  expect(DESCRIPTION).toContain("stays unowned until you run `kata claim <ref>`");
 });
 
 test("pi plans close from real Kata evidence with a typed pi parent exactly once", async () => {
