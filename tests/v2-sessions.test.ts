@@ -61,6 +61,7 @@ for (const [name, bareResult, pairedBin] of [
         const done = await app.call({ op: "done", task: "only step" });
         expect(done.isError, done.content?.[0]?.text).toBeUndefined();
         await app.event("session_stop");
+        await app.call({ op: "view" }); // the audit may outlast the turn's bounded wait; the view queues behind it
         return { status: (await show(parent)).issue.status, notices: app.notices.map(n => [n[1], String(n[0]).replace(/:?\s*(Executable not found[^\n]*|spawn kata \w+)|v2test#\w+/g, "")]) };
       } finally { process.env.PATH = saved; }
     };
@@ -96,6 +97,36 @@ test("the plugin's close of an automatic parent records no transcript when KATA_
   await app.event("session_stop");
   await eventually(async () => (await show(parent)).issue.status, "closed");
   expect(await closeSessions(parent)).toEqual([undefined]);
+});
+
+test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close as '', so Kata's config decides and none is recorded", async () => {
+  process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
+  const app = host({ sid: "transcript-empty", transcript: true });
+  await app.event("session_start");
+  expect(process.env.KATA_CLOSE_TRANSCRIPT_ENABLED).toBe("");
+  const parent = await app.init(["only step"]);
+  const done = await app.done("only step");
+  expect(done.isError, done.content?.[0]?.text).toBeUndefined();
+  await app.event("session_stop");
+  await eventually(async () => (await show(parent)).issue.status, "closed");
+  expect(await closeSessions(parent)).toEqual([undefined]);
+});
+
+test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches a delegate's Bash close rewrite as ''", async () => {
+  process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
+  const app = host({ sid: "transcript-empty-lead", transcript: true });
+  await app.event("session_start");
+  await app.init(["Empty switch delegated work", "Keep leading"]);
+  const sessionFile = `${scratch}/delegate-empty-switch.jsonl`;
+  writeFileSync(sessionFile, '{"type":"session","version":3,"id":"delegate-empty-id"}\n{"type":"message"}\n');
+  await app.emit("task:subagent:lifecycle", { id: "Empty.Delegate", agent: "task", status: "started", sessionFile, description: "Empty switch delegated work" });
+  const child = host({ agent: { kind: "sub", id: "Empty.Delegate", parentId: app.ctx.agent.id }, sessionFile, transcript: true });
+  await child.event("session_start"); await child.contractReady;
+  await child.event("before_agent_start", { systemPrompt: ["child base"] });
+  await app.call({ op: "view" });
+  const rewritten = await child.event("tool_call", { toolName: "bash", input: { command: "kata close v2test#ab12 --done" } });
+  expect(rewritten.input.command).toStartWith("env KATA_TRANSCRIPT_AGENT='omp' KATA_TRANSCRIPT_SESSION_ID='delegate-empty-id' KATA_CLOSE_TRANSCRIPT_ENABLED='' kata ");
+  await child.event("session_shutdown");
 });
 
 test("an unreachable Kata keeps the native list working, makes no Kata mutations and warns once", async () => {
@@ -165,6 +196,7 @@ test("external closes reconcile an auto parent, including non-todo children", as
   const extra = await issue("External verification child", { parent: ref });
   expect((await app.done("External task")).isError).toBeUndefined();
   await app.event("session_stop");
+  await app.call({ op: "view" }); // the audit may outlast the turn's bounded wait; the view queues behind it
   expect((await show(ref)).issue.status).toBe("open");
   await kata(["close", extra, "--done", "--message", "Externally verified this additional child with an independent test run.", "--test", "external verifier", "--json"]);
   await app.event("session_stop"); await eventually(async () => (await show(ref)).issue.status, "closed");
@@ -196,6 +228,7 @@ test("a delegate bound to an existing plan item gets a teammate, the verbatim co
   await child.event("session_shutdown");
   expect((await parent.done("Keep leading while delegated")).isError).toBeUndefined();
   await parent.event("session_stop");
+  await parent.call({ op: "view" });
   expect((await show(ref)).issue.status).toBe("open"); // Native agent still running.
   parent.emit("task:subagent:lifecycle", { id: "Build.Widget", status: "completed", sessionFile });
   await parent.call({ op: "view" }); await parent.event("session_stop");
@@ -389,6 +422,7 @@ test("new work reopens an auto parent; all-wontfix parents require review", asyn
   expect((await show(parent)).issue.status).toBe("open");
   const dropped = host(); await dropped.event("session_start"); const retired = await dropped.init(["x"]);
   await dropped.call({ op: "drop", task: "x" }); await dropped.event("session_stop");
+  await eventually(async () => (await show(retired)).labels.some((l: any) => l.label === "needs-review"), true);
   const view = await show(retired);
   expect(view.issue.status).toBe("open");
   expect(view.labels.some((l: any) => l.label === "needs-review")).toBe(true);
@@ -439,6 +473,7 @@ test("binding another session cancels the pending retry through the host", async
   await app.event("session_start");
   await app.init(["Throttled task"]);
   await app.done("Throttled task"); await app.event("session_stop");
+  await eventually(async () => timers.size, 1);
   expect(timers.size).toBe(1);
   const other = { ...app.ctx, sessionManager: { getSessionId: () => `${app.sid}-other`, getBranch: () => [] } };
   await app.event("session_branch", {}, other);
@@ -455,9 +490,9 @@ test("a sibling throttle on the automatic parent's close is retried by a resumed
   const result = await app.done("Throttled task");
   expect(result.isError).toBeUndefined();
   await app.event("session_stop");
-  expect(throttled).toBe(true);
+  await eventually(async () => throttled, true);
   expect((await show(parent)).issue.status).toBe("open");
-  await later(async () => { const resumed = host({ cwd: outside, sid: app.sid, entries: app.entries }); await resumed.event("session_start"); await resumed.event("session_stop"); });
+  await later(async () => { const resumed = host({ cwd: outside, sid: app.sid, entries: app.entries }); await resumed.event("session_start"); await resumed.event("session_stop"); await resumed.call({ op: "view" }); await eventually(async () => (await show(parent)).issue.status, "closed"); });
   expect((await show(parent)).issue.status).toBe("closed");
 });
 
@@ -470,6 +505,8 @@ test("membership changes during evidence retrieval prevent auto-parent close", a
   await app.event("session_start");
   parent = await app.init(["Initial closed child"]); mutate = true;
   await app.done("Initial closed child"); await app.event("session_stop");
+  await eventually(async () => mutate, false); // the evidence read ran, so the audit reached its close decision
+  await app.call({ op: "view" });
   expect((await show(parent)).issue.status).toBe("open");
 });
 

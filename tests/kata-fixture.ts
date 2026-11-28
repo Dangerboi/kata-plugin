@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { assertIsolated, SCRUBBED_ENV } from "./isolation";
 import { recordStore, type DelegateRecord, type DelegateStore } from "../core/delegates";
+import { CLAIM_EXPIRED } from "../core/model";
 import { RETRY_MS } from "../core/settlement";
 import type { PlanView } from "../core/kata-core";
 
@@ -70,6 +71,14 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
     for (const value of options.meta ?? []) args.push("--meta", value);
     return (await kata(args, options.workspace)).issue.short_id;
   }
+  /** The state Kata's claim-expiry sweep leaves on an expired claim, written by hand so a test does not wait for the sweep: no owner, flagged for a person with the fixed message. */
+  const sweptClaim = async (ref: string) => {
+    await kata(["unassign", ref, "--json"]);
+    await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+    await kata(["meta", "set", ref, "work.attention_msg", CLAIM_EXPIRED, "--json"]);
+  };
+  /** The claim's expiry (`assignment_expires_on`), or null for an untimed claim. */
+  const expiry = async (ref: string) => (await show(ref)).issue.assignment_expires_on ?? null;
   const deleteIssue = (ref: string) => kata(["delete", ref, "--force", "--confirm", `DELETE ${ref}`, "--json"]);
   const commentsOf = async (ref: string): Promise<string[]> => ((await show(ref)).comments ?? []).map((comment: any) => comment.body);
   /** The issues an adapter recorded for a session (`<namespace>.session_id`); `label`: only its automatic parents, which carry `<namespace>-session`. */
@@ -81,7 +90,7 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
     const shortId = ref.split("#").pop();
     return (await events()).filter(event => event.type === "issue.closed" && event.issue_short_id === shortId);
   }
-  return { binary, scratch, cwd, home, env, run, text, kata, show, events, issue, deleteIssue, commentsOf, sessionParents, closesOf };
+  return { binary, scratch, cwd, home, env, run, text, kata, show, events, issue, sweptClaim, expiry, deleteIssue, commentsOf, sessionParents, closesOf };
 }
 
 export interface RealKataOptions {
@@ -131,6 +140,12 @@ let sequence = 0;
 export const unique = () => ++sequence;
 
 type Callback = (...args: any[]) => any;
+/** Asserts a promise rejects with an error whose message matches. `expect(...).rejects.toThrow` is typed as returning nothing, so awaiting it trips the linter. */
+export async function expectRejection(promise: Promise<unknown>, message: RegExp): Promise<void> {
+  try { await promise; } catch (error) { expect(error instanceof Error ? error.message : String(error)).toMatch(message); return; }
+  throw new Error(`expected a rejection matching ${message}`);
+}
+
 /** Callbacks by name, as a host keeps them: `fire` runs every one registered for the name, in order, and returns the last result that is not undefined. */
 export function registry() {
   const callbacks = new Map<string, Callback[]>();

@@ -44,7 +44,11 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - A claim with a TTL (`kata claim --ttl`) on an issue the session holds no longer expires under it.
   - The plugin removes the TTL when it adopts the plan parent (`KATA_REF` or the first call's `ref`), starts an item on a ticket, or assigns a delegate to an issue the lead already owns. An issue without a TTL gets no extra write.
   - The plugin leaves a claim due within 15 s to lapse, so the `assign` that drops the TTL has time to land. That holds while the daemon clock is no more than 15 s ahead of the host.
-  - If anything else changed the issue since the plugin read it, it stops after its own write.
+  - Before it drops a TTL, the plugin reads the issue again and leaves the claim alone if someone else now owns the issue.
+  - If it is dropping the TTL to change an item's status or to assign a delegate, it also writes nothing to that issue when its status or metadata changed since it read the issue for that step.
+  - A change that lands after that last read is caught only after the plugin's own write, and that step stops there.
+  - When a delegate exits having done nothing, its rollback gives the lead's claim the time left to its old deadline, at least 1 minute and at most 24 hours, if the lead still owns the issue and the claim is untimed.
+  - A renewal made while the delegate was being assigned becomes that deadline; OpenCode has no claim hook, so a renewal during the run stays timed and the rollback leaves it alone.
   - A claim the sweep already took back leaves the issue `needs-human` with "claim expired without hand-off". When the plugin claims it again, it sets `ok` and removes that message, as Kata's own attention start does.
 
 #### Delegates

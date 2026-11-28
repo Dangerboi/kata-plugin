@@ -1,6 +1,6 @@
 // Generated from core/settlement.ts; edit there.
 import { isUnusable, type Job, type Kata } from "./kata-cli";
-import { isMission, missionCloseArgs, projectOf, qualifiedRef, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type Status, type Task } from "./model";
+import { isMission, missionCloseArgs, projectOf, qualifiedRef, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
 
 // Settlement: the closes the plugin still owes a session. Throttled task closes,
 // ticket closes waiting on open children, and the automatic parent's close (with
@@ -25,7 +25,7 @@ export type SettlementSnapshot = {
 export interface SettlementDeps {
 	namespace: string;
 	kata: Pick<Kata, "run" | "show" | "projects" | "fresh">;
-	owned(job: Job, ref: string, cwd: string, mayClaim?: boolean | "check", allowClosed?: boolean, revision?: number): Promise<KataIssue>;
+	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
 	clock(): number;
 	// Calls `fire` once after `ms` and returns what cancels it.
 	timer(fire: () => void, ms: number): () => void;
@@ -171,7 +171,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				const children = initial.children ?? [];
 				if (!children.length || children.some(c => c.status !== "closed")) { parentDone.add(parent); continue; }
 				if (flagged.get(parent) === verdictKey(initial)) { parentDone.add(parent); continue; }
-				decision = await owned(job, parent, workspace, false, false, initial.issue.revision);
+				decision = await owned(job, parent, workspace, { revision: initial.issue.revision });
 				// Retired tasks and missions add no evidence: a mission records a delegate's run and proves no change.
 				const proven: KataIssue[] = [];
 				let missionCount = 0;

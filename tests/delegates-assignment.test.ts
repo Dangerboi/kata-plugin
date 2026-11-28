@@ -1,0 +1,249 @@
+import { expect, test } from "bun:test";
+import { NO_JOB } from "../core/kata-cli";
+import { teammateFor } from "../core/delegates";
+import { TODO_WORDING } from "../core/model";
+import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "./kata-fixture";
+import { delegatesFixture } from "./delegates-fixture";
+
+// Delegate assignment: a started delegate takes its plan task or ticket, `check` refuses and reserves, and what the lead may still start.
+const { PROJECT, cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, refOf, ticketRef, closeByDelegate, heldByAnotherDelegate, savedDelegates, requestsFor } = delegatesFixture();
+
+test("a started delegate matching a plan task is assigned it: claim, teammate, delegate keys, in progress, attention ok", async () => {
+  const a = lead(); const parent = await a.plan(["Build the alpha widget", "Lead keeps leading"]);
+  const task = await taskOf(parent, "Build the alpha widget");
+  const delegate = a.delegate("alpha");
+  await a.delegates.apply(a.started("alpha", "Build the alpha widget"), NO_JOB);
+  const meta = (await show(qref(task))).issue;
+  expect(meta.owner).toBe("lead-actor");
+  expect(meta.metadata).toMatchObject({ teammate: "mate-alpha", "omp.subagent_id": "alpha", "omp.session_id": a.id, "omp.parent_agent_id": "main", "omp.status": "running", "todo.status": "in_progress", "work.attention": "ok" });
+  const assignment = await delegate.assignment();
+  expect(assignment).toContain(qref(task));
+  expect(assignment).toContain("mate-alpha");
+  expect(await a.delegated("Build the alpha widget")).toBe(true);
+});
+
+test("a delegate that matches nothing is untracked: holding no issue, with an explanation instead of an assignment", async () => {
+  const a = lead(); const parent = await a.plan(["Build the beta widget"]);
+  const before = await show(parent);
+  const delegate = a.delegate("beta-scout");
+  await a.delegates.apply(a.started("beta-scout", "Survey the unrelated build system"), NO_JOB);
+  expect(await delegate.assignment()).toContain("no Kata issue");
+  expect(await delegate.unassigned()).toContain("no Kata issue");
+  await a.delegates.apply({ type: "exited", id: "beta-scout", outcome: "completed" }, NO_JOB);
+  expect((await show(parent)).children).toEqual(before.children);
+});
+
+test("an automatic parent stays open while a delegate runs, and closes once it has exited", async () => {
+  const a = lead(); const parent = await a.plan(["Build the nu widget"]);
+  const ref = await refOf(parent, "Build the nu widget");
+  await a.delegates.apply(a.started("nu", "Build the nu widget"), NO_JOB);
+  await closeByDelegate(ref, "mate-nu");
+  await a.view();
+  expect((await show(parent)).issue.status).toBe("open");
+  await a.delegates.apply({ type: "exited", id: "nu", outcome: "completed" }, NO_JOB);
+  await a.view();
+  expect((await show(parent)).issue.status).toBe("closed");
+});
+
+test("check refuses a task naming two plan items, an already delegated task, and an unclaimable ticket", async () => {
+  const a = lead(); await a.plan(["Build the iota widget", "Build the kappa widget"]);
+  await expectRejection(a.delegates.check(['Do "Build the iota widget" and "Build the kappa widget"'], undefined, undefined, NO_JOB), /names more than one/);
+  const [first] = await a.delegates.check(['Complete "Build the iota widget"'], "iota-call", undefined, NO_JOB);
+  expect(first.ref).toMatch(new RegExp(`^${PROJECT}#`));
+  await a.delegates.apply(a.started("iota", 'Complete "Build the iota widget"', { call: "iota-call" }), NO_JOB);
+  await expectRejection(a.delegates.check(['Complete "Build the iota widget"'], undefined, undefined, NO_JOB), /already delegated/);
+  const foreign = await issue("Someone else's ticket");
+  await kata(["claim", foreign, "--as", "someone-else", "--json"]);
+  await expectRejection(a.delegates.check([`Work ${PROJECT}#${foreign}`], undefined, undefined, NO_JOB), /cannot be delegated/);
+});
+
+test("check refuses to delegate a ticket that other open plan items name, and allows it once it is the last one", async () => {
+  const a = lead();
+  const ref = await ticketRef("Shared ticket");
+  // A plan whose items all name tickets has no parent, so `plan()` does not apply.
+  const init = await a.core.todo.apply(a.ctx, "init", { items: [`${ref}: write the omicron parser`, `${ref}: test the omicron parser`] }, NO_JOB);
+  expect(init.isError).toBeUndefined();
+  // The delegate would close the ticket and strand the lead's other item on it.
+  await expectRejection(a.delegates.check([`Do "${ref}: test the omicron parser"`], undefined, undefined, NO_JOB), /other open plan items name it/);
+  await expectRejection(a.delegates.check([`Work ${ref}`], undefined, undefined, NO_JOB), /other open plan items name it/);
+  const done = await a.core.todo.apply(a.ctx, "done", { task: `${ref}: write the omicron parser`, message: "Wrote the omicron parser and verified it against the fixture.", evidence: ["test:delegates fixture"] }, NO_JOB);
+  expect(done.isError).toBeUndefined();
+  expect(await a.delegates.check([`Do "${ref}: test the omicron parser"`], undefined, undefined, NO_JOB)).toEqual([{ ref, ticket: true, title: "test the omicron parser" }]);
+  expect(await a.delegates.check([`Work ${ref}`], undefined, undefined, NO_JOB)).toEqual([{ ref, ticket: true, title: "test the omicron parser" }]);
+});
+
+test("parallel spawns naming nothing are not refused next to open ticket items, and bind none of them", async () => {
+  const a = lead();
+  const epic = await ticketRef("Suite epic");
+  const ship = await ticketRef("Ship it");
+  const init = await a.core.todo.apply(a.ctx, "init", { ref: epic, items: [`${ship}: package, docs and changelog`, `${epic}: full suite, deep-review rounds until clean`] }, NO_JOB);
+  expect(init.isError).toBeUndefined();
+  expect((await a.core.todo.apply(a.ctx, "start", { task: `${ship}: package, docs and changelog` }, NO_JOB)).isError).toBeUndefined();
+  const spawns = ["standards", "spec", "correctness"].map(axis => `${axis} axis. Review the diff against the deep-review rounds so far and report findings.\nReview${axis}`);
+  expect((await a.delegates.check(spawns, undefined, undefined, NO_JOB)).map(r => r.ref)).toEqual([undefined, undefined, undefined]);
+});
+
+test("a spawn naming a ticket outside the plan is reserved as that ticket and assigned it", async () => {
+  const a = lead(); await a.plan(["Build the lambda widget"]);
+  const ref = await ticketRef("Outside ticket");
+  const [reserved] = await a.delegates.check([`Work ${ref}: write the thing`], "lambda-call", undefined, NO_JOB);
+  expect(reserved).toEqual({ ref, ticket: true, title: "Outside ticket" });
+  await a.delegates.apply(a.started("lambda", `Work ${ref}`, { call: "lambda-call" }), NO_JOB);
+  expect((await show(ref)).issue.metadata["omp.subagent_id"]).toBe("lambda");
+  expect(await a.delegate("lambda").assignment()).toContain(ref);
+});
+
+test("a delegate naming a ticket outside the plan keeps it when Kata is unreachable for that one read, and is assigned it on its next use", async () => {
+  const a = lead(); await a.plan(["Build the xi widget"]);
+  const ticket = (await kata(["create", "Outage ticket", "--force-new", "--json"])).issue.short_id, ref = `${PROJECT}#${ticket}`;
+  const delegate = a.delegate("xi");
+  fault.unreachable = args => args[0] === "show" && args.includes(ref);
+  await a.delegates.apply(a.started("xi", `Work ${ref}`), NO_JOB);
+  expect(await delegate.assignment()).toBeUndefined();
+  fault.unreachable = undefined;
+  await a.delegates.apply({ type: "nextUse", id: "xi" }, NO_JOB);
+  expect(await delegate.assignment()).toContain(ref);
+  expect((await show(ref)).issue.metadata["omp.subagent_id"]).toBe("xi");
+});
+
+test("a delegate refused an issue another delegate holds leaves it with its holder when it exits", async () => {
+  const a = lead(); const parent = await a.plan(["Build the mu widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the mu widget");
+  await a.delegates.check(["Build the mu widget"], "late-call", undefined, NO_JOB);
+  // Between the check and the start, another session's delegate takes the task.
+  await heldByAnotherDelegate(ref, "mu-holder");
+  await a.delegates.apply(a.started("mu-late", "Build the mu widget", { call: "late-call" }), NO_JOB);
+  expect(await a.delegate("mu-late").assignment()).toBeUndefined();
+  await a.delegates.apply({ type: "exited", id: "mu-late", outcome: "failed" }, NO_JOB);
+  const view = await show(ref);
+  expect(labels(view)).not.toContain("needs-review");
+  expect(view.issue.metadata).toMatchObject({ teammate: "mate-mu-holder", "omp.subagent_id": "mu-holder", "omp.status": "running" });
+  expect(JSON.stringify(view)).not.toContain("mu-late");
+});
+
+test("a delegate whose assignment failed on an issue another teammate owns writes nothing to it when it exits", async () => {
+  const a = lead(); const parent = await a.plan(["Build the nu gadget", "Lead step"]);
+  const ref = await refOf(parent, "Build the nu gadget");
+  // Another teammate of the lead's actor took the task. No delegate marker says so, so the spawn is not refused up front.
+  await kata(["meta", "set", ref, "teammate", "other-mate", "--json"]);
+  await a.delegates.apply(a.started("nu-gadget", "Build the nu gadget"), NO_JOB);
+  expect(await a.delegate("nu-gadget").unassigned()).toContain("belongs to teammate other-mate");
+  await a.delegates.apply({ type: "ranTool", id: "nu-gadget" }, NO_JOB);
+  await a.delegates.apply({ type: "reported", id: "nu-gadget", text: "I could not take the task." }, NO_JOB);
+  const before = await show(ref), notified = await requestsFor(ref);
+  await a.delegates.apply({ type: "exited", id: "nu-gadget", outcome: "completed" }, NO_JOB);
+  const view = await show(ref);
+  expect(view.issue.metadata).toEqual(before.issue.metadata);
+  expect(labels(view)).toEqual(labels(before));
+  expect(view.comments ?? []).toEqual(before.comments ?? []);
+  expect(await requestsFor(ref)).toBe(notified);
+  // Settled: nothing of it is left to save.
+  expect(savedDelegates(a.entries)).toBeUndefined();
+});
+
+test("check binds nothing for a spawn naming a blocked item, a plan task or a ticket item", async () => {
+  const a = lead();
+  const ref = await ticketRef("Blocked ticket");
+  await a.plan(["Build the rho gizmo", `${ref}: wire the rho gizmo`]);
+  for (const task of ["Build the rho gizmo", `${ref}: wire the rho gizmo`]) {
+    expect((await a.core.todo.apply(a.ctx, "block", { task, reason: "Waiting on the vendor's reply about the rho gizmo." }, NO_JOB)).isError).toBeUndefined();
+  }
+  expect(await a.delegates.check(['Do "Build the rho gizmo"', `Work ${ref}`], undefined, undefined, NO_JOB)).toEqual([{}, {}]);
+});
+
+test("a delegate that starts unchecked on a ticket other open items name is untracked, as check refuses it", async () => {
+  const a = lead();
+  const epic = await ticketRef("Sigma epic");
+  expect((await a.core.todo.apply(a.ctx, "init", { ref: epic, items: [`${epic}: write the sigma parser`, `${epic}: test the sigma parser`] }, NO_JOB)).isError).toBeUndefined();
+  const text = `Do "${epic}: test the sigma parser"`;
+  await expectRejection(a.delegates.check([text], undefined, undefined, NO_JOB), /other open plan items name it/);
+  // No check saw this spawn (todo init and the task call shared a batch): the delegate would close the epic and strand the other item.
+  await a.delegates.apply(a.started("sigma-test", text), NO_JOB);
+  expect(await a.delegate("sigma-test").assignment()).toContain("no Kata issue");
+  expect((await show(epic)).issue.metadata["omp.subagent_id"]).toBeUndefined();
+});
+
+test("a delegate that starts unchecked on a ticket another teammate owns is untracked, as check refuses it", async () => {
+  const a = lead(); await a.plan(["Build the tau widget"]);
+  const foreign = await issue("Tau's ticket");
+  await kata(["claim", foreign, "--as", "someone-else", "--json"]);
+  await a.delegates.apply(a.started("tau", `Work ${PROJECT}#${foreign}`), NO_JOB);
+  expect(await a.delegate("tau").assignment()).toContain("no Kata issue");
+});
+
+test("start fills the lead's teammate and the delegate's own, salted by the lead's session", async () => {
+  const a = lead(); const parent = await a.plan(["Build the upsilon widget"]);
+  await a.delegates.start({ id: "upsilon", sessionId: "upsilon", leadSessionId: a.id, text: "Build the upsilon widget" }, NO_JOB);
+  const ref = await refOf(parent, "Build the upsilon widget");
+  expect((await show(ref)).issue.metadata).toMatchObject({ teammate: teammateFor("upsilon", a.id), "omp.subagent_id": "upsilon" });
+  // The lead's own teammate is what the issue goes back to when the delegate ends without closing it.
+  await a.delegates.apply({ type: "ranTool", id: "upsilon" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "upsilon", outcome: "completed" }, NO_JOB);
+  expect((await show(ref)).issue.metadata.teammate).toBe(LEAD);
+});
+
+test("a refusal for a delegated task gives the host's refresh words", async () => {
+  const a = lead(undefined, { ...TODO_WORDING, refresh: "Send the list again to refresh." }); await a.plan(["Build the chi widget", "Lead step"]);
+  await a.delegates.apply(a.started("chi", "Build the chi widget"), NO_JOB);
+  const result = await a.core.todo.apply(a.ctx, "done", { task: "Build the chi widget", message: "Finished the chi widget and checked it with the fixture.", evidence: ["test:delegates fixture"] }, NO_JOB);
+  expect(result.isError).toBe(true);
+  expect(result.content[0].text).toContain("is delegated. Its subagent must manage and close it. Send the list again to refresh.");
+});
+
+test("a long init message titles the automatic parent cut to 120 characters", async () => {
+  const a = lead();
+  const result = await a.core.todo.apply(a.ctx, "init", { items: ["Build the omega widget"], message: `Omega plan ${"x".repeat(200)}` }, NO_JOB);
+  expect(result.isError).toBeUndefined();
+  expect((await show(planParent(result))).issue.title).toHaveLength(120);
+});
+
+test("session end does not rely on `this`, so a host may call it detached", async () => {
+  const a = lead(); await a.plan(["Build the psi widget"]);
+  const { end } = a.core.session;
+  expect(typeof await end(a.ctx)).toBe("boolean");
+});
+
+test("a check that finishes after its spawn's delegate started still gives the delegate its plan item", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the sigma widget");
+  const held = holdNext();
+  fault.holding = held.before;
+  held.arm();
+  const checking = a.delegates.check(["Build the sigma widget"], "sigma-call", undefined, NO_JOB);
+  await held.entered;
+  // The spawn went on without waiting for its check: the delegate starts, and the check lands its reservation afterwards.
+  const starting = a.delegates.apply(a.started("sigma", "Build the sigma widget", { call: "sigma-call" }), NO_JOB);
+  held.release();
+  await Promise.all([checking, starting]);
+  expect(await a.delegate("sigma").assignment()).toContain(ref);
+  expect((await show(ref)).issue.metadata["omp.subagent_id"]).toBe("sigma");
+});
+
+test("a call released while its check is still running leaves no reservation once the check finishes", async () => {
+  const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the upsilon widget");
+  const held = holdNext();
+  fault.holding = held.before;
+  held.arm();
+  const checking = a.delegates.check(["Build the upsilon widget"], "upsilon-call", undefined, NO_JOB);
+  await held.entered;
+  a.delegates.release("upsilon-call");
+  held.release();
+  await checking;
+  const [again] = await a.delegates.check(["Build the upsilon widget"], "upsilon-next", undefined, NO_JOB);
+  expect(again).toMatchObject({ ref });
+});
+
+test("a delegate's core restores nothing from the saved entries of the session it shares with its lead", async () => {
+  const a = lead(); await a.plan(["Build the tau widget", "Lead step"]);
+  fault.throttled = args => args[0] === "close";
+  await a.core.todo.apply(a.ctx, "done", { task: "Lead step", message: MESSAGE, evidence: EVIDENCE }, NO_JOB);
+  fault.throttled = undefined;
+  expect(a.core.session.owes()).toBe(true);
+  await a.delegates.apply(a.started("tau", "Build the tau widget"), NO_JOB);
+  // A host without a session of its own for the delegate (Claude Code) gives its context the lead's id and entries.
+  const own = a.core.delegate("tau");
+  await own.todo.apply({ cwd, agent: { kind: "sub", id: "tau" }, sessionManager: { getSessionId: () => a.id, getBranch: () => a.entries, getHeader: () => ({}) } }, "view", {}, NO_JOB);
+  expect(own.session.owes()).toBe(false);
+  expect(a.core.session.owes()).toBe(true);
+});

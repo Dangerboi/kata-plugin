@@ -3,7 +3,13 @@ import { eventually, holdKata, until } from "./kata-fixture";
 import { piFixture } from "./pi-fixture";
 
 // Close transcripts and ownership of tasks across leads, reloads and forks.
-const { home, events, show, host, evidence, message } = piFixture();
+const { home, events, show, closesOf, host, evidence, message } = piFixture();
+
+// Runs `body` with KATA_HOME at the test store, so pi's real exec reaches it, and puts the variable back after.
+const withKataHome = async (body: () => Promise<void>) => {
+  const previousHome = process.env.KATA_HOME; process.env.KATA_HOME = home;
+  try { await body(); } finally { if (previousHome === undefined) delete process.env.KATA_HOME; else process.env.KATA_HOME = previousHome; }
+};
 
 test("pi sets its transcript identity on start, a child replaces the inherited one, a shutdown leaves the next session's", async () => {
   const lead = await host(); await lead.event("session_start", { reason: "startup" });
@@ -22,10 +28,26 @@ test("pi turns close transcripts on at session start and keeps a user's opt-out"
   expect(process.env.KATA_CLOSE_TRANSCRIPT_ENABLED).toBe("false");
 });
 
+test("pi keeps an empty KATA_CLOSE_TRANSCRIPT_ENABLED as '' and a close through its real exec records no session, so Kata's config decides", async () => {
+  const { execCommand } = await import("../node_modules/@earendil-works/pi-coding-agent/dist/core/exec.js");
+  await withKataHome(async () => {
+  process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
+    const app = await host({ exec: (file: string, args: string[], opts: { cwd: string }) => execCommand(file, args, opts.cwd, opts) });
+    await app.event("session_start", { reason: "startup" });
+    expect(process.env.KATA_CLOSE_TRANSCRIPT_ENABLED).toBe("");
+    const ref = await app.init(["Empty switch transcript task"]);
+    const done = await app.call({ op: "done", task: "Empty switch transcript task", message, evidence });
+    expect(done.isError, done.content?.[0]?.text).toBeUndefined();
+    const child = (await show(ref)).children[0];
+    const closes = await closesOf(child.short_id);
+    expect(closes).toHaveLength(1);
+    expect(closes[0].payload.transcript).toBeUndefined();
+  });
+});
+
 test("a close driven through pi's real exec records the pi session when close transcripts are on", async () => {
   const { execCommand } = await import("../node_modules/@earendil-works/pi-coding-agent/dist/core/exec.js");
-  const previousHome = process.env.KATA_HOME; process.env.KATA_HOME = home;
-  try {
+  await withKataHome(async () => {
     const app = await host({ exec: (file: string, args: string[], opts: any) => execCommand(file, args, opts.cwd, opts) });
     await app.event("session_start", { reason: "startup" });
     await app.init(["Real exec transcript task"]);
@@ -34,7 +56,7 @@ test("a close driven through pi's real exec records the pi session when close tr
     const closes = (await events()).filter((e: any) => e.type === "issue.closed" && e.payload?.transcript?.session_id === app.sid);
     expect(closes.length).toBeGreaterThan(0);
     expect(closes[0].payload.transcript).toMatchObject({ agent: "pi", session_id: app.sid });
-  } finally { if (previousHome === undefined) delete process.env.KATA_HOME; else process.env.KATA_HOME = previousHome; }
+  });
 });
 
 test("a slow shutdown of the old instance does not delete the next session's transcript identity", async () => {

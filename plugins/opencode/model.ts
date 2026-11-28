@@ -35,7 +35,7 @@ export const swept = (issue: KataIssue) => !issue.owner && sweepMarked(issue);
 // The longest issue title the plugin writes (automatic parents, missions).
 export const TITLE_MAX = 120;
 // The `work.attention` values Kata 0.24 accepts on a write; an older Kata stored any string.
-export const ATTENTION: readonly string[] = ["ok", "needs-human", "stuck"];
+export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"];
 
 // An issue as `kata show --json` prints it, and each of its children; only the fields the plugin reads.
 // `qualified_id` is printed on children, not on the shown issue itself. Labels are strings (Kata 0.21); the object form is older output.
@@ -49,6 +49,20 @@ export function teammateOf(issue: { metadata?: Record<string, unknown> }): strin
 	const teammate = issue.metadata?.teammate;
 	return typeof teammate === "string" ? teammate : "";
 }
+// Who an ownership check runs for. `teammate` absent: the session's own. `takeover`: the caller takes a plan task over from the
+// session holding it. `ticket`: the issue is a ticket item's ticket, which keeps the actor and teammate rule alone.
+export type Who = { teammate?: string; delegate?: boolean; takeover?: boolean; ticket?: boolean };
+
+// What an ownership check may do. `mayClaim`: claim an unowned issue (`true`), or only accept it unowned (`"check"`). `allowClosed`: a closed
+// issue passes. `revision`: the issue must still be at it. `who`: see Who.
+export type OwnedOptions = { mayClaim?: boolean | "check"; allowClosed?: boolean; revision?: number; who?: Who };
+
+// A ref as a plan names it or as the agent typed it: the full ref, or the short id after its `#`.
+export const hasRef = (ref: string, target: string) => ref === target || ref.split("#")[1] === target;
+
+// Whether `after`, a write's output, shows that write alone changed the issue read as `read`: still `owner`'s, revision one higher.
+export const ownWriteLanded = (after: KataIssue, owner: string, read: KataIssue) => after.owner === owner && after.revision === read.revision + 1;
+
 type KataComment = { body: string; teammate?: string };
 export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: KataComment[] };
 
@@ -133,6 +147,8 @@ export interface ToolWording {
 	planUnder(ticket: string): string;
 	// What the host calls its own todo list in the notes and comments the core writes when it mirrors that list; absent: "the todo list".
 	list?: string;
+	// Whether the host feeds the agent's own `kata claim` to the plugin (see RULES.heldClaims).
+	feedsClaims: boolean;
 }
 // The `todo` tool of pi, which takes ops. (omp's own tool takes the same ops, but has no takeover or ref parameter: see NATIVE_WORDING.)
 export const TODO_WORDING: ToolWording = {
@@ -143,6 +159,7 @@ export const TODO_WORDING: ToolWording = {
 	leftOut: "To replace them, call init again with replace: true.",
 	retryTakeover: "repeat the call with takeover: true",
 	takeOverFirst: "todo start with takeover: true",
+	feedsClaims: true,
 	planUnder: ticket => `todo init with ref ${ticket}`,
 };
 

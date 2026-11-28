@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, pausedClock, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE, quote } from "./kata-fixture";
+import { PR_URL } from "./open-pr";
 
 // Subagents and Workflow agents on the Claude mod, against a real Kata: a hand-made `$` stands in for the engine.
 const { host, kata, show, commentsOf, closesOf, sh, sessionParents } = claudeKata("claude-delegates");
@@ -54,6 +55,13 @@ test("a spawn that names a plan item gets that item's issue in its prompt, and i
 	expect(after.issue.metadata["claude.subagent_id"]).toBeUndefined();
 	expect(await labelsOf(ref)).toContain("needs-review");
 	expect((await commentsOf(ref)).join("\n")).toContain("The parser module is implemented and verified.");
+});
+
+test("an assigned delegate's prompt tells it to leave its issue open and record an open PR in work.pr_url, not close on it", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-pr");
+	const binding = tagged(spawned.prompt);
+	expect(binding).toContain(`A PR that is not merged yet is not evidence: leave your issue open and say so in your comment, and run \`${PR_URL}\` yourself to record it.`);
 });
 
 test("a spawn that closes its own issue keeps its close, and its answer adds no second comment", async () => {

@@ -3,7 +3,7 @@ import { RULES } from "./kata-core";
 import { PROOF_MIN } from "./model";
 import type { Planner, TodoResult } from "./lead";
 import type { Seam } from "./seam";
-import { DESCRIPTION } from "./wording";
+import { DESCRIPTION, OPEN_PR_HOLD } from "./wording";
 
 const SCHEMA = {
 	type: "object",
@@ -17,7 +17,7 @@ const SCHEMA = {
 					content: { type: "string", description: "Exact task text; also the item's identity." },
 					status: { type: "string", enum: [...LIST_STATUSES] },
 					message: { type: "string", description: `completed: what changed and how it was verified (${PROOF_MIN}+ characters).` },
-					evidence: { type: "array", items: { type: "string" }, description: `completed: ${RULES.evidence}. ${RULES.openPr("keep the item in_progress and set `blocker`")}` },
+					evidence: { type: "array", items: { type: "string" }, description: `completed: ${RULES.evidence}. ${OPEN_PR_HOLD}` },
 					reason: { type: "string", description: "cancelled: why." },
 					blocker: { type: "string", description: "in_progress: what the item is waiting on." },
 				},
