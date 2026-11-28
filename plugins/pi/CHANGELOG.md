@@ -4,6 +4,13 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- A `kata` command after a `<<-` heredoc whose closing line is indented with tabs, as Kata's comment example writes it, is read again instead of being dropped with the rest of the command, so a delegate's `kata close` after such a comment gets its teammate.
+  - The reference guard checks a `git commit -F - <<-EOF` message written that way.
+
 ## [1.13.0] - 2026-11-26
 
 ### Added

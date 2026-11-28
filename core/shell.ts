@@ -24,13 +24,22 @@ export const PREFIXES = ["if", "then", "elif", "do", "else", "!", "command", "en
 // command whose line holds its `<<`); this lexer never infers whether a test/commit command proves completion.
 export function commandSegments(command: string): Segment[] {
 	const segments: Segment[] = [{ words: [], bodies: [] }];
-	let i = 0, heredoc: string | undefined, owner: Segment | undefined, wantDelimiter = false, hereString = false;
+	let i = 0, heredoc: string | undefined, dashed = false, owner: Segment | undefined, wantDelimiter = false, wantDash = false, hereString = false;
 	while (i < command.length) {
 		if (command[i] === "\n" && heredoc) {
-			const end = command.indexOf(`\n${heredoc}`, i);
-			if (end < 0) break;
-			owner!.bodies.push(command.slice(i + 1, end));
-			i = command.indexOf("\n", end + 1);
+			// The body ends at a line that is the delimiter; `<<-` also allows leading tabs before it and strips them from the body.
+			const lines: string[] = [];
+			let lineStart = i + 1, terminated = false;
+			while (lineStart <= command.length) {
+				const lineEnd = command.indexOf("\n", lineStart), stop = lineEnd < 0 ? command.length : lineEnd;
+				const line = command.slice(lineStart, stop), text = dashed ? line.replace(/^\t+/, "") : line;
+				if (text === heredoc) { terminated = true; i = lineEnd; break; }
+				if (lineEnd < 0) break;
+				lines.push(text);
+				lineStart = lineEnd + 1;
+			}
+			if (!terminated) break;
+			owner!.bodies.push(lines.join("\n"));
 			if (i < 0) break;
 			heredoc = undefined;
 		}
@@ -38,7 +47,7 @@ export function commandSegments(command: string): Segment[] {
 		if (command[i] === "#") { const end = command.indexOf("\n", i); if (end < 0) break; i = end; continue; }
 		if (";&|()".includes(command[i])) { segments.push({ words: [], bodies: [] }); i++; continue; }
 		if (command.slice(i, i + 3) === "<<<") { i += 3; hereString = true; continue; }
-		if (command.slice(i, i + 2) === "<<") { i += command[i + 2] === "-" ? 3 : 2; wantDelimiter = true; continue; }
+		if (command.slice(i, i + 2) === "<<") { wantDash = command[i + 2] === "-"; i += wantDash ? 3 : 2; wantDelimiter = true; continue; }
 		const start = i;
 		let value = "", open = "";
 		while (i < command.length) {
@@ -51,7 +60,7 @@ export function commandSegments(command: string): Segment[] {
 		}
 		// A here-string is the next word, fed to the command as its input.
 		if (hereString) { segments.at(-1)!.bodies.push(value); hereString = false; continue; }
-		if (wantDelimiter) { heredoc = value; owner = segments.at(-1); wantDelimiter = false; continue; }
+		if (wantDelimiter) { heredoc = value; dashed = wantDash; owner = segments.at(-1); wantDelimiter = false; continue; }
 		segments.at(-1)!.words.push({ value, start, end: i });
 	}
 	return segments;

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { spawnSync } from "bun";
 import { assertIsolated } from "./isolation";
 import { kataCommands } from "../plugins/oh-my-pi/kata";
-import { delegateCommand, kataCommands as coreCommands } from "../core/shell";
+import { commandSegments, delegateCommand, kataCommands as coreCommands } from "../core/shell";
 import { nodePlatform } from "../core/node-host";
 assertIsolated();
 
@@ -16,6 +16,34 @@ test("only command positions are Kata invocations", () => {
 test("quoted heredoc text is never a Kata command", () => {
   const command = "cat <<'DOC'\nkata --as fake claim xyz\nDOC\nkata list";
   expect(kataCommands(command).map(c => c.words.map(w => w.value))).toEqual([["list"]]);
+});
+const HEREDOC_CLOSE = "kata close ab12 --done -m 'x' --test 'bun test'";
+test("a <<- heredoc ends at a tab-indented delimiter, quoted or not, and keeps the commands after it", () => {
+  for (const delimiter of ["'EOF'", '"EOF"', "EOF"]) {
+    const command = `kata comment ab12 --body-stdin --agent <<-${delimiter}\n\tFound it.\n\t\tdeep\n\tEOF\n${HEREDOC_CLOSE}`;
+    const segments = commandSegments(command);
+    expect(segments.flatMap(s => s.bodies)).toEqual(["Found it.\ndeep"]);
+    expect(kataCommands(command).map(c => c.words[0].value)).toEqual(["comment", "close"]);
+  }
+});
+test("a <<- heredoc still ends at an unindented delimiter", () => {
+  const command = `kata comment ab12 --body-stdin <<-'EOF'\n\tbody\nEOF\n${HEREDOC_CLOSE}`;
+  expect(commandSegments(command).flatMap(s => s.bodies)).toEqual(["body"]);
+  expect(kataCommands(command).map(c => c.words[0].value)).toEqual(["comment", "close"]);
+});
+test("a << heredoc is not ended by a tab-indented delimiter", () => {
+  const command = `kata comment ab12 --body-stdin <<'EOF'\nbody\n\tEOF\n${HEREDOC_CLOSE}`;
+  expect(kataCommands(command).map(c => c.words[0].value)).toEqual(["comment"]);
+});
+test("an unterminated heredoc keeps the commands before it", () => {
+  const command = `kata list\nkata comment ab12 --body-stdin <<-'EOF'\n\tbody\n${HEREDOC_CLOSE}`;
+  expect(kataCommands(command).map(c => c.words[0].value)).toEqual(["list", "comment"]);
+});
+test("a delegate's close after a <<- heredoc comment is pinned to its teammate", () => {
+  const command = `kata comment ab12 --body-stdin --agent <<-'EOF'\n\tFound it.\n\tEOF\n${HEREDOC_CLOSE}`;
+  const rewritten = delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
+  expect(rewritten).toContain("\tFound it.\n\tEOF\nkata --teammate 'tm-1' close");
 });
 test("the configured executable variable is recognized without evaluating shell code", () => {
   expect(kataCommands('"$KATA_OMP_EXECUTABLE" list')).toHaveLength(1);
