@@ -73,6 +73,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Fixed
 
+#### Repository content
+
+- `KATA_REF_GUARD` turns the ref guard off when it is `false` or `no`, as it does for `off` and `0`; before, those two values left the guard on.
+
 #### Plans
 
 - `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so the ref is the issue a claim adopts as the plan parent (not `2h`), and a delegate's `kata` call in `bash` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).

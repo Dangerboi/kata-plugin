@@ -1,4 +1,4 @@
-import { closeEnv, type ExecResult } from "./kata-cli";
+import { closeEnv, type ExecResult } from "./platform";
 import { execKata, nodePlatform } from "./node-host";
 import { NAMESPACE, type Settings } from "./settings";
 

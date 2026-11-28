@@ -2,7 +2,8 @@ import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent } f
 import { countInbox, createInboxFollower, escapeMarkup, inboxRequests, knownProjectHead, trustedInbox, type InboxCounts, type InboxFollower, type LiveInbox } from "./inbox";
 import { createDelegates, FINAL, heldByDelegate as heldBy, isUntracked, nameOf, Refusal, teammateFor, type DelegateAssignment, type DelegateStore, type Refused, type Reservation, type SavedDelegate } from "./delegates";
 import { createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot } from "./settlement";
-import { createKata, debugTo, type CORE_ENV, isKataCode, refGuardOff, isUnusable, KataError, NO_JOB, waitAtMost, type Batch, type Exec, type Job, type OwnerGuard, type PathOps, type Platform, type Timers } from "./kata-cli";
+import { createKata, isKataCode, isUnusable, KataError, NO_JOB, type Job } from "./kata-cli";
+import { debugTo, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { callRefs, kataCommands, loneCommand, quote, quoteIfNeeded, shellOptions } from "./shell";
@@ -65,6 +66,11 @@ interface CoreHost {
 	// Absent: the inbox is read once per turn.
 	liveInbox?: LiveInbox;
 }
+// A job queued from inside a batch joins it: it runs after the batch's earlier jobs, in the batch's place in the queue
+// and with its Kata reads. It ends once the batch's function and every job queued inside it have ended.
+type Batch = { open: boolean; tail: Promise<unknown> };
+type QueuedJob = Job & { readonly batch?: Batch };
+
 interface CoreOptions {
 	namespace: string;
 	executable: string;
@@ -80,9 +86,9 @@ interface CoreOptions {
 	widget?: ((line: string, view: PlanView, ctx: any) => unknown);
 	// false: the core never starts a pending task on its own after a change (OpenCode's todowrite list says what is in progress).
 	autoStart?: boolean;
-	// Where the settings a host keeps per session live (KATA_REF, KATA_TEAMMATE, KATA_AUTHOR, KATA_DEFAULT_PROJECT, KATA_INBOX_USER, USER): asked first, then the platform environment.
-	// A host that serves several sessions from one process cannot hold them in the process environment.
-	env?(name: string): string | undefined;
+	// The host's own lookup of the settings it keeps per session or takes from its options (the `CORE_SETTINGS` variables, KATA_INBOX_USER, USER): asked first, then the platform environment.
+	// A host that serves several sessions from one process cannot hold them in the process environment. A switch is answered as `on` or `off`.
+	env?(name: CoreEnvName): string | undefined;
 	// "shutdown": the automatic parent closes only when the lead's session ends (shutdown without `continues`/`forking`), never in a turn's settle or a drain. Default "drain".
 	closeParent?: "drain" | "shutdown";
 	// How the host's todo tool is named and used, for the advice in the core's messages. Default: the `todo` tool's, or omp's own tool's (NATIVE_WORDING) when `native`.
@@ -445,7 +451,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const WIDGET = `${namespace}-kata`;
 	const MAX_REMINDERS = 3;
 	const main = (ctx: HostContext | undefined) => host.isMain?.(ctx) ?? true;
-	const setting = (name: (typeof CORE_ENV)[number]) => options.env?.(name) ?? platform.env.get(name);
+	const setting = (name: CoreEnvName) => options.env?.(name) ?? platform.env.get(name);
+	const refGuardOn = () => switchValue(setting("KATA_REF_GUARD")) !== false;
 	// A leading `~/` is expanded here: omp's stored setting reaches no shell. A relative value stays relative, for Kata to resolve against the folder.
 	const contractSourceSetting = () => { const value = setting("KATA_CONTRACT_SOURCE")?.trim(); return value ? home(value) : undefined; };
 	const sid = (ctx: HostContext | undefined): string | undefined => ctx?.sessionManager?.getSessionId?.();
@@ -569,7 +576,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// of the code that queues this one. It lends its context, and when it is a batch's job that is still open, this one joins
 	// the batch: it runs after the batch's earlier jobs, in the batch's place in the queue and with its Kata reads. A job that
 	// holds the batch's job after the batch ended (a timer, a callback) queues as usual.
-	function serial<T>(fn: (job: Job) => Promise<T>, within: Job = NO_JOB): Promise<T> {
+	function serial<T>(fn: (job: Job) => Promise<T>, within: QueuedJob = NO_JOB): Promise<T> {
 		const joined = within.batch?.open ? within.batch : undefined;
 		const run = joined ? joined.tail.then(() => fn(within)) : queue.then(() => kata.operation({ ctx: within.ctx }, fn));
 		const settled = run.catch(() => undefined);
@@ -579,7 +586,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// One job that keeps its place in the queue while `fn` queues further jobs, through the job it is given (see todo.batch). It
 	// ends once `fn` and every job queued inside it have ended: one nothing waited for (a bind's background restore) still
 	// belongs to it.
-	function batch<T>(ctx: HostContext, fn: (job: Job) => Promise<T>): Promise<T> {
+	function batch<T>(ctx: HostContext, fn: (job: QueuedJob) => Promise<T>): Promise<T> {
 		return serial(async job => {
 			const own: Batch = { open: true, tail: Promise.resolve() };
 			try { return await fn({ ...job, batch: own }); }
@@ -2249,10 +2256,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		for (const ref of output.refs) learnedProjects.add(projectOf(ref));
 	}
 	// Called before a tool runs: the text that refuses a call that would put a Kata ref into the repository, or undefined to let it run. It
-	// never rejects: an error, a slow check or an off switch (KATA_REF_GUARD=off or 0) lets the call through. `also`: refs a host knows that
+	// never rejects: an error, a slow check or an off switch (KATA_REF_GUARD=off, 0 or false) lets the call through. `also`: refs a host knows that
 	// this core does not (a delegate on another thread asks its lead); called once, inside the bound, and only for a call that adds text.
 	function refGuard(ctx: HostContext, call: { tool: string; input: unknown }, also: MoreRefs = () => undefined): Promise<string | undefined> {
-		if (refGuardOff(setting("KATA_REF_GUARD"))) return Promise.resolve(undefined);
+		if (!refGuardOn()) return Promise.resolve(undefined);
 		return bounded((async () => {
 			const cwd = ctx.cwd ?? platform.cwd();
 			await learnCall(ctx, call);
@@ -2818,7 +2825,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			actor: identity.who, actorError: identity.error, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
 			contractError: opts.context === false || contract ? undefined : reads?.contractError, contractSource: opts.context === false ? undefined : contractSource,
-			settings: { executable: options.executable, refGuard: !refGuardOff(setting("KATA_REF_GUARD")), liveInbox: !!host.liveInbox, debug: !!options.debugFile, contractSource } };
+			settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!options.debugFile, contractSource } };
 	}
 
 	const completion = createTicketCompletion(kata, () => ({ session: currentId, cwd: path.resolve(currentCtx?.cwd ?? platform.cwd()), defaultProject: setting("KATA_DEFAULT_PROJECT") }), debug, platform);

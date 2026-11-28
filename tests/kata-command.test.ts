@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { realKata, unique } from "./kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
-import { TRANSCRIPT_ENV } from "../core/kata-cli";
+import { TRANSCRIPT_ENV } from "../core/platform";
 import type { SessionView } from "../core/kata-core";
 import { inboxText, kataCommand, statusText, USAGE } from "../core/session-status";
 import { daemonUnavailable } from "./kata-errors";

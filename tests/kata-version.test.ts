@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { daemonUnavailable } from "./kata-errors";
-import { createKata, NO_JOB, type Exec } from "../core/kata-cli";
+import { createKata, NO_JOB } from "../core/kata-cli";
+import type { Exec } from "../core/platform";
 import { nodePlatform } from "../core/node-host";
 
 function client(exec: Exec) {

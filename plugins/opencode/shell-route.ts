@@ -1,5 +1,5 @@
 import { delegateCommand, inject, kataCommands, shellOptions } from "./shell";
-import { closeEnv } from "./kata-cli";
+import { closeEnv } from "./platform";
 import { nodePlatform } from "./node-host";
 import { EXECUTABLE_VARS, NAMESPACE } from "./settings";
 import { CallRefused, type Seam } from "./seam";

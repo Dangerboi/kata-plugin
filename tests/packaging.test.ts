@@ -56,8 +56,10 @@ test("the omp package is listed as an omp plugin and has a publish job of its ow
 });
 
 test("omp settings schema and reference match the resolver", async () => {
-  const { KEYS, REF_GUARD_VALUES } = await import("../plugins/oh-my-pi/settings");
-  const settings = json("plugins/oh-my-pi/package.json").omp.settings;
+  const { KEYS, PLUGIN_NAME, REF_GUARD_VALUES } = await import("../plugins/oh-my-pi/settings");
+  const manifest = json("plugins/oh-my-pi/package.json");
+  expect(PLUGIN_NAME).toBe(manifest.name);
+  const settings = manifest.omp.settings;
   const docs = readFileSync(path.join(root, "docs/reference/oh-my-pi.md"), "utf8");
   expect(Object.keys(settings).sort()).toEqual(Object.keys(KEYS).sort());
   for (const [name, key] of Object.entries(KEYS)) {

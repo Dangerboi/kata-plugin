@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { closeEnv, createKata, NO_JOB, type Exec } from "../core/kata-cli";
+import { createKata, NO_JOB } from "../core/kata-cli";
+import { closeEnv, type Exec } from "../core/platform";
 import { nodePlatform } from "../core/node-host";
 
 // Counts the `kata show` calls that reach Kata, and keeps the context each call was handed; every other call succeeds with an empty issue.

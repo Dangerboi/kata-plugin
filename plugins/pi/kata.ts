@@ -1,7 +1,8 @@
 import path from "node:path";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createKataCore, DESCRIPTION, PROMPT_TAGS, TODO_COMMAND_DESCRIPTION, TODO_SCHEMA, type Lead, type ChildParent } from "./kata-core";
-import { NO_JOB, switchValue } from "./kata-cli";
+import { NO_JOB } from "./kata-cli";
+import { switchValue } from "./platform";
 import { exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host";
 import { delegateCommand, kataCommands, quote } from "./shell";
 import type { DelegateRecord, DelegateStore } from "./delegates";

@@ -27,12 +27,14 @@ test("resolution caches stored settings and reads environment values live", () =
   expect(value.env("KATA_REF_GUARD")).toBe("off");
   expect(resolveSettings(stored, { KATA_DEFAULT_PROJECT: "" }).env("KATA_DEFAULT_PROJECT")).toBe("");
   expect(resolveSettings(stored, { KATA_OMP_LIVE_INBOX: " ON " }).liveInbox).toBe(true);
-  for (const guard of ["1", "true", "on", "yes", " YES "]) {
-    expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: guard }).env("KATA_REF_GUARD")).toBe("block");
+  for (const guard of ["1", "true", "on", "yes", " YES ", "block"]) {
+    expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: guard }).env("KATA_REF_GUARD")).toBe("on");
   }
-  expect(resolveSettings({ refGuard: "off" }, { KATA_REF_GUARD: "false" }).env("KATA_REF_GUARD")).toBe("off");
-  expect(resolveSettings({ refGuard: "block" }, { KATA_REF_GUARD: "false" }).env("KATA_REF_GUARD")).toBe("block");
-  expect(resolveSettings({ refGuard: "yes" }, {}).env("KATA_REF_GUARD")).toBe("block");
+  for (const guard of ["0", "false", "no", "off"]) {
+    expect(resolveSettings({ refGuard: "block" }, { KATA_REF_GUARD: guard }).env("KATA_REF_GUARD")).toBe("off");
+  }
+  expect(resolveSettings({ refGuard: "yes" }, {}).env("KATA_REF_GUARD")).toBe("on");
+  expect(resolveSettings({}, {}).env("KATA_REF_GUARD")).toBe("on");
   const snapshot = { defaultProject: "initial", liveInbox: false, refGuard: "off" };
   const env: Record<string, string | undefined> = {};
   const cached = resolveSettings(snapshot, env);
@@ -43,7 +45,7 @@ test("resolution caches stored settings and reads environment values live", () =
   env.KATA_DEFAULT_PROJECT = "environment"; env.KATA_OMP_LIVE_INBOX = "on"; env.KATA_REF_GUARD = "yes";
   expect(cached.env("KATA_DEFAULT_PROJECT")).toBe("environment");
   expect(cached.liveInbox).toBe(true);
-  expect(cached.env("KATA_REF_GUARD")).toBe("block");
+  expect(cached.env("KATA_REF_GUARD")).toBe("on");
   env.KATA_OMP_LIVE_INBOX = "bogus"; env.KATA_REF_GUARD = "bogus";
   expect(cached.liveInbox).toBe(false);
   expect(cached.env("KATA_REF_GUARD")).toBe("off");

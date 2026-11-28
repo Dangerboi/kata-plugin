@@ -1,5 +1,6 @@
 import type { AgentSpawnResult, EngineInterface, Hook, Next } from "claude-code";
-import { NO_JOB, waitAtMost } from "../core/kata-cli";
+import { NO_JOB } from "../core/kata-cli";
+import { waitAtMost } from "../core/platform";
 import { posixPath } from "../core/posix-path";
 import { Refusal, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
 import type { Binding } from "../core/model";
