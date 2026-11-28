@@ -640,10 +640,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// An issue the actor has claimed with an expiry is kept for the session: the plugin drops the expiry, so Kata's sweep never takes the claim
 	// back. `assign` has no `--if-match` and no owner guard, so the margin (see CLAIM_DROP_MARGIN_MS) is checked again after `actor()`,
 	// with the owner, on a read taken then rather than the caller's: a renewal made since keeps its own deadline, which the delegates
-	// then see through `renewed`. That read must match the caller's in everything but the revision and the expiry (a renewal changes only
-	// those): a changed status, owner or metadata means the caller decided on a stale issue, and the call stops before it writes. A parent left to lapse is recovered by the agent's own `kata claim` of it, through the hook, on
-	// hosts that feed it; a ticket, by its next claim. `assign` writes first: if anything else changed the issue since that read, the call
-	// stops after its own write. No expiry, no write, and no `kata status` for it.
+	// then see through `renewed`. An issue another actor holds is returned at once, with no second read. The fresh read must match the
+	// caller's in status, owner and metadata (a renewal changes only the revision and the expiry): a difference means the caller decided
+	// on a stale issue, and the call stops before it writes. A parent left to lapse is recovered by the agent's own `kata claim` of it,
+	// through the hook, on hosts that feed it; a ticket, by its next claim. `assign` writes first: if anything else changed the issue
+	// since that read, the call stops after its own write. No expiry, no write, and no `kata status` for it.
 	async function dropExpiry(job: Job, ref: string, cwd: string, shown?: KataIssue): Promise<KataIssue> {
 		let issue = shown ?? (await kata.show(job, ref, cwd)).issue;
 		if (issue.status !== "open" || !issue.owner || !issue.assignment_expires_on) return issue;
@@ -652,9 +653,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (insideMargin()) return issue;
 		const me = await actor(job, cwd, ref);
 		if (shown) {
+			if (issue.owner !== me) return issue;
 			issue = (await kata.show(kata.fresh(job), ref, cwd)).issue;
-			const view = (i: KataIssue) => JSON.stringify([i.status, i.owner, Object.entries(i.metadata ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
-			if (view(issue) !== view(shown)) throw new Error(`Kata issue ${ref} changed since the task was selected; no work metadata was written.`);
+			const heldState = (i: KataIssue) => JSON.stringify([i.status, i.owner, Object.entries(i.metadata ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
+			if (heldState(issue) !== heldState(shown)) throw new Error(`Kata issue ${ref} changed while its claim expiry was being dropped; no work metadata was written.`);
 		}
 		if (issue.status !== "open" || issue.owner !== me || !issue.assignment_expires_on || insideMargin()) return issue;
 		const out: { issue: KataIssue } = JSON.parse(await kata.run(job, ["assign", ref, me], cwd));

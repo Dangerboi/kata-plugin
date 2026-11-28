@@ -392,6 +392,13 @@ test("an assignment is refused, with no delegate keys left, when a person assign
   expect(view.metadata).toEqual(before);
 });
 
+test("an assignment is refused, with no delegate keys left, when someone closes the issue while the claim's TTL is dropped", async () => {
+  const { before, view } = await assignAfterChange("Build the pyxis widget", "pyxis", ref => kata(["close", ref, "--done", "--message", "closed by a person while the delegate was assigned", "--test", "true", "--json"]));
+  expect(view.status).toBe("closed");
+  expect(view.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(view.metadata.teammate).toBe(before.teammate);
+});
+
 test("a write between the rollback's read and its re-time makes the revision check throw, and the next settle does not re-time again", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the sho widget");
   await a.delegates.apply(a.started("sho2", "Build the sho widget"), NO_JOB);

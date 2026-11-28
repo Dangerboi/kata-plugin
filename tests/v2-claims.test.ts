@@ -181,6 +181,45 @@ test("a KATA_REF parent the actor claimed with a TTL loses it when the session b
   expect(await expiry(parent)).toBeNull();
 });
 
+// How many times the plugin reads `ref` while the session binds to it; `held` is the claim the parent starts with.
+async function bindReads(held: string[]) {
+  const parent = `v2test#${await issue("Held parent")}`;
+  await kata(["claim", parent, ...held, "--json"]);
+  let reads = 0;
+  process.env.KATA_REF = parent;
+  await begin({ before: (args: string[]) => { if (args[0] === "show" && args.includes(parent)) reads++; return undefined; } });
+  return { parent, reads };
+}
+
+test("binding a parent another actor holds with a TTL costs no read beyond one it holds without", async () => {
+  const bare = await bindReads(["--as", "someone-else"]);
+  const timed = await bindReads(["--as", "someone-else", "--ttl", "1h"]);
+  expect((await show(timed.parent)).issue.owner).toBe("someone-else");
+  expect(await expiry(timed.parent)).not.toBeNull();
+  expect(timed.reads).toBe(bare.reads);
+});
+
+// The ticket changes after the plugin's first read of it and before the read its TTL drop checks the claim on.
+async function startAfterChange(change: (ticket: string) => Promise<unknown>) {
+  const ticket = await issue("Changed ticket");
+  await kata(["claim", ticket, "--ttl", "1h", "--json"]);
+  let reads = 0, changed = false;
+  const app = await begin({ before: async (args: string[]) => {
+    if (args[0] === "show" && args.some(a => a.endsWith(ticket)) && ++reads === 2 && !changed) { changed = true; await change(ticket); }
+    return undefined;
+  } });
+  const result = await app.call({ op: "init", items: [`v2test#${ticket}: write the greeting`] });
+  expect(changed).toBe(true);
+  return { ticket, result, after: (await show(ticket)).issue };
+}
+
+test("an item start is refused, writing nothing, when another teammate's marker lands while the ticket's TTL is dropped", async () => {
+  const { after } = await startAfterChange(t => kata(["meta", "set", t, "teammate", "other-mate", "--json"]));
+  expect(after.metadata.teammate).toBe("other-mate");
+  expect(after.metadata["todo.status"]).not.toBe("in_progress");
+  expect(after.assignment_expires_on).toBeTruthy();
+});
+
 test("the agent's kata claim of a swept KATA_REF parent recovers it: ok, no expiry message, no TTL", async () => {
   const parent = `v2test#${await issue("Swept configured parent")}`;
   await kata(["claim", parent, "--json"]);

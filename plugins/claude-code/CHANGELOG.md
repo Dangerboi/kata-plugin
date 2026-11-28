@@ -88,7 +88,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - When the plugin drops the TTL of a claim the agent renews on an issue a delegate holds, it saves the renewed deadline as the delegate's, so a rollback never shortens a renewal.
   - A renewal made while the delegate is being assigned is kept as the deadline the rollback gives back.
   - A restore point saved by an earlier version has no deadline and leaves the claim untimed, as does a hand back after the delegate did work.
-- An assignment is refused, with nothing of the delegate's written, when another teammate's marker or a person's assignment lands on the issue while the claim's TTL is being dropped; a renewal alone does not refuse it.
+- A person's assignment, or another teammate's change, made while the plugin drops a claim's TTL is no longer overwritten: the plugin refuses the assignment before it writes, and a renewal alone does not refuse it.
 - A delegate's rollback no longer stalls when the issue's saved `work.attention` is a value Kata 0.24 refuses (one an older Kata stored, such as `waiting`).
   - It restores the attention as unset and goes on with the task status, teammate, unassign and delegate keys. Only `ok`, `needs-human` and `stuck` are restored as saved.
 - A delegate whose claim the expiry sweep took back (unowned, `needs-human` with the sweep's message) settles: its rollback or hand back claims the issue again first.
