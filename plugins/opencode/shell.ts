@@ -13,7 +13,7 @@ export function envPrefix(vars: Record<string, string>): string {
 	return assignments.length ? `env ${assignments.join(" ")} ` : "";
 }
 
-export type ShellWord = { value: string; start: number; end: number };
+type ShellWord = { value: string; start: number; end: number };
 // One Kata invocation: its executable, the words after it, and the `NAME=value` assignments before it.
 type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean }; proven: boolean; dir: string | null | undefined };
 export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
@@ -88,7 +88,9 @@ export function commandContext(words: ShellWord[]): { index: number; assignments
 // command whose line holds its `<<`); this lexer never infers whether a test/commit command proves completion. A substitution
 // (`$( )`, backticks, `$(( ))`) stays inside the word it sits in, which continues after it; its commands are segments at depth + 1,
 // listed after the segment of that word. A segment that opens a subshell or substitution is `fresh`.
-type Frame = { kind: "group" | "paren" | "backtick"; owner: Segment; word?: ShellWord; at: number; cases: string[] };
+// The state of one `case` statement: awaiting `in`, reading patterns, or in a body.
+type CaseState = "head" | "pattern" | "body";
+type Frame = { kind: "group" | "paren" | "backtick"; owner: Segment; word?: ShellWord; at: number; cases: CaseState[] };
 export function commandSegments(command: string): Segment[] {
 	const segments: Segment[] = [{ words: [], bodies: [], end: "", depth: 0 }];
 	let cur = segments[0], lastSplit = "";
@@ -96,13 +98,16 @@ export function commandSegments(command: string): Segment[] {
 	const open = (fresh: boolean) => { cur = { words: [], bodies: [], end: "", depth, fresh }; segments.push(cur); };
 	const split = (operator: string) => { if (operator !== "\n") cur.unsafe = true; cur.end = operator; lastSplit = operator; open(operator === "("); };
 	const arithmetic: { end: number; substAt: number; frame?: Frame }[] = [];
-	const frames: Frame[] = [], rootCases: string[] = [];
+	const frames: Frame[] = [], rootCases: CaseState[] = [];
+	// Segments that hold a word other than a reserved one: a `case` or `esac` is a command only before any.
+	const started = new WeakSet<Segment>();
 	// The `case` statements open in the innermost frame: awaiting `in` (head), reading patterns, or in a body. A pattern's `)` is not a frame's.
 	const caseStack = () => frames.at(-1)?.cases ?? rootCases;
 	const caseWord = (value: string) => {
-		const cases = caseStack(), first = cur.words.every(word => RESERVED.has(word.value));
+		const cases = caseStack(), first = !started.has(cur);
+		if (!RESERVED.has(value)) started.add(cur);
 		if (first && value === "case") cases.push("head");
-		else if (first && value === "esac") cases.pop();
+		else if (value === "esac" && (first || cases.at(-1) === "pattern")) cases.pop();
 		else if (!first && value === "in" && cases.at(-1) === "head") cases[cases.length - 1] = "pattern";
 	};
 	// Where the `((` at `open` closes when it is an arithmetic command or expansion: the matching `)` of the second parenthesis, found for all of them in one pass.
@@ -152,6 +157,7 @@ export function commandSegments(command: string): Segment[] {
 		if (lastWord?.end === at) return lastWord;
 		const word = { value: "", start: at, end: at };
 		cur.words.push(word);
+		started.add(cur);
 		return word;
 	};
 	let i = 0, backtick = false, heredoc: string | undefined, dashed = false, owner: Segment | undefined, wantDelimiter = false, wantDash = false, hereString = false, heredocQuoted = false;
@@ -223,7 +229,7 @@ export function commandSegments(command: string): Segment[] {
 			const char = command[i], cases = caseStack();
 			let operator = (char === "&" && command[i + 1] === "&") || (char === "|" && "|&".includes(command[i + 1] || "\0")) ? char + command[i + 1] : char;
 			if (char === ";" && cases.at(-1) === "body" && ";&".includes(command[i + 1] || "\0")) { operator = command.slice(i, i + (command.slice(i, i + 3) === ";;&" ? 3 : 2)); cases[cases.length - 1] = "pattern"; }
-			if (char === "(" && cases.at(-1) === "pattern") { i++; continue; }
+			if (char === "(" && cases.at(-1) === "pattern" && !(command[i - 1] === "$" && lastWord?.end === i)) { i++; continue; }
 			if (char === "(") {
 				depth++; if (arith && !arith.substAt && command[i - 1] === "$") arith.substAt = depth;
 				if (command[i - 1] === "$" && lastWord?.end === i) {
@@ -279,47 +285,98 @@ export type Folder = string | null | undefined;
 export const foldDir = (base: Folder, dir: string): Folder => dir.startsWith("/") || dir.startsWith("~") ? dir : base === null ? null : !base ? dir : `${base.replace(/\/+$/, "")}/${dir}`;
 
 // Where `cd`'s operands lead from `base`; unchanged for an option we do not know, unknown (`null`) for what the text does not show:
-// `cd -`, a bare `cd`, and an operand the shell expands (`$`, a substitution).
+// `cd -`, a bare `cd`, and an operand the shell expands (`$`, a substitution, a glob character).
 function cdFolder(base: Folder, operands: ShellWord[]): Folder {
 	let at = 0;
 	while (operands[at] && /^-[PLe@]+$/.test(operands[at].value)) at++;
 	const literal = operands[at]?.value === "--";
 	if (literal) at++;
 	const target = operands[at]?.value;
-	if (target === undefined || target === "-" || operands.some(word => /[$`]/.test(word.value))) return null;
+	if (target === undefined || target === "-" || operands.some(word => /[$`*?[]/.test(word.value))) return null;
 	return target.startsWith("-") && !literal ? base : foldDir(base, target);
+}
+
+// Whether the segment is an `exit` or `return` that ends its own shell.
+const exits = (segment: Segment) => {
+	const context = commandContext(segment.words), program = context && segment.words[context.index]?.value;
+	return (program === "exit" || program === "return") && !["|", "|&", "&"].includes(segment.end);
+};
+
+// The segments of one list, linked at their own depth and its brace groups paired, found for all of them in one pass.
+function links(segments: Segment[]) {
+	const next = new Int32Array(segments.length).fill(-1), previous = new Int32Array(segments.length).fill(-1), closer = new Map<number, number>();
+	const last: number[] = [], open: number[][] = [];
+	for (const [index, segment] of segments.entries()) {
+		const { depth } = segment;
+		last.length = Math.min(last.length, depth + 1);
+		const before = last[depth];
+		if (before !== undefined) { next[before] = index; previous[index] = before; }
+		last[depth] = index;
+		if (segment.fresh) open[depth] = [];
+		const stack = open[depth] ??= [];
+		if (segment.words[0]?.value === "}") { const from = stack.pop(); if (from !== undefined) closer.set(from, index); }
+		for (let n = 0; segment.words[n]?.value === "{"; n++) stack.push(index);
+	}
+	return { next, previous, closer };
 }
 
 // The folder each segment runs in, and the operator before it in its own pipeline or list. A cd, pushd or popd moves the folder of
 // what follows it in its own shell: a subshell or substitution gets a copy that ends with it, and a command on either side of
 // `|`, `|&` or that ends with `&` is a shell of its own, as is a whole and-or list ending with `&` and a `{ }` group in a pipeline or
-// followed by `&`. The folder is unknown (`null`) after `cd -`, a bare `cd`, `pushd`, `popd`, a cd the text does not show, and a cd
-// that runs only when the command before it fails or whose own failure the list tolerates (`cd a || cd b`).
+// followed by `&`. The folder is unknown (`null`) after `cd -`, a bare `cd`, `pushd`, `popd`, a cd the text does not show, a cd
+// that runs only when the command before it fails or whose own failure the list tolerates (`cd a || cd b`; not `cd a || exit 1`,
+// after which the rest runs only when the cd worked), and, once its list ends, a cd after `&&` that follows a command other than a cd.
 export function segmentFolders(segments: Segment[], callFolder?: string): { dir: Folder; before: string }[] {
-	const folders: Folder[] = [callFolder], ends: string[] = [""], starts: Folder[] = [callFolder], groups: { saved: Folder; piped: boolean }[][] = [[]];
-	return segments.map(segment => {
+	const folders: Folder[] = [callFolder], ends: string[] = [""], starts: Folder[] = [callFolder], groups: { saved: Folder; start: Folder; piped: boolean; conditional: boolean }[][] = [[]];
+	const conditional: boolean[] = [], afterCd: boolean[] = [];
+	let linked: ReturnType<typeof links> | undefined;
+	// Whether every branch after the `||` that ends segment `index` exits or returns: a command, or a `{ }` group whose last command is one.
+	const failureExits = (index: number) => {
+		const { next, previous, closer } = linked ??= links(segments);
+		for (let at = next[index], from = index; at >= 0; at = next[from]) {
+			let last = at, ends = segments[at];
+			if (segments[at].words[0]?.value === "{") {
+				const close = closer.get(at);
+				if (close === undefined || previous[close] < 0) return false;
+				last = close; ends = segments[previous[close]];
+			}
+			if (!exits(ends) || ["|", "|&", "&"].includes(segments[last].end)) return false;
+			if (segments[last].end !== "||") return true;
+			from = last;
+		}
+		return false;
+	};
+	return segments.map((segment, index) => {
 		const { depth } = segment;
 		folders.length = Math.min(folders.length, segment.fresh ? depth : depth + 1);
-		if (segment.fresh) { ends[depth] = ""; groups[depth] = []; }
+		if (segment.fresh) { ends[depth] = ""; groups[depth] = []; conditional[depth] = false; afterCd[depth] = false; }
 		while (folders.length <= depth) folders.push(folders.at(-1));
-		const dir = folders[depth], before = ends[depth] ?? "";
+		const before = ends[depth] ?? "";
 		ends[depth] = segment.end;
-		const pipedIn = ["|", "|&"].includes(before);
+		const pipedIn = ["|", "|&"].includes(before), chained = ["&&", "||"].includes(before);
+		// A cd that may not have run is unknown from the end of its list.
+		if (conditional[depth] && !chained && !pipedIn) { folders[depth] = null; conditional[depth] = false; }
+		const dir = folders[depth];
 		// An and-or list starts after anything but `&&`, `||` and `|`; its folder at that point is where a trailing `&` returns to.
-		if (!pipedIn && !["&&", "||"].includes(before)) starts[depth] = dir;
+		if (!pipedIn && !chained) starts[depth] = dir;
 		const stack = groups[depth] ??= [];
 		let opened = 0;
-		for (; segment.words[opened]?.value === "{"; opened++) stack.push({ saved: dir, piped: pipedIn });
+		for (; segment.words[opened]?.value === "{"; opened++) stack.push({ saved: dir, start: starts[depth], piped: pipedIn, conditional: chained });
 		const context = commandContext(segment.words);
 		const program = context && segment.words[context.index]?.value;
 		// A pipe before a `{` belongs to the group, so a cd right after the brace still moves what follows it inside.
 		if (context && (!pipedIn || opened) && !["|", "|&", "&"].includes(segment.end)) {
-			if (program === "cd") folders[depth] = segment.end === "||" || before === "||" ? null : cdFolder(dir, segment.words.slice(context.index + 1));
-			else if (program === "pushd" || program === "popd") folders[depth] = null;
+			if (program === "cd") {
+				folders[depth] = before === "||" || (segment.end === "||" && !failureExits(index)) ? null : cdFolder(dir, segment.words.slice(context.index + 1));
+				if (before === "&&" && !afterCd[depth]) conditional[depth] = true;
+			} else if (program === "pushd" || program === "popd") folders[depth] = null;
 		}
-		if (segment.end === "&") folders[depth] = starts[depth];
+		afterCd[depth] = program === "cd";
 		const group = segment.words[0]?.value === "}" ? stack.pop() : undefined;
-		if (group && (group.piped || ["|", "|&", "&"].includes(segment.end))) folders[depth] = group.saved;
+		if (group) starts[depth] = group.start;
+		if (segment.end === "&") { folders[depth] = starts[depth]; conditional[depth] = false; }
+		if (group && (group.piped || ["|", "|&"].includes(segment.end))) folders[depth] = group.saved;
+		else if (group?.conditional && segment.end !== "&" && folders[depth] !== group.saved) folders[depth] = null;
 		return { dir, before };
 	});
 }
