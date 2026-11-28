@@ -83,11 +83,11 @@ export function commandContext(words: ShellWord[]): { index: number; assignments
 	}
 	return undefined;
 }
-// Splits a command at `;`, `&`, `|`, parentheses and newlines. Quoted arguments and heredoc bodies are data (a body belongs to the
-// command whose line holds its `<<`), except a substitution inside double quotes; this lexer never infers whether a test/commit
-// command proves completion. A substitution (`$( )`, backticks, `$(( ))`), quoted or not, stays inside the word it sits in, which
-// continues after it; its commands are segments at depth + 1, listed after the segment of that word. A segment that opens a
-// subshell or substitution is `fresh`.
+// Splits a command at `;`, `&`, `|`, parentheses and newlines. Quoted arguments are data, except a substitution inside double
+// quotes, and so are heredoc bodies (a body belongs to the command whose line holds its `<<`); this lexer never infers whether a
+// test/commit command proves completion. A substitution (`$( )`, backticks, `$(( ))`), quoted or not, stays inside the word it
+// sits in, which continues after it; its commands are segments at depth + 1, listed after the segment of that word. A segment
+// that opens a subshell or substitution is `fresh`.
 // The state of one `case` statement: awaiting `in`, reading patterns, or in a body.
 type CaseState = "head" | "pattern" | "body";
 type Frame = { kind: "group" | "paren" | "backtick"; owner: Segment; word?: ShellWord; at: number; cases: CaseState[] };
@@ -163,14 +163,16 @@ export function commandSegments(command: string): Segment[] {
 	let i = 0, backtick = false, heredoc: string | undefined, dashed = false, owner: Segment | undefined, wantDelimiter = false, wantDash = false, hereString = false, heredocQuoted = false;
 	const continued = (at: number) => command.slice(at, at + 2) === "\\\n" ? 2 : 0;
 	// Words stopped inside a double-quoted string at a substitution, so the substitution is lexed; each goes on inside its quote after it.
-	const quoted = new WeakSet<ShellWord>();
+	const resumeInQuote = new WeakSet<ShellWord>();
+	// Here-strings stopped that way: each becomes its command's input once it is whole.
+	const pendingHereStrings = new WeakSet<ShellWord>();
 	// Reads the word at `i`, or the rest of `joinable` when it ends at `i`.
 	const readWord = () => {
 		const arith = arithmetic.at(-1);
 		const resumed = joinable?.end === i ? joinable : undefined;
 		joinable = undefined;
 		const start = resumed?.start ?? i;
-		let value = resumed?.value ?? "", quote = resumed && quoted.delete(resumed) ? '"' : "", redirectAt = -1, dollarAt = -1, ansi = false, stopped = false;
+		let value = resumed?.value ?? "", quote = resumed && resumeInQuote.delete(resumed) ? '"' : "", redirectAt = -1, dollarAt = -1, ansi = false, stopped = false;
 		while (i < command.length) {
 			const char = command[i];
 			if (quote !== "'" && continued(i)) { i += 2; continue; }
@@ -181,25 +183,32 @@ export function commandSegments(command: string): Segment[] {
 			if (!quote && (char === "'" || char === '"')) { quote = char; ansi = char === "'" && dollarAt >= 0 && dollarAt === i - 1; i++; continue; }
 			if (!quote && char === "$") dollarAt = i;
 			if (quote !== "'" && (char === "`" || (char === "$" && command[i + 1] === "("))) cur.unsafe = true;
-			// A substitution in double quotes runs as code, as an unquoted one does (a heredoc delimiter or here-string stays text).
-			if (quote === '"' && !wantDelimiter && !hereString && (char === "`" || (char === "$" && command[i + 1] === "("))) {
+			// A substitution in double quotes runs as code, as an unquoted one does (a heredoc delimiter stays text).
+			if (quote === '"' && !wantDelimiter && (char === "`" || (char === "$" && command[i + 1] === "("))) {
 				if (char === "$") { value += char; i++; }
 				stopped = true; break;
 			}
 			if (!quote && (char === "<" || char === ">")) { redirectAt = i; cur.unsafe = true; }
 			value += char; i++;
 		}
-		// A here-string is the next word, fed to the command as its input.
-		if (hereString) { cur.bodies.push(value); hereString = false; return; }
 		if (wantDelimiter) { heredoc = value; dashed = wantDash; heredocQuoted = /['"\\]/.test(command.slice(start, i)); owner = cur; wantDelimiter = false; return; }
+		// A here-string is the next word, fed to the command as its input.
+		if (hereString || (resumed && pendingHereStrings.has(resumed))) {
+			hereString = false;
+			const word = resumed ?? { value, start, end: i };
+			if (resumed) { resumed.value = value; resumed.end = i; }
+			if (stopped) { pendingHereStrings.add(word); resumeInQuote.add(word); lastWord = word; }
+			else { pendingHereStrings.delete(word); cur.bodies.push(value); }
+			return;
+		}
 		if (resumed) { resumed.value = value; resumed.end = i; lastWord = resumed; }
 		else { caseWord(value); lastWord = { value, start, end: i }; cur.words.push(lastWord); }
-		if (stopped) quoted.add(lastWord);
+		if (stopped) resumeInQuote.add(lastWord);
 	};
 	while (i < command.length) {
 		if (joinable && joinable.end !== i) joinable = undefined;
 		// A double-quoted word that stopped at a substitution goes on inside its quote, whatever character comes next.
-		if (joinable && quoted.has(joinable)) { readWord(); continue; }
+		if (joinable && resumeInQuote.has(joinable)) { readWord(); continue; }
 		if (command[i] === "\n" && heredoc) {
 			// The body ends at a line that is the delimiter; `<<-` also allows leading tabs before it and strips them from the body.
 			const lines: string[] = [];
@@ -553,6 +562,9 @@ export function delegateCommand(path: Pick<PathOps, "basename">, command: string
 		const prefix = inject(invocation, { ...owedPair(invocation, parsed.args, transcript), ...extraEnv });
 		if (prefix.text) edits.push({ start: prefix.at, end: prefix.at, value: prefix.text });
 	}
-	for (const edit of edits.sort((a, b) => b.start - a.start)) command = command.slice(0, edit.start) + edit.value + command.slice(edit.end);
+	// A removed `--teammate` value can hold a Kata call of its own; that call's edits go with the text they would change.
+	const cuts = edits.filter(edit => edit.end > edit.start);
+	const kept = edits.filter(edit => !cuts.some(cut => cut !== edit && cut.start <= edit.start && edit.start < cut.end && edit.end <= cut.end));
+	for (const edit of kept.sort((a, b) => b.start - a.start)) command = command.slice(0, edit.start) + edit.value + command.slice(edit.end);
 	return command;
 }

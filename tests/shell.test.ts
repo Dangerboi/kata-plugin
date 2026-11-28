@@ -526,9 +526,21 @@ test("a substitution inside a double-quoted string is lexed like an unquoted one
   // A delegate's call there is pinned to its teammate and refused like any other; a lead's close gets its pair.
   const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
   expect(delegate('echo "$(kata close x)"')).toBe(`echo "$(kata --teammate 'tm-1' close x)"`);
+  expect(delegate('REF="$(kata create t --json | jq -r .issue.short_id)"')).toBe(`REF="$(kata --teammate 'tm-1' create t --json | jq -r .issue.short_id)"`);
+  expect(delegate('kata inbox --for "$(kata whoami)"')).toBe(`kata --teammate 'tm-1' inbox --for "$(kata --teammate 'tm-1' whoami)"`);
   expect(execute(delegate('echo "got: $(kata close x)"'))).toEqual(["got: // --teammate tm-1 close x"]);
   expect(execute(delegate('echo "got: `kata close x`"'))).toEqual(["got: // --teammate tm-1 close x"]);
   expect(() => delegate('echo "$(kata show x --as boss)"')).toThrow("--as");
   expect(() => delegate('echo "$(KATA_AUTHOR=boss kata close x)"')).toThrow("the plugin sets your identity");
   expect(execute(transcriptCommand(nodePlatform.path, 'out="$(kata close x)"; echo "$out"', "kata", [], own))).toEqual(["omp/child-uuid/true close x"]);
+
+  // A quoted here-string runs its substitution too, and is the command's input once it is whole.
+  expect(args('read -r ref <<< "$(kata create t --json | jq -r .issue.short_id)"')).toEqual([["create", "t"]]);
+  expect(execute(delegate('read -r r <<< "got: $(kata show x)"; echo "$r"'))).toEqual(["got: // --teammate tm-1 show x"]);
+  expect(() => delegate('jq . <<< "$(kata show x --as boss)"')).toThrow("--as");
+  expect(commandSegments('git commit -F - <<< "fix $(date) demo#ab3d" && kata list').filter(s => !s.depth).map(s => s.bodies)).toEqual([["fix $(date) demo#ab3d"], []]);
+  // A Kata call inside a removed --teammate value goes with it, so the command stays valid.
+  for (const command of ['kata close x --teammate "$(kata whoami)"', "kata close x --teammate $(kata whoami)"]) {
+    expect(execute(delegate(command)), command).toEqual(["// --teammate tm-1 close x"]);
+  }
 });
