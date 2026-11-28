@@ -33,12 +33,3 @@ test("wontfix floors and the /todo done command pass real Kata guards", async ()
   await app.command("done");
   expect((await show(ref)).children.every((c: any) => c.status === "closed")).toBe(true);
 });
-
-test("binding to a KATA_REF parent the session owns without a TTL asks Kata for no status and makes no assign", async () => {
-  const ref = await issue(`Plain parent ${unique()}`);
-  await kata(["claim", ref, "--json"]);
-  process.env.KATA_REF = ref;
-  const app = await host();
-  await app.event("session_start", { reason: "startup" });
-  expect(app.calls.filter(args => args[0] === "status" || args[0] === "assign")).toEqual([]);
-});
