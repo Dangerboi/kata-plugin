@@ -1,4 +1,4 @@
-import { TRANSCRIPT_ENV } from "../core/kata-cli";
+import { TRANSCRIPT_ENV } from "../core/platform";
 import { mock } from "bun:test";
 import ompKata from "../plugins/oh-my-pi/kata";
 import { EVIDENCE, fakeHost, MESSAGE, registry, type FakeHostOptions } from "./kata-fixture";

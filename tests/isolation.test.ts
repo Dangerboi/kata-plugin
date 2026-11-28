@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { TRANSCRIPT_ENV } from "../core/kata-cli";
+import { TRANSCRIPT_ENV } from "../core/platform";
 import { cleanEnv } from "../scripts/smoke-lib";
 import { assertIsolated, FIXTURE_ACTORS, FIXTURE_PROJECT, SCRUBBED_ENV, snapshot, assertUnchanged } from "./isolation";
 assertIsolated();

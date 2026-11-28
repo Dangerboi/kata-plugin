@@ -5,7 +5,8 @@ import path from "node:path";
 import { createKataCore } from "../core/kata-core";
 import { nodePlatform } from "../core/node-host";
 import { memoryDelegateStore } from "./kata-fixture";
-import { NO_JOB, type ExecResult } from "../core/kata-cli";
+import { NO_JOB } from "../core/kata-cli";
+import type { ExecResult } from "../core/platform";
 import { commandSegments } from "../core/shell";
 
 const success = (text: string): ExecResult => ({ code: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: text } }) });

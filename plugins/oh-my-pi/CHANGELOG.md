@@ -83,6 +83,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Fixed
 
+#### Repository content
+
+- `KATA_REF_GUARD=false` or `no` turns the ref guard off, as `off` and `0` do; before, omp skipped them for the stored `refGuard` setting.
+
 #### Plans
 
 - The `kata close` command that the system prompt and the `todo done` refusal show ends with `(or --commit, --reviewed, or --pr for a merged PR only)`, Kata's flags, not `--reviewed-paths`, which `kata close` rejects as an unknown flag.

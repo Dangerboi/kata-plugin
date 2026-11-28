@@ -36,6 +36,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ### Fixed
 
+#### Repository content
+
+- `KATA_REF_GUARD` and the `refGuard` option turn the ref guard off when they are `false` or `no`, as they do for `off` and `0`; before, those two values left the guard on.
+
 #### Plans
 
 - `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so a delegate's `kata` call in `shell` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).

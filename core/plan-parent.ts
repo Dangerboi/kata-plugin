@@ -1,7 +1,7 @@
 // Which plan parent, and which workspace, a plan serves. A pure decision over
 // the sources the core gathers; it never reads the environment or calls Kata.
 // Reachability of Kata (the core's `scope`) and the local plan stay outside.
-import type { PathOps } from "./kata-cli";
+import type { PathOps } from "./platform";
 
 // A plan parent remembered from an earlier bind: the session's saved state, the
 // fork source's, or an automatic parent found in Kata by session id.

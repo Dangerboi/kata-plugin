@@ -1,3 +1,5 @@
+import { CORE_SETTINGS, resolveCoreSetting } from "./platform";
+
 // What the adapter reads from the host: plugin options (`ctx.options`, from opencode.json globally or per project) first,
 // then the server's environment. A shell variable reaches the plugin only when the server was started from that shell
 // (`opencode --standalone`): put a setting in opencode.json to make it hold for every server.
@@ -13,32 +15,33 @@ export interface Settings {
 // option name, environment variable: the first non-empty string wins, option before variable.
 const SETTINGS = {
 	executable: ["executable", "KATA_OPENCODE_EXECUTABLE"],
-	ref: ["ref", "KATA_REF"],
-	defaultProject: ["defaultProject", "KATA_DEFAULT_PROJECT"],
-	author: ["author", "KATA_AUTHOR"],
-	teammate: ["teammate", "KATA_TEAMMATE"],
 	debugFile: ["debugFile", "KATA_OPENCODE_DEBUG"],
-	refGuard: ["refGuard", "KATA_REF_GUARD"],
 } as const;
 // The variable that names the executable: shell commands that call Kata through it are Kata invocations too.
 export const EXECUTABLE_VARS = [SETTINGS.executable[1]];
 // The host's name: the namespace of its cores (their saved entries and Kata metadata keys) and the agent a close's transcript is for.
 export const NAMESPACE = "opencode";
 
+const text = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
+
 export function resolveSettings(options: Record<string, unknown> | undefined, environment: NodeJS.ProcessEnv = process.env): Settings {
 	const read = (key: keyof typeof SETTINGS) => {
 		const [option, variable] = SETTINGS[key];
-		for (const value of [options?.[option], environment[variable]]) if (typeof value === "string" && value.trim()) return value.trim();
+		return text(options?.[option]) ?? text(environment[variable]);
 	};
-	// What the core's `env` lookup and Kata's own environment get: the settings that are variables Kata reads.
-	const named = (keys: (keyof typeof SETTINGS)[]) => Object.fromEntries(keys.flatMap(key => { const value = read(key); return value ? [[SETTINGS[key][1], value] as [string, string]] : []; }));
-	const forCore = named(["ref", "defaultProject", "author", "teammate", "refGuard"]);
-	// A JSON boolean works too, as Claude Code's option does: `false` turns the guard off.
-	if (options?.refGuard === false) forCore.KATA_REF_GUARD = "off";
+	// What the core's `env` lookup gets: each core setting from its option, else its variable. OpenCode has no contract source option; the core reads that variable itself.
+	const forCore: Record<string, string> = {};
+	for (const setting of CORE_SETTINGS) {
+		if (setting.option === "contractSource") continue;
+		for (const value of [options?.[setting.option], environment[setting.env]]) {
+			const found = resolveCoreSetting(setting, setting.kind === "text" ? text(value) : value);
+			if (found !== undefined) { forCore[setting.env] = found; break; }
+		}
+	}
 	return {
 		executable: read("executable") ?? "kata",
 		debugFile: read("debugFile"),
 		env: name => forCore[name],
-		kataEnv: named(["author", "teammate"]),
+		kataEnv: Object.fromEntries(["KATA_AUTHOR", "KATA_TEAMMATE"].flatMap(name => forCore[name] ? [[name, forCore[name]]] : [])),
 	};
 }

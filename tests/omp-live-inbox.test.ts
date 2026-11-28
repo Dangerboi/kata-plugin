@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { eventually, inboxChildren, realKata, settle, unique, until } from "./kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
-import { TRANSCRIPT_ENV } from "../core/kata-cli";
+import { TRANSCRIPT_ENV } from "../core/platform";
 
 // What the omp adapter wires around the session inbox module: when it follows live, the aside it delivers
 // with, its stream child, and the sessions that never follow. The module itself is tested in live-inbox.test.ts.

@@ -9,7 +9,7 @@ import { canonicalPath } from "../core/kata-core";
 import { kataCommands } from "../core/shell";
 import { explicitParent } from "../core/plan-parent";
 import { slotKey } from "../core/inbox";
-import { CORE_ENV, debugTo, waitAtMost, type Timers } from "../core/kata-cli";
+import { CORE_ENV, debugTo, waitAtMost, type Timers } from "../core/platform";
 import { readEnv } from "../plugins/claude-code/hooks/settings";
 import { spawnDetached } from "../core/node-host";
 

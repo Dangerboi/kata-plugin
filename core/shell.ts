@@ -1,4 +1,4 @@
-import { closeEnv, type PathOps, type Platform } from "./kata-cli";
+import { closeEnv, type PathOps, type Platform } from "./platform";
 import { projectOf, QUALIFIED_REF_ONLY, SHORT_ID_ONLY, type Binding } from "./model";
 
 // Kata invocations inside a bash command, and the rewrite that pins a delegate's to its teammate.

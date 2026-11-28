@@ -1,4 +1,5 @@
-import { NO_JOB, waitAtMost } from "./kata-cli";
+import { NO_JOB } from "./kata-cli";
+import { waitAtMost } from "./platform";
 import { nodePlatform } from "./node-host";
 import { createKataCore, todoText, withEntry, type HostContext, type Job, type KataCore, type PlanView, type SavedEntry } from "./kata-core";
 import { recordStore, teammateFor, type DelegateAssignment, type DelegateEvent, type DelegateRecord } from "./delegates";
