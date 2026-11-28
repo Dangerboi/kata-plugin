@@ -93,7 +93,7 @@ With `KATA_INBOX_USER` set to a session address, the main session follows `kata 
 
 ### Inbox on tool results
 
-A session that reads its inbox per turn also checks it while it works, because a delegate's run is often one long prompt and a revived delegate gets no prompt hook at all. This covers each delegate with a session inbox and the main session with `KATA_OMP_LIVE_INBOX=0`. The main session whose live follower runs is skipped, since it already gets each request as an aside; omp's advisor, a subagent the plugin could not record, and a personal inbox are skipped too.
+A session that reads its inbox per turn also checks it while it works, because a delegate's run is often one long prompt and a revived delegate gets no prompt hook at all. This covers each delegate with a session inbox. The main session is skipped: it gets each request from the host, as an aside from the live follower or, with `KATA_OMP_LIVE_INBOX=0`, from tern-kata, which delivers there itself, so a check on its tool results would deliver each request twice. omp's advisor, a subagent the plugin could not record, and a personal inbox are skipped too.
 
 - When a check is due, a tool result starts the same `kata inbox --for <address> --json` read the prompt uses, without waiting for it: the result is returned at once, and what the read found is shown on a later tool result, the first that comes after the read has answered. A session that stops running tools before then sees it at its next prompt.
 - A check is due 15 seconds after the last read started, whether that was a prompt's read or a result's (`KATA_INBOX_POLL_SECONDS`, `0` for every result). A read that is still running is not started again.
