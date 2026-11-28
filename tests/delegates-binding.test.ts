@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
 import { teammateFor } from "../core/delegates";
 import { TODO_WORDING } from "../core/model";
-import { EVIDENCE, holdNext, MESSAGE, planParent } from "./kata-fixture";
+import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Delegate binding: a started delegate takes its plan task or ticket, `check` refuses and reserves, and what the lead may still start.
@@ -47,14 +47,14 @@ test("an automatic parent stays open while a delegate runs, and closes once it h
 
 test("check refuses a task naming two plan items, an already delegated task, and an unclaimable ticket", async () => {
   const a = lead(); await a.plan(["Build the iota widget", "Build the kappa widget"]);
-  await expect(a.delegates.check(['Do "Build the iota widget" and "Build the kappa widget"'], undefined, undefined, NO_JOB)).rejects.toThrow(/names more than one/);
+  await expectRejection(a.delegates.check(['Do "Build the iota widget" and "Build the kappa widget"'], undefined, undefined, NO_JOB), /names more than one/);
   const [first] = await a.delegates.check(['Complete "Build the iota widget"'], "iota-call", undefined, NO_JOB);
   expect(first.ref).toMatch(/^delegates-test#/);
   await a.delegates.apply(a.started("iota", 'Complete "Build the iota widget"', { call: "iota-call" }), NO_JOB);
-  await expect(a.delegates.check(['Complete "Build the iota widget"'], undefined, undefined, NO_JOB)).rejects.toThrow(/already delegated/);
+  await expectRejection(a.delegates.check(['Complete "Build the iota widget"'], undefined, undefined, NO_JOB), /already delegated/);
   const foreign = await issue("Someone else's ticket");
   await kata(["claim", foreign, "--as", "someone-else", "--json"]);
-  await expect(a.delegates.check([`Work delegates-test#${foreign}`], undefined, undefined, NO_JOB)).rejects.toThrow(/cannot be delegated/);
+  await expectRejection(a.delegates.check([`Work delegates-test#${foreign}`], undefined, undefined, NO_JOB), /cannot be delegated/);
 });
 
 test("check refuses to delegate a ticket that other open plan items name, and allows it once it is the last one", async () => {
@@ -64,8 +64,8 @@ test("check refuses to delegate a ticket that other open plan items name, and al
   const init = await a.core.todo.apply(a.ctx, "init", { items: [`${ref}: write the omicron parser`, `${ref}: test the omicron parser`] }, NO_JOB);
   expect(init.isError).toBeUndefined();
   // The delegate would close the ticket and strand the lead's other item on it.
-  await expect(a.delegates.check([`Do "${ref}: test the omicron parser"`], undefined, undefined, NO_JOB)).rejects.toThrow(/other open plan items name it/);
-  await expect(a.delegates.check([`Work ${ref}`], undefined, undefined, NO_JOB)).rejects.toThrow(/other open plan items name it/);
+  await expectRejection(a.delegates.check([`Do "${ref}: test the omicron parser"`], undefined, undefined, NO_JOB), /other open plan items name it/);
+  await expectRejection(a.delegates.check([`Work ${ref}`], undefined, undefined, NO_JOB), /other open plan items name it/);
   const done = await a.core.todo.apply(a.ctx, "done", { task: `${ref}: write the omicron parser`, message: "Wrote the omicron parser and verified it against the fixture.", evidence: ["test:delegates fixture"] }, NO_JOB);
   expect(done.isError).toBeUndefined();
   expect(await a.delegates.check([`Do "${ref}: test the omicron parser"`], undefined, undefined, NO_JOB)).toEqual([{ ref, ticket: true, title: "test the omicron parser" }]);
@@ -156,7 +156,7 @@ test("a delegate that starts unchecked on a ticket other open items name is untr
   const epic = await ticketRef("Sigma epic");
   expect((await a.core.todo.apply(a.ctx, "init", { ref: epic, items: [`${epic}: write the sigma parser`, `${epic}: test the sigma parser`] }, NO_JOB)).isError).toBeUndefined();
   const text = `Do "${epic}: test the sigma parser"`;
-  await expect(a.delegates.check([text], undefined, undefined, NO_JOB)).rejects.toThrow(/other open plan items name it/);
+  await expectRejection(a.delegates.check([text], undefined, undefined, NO_JOB), /other open plan items name it/);
   // No check saw this spawn (todo init and the task call shared a batch): the delegate would close the epic and strand the other item.
   await a.delegates.apply(a.started("sigma-test", text), NO_JOB);
   expect(await a.delegate("sigma-test").assignment()).toContain("no Kata issue");

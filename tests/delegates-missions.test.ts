@@ -4,7 +4,7 @@ import { eventually } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Delegate missions and reports: an untracked delegate's closed mission, its follow-ups, and the report posted under its teammate.
-const { run, kata, show, issue, commentsOf, sessionParents, closesOf, labels, fault, lead, qref, refOf, ticketRef, resume, closeByDelegate, missionsOf, savedDelegates, reportsOf } = delegatesFixture();
+const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, qref, refOf, ticketRef, resume, closeByDelegate, missionsOf, savedDelegates, reportsOf } = delegatesFixture();
 
 test("an untracked delegate that exits with a report gets a closed mission under the plan parent: its task, and its report under its teammate", async () => {
   const a = lead(); const parent = await a.plan(["Build the rho widget"]);

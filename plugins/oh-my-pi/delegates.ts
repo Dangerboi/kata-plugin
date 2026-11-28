@@ -483,8 +483,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		}
 		// The status and the teammate go back while the teammate is still the delegate's, claim or not: left behind, they would refuse the lead.
 		current = (await env.kata.show(job, ref, cwd)).issue;
-		const teammate = restore.meta.teammate, status = restore.meta["todo.status"];
-		await restoreTeammate(job, ref, cwd, current, { from: r.teammate, to: teammate === undefined ? undefined : String(teammate), status: { to: status === undefined ? undefined : String(status) } });
+		const { teammate, "todo.status": status } = restore.meta;
+		await restoreTeammate(job, ref, cwd, current, { from: r.teammate, to: typeof teammate === "string" ? teammate : undefined, status: { to: typeof status === "string" ? status : undefined } });
 		// Only the actor's own claim is dropped, and only while it is still the actor's.
 		const actor = await env.actor(job, cwd, ref);
 		if (restore.claimed && current.owner === actor) await env.kata.run(job, ["unassign", ref, "--expect-owner", actor], cwd);

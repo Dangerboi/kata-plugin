@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
-import { holdKata } from "./kata-fixture";
+import { expectRejection, holdKata } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Delegate settle: handing back, rolling back, failed assignments, closed issues, and forks that share a delegate name.
-const { run, kata, show, issue, deleteIssue, labels, fault, lead, LEAD, taskOf, refOf, closeByDelegate, heldByAnotherDelegate, expectRolledBack, savedDelegates } = delegatesFixture();
+const { kata, show, deleteIssue, labels, fault, lead, LEAD, taskOf, refOf, closeByDelegate, heldByAnotherDelegate, expectRolledBack, savedDelegates } = delegatesFixture();
 
 test("a delegate that ran a tool and exits with its issue open hands it back: comment, needs-human, needs-review, task back to the lead", async () => {
   const a = lead(); const parent = await a.plan(["Build the gamma widget", "Lead step"]);
@@ -236,7 +236,7 @@ test("a closed plan item whose delegate has not exited still refuses a new plan"
   const ref = await refOf(parent, "Build the phi widget");
   await a.delegates.apply(a.started("phi", "Build the phi widget"), NO_JOB);
   await closeByDelegate(ref, "mate-phi");
-  await expect(a.plan(["Lead step", "Build the psi widget"])).rejects.toThrow(/belongs to a delegate/);
+  await expectRejection(a.plan(["Lead step", "Build the psi widget"]), /belongs to a delegate/);
   expect((await show(ref)).issue.metadata).toMatchObject({ teammate: "mate-phi", "omp.subagent_id": "phi" });
 });
 

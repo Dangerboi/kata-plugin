@@ -138,6 +138,12 @@ let sequence = 0;
 export const unique = () => ++sequence;
 
 type Callback = (...args: any[]) => any;
+/** Asserts a promise rejects with an error whose message matches. `expect(...).rejects.toThrow` is typed as returning nothing, so awaiting it trips the linter. */
+export async function expectRejection(promise: Promise<unknown>, message: RegExp): Promise<void> {
+  try { await promise; } catch (error) { expect(error instanceof Error ? error.message : String(error)).toMatch(message); return; }
+  throw new Error(`expected a rejection matching ${message}`);
+}
+
 /** Callbacks by name, as a host keeps them: `fire` runs every one registered for the name, in order, and returns the last result that is not undefined. */
 export function registry() {
   const callbacks = new Map<string, Callback[]>();

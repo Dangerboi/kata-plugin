@@ -118,7 +118,7 @@ test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches a delegate's Bash close rew
   await app.init(["Empty switch delegated work", "Keep leading"]);
   const sessionFile = `${scratch}/delegate-empty-switch.jsonl`;
   writeFileSync(sessionFile, '{"type":"session","version":3,"id":"delegate-empty-id"}\n{"type":"message"}\n');
-  app.emit("task:subagent:lifecycle", { id: "Empty.Delegate", agent: "task", status: "started", sessionFile, description: "Empty switch delegated work" });
+  await app.emit("task:subagent:lifecycle", { id: "Empty.Delegate", agent: "task", status: "started", sessionFile, description: "Empty switch delegated work" });
   const child = host({ agent: { kind: "sub", id: "Empty.Delegate", parentId: app.ctx.agent.id }, sessionFile, transcript: true });
   await child.event("session_start"); await child.contractReady;
   await child.event("before_agent_start", { systemPrompt: ["child base"] });

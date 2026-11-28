@@ -3,7 +3,7 @@ import { NO_JOB } from "../core/kata-cli";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Delegate claims: expired and swept claims, unassigns by a person, owner changes during a rollback, and the lead's TTL.
-const { run, kata, show, issue, sweptClaim, labels, fault, lead, LEAD, refOf, resume, savedDelegates, withSnapshot } = delegatesFixture();
+const { kata, show, sweptClaim, labels, fault, lead, LEAD, refOf, resume, savedDelegates, withSnapshot } = delegatesFixture();
 
 test("a rollback whose saved work.attention is a value Kata 0.24 refuses unsets it and restores the rest", async () => {
   const a = lead(); const parent = await a.plan(["Build the chi widget", "Lead step"]);

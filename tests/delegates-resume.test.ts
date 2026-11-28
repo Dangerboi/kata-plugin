@@ -4,7 +4,7 @@ import { holdKata } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A lead resumed after a delegate's settle was cut short: saved records, restore points, forks and /tree.
-const { kata, show, issue, labels, fault, lead, LEAD, refOf, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
+const { kata, show, labels, fault, lead, LEAD, refOf, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
 
 test("a lead resumed with a delegate's hand back unfinished finishes it: needs-review, needs-human, a request to the lead", async () => {
   const a = lead(); const parent = await a.plan(["Build the xi widget", "Lead step"]);
