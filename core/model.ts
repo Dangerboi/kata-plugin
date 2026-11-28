@@ -56,8 +56,10 @@ export type Who = { teammate?: string; delegate?: boolean; takeover?: boolean; t
 // issue passes. `revision`: the issue must still be at it. `who`: see Who.
 export type OwnedOptions = { mayClaim?: boolean | "check"; allowClosed?: boolean; revision?: number; who?: Who };
 
+// The revision an issue read at `read` has after one write of ours: every write bumps it by one.
+export const nextRevision = (read: Pick<KataIssue, "revision">) => read.revision + 1;
 // Whether `after`, a write's output, shows that write alone changed the issue read as `read`: still `owner`'s, revision one higher.
-export const ownWriteLanded = (after: KataIssue, owner: string, read: KataIssue) => after.owner === owner && after.revision === read.revision + 1;
+export const ownWriteLanded = (after: KataIssue, owner: string, read: KataIssue) => after.owner === owner && after.revision === nextRevision(read);
 
 type KataComment = { body: string; teammate?: string };
 export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: KataComment[] };
