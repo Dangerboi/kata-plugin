@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 import { eventually, holdKata } from "./kata-fixture";
+import { daemonUnavailable } from "./kata-errors";
 
 const { host, issue, kata, run } = v2Fixture();
 const prompt = (app: ReturnType<typeof host>) => app.event("before_agent_start", { systemPrompt: ["base"] });
@@ -30,6 +31,25 @@ test("plan updates leave the system prompt stable and are delivered from committ
   app.ctx.sessionManager.getBranch().push({ type: "compaction" });
   expect((await prompt(app)).message.content).toEqual(next.message.content);
   await app.event("session_shutdown");
+});
+
+test("a resumed session whose plan Kata cannot read yet keeps the plan the model was told, and a clear is announced only once known", async () => {
+  const a = host(); await a.event("session_start"); await a.contractReady;
+  await a.init(["Resumed plan item", "Verify resumed plan"]);
+  const told = await prompt(a); expect(told.message.content).toContain("Resumed plan item"); commit(a, told);
+  const entries = structuredClone(a.ctx.sessionManager.getBranch());
+  await a.event("session_shutdown");
+
+  let down = true;
+  const resumed = host({ sid: a.sid, entries: structuredClone(entries), before: () => down ? daemonUnavailable() : undefined });
+  await resumed.event("session_start");
+  try {
+    expect((await prompt(resumed))?.message?.content ?? "").not.toContain("cleared");
+    down = false;
+    expect((await prompt(resumed))?.message?.content ?? "").not.toContain("cleared");
+    await resumed.backend("native");
+    expect((await prompt(resumed))?.message?.content).toContain("plan has been cleared");
+  } finally { await resumed.event("session_shutdown"); }
 });
 
 test("inbox updates and clearing are sent once, and branch changes replay them", async () => {

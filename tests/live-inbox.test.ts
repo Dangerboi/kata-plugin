@@ -41,7 +41,7 @@ function follower(options: { requests?: () => unknown[]; read?: () => Promise<un
 	const deps: InboxFollowerDeps = {
 		address: ADDRESS,
 		actor: options.actor ?? (async () => "lead"),
-		read: async () => { reads++; return options.read ? options.read() : { requests: options.requests?.() ?? [] }; },
+		read: async () => { reads++; return options.read ? options.read() : { kata_api_version: 1, requests: options.requests?.() ?? [] }; },
 		spawn: cursor => {
 			cursors.push(cursor);
 			if (options.spawn) return options.spawn(cursor);
@@ -233,7 +233,7 @@ test("a message written while the stream was down is delivered once after the re
 test("a read that began before a stream change does not overwrite it", async () => {
 	let release!: () => void;
 	const gate = new Promise<void>(resolve => { release = resolve; });
-	const t = follower({ read: async () => { await gate; return { requests: [{ ref: "abcd", ...slot("old") }] }; } });
+	const t = follower({ read: async () => { await gate; return { kata_api_version: 1, requests: [{ ref: "abcd", ...slot("old") }] }; } });
 	t.follow.start(); await tick();
 	t.streams[0].push(slotLine(5, "abcd", slot("new")));
 	await tick();
@@ -296,11 +296,11 @@ test("a failing spawn or actor lookup backs off quietly and recovers", async () 
 	t.follow.stop();
 });
 
-for (const failure of ["error", "malformed"]) test(`a ${failure} first inbox read is retried and the waiting requests are published`, async () => {
+for (const failure of ["error", "malformed", "foreign schema"]) test(`a ${failure} first inbox read is retried and the waiting requests are published`, async () => {
 	let reads = 0;
 	const t = follower({ read: async () => {
-		if (++reads === 1) { if (failure === "error") throw new Error("kata slow"); return {}; }
-		return { requests: [{ ref: "abcd", title: "T", ...slot("waiting") }, { ref: "efgh", title: "U", ...slot("also waiting") }] };
+		if (++reads === 1) { if (failure === "error") throw new Error("kata slow"); return failure === "malformed" ? {} : { kata_api_version: 2, requests: [{ ref: "zzzz", title: "X", ...slot("from another schema") }] }; }
+		return { kata_api_version: 1, requests: [{ ref: "abcd", title: "T", ...slot("waiting") }, { ref: "efgh", title: "U", ...slot("also waiting") }] };
 	} });
 	t.follow.start(); await tick();
 	try {
@@ -315,7 +315,7 @@ for (const failure of ["error", "malformed"]) test(`a ${failure} first inbox rea
 
 test("a pending seed retry does nothing once the first read landed another way", async () => {
 	let reads = 0;
-	const t = follower({ read: async () => { if (++reads === 1) throw new Error("kata slow"); return { requests: [{ ref: "abcd", title: "T", ...slot("waiting") }] }; } });
+	const t = follower({ read: async () => { if (++reads === 1) throw new Error("kata slow"); return { kata_api_version: 1, requests: [{ ref: "abcd", title: "T", ...slot("waiting") }] }; } });
 	t.follow.start(); await tick();
 	expect(t.timers).toHaveLength(1);
 	t.streams[0].push(JSON.stringify({ reset_required: true, reset_after_id: 9 })); await tick();
@@ -438,7 +438,7 @@ test("a live follower publishes no partial snapshot before its seed read complet
 	t.streams[0].push(slotLine(2, "cleared", null));
 	await tick();
 	expect(t.published).toEqual([]);
-	seed.resolve({ requests: [{ ref: "proj#pending", ...slot("waiting") }] });
+	seed.resolve({ kata_api_version: 1, requests: [{ ref: "proj#pending", ...slot("waiting") }] });
 	await tick();
 	expect(t.published.at(-1)).toBe("proj#pending:waiting");
 	t.follow.stop();
@@ -449,4 +449,13 @@ test("an empty first seed publishes the known empty inbox once", async () => {
 	t.follow.start(); await tick();
 	expect(t.published).toEqual([""]);
 	t.follow.stop();
+});
+
+test("/kata inbox lists the requests the prompt carries, whatever heading it is given", () => {
+	const requests = Array.from({ length: 40 }, (_, i) => ({ ref: `proj#r${String(i).padStart(3, "0")}`, title: "T".repeat(200), from: "lead", message: "m".repeat(190) }));
+	const prompt = trustedInbox(requests, "lead", "lead/worker");
+	const shown = trustedInbox(requests, "lead", "lead/worker", "");
+	expect(prompt).toContain("omitted");
+	const issues = (text: string) => text.split("\n").filter(line => line.startsWith("- issue=")).length;
+	expect(issues(shown)).toBe(issues(prompt));
 });

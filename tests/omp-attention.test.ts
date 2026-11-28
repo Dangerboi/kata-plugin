@@ -445,6 +445,29 @@ test("real detached spawn ends held attention and checks actor and teammate", as
   }
 });
 
+test("a host with a detached spawn gets its detached ends at once, whatever slow work is queued ahead of the shutdown", async () => {
+  const ref = await issue(); process.env.KATA_REF = ref;
+  const entries: any[] = [], spawned: string[][] = [];
+  let slow = false, release!: () => void;
+  const gate = new Promise<void>(resolve => release = resolve);
+  const ctx = { cwd, sessionManager: { getSessionId: () => `detached-${unique()}`, getBranch: () => entries } };
+  const core = createKataCore({
+    platform: nodePlatform,
+    exec: async (_file, args, opts) => { if (slow && args[0] !== "agent-hook") await gate; return run(args, opts.cwd, opts.timeout, opts.env); },
+    detached: (_file, args) => { spawned.push(args); },
+    appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+    delegateStore: memoryDelegateStore(),
+  }, { namespace: "omp", executable: binary, executableVars: [], attentionHarness: "pi" });
+  await core.session.start(ctx);
+  slow = true;
+  const turnEnd = core.session.settle(ctx);
+  const stop = core.session.shutdown(ctx);
+  try {
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(spawned.some(args => args.includes("end") && args.includes(ref))).toBe(true);
+  } finally { release(); await Promise.all([turnEnd, stop]); }
+});
+
 test("a host without a detached spawn still ends attention at shutdown", async () => {
   const ref = await issue(); process.env.KATA_REF = ref;
   const entries: any[] = [];
