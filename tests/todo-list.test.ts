@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import { diffNativeList, diffTodoList, listOf, nativeTargets, type ListItem, type ListOp, type ListStatus, type NativeItem, type NativeStatus, type NativeStep, type PlanItem } from "../core/todo-list";
+import { diffTodoList as diffList, listOf, type ListItem, type ListOp, type ListStatus } from "../core/list-diff";
+import { diffNativeList, nativeTargets, type NativeItem, type NativeStatus, type NativeStep } from "../core/native-mirror";
+import type { PlanItem } from "../core/plan-copies";
 import type { Task } from "../core/model";
+
+const diffTodoList = (plan: PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[]) => diffList(plan, accepted, incoming, { tool: "todowrite" });
 
 const LONG = "Changed the parser and verified it with the unit tests";
 const none = new Set<string>();

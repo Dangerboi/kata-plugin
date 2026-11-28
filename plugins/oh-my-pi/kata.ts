@@ -23,7 +23,7 @@ import { delegateCommand, kataCommands as parseKataCommands } from "./shell";
 import { FINAL, isUntracked, Refusal, teammateFor } from "./delegates";
 import { textOf } from "./model";
 import { loadPluginSettings, resolveSettings } from "./settings";
-import { KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
+import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 import type { DelegateOutcome, DelegateRecord, Delegates, DelegateStore } from "./delegates";
 import type { Setting } from "@oh-my-pi/pi-coding-agent/config/registry";
 
@@ -321,8 +321,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		description: KATA_DESCRIPTION,
 		async handler(args: string, ctx: any) {
 			const at = main(ctx) ? ctx : !ctx?.agent && seen && main(seen) ? seen : undefined;
-			try { ctx?.ui?.notify?.(at ? await kataCommand(core.session, at, args) : MAIN_ONLY, "info"); }
-			catch (error) { debug(error); ctx?.ui?.notify?.(`Kata could not answer /kata: ${error instanceof Error ? error.message : String(error)}`, "warning"); }
+			const { text, error } = await answerKataCommand(async () => at ? kataCommand(core.session, at, args) : MAIN_ONLY);
+			if (error !== undefined) debug(error);
+			ctx?.ui?.notify?.(text, error === undefined ? "info" : "warning");
 		},
 	});
 

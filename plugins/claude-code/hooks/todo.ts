@@ -1,5 +1,5 @@
 import type { EngineInterface, Hook } from "claude-code";
-import { DESCRIPTION, TODO_OPS, TODO_PARAMS, todoText } from "../core/kata-core";
+import { DESCRIPTION, TODO_SCHEMA, todoText } from "../core/kata-core";
 import { NO_JOB } from "../core/kata-cli";
 import { delegateTodo } from "./delegates";
 import { contextOf, enter, runtime } from "./lead";
@@ -12,31 +12,7 @@ const TODO_TOOL = {
 	name: "todo",
 	description: DESCRIPTION,
 	mcp: false,
-	inputSchema: {
-		type: "object",
-		properties: {
-			op: { type: "string", enum: [...TODO_OPS] },
-			list: {
-				type: "array",
-				description: TODO_PARAMS.list,
-				items: {
-					type: "object",
-					properties: { phase: { type: "string" }, items: { type: "array", items: { type: "string" }, minItems: 1 } },
-					required: ["phase", "items"]
-				}
-			},
-			task: { type: "string", description: TODO_PARAMS.task },
-			phase: { type: "string" },
-			items: { type: "array", items: { type: "string" }, description: TODO_PARAMS.items },
-			reason: { type: "string", description: TODO_PARAMS.reason },
-			ref: { type: "string", description: TODO_PARAMS.ref },
-			replace: { type: "boolean", description: TODO_PARAMS.replace },
-			takeover: { type: "boolean", description: TODO_PARAMS.takeover },
-			message: { type: "string", description: TODO_PARAMS.message },
-			evidence: { type: "array", items: { type: "string" }, description: TODO_PARAMS.evidence }
-		},
-		required: ["op"]
-	}
+	inputSchema: TODO_SCHEMA,
 };
 
 export const onToolList: Hook<"tool.list"> = async ($, e, next) => {

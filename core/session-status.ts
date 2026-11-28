@@ -80,3 +80,12 @@ export async function kataCommand(session: KataStatusSource, ctx: any, args: str
 	if (sub === "inbox") return inboxText(await session.inbox(ctx, { nativeInbox: opts.nativeInbox }));
 	return statusText(await session.view(ctx, opts));
 }
+
+/** What a host shows for `/kata`: the answer, or the words for why there is none (with the error, for the host's debug log). */
+export async function answerKataCommand(answer: () => Promise<string>): Promise<{ text: string; error?: unknown }> {
+	try {
+		return { text: await answer() };
+	} catch (error) {
+		return { text: `Kata could not answer /kata: ${error instanceof Error ? error.message : String(error)}`, error };
+	}
+}

@@ -7,10 +7,10 @@ import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { callRefs, kataCommands, loneCommand, quote, quoteIfNeeded, shellOptions } from "./shell";
 import { CLAIM_EXPIRED, closedTaskStatus, digest, FULL_ID_REF, hasLabel, hasRef, heldBySession, heldMessage, itemTicket, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, projectOf, proofProblem, QUALIFIED_REF_ONLY, qualifiedRef, SESSION_KEY, SHORT_ID_ONLY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type ToolWording, type Who } from "./model";
-import { diffNativeList, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./todo-list";
+import { diffNativeList, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 
 // What omp's own todo list holds, as `todo.mirror` takes it.
-export type { NativePhase, NativeStatus } from "./todo-list";
+export type { NativePhase, NativeStatus } from "./native-mirror";
 
 // Canonical shared source. scripts/vendor-core.ts copies it, and the core modules it imports, into each self-contained
 // plugin; host adapters own their event/schema/identity APIs.
@@ -232,7 +232,7 @@ export const RULES = {
 
 const OPEN_PR_BLOCK = RULES.openPr("block the task instead of marking it done");
 
-// The todo tool's ops and parameter descriptions; each host builds its schema from them.
+// The todo tool's ops and parameter descriptions, and its input schema.
 export const TODO_OPS = ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "view"] as const;
 // The subcommands `/todo` accepts after the bare form (the op names are `TODO_OPS`).
 export const TODO_COMMANDS = ["start", "done", "drop", "rm", "append", "block", "unblock", "takeover"] as const;
@@ -241,6 +241,7 @@ export const NATIVE_TODO_COMMANDS = ["takeover", "ref"] as const;
 export const TODO_PARAMS = {
 	list: "phases for init",
 	task: "verbatim task content or Kata ref",
+	phase: "append: phase the items go to (default \"Tasks\"); done/drop/rm/takeover without task: every task of this phase",
 	items: "tasks for flat init or append",
 	reason: "blocker note for block",
 	ref: "existing Kata issue this plan serves (init)",
@@ -249,6 +250,31 @@ export const TODO_PARAMS = {
 	message: `done: what changed and how it was verified (${PROOF_MIN}+ characters); drop/rm: reason; init without ref: title for the automatic parent`,
 	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
+
+const strings = (description?: string) => ({ type: "array", items: { type: "string" }, ...(description ? { description } : {}) });
+/** The `todo` tool's input as one JSON Schema object; every host that takes ops passes it on as it is. */
+export const TODO_SCHEMA = {
+	type: "object",
+	properties: {
+		op: { type: "string", enum: [...TODO_OPS] },
+		list: {
+			type: "array",
+			description: TODO_PARAMS.list,
+			items: { type: "object", properties: { phase: { type: "string" }, items: { ...strings(), minItems: 1 } }, required: ["phase", "items"] },
+		},
+		task: { type: "string", description: TODO_PARAMS.task },
+		phase: { type: "string", description: TODO_PARAMS.phase },
+		items: strings(TODO_PARAMS.items),
+		reason: { type: "string", description: TODO_PARAMS.reason },
+		ref: { type: "string", description: TODO_PARAMS.ref },
+		replace: { type: "boolean", description: TODO_PARAMS.replace },
+		takeover: { type: "boolean", description: TODO_PARAMS.takeover },
+		message: { type: "string", description: TODO_PARAMS.message },
+		evidence: strings(TODO_PARAMS.evidence),
+	},
+	required: ["op"],
+};
+export const TODO_COMMAND_DESCRIPTION = "View or update the Kata plan: start, done, drop, rm, append, block, unblock";
 
 export const DESCRIPTION = `${RULES.summary} Tasks are identified by verbatim content (or Kata ref), NEVER generated IDs. Unique, stable task/phase names; lost text: view, NEVER guess.
 Before work, init for 3+ steps, requested task sets, or new instructions. MUST list EVERY user item separately; NEVER omit or remember leftovers.

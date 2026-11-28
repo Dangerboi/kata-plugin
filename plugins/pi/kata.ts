@@ -1,12 +1,12 @@
 import path from "node:path";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createKataCore, DESCRIPTION, PROMPT_TAGS, TODO_OPS, TODO_PARAMS, type Lead, type ChildParent } from "./kata-core";
+import { createKataCore, DESCRIPTION, PROMPT_TAGS, TODO_COMMAND_DESCRIPTION, TODO_SCHEMA, type Lead, type ChildParent } from "./kata-core";
 import { NO_JOB, switchValue } from "./kata-cli";
 import { exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host";
 import { delegateCommand, kataCommands, quote } from "./shell";
 import type { DelegateRecord, DelegateStore } from "./delegates";
 import { lastText } from "./model";
-import { KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
+import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 
 const NAMESPACE = "pi";
 
@@ -125,19 +125,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		description: DESCRIPTION,
 		executionMode: "sequential",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-		parameters: Type.Object({
-			op: Type.Union(TODO_OPS.map(op => Type.Literal(op))),
-			list: Type.Optional(Type.Array(Type.Object({ phase: Type.String(), items: Type.Array(Type.String(), { minItems: 1 }) }), { description: TODO_PARAMS.list })),
-			task: Type.Optional(Type.String({ description: TODO_PARAMS.task })),
-			phase: Type.Optional(Type.String()),
-			items: Type.Optional(Type.Array(Type.String(), { description: TODO_PARAMS.items })),
-			reason: Type.Optional(Type.String({ description: TODO_PARAMS.reason })),
-			ref: Type.Optional(Type.String({ description: TODO_PARAMS.ref })),
-			replace: Type.Optional(Type.Boolean({ description: TODO_PARAMS.replace })),
-			takeover: Type.Optional(Type.Boolean({ description: TODO_PARAMS.takeover })),
-			message: Type.Optional(Type.String({ description: TODO_PARAMS.message })),
-			evidence: Type.Optional(Type.Array(Type.String(), { description: TODO_PARAMS.evidence })),
-		}),
+		parameters: Type.Unsafe<any>(TODO_SCHEMA),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (inherited && current) await core.delegates.apply({ type: "nextUse", id: current.id }, NO_JOB);
 			const result = await core.todo.apply(ctx, params.op, params, NO_JOB);
@@ -151,7 +139,7 @@ export default async function piKata(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("todo", {
-		description: "View or update the Kata plan: start, done, drop, rm, append, block, unblock",
+		description: TODO_COMMAND_DESCRIPTION,
 		async handler(args, ctx) {
 			const text = await core.todo.command(ctx, args);
 			// Custom messages remain observable in print/JSON as well as the TUI.
@@ -162,12 +150,13 @@ export default async function piKata(pi: ExtensionAPI) {
 	pi.registerCommand("kata", {
 		description: KATA_DESCRIPTION,
 		async handler(args, ctx) {
-			try {
+			const { text, error } = await answerKataCommand(async () => {
+				if (inherited) return MAIN_ONLY;
 				// Kata's native pi adapter, when active here, supplies the contract and the inbox (unfiltered).
 				const native = nativeContractActive(ctx.cwd);
-				ctx.ui.notify(inherited ? MAIN_ONLY : await kataCommand(core.session, ctx, args, { context: !native, nativeInbox: native }), "info");
-			}
-			catch (error) { ctx.ui.notify(`Kata could not answer /kata: ${error instanceof Error ? error.message : String(error)}`, "warning"); }
+				return kataCommand(core.session, ctx, args, { context: !native, nativeInbox: native });
+			});
+			ctx.ui.notify(text, error === undefined ? "info" : "warning");
 		},
 	});
 	pi.on("input", async (event) => {
