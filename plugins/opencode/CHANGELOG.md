@@ -43,7 +43,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - It keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions, and a newline ends the command before it after a closing `)` or backtick.
 - A claim with a TTL (`kata claim --ttl`) on an issue the session holds no longer expires under it.
   - The plugin removes the TTL when it adopts the plan parent (`KATA_REF` or the first call's `ref`), starts an item on a ticket, or assigns a delegate to an issue the lead already owns. An issue without a TTL gets no extra write.
-  - It leaves a claim due within 15 s to lapse, so it never takes a claim the expiry sweep is about to clear; a daemon clock more than 15 s ahead of the host reopens that race. If anything else changed the issue since it read it, it stops after its own write.
+  - It leaves a claim due within 15 s to lapse, so the `assign` that drops the TTL has time to land. That holds while the daemon clock is no more than 15 s ahead of the host.
+  - If anything else changed the issue since the plugin read it, it stops after its own write.
   - A claim the sweep already took back leaves the issue `needs-human` with "claim expired without hand-off". When the plugin claims it again, it sets `ok` and removes that message, as Kata's own attention start does.
 
 #### Delegates

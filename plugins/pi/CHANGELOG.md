@@ -87,8 +87,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - A `kata claim` before a heredoc that never ends is not adopted.
 - A claim with a TTL (`kata claim --ttl`) on an issue the session holds no longer expires under it.
   - The plugin removes the TTL when it adopts the plan parent (`kata claim`, `KATA_REF` or an init ref), starts an item on a ticket, or assigns a delegate to an issue the lead already owns. An issue without a TTL gets no extra write.
-  - It leaves a claim due within 15 s to lapse, so it never takes a claim the expiry sweep is about to clear. A daemon clock more than 15 s ahead of the host reopens that race.
-  - A parent skipped this way is recovered by the agent's own `kata claim` of it.
+  - It leaves a claim due within 15 s to lapse, so the `assign` that drops the TTL has time to land. That holds while the daemon clock is no more than 15 s ahead of the host.
+  - A parent left to lapse is recovered by the agent's own `kata claim` of it.
   - If anything else changed the issue since it read it, the plugin stops after its own write.
   - A `kata claim --ttl` the agent runs on the plan parent (the `KATA_REF` one too) or on a ticket in the plan loses its TTL again.
   - A claim the sweep already took back leaves the issue `needs-human` with "claim expired without hand-off". When the plugin claims it again or the agent runs `kata claim` on it, it sets `ok` and removes that message, as Kata's own attention start does.

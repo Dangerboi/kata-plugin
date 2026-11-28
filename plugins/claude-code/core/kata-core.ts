@@ -204,9 +204,9 @@ const TURN_SETTLE_MS = 15_000;
 // passes on when the handler returns, so `KATA_ATTENTION_HOST` must be set by then. Kata's own pi hook allows 10 s per
 // call; a slower start sets the marker too late for bash, and native children track the issue as before.
 const ATTENTION_START_MS = 10_000;
-// An expiry closer than this is not dropped. A claim that has lapsed is cleared at once by Kata's own claim, so the sweep interval adds
-// no slack: the margin only has to cover how fast the `assign` after the read lands. A daemon clock more than 15 s ahead of this host
-// reopens that race.
+// An expiry closer than this is not dropped. `assign` has no owner guard, so a claim that lapses and is taken by another actor before
+// it lands would be overwritten. The margin is checked right before the `assign`, so it covers only how fast that call lands, provided
+// the daemon clock is no more than 15 s ahead of this host.
 const CLAIM_DROP_MARGIN_MS = 15_000;
 
 // What every host's tool description says the same way; each host's description puts the rest in the words of its own tool.
@@ -635,19 +635,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	// An issue the actor has claimed with an expiry is kept for the session: the plugin drops the expiry, so Kata's sweep never takes the claim
-	// back. `assign` takes no `--if-match` and no owner guard, so a claim due within CLAIM_DROP_MARGIN_MS is left to lapse: Kata's own
-	// claim clears a lapsed claim at once, so the sweep interval adds no slack and the margin only has to cover how fast the `assign`
-	// lands. A claim further out cannot be cleared between the read and the `assign`, so the plugin cannot take another actor's claim;
-	// a daemon clock running more than the margin ahead of this host reopens that. A parent skipped this way is recovered by the agent's
-	// own `kata claim` of it, through the hook, on hosts that feed it; a ticket, by its next claim. `assign` writes first: if anything
-	// else changed the issue since the read, the call stops after its own write. No expiry, no write, and no `kata status` for it.
+	// back. `assign` has no `--if-match` and no owner guard, so the margin (see CLAIM_DROP_MARGIN_MS) is checked again after `actor()`,
+	// with the owner, right before it. A parent left to lapse is recovered by the agent's own `kata claim` of it, through the hook, on
+	// hosts that feed it; a ticket, by its next claim. `assign` writes first: if anything else changed the issue since the read, the call
+	// stops after its own write. No expiry, no write, and no `kata status` for it.
 	async function dropExpiry(job: Job, ref: string, cwd: string, shown?: KataIssue): Promise<KataIssue> {
 		const issue = shown ?? (await kata.show(job, ref, cwd)).issue;
 		if (issue.status !== "open" || !issue.owner || !issue.assignment_expires_on) return issue;
 		// Negated so that a date that does not parse (NaN) is skipped too.
-		if (!(Date.parse(issue.assignment_expires_on) - Date.now() >= CLAIM_DROP_MARGIN_MS)) return issue;
+		const outsideMargin = () => Date.parse(issue.assignment_expires_on!) - Date.now() >= CLAIM_DROP_MARGIN_MS;
+		if (!outsideMargin()) return issue;
 		const me = await actor(job, cwd, ref);
-		if (issue.owner !== me) return issue;
+		if (issue.owner !== me || !outsideMargin()) return issue;
 		const out: { issue: KataIssue } = JSON.parse(await kata.run(job, ["assign", ref, me], cwd));
 		if (out.issue.status !== "open" || out.issue.owner !== me || out.issue.revision !== issue.revision + 1) {
 			throw new Error(`Kata issue ${ref} changed while its claim was held; no work metadata was written.`);
@@ -983,7 +982,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				setParent({ parent: qualified, workspace, sessionId: owner, auto, label: saved?.label });
 				// An explicit parent loses its claim expiry for the session, as `adopt` does, though bind does not adopt it. A drop that
 				// fails leaves the claim to Kata's sweep and must not fail the bind.
-				if (isExplicitParent(choice)) await dropExpiry(job, qualified, workspace, issue).catch(logSkip);
+				if (isExplicitParent(choice)) await dropExpiry(job, qualified, workspace, issue).catch(err => debug(`Kata claim expiry not dropped: ${(err as Error).message}`));
 				await load(job, workspace);
 			}
 		}

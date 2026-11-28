@@ -542,6 +542,7 @@ test("a delegate whose claim expired while it ran has its hand back finish: need
 test("a delegate's idle rollback does not undo a person's deliberate unassign, and the delegate keys clear", async () => {
   const a = lead(); const parent = await a.plan(["Build the zeta widget", "Lead step"]);
   const ref = await refOf(parent, "Build the zeta widget");
+  await kata(["meta", "set", ref, "work.attention_msg", "hand-written note", "--json"]);
   const before = await show(ref);
   await a.delegates.apply(a.started("zeta", "Build the zeta widget"), NO_JOB);
   await kata(["unassign", ref, "--json"]);
@@ -553,7 +554,7 @@ test("a delegate's idle rollback does not undo a person's deliberate unassign, a
   // The delegate's teammate and status do not stay behind: the lead starts the item again.
   expect(view.issue.metadata.teammate).toBe(LEAD);
   expect(view.issue.metadata["todo.status"]).toEqual(before.issue.metadata["todo.status"]);
-  expect(view.issue.metadata["work.attention_msg"]).toBeUndefined();
+  expect(view.issue.metadata["work.attention_msg"]).toBe("hand-written note");
   expect(a.core.session.owes()).toBe(false);
   const again = await a.core.todo.apply(a.ctx, "start", { task: "Build the zeta widget" }, NO_JOB);
   expect(again.isError, again.content[0].text).toBeUndefined();
