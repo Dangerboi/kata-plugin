@@ -212,9 +212,11 @@ test("/todo ref naming the auto parent revokes and persists automatic close auth
   expect(app.entries.filter(e => e.customType === "io.kata.omp.parent").at(-1).data.auto).toBe(false);
   expect((await app.done("Explicitly retained task")).isError).toBeUndefined();
   await app.event("session_stop", { messages: [] });
+  await app.call({ op: "view" }); // the audit runs in the serial queue; the view returns once it has
   expect((await show(parent)).issue.status).toBe("open");
   const restored = host({ sid: app.sid, entries: app.entries }); await restored.event("session_start");
   await restored.event("session_stop", { messages: [] });
+  await restored.call({ op: "view" });
   expect((await show(parent)).issue.status).toBe("open");
 });
 
@@ -224,6 +226,8 @@ test("Kata rejects incompatible parent evidence without dropping it from the uni
   await kata(["close", audit, "--audit-no-change", "--message", "Audited the current implementation and verified no additional changes were required.", "--reviewed", "README.md", "--evidence", "no-change-audit:Existing behavior already satisfies the specification", "--json"]);
   await app.done("Typed union task");
   await app.event("session_stop", { messages: [] });
+  // The audit runs in the background when the turn's bounded wait ends first: wait for its refusal to show.
+  await eventually(async () => (await show(parent)).labels.some((l: any) => l.label === "needs-review"), true);
   expect(app.calls.some(a => a[0] === "close" && a[1] === parent && a.includes("no-change-audit:Existing behavior already satisfies the specification"))).toBe(true);
   const view = await show(parent);
   expect(view.issue.status).toBe("open");
@@ -249,6 +253,7 @@ test("auto-parent close skips children's attachment evidence and carries the res
   const app = host({ before: withAttachment(true) }); await app.event("session_start"); const parent = await app.init(["Attachment and test evidence"]);
   expect((await app.done("Attachment and test evidence")).isError).toBeUndefined();
   await app.event("session_stop", { messages: [] });
+  await eventually(async () => (await show(parent)).issue.status, "closed");
   expect((await show(parent)).issue.status).toBe("closed");
   const [close] = await closesOf(parent);
   expect(close.payload.evidence).toEqual([{ type: "test", command: "bun test fixture" }]);
@@ -258,6 +263,7 @@ test("auto parent whose children carry only attachment evidence stays open for r
   const app = host({ before: withAttachment(false) }); await app.event("session_start"); const parent = await app.init(["Attachment only evidence"]);
   await app.done("Attachment only evidence");
   await app.event("session_stop", { messages: [] });
+  await eventually(async () => (await show(parent)).labels.some((l: any) => l.label === "needs-review"), true);
   expect(app.calls.some(a => a[0] === "close" && a[1] === parent)).toBe(false);
   const view = await show(parent);
   expect(view.issue.status).toBe("open");
@@ -279,6 +285,7 @@ test("auto-parent evidence resolves cross-project children in their own projects
   await kata(["close", `v2evidence#${extra}`, "--done", "--message", "Verified this cross-project component with its own independent test evidence.", "--test", "cross-project validation", "--json"], other);
   await app.done("Local evidence task");
   await app.event("session_stop", { messages: [] });
+  await eventually(async () => (await show(parent)).issue.status, "closed");
   expect((await show(parent)).issue.status).toBe("closed");
 });
 
@@ -314,6 +321,7 @@ for (const entry of ["lazy", "phased"]) test(`${entry} failed claim resumes the 
   expect(setup.issue.title).toBe(parent.title);
   expect((await resumed.done("Recovered task")).isError).toBeUndefined();
   await resumed.event("session_stop", { messages: [] });
+  await eventually(async () => (await show(ref)).issue.status, "closed");
   const closed = await show(ref);
   expect(closed.issue.status).toBe("closed");
   expect(closed.children).toHaveLength(1);

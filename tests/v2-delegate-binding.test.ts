@@ -162,7 +162,8 @@ test("queued close survives extension recreation and retries only after its dead
   expect((await show(task)).issue.status).toBe("open");
   const resumed = host({ sid: app.sid, entries }); await resumed.event("session_start");
   expect(resumed.calls.some(a => a[0] === "close" && a.includes(task))).toBe(false);
-  await later(async () => { const restarted = host({ sid: app.sid, entries }); await restarted.event("session_start"); await restarted.call({ op: "view" }); });
+  // The retry runs in the background after the restart: wait for it while the deadline still counts as passed.
+  await later(async () => { const restarted = host({ sid: app.sid, entries }); await restarted.event("session_start"); await restarted.call({ op: "view" }); await eventually(async () => (await show(task)).issue.status, "closed"); });
   expect((await show(task)).issue.status).toBe("closed");
   expect(await closesOf(task)).toHaveLength(1);
 });
