@@ -17,7 +17,7 @@ type Answer = Exclude<SmokeBlock, { hang: true }>;
  * The agent a model request belongs to and its next turn. The agent is the longest script marker its first user message
  * contains. Its next turn is the one after the assistant messages already in the request, so a provider keeps no state
  * per conversation. A script's last turn repeats, for the wake-ups a host sends after the script is done, when it is text
- * or a hang; a tool call is not repeated.
+ * or a hang, or a function that chooses its answer from the request; a static tool call is not repeated.
  */
 export function pickTurn<C extends SmokeContext>(scripts: Record<string, SmokeTurn<C>[]>, messages: { role: string; text: string }[]) {
   const first = messages.find(m => m.role === "user")?.text ?? "";
@@ -31,7 +31,7 @@ export function pickTurn<C extends SmokeContext>(scripts: Record<string, SmokeTu
     agent: marker ?? "",
     blocks: (ctx: C): SmokeBlock[] => {
       const blocks = typeof turn === "function" ? turn(ctx) : turn;
-      if (blocks && !(repeated && blocks.some(block => typeof block !== "string" && "tool" in block))) return blocks;
+      if (blocks && !(repeated && typeof turn !== "function" && blocks.some(block => typeof block !== "string" && "tool" in block))) return blocks;
       return [`(smoke script has no turn ${index} for ${marker ?? "this agent"})`];
     },
   };
