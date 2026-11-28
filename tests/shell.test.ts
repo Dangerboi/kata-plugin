@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { spawnSync } from "bun";
 import { assertIsolated } from "./isolation";
 import { kataCommands } from "../plugins/oh-my-pi/kata";
-import { REF_AFTER, VALUE_OPTIONS, callRefs, commandSegments, delegateCommand, delegateRouted, kataCommands as coreCommands, loneCommand, shellOptions, transcriptCommand } from "../core/shell";
+import { REF_AFTER, VALUE_OPTIONS, callRefs, commandSegments, delegateCommand, kataCommands as coreCommands, loneCommand, shellOptions, transcriptCommand } from "../core/shell";
 import { nodePlatform } from "../core/node-host";
 
 assertIsolated();
@@ -96,9 +96,9 @@ test("command positions behind shell prefixes and their options", () => {
 
 test("a delegate may not assign the variables that set its identity, behind env or in a way that outlives the call", () => {
   const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
-  const refused = ["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"].flatMap(name => [`${name}=x kata close abc`, `env ${name}=x kata comment abc -m hi`, `env -u FOO ${name}=x kata inbox`, `env FOO=1 ${name}=x kata list`, `env -i ${name}=x kata list`, `FOO=1 ${name}=x env kata list`, `${name}=x; kata list`, `${name}=x\nkata list`, `export ${name}=x`, `declare -x ${name}=x`, `typeset -x ${name}=x`, `readonly ${name}=x`, `local ${name}=x`, `export FOO=1 ${name}`, `if true; then ${name}=x; fi`, `echo hi && ${name}=x`]);
+  const refused = ["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"].flatMap(name => [`${name}=x kata close abc`, `env ${name}=x kata comment abc -m hi`, `env -u FOO ${name}=x kata inbox`, `env FOO=1 ${name}=x kata list`, `env -i ${name}=x kata list`, `FOO=1 ${name}=x env kata list`, `${name}=x; kata list`, `${name}=x\nkata list`, `export ${name}=x`, `declare -x ${name}=x`, `typeset -x ${name}=x`, `readonly ${name}=x`, `local ${name}=x`, `if true; then ${name}=x; fi`, `echo hi && ${name}=x`]);
   for (const command of refused) expect(() => delegate(command), command).toThrow("the plugin sets your identity");
-  for (const command of ["FOO=1 kata close abc", "env -u KATA_AUTHOR kata close abc", "env -i kata list", "KATA_AUTHOR=x bun test", "env KATA_AUTHOR=x bun test", "export FOO=1", "echo KATA_AUTHOR=x", "kata comment abc -m KATA_AUTHOR=x", "env -u KATA_AUTHOR KATA_TEAMMATE=x bun test"]) {
+  for (const command of ["FOO=1 kata close abc", "env -u KATA_AUTHOR kata close abc", "env -i kata list", "KATA_AUTHOR=x bun test", "env KATA_AUTHOR=x bun test", "export FOO=1", "echo KATA_AUTHOR=x", "kata comment abc -m KATA_AUTHOR=x", "env -u KATA_AUTHOR KATA_TEAMMATE=x bun test", "export FOO=1 KATA_AUTHOR", "declare -p KATA_AUTHOR", "export -n KATA_AUTHOR", "readonly KATA_AUTHOR", "export KATA_AUTHOR", "declare -x KATA_AUTHOR"]) {
     expect(() => delegate(command), command).not.toThrow();
   }
   // The lead is never rewritten or refused.
@@ -107,11 +107,39 @@ test("a delegate may not assign the variables that set its identity, behind env 
   }
 });
 
+test("a delegate may not assign an identity variable through a command substitution or +=", () => {
+  const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  const refused = ["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"].flatMap(name => [
+    `env ${name}=$(echo boss) kata close a`, `env ${name}=\`echo x\` kata claim a`, `${name}=$(echo boss) kata close a`, `${name}=$(echo boss); kata list`,
+    `${name}+=x kata claim a`, `${name}+=x; kata claim a`, `export ${name}+=x`, `declare ${name}+=x`, `env ${name}+=x kata list`,
+  ]);
+  for (const command of refused) expect(() => delegate(command), command).toThrow("the plugin sets your identity");
+  for (const command of ["env KATA_AUTHOR=$(echo boss) bun test", "KATA_AUTHOR=$(echo boss) bun test", "FOO=$(echo 1) kata list"]) expect(() => delegate(command), command).not.toThrow();
+  const lead = { env: { get: () => undefined }, agent: "omp", id: "s1" };
+  expect(transcriptCommand(nodePlatform.path, "FOO+=1 kata close a", "kata", [], lead)).toContain("KATA_TRANSCRIPT_SESSION_ID");
+});
+
+test("a heredoc attached to a word is a heredoc", () => {
+  const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  for (const command of ["cat >f<<'EOF'\nexport KATA_AUTHOR=x\nEOF", "cat<<EOF\nexport KATA_AUTHOR=x\nEOF", "cat >f<<-EOF\n\texport KATA_AUTHOR=x\n\tEOF"]) expect(() => delegate(command), command).not.toThrow();
+  expect(() => delegate("cat >f<<'EOF'\nbody\nEOF\nKATA_AUTHOR=x kata list")).toThrow("the plugin sets your identity");
+  expect(coreCommands(nodePlatform.path, "cat >f<<'EOF'\nkata show x\nEOF\nkata list").map(c => c.words.map(w => w.value))).toEqual([["list"]]);
+});
+
+test("cd in a subshell or substitution does not move the folder for later calls", () => {
+  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  expect(dirs("(cd sub) && kata claim a")).toEqual(["/base"]);
+  expect(dirs("(cd sub && make); kata claim a")).toEqual(["/base"]);
+  expect(dirs("echo $(cd sub); kata claim a")).toEqual(["/base"]);
+  expect(dirs("cd sub && kata claim a")).toEqual(["/base/sub"]);
+  expect(dirs("(cd sub && kata claim a)")).toEqual(["/base/sub"]);
+});
+
 test("command -p keeps its default executable search through lead and delegate rewrites", () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-command-p-"));
   try {
     writeFileSync(join(dir, "kata"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    for (const shell of [...new Set(["/bin/bash", Bun.which("bash")].filter((s): s is string => !!s))]) {
+    for (const shell of new Set(["/bin/bash", Bun.which("bash")].filter((s): s is string => !!s))) {
       for (const input of ["command -p kata close ab12", "time -p command -p kata close ab12", "if command -p kata close ab12; then :; else exit $?; fi"]) {
         for (const command of [input, transcriptCommand(nodePlatform.path, input, "kata", [], own), delegateCommand(nodePlatform.path, input, "kata", [], "tm-1", undefined, own)]) {
           const out = spawnSync([shell, "-c", command], { env: { HOME: dir, PATH: dir }, stdout: "ignore", stderr: "ignore" });
