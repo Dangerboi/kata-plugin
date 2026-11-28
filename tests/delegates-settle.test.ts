@@ -113,6 +113,28 @@ test("a rollback that failed partway finishes on the next settle instead of refu
   expect(view.issue.metadata.teammate).toBe(LEAD);
 });
 
+test("a write between the hand back's read and its status write is refused, and the next settle finishes the hand back", async () => {
+  const a = lead(); const parent = await a.plan(["Build the tau widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the tau widget");
+  await a.delegates.apply(a.started("tau", "Build the tau widget"), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "tau" }, NO_JOB);
+  let written = false;
+  fault.holding = async args => { if (args[0] === "meta" && args[3] === "todo.status" && !written) { written = true; await kata(["meta", "set", ref, "note", "a person's write", "--json"]); } };
+  await a.delegates.apply({ type: "exited", id: "tau", outcome: "completed" }, NO_JOB);
+  fault.holding = undefined;
+  expect(written).toBe(true);
+  const refused = (await show(ref)).issue;
+  expect(refused.metadata).toMatchObject({ teammate: "mate-tau", "omp.subagent_id": "tau" });
+  expect(refused.metadata["todo.status"]).not.toBe("pending");
+  expect(a.core.session.owes()).toBe(true);
+  await a.view();
+  const view = await show(ref);
+  expect(labels(view)).toContain("needs-review");
+  expect(view.issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "pending", note: "a person's write" });
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(a.core.session.owes()).toBe(false);
+});
+
 test("a resumed delegate whose settle never finished keeps its issue instead of handing it back mid-work", async () => {
   const a = lead(); const parent = await a.plan(["Build the kappa widget", "Lead step"]);
   const ref = await refOf(parent, "Build the kappa widget");
