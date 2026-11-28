@@ -8,7 +8,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Settings
 
-- `defaultProject`, `liveInbox`, `contractSource` and `refGuard` (`block` or `off`) are omp plugin settings of `@dangerboi/kata-omp`. Set them with `omp plugin config set @dangerboi/kata-omp <key> <value>` or omp's plugins panel, or per project in `.omp/plugin-overrides.json`; `omp plugin config list` shows them. They are read when a session starts, switches, forks or branches. `KATA_OMP_EXECUTABLE` and `KATA_OMP_DEBUG` stay variables only. Thanks to @salmonumbrella ([#108](https://github.com/Dangerboi/kata-plugin/pull/108)).
+- `defaultProject`, `liveInbox`, `contractSource` and `refGuard` (`block` or `off`) are omp plugin settings of `@dangerboi/kata-omp`. Thanks to @salmonumbrella ([#108](https://github.com/Dangerboi/kata-plugin/pull/108)).
+  - Set them with `omp plugin config set @dangerboi/kata-omp <key> <value>` or omp's plugins panel, or per project in `.omp/plugin-overrides.json`; `omp plugin config list` shows them. They are read when a session starts, switches, forks or branches. `KATA_OMP_EXECUTABLE` and `KATA_OMP_DEBUG` stay variables only.
   - `KATA_DEFAULT_PROJECT`, `KATA_OMP_LIVE_INBOX`, `KATA_CONTRACT_SOURCE` and `KATA_REF_GUARD` still win when set to a value the plugin can read; one it cannot read is skipped for the setting, then the default.
 
 #### Inbox and attention
@@ -17,58 +18,78 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - A relative path is read from the session folder and must stay inside it; use an absolute path otherwise.
   - A file that does not exist gets one warning and the built-in contract. A file Kata refuses (a folder, an unreadable or non-UTF-8 file) gets one warning naming the file and Kata's reason.
   - The session keeps the contract it first gets: start a new session after editing the file or correcting its path.
-- Quitting omp flags the session's attended issues `needs-human` even when closes and hand backs outlast omp's 2 s shutdown budget: the attention ends now run as detached processes before that work. The `KATA_REF` issue's end still checks its owner and teammate first, outside the budget, and ends nothing if they changed or the check fails. Thanks to @salmonumbrella ([#110](https://github.com/Dangerboi/kata-plugin/pull/110)).
+- Quitting omp flags the session's attended issues `needs-human` even when closes and hand backs outlast omp's 2 s shutdown budget. Thanks to @salmonumbrella ([#110](https://github.com/Dangerboi/kata-plugin/pull/110)).
+  - The attention ends now run as detached processes before that work.
+  - The `KATA_REF` issue's end still checks its owner and teammate first, outside the budget, and ends nothing if they changed or the check fails.
+- `/kata inbox` shows the trusted inbox as the next prompt would carry it, as a reply only the person sees. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
+  - It delivers nothing and changes no prompt. It answers in the main session only.
+
+#### Display
+
+- `/kata status` shows this session's Kata state as a reply only the person sees: workspace, actor, teammate, inbox address, refs, contract and settings. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
+  - The workspace line says Kata is unavailable when a call made at that moment fails. The contract line gives the reason when its fetch failed, and the custom source when one is set.
+  - It also shows trusted and foreign request counts and the settings that change behaviour, the contract source and the omp plugin settings among them.
+  - Another word prints the usage line. It answers in the main session only and draws nothing between commands.
 
 ### Changed
 
 #### Plans
 
-- Inbox and plan updates no longer change the system prompt, so they no longer make omp's prompt cache miss for the whole conversation. The inbox and the current plan go out as a hidden `kata-prompt` message, only when they changed since the last one on the current branch; the system prompt keeps the contract, delegate assignment and todo rules. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
+- Inbox and plan updates no longer change the system prompt, so they no longer make omp's prompt cache miss for the whole conversation. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
+  - The inbox and the current plan go out as a hidden `kata-prompt` message, only when they changed since the last one on the current branch; the system prompt keeps the contract, delegate assignment and todo rules.
   - Each copy says it replaces earlier ones; an inbox or plan that was sent and is now empty gets one notice that it was cleared.
   - After a compaction or `/clear` the inbox and plan are sent again.
 
 #### Delegates
 
-- The plan section of the system prompt tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for subagents to claim, and says the plugin claims and assigns the issue and a subagent never runs `kata claim`. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
-- `/kata inbox` shows the trusted inbox as the next prompt would carry it, without delivering it or changing the prompt, as a reply only the person sees. It answers in the main session only. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
+- The plan section of the system prompt tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for delegates to claim. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
+  - It says the plugin claims and assigns the issue and a delegate never runs `kata claim`.
 
 #### Inbox and attention
 
 - `KATA_OMP_LIVE_INBOX` also reads `false`/`off` as off and `1`/`true`/`on` as on; before, only `0` turned live delivery off. Thanks to @salmonumbrella ([#108](https://github.com/Dangerboi/kata-plugin/pull/108)).
-- A delegate checks its session inbox on tool results while it works, so a request sent mid-run, or to a revived delegate that keeps running tools, arrives on a later tool result without waiting for a new prompt. Thanks to @salmonumbrella ([#102](https://github.com/Dangerboi/kata-plugin/pull/102)).
+- A delegate checks its session inbox on tool results while it works, so a request sent mid-run arrives on a later tool result without waiting for a new prompt. Thanks to @salmonumbrella ([#102](https://github.com/Dangerboi/kata-plugin/pull/102)).
+  - It also reaches a revived delegate that keeps running tools.
   - A new or changed inbox is appended to the first tool result after the read has answered as a `<kata_inbox>` text part, under the same own-actor filter and escaping as the prompt's section. A request already shown, on a tool result or in a `kata-prompt` message, is not repeated, and an inbox that clears is announced once, by whichever came first.
   - At most one `kata inbox` read every 15 seconds, set with `KATA_INBOX_POLL_SECONDS` (`0` for every result). The read never holds up the result; a failed read sends nothing.
   - `task` results and nested script calls carry no block. The main session is unchanged, with live delivery on or off: it gets its requests from the host.
 
 #### Repository content
 
-- `KATA_REF_GUARD` reads `block`, `1`, `true`, `on` or `yes` as on and `off` or `0` as off. Any other value, `false` included, used to mean on; it is now skipped for the stored `refGuard`, then `block`. Thanks to @salmonumbrella ([#108](https://github.com/Dangerboi/kata-plugin/pull/108)).
+- `KATA_REF_GUARD` reads `block`, `1`, `true`, `on` or `yes` as on and `off` or `0` as off. Thanks to @salmonumbrella ([#108](https://github.com/Dangerboi/kata-plugin/pull/108)).
+  - Any other value, `false` included, used to mean on; it is now skipped for the stored `refGuard`, then `block`.
 - The ref guard knows more refs. A `<project>#<id>` of the workspace project (from a version 1 `.kata.toml` as `kata init` writes it, else the plan parent's) counts before any of its issues is known. Thanks to @salmonumbrella ([#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
   - Each `kata` command in a lead's `bash` call teaches, before it runs, every argument that is a whole qualified ref, the bare id it takes as an issue and the project it runs under, so `kata comment q7x2 -m done && git commit -am "fix q7x2"` is refused.
   - A `kata show`, `create`, `next` or `claim` the lead runs alone teaches only the issue it prints as a ref; every other ref in its output (linked issues, children, the parent, refs in the text) and every ref `kata list` or `kata search` prints teaches only its project, so such a bare id stays an ordinary word. A failed command teaches nothing. Output of a chained command teaches nothing.
-
-#### Display
-
-- `/kata status` shows, as a reply only the person sees, this session's workspace (saying Kata is unavailable when a call made at that moment fails), actor, teammate, inbox address, refs, contract (with the reason when its fetch failed, and the custom source when one is set), trusted and foreign request counts and the settings that change behaviour, the contract source and the omp plugin settings among them; another word prints the usage line. It answers in the main session only and draws nothing between commands. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
 
 ### Fixed
 
 #### Plans
 
 - `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so the ref is the issue a claim adopts as the plan parent (not `2h`), and a delegate's `kata` call in `bash` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
-- A main-agent `kata claim <ref>` (or `kata meta set <ref> work.attention ok`) inside a compound shell command binds the issue only when the command's success proves the claim ran: at the top level, not right after `||`, in no pipeline, block or background job, and followed only by `&&` up to the last command. `cd repo && kata claim <ref>` and `make; kata claim <ref>` bind; `kata claim <ref>; kata show <ref>`, `kata claim <ref> || true` and `nohup kata claim <ref> &` record the claim without binding. Several proven claims bind in order, and a claimed item that is already in the plan stays an item instead of becoming the parent. A ref the shell expands (`$ID`) binds nothing. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
-- The shell reader keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions in one command, so a `kata` call in them is found or ignored correctly, and a newline ends the command before it after a closing `)` or backtick. A `kata claim` before a heredoc that never ends binds nothing. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
+- A `kata claim <ref>` (or `kata meta set <ref> work.attention ok`) the lead runs inside a compound shell command is adopted as the plan parent only when the command's success proves it ran. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
+  - A proven claim is at the top level, not right after `||`, in no pipeline, block or background job, and followed only by `&&` up to the last command. `make && kata claim <ref>` and `make; kata claim <ref>` are adopted; `kata claim <ref>; kata show <ref>`, `kata claim <ref> || true` and `nohup kata claim <ref> &` record the claim without adopting it.
+  - Several proven claims are adopted in order, and a claimed item that is already in the plan stays an item instead of becoming the parent. A ref the shell expands (`$ID`) is never adopted.
+- The shell reader keeps arithmetic, redirections and nested substitutions in one command, so a `kata` call in them is found or ignored correctly. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
+  - It keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions, and a newline ends the command before it after a closing `)` or backtick.
+  - A `kata claim` before a heredoc that never ends is not adopted.
 
 #### Delegates
 
 - A `kata` command after a `<<-` heredoc whose closing line is indented with tabs, as Kata's comment example writes it, is read again instead of being dropped with the rest of the command, so a delegate's `kata close` after such a comment gets its teammate.
   - The reference guard checks a `git commit -F - <<-EOF` message written that way.
-- A `kata` command behind `nohup`, `exec`, `timeout`, `env`, `command` or `time` (with their common options) is handled like a bare one: a `task` delegate's command gets its `--teammate`, `--workspace`, `--project` and close transcript and refuses `--as`, and a claim is recorded. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
-- A `task` delegate's `bash` call is refused when a `kata` command in it assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` (as a prefix, also behind `env`), or the call sets one in a way that outlives it (a bare assignment, `export`, `declare`, `typeset`, `readonly`, `local`), because the plugin sets a delegate's identity. `env -u` and a prefix on another command are allowed. Thanks to @salmonumbrella ([#98](https://github.com/Dangerboi/kata-plugin/issues/98)).
+- A `kata` command behind `nohup`, `exec`, `timeout`, `env`, `command` or `time` (with their common options) is handled like a bare one. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
+  - A `task` delegate's command gets its `--teammate`, `--workspace`, `--project` and close transcript and refuses `--as`, and a claim is recorded.
+- A `task` delegate's `bash` call is refused when it assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER`, because the plugin sets a delegate's identity. Thanks to @salmonumbrella ([#98](https://github.com/Dangerboi/kata-plugin/issues/98)).
+  - Refused: a `kata` command that assigns one as a prefix (also behind `env`), and a call that sets one in a way that outlives it (a bare assignment, `export`, `declare`, `typeset`, `readonly`, `local`).
+  - `env -u` and a prefix on another command are allowed.
 
 #### Inbox and attention
 
-- A failed Kata contract fetch is no longer silent: until a fetch succeeds, `<kata_contract>` names the reason and tells the model to run `kata quickstart --format contract` (with the configured Kata executable in place of `kata`), and the main session shows one warning with the reason, once per session. Each prompt retries the fetch. Thanks to @salmonumbrella ([#107](https://github.com/Dangerboi/kata-plugin/pull/107)).
+- The live inbox shows nothing until its first read of the pending requests succeeds, and it retries a malformed first read until it lands. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
+  - Requests that existed at session start are no longer missed, and an empty or partial inbox is no longer shown first.
+- A failed Kata contract fetch is no longer silent. Thanks to @salmonumbrella ([#107](https://github.com/Dangerboi/kata-plugin/pull/107)).
+  - Until a fetch succeeds, `<kata_contract>` names the reason and tells the model to run `kata quickstart --format contract` (with the configured Kata executable in place of `kata`), and the main session shows one warning with the reason, once per session. Each prompt retries the fetch.
   - A folder without a `.kata.toml` (empty contract), an incompatible Kata and an unreachable Kata stay quiet, as before.
   - When the system prompt already carries a `<kata_contract>`, a failed fetch adds no stub.
   - When `KATA_CONTRACT_SOURCE` (or the `contractSource` setting) is set, the warning names the source and Kata's reason, and the section tells the model to read that source instead of running `kata quickstart --format contract`.
@@ -76,8 +97,9 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Repository content
 
-- The ref guard also reads `git commit` and `git tag` `--trailer` values, the messages of `git merge`, `git tag` and `git notes add` or `append`, and a heredoc or here-string message read with `-F -`, `-F /dev/stdin` or `--file=/dev/stdin`, so a Kata ref the session works is refused there too. Thanks to @salmonumbrella ([#104](https://github.com/Dangerboi/kata-plugin/pull/104)).
-- The ref guard also checks a `bash` `git commit` behind these prefixes. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
+- The ref guard also reads more `git` messages, so a Kata ref the session works is refused there too. Thanks to @salmonumbrella ([#104](https://github.com/Dangerboi/kata-plugin/pull/104)).
+  - It reads `git commit` and `git tag` `--trailer` values, the messages of `git merge`, `git tag` and `git notes add` or `append`, and a heredoc or here-string message read with `-F -`, `-F /dev/stdin` or `--file=/dev/stdin`.
+- The ref guard also checks a `bash` `git commit` behind `nohup`, `exec`, `timeout`, `env`, `command` or `time`. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
 
 ## [3.1.0] - 2026-11-26
 
