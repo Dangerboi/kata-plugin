@@ -70,13 +70,15 @@ for (const [name, bareResult, pairedBin] of [
 }
 
 test("the plugin's close of an automatic parent records the omp session as its transcript with no transcript config", async () => {
-  const app = host({ sid: "transcript-recorded", transcript: true });
+  // The real runtime spawns the close itself; the fake host exec must not see it.
+  const app = host({ sid: "transcript-recorded", transcript: true, execKata });
   await app.event("session_start");
   const parent = await app.init(["only step"]);
   const done = await app.done("only step");
   expect(done.isError, done.content?.[0]?.text).toBeUndefined();
   await app.event("session_stop");
   await eventually(async () => (await show(parent)).issue.status, "closed");
+  expect(app.calls.some(c => c[0] === "close")).toBe(false);
   const closes = (await events()).filter((e: any) => e.type === "issue.closed" && e.payload?.transcript?.session_id === "transcript-recorded");
   expect(closes.length).toBeGreaterThan(0);
   expect(closes[0].payload.transcript).toMatchObject({ agent: "omp", session_id: "transcript-recorded" });

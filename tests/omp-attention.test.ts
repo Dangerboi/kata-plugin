@@ -445,6 +445,22 @@ test("real detached spawn ends held attention and checks actor and teammate", as
   }
 });
 
+test("a host without a detached spawn still ends attention at shutdown", async () => {
+  const ref = await issue(); process.env.KATA_REF = ref;
+  const entries: any[] = [];
+  const ctx = { cwd, sessionManager: { getSessionId: () => `awaited-${unique()}`, getBranch: () => entries } };
+  const core = createKataCore({
+    platform: nodePlatform,
+    exec: (_file, args, opts) => run(args, opts.cwd, opts.timeout, opts.env),
+    appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+    delegateStore: memoryDelegateStore(),
+  }, { namespace: "omp", executable: binary, executableVars: [], attentionHarness: "pi" });
+  await core.session.start(ctx);
+  expect((await attention(ref)).state).toBe("ok");
+  await core.session.shutdown(ctx);
+  expect((await attention(ref)).state).toBe("needs-human");
+});
+
 test("attention uses one launcher across session switches", async () => {
   process.env.KATA_REF = await issue();
   const launches: { mode: string; session: string; launcher?: string }[] = [];
