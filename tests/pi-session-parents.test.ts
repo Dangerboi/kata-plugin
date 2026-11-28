@@ -3,7 +3,7 @@ import { piFixture } from "./pi-fixture";
 
 // Closes driven through pi's own todo tool: a ticket-only plan, an explicit parent whose close Kata rejects, and wontfix floors.
 // omp no longer has a todo tool of its own, so these ran against it before and now run here.
-const { issue, show, host, unique, evidence, message } = piFixture();
+const { kata, issue, show, host, unique, evidence, message } = piFixture();
 
 test("a plan of only ticket items reports an id-shaped task that names no issue as a Kata error, as a plan with a parent does", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
@@ -32,4 +32,13 @@ test("wontfix floors and the /todo done command pass real Kata guards", async ()
   await app.command("done");
   await app.command("done");
   expect((await show(ref)).children.every((c: any) => c.status === "closed")).toBe(true);
+});
+
+test("binding to a KATA_REF parent the session owns without a TTL asks Kata for no status and writes nothing", async () => {
+  const ref = await issue(`Plain parent ${unique()}`);
+  await kata(["claim", ref, "--json"]);
+  process.env.KATA_REF = ref;
+  const app = await host();
+  await app.event("session_start", { reason: "startup" });
+  expect(app.calls.filter(args => args[0] === "status" || args[0] === "assign")).toEqual([]);
 });

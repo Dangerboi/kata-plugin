@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { sweepMarked } from "../core/model";
 import { v2Fixture } from "./v2-fixture";
 
 // The omp adapter against a real Kata: what it does with an issue it holds whose claim has an expiry, or has already expired.
@@ -109,7 +108,7 @@ test("a parent named with /todo ref that nobody owns is adopted when the agent c
   expect(after.assignment_expires_on ?? null).toBeNull();
   expect(after.metadata["work.attention"]).toBe("ok");
   // Kata 0.23 writes no such mark, and its attention start leaves a hand-written message in place.
-  if (!(await kata(["version", "--json"])).version.startsWith("v0.23.")) expect(sweepMarked(after)).toBe(false);
+  if (!(await kata(["version", "--json"])).version.startsWith("v0.23.")) expect(after.metadata["work.attention_msg"]).toBeUndefined();
 });
 
 test("a claim due within the margin gets no assign and is left to lapse", async () => {
@@ -137,7 +136,7 @@ test("the agent's kata claim of a planned ticket whose claim lapsed recovers it"
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ticket} --ttl 1m` }, isError: false, details: { exitCode: 0 } });
   const after = (await show(ticket)).issue;
   expect(after.metadata["work.attention"]).toBe("ok");
-  expect(sweepMarked(after)).toBe(false);
+  expect(after.metadata["work.attention_msg"]).toBeUndefined();
   expect(await expiry(ticket)).toBeNull();
 });
 
