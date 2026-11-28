@@ -4,7 +4,8 @@ import { createKataCore, DESCRIPTION, PROMPT_TAGS, TODO_COMMAND_DESCRIPTION, TOD
 import { NO_JOB } from "./kata-cli";
 import { switchValue } from "./platform";
 import { exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host";
-import { delegateCommand, kataCommands, quote } from "./shell";
+import { kataShell, splice } from "./shell";
+import { quote } from "./shell-lex";
 import type { DelegateRecord, DelegateStore } from "./delegates";
 import { lastText } from "./model";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
@@ -85,6 +86,7 @@ export default async function piKata(pi: ExtensionAPI) {
 	const { Type } = await import("typebox");
 	const EXECUTABLE_VARS = ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"];
 	const executable = process.env.KATA_PI_EXECUTABLE || process.env.KATA_OMP_EXECUTABLE || "kata";
+	const shell = kataShell({ basename: file => nodePlatform.path.basename(file), executable, vars: EXECUTABLE_VARS });
 	let liveAllowed = false, liveCwd = "";
 	// The session started with a parent marker. One that fell back to main still shares the lead's inbox address, so it never reads it.
 	let startedAsChild = false;
@@ -176,13 +178,10 @@ export default async function piKata(pi: ExtensionAPI) {
 		let command = event.input.command as string;
 		if (inherited) {
 			if (!current) return { block: true, reason: "Kata child binding is unavailable; retry after parent startup." };
-			try { command = delegateCommand(nodePlatform.path, command, executable, EXECUTABLE_VARS, current.teammate, current.binding); }
+			try { command = shell.delegate(command, current.teammate, current.binding); }
 			catch (error) { return { block: true, reason: String(error) }; }
 		}
-		for (const invocation of kataCommands(nodePlatform.path, command, executable, EXECUTABLE_VARS).reverse()) {
-			if (invocation.executable.value !== "kata" || executable === "kata") continue;
-			command = command.slice(0, invocation.executable.start) + quote(executable) + command.slice(invocation.executable.end);
-		}
+		if (executable !== "kata") command = splice(command, shell.commands(command).filter(invocation => invocation.executable.value === "kata").map(({ executable: word }) => ({ start: word.start, end: word.end, value: quote(executable) })));
 		event.input.command = command;
 	});
 	pi.on("tool_result", async (event, ctx) => {

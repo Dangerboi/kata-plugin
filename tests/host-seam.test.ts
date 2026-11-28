@@ -6,7 +6,7 @@ import { digest } from "../core/model";
 import { sha256Hex } from "../core/sha256";
 import * as posix from "../core/posix-path";
 import { canonicalPath } from "../core/kata-core";
-import { kataCommands } from "../core/shell";
+import { kataShell } from "../core/shell";
 import { explicitParent } from "../core/plan-parent";
 import { slotKey } from "../core/inbox";
 import { CORE_ENV, debugTo, waitAtMost, type Timers } from "../core/platform";
@@ -50,8 +50,8 @@ test("a Node host keeps node:path's results, Windows included", async () => {
   const win = { path: path.win32, realpath: async (p: string) => { if (p === "C:\\work\\link") return "D:\\real"; throw new Error("ENOENT"); } };
   expect(await canonicalPath(win, "s.jsonl", "C:\\work\\link")).toBe(path.win32.join("D:\\real", "s.jsonl"));
   expect(await canonicalPath(win, "..\\other\\s.jsonl", "C:\\work\\link")).toBe(path.win32.resolve("C:\\work\\link", "..\\other\\s.jsonl"));
-  expect(kataCommands(path.win32, "'C:\\tools\\kata' list").map(c => c.words.map(w => w.value))).toEqual([["list"]]);
-  expect(kataCommands(posix.posixPath, "'C:\\tools\\kata' list")).toEqual([]);
+  expect(kataShell({ basename: path.win32.basename, executable: "kata", vars: [] }).commands("'C:\\tools\\kata' list").map(c => c.words.map(w => w.value))).toEqual([["list"]]);
+  expect(kataShell({ basename: posix.posixPath.basename, executable: "kata", vars: [] }).commands("'C:\\tools\\kata' list")).toEqual([]);
   expect(explicitParent({ path: path.win32, cwd: "C:\\work\\..\\app", explicit: "p#1" })?.workspace).toBe("C:\\app");
 });
 

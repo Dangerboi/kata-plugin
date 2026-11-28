@@ -6,7 +6,8 @@ import { createKata, isKataCode, isUnusable, KataError, NO_JOB, type Job } from 
 import { debugTo, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
-import { callRefs, kataCommands, loneCommand, quote, quoteIfNeeded, shellOptions } from "./shell";
+import { kataShell, type KataCall } from "./shell";
+import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
 import { CLAIM_EXPIRED, closedTaskStatus, digest, FULL_ID_REF, hasLabel, hasRef, heldBySession, heldMessage, itemTicket, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, projectOf, proofProblem, QUALIFIED_REF_ONLY, qualifiedRef, SESSION_KEY, SHORT_ID_ONLY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type ToolWording, type Who } from "./model";
 import { diffNativeList, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 
@@ -2219,38 +2220,34 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		return plan.parent && await canonicalPath(platform, plan.workspace, plan.workspace) === await canonicalPath(platform, origin, origin) ? projectOf(plan.parent) : undefined;
 	}
-	// The workspace folder a Kata call acts on (its folder, the directories its prefix command sets, and `--workspace`), or undefined when a `cd` left the folder unknown.
-	function invocationFolder(invocation: ReturnType<typeof kataCommands>[number], cwd: string): string | undefined {
-		if (invocation.dir === null) return undefined;
-		return path.resolve(home(invocation.dir || cwd), ...invocation.directories.map(home), home(shellOptions(invocation.words).value("--workspace") || "."));
-	}
-	async function invocationProject(invocation: ReturnType<typeof kataCommands>[number], cwd: string): Promise<string | undefined> {
-		const folder = invocationFolder(invocation, cwd);
-		return shellOptions(invocation.words).value("--project") || (folder === undefined ? undefined : workspaceProject(folder));
+	const shell = kataShell({ basename: file => path.basename(file), executable: options.executable, vars: options.executableVars });
+	// The workspace folder a Kata call acts on, or undefined when a `cd` left the folder unknown.
+	const callFolder = (call: KataCall) => call.folder && path.resolve(...call.folder.map(home));
+	async function callProject(call: KataCall): Promise<string | undefined> {
+		const folder = callFolder(call);
+		return call.project || (folder === undefined ? undefined : workspaceProject(folder));
 	}
 	async function learnCall(ctx: HostContext, call: { tool: string; input: unknown }): Promise<void> {
 		const input = call.input as { command?: unknown; cwd?: string; workdir?: string } | undefined;
-		if (!main(ctx) || !/^(bash|shell)$/i.test(call.tool) || typeof input?.command !== "string") return;
+		if (!main(ctx) || !isShellTool(call.tool) || typeof input?.command !== "string") return;
 		const cwd = input.cwd || input.workdir || ctx.cwd;
-		for (const invocation of kataCommands(path, input.command, options.executable, options.executableVars, cwd)) {
-			const refs = callRefs(invocation.words), project = await invocationProject(invocation, cwd);
+		for (const found of shell.call(input.command, cwd).calls) {
+			const project = await callProject(found);
 			if (project) learnedProjects.add(project);
-			for (const ref of refs) learned.add(ref.includes("#") || !project ? ref : `${project}#${ref}`);
+			for (const ref of found.refs) learned.add(ref.includes("#") || !project ? ref : `${project}#${ref}`);
 		}
 	}
 	async function learn(ctx: HostContext, event: { toolName: string; input?: any; content?: unknown; isError?: boolean; details?: any }): Promise<void> {
 		if (event.isError || (event.details?.exitCode !== undefined && event.details.exitCode !== 0)) return;
-		if (!main(ctx) || event.toolName !== "bash" || typeof event.input?.command !== "string") return;
-		const command: string = event.input.command;
-		if (!loneCommand(command)) return;
+		if (!main(ctx) || !isShellTool(event.toolName) || typeof event.input?.command !== "string") return;
 		const cwd = event.input.cwd || event.input.workdir || ctx.cwd;
-		const invocations = kataCommands(path, command, options.executable, options.executableVars, cwd);
-		if (invocations.length !== 1) return;
-		const invocation = invocations[0], kind = shellOptions(invocation.words).args[0];
-		if (!["show", "create", "next", "claim", "list", "search"].includes(kind)) return;
+		const { calls, lone } = shell.call(event.input.command, cwd);
+		if (!lone || calls.length !== 1) return;
+		const [found] = calls, kind = found.kind;
+		if (!kind || !["show", "create", "next", "claim", "list", "search"].includes(kind)) return;
 		const output = outputRefs(textOf(event.content));
 		if (kind === "list" || kind === "search") { for (const ref of output.refs) learnedProjects.add(projectOf(ref)); return; }
-		const project = await invocationProject(invocation, cwd);
+		const project = await callProject(found);
 		for (const ref of output.lines) learned.add(ref.includes("#") || !project ? ref : `${project}#${ref}`);
 		// Only the issue the command prints is this session's work; every other ref in its text (links, children, parent, prose) teaches its project.
 		for (const ref of output.refs) learnedProjects.add(projectOf(ref));
@@ -2342,27 +2339,27 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	async function observeToolResult(event: any, ctx: HostContext) {
 		progressed = true;
-		if (!main(ctx) || event.toolName !== "bash" || event.isError || (event.details?.exitCode !== undefined && event.details.exitCode !== 0)) return;
+		if (!main(ctx) || !isShellTool(event.toolName) || event.isError || (event.details?.exitCode !== undefined && event.details.exitCode !== 0)) return;
 		const command = event.input?.command;
 		if (typeof command !== "string") return;
 		const cwd = event.input.cwd || event.input.workdir || ctx.cwd;
-		for (const invocation of kataCommands(path, command, options.executable, options.executableVars, cwd)) {
-			const parsed = shellOptions(invocation.words), args = parsed.args;
-			let ref = args[0] === "claim" ? args[1] : args[0] === "meta" && args[1] === "set" && args[3] === "work.attention" && args[4] === "ok" ? args[2] : undefined;
-			if (!ref || parsed.options.has("--as")) continue;
+		for (const found of shell.call(command, cwd).calls) {
+			if (!found.target || found.as) continue;
+			let ref = found.target;
+			const claiming = found.kind === "claim";
 			// Only a bare id, which Kata resolves in a folder, and the adoption below need to know the folder; a qualified claim counts wherever it ran.
-			const workspace = invocationFolder(invocation, cwd);
-			if (!ref.includes("#") && parsed.value("--project")) ref = `${parsed.value("--project")}#${ref}`;
+			const workspace = callFolder(found);
+			if (!ref.includes("#") && found.project) ref = `${found.project}#${ref}`;
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the
 			// plan's project when the workspace is its own) and replaced by the ref Kata resolves it to, in the background: the hook never waits.
-			if (args[0] === "claim" && QUALIFIED_REF_ONLY.test(ref)) claimed.add(ref);
-			else if (workspace && args[0] === "claim" && SHORT_ID_ONLY.test(ref)) {
+			if (claiming && QUALIFIED_REF_ONLY.test(ref)) claimed.add(ref);
+			else if (workspace && claiming && SHORT_ID_ONLY.test(ref)) {
 				const bare = ref, session = currentId;
 				claimed.add(plan.parent && plan.workspace === workspace ? `${projectOf(plan.parent)}#${bare}` : bare);
 				void serial(job => kata.pin(job, bare, workspace)).then(pinned => { if (currentId === session) { claimed.delete(bare); claimed.add(pinned); } }).catch(debug);
 			}
-			if (!workspace || !invocation.proven || (!QUALIFIED_REF_ONLY.test(ref) && !SHORT_ID_ONLY.test(ref))) continue;
-			const target = ref, claiming = args[0] === "claim";
+			if (!workspace || !found.proven || (!QUALIFIED_REF_ONLY.test(ref) && !SHORT_ID_ONLY.test(ref))) continue;
+			const target = ref;
 			await bounded(serial(async job => {
 				const inPlan = plan.tasks.some(t => hasRef(t.ref, target) || (t.ticket !== undefined && hasRef(t.ticket, target)));
 				const configuredParent = !!configuredRef() && namesPlanParent(plan.parent, aliases, target);

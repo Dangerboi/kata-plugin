@@ -7,7 +7,7 @@ import { nodePlatform } from "../core/node-host";
 import { memoryDelegateStore } from "./kata-fixture";
 import { NO_JOB } from "../core/kata-cli";
 import type { ExecResult } from "../core/platform";
-import { commandSegments } from "../core/shell";
+import { commandSegments } from "../core/shell-lex";
 
 const success = (text: string): ExecResult => ({ code: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: text } }) });
 const fail = (stderr = "boom"): ExecResult => ({ code: 1, stdout: "", stderr });

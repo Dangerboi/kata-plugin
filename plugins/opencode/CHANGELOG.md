@@ -54,6 +54,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - When a delegate exits having done nothing, its rollback gives the lead's claim the time left to its old deadline, at least 1 minute and at most 24 hours, if the lead still owns the issue and the claim is untimed.
   - A renewal made while the delegate was being assigned becomes that deadline; OpenCode has no claim hook, so a renewal during the run stays timed and the rollback leaves it alone.
   - A claim the sweep already took back leaves the issue `needs-human` with "claim expired without hand-off". When the plugin claims it again, it sets `ok` and removes that message, as Kata's own attention start does.
+- A lead's `kata close` in `shell` that already sets the close transcript variables (`KATA_TRANSCRIPT_SESSION_ID` and its companions) no longer gets a second set in front of it.
 
 #### Delegates
 

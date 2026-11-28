@@ -1,4 +1,4 @@
-import { commandContext, commandSegments, foldDir, links, segmentFolders } from "./shell";
+import { commandContext, commandSegments, foldDir, foldDirs, isShellTool, links, segmentFolders } from "./shell-lex";
 import { projectOf, qualifiedRefs } from "./model";
 
 // Kata refs resolve only in the local tracker, so a write or commit that puts one into the repository is refused. This module is the
@@ -86,7 +86,7 @@ function gitMessages(command: string, cwd: string | undefined): Added[] {
 		if (!context) continue;
 		let at = context.index;
 		if (!/(^|\/)git$/.test(words[at]?.value ?? "")) continue;
-		let place = context.directories.reduce(foldDir, folders[index].dir);
+		let place = foldDirs(folders[index].dir, context.directories);
 		for (at++; at < words.length && words[at].value.startsWith("-"); at += GIT_VALUE_OPTIONS.has(words[at].value) ? 2 : 1) if (words[at].value === "-C" && words[at + 1]) place = foldDir(place, words[at + 1].value);
 		const subcommand = words[at]?.value, options = GIT_MESSAGE_OPTIONS.get(subcommand);
 		if (!options) continue;
@@ -124,6 +124,7 @@ function addedBy(tool: string, input: unknown): Added[] {
 		const added = asString(edit.newText) ?? asString(edit.new_string) ?? asString(edit.newString) ?? asString(edit.new_text) ?? asString(edit.new_str);
 		return added === undefined ? [] : [{ files, text: added, old: asString(edit.oldText) ?? asString(edit.old_string) ?? asString(edit.oldString) ?? asString(edit.old_text) ?? asString(edit.old_str) }];
 	};
+	if (isShellTool(tool)) return typeof call.command === "string" ? gitMessages(call.command, asString(call.cwd) ?? asString(call.workdir)) : [];
 	switch (tool.toLowerCase()) {
 		case "write": return whole(call.content);
 		case "edit": case "multiedit": {
@@ -142,7 +143,6 @@ function addedBy(tool: string, input: unknown): Added[] {
 			const paths = (Array.isArray(call.paths) ? call.paths : [call.paths ?? call.path]).filter((p): p is string => typeof p === "string");
 			return records(call.ops).flatMap(op => typeof op.out === "string" ? [{ files: paths.length ? paths : ["."], text: op.out }] : []);
 		}
-		case "bash": case "shell": return typeof call.command === "string" ? gitMessages(call.command, asString(call.cwd) ?? asString(call.workdir)) : [];
 		default: return [];
 	}
 }

@@ -3,7 +3,7 @@
 // through one trust rule and one render, and a live follower owns the retry and backoff policy for the
 // reads and the stream. The host supplies Kata and the process: reads, spawning the stream, timers, the clock.
 
-import { quoteIfNeeded } from "./shell";
+import { quoteIfNeeded } from "./shell-lex";
 
 const INBOX_MESSAGE_LIMIT = 1024;
 type Capped = { text: string; truncated: boolean };
