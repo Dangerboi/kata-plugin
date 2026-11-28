@@ -199,25 +199,72 @@ test("binding a parent another actor holds with a TTL costs no read beyond one i
   expect(timed.reads).toBe(bare.reads);
 });
 
+// `arm(ref, change)` makes `change` run once, as the plugin starts its `nth` read of `ref` from then on: the read its TTL drop checks the claim on.
+function trap(nth = 2) {
+  let target: { ref: string; change: () => Promise<unknown> } | undefined, reads = 0, changed = false;
+  const before = async (args: string[]) => {
+    if (target && args[0] === "show" && args.some(a => a.endsWith(target!.ref)) && ++reads === nth && !changed) { changed = true; await target.change(); }
+    return undefined;
+  };
+  return { before, fired: () => changed, arm: (ref: string, change: () => Promise<unknown>) => { target = { ref, change }; reads = 0; changed = false; } };
+}
+
 // The ticket changes after the plugin's first read of it and before the read its TTL drop checks the claim on.
 async function startAfterChange(change: (ticket: string) => Promise<unknown>) {
   const ticket = await issue("Changed ticket");
   await kata(["claim", ticket, "--ttl", "1h", "--json"]);
-  let reads = 0, changed = false;
-  const app = await begin({ before: async (args: string[]) => {
-    if (args[0] === "show" && args.some(a => a.endsWith(ticket)) && ++reads === 2 && !changed) { changed = true; await change(ticket); }
-    return undefined;
-  } });
+  const hook = trap();
+  hook.arm(ticket, () => change(ticket));
+  const app = await begin({ before: hook.before });
   const result = await app.call({ op: "init", items: [`v2test#${ticket}: write the greeting`] });
-  expect(changed).toBe(true);
-  return { ticket, result, after: (await show(ticket)).issue };
+  expect(hook.fired()).toBe(true);
+  return { app, ticket, result, after: (await show(ticket)).issue };
 }
 
-test("an item start is refused, writing nothing, when another teammate's marker lands while the ticket's TTL is dropped", async () => {
-  const { after } = await startAfterChange(t => kata(["meta", "set", t, "teammate", "other-mate", "--json"]));
+// omp's own list takes the call; the refusal reaches the user as the mirror's warning.
+const refusals = (app: App) => app.mirrorFailures().map(args => String(args[0]));
+
+test("a ticket item's start is refused, writing nothing, when another teammate's marker lands while the ticket's TTL is dropped", async () => {
+  const { app, after } = await startAfterChange(t => kata(["meta", "set", t, "teammate", "other-mate", "--json"]));
+  expect(refusals(app)).toEqual([expect.stringContaining("changed while its claim expiry was being dropped")]);
   expect(after.metadata.teammate).toBe("other-mate");
   expect(after.metadata["todo.status"]).not.toBe("in_progress");
   expect(after.assignment_expires_on).toBeTruthy();
+});
+
+test("a plan task's start is refused, writing nothing, when its issue changes while its TTL is dropped", async () => {
+  const hook = trap();
+  const app = await begin({ before: hook.before });
+  const parent = await app.init(["Implement fixture", "Verify fixture"]);
+  const task = (await show(parent)).children.find((c: { title: string }) => c.title === "Verify fixture").short_id;
+  await kata(["claim", task, "--ttl", "1h", "--json"]);
+  hook.arm(task, () => kata(["meta", "set", task, "marker", "x", "--json"]));
+  const started = await app.call({ op: "start", task: "Verify fixture" });
+  expect(hook.fired()).toBe(true);
+  expect(started.isError).toBeUndefined();
+  expect(refusals(app)).toEqual([expect.stringContaining("changed while its claim expiry was being dropped")]);
+  const after = (await show(task)).issue;
+  expect(after.metadata["todo.status"]).not.toBe("in_progress");
+  expect(after.assignment_expires_on).toBeTruthy();
+});
+
+test("an automatic parent's reopen is refused, writing nothing, when the parent changes while its TTL is dropped", async () => {
+  // The restart reads the parent for its plan before the reopen reads it, and the reopen reads it once more to check the claim: the fourth read.
+  const hook = trap(4);
+  const app = await begin({ before: hook.before });
+  const parent = await app.init(["Implement fixture", "Verify fixture"]);
+  expect((await app.call({ op: "drop", task: "Implement fixture" })).isError).toBeUndefined();
+  const dropped = (await show(parent)).children.find((c: { title: string }) => c.title === "Implement fixture").short_id;
+  await kata(["claim", parent, "--ttl", "1h", "--json"]);
+  hook.arm(parent, () => kata(["meta", "set", parent, "marker", "x", "--json"]));
+  const started = await app.call({ op: "start", task: "Implement fixture" });
+  expect(hook.fired()).toBe(true);
+  expect(started.isError).toBeUndefined();
+  expect(refusals(app)).toEqual([expect.stringContaining("changed while its claim expiry was being dropped")]);
+  const after = (await show(parent)).issue;
+  expect(after.metadata.marker).toBe("x");
+  expect(after.assignment_expires_on).toBeTruthy();
+  expect((await show(dropped)).issue.status).toBe("closed");
 });
 
 test("the agent's kata claim of a swept KATA_REF parent recovers it: ok, no expiry message, no TTL", async () => {
