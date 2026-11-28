@@ -502,3 +502,33 @@ test("a piped brace group ending in & keeps the call folder, and a || after a pe
   expect(dirs("make && { cd a; } && make || kata claim kp#abcd")).toEqual([null]);
   expect(dirs("make && cd a && kata claim kp#abcd")).toEqual(["/w/a"]);
 });
+
+test("a substitution inside a double-quoted string is lexed like an unquoted one", () => {
+  const args = (command: string) => coreCommands(nodePlatform.path, command).map(c => shellOptions(c.words).args);
+  expect(args('echo "$(kata close x)"')).toEqual([["close", "x"]]);
+  expect(args('REF="$(kata create t --json | jq -r .issue.short_id)"')).toEqual([["create", "t"]]);
+  expect(args('echo "$t: $(kata show $t --agent | head -1) done"')).toEqual([["show", "$t"]]);
+  expect(args('kata inbox --for "$(kata whoami | head -1)" --all')).toEqual([["inbox"], ["whoami"]]);
+  expect(args('echo "`kata close x`"')).toEqual([["close", "x"]]);
+  expect(args('echo "$(kata show a) and `kata show b` and $(kata show c)"')).toEqual([["show", "a"], ["show", "b"], ["show", "c"]]);
+  expect(args('echo "a $(echo "b $(kata close x) c") d"')).toEqual([["close", "x"]]);
+  expect(args('echo "$(( $(kata list | wc -l) + 1 ))"')).toEqual([["list"]]);
+  // Escaped and single-quoted text stays literal.
+  for (const command of [String.raw`echo "\$(kata close x)"`, String.raw`echo "\`kata close x\`"`, `echo '"$(kata close x)"'`, `echo "'"'$(kata close x)'`]) expect(args(command), command).toEqual([]);
+
+  // The quoted word keeps its text, and the calls outside the substitution keep their proof and folder.
+  const outer = 'kata comment a --body "x; $(date) | y" && kata claim b';
+  expect(commandSegments(outer).filter(s => !s.depth).flatMap(s => s.words.map(w => w.value))).toEqual(["kata", "comment", "a", "--body", "x; $(date) | y", "kata", "claim", "b"]);
+  expect(coreCommands(nodePlatform.path, outer).map(c => [c.words[0].value, c.proven])).toEqual([["comment", true], ["claim", true]]);
+  expect(coreCommands(nodePlatform.path, 'echo "$(kata claim a)" && true')[0].proven).toBe(false);
+  expect(coreCommands(nodePlatform.path, 'echo "$(cd sub)"; kata claim a', "kata", [], "/base").map(c => c.dir)).toEqual(["/base"]);
+
+  // A delegate's call there is pinned to its teammate and refused like any other; a lead's close gets its pair.
+  const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  expect(delegate('echo "$(kata close x)"')).toBe(`echo "$(kata --teammate 'tm-1' close x)"`);
+  expect(execute(delegate('echo "got: $(kata close x)"'))).toEqual(["got: // --teammate tm-1 close x"]);
+  expect(execute(delegate('echo "got: `kata close x`"'))).toEqual(["got: // --teammate tm-1 close x"]);
+  expect(() => delegate('echo "$(kata show x --as boss)"')).toThrow("--as");
+  expect(() => delegate('echo "$(KATA_AUTHOR=boss kata close x)"')).toThrow("the plugin sets your identity");
+  expect(execute(transcriptCommand(nodePlatform.path, 'out="$(kata close x)"; echo "$out"', "kata", [], own))).toEqual(["omp/child-uuid/true close x"]);
+});
