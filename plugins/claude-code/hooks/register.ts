@@ -1,11 +1,11 @@
 import type { Register } from "claude-code";
 import { onEnd, onSessionSwitch, onStart } from "./lifecycle";
-import { onCompact, onPrompt, onStop, onTurnComplete } from "./prompt";
+import { onCompact, onPrompt, onStop } from "./prompt";
 import { onTodoCall, onToolCall, onToolList } from "./todo";
 import { onDelegateCall, onSpawn } from "./delegates";
 import { onLeadShell, onShellCheck } from "./shell";
-import { onWriteGuard } from "./write-guard";
-import { onTurnStart } from "./inbox";
+import { GUARDED_TOOLS, onWriteGuard } from "./write-guard";
+import { onTurnComplete, onTurnStart } from "./turn";
 import { configure } from "./lead";
 import { onBand, onKataCommand, onTickets, onTodoCard, onTodoCommand, onTodoUse } from "./ui";
 
@@ -16,20 +16,18 @@ export const register: Register = (on, options) => {
 	on("session.start", onStart);
 	on("classic.SessionStart", { source: ["resume", "fork", "clear"] }, onSessionSwitch);
 	on("session.end", onEnd);
-	// The task tools go out and `todo` comes in; the todo hook answers the lead's call without `next`, so `onToolCall` never sees it.
+	// The task tools go out and `todo` comes in; the todo hook answers a call without `next`, so no later `tool.call` hook sees it.
 	on("tool.list", onToolList);
 	on("tool.call", { tool: /^todo$/ }, onTodoCall);
 	on("tool.call", { agentId: /./ }, onDelegateCall);
 	on("tool.call", onToolCall);
-	// After `onToolCall`, which calls `next` first and so still sees a refusal. The matcher keeps `claude plugin validate` from
-	// refusing a second unmatched `tool.call` hook; these are the tools the guard checks.
-	on("tool.call", { tool: /^(Write|Edit|NotebookEdit|Bash)$/ }, onWriteGuard);
+	// After `onToolCall`, which calls `next` first and so still sees a refusal.
+	on("tool.call", { tool: GUARDED_TOOLS }, onWriteGuard);
 	on("tool.call", { tool: "Bash" }, onLeadShell);
 	on("tool.check", { tool: "Bash" }, onShellCheck);
 	on("agent.spawn", onSpawn);
 	on("prompt.submit", onPrompt);
 	on("session.compact", onCompact);
-	// The lead's loop working or idle decides how a live inbox request is delivered (the end is noted in onTurnComplete).
 	on("turn.start", onTurnStart);
 	on("turn.complete", onTurnComplete);
 	on("classic.Stop", onStop);

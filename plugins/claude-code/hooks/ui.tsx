@@ -1,8 +1,9 @@
-import type { EngineInterface, Hook, MatchedHook } from "claude-code";
-import { TODO_COMMAND_DESCRIPTION, TODO_COMMANDS, type PlanView } from "../core/kata-core";
-import { enter, runtime, type Runtime } from "./lead";
+import type { Hook, MatchedHook } from "claude-code";
+import type { PlanView } from "../core/kata-core";
+import type { Runtime } from "./context";
+import { enter, runtime } from "./lead";
 import { cardOf, planOf } from "./plan";
-import { answerKataCommand, KATA_DESCRIPTION, KATA_SUBCOMMANDS, kataCommand, parseKataCommand, USAGE } from "../core/session-status";
+import { answerKataCommand, kataCommand, parseKataCommand, USAGE } from "../core/session-status";
 
 // What the lead sees of its Kata plan, as omp shows it: the progress band above the prompt, the checklist card under each
 // `todo` call, `#` ticket completion and the /todo command. Render hooks draw from `$.state` (plan.ts) and never run Kata.
@@ -14,7 +15,6 @@ const GLYPHS: Record<Task["status"], string> = { pending: "☐", in_progress: "�
 const closed = (task: Task) => task.status === "completed" || task.status === "abandoned";
 const clip = (text: string, width: number) => (text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text);
 
-// A survey holds the band: yield to it.
 export const onBand: Render<"AbovePrompt"> = async ($, e, next) => {
 	if (e.props.hasSurvey) return next(e);
 	const { value: shown } = await planOf($);
@@ -57,7 +57,6 @@ export const onTodoUse: Render<"ToolUse"> = async ($, e, next) => {
 	);
 };
 
-// An error keeps the engine's row, which reads what the model read.
 export const onTodoCard: Render<"ToolResult"> = async ($, e, next) => {
 	if (e.props.tool !== "todo" || e.props.isErrored) return next(e);
 	const { value: card } = await cardOf($, e.props.tool_use_id);
@@ -125,19 +124,6 @@ export const onTickets: Hook<"prompt.autocomplete"> = async ($, e, next) => {
 	return ours.length ? { suggestions: [...beneath.suggestions, ...ours] } : beneath;
 };
 
-export async function registerTodoCommand($: EngineInterface) {
-	try {
-		await $.command.register({
-			name: "todo",
-			description: TODO_COMMAND_DESCRIPTION,
-			argumentHint: `[${TODO_COMMANDS.join("|")}] [task]`
-		});
-		await $.command.register({ name: "kata", description: KATA_DESCRIPTION, argumentHint: `[${KATA_SUBCOMMANDS.join("|")}]` });
-	} catch (error) {
-		runtime()?.debug(error);
-	}
-}
-
 // The omp subcommands, answered by the core: the plan with no subcommand, takeover included. The text is for the person; the
 // plan the model reads is sent with the next prompt once it changed.
 export const onTodoCommand: Hook<"command.run"> = async ($, e) => {
@@ -155,9 +141,8 @@ export const onKataCommand: Hook<"command.run"> = async ($, e) => {
 	if (!parseKataCommand(e.args)) return { text: USAGE, isTextDisplayOnly: true };
 	const { text } = await answerKataCommand(async () => {
 		const { rt, ctx } = await enter($);
-		// With the mod's contract and live inbox both off, Kata's agent hook reads the inbox into each prompt, unfiltered.
-		const nativeInbox = !rt.settings.contract && !rt.settings.liveInbox;
-		return kataCommand(rt.core.session, ctx, e.args, { context: rt.settings.contract, nativeInbox });
+		const { context, nativeInbox } = rt.settings;
+		return kataCommand(rt.core.session, ctx, e.args, { context, nativeInbox });
 	});
 	return { text, isTextDisplayOnly: true };
 };
