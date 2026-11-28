@@ -681,10 +681,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	// The plan is known once a step of this bound session read it from Kata or set its parent; a bind still running leaves it unknown.
-	const planKnown = () => { if (bound) planRead = true; };
+	const markPlanRead = () => { if (bound) planRead = true; };
 	async function load(job: Job, cwd: string): Promise<KataIssue[]> {
 		if (plan.local) { delete plan.error; plan.tasks = withNamed(plan.tasks); return []; }
-		if (!plan.parent) { if (named.length) { delete plan.error; await followTickets(job, cwd); } plan.tasks = withNamed([]); return []; }
+		if (!plan.parent) { if (named.length) { delete plan.error; await followTickets(job, cwd); markPlanRead(); } plan.tasks = withNamed([]); return []; }
 		const ref = plan.parent;
 		try {
 			const shown = await showParent(job, ref, cwd);
@@ -693,7 +693,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			await followTickets(job, cwd);
 			plan.tasks = withNamed(planTasks(children, plan.parent));
 			delete plan.error;
-			planKnown();
+			markPlanRead();
 			return children;
 		} catch (error) {
 			if (isDeletedAutomaticParent(error, ref)) { forget(ref); return load(job, cwd); }
@@ -789,7 +789,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	async function replayLocal(job: Job, ctx: HostContext) {
 		if (!plan.local || !await probe(job, ctx.cwd)) return;
 		const local = plan.tasks.filter(t => !t.ticket);
-		if (!local.length) { delete plan.local; planKnown(); return; }
+		if (!local.length) { delete plan.local; markPlanRead(); return; }
 		plan = { tasks: [], workspace: plan.workspace };
 		try {
 			const phases = [...new Set(local.map(t => t.phase))].map(phase => ({ phase }));
@@ -944,7 +944,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	function setParent(binding: Binding) {
 		scope = "bound";
-		planKnown();
+		markPlanRead();
 		if (!binding.auto) settlement.dropAutoParent(binding.parent);
 		if (plan.parent === binding.parent && plan.workspace === binding.workspace && plan.auto === binding.auto && plan.label === binding.label) return;
 		if (plan.parent !== binding.parent) aliases.clear();
@@ -1484,7 +1484,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const previous = attentionSession;
 		if (options.attentionHarness && id && previous?.id !== id) {
 			if (previous) await attention(job, "end", previous);
-			const current: NonNullable<typeof attentionSession> = attentionSession = { id, cwd: plan.workspace, ref: explicit && plan.parent, hostCwd: path.resolve(ctx.cwd), hostRef: explicit, attended: new Map(), starting: 1 };
+			const current: NonNullable<typeof attentionSession> = attentionSession = { id, cwd: plan.workspace, ref: explicit && plan.parent, hostCwd: path.resolve(ctx.cwd), hostRef: explicit, attended: new Map(), starting: new Map() };
+			// Both refs this step may start stay marked until its carry-over below is done.
+			const marked = [current.ref, plan.parent].filter((ref): ref is string => !!ref);
+			for (const ref of marked) startingRef(current, ref, 1);
 			await attention(job, "start", current);
 			// Refs the previous session holds under this session's own attention session (a switch back after a failed fork start) are this session's again.
 			if (previous) for (const [ref, held] of previous.attended) {
@@ -1502,7 +1505,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (held) for (const carriedId of carried.sessions) held.sessions.add(carriedId); else current.attended.set(plan.parent, carried);
 				previous.attended.delete(plan.parent);
 			}
-			current.starting--;
+			for (const ref of marked) startingRef(current, ref, -1);
 			if (previous) await endAttended(job, previous);
 		}
 		await moveMarks(job, ending, undefined);
@@ -2478,7 +2481,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// to end them under: this session's, and every earlier one that may still hold the ref because a start for a restored parent may not have applied.
 	// Each stays until the session ends or switches: Kata's end flags a ticket still on `ok`, and does nothing to a closed one.
 	type Attended = Map<string, { cwd: string; sessions: Set<string> }>;
-	let attentionSession: { id: string; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: number } | undefined;
+	let attentionSession: { id: string; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number> } | undefined;
+	// A ref's attention start that has not finished: a shutdown leaves its end to the queue, behind that start, and ends every other ref at once.
+	const startingRef = (session: NonNullable<typeof attentionSession>, ref: string, by: 1 | -1) => {
+		const count = (session.starting.get(ref) ?? 0) + by;
+		if (count > 0) session.starting.set(ref, count); else session.starting.delete(ref);
+	};
 	const logSkip = (error: unknown) => debug(`Kata attention skipped: ${(error as Error).message}`);
 	const attentionLauncher = `omp-${platform.pid}-${performance.timeOrigin}`;
 	const attentionEnv = () => ({ KATA_SESSION_ID: attentionLauncher });
@@ -2492,12 +2500,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		await Promise.all([...session.attended].flatMap(([ref, { cwd, sessions }]) => [...sessions].map(id => attentionHook(job, "end", id, ref, cwd).catch(logSkip))));
 		session.attended.clear();
 	}
+	// Spawns the end of every ref whose start has finished, this session's own ref included, and forgets it; a ref still starting is left for the end the queue runs.
 	function detachAttention(session: NonNullable<typeof attentionSession>) {
 		const end = (id: string, ref: string, cwd: string, guard?: OwnerGuard) => host.detached!(options.executable, kata.argv(attentionArgs("end", id, ref), cwd), { cwd, env: attentionEnv(), guard });
-		if (session.ref && session.guard) end(session.id, session.ref, session.cwd, session.guard);
-		for (const [ref, held] of session.attended) for (const id of held.sessions) end(id, ref, held.cwd);
-		session.attended.clear();
-		if (session.marker && platform.env.get("KATA_ATTENTION_HOST") === session.marker) platform.env.set("KATA_ATTENTION_HOST", undefined);
+		const ownStarting = !!session.ref && session.starting.has(session.ref);
+		if (session.ref && session.guard && !ownStarting) { end(session.id, session.ref, session.cwd, session.guard); session.guard = undefined; }
+		for (const [ref, held] of session.attended) {
+			if (session.starting.has(ref)) continue;
+			for (const id of held.sessions) end(id, ref, held.cwd);
+			session.attended.delete(ref);
+		}
+		if (!ownStarting && session.marker && platform.env.get("KATA_ATTENTION_HOST") === session.marker) platform.env.set("KATA_ATTENTION_HOST", undefined);
 	}
 	// Starts attention for the plan's explicit parent; true when the start may not have applied: a failure, including a timeout after Kata wrote ok. Kata's start would reset any `stuck` or `needs-human`
 	// to ok, Kata's own session-ended flag included, so those issues are skipped; `kata meta set <ref> work.attention ok` clears the flag and
@@ -2505,12 +2518,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	async function startParentAttention(job: Job): Promise<boolean> {
 		const session = attentionSession, parent = plan.parent;
 		if (!session || !options.attentionHarness || configuredRef() || !parent || plan.auto) return false;
-		// Counted while it runs: a shutdown does not end this session's attention early over a start that has not finished.
-		session.starting++;
+		// Counted while it runs: a shutdown leaves this ref's end behind the start.
+		startingRef(session, parent, 1);
 		try {
 			const flag = (await owned(job, parent, plan.workspace)).metadata?.["work.attention"];
-			// The session ended or was replaced while Kata answered: its ends are spawned or running, and a start now would outlive them.
-			if (attentionSession !== session) return false;
 			if (flag === "stuck" || flag === "needs-human") return false;
 			// Recorded first: a start that times out after Kata wrote ok must still be ended.
 			const held = session.attended.get(parent) ?? { cwd: plan.workspace, sessions: new Set<string>() };
@@ -2520,7 +2531,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		} catch (err) {
 			logSkip(err);
 			return true;
-		} finally { session.starting--; }
+		} finally { startingRef(session, parent, -1); }
 	}
 	const adoptParent = async (job: Job, ref: string, ctx: HostContext, workspace?: string) => { await adopt(job, ref, ctx, workspace); await startParentAttention(job); };
 	async function attention(job: Job, mode: "start" | "end", session: NonNullable<typeof attentionSession>) {
@@ -2629,10 +2640,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// Left for the fork before the bounded work: pi starts the fork's instance once this shutdown returns or times out.
 		const forking = main(ctx) && closing.forking ? leaving() : undefined;
 		if (forking) forkSources.set(forking.session, forking);
-		// The detached ends of a session whose start finished go before the queue is entered: a slow job queued ahead (a turn end's drain) must not delay them past the host's shutdown cap.
-		// A start still running keeps its place: its end waits behind it, so the marker it publishes is the one that is withdrawn.
+		// The detached ends of every ref whose start finished go before the queue is entered: a slow job queued ahead (a turn end's drain) must not delay them past the host's shutdown cap.
+		// A ref whose start is still running keeps its place: its end waits behind it, so the marker it publishes is the one that is withdrawn.
 		const held = attentionSession;
-		if (held && !held.starting && host.detached) { attentionSession = undefined; detachAttention(held); }
+		if (held && host.detached) { detachAttention(held); if (!held.starting.size) attentionSession = undefined; }
 		await bounded((async () => {
 			await serial(async job => {
 				// A bind queued ahead of this shutdown may have started attention since.

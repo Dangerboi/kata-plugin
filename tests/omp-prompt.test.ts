@@ -197,6 +197,21 @@ test("a session that started while Kata was down sends the plan with refs once K
   } finally { await app.event("session_shutdown"); }
 });
 
+test("a session that started while Kata was down sends a plan of only ticket items once Kata is back and the model saves the list", async () => {
+  let down = true;
+  const ticket = await issue("Ticket only plan");
+  const app = host({ before: () => down ? daemonUnavailable() : undefined });
+  await app.event("session_start");
+  try {
+    expect((await prompt(app))?.message?.content ?? "").not.toContain("Current plan");
+    down = false;
+    await app.init([`v2test#${ticket}: Ticket only plan item`]);
+    const sent = await prompt(app);
+    expect(sent.message.content).toContain("Current plan (refs in parentheses)");
+    expect(sent.message.content).toContain(`v2test#${ticket}`);
+  } finally { await app.event("session_shutdown"); }
+});
+
 test("a per-prompt inbox read in a schema this plugin cannot read changes nothing, and the same requests in schema 1 reach the prompt", async () => {
   process.env.KATA_INBOX_USER = "v2-builder/schema-read";
   process.env.KATA_OMP_LIVE_INBOX = "0";

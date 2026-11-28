@@ -190,6 +190,24 @@ test("a ref whose attention start is still pending when shutdown begins is not l
   } finally { held.release(); await Promise.all([todo, stop]); }
 });
 
+test("shutdown ends a ref whose attention start finished while another ref's start is still pending", async () => {
+  delete process.env.KATA_REF;
+  const settled = await fresh(), starting = await fresh();
+  const held = holdKata(args => args[1] === "attention-native" && args[3] === "start" && args.includes(starting));
+  const app = host(held.before); await app.event("session_start");
+  await claimed(app, settled);
+  const claim = claimed(app, starting, false);
+  await held.entered;
+  const stop = app.event("session_shutdown");
+  try {
+    // The pending start keeps its own end behind it; the finished ref's end must not wait for it.
+    await eventually(async () => (await attention(settled)).state, "needs-human");
+    expect((await attention(starting)).state).not.toBe("needs-human");
+    held.release(); await Promise.all([claim, stop]);
+    await eventually(async () => (await attention(starting)).state, "needs-human");
+  } finally { held.release(); await Promise.all([claim, stop]); }
+});
+
 test("a claimed ticket closed before shutdown stays closed and is not flagged", async () => {
   delete process.env.KATA_REF;
   const ref = await fresh(); const app = host(); await app.event("session_start");

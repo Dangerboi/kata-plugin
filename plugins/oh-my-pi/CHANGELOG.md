@@ -21,6 +21,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - Quitting omp flags the session's attended issues `needs-human` even when closes and hand backs outlast omp's 2 s shutdown budget. Thanks to @salmonumbrella ([#110](https://github.com/Dangerboi/kata-plugin/pull/110)).
   - The attention ends now run as detached processes before that work.
   - The `KATA_REF` issue's end still checks its owner and teammate first, outside the budget, and ends nothing if they changed or the check fails.
+  - An issue whose attention start is still running keeps its end behind that start; every other issue's end goes at once.
 - `/kata inbox` shows the trusted inbox as the next prompt would carry it, as a reply only the person sees. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
   - It delivers nothing and changes no prompt. It answers in the main session only.
 
@@ -39,6 +40,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - The inbox and the current plan go out as a hidden `kata-prompt` message, only when they changed since the last one on the current branch; the system prompt keeps the contract, delegate assignment and todo rules.
   - Each copy says it replaces earlier ones; an inbox or plan that was sent and is now empty gets one notice that it was cleared.
   - After a compaction or `/clear` the inbox and plan are sent again.
+  - A session that started while Kata was down sends a plan made only of ticket items once the model saves it.
 
 #### Delegates
 
