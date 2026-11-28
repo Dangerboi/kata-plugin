@@ -376,5 +376,11 @@ test("a commit in a folder reached by a cd inside a chained brace group stays in
 });
 
 test("a cd after a brace group in an && chain does not move the commit once the list ends", async () => {
-  expect(await check("bash", { command: `cd /w/sub && { make; } && cd /tmp/x; git commit -m 'fix demo#ab3d'`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `cd /work/sub && { make; } && cd /tmp/x; git commit -m 'fix demo#ab3d'`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+});
+
+test("a backgrounded piped group, or a || after a conditional cd, does not move the commit", async () => {
+  const msg = `-m 'fix demo#ab3d'`;
+  expect(await check("bash", { command: `cd /tmp/x && make | { cat; } & git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `make && cd /tmp/x && make || git commit ${msg}`, cwd: "/work" })).toEqual(["demo#ab3d"]);
 });
