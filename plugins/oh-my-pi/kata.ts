@@ -471,6 +471,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				await core.delegate(record.id).todo.mirror(ctx, event.details.phases);
 			}
 		}
+		// The main session gets its requests from the host (live aside, or tern-kata's own delivery), so only a delegate checks here.
+		if (main(ctx) || event.toolName === "task" || event.parentToolCallId) return;
+		const notice = core.tools.inbox(ctx);
+		if (notice) return { content: [...event.content, { type: "text", text: notice }] };
 	});
 	// omp's own todo tracker does the reminding; the mirror keeps Kata in step with it.
 	pi.on("session_stop", async (event: any, ctx: any) => {
