@@ -224,7 +224,7 @@ SCENARIOS.push({
 	},
 });
 // The child runs the commands its assignment hands it, through the `shell` tool: plain `kata` stands for the quoted executable.
-const ASSIGNED = /YOU must comment on your issue[^:]*: ('kata' --workspace .*? --teammate '[^']*') comment ('[^']*') --body /;
+const ASSIGNED = /YOU must comment on your issue[^:]*: ('kata' --workspace .*? --teammate '[^']*') comment ('[^']*') --body-stdin /;
 const assigned = (ctx: { system: string }) => {
 	const m = ASSIGNED.exec(ctx.system);
 	return { prefix: m ? m[1].replace(/^'kata'/, "kata") : "kata", ref: m?.[2] ?? "''" };
@@ -243,8 +243,8 @@ SCENARIOS.push({
 			...afterChildEnds("waiting for the close", () => resendPlan),
 		],
 		"[smoke:dc-child]": [
-			ctx => [{ tool: "shell", args: { command: `${assigned(ctx).prefix} --as someone comment ${assigned(ctx).ref} --body 'DC-AS impersonated'`, description: "Comment as someone else" } }],
-			ctx => [{ tool: "shell", args: { command: `${assigned(ctx).prefix} comment ${assigned(ctx).ref} --body 'DC-REPORT parser built and tested.'`, description: "Comment on the issue" } }],
+			ctx => [{ tool: "shell", args: { command: `${assigned(ctx).prefix} --as someone comment ${assigned(ctx).ref} --body-stdin <<'EOF'\nDC-AS impersonated\nEOF`, description: "Comment as someone else" } }],
+			ctx => [{ tool: "shell", args: { command: `${assigned(ctx).prefix} comment ${assigned(ctx).ref} --body-stdin <<'EOF'\nDC-REPORT parser built and tested.\nEOF`, description: "Comment on the issue" } }],
 			ctx => [{ tool: "shell", args: { command: `${assigned(ctx).prefix} close ${assigned(ctx).ref} --done --message '${DC_MESSAGE}' --evidence 'test:bun test parser'`, description: "Close the issue" } }],
 			["DC-DONE parser built and closed."],
 		],
