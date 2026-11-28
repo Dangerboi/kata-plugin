@@ -26,12 +26,12 @@ export function install(seam: Seam): void {
 		if (event.tool !== "shell") return;
 		const role = await seam.roleOf(event.sessionID);
 		if (role.kind !== "lead") return;
-		// The shell tool reports a command that ran and failed as a completed call whose `output.exitCode` is not 0. A call a signal or the timeout ended has `exitCode: null` and metadata `signal`, `timeout` or `killed`, and its output is partial.
+		// The shell tool reports a command that ran and failed as a completed call whose `output.exitCode` is not 0. A call a signal or the timeout ended has `exitCode: null` and metadata `signal`, `timeout` or `killed`, and its output is partial. A call that threw reaches this hook with an `error` and no `result`, so there is no output to learn from.
 		const result = typeof event.result === "string" ? undefined : event.result;
 		const exitCode = result?.output?.exitCode;
 		const meta = result?.metadata;
 		const stopped = !!meta && (meta.signal != null || !!meta.killed || !!meta.timeout);
-		const failed = event.status === "error" || stopped || (typeof exitCode === "number" && exitCode !== 0);
+		const failed = stopped || (typeof exitCode === "number" && exitCode !== 0);
 		await role.lead.learn(event.input, typeof event.result === "string" ? event.result : event.result?.content, failed);
 	});
 
