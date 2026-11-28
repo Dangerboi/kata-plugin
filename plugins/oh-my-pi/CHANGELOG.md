@@ -101,8 +101,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - The plugin leaves a claim due within 15 s to lapse, so the `assign` that drops the TTL has time to land. That holds while the daemon clock is no more than 15 s ahead of the host.
   - A parent left to lapse is recovered by the agent's own `kata claim` of it.
   - Before it drops a TTL, the plugin reads the issue again and leaves the claim alone if someone else now owns the issue.
-  - If it is dropping the TTL to change an item's status or to assign a delegate, it also writes nothing when the issue's status or metadata changed since it read the issue for that step.
-  - A change that lands after that last read makes the plugin stop after its own write.
+  - If it is dropping the TTL to change an item's status or to assign a delegate, it also writes nothing to that issue when its status or metadata changed since it read the issue for that step.
+  - A change that lands after that last read is caught only after the plugin's own write, and that step stops there.
   - When a delegate exits having done nothing, its rollback gives the lead's claim the time left to its old deadline, at least 1 minute and at most 24 hours, if the lead still owns the issue and the claim is untimed.
   - A renewal made during the delegate's run, or while it was being assigned, becomes that deadline.
   - A `kata claim --ttl` the agent runs on the plan parent (the `KATA_REF` one too) or on a ticket in the plan loses its TTL again.
