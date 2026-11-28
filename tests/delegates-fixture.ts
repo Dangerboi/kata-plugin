@@ -11,9 +11,11 @@ import { daemonUnavailable, siblingThrottle } from "./kata-errors";
  * The delegate lifecycle through the core's delegate events, against real Kata in a throwaway store.
  * Call it once at the top of a test file; it registers that file's hooks, so every file gets its own store.
  */
+const PROJECT = "delegates-test";
+
 export function delegatesFixture() {
   const LEAD = "lead-mate";
-  const { binary, cwd, run, kata, show, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf } = realKata({ prefix: "delegates", author: "lead-actor", project: "delegates-test", process: { KATA_TEAMMATE: LEAD } });
+  const { binary, cwd, run, kata, show, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf } = realKata({ prefix: "delegates", author: "lead-actor", project: PROJECT, process: { KATA_TEAMMATE: LEAD } });
   const labels = (view: any) => (view.labels ?? []).map((l: any) => l.label);
   // Faults a test sets for its own duration: `failing`, `throttled` and `unreachable` pick the Kata calls to refuse, and `holding` pauses one.
   const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown> } = {};
@@ -71,7 +73,6 @@ export function delegatesFixture() {
   beforeEach(() => { fault.failing = fault.throttled = fault.unreachable = fault.holding = undefined; });
 
   const taskOf = async (parent: string, title: string) => (await show(parent)).children.find((c: any) => c.title === title);
-  const PROJECT = "delegates-test";
   const qref = (issue: { short_id: string }) => `${PROJECT}#${issue.short_id}`;
   const refOf = async (parent: string, title: string) => qref(await taskOf(parent, title));
   // A ticket outside any plan, qualified.
