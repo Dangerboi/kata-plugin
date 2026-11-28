@@ -27,6 +27,8 @@ export function proofProblem(change: { message?: string; evidence?: string[] }):
 }
 // The longest issue title the plugin writes (automatic parents, missions).
 export const TITLE_MAX = 120;
+// The `work.attention` values Kata 0.24 accepts on a write; an older Kata stored any string.
+export const ATTENTION: readonly string[] = ["ok", "needs-human", "stuck"];
 
 // An issue as `kata show --json` prints it, and each of its children; only the fields the plugin reads.
 // `qualified_id` is printed on children, not on the shown issue itself. Labels are strings (Kata 0.21); the object form is older output.
