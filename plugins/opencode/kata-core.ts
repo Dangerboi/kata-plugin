@@ -2196,7 +2196,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// an expired one, since no attention start follows. Any other plan parent is adopted below.
 				if (inPlan || configuredRef()) {
 					if (claiming && (inPlan || configuredParent)) {
-						await keepClaim(job, target, workspace, await owned(job, target, workspace), true);
+						await dropExpiry(job, target, workspace);
+						await recoverClaim(job, target, workspace, await owned(job, target, workspace));
 					}
 					return;
 				}

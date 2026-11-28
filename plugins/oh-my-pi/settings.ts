@@ -28,7 +28,9 @@ export async function loadPluginSettings(cwd: string, debug: (error: unknown) =>
 		return value && typeof value === "object" && !Array.isArray(value) ? value as StoredSettings : {};
 	} catch (error) { debug(error); return {}; }
 }
-export function resolveSettings(stored: StoredSettings, env: Record<string, string | undefined> = process.env) {
+export function resolveSettings(settings: StoredSettings, env: Record<string, string | undefined> = process.env) {
+	// The stored values are read once; the environment stays live.
+	const stored = { ...settings };
 	return {
 		get liveInbox() { return [env[KEYS.liveInbox.env], stored.liveInbox].map(switchValue).find(value => value !== undefined) ?? KEYS.liveInbox.default; },
 		env: (name: string): string | undefined => {
