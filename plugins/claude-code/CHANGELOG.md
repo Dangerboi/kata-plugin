@@ -32,6 +32,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A 0.23 `kata` refuses a 0.24 daemon. Remove stale `kata` binaries from your `PATH`, and update a `kataExecutable` that points at an old copy.
   - Restart the Kata daemon after upgrading.
 
+#### Plans
+
+- The `todo` tool's description, the `evidence` parameter, the refusal for a `done` without proof and a delegate's assignment say `pr:<url>` is evidence only for a merged PR.
+  - For an open PR the agent keeps the task open (or blocks it) and runs `kata meta set <ref> work.pr_url <url>` itself; the bookkeeping rule no longer reads as forbidding that write.
+
 #### Delegates
 
 - The `todo` tool's description tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for delegates to claim. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).

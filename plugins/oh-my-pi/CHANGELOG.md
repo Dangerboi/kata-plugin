@@ -43,6 +43,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
+- The todo rules in omp's system prompt and a delegate's assignment say `pr:<url>` is evidence only for a merged PR.
+  - For an open PR the agent leaves the task and its issue open and runs `kata meta set <ref> work.pr_url <url>` itself.
 - Inbox and plan updates no longer change the system prompt, so they no longer make omp's prompt cache miss for the whole conversation. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
   - The inbox and the current plan go out as a hidden `kata-prompt` message, only when they changed since the last one on the current branch; the system prompt keeps the contract, delegate assignment and todo rules.
   - Each copy says it replaces earlier ones; an inbox or plan that was sent and is now empty gets one notice that it was cleared.

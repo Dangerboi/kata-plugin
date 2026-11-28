@@ -13,6 +13,11 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - A 0.23 `kata` refuses a 0.24 daemon. Remove stale `kata` binaries from your `PATH`, and update an `executable` setting (or `KATA_OPENCODE_EXECUTABLE`) that points at an old copy.
   - Restart the Kata daemon after upgrading.
 
+#### Plans
+
+- The `todowrite` description, its `evidence` field and a delegate's assignment say `pr:<url>` is evidence only for a merged PR.
+  - For an open PR the agent keeps the item `in_progress` with a `blocker` and runs `kata meta set <ref> work.pr_url <url>` itself; the bookkeeping rule no longer reads as forbidding that write.
+
 #### Delegates
 
 - The `todowrite` tool's description tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for delegates to claim. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).
