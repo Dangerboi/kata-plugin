@@ -24,7 +24,7 @@ test("/kata status prints one label-value line each", () => {
 		"refs       kp#12, kp#14",
 		"contract   1834 bytes",
 		"requests   2 trusted · 1 request from another actor not shown",
-		"settings   executable=kata · ref guard on · live inbox off · debug off",
+		"settings   executable=kata · ref guard on · live inbox off · debug off · contract source built-in",
 	].join("\n"));
 });
 
@@ -39,7 +39,15 @@ test("/kata status names each missing piece", () => {
 	expect(lines(view({ inbox: { address: "alice/lead", delivery: "failed" } }))).toMatchObject({ inbox: "alice/lead · last read failed", requests: "read failed" });
 	expect(lines(view({ contract: "off" })).contract).toBe("off — kata agent-hook supplies it");
 	expect(lines(view({ inbox: { address: "alice/lead", delivery: "kata" }, counts: undefined }))).toMatchObject({ inbox: "alice/lead · kata supplies it", requests: "Kata supplies the inbox, without this plugin's actor filter" });
-	expect(lines(view({ settings: { executable: "/opt/kata", refGuard: false, liveInbox: true, debug: true } })).settings).toBe("executable=/opt/kata · ref guard off · live inbox on · debug on");
+	expect(lines(view({ settings: { executable: "/opt/kata", refGuard: false, liveInbox: true, debug: true } })).settings).toBe("executable=/opt/kata · ref guard off · live inbox on · debug on · contract source built-in");
+});
+
+test("/kata status names the contract's source, its failure reason and the configured source setting", () => {
+	const lines = (v: SessionView) => Object.fromEntries(statusText(v).split("\n").map(l => [l.slice(0, 11).trim(), l.slice(11)]));
+	const source = { executable: "kata", refGuard: true, liveInbox: false, debug: false, contractSource: "docs/contract.md" };
+	expect(lines(view({ contractSource: "docs/contract.md", settings: source }))).toMatchObject({ contract: "1834 bytes from docs/contract.md", settings: "executable=kata · ref guard on · live inbox off · debug off · contract source docs/contract.md" });
+	expect(lines(view({ contract: "not-fetched", contractError: "kata agent-contract-hook failed: boom" })).contract).toBe("unavailable — kata agent-contract-hook failed: boom");
+	expect(lines(view({ contract: "not-fetched", contractError: "prompt source must be a text file", contractSource: "docs/contract.md", settings: source })).contract).toBe("unavailable from docs/contract.md — prompt source must be a text file");
 });
 
 test("/kata inbox labels the trusted lines for the person and counts the rest", () => {
@@ -146,4 +154,20 @@ test("a sub-agent omp context gets no /kata answer", async () => {
 	await app.event("before_agent_start", { systemPrompt: ["base"] });
 	await app.command("status");
 	expect(app.notes()).toEqual(["/kata answers in the main session only."]);
+});
+
+test("omp /kata status shows a failed contract fetch's reason and the custom source it was read from", async () => {
+	process.env.KATA_CONTRACT_SOURCE = "missing-folder-source";
+	const sid = `kcmd-${unique()}`;
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), before: (args: string[]) => args[0] === "agent-contract-hook" ? { code: 1, stdout: "", stderr: "hook broke" } : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`,
+		afterEvent: () => { for (const key of TRANSCRIPT_ENV) delete process.env[key]; } });
+	apps.push(app);
+	try {
+		await app.event("session_start");
+		await app.contractReady;
+		await app.commands.get("kata").handler("", app.ctx);
+		const status = app.notices.filter((n: any[]) => n[1] === "info").map((n: any[]) => String(n[0])).at(-1)!;
+		expect(status).toContain("contract   unavailable from missing-folder-source — hook broke");
+		expect(status).toContain("contract source missing-folder-source");
+	} finally { delete process.env.KATA_CONTRACT_SOURCE; }
 });

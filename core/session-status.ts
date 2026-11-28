@@ -33,7 +33,10 @@ export function statusText(view: SessionView): string {
 		: !counts ? "not read yet"
 		: !counts.trusted && !counts.foreign ? "none"
 		: [`${counts.trusted} trusted`, ...counts.foreign ? [others(counts.foreign)] : []].join(" · ");
-	const contract = view.contract === "off" ? "off — kata agent-hook supplies it" : view.contract === "not-fetched" ? "not fetched yet" : `${view.contract} bytes`;
+	const from = view.contractSource ? ` from ${view.contractSource}` : "";
+	const contract = view.contract === "off" ? "off — kata agent-hook supplies it"
+		: view.contract === "not-fetched" ? view.contractError ? `unavailable${from} — ${firstLine(view.contractError)}` : "not fetched yet"
+		: `${view.contract} bytes${from}`;
 	const on = (flag: boolean) => flag ? "on" : "off";
 	const s = view.settings;
 	const rows: [string, string][] = [
@@ -44,7 +47,7 @@ export function statusText(view: SessionView): string {
 		["refs", view.refs.length ? view.refs.join(", ") : "none"],
 		["contract", contract],
 		["requests", requests],
-		["settings", `executable=${s.executable} · ref guard ${on(s.refGuard)} · live inbox ${on(s.liveInbox)} · debug ${on(s.debug)}`],
+		["settings", `executable=${s.executable} · ref guard ${on(s.refGuard)} · live inbox ${on(s.liveInbox)} · debug ${on(s.debug)} · contract source ${s.contractSource ?? "built-in"}`],
 	];
 	return rows.map(([label, value]) => `${label.padEnd(11)}${value}`).join("\n");
 }
