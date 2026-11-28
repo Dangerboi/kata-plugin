@@ -13,7 +13,6 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { ownComment } from "../core/delegates";
 import {
 	cleanEnv,
@@ -24,6 +23,7 @@ import {
 	closingTeammate,
 	eventsOf,
 	kataProject,
+	labelled,
 	lastLines,
 	option,
 	report,
@@ -32,6 +32,7 @@ import {
 	scratchRoot,
 	teardown,
 	verdict,
+	waitFor,
 	type Check,
 	type Issue
 } from "./smoke-lib";
@@ -118,7 +119,7 @@ function checks(issues: Issue[], exit: { code: number | null; output: string }):
 		},
 		{
 			name: "no task was handed back for review",
-			ok: tasks.every(i => !i.events.some(e => JSON.stringify(e.payload).includes("needs-review"))),
+			ok: !tasks.some(labelled),
 			detail: JSON.stringify(tasks.map(i => [i.ref, i.events.map(e => e.type)]))
 		},
 		{
@@ -160,12 +161,9 @@ try {
 	];
 	console.log(`\n# claude -p (live, ${model}) in ${work}`);
 	const exit = await runToEnd("claude", args, { env, cwd: work, timeout: TIMEOUT_MS });
-	let issues = await project.issues().catch(() => [] as Issue[]);
+	let issues: Issue[] = [];
 	// The parent closes while the session ends; give a slow Kata a moment before judging.
-	for (let waited = 0; waited < 10_000 && !issues.some(i => i.metadata["claude.auto_parent"] === true && i.status === "closed"); waited += 500) {
-		await sleep(500);
-		issues = await project.issues().catch(() => issues);
-	}
+	await waitFor(async () => (issues = await project.issues()).some(i => i.metadata["claude.auto_parent"] === true && i.status === "closed"), 10_000, 500);
 	await reportChecks(() => checks(issues, exit));
 	if (verdict() !== 0) {
 		console.log("\nStore at the end of the run:");

@@ -1,10 +1,9 @@
-// What the smoke runners share: the command line, a clean environment, a throwaway root, a Kata project per scenario,
-// child processes that never outlive the run, and the check report. The scenario files import it too, and omp loads
-// those inside its own process (through the provider extension), so importing this module does nothing by itself.
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+// omp loads the scenario file, and so this module, inside its own process: nothing here may read argv or install a handler at load.
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { SCRUBBED_ENV } from "./scrubbed-env";
 
 export type Issue = {
@@ -15,16 +14,11 @@ export type Issue = {
 };
 export type Check = { name: string; ok: boolean; detail?: string };
 
-// ---- Assertion helpers over an issue ----
-/** The events of `type` of an issue, in order. */
 export const eventsOf = (i: Issue | undefined, type: string) => i?.events.filter(e => e.type === type) ?? [];
-/** How many times an issue was closed. */
 export const closeCount = (i?: Issue) => eventsOf(i, "issue.closed").length;
-/** The bodies of the comments on an issue. */
 export const commentsOn = (i?: Issue) => eventsOf(i, "issue.commented").map(e => String(e.payload?.body ?? ""));
 /** Whether a label event added `needs-review` to an issue. */
 export const labelled = (i?: Issue) => !!i?.events.some(e => /label/.test(e.type) && JSON.stringify(e.payload).includes("needs-review"));
-/** The first `issue.closed` event of an issue. */
 export const closeEvent = (i?: Issue) => eventsOf(i, "issue.closed")[0]?.payload;
 /** Evidence recorded by the first close. */
 export const closeEvidence = (i?: Issue): { type?: string; command?: string }[] => closeEvent(i)?.evidence ?? [];
@@ -41,17 +35,9 @@ export const closingTeammate = (i?: Issue) => {
 /** Transcript (agent, session_id) recorded by the first close. */
 export const closeTranscript = (i?: Issue): { agent?: string; session_id?: string } | undefined => closeEvent(i)?.transcript;
 
-/** The records of a JSONL file the smoke run writes; none while it does not exist yet. */
-export function linesIn<T>(file: string | undefined): T[] {
-	return file && existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
-}
-
 // ---- Command line ----
-const argv = process.argv.slice(2);
-export const flag = (name: string) => argv.includes(name);
-/** The value that follows `name`. */
-export const option = (name: string) => flag(name) ? argv[argv.indexOf(name) + 1] : undefined;
-export const verbose = flag("--verbose");
+export const flag = (name: string) => process.argv.includes(name);
+export const option = (name: string) => flag(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined;
 /** The scenarios `--scenario <name>` picks, all of them without it. An unknown name ends the process; `own` names the scenarios the caller runs outside `all`. */
 export function pickScenarios<S extends { name: string }>(all: S[], own: string[] = []): S[] {
 	const picked = option("--scenario");
@@ -69,9 +55,11 @@ export const cleanEnv = (also?: RegExp): NodeJS.ProcessEnv => Object.fromEntries
 	.filter(([key]) => key !== "KATA_HOME" && !SCRUBBED_ENV.includes(key) && !also?.test(key)));
 
 const cleanups: (() => void)[] = [];
-/** Undoes everything still registered, newest first. */
+/** Undoes everything still registered, newest first; a failed undo does not skip the rest and is reported at the end. */
 export function teardown() {
-	for (let undo = cleanups.pop(); undo; undo = cleanups.pop()) { try { undo(); } catch {} }
+	const errors: unknown[] = [];
+	for (let undo = cleanups.pop(); undo; undo = cleanups.pop()) { try { undo(); } catch (error) { errors.push(error); } }
+	for (const error of errors) console.error(`teardown: ${error}`);
 }
 /** Registers `undo` for the teardown. The returned function runs it now instead, once. */
 export function defer(undo: () => void): () => void {
@@ -91,6 +79,21 @@ export function scratchRoot(prefix: string): string {
 	return root;
 }
 
+/** HOME and the XDG directories of a run, all under `dir`. */
+export const syntheticHome = (dir: string) => ({
+	HOME: dir,
+	XDG_CONFIG_HOME: path.join(dir, "config"), XDG_DATA_HOME: path.join(dir, "data"), XDG_CACHE_HOME: path.join(dir, "cache"), XDG_STATE_HOME: path.join(dir, "state"),
+});
+
+/** Polls `condition` every `step` ms until it holds or `ms` passed; whether it holds. */
+export async function waitFor(condition: () => boolean | Promise<boolean>, ms: number, step = 100): Promise<boolean> {
+	for (const end = Date.now() + ms; !(await condition());) {
+		if (Date.now() >= end) return false;
+		await sleep(step);
+	}
+	return true;
+}
+
 // ---- Kata ----
 type Listed = { uid: string; short_id: string; title: string; status: string; owner?: string; metadata?: Record<string, unknown> };
 type Logged = { issue_uid: string; type: string; payload: unknown };
@@ -102,21 +105,16 @@ export function kataProject(env: NodeJS.ProcessEnv, cwd: string, name: string) {
 		return out.stdout;
 	};
 	return {
-		/** Runs kata from outside the host and returns its stdout; a failed call throws. */
 		kata,
-		/** Makes the folder a Git folder holding the project. */
 		init() {
 			spawnSync("git", ["init", "-q", "."], { cwd });
 			kata(["init", "--project", name]);
 		},
-		/** Creates an issue and returns its short id. */
 		create: (title: string): string => JSON.parse(kata(["create", title, "--force-new", "--json"])).issue.short_id,
-		/** Short ids of the children of an issue. */
 		children(ref: string): string[] {
 			const children: Listed[] = JSON.parse(kata(["show", ref, "--json"])).children ?? [];
 			return children.map(c => c.short_id);
 		},
-		/** Every issue in the project, each with its events. */
 		async issues(): Promise<Issue[]> {
 			const listed: Listed[] = JSON.parse(kata(["list", "--status", "all", "--limit", "0", "--json"])).issues;
 			const events: Logged[] = JSON.parse(kata(["events", "--project", name, "--after", "0", "--limit", "10000", "--json"])).events;
@@ -125,7 +123,6 @@ export function kataProject(env: NodeJS.ProcessEnv, cwd: string, name: string) {
 				events: events.filter(e => e.issue_uid === i.uid).map(e => ({ type: e.type, payload: e.payload })),
 			}));
 		},
-		/** Stops the daemon now rather than at the teardown. */
 		stopDaemon: defer(() => void spawnSync("kata", ["daemon", "stop"], { env, cwd, stdio: "ignore", timeout: 15_000 })),
 	};
 }
@@ -133,25 +130,30 @@ export function kataProject(env: NodeJS.ProcessEnv, cwd: string, name: string) {
 // ---- Child processes ----
 /** The last lines of a child's output, for the detail of a failed check. */
 export const lastLines = (output: string, count = 20) => output.trim().split("\n").slice(-count).join("\n");
+export type Child = { proc: ChildProcess; closed: Promise<number | null>; output: { text: string } };
 /**
- * Runs a command to its end and returns its exit code with its stdout and stderr as one text, printed under --verbose.
- * The command is killed after `timeout` ms, and by a teardown that comes first.
+ * Starts a child that never outlives the run: the teardown kills it, and so does `timeout` ms. Its stdout and stderr go
+ * to `output` (shared across restarts when given); `onStdout` sees each stdout chunk.
  */
-export async function runToEnd(file: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd: string; timeout: number }): Promise<{ code: number | null; output: string }> {
-	const child = spawn(file, args, { env: options.env, cwd: options.cwd, stdio: ["ignore", "pipe", "pipe"] });
-	let output = "";
-	child.stdout.on("data", d => output += d);
-	child.stderr.on("data", d => output += d);
+export function startChild(file: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd: string; timeout?: number; stdin?: boolean; output?: { text: string }; onStdout?(chunk: string): void }): Child {
+	const output = options.output ?? { text: "" };
+	const proc = spawn(file, args, { env: options.env, cwd: options.cwd, stdio: [options.stdin ? "pipe" : "ignore", "pipe", "pipe"] });
+	proc.stdout!.on("data", d => { output.text += d; options.onStdout?.(String(d)); });
+	proc.stderr!.on("data", d => output.text += d);
 	// A command that cannot start reports an error and then closes. Unheard, the error would end the run before its teardown.
-	child.on("error", error => output += `${error}\n`);
-	const kill = () => void child.kill("SIGKILL");
-	const settled = defer(kill);
-	const timer = setTimeout(kill, options.timeout);
-	const code = await new Promise<number | null>(resolve => child.on("close", resolve));
-	clearTimeout(timer);
-	settled();
-	if (verbose) console.log(output);
-	return { code, output };
+	proc.on("error", error => output.text += `${error}\n`);
+	const kill = () => void proc.kill("SIGKILL");
+	const release = defer(kill);
+	const timer = options.timeout ? setTimeout(kill, options.timeout) : undefined;
+	const closed = new Promise<number | null>(resolve => proc.on("close", code => { clearTimeout(timer); release(); resolve(code); }));
+	return { proc, closed, output };
+}
+/** Runs a command to its end and returns its exit code with its stdout and stderr as one text, printed under --verbose. */
+export async function runToEnd(file: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd: string; timeout: number }): Promise<{ code: number | null; output: string }> {
+	const child = startChild(file, args, options);
+	const code = await child.closed;
+	if (flag("--verbose")) console.log(child.output.text);
+	return { code, output: child.output.text };
 }
 
 // ---- Report ----
@@ -160,11 +162,11 @@ export function report(name: string, ok: boolean, detail?: string) {
 	if (!ok) failures++;
 	console.log(`${ok ? "PASS" : "FAIL"} ${name}${!ok && detail ? ` (${detail})` : ""}`);
 }
-/** Reports the checks `run` returns; a `run` that throws is one failed check. */
-export async function reportChecks(run: () => Check[] | Promise<Check[]>) {
+/** Reports the checks `run` returns; a `run` that throws is one failed check named `name`. */
+export async function reportChecks(run: () => Check[] | Promise<Check[]>, name = "store readable") {
 	let checks: Check[];
 	try { checks = await run(); }
-	catch (error) { checks = [{ name: "store readable", ok: false, detail: String(error) }]; }
+	catch (error) { checks = [{ name, ok: false, detail: String(error) }]; }
 	for (const check of checks) report(check.name, check.ok, check.detail);
 }
 /** Prints the run's verdict and returns its exit code. */

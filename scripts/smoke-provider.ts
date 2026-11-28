@@ -16,17 +16,18 @@ type Answer = Exclude<SmokeBlock, { hang: true }>;
 /**
  * The agent a model request belongs to and its next turn. The agent is the longest script marker its first user message
  * contains. Its next turn is the one after the assistant messages already in the request, so a provider keeps no state
- * per conversation.
+ * per conversation. A script's last turn repeats, for the wake-ups a host sends after the script is done.
  */
 export function pickTurn<C extends SmokeContext>(scripts: Record<string, SmokeTurn<C>[]>, messages: { role: string; text: string }[]) {
   const first = messages.find(m => m.role === "user")?.text ?? "";
   const marker: string | undefined = Object.keys(scripts).filter(key => first.includes(key)).sort((a, b) => b.length - a.length)[0];
   const index = messages.filter(m => m.role === "assistant").length;
-  const turn = marker === undefined ? undefined : scripts[marker][index];
+  const script = marker === undefined ? undefined : scripts[marker];
+  const turn = script?.[Math.min(index, script.length - 1)];
   return {
     /** The marker that identified the agent; "" for an unscripted agent. */
     agent: marker ?? "",
-    blocks: (ctx: C): SmokeBlock[] => typeof turn === "function" ? turn(ctx) : turn ?? [`(smoke script has no turn ${index} for ${marker ?? "this agent"})`],
+    blocks: (ctx: C): SmokeBlock[] => typeof turn === "function" ? turn(ctx) : turn ?? [`(smoke script has no turn for ${marker ?? "this agent"})`],
   };
 }
 
@@ -36,18 +37,18 @@ export function answerOf(blocks: SmokeBlock[]): Answer[] | undefined {
   return answer.length < blocks.length ? undefined : answer;
 }
 
-export function registerSmokeProvider(pi: any, Stream: new () => any, turn: (context: any) => SmokeBlock[], provider = PROVIDER, model = MODEL) {
+export function registerSmokeProvider(pi: any, Stream: new () => any, turn: (context: any) => SmokeBlock[], provider: string, model: string) {
   let counter = 0;
   pi.registerProvider(provider, {
     baseUrl: "https://scripted.invalid/", apiKey: "unused", api: "kata-smoke-api",
-    streamSimple(model: any, context: any) {
+    streamSimple(info: any, context: any) {
       const stream = new Stream(), answer = answerOf(turn(context));
       if (!answer) return stream;
       const content = answer.map(block => typeof block === "string" ? { type: "text" as const, text: block }
         : { type: "toolCall" as const, id: `smoke-${++counter}`, name: block.tool, arguments: block.args });
       const hasTool = content.some(c => c.type === "toolCall");
       const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-      const message = { role: "assistant", content, api: model.api, provider: model.provider, model: model.id, usage, stopReason: hasTool ? "toolUse" : "stop", timestamp: Date.now() };
+      const message = { role: "assistant", content, api: info.api, provider: info.provider, model: info.id, usage, stopReason: hasTool ? "toolUse" : "stop", timestamp: Date.now() };
       // Events carry the content too: OMP assembles messages from them.
       queueMicrotask(() => {
         const partial = { ...message, content: [] as any[] };
