@@ -1,0 +1,45 @@
+// Every wait, timeout and cap of the core. docs/explanation/limits.md says what each bound means for a host.
+export const LIMITS = {
+	// What `bounded` waits when its caller names no budget: a bind, a tool-result hook, a prompt's plan read.
+	boundMs: 250,
+	// How long a main session's shutdown waits for Kata: closing an automatic parent takes six or more spawns, and an exit mid-way leaves the parent open.
+	// omp stops waiting for the handler after 2 s whatever this says (docs/explanation/limits.md, Shutdown budget); pi
+	// waits for it with no limit of its own, so this only keeps a stuck Kata call from holding pi's exit forever.
+	shutdownMs: 10_000,
+	// How long a delegate's shutdown waits for Kata, and how long its prompt waits to read the contract and inbox: a delegate
+	// has no plan to close, so both are short.
+	delegateShutdownMs: 3000,
+	delegatePromptMs: 3000,
+	// The hook used to stop at one second; retain that prompt wait while the fetch continues for up to `contractFetchMs`.
+	contractReadMs: 1000,
+	contractFetchMs: 10_000,
+	// How long a delegate's first prompt waits for its assignment, which it cannot learn later. The lead assigns delegates
+	// one at a time, about fifteen Kata calls each, so with many at once the last one waits for all the others.
+	delegateBindMs: 15_000,
+	// How long the end of a lead turn waits for exited delegates to be handed back or rolled back. omp gives the stop hook
+	// 30 s; the cleanups queue behind each other, about ten Kata calls each, so a burst of exits needs a good part of it.
+	turnSettleMs: 15_000,
+	// How long a main session's start with an explicit ref waits for attention: omp copies the environment its bash tool
+	// passes on when the handler returns, so `KATA_ATTENTION_HOST` must be set by then. Kata's own pi hook allows 10 s per
+	// call; a slower start sets the marker too late for bash, and native children track the issue as before.
+	attentionStartMs: 10_000,
+	// What Kata's attention hook and `daemon locate` are given per call.
+	attentionStartHookMs: 3000,
+	attentionEndHookMs: 1500,
+	daemonLocateMs: 1500,
+	// An expiry closer than this is not dropped. `assign` has no owner guard, so a claim that lapses and is taken by another actor before
+	// it lands would be overwritten. The margin is checked right before the `assign`, so it covers only how fast that call lands, provided
+	// the daemon clock is no more than 15 s ahead of this host.
+	claimDropMarginMs: 15_000,
+	// How long a todo call waits for the native guard's Kata reads, and `tools.refGuard` for its checks (the canonical path of each
+	// file the call writes): past it the call goes through unchecked.
+	todoGuardMs: 10_000,
+	refGuardMs: 2000,
+	// What the probe and `/kata status` give `kata list --limit 1`, and what `git config user.name` gets for an actor with no ref.
+	probeMs: 15_000,
+	gitUserMs: 1000,
+	// The per-turn inbox read's default interval (KATA_INBOX_POLL_SECONDS overrides it).
+	inboxPollMs: 15_000,
+	// Stop reminders a turn end may add before the model has made progress.
+	maxReminders: 3,
+} as const;

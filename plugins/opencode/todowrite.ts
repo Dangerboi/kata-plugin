@@ -1,10 +1,10 @@
 import { diffTodoList, LIST_STATUSES, listOf, planTail, type ListItem, type ListOp } from "./list-diff";
-import { RULES } from "./kata-core";
+import { RULES } from "./wording";
 import { PROOF_MIN } from "./model";
 import type { PlanItem } from "./plan-copies";
 import type { Planner, TodoResult } from "./lead";
 import type { Seam } from "./seam";
-import { WORDING } from "./wording";
+import { WORDING } from "./host-wording";
 
 // What an item with an open PR does, in the words of the tool's description and of its `evidence` parameter.
 const OPEN_PR_HOLD = RULES.openPr("keep the item in_progress and set `blocker`");

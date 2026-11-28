@@ -1,5 +1,6 @@
 import type { EngineInterface, Hook } from "claude-code";
-import { DESCRIPTION, TODO_SCHEMA, todoText } from "../core/kata-core";
+import { todoText, TODO_SCHEMA } from "../core/kata-core";
+import { DESCRIPTION } from "../core/wording";
 import { NO_JOB } from "../core/kata-cli";
 import { delegateTodo } from "./delegates";
 import { contextOf, enter, runtime } from "./lead";

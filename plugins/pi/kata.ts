@@ -1,6 +1,8 @@
 import path from "node:path";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createKataCore, DESCRIPTION, PROMPT_TAGS, TODO_COMMAND_DESCRIPTION, TODO_SCHEMA, type Lead, type ChildParent } from "./kata-core";
+import { createKataCore, PROMPT_TAGS, TODO_COMMAND_DESCRIPTION, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
+import { DESCRIPTION } from "./wording";
+import type { ChildParent } from "./pi-child";
 import { NO_JOB } from "./kata-cli";
 import { switchValue } from "./platform";
 import { exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host";
@@ -167,7 +169,7 @@ export default async function piKata(pi: ExtensionAPI) {
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (inherited && current) void core.delegates.used(current.id, NO_JOB);
-		const refused = await core.tools.guard(ctx, { tool: event.toolName, input: event.input });
+		const refused = await core.tools.refGuard(ctx, { tool: event.toolName, input: event.input });
 		if (refused) return { block: true, reason: refused };
 		const bash = event.toolName === "bash" && typeof event.input.command === "string";
 		// A bash command that launches pi may start a child that needs the lead's parent.
@@ -261,8 +263,8 @@ export default async function piKata(pi: ExtensionAPI) {
 		// The transcript pair is not cleared here: pi fires this on the old instance for reload/new/resume/fork, then the new instance's session_start in the same process, and a slow cleanup would delete the new pair. session_start overwrites it and process exit ends the rest.
 		const record = inherited ? current : undefined;
 		// A fork into a saved session gets the source's tasks at its start (its header names the source); an in-memory one cannot, so they are released.
-		const closing = { continues: event?.reason === "reload", forking: event?.reason === "fork" && !!event.targetSessionFile };
+		const closing: ShutdownReason = event?.reason === "reload" ? { kind: "reload" } : event?.reason === "fork" && !!event.targetSessionFile ? { kind: "fork" } : { kind: "end" };
 		const assistant = (ctx.sessionManager.getBranch() as any[]).filter(e => e.type === "message" && e.message?.role === "assistant");
-		await core.session.shutdown(ctx, record ? { delegate: { id: record.id, ended: event?.reason !== "reload", report: lastText(assistant.map(e => e.message.content)) } } : closing);
+		await core.session.shutdown(ctx, record ? { kind: "delegate", id: record.id, ended: event?.reason !== "reload", report: lastText(assistant.map(e => e.message.content)) } : closing);
 	});
 }

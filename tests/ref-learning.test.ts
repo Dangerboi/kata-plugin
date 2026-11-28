@@ -12,14 +12,14 @@ function setup(isMain: (ctx: any) => boolean = () => true, home?: string) {
  const kataCalls: { args: string[]; cwd: string }[] = [];
  const core = createKataCore({ platform: home ? { ...nodePlatform, home } : nodePlatform, isMain, appendEntry() {}, delegateStore: memoryDelegateStore(), exec: async (_file, args, opts) => { kataCalls.push({ args, cwd: opts.cwd }); return { code: 1, stdout: '', stderr: 'offline' }; } }, { namespace: 'test', executable: 'kata', executableVars: [] });
  const ctx = { cwd };
- const call = (command: string) => core.tools.guard(ctx, { tool: 'bash', input: { command } });
+ const call = (command: string) => core.tools.refGuard(ctx, { tool: 'bash', input: { command } });
  const result = (command: string, content: string) => core.tools.result(ctx, { toolName: 'bash', input: { command }, content } as any);
  return { cwd, core, ctx, kataCalls, call, result, commit: (text: string) => call(`git commit -m "${text}"`) };
 }
 
 test('delegate calls do not teach the lead', async () => {
  const h = setup(ctx => ctx.agent?.kind !== 'sub');
- await h.core.tools.guard({ cwd: h.cwd, agent: { kind: 'sub' } }, { tool: 'bash', input: { command: 'kata comment e7x2' } });
+ await h.core.tools.refGuard({ cwd: h.cwd, agent: { kind: 'sub' } }, { tool: 'bash', input: { command: 'kata comment e7x2' } });
  expect(await h.commit('e7x2')).toBeUndefined();
 });
 
@@ -163,7 +163,7 @@ test('workspace file uses v1 and stops at a nested git root', async () => {
  {
  const h = setup();
  const nested = path.join(h.cwd, 'nested'); mkdirSync(nested); mkdirSync(path.join(nested, '.git'));
- const nestedGuard = (command: string) => h.core.tools.guard({ cwd: nested }, { tool: 'bash', input: { command } });
+ const nestedGuard = (command: string) => h.core.tools.refGuard({ cwd: nested }, { tool: 'bash', input: { command } });
  await nestedGuard('kata comment b7x2');
  expect(await nestedGuard('git commit -m "demo#r7x2"')).toBeUndefined();
  }

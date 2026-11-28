@@ -406,7 +406,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const record = ctx.agent?.kind === "sub" ? await recordOf(ctx) : undefined;
 		if (record) ranTool(record);
 		const key = !isMainThread && ctx.agent?.kind === "sub" ? sessionKeyOf(ctx) : undefined;
-		const refused = await core.tools.guard(ctx, { tool: event.toolName, input: event.input }, () => key ? askRefs(key) : undefined);
+		const refused = await core.tools.refGuard(ctx, { tool: event.toolName, input: event.input }, () => key ? askRefs(key) : undefined);
 		if (refused) return { block: true, reason: refused };
 		if (event.toolName === "todo" && await kataBackend() === BACKEND_ID) {
 			const owner = main(ctx) ? core : record && !isUntracked(record) ? core.delegate(record.id) : undefined;

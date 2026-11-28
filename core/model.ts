@@ -168,49 +168,6 @@ export function textOf(content: unknown): string {
 // turn can end on one without).
 export const lastText = (contents: readonly unknown[]): string | undefined => contents.map(content => textOf(content).trim()).filter(Boolean).at(-1);
 
-// How a host's todo tool is named and used, in the advice its model reads: every message of the core names the host's own tool.
-export interface ToolWording {
-	tool: string;
-	// Sentences: how to load the plan again, how to make one, and the same as the step a call skipped.
-	refresh: string;
-	plan: string;
-	planFirst: string;
-	// What to do about open tasks a new plan leaves out.
-	leftOut: string;
-	// Clauses: how to repeat a refused call as a takeover, how to take a held task over before delegating it, and how to plan
-	// work as child issues of `ticket`.
-	retryTakeover: string;
-	takeOverFirst: string;
-	planUnder(ticket: string): string;
-	// What the host calls its own todo list in the notes and comments the core writes when it mirrors that list; absent: "the todo list".
-	list?: string;
-	// Whether the host feeds the agent's own `kata claim` to the plugin (see RULES.heldClaims).
-	feedsClaims: boolean;
-}
-// The `todo` tool of pi, which takes ops. (omp's own tool takes the same ops, but has no takeover or ref parameter: see NATIVE_WORDING.)
-export const TODO_WORDING: ToolWording = {
-	tool: "todo",
-	refresh: "Use todo op=view to refresh.",
-	plan: "Use todo op=init.",
-	planFirst: "Call todo op=init first.",
-	leftOut: "To replace them, call init again with replace: true.",
-	retryTakeover: "repeat the call with takeover: true",
-	takeOverFirst: "todo start with takeover: true",
-	feedsClaims: true,
-	planUnder: ticket => `todo init with ref ${ticket}`,
-};
-
-// omp's own todo tool, whose list is mirrored into Kata. It has no `replace`, `takeover` or `ref` parameter: a held task is taken over by
-// the user's `/todo takeover`, and the plan parent is set by `kata claim` or `/todo ref`.
-export const NATIVE_WORDING: ToolWording = {
-	...TODO_WORDING,
-	leftOut: "Keep them in the list, or todo drop them first (todo append any that omp's list lacks), then call init again.",
-	retryTakeover: "ask the user to run /todo takeover with the task's text",
-	takeOverFirst: "ask the user to run /todo takeover with the task's text",
-	// The plan already has its parent when this is read, and a parent never changes: work several items share is split into child issues of the ticket.
-	planUnder: ticket => `create each one with kata create --parent ${ticket}`,
-	list: "omp's todo list",
-};
 
 // Structured single-issue identities and qualified refs printed in output.
 export function outputRefs(text: string): { lines: string[]; refs: string[] } {

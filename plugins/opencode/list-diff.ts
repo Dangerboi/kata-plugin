@@ -1,6 +1,7 @@
 // Generated from core/list-diff.ts; edit there.
 // A whole todo list against the Kata plan, as OpenCode's `todowrite` sends it: pure, no Kata, no host, no I/O.
-import { proofProblem, OPEN, type Status, type ToolWording } from "./model";
+import { proofProblem, OPEN, type Status } from "./model";
+import type { ToolWording } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 
 export const LIST_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;

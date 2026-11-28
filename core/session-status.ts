@@ -1,6 +1,15 @@
-import type { InboxView, SessionView } from "./kata-core";
+import type { InboxCounts } from "./inbox";
 
 // What `/kata status` and `/kata inbox` show the person: plain text from the core's plain data. Nothing here runs Kata.
+
+export type SessionView = {
+	workspace: string; scope: string; outage: string; project?: string;
+	actor?: string; actorError?: string; teammate: string;
+	inbox: { address?: string; none?: "unset" | "personal"; delivery?: "live" | "per prompt" | "failed" | "kata" };
+	refs: string[]; contract: "off" | "not-fetched" | number; contractError?: string; contractSource?: string; counts?: InboxCounts;
+	settings: { executable: string; refGuard: boolean; liveInbox: boolean; debug: boolean; contractSource?: string };
+};
+export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; native?: true };
 
 export const KATA_SUBCOMMANDS = ["status", "inbox"] as const;
 export type KataSubcommand = (typeof KATA_SUBCOMMANDS)[number];

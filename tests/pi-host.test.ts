@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Value } from "typebox/value";
-import { DESCRIPTION, RULES, TODO_PARAMS } from "../core/kata-core";
+import { DESCRIPTION, RULES, TODO_PARAMS } from "../core/wording";
 import { finishes, holdKata } from "./kata-fixture";
 import { PR_URL } from "./open-pr";
 import { piFixture } from "./pi-fixture";
