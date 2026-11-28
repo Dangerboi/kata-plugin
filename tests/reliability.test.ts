@@ -4,7 +4,7 @@ import path from "node:path";
 import { createKataCore, type Job } from "../core/kata-core";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
-import { EVIDENCE, isolatedKata, later, memoryDelegateStore, MESSAGE as message, planOf, planParent, realKata, retryNote, until } from "./kata-fixture";
+import { EVIDENCE, finishes, isolatedKata, later, memoryDelegateStore, MESSAGE as message, planOf, planParent, realKata, retryNote, until } from "./kata-fixture";
 import { daemonUnavailable, notInitialized, notInitializedBound, notInitializedNoData, notInitializedProject, siblingThrottle } from "./kata-errors";
 const { binary, scratch: root, cwd, env, run, text, kata, show, issue, closesOf, deleteIssue, sessionParents } = realKata({ prefix: "reliability", author: "actor-a", project: "reliability-test" });
 const outside = path.join(root, "outside"), localProject = path.join(root, "local-project");
@@ -672,7 +672,6 @@ test("a batch is one job: its todo calls run inside it in order, and a call made
   await outside;
   expect(order).toEqual(["batch: start", "batch: started Second", "batch: started First", "outside: in_progress,pending"]);
 });
-// A call that deadlocked behind its own batch never settles, so these tests fail by timeout.
 test("a delegate check made with a batch's job runs inside the batch instead of queueing behind it", async () => {
   const a = app(); await init(a);
   const batch = a.core.todo.batch(a.ctx, async job => {
@@ -680,6 +679,8 @@ test("a delegate check made with a batch's job runs inside the batch instead of 
     expect((await a.call({ op: "view" }, job)).isError).toBeUndefined();
     return reserved.length;
   });
+  // A check that queued behind its own batch would never settle.
+  expect(await finishes(batch)).toBe(true);
   expect(await batch).toBe(1);
   a.core.delegates.release("batch-call");
 });
@@ -688,13 +689,16 @@ test("a job held after its batch ended queues like any other call", async () => 
   const a = app(); await init(a);
   let held!: Job;
   await a.core.todo.batch(a.ctx, async job => { held = job; });
-  expect((await a.call({ op: "view" }, held)).isError).toBeUndefined();
+  const call = a.call({ op: "view" }, held);
+  expect(await finishes(call)).toBe(true);
+  expect((await call).isError).toBeUndefined();
 });
 
 test("a turn's inbox section shows a request sent while an earlier inbox read was still answering", async () => {
   // A delegate's prompt waits up to 3 s for the inbox, so the held read below decides the result, not the machine's speed.
   const note = `inflight-note-${++seq}`;
   // The lead's setting only opts delegates in; a delegate reads its own address.
+  const previousUser = process.env.KATA_INBOX_USER;
   process.env.KATA_INBOX_USER = "actor-a/inflight-lead";
   let holding = true, answered = false;
   const { promise: released, resolve: release } = Promise.withResolvers<void>();
@@ -720,4 +724,5 @@ test("a turn's inbox section shows a request sent while an earlier inbox read wa
   expect((await first).sections.inbox ?? "").not.toContain(note);
   expect((await second).sections.inbox).toContain(note);
   await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+  if (previousUser === undefined) delete process.env.KATA_INBOX_USER; else process.env.KATA_INBOX_USER = previousUser;
 });

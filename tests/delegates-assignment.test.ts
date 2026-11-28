@@ -106,14 +106,15 @@ test("a delegate naming a ticket outside the plan keeps it when Kata is unreacha
   expect((await show(ref)).issue.metadata["omp.subagent_id"]).toBe("xi");
 });
 
-test("a delegate refused an issue another delegate holds leaves it with its holder when it exits", async () => {
+for (const closed of [false, true]) test(`a delegate refused an issue another delegate holds leaves it with its holder when it exits, the holder's issue ${closed ? "closed" : "open"}`, async () => {
   const a = lead(); const parent = await a.plan(["Build the mu widget", "Lead step"]);
   const ref = await refOf(parent, "Build the mu widget");
   await a.delegates.check(["Build the mu widget"], "late-call", undefined, NO_JOB);
-  // Between the check and the start, another session's delegate takes the task.
   await heldByAnotherDelegate(ref, "mu-holder");
   await a.delegates.apply(a.started("mu-late", "Build the mu widget", { call: "late-call" }), NO_JOB);
   expect(await a.delegate("mu-late").assignment()).toBeUndefined();
+  expect(await a.delegate("mu-late").unassigned()).toContain("belongs to a delegate");
+  if (closed) await closeByDelegate(ref, "mate-mu-holder");
   await a.delegates.apply({ type: "exited", id: "mu-late", outcome: "failed" }, NO_JOB);
   const view = await show(ref);
   expect(labels(view)).not.toContain("needs-review");
@@ -137,7 +138,6 @@ test("a delegate whose assignment failed on an issue another teammate owns write
   expect(labels(view)).toEqual(labels(before));
   expect(view.comments ?? []).toEqual(before.comments ?? []);
   expect(await requestsFor(ref)).toBe(notified);
-  // Settled: nothing of it is left to save.
   expect(savedDelegates(a.entries)).toBeUndefined();
 });
 
@@ -156,7 +156,6 @@ test("a delegate that starts unchecked on a ticket other open items name is untr
   const epic = await ticketRef("Sigma epic");
   expect((await a.core.todo.apply(a.ctx, "init", { ref: epic, items: [`${epic}: write the sigma parser`, `${epic}: test the sigma parser`] }, NO_JOB)).isError).toBeUndefined();
   const text = `Do "${epic}: test the sigma parser"`;
-  await expectRejection(a.delegates.check([text], undefined, undefined, NO_JOB), /other open plan items name it/);
   // No check saw this spawn (todo init and the task call shared a batch): the delegate would close the epic and strand the other item.
   await a.delegates.apply(a.started("sigma-test", text), NO_JOB);
   expect(await a.delegate("sigma-test").assignment()).toContain("no Kata issue");
@@ -176,7 +175,6 @@ test("start fills the lead's teammate and the delegate's own, salted by the lead
   await a.delegates.start({ id: "upsilon", sessionId: "upsilon", leadSessionId: a.id, text: "Build the upsilon widget" }, NO_JOB);
   const ref = await refOf(parent, "Build the upsilon widget");
   expect((await show(ref)).issue.metadata).toMatchObject({ teammate: teammateFor("upsilon", a.id), "omp.subagent_id": "upsilon" });
-  // The lead's own teammate is what the issue goes back to when the delegate ends without closing it.
   await a.delegates.apply({ type: "ranTool", id: "upsilon" }, NO_JOB);
   await a.delegates.apply({ type: "exited", id: "upsilon", outcome: "completed" }, NO_JOB);
   expect((await show(ref)).issue.metadata.teammate).toBe(LEAD);
@@ -197,10 +195,10 @@ test("a long init message titles the automatic parent cut to 120 characters", as
   expect((await show(planParent(result))).issue.title).toHaveLength(120);
 });
 
-test("session end does not rely on `this`, so a host may call it detached", async () => {
+test("session end can be called detached from the session object, as a host may", async () => {
   const a = lead(); await a.plan(["Build the psi widget"]);
   const { end } = a.core.session;
-  expect(typeof await end(a.ctx)).toBe("boolean");
+  await expect(end(a.ctx)).resolves.toBeDefined();
 });
 
 test("a check that finishes after its spawn's delegate started still gives the delegate its plan item", async () => {

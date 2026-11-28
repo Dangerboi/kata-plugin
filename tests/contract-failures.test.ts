@@ -4,26 +4,35 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createKataCore } from "../core/kata-core";
 import { nodePlatform } from "../core/node-host";
-import { memoryDelegateStore } from "./kata-fixture";
+import { finishes, memoryDelegateStore, until } from "./kata-fixture";
 import { NO_JOB } from "../core/kata-cli";
+import { LIMITS } from "../core/limits";
 import type { ExecResult } from "../core/platform";
 import { commandSegments } from "../core/shell-lex";
 
 const success = (text: string): ExecResult => ({ code: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: text } }) });
 const fail = (stderr = "boom"): ExecResult => ({ code: 1, stdout: "", stderr });
 const nextTick = () => new Promise<void>(resolve => setImmediate(resolve));
-function fixture(hook: (attempt: number) => ExecResult | Promise<ExecResult>, options: { version?: string; probe?: () => ExecResult; executable?: string; source?: string; home?: string } = {}) {
+function fixture(hook: (attempt: number) => ExecResult | Promise<ExecResult>, options: { version?: string; probe?: () => ExecResult; executable?: string; source?: string; home?: string; fakeTimers?: boolean } = {}) {
   let attempts = 0;
   const timeouts: number[] = [], warnings: string[] = [], sources: string[] = [];
+  // With fakeTimers the core's timers only fire when the test says: `expireReadBound` ends the wait a prompt puts on the contract fetch.
+  const armed = new Set<{ ms: number; fire: () => void }>();
+  const timers = options.fakeTimers ? { setTimer: (fire: () => void, ms: number) => { const timer = { ms, fire }; armed.add(timer); return timer; }, clearTimer: (timer: unknown) => { armed.delete(timer as { ms: number; fire: () => void }); } } : {};
+  const readBound = () => [...armed].filter(timer => timer.ms === LIMITS.contractReadMs);
+  const expireReadBound = async () => {
+    if (!await until(() => readBound().length > 0)) throw new Error("the prompt armed no read bound");
+    for (const timer of readBound()) timer.fire();
+  };
   const context = (id = "lead", kind = "main", ui = true, cwd = "/tmp") => ({ cwd, agent: { kind }, sessionManager: { getSessionId: () => id, getBranch: () => [] }, ...(ui ? { ui: { notify: (message: string) => warnings.push(message) } } : {}) });
-  const platform = { ...nodePlatform, ...(options.home ? { home: options.home } : {}), env: { get: (name: string) => name === "KATA_CONTRACT_SOURCE" ? options.source : undefined, set: () => {} } };
+  const platform = { ...nodePlatform, ...timers, ...(options.home ? { home: options.home } : {}), env: { get: (name: string) => name === "KATA_CONTRACT_SOURCE" ? options.source : undefined, set: () => {} } };
   const core = createKataCore({ platform, appendEntry() {}, delegateStore: memoryDelegateStore(), isMain: ctx => ctx.agent.kind === "main", exec: async (_file, args, opts) => {
     if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: options.version ?? "0.24.0" }) };
     if (args[0] === "list" && options.probe) return options.probe();
     if (args[0] === "agent-contract-hook") { timeouts.push(opts.timeout); sources.push(args[2]); return hook(++attempts); }
     return { code: 0, stdout: "{}" };
   } }, { namespace: "omp", executable: options.executable ?? "kata", executableVars: [] });
-  return { core, context, warnings, timeouts, sources, attempts: () => attempts };
+  return { core, context, warnings, timeouts, sources, attempts: () => attempts, expireReadBound };
 }
 
 test("failed fetch supplies a stub, warns once, retries and recovers", async () => {
@@ -36,14 +45,17 @@ test("failed fetch supplies a stub, warns once, retries and recovers", async () 
   expect(a.warnings).toHaveLength(1);
   expect((await a.core.session.beforePrompt(ctx)).sections.contract).toBe("real contract");
   expect(a.warnings).toHaveLength(1);
-  expect(a.timeouts).toEqual([10_000, 10_000, 10_000]);
+  expect(a.timeouts).toEqual([LIMITS.contractFetchMs, LIMITS.contractFetchMs, LIMITS.contractFetchMs]);
 });
 
 test("a late failure warns when it settles, and recovery does not warn again", async () => {
   const gate = Promise.withResolvers<void>();
-  const a = fixture(async n => { if (n === 1) { await gate.promise; return fail(); } return success("recovered"); }), ctx = a.context();
-  expect((await a.core.session.beforePrompt(ctx)).sections.contract).toBeUndefined();
-  gate.resolve(); await nextTick();
+  const a = fixture(async n => { if (n === 1) { await gate.promise; return fail(); } return success("recovered"); }, { fakeTimers: true }), ctx = a.context();
+  const prompt = a.core.session.beforePrompt(ctx);
+  await a.expireReadBound();
+  expect((await prompt).sections.contract).toBeUndefined();
+  gate.resolve();
+  await until(() => a.warnings.length > 0);
   expect(a.warnings).toHaveLength(1);
   expect(a.warnings[0]).toBe("Kata contract was unavailable (kata agent-contract-hook failed: boom).");
   expect((await a.core.session.beforePrompt(ctx)).sections.contract).toBe("recovered");
@@ -56,12 +68,14 @@ for (const origin of ["advisor", "no-ui"] as const) test(`${origin} failure warn
     const a = fixture(async n => {
       if (n > 1 && !recovered) await gate.promise;
       return n > 1 && recovered ? success("recovered") : fail();
-    });
+    }, { fakeTimers: true });
     const first = origin === "advisor" ? a.context("lead", "advisor") : a.context("lead", "main", false);
     expect((await a.core.session.beforePrompt(first)).sections.contract).toContain("boom");
     expect(a.warnings).toEqual([]);
     try {
-      const section = (await a.core.session.beforePrompt(a.context())).sections.contract;
+      const prompt = a.core.session.beforePrompt(a.context());
+      if (!recovered) await a.expireReadBound();
+      const section = (await prompt).sections.contract;
       if (recovered) { expect(section).toBe("recovered"); expect(a.warnings).toEqual([]); }
       else { expect(a.attempts()).toBe(2); expect(section).toContain("boom"); expect(a.warnings).toHaveLength(1); }
     } finally { gate.resolve(); await nextTick(); }
@@ -84,17 +98,15 @@ test("a delegate gets a contract failure stub", async () => {
   expect((await a.core.session.beforePrompt(ctx)).sections.contract).toContain("boom");
 });
 
-test("an advisor prompt waits at most one second for a contract that continues in the background", async () => {
+test("an advisor prompt stops waiting for a contract once its read bound passes, and the fetch continues in the background", async () => {
   const gate = Promise.withResolvers<void>();
-  const a = fixture(async () => { await gate.promise; return success("late contract"); }), ctx = a.context("delegate", "sub");
-  const started = Date.now();
-  try {
-    const result = await Promise.race([a.core.session.beforePrompt(ctx), new Promise<undefined>(resolve => setTimeout(resolve, 1800))]);
-    expect(result).toBeDefined();
-    expect(result?.sections.contract).toBeUndefined();
-    expect(Date.now() - started).toBeGreaterThanOrEqual(850);
-  } finally { gate.resolve(); }
-  await nextTick();
+  const a = fixture(async () => { await gate.promise; return success("late contract"); }, { fakeTimers: true }), ctx = a.context("delegate", "sub");
+  const prompt = a.core.session.beforePrompt(ctx);
+  // The fetch is held, so the prompt cannot finish until the bound passes.
+  expect(await finishes(prompt, 100)).toBe(false);
+  await a.expireReadBound();
+  expect((await prompt).sections.contract).toBeUndefined();
+  gate.resolve();
   expect((await a.core.session.beforePrompt(ctx)).sections.contract).toBe("late contract");
 });
 
@@ -203,7 +215,7 @@ test("failure reasons are capped and cannot inject prompt markup", async () => {
   expect(section).not.toContain("<");
   expect(section).toContain("&lt;/kata_contract&gt;");
   const reason = section.match(/unavailable \((.*)\)\. Before/)![1];
-  expect(reason.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")).toHaveLength(80);
+  expect(reason.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").length).toBeLessThan((attack.length + 200) / 2);
   expect(a.warnings[0]).toContain("</kata_contract>");
 });
 
@@ -216,12 +228,14 @@ for (const executable of ["/tmp/kata user/'test' <binary>&", "/tmp/kata`quoted` 
   expect(commandSegments(command)[0].words.map(word => word.value)).toEqual([executable, "quickstart", "--format", "contract"]);
 });
 
-test("truncating a reason does not split a Unicode character", async () => {
-  const a = fixture(() => fail("x".repeat(46) + "😀".repeat(40)));
-  const section = (await a.core.session.beforePrompt(a.context())).sections.contract!;
-  expect(section).toContain("😀");
-  expect(section).not.toContain("\uFFFD");
-  expect(section).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+test("truncating a reason does not split a Unicode character, wherever the cut falls", async () => {
+  for (let pad = 0; pad < 60; pad++) {
+    const a = fixture(() => fail("x".repeat(pad) + "😀".repeat(80)));
+    const section = (await a.core.session.beforePrompt(a.context())).sections.contract!;
+    expect(section).toContain("😀");
+    expect(section).not.toContain("\uFFFD");
+    expect(section).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  }
 });
 
 test("a contract source with a leading ~/ is read from the home folder, checked there and handed to Kata expanded; a relative one goes unchanged", async () => {

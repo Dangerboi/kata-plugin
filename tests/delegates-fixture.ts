@@ -17,8 +17,8 @@ export function delegatesFixture() {
   const LEAD = "lead-mate";
   const { binary, cwd, run, kata, show, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf } = realKata({ prefix: "delegates", author: "lead-actor", project: PROJECT, process: { KATA_TEAMMATE: LEAD } });
   const labels = (view: any) => (view.labels ?? []).map((l: any) => l.label);
-  // Faults a test sets for its own duration: `failing`, `throttled` and `unreachable` pick the Kata calls to refuse, and `holding` pauses one.
-  const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown> } = {};
+  // Faults a test sets for its own duration: `failing`, `throttled` and `unreachable` pick the Kata calls to refuse, `holding` pauses one, and `skew` moves the core's clock ahead (Kata keeps the real one).
+  const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown>, skew?: number } = {};
 
   // A lead session and its delegates: each is an agent with its own core, as in omp, sharing the one delegate store.
   // `from` resumes a past session (same id and entries, no records in memory) or, with `fork`, forks it (new id, parentSession in the header).
@@ -33,7 +33,7 @@ export function delegatesFixture() {
       exec: async (_file, args, opts) => { await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : run(args, opts.cwd); },
       isMain: ctx => ctx.agent?.kind === "main",
       delegateStore: store,
-    }, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], wording, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" } });
+    }, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], wording, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" }, clock: () => Date.now() + (fault.skew ?? 0) });
     const core = agent();
     // omp's ctx timer: the settlement's retries are armed here and fired by the test.
     const timers: (() => void)[] = [];
@@ -70,7 +70,7 @@ export function delegatesFixture() {
     return { core, ctx, id, entries, store, plan, view, delegate, started, delegated, scout, timers, delegates: core.delegates };
   }
 
-  beforeEach(() => { fault.failing = fault.throttled = fault.unreachable = fault.holding = undefined; });
+  beforeEach(() => { fault.failing = fault.throttled = fault.unreachable = fault.holding = fault.skew = undefined; });
 
   const taskOf = async (parent: string, title: string) => (await show(parent)).children.find((c: any) => c.title === title);
   const qref = (issue: { short_id: string }) => `${PROJECT}#${issue.short_id}`;
