@@ -10,7 +10,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - `KATA_CONTRACT_SOURCE` (or the `contractSource` option) names a file whose text replaces the Kata contract the mod adds with `contract` on. Thanks to @salmonumbrella ([#101](https://github.com/Dangerboi/kata-plugin/pull/101)).
   - A relative path is read from the session folder and must stay inside it; use an absolute path otherwise.
-  - A file that does not exist gets one warning and the built-in contract. A file Kata refuses (a folder, an unreadable or non-UTF-8 file) gets one warning naming the file and Kata's reason.
+  - A file that does not exist gets one warning and the built-in contract. In a folder with a `.kata.toml`, a file Kata refuses (a folder, an unreadable or non-UTF-8 file) gets one warning naming the file and Kata's reason; without one it gets none.
   - The session keeps the contract it first gets: start a new session after editing the file or correcting its path.
 - `/kata inbox` shows the trusted inbox as the next prompt would carry it, as display-only text. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
   - It delivers nothing and changes no prompt. It answers in the main session only.
@@ -62,7 +62,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - Requests that existed at session start are no longer missed, and an empty or partial inbox is no longer shown first.
 - With the `contract` option on, a failed Kata contract fetch is no longer silent. Thanks to @salmonumbrella ([#107](https://github.com/Dangerboi/kata-plugin/pull/107)).
   - Until a fetch succeeds, `<kata_contract>` names the reason and tells the model to run `kata quickstart --format contract` (with the configured Kata executable in place of `kata`), and the main session shows one warning toast with the reason, once per session. Each prompt retries the fetch.
-  - A folder without a `.kata.toml` (empty contract), an incompatible Kata and an unreachable Kata stay quiet, as before.
+  - A folder without a `.kata.toml` (empty contract), an incompatible Kata and an unreachable or timed-out Kata stay quiet, as before, and so does a custom source Kata refuses in a folder without a `.kata.toml`.
   - When `KATA_CONTRACT_SOURCE` (or the `contractSource` option) is set, the warning names the source and Kata's reason, and the section tells the model to read that source instead of running `kata quickstart --format contract`.
   - The contract fetch now waits up to 10 seconds instead of 1, so a slow Kata still delivers one in the background; the main prompt still waits 250 ms, and a delegate's prompt up to 1 second, on the contract.
 
