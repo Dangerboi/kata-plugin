@@ -10,7 +10,7 @@ Background contract injection and plugin-managed attention hooks quietly skip in
 
 Release versions such as `v0.23.0` are accepted. Source builds made with `make install` from a tagged clone are accepted when their base release is at least 0.23.0, including git-describe versions such as `v0.23.0-4-g4aea65239`, `v0.23.0-4-g4aea65239-dirty` and `v0.23.0-dirty`. The 0.23.0 prerelease is below the minimum; prereleases of later versions are accepted.
 
-Plain `go build`, `go install …@latest` and tagless clones can report `dev` or a bare commit hash, which cannot establish the minimum. Install a versioned release at or above 0.23.0 using Homebrew, a release archive or `kata update`, or build with `make install` from a clone with release tags. Retry the plugin operation after installing or upgrading Kata.
+Plain `go build`, `go install` at a commit or a branch, `go install …@v0.23.0` and tagless clones can report `dev` or a bare commit hash, which cannot establish the minimum. From Kata 0.24.0, `go install go.kenn.io/kata/cmd/kata@v0.24.0` (and `@latest`, now 0.24.0) reports the release tag, which proves the version. Install a versioned release at or above 0.23.0 using Homebrew, a release archive, `kata update` or `go install` at a 0.24.0 or later tag, or build with `make install` from a clone with release tags. Retry the plugin operation after installing or upgrading Kata.
 
 ## Oh-my-pi
 

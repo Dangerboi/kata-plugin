@@ -53,7 +53,7 @@ Select the backend under `/settings` → Tools → Todos → Todo Backend, or se
 
 **Guard.** Before omp runs an `init`, `start`, `done`, `drop` or `rm`, the plugin reads Kata and refuses a call Kata's rules forbid; the model gets the reason as the tool's error.
 
-- `done` on a task whose issue is still open is refused. The reason names the issue's ref and the command: `kata close <ref> --done --message '<40+ characters>' --test '<command>'` (or `--commit`, `--pr`, `--reviewed-paths`). The agent closes the issue in its shell, then calls `done` again, so the evidence and message go on Kata's close, not on `todo`.
+- `done` on a task whose issue is still open is refused. The reason names the issue's ref and the command: `kata close <ref> --done --message '<40+ characters>' --test '<command>'` (or `--commit`, `--pr`, `--reviewed`). The agent closes the issue in its shell, then calls `done` again, so the evidence and message go on Kata's close, not on `todo`.
 - `done` on a delegated task is refused: its delegate closes it.
 - `init` whose list leaves out open tasks is refused and lists them, also an empty list (`list: []`) and an `init` with `op` left out. For tasks omp's list held, drop them first (`todo drop`, which closes them as wontfix) in an earlier call, then `init`. For tasks omp never held (an open child of an adopted parent, of `KATA_REF` or of a claimed ticket), keep them in the list, or `append` them and then drop them.
 - Any op on a task another lead session holds is refused, telling the model to ask the user, who runs `/todo takeover <task>` (see [closing rules](closing-rules.md)).
