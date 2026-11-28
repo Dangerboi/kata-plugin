@@ -15,7 +15,9 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - The ref guard knows more refs. A `<project>#<id>` of the workspace project (from a version 1 `.kata.toml` as `kata init` writes it, else the plan parent's) counts before any of its issues is known. Thanks to @salmonumbrella ([#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
   - Each `kata` command in a lead's `shell` call teaches, before it runs, every argument that is a whole qualified ref, the bare id it takes as an issue and the project it runs under, so `kata comment q7x2 -m done && git commit -am "fix q7x2"` is refused.
-  - A `kata show`, `create`, `next` or `claim` the lead runs alone teaches only the issue it prints as a ref; every other ref in its output (linked issues, children, the parent, refs in the text) and every ref `kata list` or `kata search` prints teaches only its project, so such a bare id stays an ordinary word. A failed command teaches nothing. Output of a chained command teaches nothing. The plugin now reads `shell` output for this.
+  - A `kata show`, `create`, `next` or `claim` the lead runs alone teaches only the issue it prints as a ref.
+  - Every other ref in its output (linked issues, children, the parent, refs in the text) and every ref `kata list` or `kata search` prints teaches only its project, so such a bare id stays an ordinary word.
+  - A failed command and the output of a chained command teach nothing. The plugin now reads `shell` output for this.
 
 ### Fixed
 
@@ -31,7 +33,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - The reference guard checks a `git commit -F - <<-EOF` message written that way.
 - A `kata` command behind `nohup`, `exec`, `timeout`, `env`, `command` or `time` (with their common options) is handled like a bare one. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
   - A `subagent`'s command gets its `--teammate`, `--workspace`, `--project` and close transcript and refuses `--as`, and the lead's close gets its transcript.
-- A `subagent` delegate's bash call is refused when it assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER`, because the plugin sets a delegate's identity. Thanks to @salmonumbrella ([#98](https://github.com/Dangerboi/kata-plugin/issues/98)).
+- A `subagent` delegate's `shell` call is refused when it assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER`, because the plugin sets a delegate's identity. Thanks to @salmonumbrella ([#98](https://github.com/Dangerboi/kata-plugin/issues/98)).
   - Refused: a `kata` command that assigns one as a prefix (also behind `env`), and a call that sets one in a way that outlives it (a bare assignment, `export`, `declare`, `typeset`, `readonly`, `local`).
   - `env -u` and a prefix on another command are allowed.
 
