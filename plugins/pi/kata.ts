@@ -88,7 +88,6 @@ export default async function piKata(pi: ExtensionAPI) {
 	// isolation separate from the native adapter's session-attention ownership.
 	if (initial) delete process.env.KATA_REF;
 	const debug = debugTo(firstSet(ENV.debug), nodePlatform.appendFile);
-	// A child keeps its delegate record in its session branch, so resuming the session keeps its assignment.
 	const DELEGATE_ENTRY = "io.kata.pi.delegate";
 	let current: DelegateRecord | undefined;
 	function savedOf(ctx: ExtensionContext): { record: DelegateRecord; marker?: PiParent } | undefined {
@@ -192,7 +191,6 @@ export default async function piKata(pi: ExtensionAPI) {
 		const refused = await core.tools.refGuard(ctx, { tool: event.toolName, input: event.input });
 		if (refused) return { block: true, reason: refused };
 		const bash = event.toolName === "bash" && typeof event.input.command === "string";
-		// A bash command that launches pi may start a child that needs the lead's parent.
 		const next = await core.tools.call(ctx, { startsChild: role.kind !== "child" && bash && launchesPi(event.input.command as string) });
 		follow(next, ctx);
 		if (!bash) return;
@@ -215,7 +213,6 @@ export default async function piKata(pi: ExtensionAPI) {
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
-		// A child joins the session that started it before its first prompt runs.
 		const child = childParent();
 		if (child) await core.delegates.join(ctx, child, startingText(event));
 		exportParent(ctx);

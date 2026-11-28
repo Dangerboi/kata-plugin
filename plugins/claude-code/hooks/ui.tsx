@@ -5,8 +5,7 @@ import { enter, runtime } from "./lead";
 import { cardOf, planOf } from "./plan";
 import { answerKataCommand, kataCommand, parseKataCommand, USAGE } from "../core/session-status";
 
-// What the lead sees of its Kata plan, as omp shows it: the progress band above the prompt, the checklist card under each
-// `todo` call, `#` ticket completion and the /todo command. Render hooks draw from `$.state` (plan.ts) and never run Kata.
+// Render hooks draw from `$.state` (plan.ts) and never run Kata.
 
 type Render<C extends string> = MatchedHook<"ui.render", { readonly component: C }>;
 
@@ -137,7 +136,6 @@ export const onTodoCommand: Hook<"command.run"> = async ($, e) => {
 
 // /kata status and /kata inbox, for the person only: the text never reaches the model.
 export const onKataCommand: Hook<"command.run"> = async ($, e) => {
-	// The usage reply does no work at all: no session start or switch, no Kata.
 	if (!parseKataCommand(e.args)) return { text: USAGE, isTextDisplayOnly: true };
 	const { text } = await answerKataCommand(async () => {
 		const { rt, ctx } = await enter($);

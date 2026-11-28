@@ -32,19 +32,16 @@ type Wire =
 	| { kind: "refsAnswer"; req: string; known?: Known }
 	| { kind: "ranTool"; key: string; id: string };
 const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
-// Never keep omp alive for the channel.
 channel.unref();
 
 // Three unrelated give-ups, none retried; each falls back to "no record" or "no refs".
 // The main thread waits this long for a lead's started event that has not arrived yet (events and the channel are separate).
 const RECORD_WAIT_MS = 3000;
-// A worker waits this long for the main thread's answer to a next use.
 const ANSWER_WAIT_MS = 30_000;
 // A worker's ref guard gives up on the lead's refs after this: inside the core's own ref guard bound, which asks only for a call that adds text.
 const REFS_WAIT_MS = LIMITS.refGuardMs / 2;
 
 export const records = {
-	/** The records of one lead session's delegates, by delegate id. */
 	of: (leadSession: string | undefined) => new Map([...recordsBySession.values()].filter(record => record.leadSessionId === leadSession).map(record => [record.id, record])),
 	at: (key: string) => recordsBySession.get(key),
 	put(record: DelegateRecord) {
@@ -54,7 +51,6 @@ export const records = {
 	},
 };
 
-/** Registers a lead session for its delegates' later events and for worker threads. */
 export function registerLead(id: string, delegates: DelegateEvents, refs: () => Known | undefined) {
 	leads.set(id, delegates);
 	leadRefs.set(id, refs);
@@ -102,7 +98,6 @@ let requestCount = 0;
 // A worker's questions by request id, until the main thread answers; a wait that gave up keeps its entry, so a late answer still lands.
 const awaitingAnswer = new Map<string, (record: DelegateRecord | undefined) => void>();
 const awaitingRefs = new Map<string, (known?: Known) => void>();
-// The latest question a worker's copy has out per delegate session.
 const latestQuestion = new Map<string, Promise<void>>();
 
 /**
@@ -144,7 +139,6 @@ export function nextUse(key: string, id: string): Promise<void> | undefined {
 /** Resolves once the answer to the delegate's latest question is in: a record read before it misses the lead's state. */
 export const awaitAnswer = async (key: string): Promise<void> => { await latestQuestion.get(key); };
 
-/** The delegate ran a tool: the lead's queue records it. */
 export function ranTool(record: DelegateRecord) {
 	if (isMainThread) void leads.get(record.leadSessionId)?.used(record.id, NO_JOB);
 	else channel.postMessage({ kind: "ranTool", key: record.sessionId, id: record.id } satisfies Wire);

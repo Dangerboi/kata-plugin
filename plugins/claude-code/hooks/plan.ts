@@ -54,8 +54,6 @@ export interface CardQueue {
 }
 export const cardQueue = (): CardQueue => ({ tail: Promise.resolve() });
 
-// `kata` is the result's `details.kata`, the plan as the call left it. Its `notice` is what the result said before the plan
-// (a pending close, a deleted parent).
 export function rememberCard($: EngineInterface, queue: CardQueue, id: string, text: string, kata: Partial<PlanView> & { notice?: string }) {
 	const run = queue.tail.then(() => write($, id, text, kata));
 	queue.tail = run.catch(() => undefined);

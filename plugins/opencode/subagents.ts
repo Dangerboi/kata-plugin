@@ -7,7 +7,6 @@ import { CallRefused, EXECUTION_ENDED, SESSION_ENDED, type Seam } from "./seam";
 // What OpenCode puts in front of a `subagent` call's prompt to make the child's first message.
 export const SUBAGENT_PREFIX = "You are a subagent spawned by another session.\n";
 
-// One run of a delegate's child session, from the context hook that bound its call until its exit.
 interface Run {
 	childID: string;
 	startedAt: number;
@@ -19,7 +18,6 @@ interface Call {
 	id: string;
 	prompt: string;
 	description: string;
-	// The agent the call starts (`general`, `explore`, ...), when it names one.
 	agent?: string;
 	background: boolean;
 	// Its result said it was still running (`execute.after`): the child runs on after the call returned.
@@ -28,7 +26,6 @@ interface Call {
 	followUp?: string;
 	// The lead's turn ended with the call still without a child: what it reserved is free, and it binds a late child, losing a tie to a newer call.
 	late?: boolean;
-	// The run it started, once the child's first context hook bound it.
 	run?: Run;
 }
 
@@ -53,7 +50,6 @@ function reportOf(result: any): string {
 
 // A lead's turn and session end free every reservation (see Lead.settle, Lead.end), so this file only keeps its own list of calls.
 export function install(seam: Seam): void {
-	// A lead's calls still waiting for their child (or, foreground, for their result), in creation order.
 	const calls = new Map<string, Call[]>();
 	const callsOf = (leadID: string) => calls.get(leadID) ?? (calls.set(leadID, []), calls.get(leadID)!);
 	const forget = (lead: Lead, call: Call) => {
@@ -61,7 +57,6 @@ export function install(seam: Seam): void {
 		const index = list?.indexOf(call) ?? -1;
 		if (index >= 0) list!.splice(index, 1);
 	};
-	// The call is over: it waits for nothing and what it reserved and no child took is free.
 	const drop = (lead: Lead, call: Call) => {
 		forget(lead, call);
 		lead.release(call.id);

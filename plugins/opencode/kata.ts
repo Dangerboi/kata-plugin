@@ -19,10 +19,8 @@ const MODULES: Module[] = [
 	installShellRoute,
 ];
 
-// How long the event consumer waits before it subscribes again.
 const RESUBSCRIBE_MS = 1000;
 
-// Resolves after `ms`, or at once when `signal` aborts.
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
 	if (signal.aborted) return resolve();
 	const timer = setTimeout(resolve, ms);

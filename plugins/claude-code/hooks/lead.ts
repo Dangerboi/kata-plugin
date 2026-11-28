@@ -14,7 +14,6 @@ import { EXECUTABLE_VARS, NAMESPACE, readEnv, resolveSettings } from "./settings
 // One core serves the process's one lead session. A hot reload starts a fresh module (and a fresh `session.start`), so
 // nothing here has to survive one; what must survive a restart is saved per session id (saved.ts).
 
-// How long `session.start` waits for the bind: a resumed session's saved work resumes with it.
 const READY_MS = 5000;
 
 let options: Record<string, unknown> | undefined;

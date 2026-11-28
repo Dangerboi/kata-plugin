@@ -1,11 +1,6 @@
 import type { EngineInterface } from "claude-code";
 import type { InboxStream, LiveInbox } from "../core/inbox";
 
-// The main session follows `kata events --tail` and each request addressed to it reaches the model without waiting for a
-// prompt. The core decides what is a request; this module is the host's two halves, the stream child and the delivery.
-
-// Kata as a child of the host (`events --tail --json`): no shell. The child lives while the loop below reads it; `kill` ends
-// the loop, which ends the child. Pieces are text as it came, so a line can span two of them. stderr is dropped.
 // The stream is the child's only handle: `$.process.spawn` documents `return()` on it as the kill, with a pull pending (the
 // loop always has one), and `next.signal` or the module unloading as the other ends. The mod has no process id to signal.
 function spawnEvents($: EngineInterface, argv: string[], cwd: string): InboxStream {

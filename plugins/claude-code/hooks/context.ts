@@ -21,22 +21,17 @@ export interface Runtime {
 	bound?: Session;
 	// Spawn hooks still running: a subagent's first call can arrive before its spawn hook has recorded its agent id.
 	spawning: Set<Promise<unknown>>;
-	// Whether the lead's loop is working (turn.ts sets and clears it): a live inbox request joins the turn then.
 	busy: boolean;
-	// The command each rewritten Bash call started from, by the rewritten text (shell.ts).
 	rewrites: Map<string, string>;
-	// Serializes the todo cards' writes (plan.ts).
 	cards: CardQueue;
 }
 
 export type Entered = { rt: Runtime; ctx: RunContext };
 
-// Waits for `promise` at most `ms`: undefined when the time runs out or the promise rejects (the error goes to the debug sink).
 export function waitFor<T>($: EngineInterface, rt: Runtime, promise: Promise<T>, ms: number): Promise<T | undefined> {
 	return waitAtMost(promise, ms, rt.debug, timersOf($));
 }
 
-// The context for a call made on behalf of `session`: an event's own, or the delegate `delegate`'s.
 export function contextOf($: EngineInterface, rt: Runtime, session: Session, delegate?: string): RunContext {
 	return {
 		...hostContext({ cwd: rt.state.cwd, id: session.id, entries: () => session.writer.entries, header: () => session.header, delegate }),

@@ -25,7 +25,6 @@ function remember(rewrites: Map<string, string>, command: string, original: stri
 	if (rewrites.size > MAX_REWRITES) rewrites.delete(rewrites.keys().next().value!);
 }
 
-// A delegate's calls are routed in delegates.ts.
 export const onLeadShell: Hook<"tool.call"> = async ($, e, next) => {
 	const rt = runtime();
 	if (e.agentId !== undefined || typeof e.command !== "string" || !rt) return next(e);
