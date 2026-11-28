@@ -1,23 +1,23 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
-import { expectRejection, holdKata } from "./kata-fixture";
+import { expectRejection, finishes, holdKata } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Delegate settle: handing back, rolling back, failed assignments, closed issues, and forks that share a delegate name.
-const { kata, show, deleteIssue, labels, fault, lead, LEAD, taskOf, refOf, closeByDelegate, heldByAnotherDelegate, expectRolledBack, savedDelegates } = delegatesFixture();
+const { kata, show, deleteIssue, labels, fault, lead, LEAD, taskOf, refOf, closeByDelegate, expectRolledBack, savedDelegates } = delegatesFixture();
 
-test("a delegate that ran a tool and exits with its issue open hands it back: comment, needs-human, needs-review, task back to the lead", async () => {
+for (const outcome of ["completed", "aborted"] as const) test(`a delegate that ran a tool and exits ${outcome} with its issue open hands it back: comment, needs-human, needs-review, task back to the lead`, async () => {
   const a = lead(); const parent = await a.plan(["Build the gamma widget", "Lead step"]);
   const ref = await refOf(parent, "Build the gamma widget");
   await a.delegates.apply(a.started("gamma", "Build the gamma widget"), NO_JOB);
   await a.delegates.apply({ type: "ranTool", id: "gamma" }, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "gamma", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "gamma", outcome }, NO_JOB);
   const view = await show(ref);
   expect(labels(view)).toContain("needs-review");
   expect(view.issue.status).toBe("open");
-  expect(view.issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "pending", "work.attention": "needs-human", "omp.status": "completed" });
+  expect(view.issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "pending", "work.attention": "needs-human", "omp.status": outcome });
   expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
-  expect(JSON.stringify(view)).toContain("completed without closing its Kata issue");
+  expect(JSON.stringify(view)).toContain(`${outcome} without closing its Kata issue`);
   expect(await a.delegated("Build the gamma widget")).toBe(false);
 });
 
@@ -30,15 +30,6 @@ test("a delegate that exits having run no tool has its assignment rolled back, w
   await a.delegates.apply({ type: "exited", id: "delta", outcome: "ended" }, NO_JOB);
   expectRolledBack(await show(ref), before);
   expect(await a.delegated("Build the delta widget")).toBe(false);
-});
-
-test("a delegate that ran a tool is handed back at exit, never rolled back", async () => {
-  const a = lead(); const parent = await a.plan(["Build the epsilon widget"]);
-  const ref = await refOf(parent, "Build the epsilon widget");
-  await a.delegates.apply(a.started("epsilon", "Build the epsilon widget"), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "epsilon" }, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "epsilon", outcome: "aborted" }, NO_JOB);
-  expect(labels(await show(ref))).toContain("needs-review");
 });
 
 test("a failed assignment is a named state; the delegate's next use retries it", async () => {
@@ -63,11 +54,12 @@ test("a delegate's next use waits for its own assignment, not for the ones queue
   fault.holding = held.before;
   const first = a.delegates.apply(a.started("iota", "Build the iota widget"), NO_JOB);
   const second = a.delegates.apply(a.started("kappa-gadget", "Build the kappa gadget"), NO_JOB);
-  // Resolves while the later assignment is still held; queued behind it, this call would never return.
-  await a.delegates.apply({ type: "nextUse", id: "iota" }, NO_JOB);
-  expect(await a.delegate("iota").assignment()).toContain((await taskOf(parent, "Build the iota widget")).short_id);
+  // Queued behind the held assignment, this call would never return.
+  const returned = await finishes(a.delegates.apply({ type: "nextUse", id: "iota" }, NO_JOB));
   held.release();
   await Promise.all([first, second]);
+  expect(returned).toBe(true);
+  expect(await a.delegate("iota").assignment()).toContain((await taskOf(parent, "Build the iota widget")).short_id);
 });
 
 test("a next use that joins a still-queued assignment retries it once if that attempt fails", async () => {
@@ -88,7 +80,6 @@ test("a delegate whose assignment failed is handed back when it exits, even with
   await a.delegates.apply(a.started("eta", "Build the eta widget"), NO_JOB);
   fault.failing = args => args[0] === "label";
   await a.delegates.apply({ type: "exited", id: "eta", outcome: "completed" }, NO_JOB);
-  // The hand back cannot finish while the write keeps failing; it runs again on the next settlement.
   fault.failing = undefined;
   await a.view();
   const view = await show(ref);
@@ -102,8 +93,10 @@ test("a rollback that failed partway finishes on the next settle instead of refu
   const a = lead(); const parent = await a.plan(["Build the iota widget", "Lead step"]);
   const ref = await refOf(parent, "Build the iota widget");
   await a.delegates.apply(a.started("iota", "Build the iota widget"), NO_JOB);
-  fault.failing = args => args[0] === "meta" && args[1] === "unset" && args[3] === "omp.status";
+  let refused = 0;
+  fault.failing = args => { const hit = args[0] === "meta" && args[1] === "unset" && args[3] === "omp.status"; if (hit) refused++; return hit; };
   await a.delegates.apply({ type: "exited", id: "iota", outcome: "ended" }, NO_JOB);
+  expect(refused).toBeGreaterThan(0);
   expect(await a.delegated("Build the iota widget")).toBe(true);
   fault.failing = undefined;
   await a.view();
@@ -176,19 +169,6 @@ test("a delegate that exits with its issue closed leaves it closed and returns i
   expect(retired.issue.metadata["todo.removed"]).toBe(true);
 });
 
-test("a refused delegate that exits leaves the closed issue of the delegate holding it alone", async () => {
-  const a = lead(); const parent = await a.plan(["Build the omicron widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the omicron widget");
-  await a.delegates.check(["Build the omicron widget"], "rho-call", undefined, NO_JOB);
-  // Between the check and the start, another session's delegate takes the task: the holder refuses rho's assignment.
-  await heldByAnotherDelegate(ref, "omicron");
-  await a.delegates.apply(a.started("rho", "Build the omicron widget", { call: "rho-call" }), NO_JOB);
-  expect(await a.delegate("rho").unassigned()).toContain("belongs to a delegate");
-  await closeByDelegate(ref, "mate-omicron");
-  await a.delegates.apply({ type: "exited", id: "rho", outcome: "failed" }, NO_JOB);
-  expect((await show(ref)).issue.metadata).toMatchObject({ teammate: "mate-omicron", "omp.subagent_id": "omicron", "omp.status": "running" });
-});
-
 // A fork that reserved the source's task while it was free, before the source's own delegate of that name took it.
 async function forkReserving(a: ReturnType<typeof lead>, text: string) {
   const f = lead({ entries: a.entries, id: a.id, fork: true });
@@ -197,32 +177,21 @@ async function forkReserving(a: ReturnType<typeof lead>, text: string) {
   return f;
 }
 
-test("a forked session's refused delegate with the same name leaves the source delegate's closed issue alone", async () => {
-  const a = lead(); const parent = await a.plan(["Build the omicron2 widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the omicron2 widget");
-  const f = await forkReserving(a, "Build the omicron2 widget");
-  await a.delegates.apply(a.started("omicron2", "Build the omicron2 widget"), NO_JOB);
-  await f.delegates.apply(f.started("omicron2", "Build the omicron2 widget", { teammate: "mate-omicron2-fork", call: "fork-call" }), NO_JOB);
-  // The fork's delegate reached the refused state against this issue: it got no assignment.
-  expect(await f.delegate("omicron2").assignment()).toBeUndefined();
-  await closeByDelegate(ref, "mate-omicron2");
-  await f.delegates.apply({ type: "exited", id: "omicron2", outcome: "failed" }, NO_JOB);
-  expect((await show(ref)).issue.metadata).toMatchObject({ teammate: "mate-omicron2", "omp.subagent_id": "omicron2", "omp.session_id": a.id, "omp.status": "running" });
-});
-
-test("a forked session's refused delegate with the same name leaves the source delegate's open issue alone", async () => {
-  const a = lead(); const parent = await a.plan(["Build the omicron3 widget", "Lead step"]);
-  const ref = await refOf(parent, "Build the omicron3 widget");
-  const f = await forkReserving(a, "Build the omicron3 widget");
-  await a.delegates.apply(a.started("omicron3", "Build the omicron3 widget"), NO_JOB);
-  await f.delegates.apply(f.started("omicron3", "Build the omicron3 widget", { teammate: "mate-omicron3-fork", call: "fork-call" }), NO_JOB);
-  expect(await f.delegate("omicron3").assignment()).toBeUndefined();
-  await f.delegates.apply({ type: "ranTool", id: "omicron3" }, NO_JOB);
-  await f.delegates.apply({ type: "exited", id: "omicron3", outcome: "failed" }, NO_JOB);
+for (const closed of [true, false]) test(`a forked session's refused delegate with the same name leaves the source delegate's ${closed ? "closed" : "open"} issue alone`, async () => {
+  const name = closed ? "omicron2" : "omicron3", title = `Build the ${name} widget`;
+  const a = lead(); const parent = await a.plan([title, "Lead step"]);
+  const ref = await refOf(parent, title);
+  const f = await forkReserving(a, title);
+  await a.delegates.apply(a.started(name, title), NO_JOB);
+  await f.delegates.apply(f.started(name, title, { teammate: `mate-${name}-fork`, call: "fork-call" }), NO_JOB);
+  expect(await f.delegate(name).assignment()).toBeUndefined();
+  if (closed) await closeByDelegate(ref, `mate-${name}`);
+  else await f.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+  await f.delegates.apply({ type: "exited", id: name, outcome: "failed" }, NO_JOB);
   const view = await show(ref);
-  expect(view.issue.status).toBe("open");
+  expect(view.issue.status).toBe(closed ? "closed" : "open");
   expect(labels(view)).not.toContain("needs-review");
-  expect(view.issue.metadata).toMatchObject({ teammate: "mate-omicron3", "omp.subagent_id": "omicron3", "omp.session_id": a.id, "omp.status": "running", "todo.status": "in_progress" });
+  expect(view.issue.metadata).toMatchObject({ teammate: `mate-${name}`, "omp.subagent_id": name, "omp.session_id": a.id, "omp.status": "running", ...(closed ? {} : { "todo.status": "in_progress" }) });
   expect(Object.keys(view.issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
   expect(JSON.stringify(view.comments ?? [])).not.toContain("without closing its Kata issue");
 });

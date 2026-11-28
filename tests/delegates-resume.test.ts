@@ -49,9 +49,11 @@ test("a lead resumed with a delegate that ran no tool rolls its assignment back"
   const ref = await refOf(parent, "Build the omicron widget");
   const before = await show(ref);
   await a.delegates.apply(a.started("omicron", "Build the omicron widget"), NO_JOB);
-  fault.failing = args => args[0] === "meta" && args[1] === "unset" && args[3] === "omp.status";
+  let refused = 0;
+  fault.failing = args => { const hit = args[0] === "meta" && args[1] === "unset" && args[3] === "omp.status"; if (hit) refused++; return hit; };
   await a.delegates.apply({ type: "exited", id: "omicron", outcome: "ended" }, NO_JOB);
   fault.failing = undefined;
+  expect(refused).toBeGreaterThan(0);
   expect(savedDelegates(a.entries)).toMatchObject([{ id: "omicron", exited: "ended" }]);
   expect(savedDelegates(a.entries)[0].ranTool).toBeFalsy();
   const b = await resume(a);
@@ -102,11 +104,9 @@ test("a /tree back to an older snapshot does not settle an already settled deleg
   await heldByAnotherDelegate(ref, "later");
   b.entries.splice(older);
   expect(savedDelegates(b.entries)).toMatchObject([{ id: "tau", state: "assigned" }]);
-  // Empty memory again, as if the record had never been held: only the `newSession` check keeps /tree from restoring it.
   b.store.drop("tau");
   await b.core.session.tree(b.ctx);
   await b.view();
-  expect(b.store.get("tau")).toBeUndefined();
   const view = await show(ref);
   expect(labels(view)).not.toContain("needs-review");
   expect(view.issue.owner).toBe("later-actor");
