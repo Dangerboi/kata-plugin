@@ -6,10 +6,10 @@ import { projectOf, type Binding } from "./model";
 export function quote(value: string): string { return `'${value.replace(/'/g, "'\\''")}'`; }
 // `value` as is when it matches `plain` (a pattern of safe shell words), else quoted.
 export const quoteIfNeeded = (value: string, plain: RegExp) => plain.test(value) ? value : quote(value);
-// `/usr/bin/env NAME='value' ... ` in front of a command; empty for no variables.
+// `env NAME='value' ... ` in front of a command; empty for no variables.
 export function envPrefix(vars: Record<string, string>): string {
 	const assignments = Object.entries(vars).map(([name, value]) => `${name}=${quote(value)}`);
-	return assignments.length ? `/usr/bin/env ${assignments.join(" ")} ` : "";
+	return assignments.length ? `env ${assignments.join(" ")} ` : "";
 }
 
 type ShellWord = { value: string; start: number; end: number };
@@ -30,16 +30,21 @@ const PREFIX_VALUES: Record<string, Set<string>> = {
 export function commandContext(words: ShellWord[]): { index: number; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean } } | undefined {
 	let at = 0;
 	const assignments = new Map<string, ShellWord>(), directories: string[] = [];
-	let external = false, slot: number | undefined, last = "";
+	// Where bare `NAME=value` words reach Kata: after the last `env`'s options and assignments (past any clearing option),
+	// else before the first prefix other than `time` (nothing in the chain clears them), else `env NAME=value` right before the executable.
+	let chainStart: number | undefined, envSlot: number | undefined, afterEnv = false;
 	while (at < words.length) {
 		const word = words[at].value;
 		if (ASSIGNMENT.test(word)) { assignments.set(word.slice(0, word.indexOf("=")), words[at++]); continue; }
 		if (RESERVED.has(word)) { at++; continue; }
-		if (!PREFIXES.has(word) && word !== "/usr/bin/env") return { index: at, assignments: [...assignments.values()], directories, inject: last === "env" ? { at: words[at].start, raw: true } : (last === "command" || last === "exec") && !external ? { at: slot!, raw: true } : { at: words[at].start, raw: false } };
+		if (afterEnv) { envSlot = words[at].start; afterEnv = false; }
+		if (!PREFIXES.has(word) && word !== "/usr/bin/env") {
+			const slot = envSlot ?? chainStart;
+			return { index: at, assignments: [...assignments.values()], directories, inject: slot !== undefined ? { at: slot, raw: true } : { at: words[at].start, raw: false } };
+		}
 		const prefix = word === "/usr/bin/env" ? "env" : word;
-		if ((prefix === "command" || prefix === "exec") && slot === undefined) slot = words[at].start;
-		if (prefix !== "time" && prefix !== "command" && prefix !== "exec") external = true;
-		last = prefix;
+		if (prefix !== "time") chainStart ??= words[at].start;
+		if (prefix === "env") afterEnv = true;
 		let directory: string | undefined;
 		at++;
 		while (at < words.length && words[at].value.startsWith("-") && (words[at].value !== "-" || prefix === "env")) {

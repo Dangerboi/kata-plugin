@@ -7,7 +7,7 @@ import { assertIsolated } from "./isolation";
 import { kataCommands } from "../plugins/oh-my-pi/kata";
 import { delegateCommand, delegateRouted, kataCommands as coreCommands, transcriptCommand } from "../core/shell";
 import { nodePlatform } from "../core/node-host";
-import { argvProbe } from "./argv-probe";
+
 assertIsolated();
 
 test("only command positions are Kata invocations", () => {
@@ -49,10 +49,10 @@ const envWith = (option: string) => [Bun.which("genv"), Bun.which("env")].find(b
   const help = spawnSync([binary, "--help"], { stderr: "ignore" });
   return help.exitCode === 0 && help.stdout.toString().includes(option);
 });
-const argvEnv = envWith("--argv0"), envFile = envWith("--env0-from"), unsetEnv = envWith("--unset");
+const envFile = envWith("--env0-from"), unsetEnv = envWith("--unset");
 
 test("command positions behind shell prefixes and their options", () => {
-  const prefixes = ["", "X=1 ", "time nohup ", "( ", "{ ", "while ", "until ", "time -p ", "env -u FOO ", "env -iu FOO ", "env -iC /tmp ", "env -iCu/tmp ", "env -i PATH=/usr/bin ", "env - PATH=/usr/bin ", "env -a name ", "env -aname ", "env --argv0 name ", "env --argv0=name ", "env --unset=FOO -C /tmp -- ", "exec -a name ", "command -p ", "timeout -s TERM -k 1 30 "];
+  const prefixes = ["", "X=1 ", "time nohup ", "( ", "{ ", "while ", "until ", "time -p ", "env -u FOO ", "env -iu FOO ", "env -iC /tmp ", "env -iCu/tmp ", "env -i PATH=/usr/bin ", "env - PATH=/usr/bin ", "env -a name ", "env -aname ", "env --argv0 name ", "env --argv0=name ", "env --env0-from f ", "env --env0-from=f ", "env --unset=FOO -C /tmp -- ", "exec -a name ", "command -p ", "timeout -s TERM -k 1 30 "];
   for (const prefix of prefixes) {
     const input = `${prefix}kata claim abcd`;
     expect(coreCommands(nodePlatform.path, input).map(c => c.words.map(w => w.value)), input).toEqual([["claim", "abcd"]]);
@@ -80,43 +80,30 @@ test("command -p keeps its default executable search through lead and delegate r
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test.skipIf(!Bun.which("cc"))("exec -a keeps the target argv0 through lead and delegate rewrites", () => {
-  const dir = mkdtempSync(join(tmpdir(), "kata-argv0-"));
-  try {
-    const binary = argvProbe(dir, ["KATA_TRANSCRIPT_AGENT"]);
-    for (const shell of [...new Set(["/bin/bash", Bun.which("bash")].filter((s): s is string => !!s))]) {
-      const run = (command: string) => spawnSync([shell, "-c", command], { env: { HOME: dir, PATH: dir }, stderr: "ignore" });
-      for (const input of [`exec -a named '${binary}' close ab12`, `command exec -a named '${binary}' close ab12`, `exec -l '${binary}' close ab12`]) {
-        const original = run(input);
-        expect(original.exitCode, input).toBe(0);
-        const argv = original.stdout.toString().trim().slice(0, -1);
-        expect(argv.startsWith(input.startsWith("exec -l") ? "-" : "named"), input).toBe(true);
-        const lead = transcriptCommand(nodePlatform.path, input, "kata", [], own);
-        const delegate = delegateCommand(nodePlatform.path, input, "kata", [], "tm-1", undefined, own);
-        expect(transcriptCommand(nodePlatform.path, lead, "kata", [], own)).toBe(lead);
-        expect(delegateRouted(nodePlatform.path, delegate, "kata", [], "tm-1", undefined, own)).toBe(true);
-        for (const command of [lead, delegate]) {
-          const out = run(command);
-          expect(out.exitCode, command).toBe(0);
-          expect(out.stdout.toString().trim(), command).toBe(`${argv}/omp`);
-        }
-      }
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+// What a rewrite adds must reach Kata whatever stands before it, without naming a binary path.
+const TRANSCRIPT = "KATA_TRANSCRIPT_AGENT='omp' KATA_TRANSCRIPT_SESSION_ID='child-uuid' KATA_CLOSE_TRANSCRIPT_ENABLED='true'";
+test("a bare or keyword-prefixed Kata close gets `env NAME=value` right before it", () => {
+  for (const [input, expected] of [
+    ["kata close a", `env ${TRANSCRIPT} kata close a`],
+    ["if kata close a; then :; fi", `if env ${TRANSCRIPT} kata close a; then :; fi`],
+    ["! kata close a", `! env ${TRANSCRIPT} kata close a`],
+    ["{ kata close a; }", `{ env ${TRANSCRIPT} kata close a; }`],
+    ["while kata close a; do :; done", `while env ${TRANSCRIPT} kata close a; do :; done`],
+  ]) expect(transcriptCommand(nodePlatform.path, input, "kata", [], own), input).toBe(expected);
+  expect(delegateCommand(nodePlatform.path, "kata close a", "kata", [], "tm-1", undefined, own)).toBe(`env ${TRANSCRIPT} kata --teammate 'tm-1' close a`);
 });
-
-test.skipIf(!Bun.which("cc") || !argvEnv)("env -a keeps argv0 on Kata when the transcript is added", () => {
-  const dir = mkdtempSync(join(tmpdir(), "kata-env-argv0-"));
-  try {
-    const binary = argvProbe(dir);
-    symlinkSync(argvEnv!, join(dir, "env"));
-    const input = `env -a named '${binary}' close ab12`;
+test("the transcript pair reaches Kata behind external prefixes, with no fixed env path", () => {
+  for (const prefix of ["nohup", "timeout 30", "exec", "command", "env -u FOO", 'env -i PATH="$PATH"', 'env -i PATH="$PATH" nohup', "env -C /tmp --", "time nohup", "FOO=1 nohup"]) {
+    const input = `${prefix} kata close a`;
     for (const command of [transcriptCommand(nodePlatform.path, input, "kata", [], own), delegateCommand(nodePlatform.path, input, "kata", [], "tm-1", undefined, own)]) {
-      const out = spawnSync(["/bin/bash", "-c", command], { env: { HOME: dir, PATH: dir }, stderr: "pipe" });
-      expect(out.exitCode, out.stderr.toString()).toBe(0);
-      expect(out.stdout.toString().trim()).toBe("named");
+      expect(command, input).not.toContain("/usr/bin/env");
+      expect(execute(command)[0], command).toStartWith("omp/child-uuid/true ");
     }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  // Behind `env -i` the variables sit after its options, so the clearing does not drop them.
+  expect(transcriptCommand(nodePlatform.path, "env -i PATH=/x nohup kata close a", "kata", [], own)).toBe(`env -i PATH=/x ${TRANSCRIPT} nohup kata close a`);
+  expect(transcriptCommand(nodePlatform.path, "nohup kata close a", "kata", [], own)).toBe(`${TRANSCRIPT} nohup kata close a`);
+  expect(transcriptCommand(nodePlatform.path, "exec kata close a", "kata", [], own)).toBe(`${TRANSCRIPT} exec kata close a`);
 });
 
 test("a cleared PATH with only Kata and nohup survives a nested env chain", () => {
