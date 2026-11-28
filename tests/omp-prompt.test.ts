@@ -260,6 +260,6 @@ test("omp's system prompt carries the merged-only rule, the work.pr_url instruct
   const text = (await prompt(app)).systemPrompt.join("\n");
   expect(text).toContain("A PR that is not merged yet is not evidence");
   expect(text).toContain(PR_URL);
-  expect(text).toContain("drops the TTL of the plan parent and of the tickets its items name");
+  expect(text).toContain("drops the TTL of a ticket when its item starts and of the plan parent when it adopts it");
   expect(text).toContain("A parent named through `/todo ref` or KATA_REF that nobody owns stays unowned until you run `kata claim <ref>`");
 });

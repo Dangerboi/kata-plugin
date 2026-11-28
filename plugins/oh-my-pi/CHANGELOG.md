@@ -51,7 +51,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - After a compaction or `/clear` the inbox and plan are sent again.
   - When Kata comes back after a session that started without it, the plan goes out once Kata has been read: on a reload, a save or a resume.
 - The todo rules in omp's system prompt say which claims the plugin holds.
-  - The plugin drops the TTL of the plan parent and of the tickets its items name when the session holds them. A parent named through `/todo ref` or `KATA_REF` that nobody owns stays unowned until the agent runs `kata claim <ref>`, which also recovers a parent whose claim expired.
+  - The plugin drops the TTL of a ticket when its item starts and of the plan parent when it adopts it, if the session holds it; a `kata claim` the agent runs on either drops it again. A parent named through `/todo ref` or `KATA_REF` that nobody owns stays unowned until the agent runs `kata claim <ref>`, which also recovers a parent whose claim expired.
 
 #### Delegates
 
@@ -96,18 +96,19 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - It keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions, and a newline ends the command before it after a closing `)` or backtick.
   - A `kata claim` before a heredoc that never ends is not adopted.
 - A claim with a TTL (`kata claim --ttl`) on an issue the session holds no longer expires under it.
-  - The plugin removes the TTL when it adopts the plan parent (`kata claim`, `/todo ref`, `KATA_REF` or an init ref), starts an item on a ticket, or assigns a delegate to an issue the lead already owns; an issue without a TTL gets no extra write.
+  - The plugin removes the TTL when it adopts the plan parent (`kata claim`, `/todo ref`, `KATA_REF` or an init ref), starts an item on a ticket, or assigns a delegate to an issue the lead already owns. An issue without a TTL gets no extra write.
+  - It leaves a claim due within a minute to lapse, so it never takes a claim the expiry sweep is about to clear, and it writes only if nothing else changed the issue since it read it.
   - A `kata claim --ttl` the agent runs on the plan parent (the `KATA_REF` one too) or on a ticket in the plan loses its TTL again.
-  - The plugin changes the issue only if nothing else wrote to it since it read it; if something did, the call stops and writes nothing from that read.
-  - A claim the sweep already took back leaves the issue `needs-human` with "claim expired without hand-off". When the plugin claims it again it sets `ok` and removes that message, as Kata's own attention start does; a delegate's start clears the message too, and an adopted parent in that state no longer stops attention from starting.
+  - A claim the sweep already took back leaves the issue `needs-human` with "claim expired without hand-off". When the plugin claims it again or the agent runs `kata claim` on it, it sets `ok` and removes that message, as Kata's own attention start does; an adopted parent in that state no longer stops attention from starting.
 
 #### Delegates
 
 - A delegate's rollback no longer stalls when the issue's saved `work.attention` is a value Kata 0.24 refuses (one an older Kata stored, such as `waiting`).
   - It restores the attention as unset and goes on with the task status, teammate, unassign and delegate keys. Only `ok`, `needs-human` and `stuck` are restored as saved.
-- A delegate whose claim expired while it ran settles: its rollback or hand back claims the issue again first.
-- A rollback puts the sweep's "claim expired without hand-off" message back with `needs-human`.
-  - A restore point saved before this change holds no message, and the rollback leaves the issue's message as it is.
+- A delegate whose claim the expiry sweep took back (unowned, `needs-human` with the sweep's message) settles: its rollback or hand back claims the issue again first.
+  - An issue a person unassigned, one Kata 0.23 freed without that mark, or one another actor holds is left alone: the settle skips the delegate's attention writes and clears the delegate's keys.
+- A delegate's assignment clears the sweep's "claim expired without hand-off" message along with `needs-human`, and its rollback puts the message back.
+  - A restore point saved by an earlier version holds no message, and the rollback leaves the issue's message as it is.
 - A `kata` command after a `<<-` heredoc whose closing line is indented with tabs, as Kata's comment example writes it, is read again instead of being dropped with the rest of the command, so a delegate's `kata close` after such a comment gets its teammate.
   - The reference guard checks a `git commit -F - <<-EOF` message written that way.
 - A `kata` call inside a command substitution in a double-quoted string, such as `echo "$t: $(kata show $t)"` or `REF="$(kata create …)"`, is read like one outside quotes: a `task` delegate's call there gets its teammate and close transcript, and `--as` or an identity assignment there is refused.
