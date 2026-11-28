@@ -109,8 +109,10 @@ export const isUntracked = (r: DelegateRecord | undefined): r is DelegateRecord 
 // The tickets and plan items a refused spawn named, when it named several (see Refusal).
 export type Refused = Pick<Refusal, "targets">;
 
-// The issue's state before the assignment wrote anything; rollback puts it back.
-type Restore = { claimed: boolean; meta: Record<string, unknown> };
+// The issue's state before the assignment wrote anything; rollback puts back the claim, the metadata and the lead's claim deadline.
+// `expires` is the lead's claim deadline: the assignment drops it, so a rollback re-times the claim from it. Absent in a restore point saved by an earlier version.
+type Restore = { claimed: boolean; meta: Record<string, unknown>; expires?: string };
+const RETIME_MIN_S = 60, RETIME_MAX_S = 24 * 60 * 60;
 
 export interface DelegateRecord {
 	id: string;
@@ -377,7 +379,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const meta: Record<string, unknown> = Object.fromEntries(keys.map(key => [key, issue.metadata?.[key]]));
 		// The sweep's message is saved only when there is one: `decide` may clear it, and a rollback must bring it back.
 		if (Object.hasOwn(issue.metadata ?? {}, "work.attention_msg")) meta["work.attention_msg"] = issue.metadata!["work.attention_msg"];
-		return { claimed: !issue.owner, meta };
+		return { claimed: !issue.owner, meta, ...(issue.owner && issue.assignment_expires_on ? { expires: issue.assignment_expires_on } : {}) };
 	}
 
 	// Decides what the delegate works and writes the assignment. A delegate that names nothing, or something the rules
@@ -459,7 +461,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return env.owned(job, ref, cwd, isSwept, false, undefined, { teammate, delegate: true });
 	}
 
-	// A delegate that exited having run no tool did nothing: put the issue back as it was.
+	// A delegate that exited having run no tool did nothing: put the issue back as it was (a hand back keeps the lead's claim untimed).
 	// `issue` is the current state: each step runs only while it is still undone, so a rollback that failed partway finishes on the next settle.
 	async function rollback(job: Job, r: DelegateRecord, issue: KataIssue, restore: Restore) {
 		const ref = refOf(r)!, cwd = r.binding!.workspace;
@@ -483,6 +485,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Only the actor's own claim is dropped, and only while it is still the actor's.
 		const actor = await env.actor(job, cwd, ref);
 		if (restore.claimed && current.owner === actor) await env.kata.run(job, ["unassign", ref, "--expect-owner", actor], cwd);
+		// The lead's claim lost its TTL when the delegate was assigned: give it the time left to the saved deadline. Only the owner's own
+		// `claim --ttl` is run, which Kata refuses for another owner, and it is harmless to run twice, so a retry after a failure later
+		// in this rollback repeats it. A restore point saved by an earlier version has no deadline and leaves the claim untimed.
+		if (!restore.claimed && restore.expires && current.owner === actor) {
+			const left = Math.ceil((Date.parse(restore.expires) - Date.now()) / 1000);
+			const ttl = Number.isFinite(left) ? Math.min(RETIME_MAX_S, Math.max(RETIME_MIN_S, left)) : RETIME_MIN_S;
+			await env.kata.run(job, ["claim", ref, "--ttl", `${ttl}s`], cwd);
+		}
 		// The subagent id goes last: a partial rollback leaves the task marked delegated, and its absence marks a finished one.
 		for (const key of [keySession, ...ompKeys, keySubagent]) await env.kata.run(job, set(key), cwd);
 	}

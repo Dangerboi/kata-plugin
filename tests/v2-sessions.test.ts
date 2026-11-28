@@ -98,6 +98,36 @@ test("the plugin's close of an automatic parent records no transcript when KATA_
   expect(await closeSessions(parent)).toEqual([undefined]);
 });
 
+test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close as '', so Kata's config decides and none is recorded", async () => {
+  process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
+  const app = host({ sid: "transcript-empty", transcript: true });
+  await app.event("session_start");
+  expect(process.env.KATA_CLOSE_TRANSCRIPT_ENABLED).toBe("");
+  const parent = await app.init(["only step"]);
+  const done = await app.done("only step");
+  expect(done.isError, done.content?.[0]?.text).toBeUndefined();
+  await app.event("session_stop");
+  await eventually(async () => (await show(parent)).issue.status, "closed");
+  expect(await closeSessions(parent)).toEqual([undefined]);
+});
+
+test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches a delegate's Bash close rewrite as ''", async () => {
+  process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
+  const app = host({ sid: "transcript-empty-lead", transcript: true });
+  await app.event("session_start");
+  await app.init(["Empty switch delegated work", "Keep leading"]);
+  const sessionFile = `${scratch}/delegate-empty-switch.jsonl`;
+  writeFileSync(sessionFile, '{"type":"session","version":3,"id":"delegate-empty-id"}\n{"type":"message"}\n');
+  app.emit("task:subagent:lifecycle", { id: "Empty.Delegate", agent: "task", status: "started", sessionFile, description: "Empty switch delegated work" });
+  const child = host({ agent: { kind: "sub", id: "Empty.Delegate", parentId: app.ctx.agent.id }, sessionFile, transcript: true });
+  await child.event("session_start"); await child.contractReady;
+  await child.event("before_agent_start", { systemPrompt: ["child base"] });
+  await app.call({ op: "view" });
+  const rewritten = await child.event("tool_call", { toolName: "bash", input: { command: "kata close v2test#ab12 --done" } });
+  expect(rewritten.input.command).toStartWith("env KATA_TRANSCRIPT_AGENT='omp' KATA_TRANSCRIPT_SESSION_ID='delegate-empty-id' KATA_CLOSE_TRANSCRIPT_ENABLED='' kata ");
+  await child.event("session_shutdown");
+});
+
 test("an unreachable Kata keeps the native list working, makes no Kata mutations and warns once", async () => {
   const app = host({ cwd: outside, before: down }); await app.event("session_start");
   expect((await app.call({ op: "init", items: ["Implement fixture", "Verify fixture"] })).isError).toBeUndefined();

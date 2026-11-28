@@ -6,6 +6,7 @@ import path from "node:path";
 import { Value } from "typebox/value";
 import { DESCRIPTION, RULES, TODO_PARAMS } from "../core/kata-core";
 import { finishes, holdKata } from "./kata-fixture";
+import { PR_URL } from "./open-pr";
 import { piFixture } from "./pi-fixture";
 
 // Plan creation and closing, prompt sections, native adapter coexistence and attention, stop reminders and Bash hooks.
@@ -42,7 +43,6 @@ test("pi's tool schema accepts valid todo calls and rejects malformed ones", asy
   expect(Value.Check(app.tool.parameters, { op: "init", list: [{ phase: "Empty", items: [] }] })).toBe(false);
 });
 
-const PR_URL = "kata meta set <ref> work.pr_url <url>";
 const MERGED = "pr:<url> (a merged PR only)";
 
 test("a host with a todo tool says pr: is for a merged PR and tells the agent to record an open one in work.pr_url", () => {
@@ -52,6 +52,16 @@ test("a host with a todo tool says pr: is for a merged PR and tells the agent to
   expect(TODO_PARAMS.evidence).toContain(PR_URL);
   // The bookkeeping ban no longer reads as forbidding that write.
   expect(RULES.bookkeeping("a plan item")).toContain(PR_URL);
+});
+
+test("a done without proof is refused with the open-PR wording: block it and record the PR in work.pr_url", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  await app.init(["Open a PR"]);
+  const refused = await app.call({ op: "done", task: "Open a PR", message: "short", evidence });
+  expect(refused.isError).toBe(true);
+  const text = refused.content[0].text;
+  expect(text).toContain("A PR that is not merged yet is not evidence: block it, and run");
+  expect(text).toContain(PR_URL);
 });
 
 test("the todo description says which claims the plugin holds and that an unowned named parent stays unowned", () => {
