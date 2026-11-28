@@ -101,19 +101,14 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - The plugin leaves a claim due within 15 s to lapse, so the `assign` that drops the TTL has time to land. That holds while the daemon clock is no more than 15 s ahead of the host.
   - A parent left to lapse is recovered by the agent's own `kata claim` of it.
   - If anything else changed the issue since it read it, the plugin stops after its own write.
+  - When an idle delegate's rollback runs, it gives the lead's claim its deadline back, only if the lead still owns the issue and the claim is still untimed. A renewal made during the run, or while the delegate was being assigned, is kept as that deadline.
+  - The plugin checks the issue again just before it drops a TTL. If the issue's status, owner or metadata changed since the plugin last read it, it refuses the start, assignment or adoption (`/todo ref` too) and writes nothing.
   - A `kata claim --ttl` the agent runs on the plan parent (the `KATA_REF` one too) or on a ticket in the plan loses its TTL again.
   - A claim the sweep already took back leaves the issue `needs-human` with "claim expired without hand-off". When the plugin claims it again or the agent runs `kata claim` on it, it sets `ok` and removes that message, as Kata's own attention start does.
   - An adopted parent whose claim the sweep took back no longer stops attention from starting.
 
 #### Delegates
 
-- A delegate that exits having done nothing gives the lead's claim its deadline back.
-  - Assigning the delegate drops the claim's TTL, and the rollback used to leave the claim untimed.
-  - The rollback re-times the claim only if the lead still owns the issue and the claim is untimed, to the time left to the deadline the issue had before the assignment, with a minimum of 1 minute and a maximum of 24 hours; a deadline already passed gives 1 minute.
-  - When the plugin drops the TTL of a claim the agent renews on an issue a delegate holds, it saves the renewed deadline as the delegate's, so a rollback never shortens a renewal.
-  - A renewal made while the delegate is being assigned is kept as the deadline the rollback gives back.
-  - A restore point saved by an earlier version has no deadline and leaves the claim untimed, as does a hand back after the delegate did work.
-- A person's assignment, or another teammate's change, made while the plugin drops a claim's TTL is no longer overwritten: the plugin refuses the assignment before it writes, and a renewal alone does not refuse it.
 - A delegate's rollback no longer stalls when the issue's saved `work.attention` is a value Kata 0.24 refuses (one an older Kata stored, such as `waiting`).
   - It restores the attention as unset and goes on with the task status, teammate, unassign and delegate keys. Only `ok`, `needs-human` and `stuck` are restored as saved.
 - A delegate whose claim the expiry sweep took back (unowned, `needs-human` with the sweep's message) settles: its rollback or hand back claims the issue again first.
