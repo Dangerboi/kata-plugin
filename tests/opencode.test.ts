@@ -587,3 +587,18 @@ test("a plan made elsewhere with one title in two phases shows it once, and a ch
 	expect(finished.status, finished.text).toBe("completed");
 	expect((await childrenOf(ref)).map(c => [c.title, statusOf(c)])).toEqual([["Plan opener", "pending"], ["Review the API", "closed:done"], ["Review the API", "closed:done"]]);
 });
+
+test("OpenCode's todowrite description and evidence field carry the merged-only rule and the work.pr_url instruction", async () => {
+	const host = await startHost();
+	const tool = host.tool("todowrite");
+	expect(tool.description).toContain("pr:<url> (a merged PR only)");
+	expect(tool.description).toContain("kata meta set <ref> work.pr_url <url>");
+	expect(tool.input.properties.todos.items.properties.evidence.description).toContain("kata meta set <ref> work.pr_url <url>");
+});
+
+test("OpenCode's todowrite description says which claims the plugin holds", async () => {
+	const host = await startHost();
+	const text = host.tool("todowrite").description;
+	expect(text).toContain("drops the TTL of the plan parent and of the tickets its items name");
+	expect(text).toContain("A parent named through the first call's `ref` or KATA_REF that nobody owns stays unowned");
+});

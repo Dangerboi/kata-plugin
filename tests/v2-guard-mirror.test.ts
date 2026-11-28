@@ -20,7 +20,7 @@ test("done on a task whose Kata child is open is refused with the child's ref an
   expect(refused.isError).toBe(true);
   const text = refused.content[0].text;
   expect(text).toContain(`is open in Kata as ${child}`);
-  expect(text).toContain("(or --commit/--pr/--reviewed)");
+  expect(text).toContain("(or --commit, --reviewed, or --pr for a merged PR only)");
   expect(text).not.toContain("--reviewed-paths");
   expect(text).toContain(`kata close ${child}`);
   expect((await issueOf(child)).status).toBe("open");

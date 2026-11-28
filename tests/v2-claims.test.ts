@@ -58,3 +58,37 @@ test("a paused ticket item whose claim expired is re-claimed, back to ok with no
   expect(paused.metadata["work.attention"]).toBe("ok");
   expect(paused.metadata["work.attention_msg"]).toBeUndefined();
 });
+
+test("a write that lands between the plugin's read and its assign stops the start; the stale ok is not used", async () => {
+  const ticket = await issue("Raced ticket");
+  let raced = false;
+  const app = await begin({ before: async (args: string[]) => {
+    if (args[0] !== "assign" || raced) return undefined;
+    raced = true;
+    await kata(["meta", "set", ticket, "work.attention", "needs-human", "--json"]);
+    return undefined;
+  } });
+  await kata(["claim", ticket, "--ttl", "1m", "--json"]);
+  // The plugin reads attention `ok`; the write that follows leaves it `needs-human` by the time `assign` runs.
+  await kata(["meta", "set", ticket, "work.attention", "ok", "--json"]);
+  await app.call({ op: "init", items: [`v2test#${ticket}: write the greeting`] });
+  expect(raced).toBe(true);
+  const after = (await show(ticket)).issue;
+  expect(after.metadata["work.attention"]).toBe("needs-human");
+  expect(after.metadata["todo.status"]).not.toBe("in_progress");
+});
+
+test("the agent's own kata claim --ttl on the KATA_REF parent or a planned ticket ends with no expiry", async () => {
+  const parent = `v2test#${await issue("Configured parent")}`, ticket = `v2test#${await issue("Planned ticket")}`;
+  await kata(["claim", parent, "--json"]);
+  process.env.KATA_REF = parent;
+  const app = await begin();
+  const init = await app.call({ op: "init", items: [`${ticket}: write the greeting`] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  for (const ref of [parent, ticket]) {
+    await kata(["claim", ref, "--ttl", "1m", "--json"]);
+    expect(await expiry(ref)).not.toBeNull();
+    await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref} --ttl 1m` }, isError: false, details: { exitCode: 0 } });
+    expect(await expiry(ref)).toBeNull();
+  }
+});
