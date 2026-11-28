@@ -25,6 +25,13 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Changed
 
+#### Requirements
+
+- Tested with Kata 0.24.0. The minimum stays 0.23.0.
+  - Kata 0.24.0 upgrades its SQLite schemas 51 through 55 in place, and older binaries cannot open schema 54. Back up `~/.kata` first if you may need to go back to an older Kata.
+  - A 0.23 `kata` refuses a 0.24 daemon. Remove stale `kata` binaries from your `PATH`, and update a `kataExecutable` that points at an old copy.
+  - Restart the Kata daemon after upgrading.
+
 #### Delegates
 
 - The `todo` tool's description tells the lead to delegate by putting the work in the plan, not by creating child issues itself (`kata create`) for delegates to claim. Thanks to @salmonumbrella ([#105](https://github.com/Dangerboi/kata-plugin/pull/105)).

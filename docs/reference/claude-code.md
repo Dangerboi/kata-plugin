@@ -4,7 +4,7 @@ Plugin: `kata-cc` in the `kata-plugin` marketplace; entry: `plugins/claude-code`
 
 The plugin name shows wherever Claude Code names the source of a mod: a message the mod sends into the session (a live inbox request) is framed as "The kata-cc plugin sent a message", and its settings are listed under `kata-cc`.
 
-The mod replaces Claude Code's task tools with one Kata-backed `todo` tool, adds the plan to each prompt, gives each delegate (an `Agent` subagent, a Workflow agent or a teammate) its assignment from the plan ([Delegates](#delegates)), rewrites Kata commands in `Bash` ([Shell](#shell)), follows the session inbox live, and draws the plan in the terminal UI ([Display](#display)). It does not inject the Kata contract or session attention by default: `kata agent-hook install claude` supplies them (see [Use with Kata agent hooks](../how-to/use-with-kata-agent-hooks.md#claude-code)).
+The mod replaces Claude Code's task tools with one Kata-backed `todo` tool, adds the plan to each prompt, gives each delegate (an `Agent` subagent, a Workflow agent or a teammate) its assignment from the plan ([Delegates](#delegates)), rewrites Kata commands in `Bash` ([Shell](#shell)), follows the session inbox live, and draws the plan in the terminal UI ([Display](#display)). It does not inject the Kata contract or session attention by default: `kata agent-hook install claude --attention` supplies them; on Kata 0.24.0 or later `kata agent setup claude` installs the same hooks and prints a readiness report, and `kata doctor` checks them (it supports only `claude` and `codex`). See [Use with Kata agent hooks](../how-to/use-with-kata-agent-hooks.md#claude-code).
 
 ## Settings
 
