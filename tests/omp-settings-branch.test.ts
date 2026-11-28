@@ -22,6 +22,10 @@ for (const [initial, next] of [[false, true], [true, false]] as const) test(`bra
   liveInbox = next;
   app.ctx.sessionManager.switchTo(`branch-new-${initial}`, {});
   await app.event("session_branch");
+  // A follower counts what is already in the inbox when it reads the head as present, not new; its first inbox read
+  // follows that head read, so notify only once that read is issued.
+  const reads = () => app.calls.filter(a => a[0] === "inbox").length, before = reads();
+  if (next) expect(await until(() => reads() > before)).toBe(true);
   await store.kata(["notify", refs[0], "--to", process.env.KATA_INBOX_USER!, "--message", "branch-message", "--json"]);
   const delivered = await until(() => sent.some(text => text.includes("branch-message")));
   expect(delivered).toBe(next);
