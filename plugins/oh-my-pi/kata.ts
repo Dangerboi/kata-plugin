@@ -497,7 +497,9 @@ export default function ompKata(pi: any) {
 		const base = (Array.isArray(event.systemPrompt) ? event.systemPrompt : [event.systemPrompt || ""]).filter((s: string) => !ours.test(s));
 		const out: string[] = [];
 		// Something else (an earlier injection, another installer) may already carry the contract.
-		if (sections.contract && !base.some((s: string) => s.includes(sections.contract!.slice(0, 80)))) out.push(tagged("contract", sections.contract));
+		// The stub of a failed fetch also yields to a contract already in the prompt: two contract sections confuse more than a missing stub.
+		const stub = sections.contract?.startsWith("Kata contract is unavailable (") && base.some((s: string) => s.includes("<kata_contract>"));
+		if (sections.contract && !stub && !base.some((s: string) => s.includes(sections.contract!.slice(0, 80)))) out.push(tagged("contract", sections.contract));
 		if (sections.assignment) out.push(tagged("assignment", sections.assignment));
 		if (sections.inbox) out.push(tagged("inbox", sections.inbox));
 		const backend = await kataBackend();
