@@ -439,7 +439,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	let progressed = true;
 	// What one session's prompt reads from Kata, kept between turns. A core serves the lead and every delegate running in its
 	// process, so each has its own: the lead's by session id ("" when the host gives none), a delegate's by delegate id.
-	type PromptReads = { cwd: string; contract?: string; contractError?: string; contractWarned?: boolean; inbox?: string; address?: string; pending?: Promise<void>; inboxPending?: Promise<void>; inboxNext?: Promise<void>; personInbox?: boolean };
+	type PromptReads = { cwd: string; contract?: string; contractError?: string; contractWarned?: boolean; sourceWarned?: boolean; inbox?: string; address?: string; pending?: Promise<void>; inboxPending?: Promise<void>; inboxNext?: Promise<void>; personInbox?: boolean };
 	const leadReads = new Map<string, PromptReads>();
 	const delegateReads = new Map<string, PromptReads>();
 	const leadKey = (id: string | undefined) => id ?? "";
@@ -2317,10 +2317,31 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (!entry.pending && !entry.contract) {
 			entry.pending = (async () => {
 				if (!await probe(job, cwd)) return;
-				// Exactly these arguments: some Kata builds print nothing for any other form.
-				const raw = await kata.run(job, ["agent-contract-hook", "--source", "kata-agent-contract-hook"], cwd, { timeout: 10_000, workspace: false });
+				// Keep the reserved source for the default: some Kata builds need this exact form.
+				let source = "kata-agent-contract-hook";
+				const configured = setting("KATA_CONTRACT_SOURCE")?.trim();
+				const warnOnce = (text: string) => {
+					if (entry.sourceWarned || !uiOf(ctx)?.notify) return;
+					entry.sourceWarned = true;
+					uiOf(ctx)?.notify?.(text, "warning");
+				};
+				if (configured) {
+					// Kata resolves a relative value against the session folder and keeps it inside; only the check resolves here.
+					source = configured;
+					try { await platform.realpath(path.resolve(cwd, configured)); }
+					catch { warnOnce(`Kata contract source \`${configured}\` does not exist; Kata uses its built-in contract.`); }
+				}
 				let output: any;
-				try { output = JSON.parse(raw); } catch { throw new Error("invalid JSON from kata agent-contract-hook"); }
+				try {
+					const raw = await kata.run(job, ["agent-contract-hook", "--source", source], cwd, { timeout: 10_000, workspace: false });
+					try { output = JSON.parse(raw); } catch { throw new Error("invalid JSON from kata agent-contract-hook"); }
+				} catch (error) {
+					if (configured) {
+						const reason = (error instanceof Error ? error.message : String(error)).replace(/^kata agent-contract-hook failed: /, "").replace(/\s+/g, " ").trim();
+						warnOnce(`Kata refused contract source \`${configured}\`: ${reason.length > 200 ? `${reason.slice(0, 199)}…` : reason}`);
+					}
+					throw error;
+				}
 				const out = output?.hookSpecificOutput?.additionalContext;
 				if (typeof out !== "string") throw new Error("unexpected hook output");
 				entry.contract = out;

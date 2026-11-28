@@ -48,6 +48,15 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - When the system prompt already carries a `<kata_contract>`, a failed fetch adds no stub.
   - The contract fetch now waits up to 10 seconds instead of 1, so a slow Kata still delivers one in the background; the main prompt still waits 250 ms, and a delegate's prompt up to 1 second, on the contract.
 
+### Added
+
+#### Inbox and attention
+
+- `KATA_CONTRACT_SOURCE` names a file whose text replaces the Kata contract. Thanks to @salmonumbrella ([#101](https://github.com/Dangerboi/kata-plugin/pull/101)).
+  - A relative path is read from the session folder and must stay inside it; use an absolute path otherwise.
+  - A file that does not exist, or one Kata refuses, gets one warning and the built-in contract.
+  - The session keeps the contract it first gets: start a new session after editing the file or correcting its path.
+
 ## [3.1.0] - 2026-11-26
 
 ### Added
