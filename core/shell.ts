@@ -14,12 +14,12 @@ export function envPrefix(vars: Record<string, string>): string {
 
 type ShellWord = { value: string; start: number; end: number };
 // One Kata invocation: its executable, the words after it, and the `NAME=value` assignments before it.
-type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean }; proven: boolean; dir?: string };
+type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean }; proven: boolean; dir: string | null | undefined };
 export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 // The variable an assignment word names (`NAME=v` and `NAME+=v` alike).
 const assignedName = (word: string) => word.slice(0, word.indexOf("=")).replace(/\+$/, "");
 // The words of one simple command, and the bodies of the heredocs fed to it.
-type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean };
+type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean; fresh?: boolean };
 const RESERVED = new Set(["if", "then", "elif", "do", "else", "while", "until", "!", "{"]);
 const PREFIXES = new Set(["command", "env", "time", "nohup", "exec", "timeout"]);
 const PREFIX_VALUES: Record<string, Set<string>> = {
@@ -84,15 +84,38 @@ export function commandContext(words: ShellWord[]): { index: number; assignments
 	return undefined;
 }
 // Splits a command at `;`, `&`, `|`, parentheses and newlines. Quoted arguments and heredoc bodies are data (a body belongs to the
-// command whose line holds its `<<`); this lexer never infers whether a test/commit command proves completion.
+// command whose line holds its `<<`); this lexer never infers whether a test/commit command proves completion. A substitution
+// (`$( )`, backticks, `$(( ))`) stays inside the word it sits in, which continues after it; its commands are segments at depth + 1,
+// listed after the segment of that word. A segment that opens a subshell or substitution is `fresh`.
+type Frame = { kind: "group" | "paren" | "backtick"; owner: Segment; word?: ShellWord; at: number };
 export function commandSegments(command: string): Segment[] {
 	const segments: Segment[] = [{ words: [], bodies: [], end: "", depth: 0 }];
+	let cur = segments[0], lastSplit = "";
 	let depth = 0;
-	const split = (operator: string) => { if (operator !== "\n") segments.at(-1)!.unsafe = true; segments.at(-1)!.end = operator; segments.push({ words: [], bodies: [], end: "", depth }); };
-	const arithmetic: { end: number; substAt: number }[] = [];
+	const open = (fresh: boolean) => { cur = { words: [], bodies: [], end: "", depth, fresh }; segments.push(cur); };
+	const split = (operator: string) => { if (operator !== "\n") cur.unsafe = true; cur.end = operator; lastSplit = operator; open(operator === "("); };
+	const arithmetic: { end: number; substAt: number; frame?: Frame }[] = [];
+	const frames: Frame[] = [];
+	let lastWord: ShellWord | undefined, joinable: ShellWord | undefined;
+	// The substitution `frame` ends at `end`: its word takes the text and the word's segment takes the next words again.
+	const close = (frame: Frame, end: number) => {
+		cur.unsafe = true; cur.end = ")";
+		cur = frame.owner;
+		const word = frame.word!;
+		word.value += command.slice(frame.at, end); word.end = end;
+		lastWord = joinable = word;
+	};
+	// The word a substitution opening at `at` belongs to: the one that ends right there, else a new one.
+	const wordAt = (at: number) => {
+		if (lastWord?.end === at) return lastWord;
+		const word = { value: "", start: at, end: at };
+		cur.words.push(word);
+		return word;
+	};
 	let i = 0, backtick = false, heredoc: string | undefined, dashed = false, owner: Segment | undefined, wantDelimiter = false, wantDash = false, hereString = false, heredocQuoted = false;
 	const continued = (at: number) => command.slice(at, at + 2) === "\\\n" ? 2 : 0;
 	while (i < command.length) {
+		if (joinable && joinable.end !== i) joinable = undefined;
 		if (command[i] === "\n" && heredoc) {
 			// The body ends at a line that is the delimiter; `<<-` also allows leading tabs before it and strips them from the body.
 			const lines: string[] = [];
@@ -106,7 +129,7 @@ export function commandSegments(command: string): Segment[] {
 				lineStart = lineEnd + 1;
 			}
 			// An unterminated heredoc ends the lexer early: the status after it is unknown, so nothing before it is proven.
-			if (!terminated) { segments.at(-1)!.end = "<<"; break; }
+			if (!terminated) { cur.end = "<<"; break; }
 			const body = lines.join("\n");
 			owner!.bodies.push(body);
 			if (!heredocQuoted && /`|\$\(/.test(body)) owner!.unsafe = true;
@@ -115,19 +138,29 @@ export function commandSegments(command: string): Segment[] {
 		}
 		if (continued(i)) { i += 2; continue; }
 		if (/\s/.test(command[i])) {
-			// A newline ends the command it follows, also after a closing parenthesis or backtick (a subshell or substitution as the last word).
-			if (command[i] === "\n" && (segments.at(-1)!.words.length || segments.at(-2)?.end === ")")) split("\n");
+			// A newline ends the command it follows, also after a closing parenthesis (a subshell as the last word).
+			if (command[i] === "\n" && (cur.words.length || lastSplit === ")")) split("\n");
 			i++; continue;
 		}
-		if (command[i] === "#") { const end = command.indexOf("\n", i); if (end < 0) break; i = end; continue; }
-		let arith = arithmetic.at(-1);
+		if (command[i] === "#" && joinable?.end !== i) { const end = command.indexOf("\n", i); if (end < 0) break; i = end; continue; }
+		const arith = arithmetic.at(-1);
 		if (command[i] === "`") {
 			backtick = !backtick;
-			if (backtick) { depth++; if (arith && !arith.substAt) arith.substAt = depth; }
-			else { depth = Math.max(0, depth - 1); if (arith?.substAt && depth < arith.substAt) arith.substAt = 0; }
-			split(backtick ? "(" : ")"); i++; continue;
+			if (backtick) {
+				depth++; if (arith && !arith.substAt) arith.substAt = depth;
+				frames.push({ kind: "backtick", owner: cur, word: wordAt(i), at: i });
+				cur.unsafe = true; open(true);
+			} else {
+				depth = Math.max(0, depth - 1); if (arith?.substAt && depth < arith.substAt) arith.substAt = 0;
+				if (frames.at(-1)?.kind === "backtick") close(frames.pop()!, i + 1); else split(")");
+			}
+			i++; continue;
 		}
-		if (i === arith?.end) { i += 2; arithmetic.pop(); continue; }
+		if (i === arith?.end) {
+			i += 2; arithmetic.pop();
+			if (arith.frame) { depth = Math.max(0, depth - 1); close(arith.frame, i); }
+			continue;
+		}
 		if ((!arith || arith.substAt) && command.slice(i, i + 2) === "((") {
 			// A double opening parenthesis can also start nested subshells. Skip only a complete arithmetic command.
 			let at = i + 2, nested = 0;
@@ -139,42 +172,105 @@ export function commandSegments(command: string): Segment[] {
 				}
 				at++;
 			}
-			if (command.slice(at, at + 2) === "))") { arithmetic.push({ end: at, substAt: 0 }); i += 2; continue; }
+			if (command.slice(at, at + 2) === "))") {
+				// `$(( ))` inside a word: its text joins the word, and what it holds is a nested segment of its own.
+				if (command[i - 1] === "$" && lastWord?.end === i) {
+					depth++;
+					const frame: Frame = { kind: "paren", owner: cur, word: lastWord, at: i };
+					cur.unsafe = true; open(true);
+					arithmetic.push({ end: at, substAt: 0, frame });
+				} else arithmetic.push({ end: at, substAt: 0 });
+				i += 2; continue;
+			}
 		}
 		if ((!arith || arith.substAt) && command[i] === "&" && command[i + 1] === ">") { i++; continue; }
 
 		if (";&|()".includes(command[i]) && (!arith || arith.substAt || "()".includes(command[i]))) {
 			const char = command[i], operator = (char === "&" && command[i + 1] === "&") || (char === "|" && "|&".includes(command[i + 1] || "\0")) ? char + command[i + 1] : char;
-			if (char === "(") { depth++; if (arith && !arith.substAt && command[i - 1] === "$") arith.substAt = depth; }
-			if (char === ")") { depth = Math.max(0, depth - 1); if (arith?.substAt && depth < arith.substAt) arith.substAt = 0; }
+			if (char === "(") {
+				depth++; if (arith && !arith.substAt && command[i - 1] === "$") arith.substAt = depth;
+				if (command[i - 1] === "$" && lastWord?.end === i) {
+					frames.push({ kind: "paren", owner: cur, word: lastWord, at: i });
+					cur.unsafe = true; open(true);
+					i++; continue;
+				}
+				frames.push({ kind: "group", owner: cur, at: i });
+			}
+			if (char === ")") {
+				depth = Math.max(0, depth - 1); if (arith?.substAt && depth < arith.substAt) arith.substAt = 0;
+				const top = frames.at(-1);
+				if (top && top.kind !== "backtick") {
+					frames.pop();
+					if (top.word) { close(top, i + 1); i++; continue; }
+				}
+			}
 			split(operator); i += operator.length; continue;
 		}
-		if ((!arith || arith.substAt) && command.slice(i, i + 3) === "<<<") { segments.at(-1)!.unsafe = true; i += 3; hereString = true; continue; }
+		if ((!arith || arith.substAt) && command.slice(i, i + 3) === "<<<") { cur.unsafe = true; i += 3; hereString = true; continue; }
 		if ((!arith || arith.substAt) && command.slice(i, i + 2) === "<<") { wantDash = command[i + 2] === "-"; i += wantDash ? 3 : 2; wantDelimiter = true; continue; }
-		const start = i;
-		let value = "", open = "", redirectAt = -1, dollarAt = -1, ansi = false;
+		const resumed = joinable?.end === i ? joinable : undefined;
+		joinable = undefined;
+		const start = resumed?.start ?? i;
+		let value = resumed?.value ?? "", quote = "", redirectAt = -1, dollarAt = -1, ansi = false;
 		while (i < command.length) {
 			const char = command[i];
-			if (open !== "'" && continued(i)) { i += 2; continue; }
-			if (!open && (char === "&" || char === "|") && redirectAt === i - 1) { value += char; i++; continue; }
-			if (!open && (/[\s()`]/.test(char) || (char === "<" && command[i + 1] === "<" && (!arith || arith.substAt)) || (";&|".includes(char) && (!arith || arith.substAt)))) break;
-			if (char === "\\" && (open !== "'" || ansi)) { value += command[i + 1] || ""; i += 2; continue; }
-			if (char === open) { open = ""; ansi = false; i++; continue; }
-			if (!open && (char === "'" || char === '"')) { open = char; ansi = char === "'" && dollarAt >= 0 && dollarAt === i - 1; i++; continue; }
-			if (!open && char === "$") dollarAt = i;
-			if (open !== "'" && (char === "`" || (char === "$" && command[i + 1] === "("))) segments.at(-1)!.unsafe = true;
-			if (!open && (char === "<" || char === ">")) { redirectAt = i; segments.at(-1)!.unsafe = true; }
+			if (quote !== "'" && continued(i)) { i += 2; continue; }
+			if (!quote && (char === "&" || char === "|") && redirectAt === i - 1) { value += char; i++; continue; }
+			if (!quote && (/[\s()`]/.test(char) || (char === "<" && command[i + 1] === "<" && (!arith || arith.substAt)) || (";&|".includes(char) && (!arith || arith.substAt)))) break;
+			if (char === "\\" && (quote !== "'" || ansi)) { value += command[i + 1] || ""; i += 2; continue; }
+			if (char === quote) { quote = ""; ansi = false; i++; continue; }
+			if (!quote && (char === "'" || char === '"')) { quote = char; ansi = char === "'" && dollarAt >= 0 && dollarAt === i - 1; i++; continue; }
+			if (!quote && char === "$") dollarAt = i;
+			if (quote !== "'" && (char === "`" || (char === "$" && command[i + 1] === "("))) cur.unsafe = true;
+			if (!quote && (char === "<" || char === ">")) { redirectAt = i; cur.unsafe = true; }
 			value += char; i++;
 		}
 		// A here-string is the next word, fed to the command as its input.
-		if (hereString) { segments.at(-1)!.bodies.push(value); hereString = false; continue; }
-		if (wantDelimiter) { heredoc = value; dashed = wantDash; heredocQuoted = /['"\\]/.test(command.slice(start, i)); owner = segments.at(-1); wantDelimiter = false; continue; }
-		segments.at(-1)!.words.push({ value, start, end: i });
+		if (hereString) { cur.bodies.push(value); hereString = false; continue; }
+		if (wantDelimiter) { heredoc = value; dashed = wantDash; heredocQuoted = /['"\\]/.test(command.slice(start, i)); owner = cur; wantDelimiter = false; continue; }
+		if (resumed) { resumed.value = value; resumed.end = i; lastWord = resumed; continue; }
+		lastWord = { value, start, end: i };
+		cur.words.push(lastWord);
 	}
 	return segments;
 }
 
-export const foldDir = (base: string | undefined, dir: string) => dir.startsWith("/") || dir.startsWith("~") || !base ? dir : `${base.replace(/\/+$/, "")}/${dir}`;
+export type Folder = string | null | undefined;
+// `dir` below `base`: an absolute or home path as is, a path under an unknown folder unknown (`null`), else joined onto `base`.
+export const foldDir = (base: Folder, dir: string): Folder => dir.startsWith("/") || dir.startsWith("~") ? dir : base === null ? null : !base ? dir : `${base.replace(/\/+$/, "")}/${dir}`;
+
+// Where `cd`'s operands lead from `base`; unchanged for an option we do not know.
+function cdFolder(base: Folder, operands: ShellWord[]): Folder {
+	let at = 0;
+	while (operands[at] && /^-[PLe@]+$/.test(operands[at].value)) at++;
+	const literal = operands[at]?.value === "--";
+	if (literal) at++;
+	const target = operands[at]?.value;
+	if (target === undefined || (target === "-" && !literal)) return null;
+	return target.startsWith("-") && !literal ? base : foldDir(base, target);
+}
+
+// The folder each segment runs in, and the operator before it in its own pipeline or list. A cd, pushd or popd moves the folder of
+// what follows it in its own shell: a subshell or substitution gets a copy that ends with it, and a command on either side of
+// `|`, `|&` or that ends with `&` is a shell of its own. After `cd -`, a bare `cd`, `pushd` or `popd` the folder is unknown (`null`).
+export function segmentFolders(segments: Segment[], callFolder?: string): { dir: Folder; before: string }[] {
+	const folders: Folder[] = [callFolder], ends: string[] = [""];
+	return segments.map(segment => {
+		const { depth } = segment;
+		folders.length = Math.min(folders.length, segment.fresh ? depth : depth + 1);
+		if (segment.fresh) ends[depth] = "";
+		while (folders.length <= depth) folders.push(folders.at(-1));
+		const dir = folders[depth], before = ends[depth] ?? "";
+		ends[depth] = segment.end;
+		const context = commandContext(segment.words);
+		const program = context && segment.words[context.index]?.value;
+		if (context && !["|", "|&"].includes(before) && !["|", "|&", "&"].includes(segment.end)) {
+			if (program === "cd") folders[depth] = cdFolder(dir, segment.words.slice(context.index + 1));
+			else if (program === "pushd" || program === "popd") folders[depth] = null;
+		}
+		return { dir, before };
+	});
+}
 
 // True when the lexer found one command without shell control, redirects or substitutions.
 export function loneCommand(command: string): boolean {
@@ -186,7 +282,7 @@ export function loneCommand(command: string): boolean {
 export function kataCommands(path: Pick<PathOps, "basename">, command: string, configuredExecutable = "kata", executableVars: readonly string[] = [], callFolder?: string): Invocation[] {
 	const commands: Invocation[] = [];
 	const segments = commandSegments(command);
-	const folders: (string | undefined)[] = [callFolder];
+	const places = segmentFolders(segments, callFolder);
 	const suffix: boolean[] = [];
 	let next: boolean | undefined;
 	for (let index = segments.length - 1; index >= 0; index--) {
@@ -198,16 +294,11 @@ export function kataCommands(path: Pick<PathOps, "basename">, command: string, c
 	}
 	for (let index = 0; index < segments.length; index++) {
 		const { words: segment, depth } = segments[index];
-		const before = index ? segments[index - 1].end : "";
 		const context = commandContext(segment);
 		if (!context) continue;
 		const j = context.index;
 		const executable = segment[j];
-		// A `cd` in a subshell or substitution ends with it: each depth keeps its own folder, starting from its parent's.
-		if (depth > folders.length - 1) while (folders.length <= depth) folders.push(folders.at(-1));
-		else folders.length = depth + 1;
-		if (executable?.value === "cd" && segment[j + 1] && !segment[j + 1].value.startsWith("-")) folders[depth] = foldDir(folders[depth], segment[j + 1].value);
-		const dir = folders[depth];
+		const { dir, before } = places[index];
 		const proven = !depth && !["||", "|", "|&"].includes(before)
 			&& !segment.slice(0, j).some(word => word.value === "!") && suffix[index];
 		if (executable && (path.basename(executable.value) === "kata" || executable.value === configuredExecutable || executableVars.some(name => executable.value === `$${name}` || executable.value === `\${${name}}`))) commands.push({ executable, words: segment.slice(j + 1), assignments: context.assignments, directories: context.directories, inject: context.inject, proven, dir });
@@ -291,26 +382,12 @@ function identityAssignment(path: Pick<PathOps, "basename">, command: string, ex
 	for (const invocation of kataCommands(path, command, executable, executableVars)) {
 		for (const word of invocation.assignments) { const name = identity(word); if (name) return name; }
 	}
-	const segments = commandSegments(command);
-	for (const [index, segment] of segments.entries()) {
+	for (const segment of commandSegments(command)) {
 		const words = segment.words.filter(word => !RESERVED.has(word.value));
 		const first = words.findIndex(word => !ASSIGNMENT.test(word.value));
 		// Bare assignments persist; behind a setter builtin, its operands do. Anything else keeps them with that command.
-		const set = first < 0 ? (segment.end === "(" ? [] : words) : SETTERS.has(words[first].value) ? words.slice(first + 1) : [];
+		const set = first < 0 ? words : SETTERS.has(words[first].value) ? words.slice(first + 1) : [];
 		for (const word of set) { const name = identity(word); if (name) return name; }
-		// The lexer splits a word at a substitution (`NAME=$(...)`, ``NAME=`...` ``): the command that the assignment belongs to
-		// continues in the segment after the substitution closes.
-		const last = words.at(-1), name = segment.end === "(" && last ? identity(last) : undefined;
-		if (!name) continue;
-		let resume = index + 1;
-		while (resume < segments.length && segments[resume].depth > segment.depth) resume++;
-		const joined = [...words, ...(segments[resume]?.words ?? [])];
-		const context = commandContext(joined);
-		if (!context) return name;
-		const program = joined[context.index].value;
-		if (SETTERS.has(program) || path.basename(program) === "kata" || program === executable || executableVars.some(variable => program === `$${variable}` || program === `\${${variable}}`)) {
-			if (context.assignments.some(word => identity(word))) return name;
-		}
 	}
 	return undefined;
 }

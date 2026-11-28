@@ -349,3 +349,48 @@ test("lone Kata output excludes shell control and active substitutions", () => {
   for (const command of [`kata create "R&D" --agent`, "kata create 'Fix `x` bug' --agent", 'kata create t --body-file - --agent <<EOF\nbody & text\nEOF']) expect(loneCommand(command), command).toBe(true);
   for (const command of ['kata next > out', 'kata next --json; echo data', 'kata next "$(echo bad)"', 'kata next `echo bad`', 'kata create t --body-file - <<EOF\n$(echo bad)\nEOF']) expect(loneCommand(command), command).toBe(false);
 });
+
+test("a word continues across command substitutions, and an identity assignment inside it is still refused", () => {
+  const delegate = (command: string) => delegateCommand(nodePlatform.path, command, "kata", [], "tm-1");
+  const refused = ["KATA_AUTHOR=$(echo b)x kata close a", "KATA_AUTHOR=a`echo b`c kata close a", "KATA_AUTHOR=$(echo b)$(echo c) kata close a", "KATA_AUTHOR=$(echo b)$(echo c); kata claim a", "env KATA_AUTHOR=x$(echo b)y kata close a", "FOO=$((1)) KATA_AUTHOR=boss kata close a", "KATA_AUTHOR=$(echo b)x\nkata list"];
+  for (const command of refused) expect(() => delegate(command), command).toThrow("the plugin sets your identity");
+  for (const command of ["FOO=$(echo b)x kata close a", "n=$((1)) kata claim a", "echo KATA_AUTHOR=$(echo b)x; kata list"]) expect(() => delegate(command), command).not.toThrow();
+  const lead = { env: { get: () => undefined }, agent: "omp", id: "s1" };
+  for (const command of ["n=$((1)) kata close a", "KATA_AUTHOR=$(echo b)x kata close a"]) {
+    expect(coreCommands(nodePlatform.path, command).map(c => c.words[0].value), command).toEqual(["close"]);
+    expect(transcriptCommand(nodePlatform.path, command, "kata", [], lead), command).toContain("KATA_TRANSCRIPT_SESSION_ID");
+  }
+  expect(coreCommands(nodePlatform.path, "n=$((1)) kata claim a").map(c => c.words.map(w => w.value))).toEqual([["claim", "a"]]);
+});
+
+test("a substitution inside a word still yields its commands as nested segments, and the word keeps its text", () => {
+  const segments = commandSegments("x=a$(kata show q)b$(echo `kata list`) kata claim a");
+  expect(segments.filter(s => !s.depth).flatMap(s => s.words.map(w => w.value))).toEqual(["x=a$(kata show q)b$(echo `kata list`)", "kata", "claim", "a"]);
+  expect(coreCommands(nodePlatform.path, "x=a$(kata show q)b kata claim a").map(c => [c.words[0].value, c.proven])).toEqual([["claim", true], ["show", false]]);
+  // A substitution does not make the command after `||` proven.
+  expect(coreCommands(nodePlatform.path, "echo $(x) || kata claim a")[0].proven).toBe(false);
+});
+
+test("a cd reaches only the commands that run in the same shell after it", () => {
+  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  expect(dirs("cd sub | cat; kata claim a")).toEqual(["/base"]);
+  expect(dirs("cat | cd sub; kata claim a")).toEqual(["/base"]);
+  expect(dirs("cd sub |& cat; kata claim a")).toEqual(["/base"]);
+  expect(dirs("cd sub & kata claim a")).toEqual(["/base"]);
+  expect(dirs("cd sub && kata claim a")).toEqual(["/base/sub"]);
+  expect(dirs("(cd sub); (kata claim a)")).toEqual(["/base"]);
+  expect(dirs("echo $(cd sub) $(kata claim a)")).toEqual(["/base"]);
+  expect(dirs("(cd a && make) && (cd b; kata claim x)")).toEqual(["/base/b"]);
+  expect(coreCommands(nodePlatform.path, "(cd a && make) && (cd b; kata claim x)").map(c => c.dir)).toEqual(["b"]);
+  for (const option of ["-P", "-L", "--", "-P --"]) expect(dirs(`cd ${option} sub && kata claim a`), option).toEqual(["/base/sub"]);
+  expect(dirs("cd /abs && kata claim a")).toEqual(["/abs"]);
+});
+
+test("cd -, a bare cd, pushd and popd leave the folder unknown until an absolute cd", () => {
+  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  for (const move of ["cd -", "cd", "pushd sub", "popd"]) expect(dirs(`${move} && kata claim a`), move).toEqual([null]);
+  expect(dirs("cd - && cd sub && kata claim a")).toEqual([null]);
+  expect(dirs("cd - && cd /abs && kata claim a")).toEqual(["/abs"]);
+  expect(dirs("cd -- - && kata claim a")).toEqual(["/base/-"]);
+  expect(dirs("(cd -); kata claim a")).toEqual(["/base"]);
+});
