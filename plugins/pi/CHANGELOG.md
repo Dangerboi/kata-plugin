@@ -6,8 +6,13 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Added
 
-- `/kata` (or `/kata status`) shows the person this session's workspace, actor, teammate, inbox address, refs, contract and trusted request count, and the settings that change behaviour; `/kata inbox` shows the trusted inbox without changing the next prompt; `/kata refresh` clears the cached contract and actor. Replies are notifications, never messages the model reads. While Kata's native pi adapter supplies the inbox, `/kata` says so instead of showing this plugin's counts.
-- The main session's footer shows `kata <address or actor> · <refs> · inbox N`, redrawn before each prompt and after a Bash command that launches `pi`, and cleared while Kata is unavailable or the folder is not a Kata workspace, and at shutdown.
+#### Inbox and attention
+
+- `/kata inbox` shows the trusted inbox as the next prompt would carry it, without delivering it or changing the prompt, as a reply only the person sees. It answers in the main session only. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
+
+#### Display
+
+- `/kata status` shows, as a reply only the person sees, this session's workspace (saying Kata is unavailable when a call made at that moment fails), actor, teammate, inbox address, refs, contract, trusted and foreign request counts and the settings that change behaviour; another word prints the usage line. It answers in the main session only and draws nothing between commands. While Kata's native pi adapter supplies the contract and the inbox, `/kata status` says so instead of showing this plugin's counts. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
 
 ## [1.13.0] - 2026-11-26
 

@@ -6,7 +6,13 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Added
 
-- `/kata` (or `/kata status`), `/kata inbox` and `/kata refresh` show the person this session's actor, inbox address, refs, contract and settings, read the trusted inbox without changing the next prompt, and clear the cached contract and actor. The text is display-only. With `contract` and `liveInbox` both off, the inbox line says Kata's agent hook supplies it.
+#### Inbox and attention
+
+- `/kata inbox` shows the trusted inbox as the next prompt would carry it, without delivering it or changing the prompt, as display-only text. It answers in the main session only. With `contract` and `liveInbox` both off, the inbox line says Kata's agent hook supplies it. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
+
+#### Display
+
+- `/kata status` shows, as display-only text, this session's workspace (saying Kata is unavailable when a call made at that moment fails), actor, teammate, inbox address, refs, contract, trusted and foreign request counts and the settings that change behaviour; another word prints the usage line. It answers in the main session only and draws nothing between commands. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
 
 ## [1.2.0] - 2026-11-26
 
