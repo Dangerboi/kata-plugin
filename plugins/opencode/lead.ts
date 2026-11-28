@@ -1,8 +1,9 @@
 import { NO_JOB } from "./kata-cli";
 import { waitAtMost } from "./platform";
 import { nodePlatform } from "./node-host";
-import { createKataCore, todoText, withEntry, type HostContext, type Job, type KataCore, type PlanView, type SavedEntry } from "./kata-core";
-import { recordStore, teammateFor, type DelegateAssignment, type DelegateEvent, type DelegateRecord } from "./delegates";
+import { createKataCore, todoText, type HostContext, type Job, type KataCore, type PlanView, type SavedEntry } from "./kata-core";
+import { entryLog, hostContext, sessionIdOf } from "./host-session";
+import { recordStore, teammateFor, type DelegateAssignment, type DelegateRecord } from "./delegates";
 import type { SessionStorage } from "./saved";
 import { EXECUTABLE_VARS, NAMESPACE, type Settings } from "./settings";
 import type { KataExec } from "./spawn";
@@ -40,48 +41,42 @@ export interface Child {
 }
 
 // One lead session's core and everything the adapter keeps for it. OpenCode runs many sessions in one server process, so
-// each lead has its own core and its own saved state.
+// each lead has its own core and its own saved state. Modules call `core` directly with the context of the session a call is
+// for; the lead keeps only what outlives a call: the session's lifecycle, its delegate records and its spawn reservations.
 export interface Lead extends Planner {
+	readonly core: KataCore;
+	// What the core reads of one of the lead's sessions (its own, or a child's) on every call.
+	contextOf(sessionID: string): HostContext;
 	// Settles once the core bound the session to its plan parent, or after READY_MS; never rejects.
-	readonly ready: Promise<void>;
-	// The plan as the system prompt shows it, when there is one.
-	planSection(): Promise<string | undefined>;
+	ready(): Promise<void>;
 
 	child(sessionID: string): Child;
 	// The plan of a delegate's session under its issue. The core refuses a todo for a delegate with no assigned issue.
 	delegatePlan(sessionID: string): Planner;
 	// Reads a `subagent` call against the plan before it runs, after any todowrite call still running, and keeps what it names
-	// reserved under the call's id. Returns the text of the refusal when the plan refuses the spawn; any other failure (Kata
-	// unusable) is no refusal and the spawn runs, its delegate decided when it starts.
-	checkSpawn(call: string, text: string): Promise<string | undefined>;
-	learn(input: unknown, content: unknown, isError: boolean): Promise<void>;
-	// The reason a tool call of the session (the lead's or a delegate's) is refused for putting a Kata ref into the repository, or undefined. Never rejects.
-	guard(sessionID: string, call: { tool: string; input: unknown }): Promise<string | undefined>;
+	// reserved under the call's id until `release`, the lead's turn ends or the session ends. Returns the text of the refusal
+	// when the plan refuses the spawn; any other failure (Kata unusable) rejects, and the spawn runs unreserved: its delegate
+	// is decided when it starts.
+	reserve(call: string, text: string): Promise<string | undefined>;
 	// The call is over: what it reserved and no child took is free again.
-	releaseSpawn(call: string): void;
+	release(call: string): void;
 	// A run of a child session began: its first, for the call `call` of the lead, makes its record and takes what the call
 	// reserved; a later one goes on with the record (see DelegateEvent `started`). `untracked`: it is never matched to an issue.
 	began(sessionID: string, spawn: { text: string; name?: string; agent?: string; call: string; untracked: boolean }): Promise<void>;
-	// Any later event of a delegate; its id is the child's session id.
-	delegateEvent(event: Exclude<DelegateEvent, { type: "started" }>): Promise<void>;
-	// A delegate ran a tool (see Delegates.used); its id is the child's session id.
-	used(sessionID: string): Promise<void>;
-	// What a delegate's system prompt says of its issue (or that it has none), once `after` settled.
-	assignmentSection(sessionID: string, after?: Promise<unknown>): Promise<string | undefined>;
 
-	// The lead's turn ended: drain pending closes and hand back exited delegates. Never closes the automatic parent.
+	// The lead's turn ended: frees every reservation, drains pending closes and hands back exited delegates. Never closes the automatic parent.
 	settle(): Promise<void>;
-	// The session ended (deleted or archived): drain, release the tasks it holds (one whose close still waits keeps its hold), close the automatic parent when its work is done.
-	// With nothing left to finish it forgets its saved state and returns true. While work is still owed it stays saved as an
-	// ended session and returns false; it ends again when its core saves a change and OpenCode still says the session ended,
-	// and at the next setup.
+	// The session ended (deleted or archived): frees every reservation, drains, releases the tasks it holds (one whose close still waits keeps its hold), closes the automatic parent when its work is done.
+	// With nothing left to keep it forgets its saved state and returns true. While the core says the session must be kept (see
+	// `session.end`) it stays saved as an ended session and returns false; it ends again when its core saves a change and
+	// OpenCode still says the session ended, and at the next setup.
 	end(): Promise<boolean>;
 	// What OpenCode says of the session now decides whether it ended. One it no longer holds ended, whether or not an instance saw
 	// that, and is finished like `end()`. An archived one ended only when it is saved as an ended session: a session can run after
 	// its archive, and then it is alive. An alive one is no ended session any more (unarchived, or its own hook ran), so nothing
 	// finishes it. An unknown fate changes nothing.
 	revive(fate: Fate): Promise<void>;
-	// The plugin instance is going away but the session may resume: drain what fits, keep the rest saved; closes and releases nothing.
+	// The plugin instance is going away but the session may resume: waits for an end in flight, drains what fits, keeps the rest saved; closes and releases nothing.
 	suspend(): Promise<void>;
 }
 
@@ -97,43 +92,49 @@ interface LeadDeps {
 	debug(error: unknown): void;
 	// What OpenCode says of the session now.
 	fate(): Promise<Fate>;
-	// The lead ended with nothing left to finish.
+	// The lead ended with nothing left to keep.
 	forget(): void;
 }
 
+// Where the lead is in its life. `live`: `flagged` says whether storage records it as an ended session (unknown until read
+// once). `owing`: it ended and the core says to keep it, so storage records it as ended; `changed`: its core saved a change
+// since its last end began, so what it kept may be finished now. `ended`: forgotten, and nothing more is saved. `suspended`: the instance is going away.
+type State = { kind: "live"; flagged?: boolean } | { kind: "owing"; changed: boolean } | { kind: "ended" } | { kind: "suspended" };
+
 export function createLead(deps: LeadDeps): Lead {
 	const { id, directory, storage, debug } = deps;
-	let entries: SavedEntry[] = structuredClone(deps.entries ?? []);
-	// `ended`: the lead ended for good and saves nothing more. `owing`: it ended with work left, and `changed` says its core
-	// saved a change since its last end began: that work may be done now. `suspended`: the instance is going away.
-	let writes: Promise<unknown> = Promise.resolve(), ended = false, owing = false, changed = false, suspended = false;
+	let state: State = { kind: "live" };
+	// A `kind` check the compiler does not narrow on, for code that awaits between checks.
+	const is = (kind: State["kind"]) => state.kind === kind;
+	const log = entryLog({ entries: deps.entries, save: entries => storage.saveEntries(id, entries), debug });
+	let again: Promise<unknown> = Promise.resolve();
 	function appendEntry(customType: string, data: unknown) {
-		entries = withEntry(entries, customType, data);
-		if (ended) return;
-		const body = entries;
-		writes = writes.then(() => storage.saveEntries(id, body)).catch(debug);
-		if (owing) { changed = true; void endAgain().catch(debug); }
+		log.append(customType, data);
+		if (state.kind === "owing") { state.changed = true; kick(); }
 	}
+	// An ended lead whose core saved a change looks again, in the background; `suspend` waits for it.
+	function kick() { again = endAgain().catch(debug); }
 
 	// Kept by the record's id, which is its child session's id (see `began`).
 	const records = new Map<string, DelegateRecord>();
-	const delegates = recordStore(() => records, ctx => records.get(ctx.sessionManager.getSessionId()));
+	const delegates = recordStore(() => records, ctx => records.get(sessionIdOf(ctx) ?? ""));
 
-	// What the core reads of a session on every call: the folder, the session's id and its saved entries (`agent` marks a delegate's).
-	const contextOf = (sessionID: string, delegate: boolean): HostContext =>
-		({ cwd: directory, ...(delegate ? { agent: { kind: "sub", id: sessionID } } : {}), sessionManager: { getSessionId: () => sessionID, getBranch: () => entries, getHeader: () => undefined } });
-	// A session's plan through its core and the context the core gets on that session's calls.
-	const plannerOf = (core: KataCore, ctx: HostContext, sessionID: string): Planner => ({
-		id: sessionID,
-		batch: fn => core.todo.batch(ctx, fn),
-		async todo(op, params, job) {
-			const result = await core.todo.apply(ctx, op, params, job);
-			return { text: todoText(result), kata: result.details.kata, isError: result.isError === true };
-		},
-	});
+	const contextOf = (sessionID: string): HostContext =>
+		hostContext({ cwd: directory, id: sessionID, entries: () => log.entries, delegate: sessionID === id ? undefined : sessionID });
+	const plannerOf = (core: KataCore, sessionID: string): Planner => {
+		const ctx = contextOf(sessionID);
+		return {
+			id: sessionID,
+			batch: fn => core.todo.batch(ctx, fn),
+			async todo(op, params, job) {
+				const result = await core.todo.apply(ctx, op, params, job);
+				return { text: todoText(result), kata: result.details.kata, isError: result.isError === true };
+			},
+		};
+	};
 	const core = createKataCore({
 		platform: nodePlatform,
-		exec: (file, args, { ctx, ...options }) => deps.exec(ctx?.sessionManager?.getSessionId?.() ?? id, file, args, options),
+		exec: (file, args, { ctx, ...options }) => deps.exec(sessionIdOf(ctx) ?? id, file, args, options),
 		appendEntry,
 		delegateStore: delegates,
 	}, {
@@ -142,95 +143,103 @@ export function createLead(deps: LeadDeps): Lead {
 		executableVars: EXECUTABLE_VARS,
 		debugFile: deps.settings.debugFile,
 		env: deps.settings.env,
-		// The todowrite list says what is in progress; Kata tasks start when it says so.
+		// The todowrite list says what is in progress; Kata tasks start when it says so (WORDING says the same).
 		autoStart: false,
 		closeParent: "shutdown",
 		wording: WORDING,
 	});
-	const ctx = contextOf(id, false);
-	const planner = plannerOf(core, ctx, id);
+	const ctx = contextOf(id);
+	const planner = plannerOf(core, id);
 
-	const ready = planner.todo("view", {}, NO_JOB).then(() => undefined, debug);
+	const bound = planner.todo("view", {}, NO_JOB).then(() => undefined, debug);
+	const ready = () => waitAtMost(bound, READY_MS, debug, nodePlatform).then(() => undefined);
 
-	// Whether storage records this lead as an ended session: unknown until read once.
-	let flagged: boolean | undefined;
+	const reserved = new Set<string>();
+	function release(call: string) {
+		reserved.delete(call);
+		core.delegates.release(call);
+	}
+	const releaseAll = () => { for (const call of [...reserved]) release(call); };
+
 	// One end at a time. A change saved while it runs may be later than its last look at the core, so it ends once more.
 	let ending: Promise<boolean> | undefined;
 	function end(): Promise<boolean> {
 		return ending ??= (async () => {
-			await ready;
-			changed = false;
-			owing = await core.session.end(ctx);
-			await writes;
-			if (owing) {
+			releaseAll();
+			await bound;
+			if (state.kind === "owing") state.changed = false;
+			const keep = await core.session.end(ctx);
+			await log.settled();
+			if (keep) {
 				await storage.setEnded(id, true);
-				flagged = true;
+				if (state.kind === "live") state = { kind: "owing", changed: false };
 				return false;
 			}
-			ended = true;
+			state = { kind: "ended" };
+			log.freeze();
 			for (const sessionID of records.keys()) await storage.clear(sessionID);
 			await storage.clear(id);
 			deps.forget();
 			return true;
 		})().finally(() => {
 			ending = undefined;
-			if (changed) void endAgain().catch(debug);
+			if (state.kind === "owing" && state.changed) kick();
 		});
 	}
-	// The work an ended lead still owed may be done: it ends again, once OpenCode confirms its session is still ended. A
+	// What an ended lead kept may be finished now: it ends again, once OpenCode confirms its session is still ended. A
 	// session that is back is no ended session any more. Not while the instance goes away: the next setup looks again.
 	async function endAgain() {
-		if (!owing || ending || suspended) return;
+		if (!is("owing") || ending) return;
 		const fate = await deps.fate();
-		if (fate === "alive" || !suspended) await revive(fate);
+		if (fate === "alive" || !is("suspended")) await revive(fate);
+	}
+	async function flagged(): Promise<boolean> {
+		if (state.kind === "owing") return true;
+		if (state.kind !== "live") return false;
+		return state.flagged ??= await storage.ended(id);
 	}
 	async function revive(fate: Fate) {
 		if (fate === "alive") await clearEnded();
-		else if (fate === "gone" || (fate === "archived" && (flagged ??= await storage.ended(id)))) await end();
+		else if (fate === "gone" || (fate === "archived" && await flagged())) await end();
 	}
 	async function clearEnded() {
-		if (flagged === false) return;
-		owing = false;
+		if (state.kind === "ended" || (state.kind === "live" && state.flagged === false)) return;
+		if (state.kind === "owing") state = { kind: "live" };
 		if (await storage.ended(id)) await storage.setEnded(id, false);
-		flagged = false;
+		if (state.kind === "live") state.flagged = false;
 	}
-
-	const readyWithin = () => waitAtMost(ready, READY_MS, debug, nodePlatform).then(() => undefined);
 
 	return {
 		...planner,
-		get ready() { return readyWithin(); },
-		async planSection() {
-			await readyWithin();
-			return (await core.session.beforePrompt(ctx, { context: false })).sections.todo;
-		},
+		core,
+		contextOf,
+		ready,
 		child(sessionID) {
 			const record = records.get(sessionID);
-			return { teammate: record?.teammate ?? teammateFor(sessionID, id), record, assignment: core.delegates.assignment(contextOf(sessionID, true)) };
+			return { teammate: record?.teammate ?? teammateFor(sessionID, id), record, assignment: core.delegates.assignment(contextOf(sessionID)) };
 		},
-		delegatePlan: sessionID => plannerOf(core.delegate(sessionID), contextOf(sessionID, true), sessionID),
-		checkSpawn: (call, text) => core.todo.batch(ctx, job => core.delegates.reserve([text], call, job)),
-		learn: (input, content, isError) => core.tools.learn(ctx, { toolName: "shell", input, content, isError }),
-		guard: (sessionID, call) => core.tools.refGuard(contextOf(sessionID, sessionID !== id), call),
-		releaseSpawn: call => core.delegates.release(call),
+		delegatePlan: sessionID => plannerOf(core.delegate(sessionID), sessionID),
+		reserve(call, text) {
+			reserved.add(call);
+			return core.todo.batch(ctx, job => core.delegates.reserve([text], call, job));
+		},
+		release,
 		began: (sessionID, spawn) => core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn }, NO_JOB),
-		delegateEvent: event => core.delegates.apply(event, NO_JOB),
-		used: sessionID => core.delegates.used(sessionID, NO_JOB),
-		async assignmentSection(sessionID, after) {
-			return (await core.delegate(sessionID).session.beforePrompt(contextOf(sessionID, true), { context: false, after })).sections.assignment;
-		},
 		async settle() {
-			await ready;
+			releaseAll();
+			await bound;
 			await core.session.settle(ctx);
-			await writes;
+			await log.settled();
 		},
 		end,
 		revive,
 		async suspend() {
-			suspended = true;
-			await ready;
+			state = { kind: "suspended" };
+			await ending?.catch(debug);
+			await again;
+			await bound;
 			await core.session.shutdown(ctx, { kind: "reload" });
-			await writes;
+			await log.settled();
 		},
 	};
 }

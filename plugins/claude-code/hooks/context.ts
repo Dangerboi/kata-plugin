@@ -2,6 +2,7 @@ import type { EngineInterface } from "claude-code";
 import type { KataShell } from "../core/shell";
 import { waitAtMost, type Platform } from "../core/platform";
 import type { KataCore } from "../core/kata-core";
+import { hostContext } from "../core/host-session";
 import { timersOf, type RunContext, type Session } from "./host";
 import { planUi, type CardQueue } from "./plan";
 import type { Settings } from "./settings";
@@ -38,10 +39,8 @@ export function waitFor<T>($: EngineInterface, rt: Runtime, promise: Promise<T>,
 // The context for a call made on behalf of `session`: an event's own, or the delegate `delegate`'s.
 export function contextOf($: EngineInterface, rt: Runtime, session: Session, delegate?: string): RunContext {
 	return {
-		cwd: rt.state.cwd,
+		...hostContext({ cwd: rt.state.cwd, id: session.id, entries: () => session.writer.entries, header: () => session.header, delegate }),
 		held: session,
-		...(delegate ? { agent: { kind: "sub", id: delegate } } : {}),
-		sessionManager: { getSessionId: () => session.id, getBranch: () => session.writer.entries, getHeader: () => session.header },
 		run: (argv, init) => $.process.run(argv, init),
 		ui: planUi($, rt.debug),
 		timers: timersOf($)

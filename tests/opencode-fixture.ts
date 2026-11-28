@@ -5,7 +5,6 @@ import { daemonUnavailable, siblingThrottle } from "./kata-errors";
 import { assignmentOf, EVIDENCE, MESSAGE, quote, realKata, unique } from "./kata-fixture";
 import { openCodeHost, type FakeSession, type OpenCodePlugin, type OpenCodeInstance } from "./opencode-host";
 import opencode from "../plugins/opencode/kata";
-import { eventsHandled } from "../plugins/opencode/seam";
 
 export const PROJECT = "pi-port-opencode";
 const AUTHOR = "opencode-builder";
@@ -67,7 +66,7 @@ exec "${binary}" "$@"
 
 	/** A fresh host with the plugin set up; `options` are the plugin's options (the executable defaults to the wrapper). */
 	async function startHost({ executable = wrapper, plugin = opencode, ...options }: { executable?: string; plugin?: OpenCodePlugin; [option: string]: unknown } = {}) {
-		const host = await openCodeHost({ plugin, directory: cwd, options: { executable, author: AUTHOR, ...options }, eventsHandled });
+		const host = await openCodeHost({ plugin, directory: cwd, options: { executable, author: AUTHOR, ...options } });
 		hosts.push(host);
 		return host;
 	}

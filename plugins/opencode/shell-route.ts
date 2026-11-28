@@ -22,7 +22,7 @@ export function install(seam: Seam): void {
 		const meta = result?.metadata;
 		const stopped = !!meta && (meta.signal != null || !!meta.killed || !!meta.timeout);
 		const failed = stopped || (typeof exitCode === "number" && exitCode !== 0);
-		await role.lead.learn(event.input, typeof event.result === "string" ? event.result : event.result?.content, failed);
+		await role.lead.core.tools.learn(role.lead.contextOf(event.sessionID), { toolName: event.tool, input: event.input, content: typeof event.result === "string" ? event.result : event.result?.content, isError: failed });
 	});
 
 	seam.before(async event => {
@@ -34,7 +34,6 @@ export function install(seam: Seam): void {
 		if (role.kind === "other") return;
 		if (role.kind === "lead") command = shell.withTranscript(command, { env: nodePlatform.env, agent: NAMESPACE, id: event.sessionID }, seam.settings.kataEnv);
 		else {
-			// The child keeps its own teammate (--teammate); only the author comes from the settings.
 			const { KATA_AUTHOR } = seam.settings.kataEnv;
 			try { command = shell.delegate(command, role.teammate, role.assignment?.binding, { env: nodePlatform.env, agent: NAMESPACE, id: event.sessionID }, KATA_AUTHOR ? { KATA_AUTHOR } : {}); }
 			catch (error) { throw new CallRefused(error instanceof Error ? error.message : String(error)); }

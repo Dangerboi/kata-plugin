@@ -35,7 +35,6 @@ interface KeyValue {
 
 export function sessionStorage(storage: KeyValue, directory: string): SessionStorage {
 	const key = (sessionID: string, part: Part) => `${PREFIX}${sessionID}/${part}`;
-	// The entries of a saved lead, when they are this location's.
 	const here = (value: unknown) => {
 		const saved = value as Partial<SavedLead> | undefined;
 		return saved?.directory === directory && Array.isArray(saved.entries) ? saved.entries : undefined;

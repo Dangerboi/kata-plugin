@@ -5,7 +5,7 @@ import { debugTo } from "../core/platform";
 import { recordStore } from "../core/delegates";
 import { canonicalPath, createKataCore } from "../core/kata-core";
 import { contextOf, type Entered, type Runtime } from "./context";
-import { execOf, platformOf, type Session } from "./host";
+import { execOf, platformOf, type RunContext, type Session } from "./host";
 import { cardQueue } from "./plan";
 import { liveInboxOf } from "./live-inbox";
 import { loadSession, pruneSessions, sessionWriter } from "./saved";

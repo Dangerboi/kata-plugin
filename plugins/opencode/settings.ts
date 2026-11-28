@@ -24,7 +24,8 @@ export const NAMESPACE = "opencode";
 
 const text = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
 
-export function resolveSettings(options: Record<string, unknown> | undefined, environment: NodeJS.ProcessEnv = process.env): Settings {
+export function resolveSettings(options: Record<string, unknown> | undefined): Settings {
+	const environment = process.env;
 	const read = (key: keyof typeof SETTINGS) => {
 		const [option, variable] = SETTINGS[key];
 		return text(options?.[option]) ?? text(environment[variable]);
