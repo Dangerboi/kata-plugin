@@ -1,5 +1,5 @@
 // Generated from core/delegates.ts; edit there.
-import { closedTaskStatus, digest, heldBySession, heldMessage, itemTicket, missionCloseArgs, missionKey, OPEN, projectOf, qualifiedRefs, tasksOf, TITLE_MAX, TODO_WORDING, type Binding, type KataIssue, type KataShow, type Plan, type Task, type ToolWording } from "./model";
+import { ATTENTION, closedTaskStatus, digest, heldBySession, heldMessage, itemTicket, missionCloseArgs, missionKey, OPEN, projectOf, qualifiedRefs, tasksOf, TITLE_MAX, TODO_WORDING, type Binding, type KataIssue, type KataShow, type Plan, type Task, type ToolWording } from "./model";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 
 // The delegate lifecycle, shared by every host: an omp or OpenCode lead and the pi child (see GLOSSARY.md: Delegate,
@@ -451,7 +451,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const set = (key: string) => restore.meta[key] === undefined ? ["meta", "unset", ref, key] : ["meta", "set", ref, key, String(restore.meta[key])];
 		if (issue.metadata?.teammate === r.teammate) {
 			const owned = await env.owned(job, ref, cwd, false, false, undefined, { teammate: r.teammate, delegate: true });
-			await env.work(job, ref, "work.attention", restore.meta["work.attention"] as string | undefined, cwd, owned);
+			// A value Kata 0.24 refuses to write (one an older Kata stored) restores as unset, so the rollback goes on.
+			const saved = restore.meta["work.attention"];
+			await env.work(job, ref, "work.attention", typeof saved === "string" && ATTENTION.includes(saved) ? saved : undefined, cwd, owned);
 			for (const key of ["todo.status", "teammate"]) await env.kata.run(job, set(key), cwd);
 		}
 		if (restore.claimed && issue.owner) await env.kata.run(job, ["unassign", ref], cwd);
