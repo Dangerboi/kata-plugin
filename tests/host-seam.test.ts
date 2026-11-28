@@ -9,7 +9,7 @@ import { canonicalPath } from "../core/kata-core";
 import { kataShell } from "../core/shell";
 import { explicitParent } from "../core/plan-parent";
 import { slotKey } from "../core/inbox";
-import { CORE_ENV, debugTo, waitAtMost, type Timers } from "../core/platform";
+import { CORE_ENV, debugTo, TRANSCRIPT_ENV, waitAtMost, type Timers } from "../core/platform";
 import { readEnv } from "../plugins/claude-code/hooks/settings";
 import { spawnDetached } from "../core/node-host";
 
@@ -20,11 +20,12 @@ test("the pure SHA-256 matches the published vectors", () => {
   expect(sha256Hex("a".repeat(1_000_000))).toBe("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
 });
 
-test("digest keeps the idempotency keys it produced: a known literal, and Node's hash over many inputs", () => {
-  expect(digest("plan", "phase", "content")).toBe(createHash("sha256").update("plan\u0000phase\u0000content").digest("hex").slice(0, 24));
+test("digest keeps the idempotency keys it produced, and the pure SHA-256 agrees with Node's over the padding boundaries", () => {
   expect(digest("abc")).toBe("ba7816bf8f01cfea414140de");
-  for (const parts of [[""], ["é", "日本語", "😀"], ["x".repeat(55)], ["x".repeat(56)], ["x".repeat(64)], ["x".repeat(119), "y"], ["a", "b", "c", "d"]]) {
-    expect(digest(...parts)).toBe(createHash("sha256").update(parts.join("\u0000")).digest("hex").slice(0, 24));
+  expect(digest("plan", "phase", "content")).toBe("5883c3ce1dcaeef4892daea7");
+  expect(digest("a", "b")).toBe("59b271ae1bbcb1d31d419298");
+  for (const text of ["é日本語😀", "x".repeat(55), "x".repeat(56), "x".repeat(64), "x".repeat(119) + "\u0000y"]) {
+    expect(sha256Hex(text)).toBe(createHash("sha256").update(text).digest("hex"));
   }
 });
 
@@ -56,10 +57,12 @@ test("a Node host keeps node:path's results, Windows included", async () => {
 });
 
 test("slotKey is unpadded base64url of the address bytes", () => {
-  expect(slotKey("lead/worker")).toBe("notify." + Buffer.from("lead/worker").toString("base64url"));
-  expect(slotKey("x".repeat(300_000))).toBe("notify." + Buffer.from("x".repeat(300_000)).toString("base64url"));
-  for (const n of [0, 1, 2, 3, 4, 5]) expect(slotKey("a".repeat(n))).toBe("notify." + Buffer.from("a".repeat(n)).toString("base64url"));
-  expect(slotKey("ü/日?>")).toBe("notify." + Buffer.from("ü/日?>").toString("base64url"));
+  expect(slotKey("")).toBe("notify.");
+  expect(slotKey("lead/worker")).toBe("notify.bGVhZC93b3JrZXI");
+  expect(slotKey("ü/日?>")).toBe("notify.w7wv5pelPz4");
+  expect([slotKey("a"), slotKey("aa"), slotKey("aaa"), slotKey("aaaa")]).toEqual(["notify.YQ", "notify.YWE", "notify.YWFh", "notify.YWFhYQ"]);
+  const long = "x".repeat(300_000);
+  expect(Buffer.from(slotKey(long).slice("notify.".length), "base64url").toString()).toBe(long);
 });
 
 test("waitAtMost gives up when its timer fires, hands a rejection to the sink and cancels the timer it armed", async () => {
@@ -91,23 +94,33 @@ test("debugTo writes the error to its file, and nothing without one", () => {
 
 test("detached spawn reports asynchronous and synchronous failures without throwing", async () => {
   const errors: unknown[] = [];
-  const reported = Promise.withResolvers<void>();
-  const debug = debugTo("/log", (_file, line) => { errors.push(line); reported.resolve(); });
+  const waiting: { count: number; resolve: () => void }[] = [];
+  const reportsReached = (count: number) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    if (errors.length >= count) resolve(); else waiting.push({ count, resolve });
+    return promise;
+  };
+  const debug = debugTo("/log", (_file, line) => { errors.push(line); for (const w of waiting) if (errors.length >= w.count) w.resolve(); });
   expect(() => spawnDetached("/no-such-kata-executable", [], { cwd: process.cwd() }, debug)).not.toThrow();
-  const timer = setTimeout(() => reported.reject(new Error("spawn error was not reported")), 1000);
-  try { await reported.promise; } finally { clearTimeout(timer); }
+  await reportsReached(1);
   expect(String(errors[0])).toContain("ENOENT");
   expect(() => spawnDetached("bad\0file", [], { cwd: process.cwd() }, debug)).not.toThrow();
-  expect(errors).toHaveLength(2);
+  await reportsReached(2);
 });
 
+// What a host-neutral core may not reach: any import that is not a relative one, and the Node/Bun globals below.
+// Comments and string contents are not code, so the text is checked after Bun's transpiler has stripped them.
 test("core/ imports nothing from Node, except the Node host module", () => {
+  const transpiler = new Bun.Transpiler({ loader: "ts", minifyWhitespace: true });
+  const coreDir = path.resolve(import.meta.dir, "../core");
+  const files = readdirSync(coreDir).filter(name => name.endsWith(".ts") && name !== "node-host.ts");
+  expect(files.length).toBeGreaterThan(10);
   const offenders: string[] = [];
-  for (const name of readdirSync("core").filter(n => n.endsWith(".ts") && n !== "node-host.ts")) {
-    readFileSync(`core/${name}`, "utf8").split("\n").forEach((line, i) => {
-      if (/^\s*\/\//.test(line)) return;
-      if (/from "node:|\bprocess\.|\bsetTimeout\b|\bclearTimeout\b|\bBuffer\b/.test(line)) offenders.push(`${name}:${i + 1}: ${line.trim()}`);
-    });
+  for (const name of files) {
+    const source = readFileSync(path.join(coreDir, name), "utf8");
+    for (const imported of transpiler.scanImports(source)) if (!imported.path.startsWith(".")) offenders.push(`${name}: imports ${imported.path}`);
+    const code = transpiler.transformSync(source).replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g, '""');
+    for (const use of code.match(/\b(?:process|Buffer|setTimeout|clearTimeout|setInterval|clearInterval|__dirname|__filename)\b|\brequire\(|\bBun\.|\bimport\.meta/g) ?? []) offenders.push(`${name}: uses ${use}`);
   }
   expect(offenders).toEqual([]);
 });
@@ -115,5 +128,15 @@ test("core/ imports nothing from Node, except the Node host module", () => {
 test("the Claude Code adapter asks its host for every variable the core reads", async () => {
   const asked: string[] = [];
   await readEnv({ env: { get: async (name: string) => { asked.push(name); return undefined; } } } as any);
+  expect(CORE_ENV.length).toBeGreaterThan(0);
   for (const name of CORE_ENV) expect(asked).toContain(name);
+});
+
+test("CORE_ENV lists every KATA_ variable the core names, except the transcript variables it only sets", () => {
+  const coreDir = path.resolve(import.meta.dir, "../core");
+  const named = new Set<string>();
+  for (const name of readdirSync(coreDir).filter(n => n.endsWith(".ts"))) {
+    for (const match of readFileSync(path.join(coreDir, name), "utf8").matchAll(/"(KATA_[A-Z_]+)"/g)) named.add(match[1]);
+  }
+  expect([...named].filter(name => !(CORE_ENV as readonly string[]).includes(name) && !(TRANSCRIPT_ENV as readonly string[]).includes(name))).toEqual([]);
 });

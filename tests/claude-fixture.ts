@@ -6,7 +6,7 @@ import { assertIsolated } from "./isolation";
 import { register } from "../plugins/claude-code/hooks/register";
 import { reset, runtime } from "../plugins/claude-code/hooks/lead";
 
-export const PROJECT = "pi-port-claude";
+export const PROJECT = "claudetest";
 
 /**
  * Starts a hook and resolves, with the hook's pending result, once it has entered the session chain: the latest event's
@@ -72,7 +72,7 @@ const matches = (matcher: any, value: any): boolean =>
  * does: each one gets `next` for the rest of the chain, and the engine's own answer sits at the end.
  * A hook that throws is skipped, as in the engine.
  */
-export function claudeHost(options: {
+function claudeHost(options: {
 	cwd: string;
 	binary: string;
 	session?: string;
@@ -302,7 +302,6 @@ export function claudeHost(options: {
 		/** A tool call of a subagent; the engine's own answer is the call as it would run. */
 		agentCall: (agentId: string, tool: string, input: Record<string, unknown> = {}, terminal: (e: any) => any = e => e) =>
 			fire("tool.call", { tool, tool_use_id: `toolu_${unique()}`, agentId, ...input }, terminal),
-		/** The permission decision for a Bash call: the `tool.check` chain over `rules`. */
 		check: (command: string, agentId?: string) =>
 			fire("tool.check", { tool: "Bash", input: { command }, tool_use_id: `toolu_${unique()}`, ...(agentId ? { agentId } : {}) }, rules),
 		agentTurn: (agentId: string, answer: string, extra: Record<string, unknown> = {}) =>

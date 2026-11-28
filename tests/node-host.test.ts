@@ -1,18 +1,31 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { existsSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { until } from "./kata-fixture";
+import { assertIsolated } from "./isolation";
+
+assertIsolated();
+
+/** Resolves once `file` exists: the watch is armed before the existence check, so a file created in between is not missed. */
+function appears(dir: string, file: string): { found: Promise<void>; stop: () => void } {
+  const name = path.basename(file);
+  const ready = Promise.withResolvers<void>();
+  const watcher = watch(dir, (_event, changed) => { if (changed === name && existsSync(file)) ready.resolve(); });
+  if (existsSync(file)) ready.resolve();
+  return { found: ready.promise, stop: () => watcher.close() };
+}
 
 test("an events follower does not keep its Node host alive", async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "kata-node-host-"));
+  const node = Bun.which("node");
+  if (!node) throw new Error("This test needs `node` on PATH.");
+  const dir = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "node-host-"));
   const marker = path.join(dir, "started"), bundle = path.join(dir, "node-host.mjs");
+  const started = appears(dir, marker);
   let host: ReturnType<typeof spawn> | undefined;
   let exited: Promise<number | null> | undefined;
   try {
-    const result = await Bun.build({ entrypoints: [path.resolve("core/node-host.ts")], target: "node" });
+    const result = await Bun.build({ entrypoints: [path.resolve(import.meta.dir, "../core/node-host.ts")], target: "node" });
     expect(result.success).toBe(true);
     writeFileSync(bundle, await result.outputs[0].text());
     const childScript = `const fs = require('node:fs'); fs.writeFileSync(process.argv[1] + '.tmp', String(process.pid)); fs.renameSync(process.argv[1] + '.tmp', process.argv[1]); setTimeout(() => {}, 30000)`;
@@ -20,19 +33,18 @@ test("an events follower does not keep its Node host alive", async () => {
       import { existsSync } from 'node:fs';
       spawnEvents([process.execPath, '-e', ${JSON.stringify(childScript)}, ${JSON.stringify(marker)}], ${JSON.stringify(dir)});
       const wait = setInterval(() => { if (existsSync(${JSON.stringify(marker)})) clearInterval(wait); }, 10);`;
-    host = spawn(Bun.which("node")!, ["--input-type=module", "-e", hostScript], { detached: true, stdio: "ignore" });
+    host = spawn(node, ["--input-type=module", "-e", hostScript], { detached: true, stdio: "ignore" });
     exited = new Promise<number | null>((resolve, reject) => { host!.once("error", reject); host!.once("exit", resolve); });
-    expect(await until(() => existsSync(marker), 8000)).toBe(true);
+    // The host exits only after the follower has started (the marker), then must not wait for it.
+    await started.found;
     const childPid = Number(readFileSync(marker, "utf8"));
     expect(childPid).toBeGreaterThan(0);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const code = await Promise.race([exited, new Promise<"timeout">(resolve => { timer = setTimeout(() => resolve("timeout"), 5000); })]);
-    clearTimeout(timer);
-    expect(code).toBe(0);
+    expect(await exited).toBe(0);
     expect(() => process.kill(childPid, 0)).not.toThrow();
   } finally {
+    started.stop();
     if (host?.pid) { try { process.kill(-host.pid, "SIGKILL"); } catch (error: any) { if (error.code !== "ESRCH") throw error; } }
     if (exited) await exited.catch(() => {});
     rmSync(dir, { recursive: true, force: true });
   }
-}, 20000);
+}, 15000);

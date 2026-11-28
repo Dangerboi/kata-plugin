@@ -1,5 +1,5 @@
 import { beforeEach, expect } from "bun:test";
-import { createKataCore } from "../core/kata-core";
+import { createKataCore, snapshotEntry } from "../core/kata-core";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { type DelegateEvent } from "../core/delegates";
@@ -48,9 +48,7 @@ export function delegatesFixture() {
     const delegate = (name: string) => {
       const own = agent(), delegateCtx = { cwd, agent: { kind: "sub", id: name }, sessionManager: { getSessionId: () => name } };
       return {
-        // What the delegate's next prompt tells it about its issue; undefined when it has none.
         assignment: async () => (await own.session.beforePrompt(delegateCtx, { context: false })).sections.assignment,
-        // The message its todo call gives a delegate with no issue.
         unassigned: async () => (await own.todo.apply(delegateCtx, "view", {}, NO_JOB)).content[0].text as string,
       };
     };
@@ -75,7 +73,6 @@ export function delegatesFixture() {
   const taskOf = async (parent: string, title: string) => (await show(parent)).children.find((c: any) => c.title === title);
   const qref = (issue: { short_id: string }) => `${PROJECT}#${issue.short_id}`;
   const refOf = async (parent: string, title: string) => qref(await taskOf(parent, title));
-  // A ticket outside any plan, qualified.
   const ticketRef = async (title: string) => `${PROJECT}#${await issue(title)}`;
   // The same session resumed on `options.entries` (default: what `a` saved), or forked from it: a lead holding no records in memory.
   async function resume(a: ReturnType<typeof lead>, options: { entries?: any[]; fork?: boolean } = {}) {
@@ -97,14 +94,14 @@ export function delegatesFixture() {
   };
 
   const missionsOf = async (parent: string) => (await show(parent)).children.filter((c: any) => c.metadata?.["omp.mission"] === "true");
-  const latestSnapshot = (entries: any[]) => entries.filter(e => e.customType === "io.kata.omp.state").at(-1)?.data;
+  const latestSnapshot = (entries: any[]) => entries.filter(e => e.customType === snapshotEntry("omp")).at(-1)?.data;
   const savedDelegates = (entries: any[]) => latestSnapshot(entries)?.delegates;
   const requestsFor = async (ref: string) => (await kata(["inbox", "--for", `lead-actor/${LEAD}`, "--json"])).requests.filter((r: any) => r.ref.endsWith(ref.split("#").pop()!)).length;
   // The newest saved snapshot with `change` applied to its first delegate, as a process that died at that point would have left it.
   const withSnapshot = (entries: any[], change: (record: any) => void) => {
     const data = structuredClone(latestSnapshot(entries));
     change(data.delegates[0]);
-    return [...structuredClone(entries), { type: "custom", customType: "io.kata.omp.state", data }];
+    return [...structuredClone(entries), { type: "custom", customType: snapshotEntry("omp"), data }];
   };
   const reportsOf = async (ref: string): Promise<{ body: string; teammate?: string }[]> => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));
 

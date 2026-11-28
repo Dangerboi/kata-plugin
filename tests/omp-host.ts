@@ -1,7 +1,7 @@
 import { TRANSCRIPT_ENV } from "../core/platform";
 import { mock } from "bun:test";
 import ompKata from "../plugins/oh-my-pi/kata";
-import { EVIDENCE, fakeHost, MESSAGE, registry, type FakeHostOptions } from "./kata-fixture";
+import { EVIDENCE, EXEC_TIMEOUT, fakeHost, MESSAGE, registry, type FakeHostOptions } from "./kata-fixture";
 import { clonePhases, executeTodo, type TodoPhase, type TodoResult } from "./omp-native-todo";
 
 /** omp's `todo.backend` setting. One settings object serves the whole process, so every host shares it and its listeners. */
@@ -13,7 +13,6 @@ mock.module("@oh-my-pi/pi-coding-agent/extensibility/plugins", () => ({
   getPluginSettings: (_name: string, cwd: string) => pluginSettings(cwd),
 }));
 
-/** Sets the backend; the listeners fire only when the value changes. */
 async function setBackend(value: string): Promise<void> {
   const previous = settings.backend;
   if (previous === value) return;
@@ -33,7 +32,7 @@ mock.module("@oh-my-pi/pi-coding-agent/config/registry", () => ({
   },
 }));
 
-export interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
+interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   agent?: any;
   /** Use the real runtime for a test of native execution failures. */
   execKata?: typeof import("../core/node-host").execKata;
@@ -230,9 +229,8 @@ export function ompHost(options: OmpHostOptions) {
   }
   const call = async (params: any, context: any = ctx, callId = options.callId ?? "fixture"): Promise<TodoResult> => execute(params, context, callId, await guard(params, context, callId));
 
-  // Kata, through the same runner the fixture gives the adapter.
   const kata = async (args: string[]) => {
-    const out = await options.run(args, { cwd: options.cwd, timeout: 5000 });
+    const out = await options.run(args, { cwd: options.cwd, timeout: EXEC_TIMEOUT });
     if (out.code) throw new Error(`kata ${args.join(" ")}: ${out.stderr}`);
     return JSON.parse(out.stdout);
   };
@@ -254,13 +252,12 @@ export function ompHost(options: OmpHostOptions) {
     const child = (await kata(["show", parent.qualified_id, "--json"])).children?.find((c: any) => c.title === content);
     if (!child) throw new Error(`The plan of ${parent.qualified_id} has no task "${content}".`);
     const ref = `${project}#${child.short_id}`;
-    const out = await options.run(["close", ref, "--done", "--message", close.message ?? MESSAGE, ...(close.evidence ?? EVIDENCE).flatMap(e => ["--evidence", e]), "--json"], { cwd: options.cwd, timeout: 5000 });
+    const out = await options.run(["close", ref, "--done", "--message", close.message ?? MESSAGE, ...(close.evidence ?? EVIDENCE).flatMap(e => ["--evidence", e]), "--json"], { cwd: options.cwd, timeout: EXEC_TIMEOUT });
     if (out.code) throw new Error(`kata close ${ref}: ${out.stderr}`);
     return ref;
   }
 
   const app = { ctx, get sid() { return manager.getSessionId(); }, entries: host.entries, calls: host.calls, notices: host.notices, widgets: host.widgets,
-    /** The commands the adapter registered, by name. */
     commands,
     contractReady: host.answered("agent-contract-hook"),
     /** Every warning the adapter showed except the backend-off one: a failing or refused mirror shows only here, because the adapter catches a failing `replace` and tells the user. */
@@ -287,7 +284,6 @@ export function ompHost(options: OmpHostOptions) {
      * (`details: { op, phases, storage, completedTasks? }`).
      */
     call,
-    /** With `queuedReplace`: resolves once every queued `replace` has run. */
     async settled() { while (draining) await draining; },
     /**
      * The main session changes to another one (omp `/new`, or a fork with `fork`): a new id, and for a fork a header naming the
@@ -330,7 +326,6 @@ export function ompHost(options: OmpHostOptions) {
       await setBackend(value);
       await sync(ctx);
     },
-    /** The native list now. */
     list: () => clonePhases(lists.get(mainId) ?? []),
   };
   return app;
