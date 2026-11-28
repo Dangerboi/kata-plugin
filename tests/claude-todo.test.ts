@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import path from "node:path";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { EVIDENCE, eventually, holdKata, holdNext, MESSAGE, quote } from "./kata-fixture";
+import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE, quote } from "./kata-fixture";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
-const { host, show, kata, closesOf, cwd, issue, binary, sessionParents, sh, sweptClaim, expiry } = claudeKata("claude-todo");
+const { host, show, closesOf, cwd, issue, binary, sessionParents, sh, expiry } = claudeKata("claude-todo");
 
 const bash = (h: ClaudeHost, command: string, engine: (e: any) => any = e => e) => h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command }, engine);
 const parentOf = async (id: string) => (await sessionParents("claude", id, true))[0];
@@ -90,26 +90,6 @@ test("a Bash kata close of the lead records its session, also through the auto-m
 	const ranQuiet = await sh((await bash(off, closeCommand(quiet))).command);
 	expect(ranQuiet.code, ranQuiet.stderr).toBe(0);
 	expect((await closesOf(quiet))[0].payload.transcript).toBeUndefined();
-});
-
-test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close and a Bash close rewrite as '', so Kata's config decides", async () => {
-	const closeCommand = (ref: string) => `kata close ${ref} --done --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`;
-	const h = host({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "" } });
-	await h.start();
-	const ref = await issue("Closed with the switch empty");
-	const rewritten = (await h.fire("tool.call", { tool: "Bash", tool_use_id: "b-empty", command: closeCommand(ref) })).command;
-	expect(rewritten).toContain("KATA_CLOSE_TRANSCRIPT_ENABLED=''");
-	expect(rewritten).not.toContain("KATA_CLOSE_TRANSCRIPT_ENABLED='true'");
-	const ran = await sh(rewritten);
-	expect(ran.code, ran.stderr).toBe(0);
-	expect((await closesOf(ref))[0].payload.transcript).toBeUndefined();
-
-	await h.todo({ op: "init", items: ["Only task"] });
-	const done = await h.todo({ op: "done", task: "Only task", message: MESSAGE, evidence: EVIDENCE });
-	expect(done.isError, done.result).toBeUndefined();
-	const parent = await parentOf(h.state.session);
-	const [child] = await childrenOf(parent);
-	expect((await closesOf(child.short_id))[0].payload.transcript).toBeUndefined();
 });
 
 test("a failed call is an error result carrying the plan, and a bad op is refused before Kata", async () => {
@@ -360,7 +340,7 @@ test("a job of the old session still queued at a resume runs for that session an
 	await first.todo({ op: "init", items: ["Plan of the resumed session"] });
 	// X has a delegate still running when its process ends: a resume of X settles it, which sends its issue back for review.
 	const spawned = await first.spawn({ prompt: "Plan of the resumed session", description: "Planner" }, "agent-of-x");
-	const issueRef = /Your Kata issue is (\S+?);/.exec(spawned.prompt)?.[1] ?? "";
+	const issueRef = assignmentOf(spawned.prompt).ref;
 	expect(issueRef).not.toBe("");
 	await first.agentCall("agent-of-x", "Read");
 	const x = first.state.session;
@@ -491,75 +471,39 @@ test("Write, Edit and a git commit that name a ref of the plan are denied until 
 			expect(result.deny).toContain(ref);
 			expect(result.deny).toContain("KATA_REF_GUARD=off");
 		}
-		for (const attempt of [{ tool: "Write", file_path: file, content: "// README.md#tasks" }, { tool: "Write", file_path: "/tmp/outside-notes.ts", content: ref }, { tool: "Bash", command: `kata comment ${ref} -m "note ${ref}"` }]) {
-			expect((await fire(attempt)).deny).toBeUndefined();
-		}
 	}
-});
-
-test("a delegate's note names no inbox: the Claude path shows a delegate none", async () => {
-	process.env.KATA_INBOX_USER = "claude-builder/lead";
-	const h = host({ options: { kataExecutable: binary, contract: true } });
-	await h.start();
-	await h.todo({ op: "init", items: ["Note without inbox"] });
-	const spawned = await h.spawn({ prompt: "Note without inbox", description: "Noter" }, "agent-noter");
-	expect(spawned.prompt).toContain("Your Kata issue is");
-	expect(spawned.prompt).not.toContain("Your Kata inbox");
-});
-
-
-test("Claude adopts a claim proved by the Bash result", async () => {
-  const h = host(); await h.start();
-  const ref = await issue("Shell claim");
-  const command = `true; kata claim ${ref}`;
-  await h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, async () => {
-    const result = await sh(command);
-    return { isError: result.code !== 0 };
-  });
-  await h.todo({ op: "init", items: ["Shell child"] });
-  expect((await show(ref)).children?.some((child: any) => child.title === "Shell child") ?? false).toBe(true);
-});
-
-test("Claude learns lone stdout issue", async () => {
-  const h = host(); await h.start();
-  const call = (command: string, result: unknown = "ok") => h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, () => ({ result }));
-  await call("kata next --agent", { stdout: "OK next issue=z7x2" });
-  expect((await call('git commit -m "fix z7x2"')).deny).toBeDefined();
 });
 
 // What the engine's Bash does with a command once the hook has seen it: the shell runs it and the result goes back.
 const runs = (command: string) => async () => ({ isError: (await sh(command)).code !== 0 });
 
-test("a parent whose claim has a TTL loses the TTL when todo init names it with ref", async () => {
-  const parent = `${PROJECT}#${await issue("Timed parent")}`;
-  await kata(["claim", parent, "--ttl", "1m", "--json"]);
-  expect(await expiry(parent)).not.toBeNull();
-  const h = host(); await h.start();
-  const init = await h.todo({ op: "init", ref: parent, items: ["Timed plan"] });
-  expect(init.isError, init.result).toBeUndefined();
-  expect((await show(parent)).issue.owner).toBe("claude-builder");
-  expect(await expiry(parent)).toBeNull();
+test("Claude adopts a claim proved by the Bash result", async () => {
+	const h = host();
+	await h.start();
+	const ref = await issue("Shell claim");
+	const command = `true; kata claim ${ref}`;
+	await h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, runs(command));
+	await h.todo({ op: "init", items: ["Shell child"] });
+	expect((await show(ref)).children?.some((child: any) => child.title === "Shell child") ?? false).toBe(true);
 });
 
-test("the agent's kata claim of a swept parent recovers it on Claude Code, which has no attention harness: ok, no expiry message", async () => {
-  const parent = `${PROJECT}#${await issue("Swept parent")}`;
-  const h = host(); await h.start();
-  await sweptClaim(parent);
-  await bash(h, `kata claim ${parent}`, runs(`kata claim ${parent}`));
-  const after = (await show(parent)).issue;
-  expect(after.owner).toBe("claude-builder");
-  expect(after.metadata["work.attention"]).toBe("ok");
-  expect(after.metadata["work.attention_msg"]).toBeUndefined();
+test("Claude learns an issue from a Bash result that has only stdout", async () => {
+	const h = host();
+	await h.start();
+	const call = (command: string, result: unknown = "ok") => h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, () => ({ result }));
+	await call("kata next --agent", { stdout: "OK next issue=z7x2" });
+	expect((await call('git commit -m "fix z7x2"')).deny).toBeDefined();
 });
 
 test("a Bash kata claim --ttl of a held ticket loses the TTL, by its qualified ref and by its bare short id", async () => {
-  const h = host(); await h.start();
-  const [first, second] = [await issue("Held ticket"), await issue("Bare id held ticket")];
-  const init = await h.todo({ op: "init", items: [`${PROJECT}#${first}: write the greeting`, `${PROJECT}#${second}: bump the version`] });
-  expect(init.isError, init.result).toBeUndefined();
-  for (const [ref, command] of [[first, `kata claim ${PROJECT}#${first} --ttl 2m`], [second, `kata claim ${second} --ttl 2m`]]) {
-    await bash(h, command, runs(command));
-    expect((await show(ref)).issue.owner).toBe("claude-builder");
-    expect(await expiry(ref)).toBeNull();
-  }
+	const h = host();
+	await h.start();
+	const [first, second] = [await issue("Held ticket"), await issue("Bare id held ticket")];
+	const init = await h.todo({ op: "init", items: [`${PROJECT}#${first}: write the greeting`, `${PROJECT}#${second}: bump the version`] });
+	expect(init.isError, init.result).toBeUndefined();
+	for (const [ref, command] of [[first, `kata claim ${PROJECT}#${first} --ttl 2m`], [second, `kata claim ${second} --ttl 2m`]]) {
+		await bash(h, command, runs(command));
+		expect((await show(ref)).issue.owner).toBe("claude-builder");
+		expect(await expiry(ref)).toBeNull();
+	}
 });

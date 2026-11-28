@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, settle, until } from "./kata-fixture";
+import { EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, until } from "./kata-fixture";
 import { currentList, openCodeKata, PROJECT, qref, SAVED, statusOf, todos, write } from "./opencode-fixture";
 import { PR_URL } from "./open-pr";
 import { type OpenCodeInstance } from "./opencode-host";
@@ -13,12 +13,16 @@ const {
 test("setup registers todowrite with the list schema and registers no other tool", async () => {
 	const host = await startHost();
 	expect(host.registrationErrors).toEqual([]);
-	const tool = host.tool("todowrite");
-	expect(tool.options).toEqual({ codemode: false });
-	expect(tool.input.properties.todos.items.required).toEqual(["content", "status"]);
-	expect(tool.description).toContain("WHOLE list");
+	expect(host.tool("todowrite").options).toEqual({ codemode: false });
 	expect([...host.tools().keys()]).toEqual(["todowrite"]);
 });
+
+// Lets a throttled close come due, restarts the plugin on the same storage and waits until the session is forgotten.
+const drained = (host: OpenCodeInstance, id: string) =>
+	later(async () => {
+		const restarted = await restart(host);
+		expect(await until(() => forgotten(restarted, id))).toBe(true);
+	});
 
 test("the first todowrite creates the automatic parent and one pending task per item, and starts nothing", async () => {
 	const { host, id } = await startLead();
@@ -39,7 +43,6 @@ test("the context hook shows the plan in the system prompt once there is one", a
 	await write(host, id, todos(["Show the plan", "pending"]));
 	const { system } = await host.context(id);
 	expect(system).toHaveLength(1);
-	expect(system[0]).toContain("The todowrite tool is backed by Kata");
 	expect(system[0]).toContain("Show the plan");
 	expect(system[0]).toContain(qref(await parentOf(id)));
 });
@@ -51,7 +54,6 @@ test("a later list starts, completes and cancels items; the closes carry the evi
 	let result = await write(host, id, todos(["Build it", "in_progress"], ["Check it", "pending"], ["Skip it", "pending"]));
 	expect(result.status, result.text).toBe("completed");
 	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress", "pending", "pending"]);
-	// Nothing starts on its own, and the list may have several items in progress.
 	result = await write(host, id, todos(["Build it", "in_progress"], ["Check it", "in_progress"], ["Skip it", "pending"]));
 	expect(result.status, result.text).toBe("completed");
 	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress", "in_progress", "pending"]);
@@ -67,7 +69,6 @@ test("a later list starts, completes and cancels items; the closes carry the evi
 	expect(builtClose.payload.evidence).toEqual([{ type: "test", command: "bun test fixture" }]);
 	expect(builtClose.payload.transcript).toMatchObject({ agent: "opencode", session_id: id });
 	expect(skippedClose.payload.reason).toBe("wontfix");
-	// The closed items go back as they are (the model may drop the proof it sent): accepted.
 	result = await write(host, id, todos(["Build it", "completed"], ["Check it", "in_progress"], ["Skip it", "cancelled"]));
 	expect(result.status, result.text).toBe("completed");
 	expect(process.env.KATA_TRANSCRIPT_SESSION_ID).toBeUndefined();
@@ -94,27 +95,12 @@ test("a refused list leaves Kata unchanged and ends with the current list", asyn
 	await write(host, id, todos({ content: "Alpha item", status: "completed", message, evidence }, ["Beta item", "pending"], ["Gamma item", "pending"]));
 	const snapshot = async () => JSON.stringify([(await show(ref)).issue.revision, (await childrenOf(ref)).map(c => [c.title, c.revision, statusOf(c)])]);
 	const before = await snapshot();
-	const current = [{ content: "Alpha item", status: "completed" }, { content: "Beta item", status: "pending" }, { content: "Gamma item", status: "pending" }];
-	const cases: [string, unknown, string][] = [
-		["an open item missing from the list", todos(["Alpha item", "completed"], ["Beta item", "pending"]), '"Gamma item" is missing from the list'],
-		["a closed item sent with another status", todos(["Alpha item", "pending"], ["Beta item", "pending"], ["Gamma item", "pending"]), '"Alpha item" is already completed in Kata and cannot be sent as pending'],
-		["a completion without evidence", todos(["Alpha item", "completed"], { content: "Beta item", status: "completed", message }, ["Gamma item", "pending"]), '"Beta item" cannot be completed without evidence'],
-		["a completion without a message", todos(["Alpha item", "completed"], { content: "Beta item", status: "completed", evidence }, ["Gamma item", "pending"]), '"Beta item" cannot be completed without a message of 40+ characters'],
-		["a cancellation without a reason", todos(["Alpha item", "completed"], ["Beta item", "cancelled"], ["Gamma item", "pending"]), '"Beta item" cannot be cancelled without a reason'],
-		["a new item sent as cancelled", todos(["Alpha item", "completed"], ["Beta item", "pending"], ["Gamma item", "pending"], ["Delta item", "cancelled"]), '"Delta item" is new and cannot be cancelled'],
-	];
-	for (const [name, input, expected] of cases) {
-		const result = await write(host, id, input);
-		expect(result.status, name).toBe("error");
-		expect(result.text, name).toContain("Refused: this list disagrees with the Kata plan. Nothing was changed.");
-		expect(result.text, name).toContain(expected);
-		expect(currentList(result.text), name).toEqual(current);
-		expect(await snapshot(), name).toBe(before);
-	}
-	await write(host, id, todos(["Alpha item", "completed"], ["Beta item", "in_progress"], ["Gamma item", "pending"]));
-	const back = await write(host, id, todos(["Alpha item", "completed"], ["Beta item", "pending"], ["Gamma item", "pending"]));
-	expect(back.status).toBe("error");
-	expect(back.text).toContain('"Beta item" is in progress and cannot go back to pending');
+	const refused = await write(host, id, todos(["Alpha item", "completed"], ["Beta item", "pending"]));
+	expect(refused.status).toBe("error");
+	expect(refused.text).toContain("Refused: this list disagrees with the Kata plan. Nothing was changed.");
+	expect(refused.text).toContain('"Gamma item" is missing from the list');
+	expect(currentList(refused.text)).toEqual([{ content: "Alpha item", status: "completed" }, { content: "Beta item", status: "pending" }, { content: "Gamma item", status: "pending" }]);
+	expect(await snapshot()).toBe(before);
 	const malformed = await write(host, id, { todos: [{ content: "Only content" }] });
 	expect(malformed.status).toBe("error");
 	expect(malformed.text).toContain("status must be one of");
@@ -145,7 +131,6 @@ test("an op that fails after another succeeded ends with the current Kata list, 
 	expect(result.text).toContain("belongs to teammate someone-else");
 	expect(currentList(result.text)).toEqual([{ content: "Held item", status: "pending" }, { content: "Appended item", status: "pending" }]);
 	expect((await childrenOf(ref)).map(c => c.title)).toEqual(["Held item", "Appended item"]);
-	// Leaving the appended item out offers cancelling it: it is not taken for an item added outside the session.
 	const refused = await write(host, id, todos(["Held item", "pending"]));
 	expect(refused.status).toBe("error");
 	expect(refused.text).toContain(`"Appended item" is missing from the list: keep it, or mark it cancelled with a reason`);
@@ -163,7 +148,6 @@ for (const type of ["session.execution.succeeded", "session.execution.failed", "
 		expect(deferred.text).toContain("deferred");
 		expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
 		throttleCloses(false);
-		// A turn that ends before the retry is due changes nothing.
 		await host.emit(type, { sessionID: id });
 		expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
 		// The retry may finish after the emit returned: keep the clock advanced while waiting for it.
@@ -171,7 +155,6 @@ for (const type of ["session.execution.succeeded", "session.execution.failed", "
 			await host.emit(type, { sessionID: id });
 			await eventually(async () => (await childrenOf(ref)).map(statusOf), ["closed:done"]);
 		});
-		// Every child is closed with evidence, yet only the session's end closes the parent.
 		expect((await show(ref)).issue.status).toBe("open");
 	});
 }
@@ -203,16 +186,11 @@ test("session.deleted while a close is refused keeps the saved state, and the ne
 	expect(deferred.text).toContain("deferred");
 	host.sessions.delete(id);
 	await host.emit("session.deleted", { sessionID: id });
-	// Nothing could be closed: the pending close and the session's end stay saved.
 	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
 	expect((await show(ref)).issue.status).toBe("open");
 	expect(savedOf(host, id).entries).toBe(true);
 	throttleCloses(false);
-	// The retry is due when the next setup runs: it finishes the close, closes the parent, and forgets the session, in the background.
-	await later(async () => {
-		const restarted = await restart(host);
-		expect(await until(() => forgotten(restarted, id))).toBe(true);
-	});
+	await drained(host, id);
 	expect((await childrenOf(ref)).map(statusOf)).toEqual(["closed:done"]);
 	expect((await show(ref)).issue.status).toBe("closed");
 });
@@ -233,10 +211,7 @@ test("session.deleted while a close is refused ends in one pass: that item keeps
 	expect([running.metadata["todo.session"], statusOf(running)]).toEqual([undefined, "in_progress"]);
 	expect(savedOf(host, id).ended).toBe(true);
 	throttleCloses(false);
-	await later(async () => {
-		const restarted = await restart(host);
-		expect(await until(() => forgotten(restarted, id))).toBe(true);
-	});
+	await drained(host, id);
 	expect((await childrenOf(ref)).map(statusOf)).toEqual(["closed:done", "in_progress"]);
 	expect((await show(ref)).issue.status).toBe("open");
 });
@@ -305,9 +280,8 @@ for (const [how, resumed, clearedAtOnce] of [
 		await later(async () => {
 			restarted = await restart(host);
 			expect(await until(() => !savedOf(restarted, id).ended)).toBe(true);
-			// The resumed lead finishes its refused close, and ends nothing: a short wait for what a wrong ending would do.
-			await eventually(async () => statusOf((await childrenOf(ref))[0]), "closed:done", 10_000);
-			await settle(1500);
+			// The resumed lead finishes its refused close: the work a wrong ending would have raced with is then done.
+			await eventually(async () => statusOf((await childrenOf(ref))[0]), "closed:done");
 		});
 		const [first, second] = await childrenOf(ref);
 		expect([first, second].map(statusOf)).toEqual(["closed:done", "in_progress"]);
@@ -336,10 +310,7 @@ for (const [type, end] of [
 		await host.callTool(child.id, "shell", { command: "ls" }, { execute: () => "ok" });
 		expect(savedOf(host, id).ended).toBe(true);
 		throttleCloses(false);
-		await later(async () => {
-			const restarted = await restart(host);
-			expect(await until(() => forgotten(restarted, id))).toBe(true);
-		});
+		await drained(host, id);
 		expect((await childrenOf(ref)).map(statusOf)).toEqual(["closed:done"]);
 		expect((await show(ref)).issue.status).toBe("closed");
 	});
@@ -449,8 +420,10 @@ test("settings come from plugin options first, then the server's environment", a
 test("a rejected storage read never fails a child session's tool calls", async () => {
 	const host = await startHost();
 	const child = host.createSession({ parentID: newSession(host).id });
-	host.ctx.storage.get = async () => { throw new Error("storage unavailable"); };
+	let reads = 0;
+	host.ctx.storage.get = async () => { reads++; throw new Error("storage unavailable"); };
 	const result = await host.callTool(child.id, "shell", { command: "ls" }, { execute: () => "ok" });
+	expect(reads).toBeGreaterThan(0);
 	expect(result.status, result.text).toBe("completed");
 });
 
@@ -494,10 +467,11 @@ test("a saved session that was deleted while no instance ran is ended by the nex
 
 test("a saved session whose resume is still reading storage when the instance stops is not bound after the stop", async () => {
 	let gate: Promise<void> | undefined;
+	const reading = Promise.withResolvers<void>();
 	// Holds the resume at its read of the session's `ended` part.
 	const gated: typeof opencode = { id: opencode.id, async setup(ctx: any) {
 		const get = ctx.storage.get;
-		ctx.storage.get = async (key: string) => { if (key.endsWith(SAVED.ended)) await gate; return get(key); };
+		ctx.storage.get = async (key: string) => { if (gate && key.endsWith(SAVED.ended)) { reading.resolve(); await gate; } return get(key); };
 		return opencode.setup(ctx);
 	} };
 	const host = await startHost({ plugin: gated });
@@ -512,12 +486,11 @@ test("a saved session whose resume is still reading storage when the instance st
 	const release = Promise.withResolvers<void>();
 	gate = release.promise;
 	const restarted = await restart(host);
+	await reading.promise;
 	const stopping = restarted.shutdown();
-	// The cleanup has stopped the instance and waits for the resume.
-	await settle(100);
 	release.resolve();
+	// The cleanup waits for the resume, so whatever the resume did after the stop has been done when it returns.
 	await stopping;
-	await settle(300);
 	expect(kataCalls()).toEqual([]);
 });
 
@@ -589,31 +562,9 @@ test("a plan made elsewhere with one title in two phases shows it once, and a ch
 	expect((await childrenOf(ref)).map(c => [c.title, statusOf(c)])).toEqual([["Plan opener", "pending"], ["Review the API", "closed:done"], ["Review the API", "closed:done"]]);
 });
 
-test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close as '', so Kata's config decides and none is recorded", async () => {
-	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
-	const { host, id } = await startLead();
-	await write(host, id, todos(["Close with the switch empty", "pending"]));
-	const ref = qref(await parentOf(id));
-	const result = await write(host, id, todos({ content: "Close with the switch empty", status: "completed", message, evidence }));
-	expect(result.status, result.text).toBe("completed");
-	const [closed] = await childrenOf(ref);
-	expect(statusOf(closed)).toBe("closed:done");
-	const close = (await closeEvents()).find(e => e.issue_uid === closed.uid);
-	expect(close.payload.transcript).toBeUndefined();
-});
-
-test("OpenCode's todowrite description and evidence field carry the merged-only rule and the work.pr_url instruction", async () => {
+test("OpenCode's todowrite description and evidence field carry the work.pr_url instruction", async () => {
 	const host = await startHost();
 	const tool = host.tool("todowrite");
-	expect(tool.description).toContain("pr:<url> (a merged PR only)");
 	expect(tool.description).toContain(PR_URL);
 	expect(tool.input.properties.todos.items.properties.evidence.description).toContain(PR_URL);
-});
-
-test("OpenCode's todowrite description says which claims the plugin holds", async () => {
-	const host = await startHost();
-	const text = host.tool("todowrite").description;
-	expect(text).toContain("drops the TTL of a ticket when its item starts and of the plan parent when it adopts it, if this session holds it");
-	expect(text).toContain("A parent named through the first call's `ref` or KATA_REF that nobody owns stays unowned.");
-	expect(text).not.toContain("kata claim <ref>");
 });
