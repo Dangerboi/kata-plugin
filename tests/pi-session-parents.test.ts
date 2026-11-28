@@ -3,7 +3,7 @@ import { piFixture } from "./pi-fixture";
 
 // Closes driven through pi's own todo tool: a ticket-only plan, an explicit parent whose close Kata rejects, and wontfix floors.
 // omp no longer has a todo tool of its own, so these ran against it before and now run here.
-const { kata, issue, show, host, unique, evidence, message } = piFixture();
+const { issue, show, host, unique, evidence, message } = piFixture();
 
 test("a plan of only ticket items reports an id-shaped task that names no issue as a Kata error, as a plan with a parent does", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
