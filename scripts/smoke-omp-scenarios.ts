@@ -303,9 +303,10 @@ export const SCENARIOS: Scenario[] = [{
 	name: "fork",
 	persist: true,
 	// Which turn runs is chosen by what the agent was last told rather than by its position, so a wake-up cannot shift the script.
+	// The prompt is one of the last two texts: the plugin's hidden `kata-prompt` message can follow it.
 	scripts: { [MAIN]: [
 		[{ tool: "todo", args: { op: "init", items: ["Shared plan item one", "Shared plan item two"] } }],
-		...Array.from({ length: 12 }, () => (ctx: TurnContext) => ctx.texts.at(-1)?.includes("extend the plan")
+		...Array.from({ length: 12 }, () => (ctx: TurnContext) => ctx.texts.slice(-2).some(text => text.includes("extend the plan"))
 			? [{ tool: "todo", args: { op: "append", items: ["Added after the fork"] } }] : ["Noted."]),
 	] },
 	async drive(session) {
