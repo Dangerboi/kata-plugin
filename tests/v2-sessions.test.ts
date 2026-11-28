@@ -300,6 +300,17 @@ test("subagent bash attribution ignores quoted data, replaces teammates and refu
   expect(result.input.command.match(/--teammate/g)).toHaveLength(2);
 });
 
+test("subagent bash refuses identity assignments that change who a Kata call is attributed to", async () => {
+  const child = host({ agent: { kind: "sub", id: "Identity-Agent", parentId: "parent" } });
+  for (const command of ["KATA_AUTHOR=boss kata close abc", "env KATA_TEAMMATE=other kata comment abc -m hi", "env -u FOO KATA_INBOX_USER=lead kata inbox", "KATA_AUTHOR=x; kata list", "export KATA_AUTHOR=x"]) {
+    const result = await child.event("tool_call", { toolName: "bash", input: { command } });
+    expect(result.block, command).toBe(true);
+    expect(result.reason, command).toContain("the plugin sets your identity");
+  }
+  expect((await child.event("tool_call", { toolName: "bash", input: { command: "KATA_AUTHOR=x bun test" } }))).toBeUndefined();
+  expect((await child.event("tool_call", { toolName: "bash", input: { command: "env -u KATA_AUTHOR kata list" } })).block).toBeUndefined();
+});
+
 test("omp refuses a write or commit that names a ref of the plan, for the lead and a subagent, until KATA_REF_GUARD is off", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Guarded plan task"]);

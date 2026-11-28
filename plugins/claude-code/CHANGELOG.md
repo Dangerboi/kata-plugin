@@ -35,6 +35,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Delegates
 
 - A `kata` command behind `nohup`, `exec`, `timeout`, `env`, `command` or `time` (with their common options) is handled like a bare one: an `Agent` delegate's command gets its `--teammate`, `--workspace`, `--project` and close transcript and refuses `--as`, and the lead's close gets its transcript. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
+- An `Agent` delegate's bash call is refused when a `kata` command in it assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` (as a prefix, also behind `env`), or the call sets one in a way that outlives it (a bare assignment, `export`, `declare`, `typeset`, `readonly`, `local`), because the mod sets a delegate's identity. `env -u` and a prefix on another command are allowed. Thanks to @salmonumbrella ([#98](https://github.com/Dangerboi/kata-plugin/issues/98)).
 
 #### Repository content
 

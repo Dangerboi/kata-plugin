@@ -425,11 +425,14 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				});
 		}
 		if (ctx.agent?.kind !== "sub" || event.toolName !== "bash" || typeof event.input?.command !== "string") return;
-		const commands = kataCommands(event.input.command);
-		if (!commands.length) return;
+		// Every delegate bash call goes through delegateCommand: omp keeps one shell per session, so an identity variable set without
+		// a Kata call in the command still reaches the Kata calls after it.
 		const teammate = record?.teammate || teammateFor(ctx.agent.id, leadSession());
 		const pair = transcriptPairOf(ctx);
-		try { return { input: { ...event.input, command: delegateCommand(nodePlatform.path, event.input.command, EXECUTABLE, EXECUTABLE_VARS, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair }) } }; }
+		try {
+			const command = delegateCommand(nodePlatform.path, event.input.command, EXECUTABLE, EXECUTABLE_VARS, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair });
+			return command === event.input.command ? undefined : { input: { ...event.input, command } };
+		}
 		catch (error) { return { block: true, reason: String(error) }; }
 	});
 

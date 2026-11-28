@@ -32,6 +32,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - The shell reader keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions in one command, so a `kata` call in them is found or ignored correctly, and a newline ends the command before it after a closing `)` or backtick. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
 
 - A `kata` command behind `nohup`, `exec`, `timeout`, `env`, `command` or `time` (with their common options) is handled like a bare one: a `subagent`'s command gets its `--teammate`, `--workspace`, `--project` and close transcript and refuses `--as`, the lead's close gets its transcript, and a claim is recorded. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
+- A `subagent` delegate's bash call is refused when a `kata` command in it assigns `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` (as a prefix, also behind `env`), or the call sets one in a way that outlives it (a bare assignment, `export`, `declare`, `typeset`, `readonly`, `local`), because the plugin sets a delegate's identity. `env -u` and a prefix on another command are allowed. Thanks to @salmonumbrella ([#98](https://github.com/Dangerboi/kata-plugin/issues/98)).
 
 #### Repository content
 
