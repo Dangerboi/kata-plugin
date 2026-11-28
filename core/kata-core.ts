@@ -667,32 +667,35 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	});
 
 	// An item follows its ticket: closed by anyone (a delegate, the user) it is completed,
-	// or abandoned when closed as wontfix. A ticket that cannot be read keeps its item as is.
-	async function followTickets(job: Job, cwd: string) {
+	// or abandoned when closed as wontfix. A ticket that cannot be read keeps its item as is. False when Kata answered nothing
+	// (it is down), so the statuses held are not known to be current.
+	async function followTickets(job: Job, cwd: string): Promise<boolean> {
+		let answered = true;
 		const open = named.filter(t => OPEN.has(t.status));
 		for (const ticket of new Set(open.map(t => t.ticket!))) {
 			try {
 				const shown: KataIssue = (await kata.show(job, ticket, cwd)).issue;
 				if (shown.status !== "closed") continue;
 				for (const task of open) if (task.ticket === ticket) { task.status = closedTaskStatus(shown.closed_reason); task.blocker = undefined; }
-			} catch (error) { debug(error); }
+			} catch (error) { debug(error); if (isUnusable(error)) answered = false; }
 		}
+		return answered;
 	}
 
 	// The plan is known once a step of this bound session read it from Kata or set its parent; a bind still running leaves it unknown.
 	const markPlanRead = () => { if (bound) planRead = true; };
 	async function load(job: Job, cwd: string): Promise<KataIssue[]> {
 		if (plan.local) { delete plan.error; plan.tasks = withNamed(plan.tasks); return []; }
-		if (!plan.parent) { if (named.length) { delete plan.error; await followTickets(job, cwd); markPlanRead(); } plan.tasks = withNamed([]); return []; }
+		if (!plan.parent) { if (named.length) { if (await followTickets(job, cwd)) { delete plan.error; markPlanRead(); } } plan.tasks = withNamed([]); return []; }
 		const ref = plan.parent;
 		try {
 			const shown = await showParent(job, ref, cwd);
 			await rehome(job, shown, ref, cwd);
 			const children = shown.children ?? [];
-			await followTickets(job, cwd);
+			const followed = await followTickets(job, cwd);
 			plan.tasks = withNamed(planTasks(children, plan.parent));
 			delete plan.error;
-			markPlanRead();
+			if (followed) markPlanRead();
 			return children;
 		} catch (error) {
 			if (isDeletedAutomaticParent(error, ref)) { forget(ref); return load(job, cwd); }
@@ -1482,7 +1485,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		reminders = 0;
 		const previous = attentionSession;
 		if (options.attentionHarness && id && previous?.id !== id) {
-			if (previous) await attention(job, "end", previous);
+			if (previous) { departing = previous; await attention(job, "end", previous); previous.guard = undefined; }
 			const current: NonNullable<typeof attentionSession> = attentionSession = { id, cwd: plan.workspace, ref: explicit && plan.parent, hostCwd: path.resolve(ctx.cwd), hostRef: explicit, attended: new Map(), starting: new Map() };
 			// Both refs this step may start stay marked until its carry-over below is done.
 			const marked = [current.ref, plan.parent].filter((ref): ref is string => !!ref);
@@ -1505,7 +1508,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				previous.attended.delete(plan.parent);
 			}
 			for (const ref of marked) startingRef(current, ref, -1);
-			if (previous) await endAttended(job, previous);
+			if (previous) { await endAttended(job, previous); departing = undefined; }
 		}
 		await moveMarks(job, ending, undefined);
 		// No tasks left by a pi source: the fork's own view of the tasks the source holds in the plan it bound.
@@ -2482,6 +2485,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// Each stays until the session ends or switches: Kata's end flags a ticket still on `ok`, and does nothing to a closed one.
 	type Attended = Map<string, { cwd: string; sessions: Set<string> }>;
 	let attentionSession: { id: string; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number> } | undefined;
+	// The session a switch is replacing while the new one starts: its refs' ends wait behind that start, so a quit in the meantime ends them from here.
+	let departing: typeof attentionSession;
 	// A ref's attention start that has not finished: a shutdown leaves its end to the queue, behind that start, and ends every other ref at once.
 	const startingRef = (session: NonNullable<typeof attentionSession>, ref: string, by: 1 | -1) => {
 		const count = (session.starting.get(ref) ?? 0) + by;
@@ -2642,6 +2647,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (forking) forkSources.set(forking.session, forking);
 		// The detached ends of every ref whose start finished go before the queue is entered: a slow job queued ahead (a turn end's drain) must not delay them past the host's shutdown cap.
 		// A ref whose start is still running keeps its place: its end waits behind it, so the marker it publishes is the one that is withdrawn.
+		if (departing && host.detached) { detachAttention(departing); departing = undefined; }
 		const held = attentionSession;
 		if (held && host.detached) { detachAttention(held); if (!held.starting.size) attentionSession = undefined; }
 		await bounded((async () => {
