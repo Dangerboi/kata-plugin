@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { realKata, unique } from "./kata-fixture";
+import { eventually, realKata, unique } from "./kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
 import { TRANSCRIPT_ENV } from "../core/platform";
 import type { SessionView } from "../core/session-status";
@@ -77,7 +77,12 @@ test("an unknown /kata subcommand prints the usage and reads nothing", async () 
 const store = realKata({ prefix: "kcmd", author: "v2-builder", project: "omp-v2-kcmd", adopt: true });
 const { scratch, cwd, run, kata } = store;
 const apps: { event: (name: string, data?: any, ctx?: any) => Promise<any> }[] = [];
-afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); setPluginSettings(() => ({})); });
+const inboxUser = process.env.KATA_INBOX_USER;
+afterEach(async () => {
+	for (const app of apps.splice(0)) await app.event("session_shutdown");
+	setPluginSettings(() => ({}));
+	if (inboxUser === undefined) delete process.env.KATA_INBOX_USER; else process.env.KATA_INBOX_USER = inboxUser;
+});
 
 function omp(options: { agent?: object; live?: boolean } = {}) {
 	const sid = `kcmd-${unique()}`, statuses: [string, string | undefined][] = [];
@@ -92,7 +97,7 @@ function omp(options: { agent?: object; live?: boolean } = {}) {
 	return { ...app, statuses, outage, command, notes };
 }
 
-test("omp /kata status answers for the person, draws nothing and an unknown word prints the usage", async () => {
+test("omp /kata status answers for the person and draws nothing", async () => {
 	process.env.KATA_INBOX_USER = "v2-builder/omp-lead";
 	const app = omp();
 	expect(app.commands.has("kata")).toBe(true);
@@ -105,10 +110,6 @@ test("omp /kata status answers for the person, draws nothing and an unknown word
 	expect(status).toContain("inbox      v2-builder/omp-lead · per prompt");
 	expect(status).toContain(`refs       ${parent}`);
 	expect(status).not.toContain("Kata unavailable");
-	const before = app.calls.length;
-	await app.command("explode");
-	expect(app.notes().at(-1)).toBe(USAGE);
-	expect(app.calls.length).toBe(before);
 	expect(app.statuses).toEqual([]);
 });
 
@@ -139,8 +140,7 @@ test("omp /kata inbox shows the trusted inbox without changing the next prompt",
 		return [...(result?.systemPrompt ?? []), result?.message?.content ?? ""].join("\n");
 	};
 	let prompt = "";
-	for (let i = 0; i < 80 && !prompt.includes("kcmd-ping-4410"); i++) { prompt = await section(); if (!prompt.includes("kcmd-ping-4410")) await Bun.sleep(100); }
-	expect(prompt).toContain("kcmd-ping-4410");
+	await eventually(async () => (prompt = await section()).includes("kcmd-ping-4410"), true);
 	await app.command("inbox"); await app.command("inbox");
 	expect(app.notes().at(-1)).toStartWith(`Kata inbox for "${address}" (shown here only; the next prompt is unchanged)`);
 	expect(app.notes().at(-1)).toContain("kcmd-ping-4410");
