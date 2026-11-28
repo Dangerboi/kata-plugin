@@ -6,14 +6,15 @@ import { nodePlatform } from '../core/node-host';
 import { memoryDelegateStore } from './kata-fixture';
 import { assertIsolated } from './isolation';
 assertIsolated();
-function setup(isMain: (ctx: any) => boolean = () => true) {
+function setup(isMain: (ctx: any) => boolean = () => true, home?: string) {
  const cwd = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, 'learn-'));
  writeFileSync(path.join(cwd, '.kata.toml'), 'version = 1\n[project]\nname = "demo"\n');
- const core = createKataCore({ platform: nodePlatform, isMain, appendEntry() {}, delegateStore: memoryDelegateStore(), exec: async () => ({ code: 1, stdout: '', stderr: 'offline' }) }, { namespace: 'test', executable: 'kata', executableVars: [] });
+ const kataCalls: { args: string[]; cwd: string }[] = [];
+ const core = createKataCore({ platform: home ? { ...nodePlatform, home } : nodePlatform, isMain, appendEntry() {}, delegateStore: memoryDelegateStore(), exec: async (_file, args, opts) => { kataCalls.push({ args, cwd: opts.cwd }); return { code: 1, stdout: '', stderr: 'offline' }; } }, { namespace: 'test', executable: 'kata', executableVars: [] });
  const ctx = { cwd };
  const call = (command: string) => core.tools.guard(ctx, { tool: 'bash', input: { command } });
  const result = (command: string, content: string) => core.tools.result(ctx, { toolName: 'bash', input: { command }, content } as any);
- return { cwd, core, ctx, call, result, commit: (text: string) => call(`git commit -m "${text}"`) };
+ return { cwd, core, ctx, kataCalls, call, result, commit: (text: string) => call(`git commit -m "${text}"`) };
 }
 
 test('delegate calls do not teach the lead', async () => {
@@ -50,6 +51,39 @@ test('call-time learning', async () => {
  await h.call('cd sub && kata comment q7x2 -m done'); expect(await h.commit('inner#r7x2')).toContain('inner#r7x2');
  }
 
+});
+
+test('a home-relative cd files a looked-at ref under the folder it names', async () => {
+ const home = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, 'home-'));
+ mkdirSync(path.join(home, 'other')); writeFileSync(path.join(home, 'other', '.kata.toml'), 'version = 1\n[project]\nname = "elsewhere"\n');
+ const h = setup(() => true, home);
+ await h.call('cd ~/other && kata comment q7x2 -m done');
+ expect(await h.commit('elsewhere#q7x2')).toContain('elsewhere#q7x2');
+ await h.result('cd ~/other && kata show r7x2 --json', '{"issue":{"short_id":"r7x2"}}');
+ expect(await h.commit('elsewhere#r7x2')).toContain('elsewhere#r7x2');
+
+ await h.call('kata comment w7x2 --workspace ~/other -m done');
+ expect(await h.commit('elsewhere#w7x2')).toContain('elsewhere#w7x2');
+});
+
+test('a claim after cd resolves the ticket where the command ran', async () => {
+ const h = setup(), repo = path.join(h.cwd, 'repo');
+ mkdirSync(repo);
+ await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd repo && kata claim q7x2' }, isError: false } as any);
+ await new Promise(resolve => setTimeout(resolve, 50));
+ expect(h.kataCalls.some(call => call.cwd === repo)).toBe(true);
+ expect(h.kataCalls.some(call => call.cwd === h.cwd && call.args.includes('q7x2'))).toBe(false);
+});
+
+test('refs the session only looked at stay out of its status, and a claim stays in', async () => {
+ const h = setup();
+ await h.call('kata show q7x2');
+ await h.result('kata next --json', '{"issue":{"short_id":"z7x2"}}');
+ expect(h.core.tools.refs(h.ctx).refs).toEqual(expect.arrayContaining(['demo#q7x2', 'demo#z7x2']));
+ expect((await h.core.session.view(h.ctx)).refs).toEqual([]);
+ await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'kata claim demo#c7x2' }, isError: false } as any);
+ expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2']);
+ expect(h.core.tools.refs(h.ctx).refs).toContain('demo#c7x2');
 });
 
 test('lone output learns', async () => {

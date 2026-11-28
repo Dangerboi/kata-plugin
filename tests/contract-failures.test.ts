@@ -8,11 +8,11 @@ import { commandSegments } from "../core/shell";
 const success = (text: string): ExecResult => ({ code: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: text } }) });
 const fail = (stderr = "boom"): ExecResult => ({ code: 1, stdout: "", stderr });
 const nextTick = () => new Promise<void>(resolve => setImmediate(resolve));
-function fixture(hook: (attempt: number) => ExecResult | Promise<ExecResult>, options: { version?: string; probe?: () => ExecResult; executable?: string } = {}) {
+function fixture(hook: (attempt: number) => ExecResult | Promise<ExecResult>, options: { version?: string; probe?: () => ExecResult; executable?: string; source?: string } = {}) {
   let attempts = 0;
   const timeouts: number[] = [], warnings: string[] = [];
   const context = (id = "lead", kind = "main", ui = true) => ({ cwd: "/tmp", agent: { kind }, sessionManager: { getSessionId: () => id, getBranch: () => [] }, ...(ui ? { ui: { notify: (message: string) => warnings.push(message) } } : {}) });
-  const platform = { ...nodePlatform, env: { get: () => undefined, set: () => {} } };
+  const platform = { ...nodePlatform, env: { get: (name: string) => name === "KATA_CONTRACT_SOURCE" ? options.source : undefined, set: () => {} } };
   const core = createKataCore({ platform, appendEntry() {}, delegateStore: memoryDelegateStore(), isMain: ctx => ctx.agent.kind === "main", exec: async (_file, args, opts) => {
     if (args[0] === "version") return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: options.version ?? "0.24.0" }) };
     if (args[0] === "list" && options.probe) return options.probe();
@@ -97,11 +97,46 @@ test("an advisor prompt waits at most one second for a contract that continues i
 for (const [name, output, reason] of [
   ["invalid JSON", { code: 0, stdout: "not JSON" }, "invalid JSON"],
   ["missing context", { code: 0, stdout: "{}" }, "unexpected hook output"],
-  ["timeout", { code: 1, stdout: "", killed: true }, "timed out"],
-  ["spawn failure", { code: 1, stdout: "" }, "could not run"],
 ] as const) test(`${name} gives a reason`, async () => {
   const a = fixture(() => output);
   expect((await a.core.session.beforePrompt(a.context())).sections.contract).toContain(reason);
+});
+
+for (const [name, output] of [
+  ["a daemon that stopped mid-session", { code: 7, stdout: "", stderr: '{"error":{"kind":"daemon_unavailable","code":"daemon_unavailable","message":"selected daemon is unavailable while connecting","exit_code":7}}' }],
+  ["a hook killed on its timeout", { code: 1, stdout: "", killed: true }],
+  ["a Kata that cannot run", { code: 1, stdout: "" }],
+] as const) test(`${name} after the session bound stays quiet and the contract arrives after recovery`, async () => {
+  let down = true;
+  const a = fixture(() => down ? output : success("recovered")), ctx = a.context();
+  const first = (await a.core.session.beforePrompt(ctx));
+  expect(first.sections.contract).toBeUndefined();
+  expect(first.sections.contractStub).toBeUndefined();
+  expect(a.warnings).toEqual([]);
+  down = false;
+  expect((await a.core.session.beforePrompt(ctx)).sections.contract).toBe("recovered");
+  expect(a.warnings).toEqual([]);
+});
+
+test("a custom source Kata refuses stays quiet in a folder without a project file", async () => {
+  const unbound = { code: 4, stdout: "", stderr: '{"error":{"kind":"not_found","code":"project_not_initialized","message":"no .kata.toml ancestor and no git ancestor","exit_code":4}}' };
+  const quiet = fixture(() => fail("not a regular file"), { source: ".", probe: () => unbound });
+  const result = await quiet.core.session.beforePrompt(quiet.context());
+  expect(result.sections.contract).toBeUndefined();
+  expect(quiet.warnings).toEqual([]);
+  const bound = fixture(() => fail("not a regular file"), { source: "." });
+  expect((await bound.core.session.beforePrompt(bound.context())).sections.contract).toContain("not a regular file");
+  expect(bound.warnings).toHaveLength(1);
+});
+
+test("the prompt says whether its contract section is the failure stub", async () => {
+  const a = fixture(n => n === 1 ? fail() : success("real contract")), ctx = a.context();
+  const stub = (await a.core.session.beforePrompt(ctx)).sections;
+  expect(stub.contract).toContain("boom");
+  expect(stub.contractStub).toBe(true);
+  const real = (await a.core.session.beforePrompt(ctx)).sections;
+  expect(real.contract).toBe("real contract");
+  expect(real.contractStub).toBeUndefined();
 });
 
 test("an unreachable Kata stays quiet: no stub and no warning, and the contract arrives after recovery", async () => {

@@ -530,7 +530,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const out: string[] = [];
 		// Something else (an earlier injection, another installer) may already carry the contract.
 		// The stub of a failed fetch also yields to a contract already in the prompt: two contract sections confuse more than a missing stub.
-		const stub = sections.contract?.startsWith("Kata contract is unavailable (") && base.some((s: string) => s.includes("<kata_contract>"));
+		const stub = sections.contractStub && base.some((s: string) => s.includes("<kata_contract>"));
 		if (sections.contract && !stub && !base.some((s: string) => s.includes(sections.contract!.slice(0, 80)))) out.push(tagged("contract", sections.contract));
 		if (sections.assignment) out.push(tagged("assignment", sections.assignment));
 		const backend = await kataBackend();
@@ -540,7 +540,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 
 		const { previous, crossed } = told(ctx);
 		const inbox = sections.inbox ?? previous.inbox;
-		const plan = useTodo ? sections.plan ?? "" : "";
+		// A plan the core has not read yet (a rebind still running, Kata unreachable) keeps the last snapshot; only a known empty plan, or another todo backend, announces a clear.
+		const plan = useTodo ? sections.plan ?? previous.plan : "";
 		const updates: string[] = [];
 		const send = (current: string, last: string) => current !== last || (crossed && !!current);
 		if (send(inbox, previous.inbox)) updates.push(inbox ? tagged("inbox", `Current Kata inbox (replaces earlier inbox messages):\n${inbox}`) : "The Kata inbox is now empty or disabled; earlier inbox messages no longer apply.");
