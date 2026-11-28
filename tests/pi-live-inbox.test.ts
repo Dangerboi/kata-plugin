@@ -56,6 +56,12 @@ for (const value of ["false", "off", " OFF "]) test(`KATA_PI_LIVE_INBOX=${JSON.s
   expect(children()).toHaveLength(0);
 });
 
+for (const value of ["1", "true", "on", " ON "]) test(`KATA_PI_LIVE_INBOX=${JSON.stringify(value)} keeps live delivery`, async () => {
+  process.env.KATA_PI_LIVE_INBOX = value;
+  await open(`pi-builder/live-on-${value.trim()}`);
+  expect(await until(() => children().length === 1)).toBe(true);
+});
+
 test("a native contract active at startup prevents a follower", async () => {
   globalRegistry[nativeKey].adapters.set("native", { options: { scope: "user", contract: true } });
   await open("pi-builder/live-native-first");
