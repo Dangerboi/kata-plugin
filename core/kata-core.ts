@@ -2258,7 +2258,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// A claim of a planned ticket or of the configured parent may bring a TTL back, as a renewal does; the claim also recovers
 				// an expired one, since no attention start follows. Any other plan parent is adopted below.
 				if (inPlan || configuredRef()) {
-					if (claiming && (inPlan || configuredParent)) await keepClaim(job, target, workspace, await owned(job, target, workspace), true);
+					if (claiming && (inPlan || configuredParent)) {
+						await dropExpiry(job, target, workspace);
+						await keepClaim(job, target, workspace, await owned(job, target, workspace), true);
+					}
 					return;
 				}
 				await owned(job, target, workspace);
