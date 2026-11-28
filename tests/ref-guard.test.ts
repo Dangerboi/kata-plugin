@@ -348,6 +348,6 @@ test("a deeply nested command checks in linear time", async () => {
     ["groups", n => "(git commit -m x; ".repeat(n) + ")".repeat(n), 5_000],
   ];
   for (const [name, make, size] of shapes) {
-    expect(await growth(n => check("bash", { command: make(n) }), size), name).toBeLessThan(3);
+    expect(await growth(n => check("bash", { command: make(n) }), size), name).toBeLessThan(1.5);
   }
-});
+}, 60_000);

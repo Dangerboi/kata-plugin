@@ -74,28 +74,36 @@ export function commandContext(words: ShellWord[]): { index: number; assignments
 	return undefined;
 }
 type CaseState = "head" | "pattern" | "body";
-type Frame = { kind: "group" | "paren" | "backtick"; owner: Segment; word?: ShellWord; at: number; cases: CaseState[] };
+type Frame = { kind: "group" | "paren" | "backtick"; owner: Segment; word?: ShellWord; at: number; cases?: CaseState[] };
+// Most segments hold no heredoc; they share one empty list rather than each allocating its own.
+const NO_BODIES: string[] = [];
+const addBody = (segment: Segment, body: string) => { if (segment.bodies === NO_BODIES) segment.bodies = []; segment.bodies.push(body); };
+const NO_WORDS: ShellWord[] = [];
+const addWord = (segment: Segment, word: ShellWord) => { if (segment.words === NO_WORDS) segment.words = []; segment.words.push(word); };
 // Splits a command at `;`, `&`, `|`, parentheses and newlines. Quoted arguments are data, except a substitution inside double
 // quotes, and so are heredoc bodies (a body belongs to the command whose line holds its `<<`); this lexer never infers whether a
 // test/commit command proves completion. A substitution (`$( )`, backticks, `$(( ))`), quoted or not, stays inside the word it
 // sits in, which continues after it; its commands are segments at depth + 1, listed after the segment of that word. A segment
 // that opens a subshell or substitution is `fresh`.
 export function commandSegments(command: string): Segment[] {
-	const segments: Segment[] = [{ words: [], bodies: [], end: "", depth: 0 }];
+	const segments: Segment[] = [{ words: NO_WORDS, bodies: NO_BODIES, end: "", depth: 0 }];
 	let cur = segments[0], lastSplit = "";
 	let depth = 0;
-	const open = (fresh: boolean) => { cur = { words: [], bodies: [], end: "", depth, fresh }; segments.push(cur); };
+	const open = (fresh: boolean) => { cur = { words: NO_WORDS, bodies: NO_BODIES, end: "", depth, fresh }; segments.push(cur); };
 	const split = (operator: string) => { if (operator !== "\n") cur.unsafe = true; cur.end = operator; lastSplit = operator; open(operator === "("); };
 	const arithmetic: { end: number; substAt: number; frame?: Frame }[] = [];
 	const frames: Frame[] = [], rootCases: CaseState[] = [];
 	// Segments that hold a word other than a reserved one: a `case` or `esac` is a command only before any.
-	const started = new WeakSet<Segment>();
+	const started = new Set<Segment>();
 	// The `case` statements open in the innermost frame: awaiting `in` (head), reading patterns, or in a body. A pattern's `)` is not a frame's.
-	const caseStack = () => frames.at(-1)?.cases ?? rootCases;
+	// A frame's `case` list exists once it holds one; reads of a frame without one see this empty list.
+	const NO_CASES: CaseState[] = [];
+	const caseStack = () => { const frame = frames.at(-1); return frame ? frame.cases ?? NO_CASES : rootCases; };
+	const openCases = () => { const frame = frames.at(-1); return frame ? frame.cases ??= [] : rootCases; };
 	const caseWord = (value: string) => {
 		const cases = caseStack(), first = !started.has(cur);
 		if (!RESERVED.has(value)) started.add(cur);
-		if (first && value === "case") cases.push("head");
+		if (first && value === "case") openCases().push("head");
 		else if (value === "esac" && (first || cases.at(-1) === "pattern")) cases.pop();
 		else if (!first && value === "in" && cases.at(-1) === "head") cases[cases.length - 1] = "pattern";
 	};
@@ -115,7 +123,7 @@ export function commandSegments(command: string): Segment[] {
 	let lastWord: ShellWord | undefined, joinable: ShellWord | undefined;
 	// A word that takes substitution text is, while that text is the source as written, a slice of the command taken when its value is
 	// read; otherwise its pieces are joined then. Nested substitutions would otherwise copy their text into every enclosing word.
-	const pieces = new WeakMap<ShellWord, { parts: string[]; joined?: string; raw: boolean; end: number }>();
+	const pieces = new Map<ShellWord, { parts: string[]; joined?: string; raw: boolean; end: number }>();
 	const append = (word: ShellWord, at: number, end: number) => {
 		let state = pieces.get(word);
 		if (!state) {
@@ -143,14 +151,14 @@ export function commandSegments(command: string): Segment[] {
 	const wordAt = (at: number) => {
 		if (lastWord?.end === at) return lastWord;
 		const word = { value: "", start: at, end: at };
-		cur.words.push(word);
+		addWord(cur, word);
 		started.add(cur);
 		return word;
 	};
 	let i = 0, backtick = false, heredoc: string | undefined, dashed = false, owner: Segment | undefined, wantDelimiter = false, wantDash = false, hereString = false, heredocQuoted = false;
 	const continued = (at: number) => command.slice(at, at + 2) === "\\\n" ? 2 : 0;
-	const resumeInQuote = new WeakSet<ShellWord>();
-	const pendingHereStrings = new WeakSet<ShellWord>();
+	const resumeInQuote = new Set<ShellWord>();
+	const pendingHereStrings = new Set<ShellWord>();
 	const readWord = () => {
 		const arith = arithmetic.at(-1);
 		const resumed = joinable?.end === i ? joinable : undefined;
@@ -181,11 +189,11 @@ export function commandSegments(command: string): Segment[] {
 			const word = resumed ?? { value, start, end: i };
 			if (resumed) { resumed.value = value; resumed.end = i; }
 			if (stopped) { pendingHereStrings.add(word); resumeInQuote.add(word); lastWord = word; }
-			else { pendingHereStrings.delete(word); cur.bodies.push(value); }
+			else { pendingHereStrings.delete(word); addBody(cur, value); }
 			return;
 		}
 		if (resumed) { resumed.value = value; resumed.end = i; lastWord = resumed; }
-		else { caseWord(value); lastWord = { value, start, end: i }; cur.words.push(lastWord); }
+		else { caseWord(value); lastWord = { value, start, end: i }; addWord(cur, lastWord); }
 		if (stopped) resumeInQuote.add(lastWord);
 	};
 	while (i < command.length) {
@@ -207,7 +215,7 @@ export function commandSegments(command: string): Segment[] {
 			// An unterminated heredoc ends the lexer early: the status after it is unknown, so nothing before it is proven.
 			if (!terminated) { cur.end = "<<"; break; }
 			const body = lines.join("\n");
-			owner!.bodies.push(body);
+			addBody(owner!, body);
 			if (!heredocQuoted && /`|\$\(/.test(body)) owner!.unsafe = true;
 			if (i >= command.length) break;
 			heredoc = undefined;
@@ -224,7 +232,7 @@ export function commandSegments(command: string): Segment[] {
 			backtick = !backtick;
 			if (backtick) {
 				depth++; if (arith && !arith.substAt) arith.substAt = depth;
-				frames.push({ kind: "backtick", owner: cur, word: wordAt(i), at: i, cases: [] });
+				frames.push({ kind: "backtick", owner: cur, word: wordAt(i), at: i });
 				cur.unsafe = true; open(true);
 			} else {
 				depth = Math.max(0, depth - 1); if (arith?.substAt && depth < arith.substAt) arith.substAt = 0;
@@ -244,7 +252,7 @@ export function commandSegments(command: string): Segment[] {
 				// `$(( ))` inside a word: its text joins the word, and what it holds is a nested segment of its own.
 				if (command[i - 1] === "$" && lastWord?.end === i) {
 					depth++;
-					const frame: Frame = { kind: "paren", owner: cur, word: lastWord, at: i, cases: [] };
+					const frame: Frame = { kind: "paren", owner: cur, word: lastWord, at: i };
 					cur.unsafe = true; open(true);
 					arithmetic.push({ end: at, substAt: 0, frame });
 				} else arithmetic.push({ end: at, substAt: 0 });
@@ -261,11 +269,11 @@ export function commandSegments(command: string): Segment[] {
 			if (char === "(") {
 				depth++; if (arith && !arith.substAt && command[i - 1] === "$") arith.substAt = depth;
 				if (command[i - 1] === "$" && lastWord?.end === i) {
-					frames.push({ kind: "paren", owner: cur, word: lastWord, at: i, cases: [] });
+					frames.push({ kind: "paren", owner: cur, word: lastWord, at: i });
 					cur.unsafe = true; open(true);
 					i++; continue;
 				}
-				frames.push({ kind: "group", owner: cur, at: i, cases: [] });
+				frames.push({ kind: "group", owner: cur, at: i });
 			}
 			if (char === ")" && cases.at(-1) === "pattern") { cases[cases.length - 1] = "body"; split(")"); i++; continue; }
 			if (char === ")") {
@@ -312,17 +320,16 @@ const exits = (segment: Segment) => {
 // The segments of one list, linked at their own depth and its brace groups paired, found for all of them in one pass.
 export function links(segments: Segment[]) {
 	const next = new Int32Array(segments.length).fill(-1), previous = new Int32Array(segments.length).fill(-1), closer = new Map<number, number>();
-	const last: number[] = [], open: number[][] = [];
+	const last: number[] = [], open: (number[] | undefined)[] = [];
 	for (const [index, segment] of segments.entries()) {
 		const { depth } = segment;
 		last.length = Math.min(last.length, depth + 1);
 		const before = last[depth];
 		if (before !== undefined) { next[before] = index; previous[index] = before; }
 		last[depth] = index;
-		if (segment.fresh) open[depth] = [];
-		const stack = open[depth] ??= [];
-		if (segment.words[0]?.value === "}") { const from = stack.pop(); if (from !== undefined) closer.set(from, index); }
-		for (let n = 0; segment.words[n]?.value === "{"; n++) stack.push(index);
+		if (segment.fresh) open[depth] = undefined;
+		if (segment.words[0]?.value === "}") { const from = open[depth]?.pop(); if (from !== undefined) closer.set(from, index); }
+		for (let n = 0; segment.words[n]?.value === "{"; n++) (open[depth] ??= []).push(index);
 	}
 	return { next, previous, closer };
 }
@@ -334,7 +341,7 @@ export function links(segments: Segment[]) {
 // that runs only when the command before it fails or whose own failure the list tolerates (`cd a || cd b`; not `cd a || exit 1`,
 // after which the rest runs only when the cd worked), and, once its list ends or at a `||`, a cd after `&&` that follows a command other than a cd.
 export function segmentFolders(segments: Segment[], callFolder?: string): { dir: Folder; before: string }[] {
-	const folders: Folder[] = [callFolder], ends: string[] = [""], starts: Folder[] = [callFolder], groups: { saved: Folder; start: Folder; piped: boolean; conditional: boolean; outerConditional: boolean }[][] = [[]];
+	const folders: Folder[] = [callFolder], ends: string[] = [""], starts: Folder[] = [callFolder], groups: ({ saved: Folder; start: Folder; piped: boolean; conditional: boolean; outerConditional: boolean }[] | undefined)[] = [];
 	// Per brace frame: whether the folder is a cd that may not have run, and whether the last command was a cd.
 	const conditional: boolean[] = [], afterCd: boolean[] = [];
 	let linked: ReturnType<typeof links> | undefined;
@@ -354,10 +361,11 @@ export function segmentFolders(segments: Segment[], callFolder?: string): { dir:
 		}
 		return false;
 	};
+	let previous: { dir: Folder; before: string } | undefined;
 	return segments.map((segment, index) => {
 		const { depth } = segment;
 		folders.length = Math.min(folders.length, segment.fresh ? depth : depth + 1);
-		if (segment.fresh) { ends[depth] = ""; groups[depth] = []; conditional[depth] = false; afterCd[depth] = false; }
+		if (segment.fresh) { ends[depth] = ""; groups[depth] = undefined; conditional[depth] = false; afterCd[depth] = false; }
 		while (folders.length <= depth) folders.push(folders.at(-1));
 		const before = ends[depth] ?? "";
 		ends[depth] = segment.end;
@@ -367,9 +375,9 @@ export function segmentFolders(segments: Segment[], callFolder?: string): { dir:
 		const dir = folders[depth];
 		// An and-or list starts after anything but `&&`, `||` and `|`; its folder at that point is where a trailing `&` returns to.
 		if (!pipedIn && !chained) starts[depth] = dir;
-		const stack = groups[depth] ??= [];
+		// Brace groups open in this list, allocated only when one opens.
 		let opened = 0;
-		for (; segment.words[opened]?.value === "{"; opened++) { stack.push({ saved: dir, start: starts[depth], piped: pipedIn, conditional: chained, outerConditional: conditional[depth] }); conditional[depth] = false; afterCd[depth] = false; }
+		for (; segment.words[opened]?.value === "{"; opened++) { (groups[depth] ??= []).push({ saved: dir, start: starts[depth], piped: pipedIn, conditional: chained, outerConditional: conditional[depth] }); conditional[depth] = false; afterCd[depth] = false; }
 		const context = commandContext(segment.words);
 		const program = context && segment.words[context.index]?.value;
 		// A pipe before a `{` belongs to the group, so a cd right after the brace still moves what follows it inside.
@@ -380,7 +388,7 @@ export function segmentFolders(segments: Segment[], callFolder?: string): { dir:
 			} else if (program === "pushd" || program === "popd") folders[depth] = null;
 		}
 		afterCd[depth] = program === "cd";
-		const group = segment.words[0]?.value === "}" ? stack.pop() : undefined;
+		const group = segment.words[0]?.value === "}" ? groups[depth]?.pop() : undefined;
 		if (group) { starts[depth] = group.start; conditional[depth] = group.outerConditional; afterCd[depth] = false; }
 		if (segment.end === "&") { folders[depth] = starts[depth]; conditional[depth] = false; }
 		if (group && segment.end !== "&" && (group.piped || ["|", "|&"].includes(segment.end))) folders[depth] = group.saved;
@@ -388,7 +396,9 @@ export function segmentFolders(segments: Segment[], callFolder?: string): { dir:
 			// A cd in a group that may not have run: unknown at once before `||`, else once the outer list ends.
 			if (segment.end === "||") folders[depth] = null; else conditional[depth] = true;
 		}
-		return { dir, before };
+		// Neighbouring segments mostly share their folder and operator; they share the record too.
+		if (previous && previous.dir === dir && previous.before === before) return previous;
+		return previous = { dir, before };
 	});
 }
 

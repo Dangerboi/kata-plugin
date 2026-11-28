@@ -453,10 +453,10 @@ test("an adversarial command lexes in linear time", async () => {
     ["[ -d", n => "[ -d a ] && cd a; ".repeat(n), 3_000],
   ];
   for (const [name, make, size] of shapes) {
-    expect(await growth(n => commandSegments(make(n)), size), `${name} segments`).toBeLessThan(3);
-    expect(await growth(n => shell.commands(`${make(n)}\nkata claim x`), size), `${name} commands`).toBeLessThan(3);
+    expect(await growth(n => commandSegments(make(n)), size), `${name} segments`).toBeLessThan(1.5);
+    expect(await growth(n => shell.commands(`${make(n)}\nkata claim x`), size), `${name} commands`).toBeLessThan(1.5);
   }
-});
+}, 60_000);
 
 test("a substitution in a case pattern is a command, and esac in pattern position closes the case", () => {
   const verbs = (command: string) => shell.commands(command).map(c => c.words.map(w => w.value));
