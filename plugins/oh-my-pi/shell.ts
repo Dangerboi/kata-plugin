@@ -16,7 +16,9 @@ export function envPrefix(vars: Record<string, string>): string {
 type ShellWord = { value: string; start: number; end: number };
 // One Kata invocation: its executable, the words after it, and the `NAME=value` assignments before it.
 type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean }; proven: boolean; dir?: string };
-export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+// The variable an assignment word names (`NAME=v` and `NAME+=v` alike).
+const assignedName = (word: string) => word.slice(0, word.indexOf("=")).replace(/\+$/, "");
 // The words of one simple command, and the bodies of the heredocs fed to it.
 type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean };
 const RESERVED = new Set(["if", "then", "elif", "do", "else", "while", "until", "!", "{"]);
@@ -36,7 +38,7 @@ export function commandContext(words: ShellWord[]): { index: number; assignments
 	let chainStart: number | undefined, envSlot: number | undefined, afterEnv = false;
 	while (at < words.length) {
 		const word = words[at].value;
-		if (ASSIGNMENT.test(word)) { assignments.set(word.slice(0, word.indexOf("=")), words[at++]); continue; }
+		if (ASSIGNMENT.test(word)) { assignments.set(assignedName(word), words[at++]); continue; }
 		if (RESERVED.has(word)) { at++; continue; }
 		if (afterEnv) { envSlot = words[at].start; afterEnv = false; }
 		if (!PREFIXES.has(word) && word !== "/usr/bin/env") {
@@ -156,7 +158,7 @@ export function commandSegments(command: string): Segment[] {
 			const char = command[i];
 			if (open !== "'" && continued(i)) { i += 2; continue; }
 			if (!open && (char === "&" || char === "|") && redirectAt === i - 1) { value += char; i++; continue; }
-			if (!open && (/[\s()`]/.test(char) || (";&|".includes(char) && (!arith || arith.substAt)))) break;
+			if (!open && (/[\s()`]/.test(char) || (char === "<" && command[i + 1] === "<" && (!arith || arith.substAt)) || (";&|".includes(char) && (!arith || arith.substAt)))) break;
 			if (char === "\\" && (open !== "'" || ansi)) { value += command[i + 1] || ""; i += 2; continue; }
 			if (char === open) { open = ""; ansi = false; i++; continue; }
 			if (!open && (char === "'" || char === '"')) { open = char; ansi = char === "'" && dollarAt >= 0 && dollarAt === i - 1; i++; continue; }
@@ -185,7 +187,7 @@ export function loneCommand(command: string): boolean {
 export function kataCommands(path: Pick<PathOps, "basename">, command: string, configuredExecutable = "kata", executableVars: readonly string[] = [], callFolder?: string): Invocation[] {
 	const commands: Invocation[] = [];
 	const segments = commandSegments(command);
-	let dir = callFolder;
+	const folders: (string | undefined)[] = [callFolder];
 	const suffix: boolean[] = [];
 	let next: boolean | undefined;
 	for (let index = segments.length - 1; index >= 0; index--) {
@@ -202,7 +204,11 @@ export function kataCommands(path: Pick<PathOps, "basename">, command: string, c
 		if (!context) continue;
 		const j = context.index;
 		const executable = segment[j];
-		if (executable?.value === "cd" && segment[j + 1] && !segment[j + 1].value.startsWith("-")) dir = foldDir(dir, segment[j + 1].value);
+		// A `cd` in a subshell or substitution ends with it: each depth keeps its own folder, starting from its parent's.
+		if (depth > folders.length - 1) while (folders.length <= depth) folders.push(folders.at(-1));
+		else folders.length = depth + 1;
+		if (executable?.value === "cd" && segment[j + 1] && !segment[j + 1].value.startsWith("-")) folders[depth] = foldDir(folders[depth], segment[j + 1].value);
+		const dir = folders[depth];
 		const proven = !depth && !["||", "|", "|&"].includes(before)
 			&& !segment.slice(0, j).some(word => word.value === "!") && suffix[index];
 		if (executable && (path.basename(executable.value) === "kata" || executable.value === configuredExecutable || executableVars.some(name => executable.value === `$${name}` || executable.value === `\${${name}}`))) commands.push({ executable, words: segment.slice(j + 1), assignments: context.assignments, directories: context.directories, inject: context.inject, proven, dir });
@@ -262,7 +268,7 @@ export function inject(invocation: Invocation, vars: Record<string, string>): { 
 function owedPair(invocation: Invocation, args: readonly string[], transcript: Transcript | undefined): Record<string, string> | undefined {
 	const pair = transcript && closeEnv(transcript.env, args, transcript.agent, transcript.id);
 	if (!pair) return undefined;
-	const set = new Map(invocation.assignments.map(word => [word.value.slice(0, word.value.indexOf("=")), word.value.slice(word.value.indexOf("=") + 1)]));
+	const set = new Map(invocation.assignments.map(word => [assignedName(word.value), word.value.slice(word.value.indexOf("=") + 1)]));
 	return Object.entries(pair).every(([name, value]) => set.get(name) === value) ? undefined : pair;
 }
 
@@ -278,20 +284,34 @@ export function transcriptCommand(path: Pick<PathOps, "basename">, command: stri
 // The variables Kata reads for who a call is attributed to and whose inbox it reads; a delegate's plugin sets them, so a delegate may not.
 const IDENTITY_VARS = new Set(["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"]);
 const SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
-const nameOf = (word: string) => word.split("=", 1)[0];
 // The identity variable `command` sets for a Kata call (as prefix words or behind `env`, unless `env -u`/`-i` clears it) or for
 // the shell that runs it past the segment: a bare assignment-only segment or an export/declare/typeset/readonly/local naming it.
 // Prefix assignments on any other command stay with that command and are not looked at.
 function identityAssignment(path: Pick<PathOps, "basename">, command: string, executable: string, executableVars: readonly string[]): string | undefined {
+	const identity = (word: ShellWord) => ASSIGNMENT.test(word.value) && IDENTITY_VARS.has(assignedName(word.value)) ? assignedName(word.value) : undefined;
 	for (const invocation of kataCommands(path, command, executable, executableVars)) {
-		for (const word of invocation.assignments) if (IDENTITY_VARS.has(nameOf(word.value))) return nameOf(word.value);
+		for (const word of invocation.assignments) { const name = identity(word); if (name) return name; }
 	}
-	for (const segment of commandSegments(command)) {
+	const segments = commandSegments(command);
+	for (const [index, segment] of segments.entries()) {
 		const words = segment.words.filter(word => !RESERVED.has(word.value));
 		const first = words.findIndex(word => !ASSIGNMENT.test(word.value));
 		// Bare assignments persist; behind a setter builtin, its operands do. Anything else keeps them with that command.
-		const set = first < 0 ? words : SETTERS.has(words[first].value) ? words.slice(first + 1) : [];
-		for (const word of set) if (IDENTITY_VARS.has(nameOf(word.value))) return nameOf(word.value);
+		const set = first < 0 ? (segment.end === "(" ? [] : words) : SETTERS.has(words[first].value) ? words.slice(first + 1) : [];
+		for (const word of set) { const name = identity(word); if (name) return name; }
+		// The lexer splits a word at a substitution (`NAME=$(...)`, ``NAME=`...` ``): the command that the assignment belongs to
+		// continues in the segment after the substitution closes.
+		const last = words.at(-1), name = segment.end === "(" && last ? identity(last) : undefined;
+		if (!name) continue;
+		let resume = index + 1;
+		while (resume < segments.length && segments[resume].depth > segment.depth) resume++;
+		const joined = [...words, ...(segments[resume]?.words ?? [])];
+		const context = commandContext(joined);
+		if (!context) return name;
+		const program = joined[context.index].value;
+		if (SETTERS.has(program) || path.basename(program) === "kata" || program === executable || executableVars.some(variable => program === `$${variable}` || program === `\${${variable}}`)) {
+			if (context.assignments.some(word => identity(word))) return name;
+		}
 	}
 	return undefined;
 }
