@@ -36,17 +36,14 @@ function host(parent: string | undefined, before?: Before) {
     async shutdown() { await app.event("session_shutdown"); },
     call: app.call, edit: app.edit, init: app.init, done: app.done, mirrorFailures: app.mirrorFailures,
     input: (text: string) => app.event("input", { text, source: "interactive" }),
-    // omp's list holds the plan task `ref` with this status, as a user's /todo edit or the model's call leaves it; the mirror follows.
     async native(ref: string, status: "pending" | "in_progress" | "completed" = "in_progress") {
       await app.edit([{ name: "Tasks", tasks: [{ content: (await issueOf(ref)).title, status }] }]);
     },
   };
 }
-// The mirror could not make a change in Kata: omp keeps its list and the user is told once.
 const refused = (app: { mirrorFailures: () => unknown[] }) => app.mirrorFailures().length > 0;
 const workWrites = (app: { calls: string[][] }) => app.calls.filter(args => args[0] === "meta" && args[3]?.startsWith("work."));
 
-// Removing the ownership gate or swallowing claim failures must fail these.
 for (const foreign of ["actor", "teammate"]) {
   test(`a native start leaves ${foreign}-owned attention unchanged`, async () => {
     const parent = await issue();

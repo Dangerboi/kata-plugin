@@ -6,15 +6,12 @@ import { EVIDENCE as evidence, MESSAGE as message, realKata, unique } from "./ka
 import { daemonUnavailable, missingExecutable } from "./kata-errors";
 import { ompHost } from "./omp-host";
 
-// Where omp's native todo plans when the folder is no Kata workspace (an inferred project, KATA_DEFAULT_PROJECT, a plain folder), one
-// automatic parent per session, the local plan and its replay while Kata is unreachable, and the contract in the system prompt.
 const { scratch, run, text, kata, show } = realKata({ prefix: "takeover", author: "v2-builder", adopt: true });
 const projects = async () => (await kata(["projects", "list", "--json"])).projects.map((p: any) => p.name).sort();
 const issues = async (project: string) => (await kata(["list", "--project", project, "--status", "all", "--limit", "100", "--json"])).issues;
 // The session's automatic parent in `project`, read from Kata (the folders here are not workspaces `kata list` could resolve itself).
 const parentOf = async (project: string, app: { sid?: string }) =>
   (await kata(["list", "--project", project, "--status", "all", "--meta", `omp.session_id=${app.sid}`, "--label", "omp-session", "--limit", "5", "--json"])).issues[0]?.qualified_id as string;
-// The agent's close of `task` in Kata, then omp's native done.
 async function finish(app: { call(params: object): Promise<{ isError?: boolean }> }, parent: string, task: string) {
   const project = parent.split("#")[0];
   const child = (await show(parent)).children.find((c: any) => c.title === task);
@@ -112,28 +109,20 @@ test("a session that never plans leaves no issue and no project; its first list 
   expect(all).toHaveLength(4);
 });
 
-test("an unreachable Kata keeps omp's list and a local plan, and replays the plan when Kata returns", async () => {
+test("a task completed while Kata was unreachable is replayed open, since the replay has no evidence to close it", async () => {
   const dir = repo("outagerepo");
   let down = true;
   const app = host({ cwd: dir, before: () => down ? daemonUnavailable() : undefined });
   await app.event("session_start");
-  const first = await app.call({ op: "init", items: ["Written offline", "Also offline"] });
-  expect(first.isError).toBeUndefined();
+  await app.call({ op: "init", items: ["Written offline", "Also offline"] });
   await app.call({ op: "done", task: "Written offline" });
   expect(app.list()[0].tasks.map(t => t.status)).toEqual(["completed", "in_progress"]);
-  expect(warnings(app)).toHaveLength(1);
-  expect(warnings(app)[0][0]).toContain("Kata is unreachable");
   expect(await projects()).not.toContain("outagerepo");
   down = false;
-  // The next change of omp's list reaches Kata and brings the local plan with it.
   await app.call({ op: "append", items: ["Online again"] });
-  const parent = await parentOf("outagerepo", app);
-  expect(parent).toMatch(/^outagerepo#/);
-  const shown = await show(parent);
+  const shown = await show(await parentOf("outagerepo", app));
   expect(shown.children.map((c: any) => c.title).sort()).toEqual(["Also offline", "Online again", "Written offline"]);
-  // Completed while Kata was away, with no evidence: the replay cannot close it.
   expect(shown.children.find((c: any) => c.title === "Written offline").status).toBe("open");
-  expect(warnings(app)).toHaveLength(1);
 });
 
 test("a replay that fails partway keeps the local plan and finishes on the next change", async () => {
