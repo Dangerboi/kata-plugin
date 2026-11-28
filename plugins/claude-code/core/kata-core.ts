@@ -1,13 +1,13 @@
 // Generated from core/kata-core.ts; edit there.
 import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent } from "./plan-parent";
 import { countInbox, createInboxFollower, escapeMarkup, inboxRequests, knownProjectHead, trustedInbox, type InboxCounts, type InboxFollower, type LiveInbox } from "./inbox";
-import { createDelegates, FINAL, heldByDelegate as heldBy, isUntracked, nameOf, Refusal, teammateFor, type DelegateAssignment, type DelegateStore, type OwnedOptions, type Refused, type Reservation, type SavedDelegate, type Who } from "./delegates";
+import { createDelegates, FINAL, heldByDelegate as heldBy, isUntracked, nameOf, Refusal, teammateFor, type DelegateAssignment, type DelegateStore, type Refused, type Reservation, type SavedDelegate } from "./delegates";
 import { createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot } from "./settlement";
 import { createKata, debugTo, type CORE_ENV, isKataCode, refGuardOff, isUnusable, KataError, NO_JOB, waitAtMost, type Batch, type Exec, type Job, type OwnerGuard, type PathOps, type Platform, type Timers } from "./kata-cli";
 import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { callRefs, kataCommands, loneCommand, quote, quoteIfNeeded, shellOptions } from "./shell";
-import { CLAIM_EXPIRED, closedTaskStatus, digest, FULL_ID_REF, hasLabel, heldBySession, heldMessage, itemTicket, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, projectOf, proofProblem, QUALIFIED_REF_ONLY, qualifiedRef, SESSION_KEY, SHORT_ID_ONLY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, type Binding, type Change, type KataIssue, type KataShow, type Plan, type Status, type Task, type ToolWording } from "./model";
+import { CLAIM_EXPIRED, closedTaskStatus, digest, FULL_ID_REF, hasLabel, heldBySession, heldMessage, itemTicket, NATIVE_WORDING, OPEN, outputRefs, PROOF_MIN, projectOf, proofProblem, QUALIFIED_REF_ONLY, qualifiedRef, SESSION_KEY, SHORT_ID_ONLY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, TODO_WORDING, WONTFIX_MIN, WORKING, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type ToolWording, type Who } from "./model";
 import { diffNativeList, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./todo-list";
 
 // What omp's own todo list holds, as `todo.mirror` takes it.
@@ -506,7 +506,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const withNamed = (base: Task[]) => named.length ? [...base.filter(t => !t.ticket), ...named].sort((a, b) => (a.at || 0) - (b.at || 0)) : base;
 	const delegates = createDelegates({
 		namespace, wording, store: host.delegateStore, persist, kata,
-		actor, owned, work, resumeAttention, serial, plan: () => plan,
+		actor, owned, work, clearExpiryFlag, serial, plan: () => plan,
 		load, drain, cwd: () => path.resolve(currentCtx?.cwd ?? platform.cwd()), teammate: ownTeammate,
 		async missionParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
@@ -655,16 +655,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (out.issue.status !== "open" || out.issue.owner !== me || out.issue.revision !== issue.revision + 1) {
 			throw new Error(`Kata issue ${ref} changed while its claim was held; no work metadata was written.`);
 		}
+		// A delegate holding the issue gives the lead's claim back its deadline on a rollback: the renewed one, not the one it saved.
+		delegates.renewed(job, ref, issue.assignment_expires_on);
 		return out.issue;
 	}
 
 	// A claim the sweep took back flags its issue `needs-human` with a fixed message. Claimed again, the issue is under way again, as in Kata's own attention start.
 	async function recoverExpired(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue> {
-		return issue.status === "open" && sweepMarked(issue) ? resumeAttention(job, ref, cwd, issue) : issue;
+		return issue.status === "open" && sweepMarked(issue) ? clearExpiryFlag(job, ref, cwd, issue) : issue;
 	}
 
 	// `ok`, and the sweep's message dropped if that is what the issue says.
-	async function resumeAttention(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue> {
+	async function clearExpiryFlag(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue> {
 		issue = await work(job, ref, "work.attention", "ok", cwd, issue);
 		return issue.metadata?.["work.attention_msg"] === CLAIM_EXPIRED ? work(job, ref, "work.attention_msg", undefined, cwd, issue) : issue;
 	}

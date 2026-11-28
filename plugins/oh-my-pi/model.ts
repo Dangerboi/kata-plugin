@@ -49,6 +49,14 @@ export function teammateOf(issue: { metadata?: Record<string, unknown> }): strin
 	const teammate = issue.metadata?.teammate;
 	return typeof teammate === "string" ? teammate : "";
 }
+// Who an ownership check runs for. `teammate` absent: the session's own. `takeover`: the caller takes a plan task over from the
+// session holding it. `ticket`: the issue is a ticket item's ticket, which keeps the actor and teammate rule alone.
+export type Who = { teammate?: string; delegate?: boolean; takeover?: boolean; ticket?: boolean };
+
+// What an ownership check may do. `mayClaim`: claim an unowned issue (`true`), or only accept it unowned (`"check"`). `allowClosed`: a closed
+// issue passes. `revision`: the issue must still be at it. `who`: see Who.
+export type OwnedOptions = { mayClaim?: boolean | "check"; allowClosed?: boolean; revision?: number; who?: Who };
+
 type KataComment = { body: string; teammate?: string };
 export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: KataComment[] };
 
