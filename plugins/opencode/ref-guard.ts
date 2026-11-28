@@ -1,5 +1,5 @@
 // Generated from core/ref-guard.ts; edit there.
-import { commandContext, commandSegments, foldDir } from "./shell";
+import { commandContext, commandSegments, foldDir, segmentFolders } from "./shell";
 import { projectOf, qualifiedRefs } from "./model";
 
 // Kata refs resolve only in the local tracker, so a write or commit that puts one into the repository is refused. This module is the
@@ -75,18 +75,16 @@ const GIT_MESSAGE_OPTIONS = new Map<string, { values: RegExp; trailer?: boolean 
 // such as --author and pathspecs are not messages. `cwd`: where the bash call runs.
 function gitMessages(command: string, cwd: string | undefined): Added[] {
 	const added: Added[] = [];
-	// Where each command runs: the call's folder, moved by a `cd` before it, then by `git -C` values in order (absolute replaces, relative appends).
-	let base = cwd;
-	const segments = commandSegments(command);
+	// Where each command runs: the call's folder, moved by a `cd` before it in its own shell, then by `git -C` values in order (absolute replaces, relative appends).
+	const segments = commandSegments(command), folders = segmentFolders(segments, cwd);
 	for (const [index, { words, bodies: own }] of segments.entries()) {
 		// Stdin is the heredoc of this command, or of the one before it (`cat <<EOF | git commit -F -`).
 		const bodies = own.length ? own : segments[index - 1]?.bodies ?? [];
 		const context = commandContext(words);
 		if (!context) continue;
 		let at = context.index;
-		if (words[at]?.value === "cd" && words[at + 1] && !words[at + 1].value.startsWith("-")) base = foldDir(base, words[at + 1].value);
 		if (!/(^|\/)git$/.test(words[at]?.value ?? "")) continue;
-		let place = context.directories.reduce(foldDir, base);
+		let place = context.directories.reduce(foldDir, folders[index].dir);
 		for (at++; at < words.length && words[at].value.startsWith("-"); at += GIT_VALUE_OPTIONS.has(words[at].value) ? 2 : 1) if (words[at].value === "-C" && words[at + 1]) place = foldDir(place, words[at + 1].value);
 		const subcommand = words[at]?.value, options = GIT_MESSAGE_OPTIONS.get(subcommand);
 		if (!options) continue;
@@ -109,7 +107,7 @@ function gitMessages(command: string, cwd: string | undefined): Added[] {
 			if (flag === "F" || flag === "--file") { if (value === "-" || value === "/dev/stdin") parts.push(...bodies); }
 			else parts.push(value);
 		}
-		added.push({ files: place === undefined ? undefined : [place], text: parts.join("\n") });
+		added.push({ files: place == null ? undefined : [place], text: parts.join("\n") });
 	}
 	return added;
 }
