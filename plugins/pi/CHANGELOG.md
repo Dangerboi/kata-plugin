@@ -82,6 +82,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - The shell reader keeps arithmetic, redirections and nested substitutions in one command, so a `kata` call in them is found or ignored correctly. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
   - It keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions, and a newline ends the command before it after a closing `)` or backtick.
   - A `kata claim` before a heredoc that never ends is not adopted.
+- A claim with a TTL (`kata claim --ttl`) on an issue the session holds no longer expires under it. The plugin removes the TTL when it adopts the plan parent (`kata claim`, `/todo ref`, `KATA_REF` or an init ref), starts an item on a ticket, or binds a delegate to an issue the lead already owns; an issue without a TTL gets no extra write.
+  - A claim the sweep already took back leaves the issue `needs-human` with "claim expired without hand-off". When the plugin re-claims it, it sets `ok` and removes that message, as Kata's own attention start does; a delegate's start clears the message too, and an adopted parent in that state no longer stops attention from starting.
 
 #### Delegates
 

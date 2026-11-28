@@ -1,4 +1,4 @@
-import { ATTENTION, closedTaskStatus, digest, heldBySession, heldMessage, itemTicket, missionCloseArgs, missionKey, OPEN, projectOf, qualifiedRefs, tasksOf, TITLE_MAX, TODO_WORDING, type Binding, type KataIssue, type KataShow, type Plan, type Task, type ToolWording } from "./model";
+import { ATTENTION, CLAIM_EXPIRED, closedTaskStatus, digest, heldBySession, heldMessage, itemTicket, missionCloseArgs, missionKey, OPEN, projectOf, qualifiedRefs, tasksOf, TITLE_MAX, TODO_WORDING, type Binding, type KataIssue, type KataShow, type Plan, type Task, type ToolWording } from "./model";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 
 // The delegate lifecycle, shared by every host: an omp or OpenCode lead and the pi child (see GLOSSARY.md: Delegate,
@@ -431,7 +431,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			await env.kata.run(job, ["meta", "set", ref, key, value], cwd);
 		}
 		issue = await env.owned(job, ref, cwd, false, false, undefined, { teammate: r.teammate, delegate: true });
-		await env.work(job, ref, "work.attention", "ok", cwd, issue);
+		issue = await env.work(job, ref, "work.attention", "ok", cwd, issue);
+		if (issue.metadata?.["work.attention_msg"] === CLAIM_EXPIRED) await env.work(job, ref, "work.attention_msg", undefined, cwd, issue);
 		r.ref = ref;
 		r.state = "assigned";
 	}

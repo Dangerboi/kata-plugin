@@ -26,6 +26,8 @@ export function proofProblem(change: { message?: string; evidence?: string[] }):
 	if (message) return `a message of ${PROOF_MIN}+ characters saying what changed and how it was verified`;
 	if (evidence) return "evidence";
 }
+// The message Kata's claim-expiry sweep writes to `work.attention_msg` beside `work.attention: needs-human`.
+export const CLAIM_EXPIRED = "claim expired without hand-off";
 // The longest issue title the plugin writes (automatic parents, missions).
 export const TITLE_MAX = 120;
 // The `work.attention` values Kata 0.24 accepts on a write; an older Kata stored any string.
@@ -36,7 +38,7 @@ export const ATTENTION: readonly string[] = ["ok", "needs-human", "stuck"];
 export type KataIssue = {
 	uid: string; short_id: string; qualified_id?: string; project_id: number; title: string;
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
-	revision: number; owner?: string; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
+	revision: number; owner?: string; assignment_expires_on?: string | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
 };
 // The teammate an issue carries in its metadata: a string, "" when it has none or holds anything else. Self-contained: a detached end's script embeds its source.
 export function teammateOf(issue: { metadata?: Record<string, unknown> }): string {
