@@ -9,7 +9,7 @@ import { daemonUnavailable, siblingThrottle } from "./kata-errors";
 
 // The delegate lifecycle through the core's delegate events, against real Kata in a throwaway store.
 const LEAD = "lead-mate";
-const { binary, cwd, run, kata, show, issue, deleteIssue, commentsOf, sessionParents, closesOf } = realKata({ prefix: "delegates", author: "lead-actor", project: "delegates-test", process: { KATA_TEAMMATE: LEAD } });
+const { binary, cwd, run, kata, show, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf } = realKata({ prefix: "delegates", author: "lead-actor", project: "delegates-test", process: { KATA_TEAMMATE: LEAD } });
 const labels = (view: any) => (view.labels ?? []).map((l: any) => l.label);
 let failing: ((args: string[]) => boolean) | undefined, throttled: ((args: string[]) => boolean) | undefined, unreachable: ((args: string[]) => boolean) | undefined, holding: ((args: string[], opts: any) => Promise<unknown>) | undefined;
 
@@ -505,13 +505,6 @@ test("a rollback whose saved work.attention is a value Kata 0.24 refuses unsets 
   expect(view.issue.metadata.teammate).toEqual(before.issue.metadata.teammate);
   expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
 });
-
-// The sweep's state on an expired claim: no owner, flagged for a person with a fixed message.
-const sweptClaim = async (ref: string) => {
-  await kata(["unassign", ref, "--json"]);
-  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
-  await kata(["meta", "set", ref, "work.attention_msg", "claim expired without hand-off", "--json"]);
-};
 
 test("a delegate whose claim expired while it ran has its idle rollback finish: the issue is claimed again and the delegate's keys clear", async () => {
   const a = lead(); const parent = await a.plan(["Build the omega widget", "Lead step"]);
