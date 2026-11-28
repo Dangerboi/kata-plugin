@@ -476,3 +476,15 @@ test("a cd operand with a glob character leaves the folder unknown", () => {
   const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
   for (const operand of ["a*", "a?", "a[0-9]", "*"]) expect(dirs(`cd ${operand}; kata claim x`), operand).toEqual([null]);
 });
+
+test("a cd inside a brace group chained after && keeps its folder until the group's list ends", () => {
+  const dirs = (command: string) => coreCommands(nodePlatform.path, command, "kata", [], "/base").map(c => c.dir);
+  expect(dirs("x && { cd a; kata claim kp#abcd; }")).toEqual(["/base/a"]);
+  expect(dirs("x && {\n cd a\n kata claim kp#abcd\n}")).toEqual(["/base/a"]);
+  expect(dirs("test -d a && { cd a; kata claim kp#abcd; kata comment kp#abcd -m hi; }")).toEqual(["/base/a", "/base/a"]);
+  expect(dirs("true && { cd a; } && kata claim kp#abcd")).toEqual(["/base/a"]);
+  expect(dirs("true && {\n cd a\n} && kata claim kp#abcd")).toEqual(["/base/a"]);
+  expect(dirs("make && cd a && { make; kata claim kp#abcd; }")).toEqual(["/base/a"]);
+  expect(dirs("x && { cd a; }; kata claim kp#abcd")).toEqual([null]);
+  expect(dirs("x && { cd a; } || kata claim kp#abcd")).toEqual([null]);
+});
