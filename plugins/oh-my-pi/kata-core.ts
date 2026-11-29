@@ -71,7 +71,7 @@ interface CoreOptions {
 	closeParent?: "drain" | "shutdown";
 	// How the host's todo tool is named and used, for the advice in the core's messages. Default: the `todo` tool's, or omp's own tool's (NATIVE_WORDING) when `native`.
 	wording?: ToolWording;
-	// true: the host's own todo list is mirrored into Kata (omp's native todo through `todo.mirror`), and `todo.guard` refuses what Kata's
+	// true: the host's own todo list is mirrored into Kata (omp's native todo through `todo.mirror`), and `todo.applyRefusal` (a delegate: `todo.guard`) refuses what Kata's
 	// rules forbid. The plan follows that list, so the core never starts a task on its own, and the prompt carries the rules even before a plan exists.
 	// The host's own list shows the plan, so the core sets no widget; `/todo ref` is routed to `todo.command`.
 	native?: true;
@@ -320,6 +320,10 @@ function guardedNativeCall(input: unknown): boolean {
 	const op = inferNativeOp(input as NativeCall, false);
 	return !!op && GUARDED_OPS.includes(op);
 }
+// What a native `todo` call is about to change, as omp hands it to the backend's `apply`.
+type NativeChange = { op: string; previous: NativePhase[]; next: NativePhase[] };
+// The ops that set a task's status, and the status each sets.
+const STATUS_OPS: ReadonlyMap<string, NativeStatus> = new Map([["start", "in_progress"], ["done", "completed"], ["drop", "abandoned"]]);
 // A failure of a mirror pass: `outage` is Kata being out of reach (the next change tries again), anything else a refusal.
 // `task` is the task whose step Kata refused (none: a refused setup, init or parent mark); `removed` marks a refused removal (of a plain
 // task, or of a ticket item), whose item has left omp's list, so it is worded apart from the other steps.
@@ -1700,6 +1704,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// ------------------------------------------------------ omp's native todo list
 
 	const nativeItems = (phases: NativePhase[]): NativeItem[] => phases.flatMap(p => p.tasks.map(t => ({ phase: p.name || "Tasks", content: t.content, status: t.status })));
+	// Content → status of a list: the first copy of a text wins, as in omp's findTaskByContent and diffNativeList; blank contents are skipped.
+	const statusMap = (items: NativeItem[]) => {
+		const map = new Map<string, NativeStatus>();
+		for (const item of items) if (item.content.trim() && !map.has(item.content)) map.set(item.content, item.status);
+		return map;
+	};
 
 	// omp's list stays the truth when Kata cannot take a change, and the next change repeats it all. An outage is shown once, until a pass has none. A refused
 	// parent setup, init or parent mark is tried again on the next change; a refused step of a task is sent to Kata again only when that task changes in the
@@ -1939,6 +1949,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		seenIds.add(last.id);
 	}
 
+	// The state a mirror pass leaves behind: persisted, then what Kata refused reported. Never rejects on a mirror failure.
+	async function mirrorPass(job: Job, ctx: HostContext, phases: NativePhase[]) {
+		let failures: MirrorFailure[];
+		try { failures = await mirrorList(job, ctx, phases); }
+		catch (error) { failures = [failureOf(error)]; }
+		finally { if (persist(job)) ownSnapshotLanded(ctx); }
+		report(ctx, failures);
+	}
+
 	// omp calls this after it saved its list, with the whole list. Newest wins: a mirror still queued when a newer one of the SAME session
 	// arrives does nothing, since the newer one carries everything; a list of a session left behind still lands. Never rejects.
 	function mirror(ctx: HostContext, phases: NativePhase[]): Promise<void> {
@@ -1946,51 +1965,55 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		mirrorStamps.set(session, mine);
 		return serial(async job => {
 			if (mine !== mirrorStamps.get(session)) return;
-			let failures: MirrorFailure[];
-			try { failures = await mirrorList(job, ctx, phases); }
-			catch (error) { failures = [failureOf(error)]; }
-			finally { if (persist(job)) ownSnapshotLanded(ctx); }
-			report(ctx, failures);
+			await mirrorPass(job, ctx, phases);
 			if (mirrorStamps.get(session) === mine) mirrorStamps.delete(session);
 		}, { ctx }).catch(debug);
 	}
 
 	const texts = (value: unknown): string[] => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 
-	async function guardText(job: Job, ctx: HostContext, call: NativeCall): Promise<string | undefined> {
-		await enterPlan(job, ctx, { replay: false });
-		// Inferred here: whether omp's list had phases is the branch's, known only after the sync above.
-		const op = inferNativeOp(call, state.native.listed);
-		if (!op || !GUARDED_OPS.includes(op)) return;
-		if (state.plan.local) return;
-		// What the agent closed in its shell since the last operation counts: every read here reaches Kata.
+	// The tasks a change names, found by diffing omp's list before and after it: the ones that went to the status the op sets, or left the list.
+	function targetsOf(change: NativeChange): string[] {
+		const before = statusMap(nativeItems(change.previous)), after = statusMap(nativeItems(change.next));
+		if (change.op === "rm") return [...before.keys()].filter(content => !after.has(content));
+		const status = STATUS_OPS.get(change.op);
+		return status ? [...after].filter(([content, now]) => now === status && before.get(content) !== status).map(([content]) => content) : [];
+	}
+
+	// What a todo call aims at, as the shared refusal reads it: an init names the tasks its new list keeps and those omp's list held before it;
+	// any other op names the tasks it changes.
+	type Aim = { init: { kept: ReadonlySet<string>; was: ReadonlySet<string> } } | { contents: string[] };
+
+	// Loads Kata's plan fresh (what the agent closed in its shell counts: every read here reaches Kata) into the plan the caller entered with
+	// `enterPlan`; false when there is nothing to check a call against.
+	async function loadFresh(job: Job): Promise<boolean> {
+		if (state.plan.local) return false;
 		await load(kata.fresh(job), state.plan.workspace);
-		if (!state.plan.parent && !state.named.length) return;
+		return !!state.plan.parent || state.named.length > 0;
+	}
+
+	// The text that refuses a todo call Kata's rules forbid, or undefined, read from the plan `loadFresh` loaded. The lead's `applyRefusal` and a
+	// delegate's `guard` share it, so the wording cannot drift.
+	async function todoRefusal(job: Job, op: string, aim: Aim): Promise<string | undefined> {
 		const cwd = state.plan.workspace;
 		const held = (t: Task) => `"${t.content}": ${heldMessage(t.ref, t.holder!)}. Do not work around it. ${RULES.takeover(wording.takeOverFirst, "")}`;
 		const delegated = (t: Task) => t.delegated || delegates.holds(t.ticket ?? t.ref);
 		const open = state.plan.tasks.filter(t => OPEN.has(t.status));
-		if (op === "init") {
-			// No list and no items is no plan: omp refuses it itself. An empty list leaves every open task out.
-			if (!Array.isArray(call.list) && !Array.isArray(call.items)) return;
-			const list = Array.isArray(call.list) && call.list.length ? call.list.flatMap((p: unknown) => p && typeof p === "object" && "items" in p ? texts(p.items) : []) : texts(call.items);
-			const left = open.filter(t => !t.ticket && !list.includes(t.content) && !delegated(t));
+		if ("init" in aim) {
+			const { kept, was } = aim.init;
+			const left = open.filter(t => !t.ticket && !kept.has(t.content) && !delegated(t));
 			const lines = left.filter(t => t.holder).map(held);
 			const free = left.filter(t => !t.holder);
 			// A task omp's list held can be dropped there; one it never held (it came from Kata) must be appended first, or omp's drop finds nothing.
 			const listed = (tasks: Task[]) => tasks.map(t => `- "${t.content}" (${t.ref})`).join("\n");
-			const inList = free.filter(t => state.native.prev.has(t.content)), notInList = free.filter(t => !state.native.prev.has(t.content));
+			const inList = free.filter(t => was.has(t.content)), notInList = free.filter(t => !was.has(t.content));
 			if (inList.length) lines.push(`The new list leaves out tasks that are still open in Kata:\n${listed(inList)}\nCall todo drop for them first, in an earlier call, then init again; or keep them in the list.`);
 			if (notInList.length) lines.push(`The new list leaves out tasks that are open in Kata but were never in your list:\n${listed(notInList)}\nKeep them in the list; or call todo append for them and then todo drop, in earlier calls, then init again.`);
 			return lines.join("\n") || undefined;
 		}
-		const known = new Set(state.plan.tasks.map(t => t.content));
-		let contents = nativeTargets(known, call.task as string | string[] | undefined);
-		if (op === "start") { if (contents.length !== 1) return; }
-		else if (!contents.length) contents = texts(call.items);
-		// A `{phase}` target names omp's phase, as of the last mirrored list; Kata's own phase is the answer only for a task omp's list never held.
-		if (!contents.length && typeof call.phase === "string") contents = state.plan.tasks.filter(t => (state.native.phase.get(t.content) ?? t.phase) === call.phase).map(t => t.content);
-		const targets = open.filter(t => contents.includes(t.content));
+		// A start names exactly one task; omp reports any other as an error itself.
+		if (op === "start" && aim.contents.length !== 1) return undefined;
+		const targets = open.filter(t => aim.contents.includes(t.content));
 		const lines = targets.filter(t => t.holder).map(held);
 		if (op === "done") {
 			const own = targets.filter(t => !t.holder);
@@ -2013,15 +2036,63 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return lines.join("\n") || undefined;
 	}
 
-	// Called before omp runs a `todo` call: the text that refuses it, or undefined to let it run. It reads Kata fresh, and never rejects: a failed
-	// read, input that is no todo call or a context that is no lead's lets the call through. `after` (a delegate's queued work on the plan) is waited for
-	// first, within the same `LIMITS.todoGuardMs` bound.
+	// A delegate's `todo` call as the guard sees it, before omp runs it: what it aims at, or undefined when there is nothing to check. Its list
+	// is mirrored from the tool result, so `native` holds omp's own phases for a `{phase}` target and tells whether its list had any.
+	function delegateAim(call: NativeCall, op: string): Aim | undefined {
+		if (op === "init") {
+			// No list and no items is no plan: omp refuses it itself. An empty list leaves every open task out.
+			if (!Array.isArray(call.list) && !Array.isArray(call.items)) return;
+			const list = Array.isArray(call.list) && call.list.length ? call.list.flatMap((p: unknown) => p && typeof p === "object" && "items" in p ? texts(p.items) : []) : texts(call.items);
+			return { init: { kept: new Set(list), was: new Set(state.native.prev.keys()) } };
+		}
+		let contents = nativeTargets(new Set(state.plan.tasks.map(t => t.content)), call.task as string | string[] | undefined);
+		if (op !== "start" && !contents.length) contents = texts(call.items);
+		// A `{phase}` target names omp's phase, as of the last mirrored list; Kata's own phase is the answer only for a task omp's list never held.
+		if (op !== "start" && !contents.length && typeof call.phase === "string") contents = state.plan.tasks.filter(t => (state.native.phase.get(t.content) ?? t.phase) === call.phase).map(t => t.content);
+		return { contents };
+	}
+
+	// Called before omp runs a delegate's `todo` call (omp asks a backend's `apply` about the main session only): the text that refuses it, or
+	// undefined to let it run. It reads Kata fresh, and never rejects: a failed read, input that is no todo call or a context that is no delegate's
+	// lets the call through. `after` (a delegate's queued work on the plan) is waited for first, within the same `LIMITS.todoGuardMs` bound.
 	function guard(ctx: HostContext, input: unknown, after?: Promise<unknown>): Promise<string | undefined> {
 		const call = input as NativeCall | null;
 		if (!call || typeof call !== "object" || !guardedNativeCall(call)) return Promise.resolve(undefined);
 		// A delegate's own core is never main, so it is guarded when it has an assignment, which its queued next use (`after`) may give it: it is
-		// checked once that has run. A lead's context that is no lead's is not guarded.
-		return bounded((async () => { await after?.catch(debug); if (unassigned(ctx)) return undefined; return serial(job => guardText(job, ctx, call), { ctx }); })(), LIMITS.todoGuardMs);
+		// checked once that has run.
+		return bounded((async () => {
+			await after?.catch(debug);
+			if (unassigned(ctx)) return undefined;
+			return serial(async job => {
+				await enterPlan(job, ctx, { replay: false });
+				// Inferred here: whether omp's list had phases is the branch's, known only after the sync above.
+				const op = inferNativeOp(call, state.native.listed);
+				if (!op || !GUARDED_OPS.includes(op) || !await loadFresh(job)) return undefined;
+				const aim = delegateAim(call, op);
+				return aim && await todoRefusal(job, op, aim);
+			}, { ctx });
+		})(), LIMITS.todoGuardMs);
+	}
+
+	// Asked by omp's `apply` before it commits a `todo` call of the lead: the text that refuses it, or undefined. Never rejects; it answers
+	// undefined (accepts) when Kata does not answer within `LIMITS.todoApplyMs`, so the call commits instead of waiting on omp's limit. It checks, and
+	// writes only what omp already committed: `apply` is not queued behind `replace`, so Kata may still lack the list omp committed (`previous`), and
+	// it is mirrored first. That pass is not stamped: a newer list reaching the plugin meanwhile wins.
+	function applyRefusal(ctx: HostContext, change: NativeChange): Promise<string | undefined> {
+		if (!main(ctx)) return Promise.resolve(undefined);
+		return bounded(serial(async job => {
+			// Every op, append too, enters the plan here, while omp still waits: otherwise a fork's handoff runs in the `replace` omp does not
+			// wait for, and Kata lags the call's result. The memory compared below is the bound branch's only after this.
+			await enterPlan(job, ctx, { replay: false });
+			const listed = statusMap(nativeItems(change.previous));
+			if (listed.size !== state.native.prev.size || [...listed].some(([content, status]) => state.native.prev.get(content) !== status)) await mirrorPass(job, ctx, change.previous);
+			if (!GUARDED_OPS.includes(change.op) || !await loadFresh(job)) return undefined;
+			if (change.op === "init") {
+				const contents = (phases: NativePhase[]) => new Set(nativeItems(phases).map(i => i.content));
+				return await todoRefusal(job, "init", { init: { kept: contents(change.next), was: contents(change.previous) } });
+			}
+			return await todoRefusal(job, change.op, { contents: targetsOf(change) });
+		}, { ctx }), LIMITS.todoApplyMs);
 	}
 
 	type MoreRefs = () => Promise<Known | undefined> | Known | undefined;
@@ -2667,6 +2738,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			batch,
 			command,
 			mirror,
+			applyRefusal,
 			guard,
 		},
 		delegates: {

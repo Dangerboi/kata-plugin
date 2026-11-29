@@ -123,6 +123,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - A folder without a `.kata.toml` (empty contract), an incompatible Kata and an unreachable or timed-out Kata stay quiet, as before, and so does a custom source Kata refuses in a folder without a `.kata.toml`. Under Kata's native pi adapter, which inserts the contract itself, nothing changes.
   - When `KATA_CONTRACT_SOURCE` is set, the warning names the source and Kata's reason, and the section tells the model to read that source instead of running `kata quickstart --format contract`.
   - The contract fetch now waits up to 10 seconds instead of 1, so a slow Kata still delivers one in the background; the main prompt still waits 250 ms, and a delegate's prompt up to 1 second, on the contract.
+- The live inbox shows nothing until its first read of the pending requests succeeds, and it retries a malformed first read until it lands. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
+  - Requests that existed at session start are no longer missed, and an empty or partial inbox is no longer shown first.
 
 #### Repository content
 

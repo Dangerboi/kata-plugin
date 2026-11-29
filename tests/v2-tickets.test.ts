@@ -408,7 +408,8 @@ test("init names only the open tasks the new list leaves out", async () => {
   const mark = app.calls.length;
   const result = await app.call({ op: "init", items: ["One", "Four"] });
   expect(result.isError).toBe(true);
-  const text = result.content[0].text;
+  // The first line is the refusal; the lines after it are omp's own summary of the unchanged list, which names every task.
+  const text = result.content[0].text.split("\n")[0];
   expect(text).toContain("Two"); expect(text).toContain("Three");
   expect(text).not.toContain("One"); expect(text).not.toContain("Four");
   expect(kataWrites(app.calls.slice(mark))).toEqual([]);

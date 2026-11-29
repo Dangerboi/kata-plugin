@@ -27,9 +27,8 @@ function host(parent: string | undefined, before?: Before) {
       return before?.(comparable);
     },
   });
-  // A native start with no task fails in omp and changes nothing, but the guard runs it through the core's queue first: awaiting it
-  // waits for the session's bind and for whatever the core queued before it.
-  const flush = () => app.call({ op: "start" });
+  // The backend's `apply` enters the plan through the core's queue: awaiting it waits for the session's bind.
+  const flush = () => app.bound();
   return {
     calls, get notices() { return app.notices.map(args => args[0] as string); },
     async begin() { await app.event("session_start"); await flush(); },

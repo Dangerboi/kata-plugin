@@ -47,8 +47,12 @@ interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   sendUserMessage?: (...args: any[]) => void;
   /** Runs after each `event`, e.g. to undo process-level side effects of the handler. */
   afterEvent?: () => void;
-  /** omp's queue: a call does not wait for `replace`, lists collapse newest-wins while one runs, and `settled()` awaits the queue. Default: each call awaits its `replace`. */
+  /** omp's queue never makes a tool result wait for `replace`; lists collapse newest-wins while one runs. By default the harness's `call`, `batch`, `edit` and `backend` return once the queue is drained, so a test reads Kata right after; with `queuedReplace` they return at once and `settled()` awaits the queue. `holdReplace()` pauses the queue either way. */
   queuedReplace?: boolean;
+  /** omp's limit on an `apply` answer: `min(10 s, extension handler timeout)`. Default 10 s. */
+  applyTimeoutMs?: number;
+  /** The version `pi.pi.VERSION` reports. Default: the first omp that asks `apply`. */
+  ompVersion?: string;
 }
 
 /**
@@ -98,7 +102,7 @@ function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => 
   };
   // omp's pi.exec ignores the env option; the separate runtime port is the path that can carry it.
   const exec = (file: string, args: string[], { env: _env, ...opts }: any) => host.api.exec(file, args, opts);
-  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), ...extra, exec, pi: { settings }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage } }, runtime);
+  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage } }, runtime);
   const event = host.event;
   host.event = async (...args: Parameters<typeof event>) => { const result = await event(...args); await Promise.all(detached.splice(0)); return result; };
   return { host, bus, commands };
@@ -110,7 +114,7 @@ function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => 
  * every appended entry gets a new id on the current branch and moves the leaf to it.
  */
 export function rawOmpHost(sid: string, options: Omit<OmpHostOptions, "sid">) {
-  let entries!: any[], current = sid, branch!: any[], leaf: string | null = null, appended = 0, afterAppend: (() => void) | undefined;
+  let entries!: any[], current = sid, branch!: any[], leaf: string | null = null, appended = 0, afterAppend: (() => void) | undefined, header: { parentSession?: string } = {};
   const appendEntry = (customType: string, data: any) => {
     const entry = { id: `entry-${sid}-${++appended}`, parentId: leaf, type: "custom", customType, data };
     if (branch !== entries) entries.push(entry);
@@ -120,10 +124,10 @@ export function rawOmpHost(sid: string, options: Omit<OmpHostOptions, "sid">) {
   };
   const { host: app } = loadAdapter({ ...options, sid }, list => {
     entries = branch = list;
-    return { getSessionId: () => current, getLeafId: () => leaf, getBranch: () => branch, getEntries: () => entries, getHeader: () => ({}), getSessionFile: () => undefined };
+    return { getSessionId: () => current, getLeafId: () => leaf, getBranch: () => branch, getEntries: () => entries, getHeader: () => header, getSessionFile: () => undefined };
   }, { appendEntry });
   const event = async (name: string) => { try { await app.event(name); } finally { clearTranscriptEnv(); } };
-  return { app, event, replace: (phases: any[]) => app.todoBackend.replace(phases, app.ctx), switchTo: (next: string) => { current = next; },
+  return { app, event, replace: (phases: any[]) => app.todoBackend.replace(phases, app.ctx), switchTo: (next: string, forkOf?: string) => { current = next; header = forkOf ? { parentSession: forkOf } : {}; },
     /** /tree: the same session now answers for another branch and leaf. */
     moveTo: (next: any[], nextLeaf: string | null) => { branch = next; leaf = nextLeaf; },
     /** /tree right after the next saved entry: the move lands between one mirror's save and the next mirror's bind. */
@@ -178,12 +182,15 @@ export function ompHost(options: OmpHostOptions) {
   // The queue behind `queuedReplace`: one list waits while a `replace` runs, and a newer list takes its place.
   let waiting: { phases: TodoPhase[]; key: string; sid: string | undefined; context: any } | undefined;
   let draining: Promise<void> | undefined;
+  /** While set, the queue waits on it before each `replace` (`holdReplace`). */
+  let gate: Promise<void> | undefined;
   function drain(): Promise<void> {
     if (draining) return draining;
     const run = (async () => {
       await null;
       try {
         while (waiting) {
+          while (gate) await gate;
           const next = waiting;
           waiting = undefined;
           const backend = host.todoBackend;
@@ -204,7 +211,7 @@ export function ompHost(options: OmpHostOptions) {
   // omp's `#mirrorTodoPhases` (agent-session.ts) then `syncTodoBackend`/`#sendTodoList` (runner.ts): main session only, after
   // `session_start`, a registered backend that `todo.backend` selects, and a list that differs from the one last taken. A throw
   // leaves nothing recorded, so the next list goes out again.
-  async function sync(context: any) {
+  function sync(context: any): Promise<void> | undefined {
     if ((context.agent?.kind ?? "main") !== "main") return;
     if (!started) { unsent = context; return; }
     const backend = host.todoBackend;
@@ -213,25 +220,76 @@ export function ompHost(options: OmpHostOptions) {
     const last = waiting ? { sid: waiting.sid, id: backend.id, phases: waiting.key } : sent;
     if (last ? last.sid === sid && last.id === backend.id && last.phases === key : phases.length === 0) return;
     waiting = { phases, key, sid, context };
-    const running = drain();
-    if (!options.queuedReplace) await running;
+    return drain();
   }
+  /** What the harness does with the queue after a step: wait for it to drain, unless the test runs omp's queue as it is or holds it. */
+  const flush = async (running: Promise<void> | undefined) => { if (!options.queuedReplace && !gate) await running; };
 
-  const blocked = (reason: string): TodoResult => ({ content: [{ type: "text", text: reason }], isError: true, details: {} });
-  const guard = async (params: any, context: any, callId: string) => {
-    const refusal = await fire("tool_call", { type: "tool_call", toolName: "todo", toolCallId: callId, input: params }, context);
-    return refusal?.block ? blocked(refusal.reason ?? "Blocked") : undefined;
-  };
-  // The tool's execution and what follows it: `replace` after the list is saved, then `tool_result`. A refused call never ran, so omp reports no result for it.
-  async function execute(params: any, context: any, callId: string, refused: TodoResult | undefined): Promise<TodoResult> {
-    if (refused) return refused;
-    const outcome = executeTodo(listOf(context), params, context.sessionManager.getSessionFile?.() ? "session" : "memory");
-    const result = outcome.result;
-    if (outcome.committed) { lists.set(listKey(context), outcome.committed); await sync(context); }
+  const TIMED_OUT = Symbol("apply limit");
+  const lineOf = (text: string) => text.replace(/\s+/g, " ").trim() || "no reason given";
+  /**
+   * Fakes omp's `ExtensionRunner.applyTodoBackend` / `#askTodoBackend` (packages/coding-agent/src/extensibility/extensions/runner.ts);
+   * its texts and commit rule copy omp's and must follow it. Only the model's call in the main session is asked, after `session_start`, when the
+   * selected backend has `apply`. `{ block: true, reason }` refuses the call, a throw fails it as stale, and an accepted call that commits is sent
+   * through `replace` like any other commit.
+   */
+  async function askBackend(context: any, op: string | undefined, previous: TodoPhase[], next: TodoPhase[]): Promise<{ asked: boolean; refusal?: string; failure?: string; timedOut?: number }> {
+    const limit = options.applyTimeoutMs ?? 10_000;
+    const backend = host.todoBackend;
+    if ((context.agent?.kind ?? "main") !== "main" || !started || settings.backend !== backend?.id || typeof backend.apply !== "function" || !op || op === "view") return { asked: false };
+    try {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(TIMED_OUT), limit); });
+      // omp commits only an answer inside the limit; an answer after it counts for nothing.
+      const answer = await Promise.race([Promise.resolve(backend.apply({ op, previous: clonePhases(previous), next: clonePhases(next) }, context)), late]).finally(() => clearTimeout(timer));
+      return answer?.block ? { asked: true, refusal: lineOf(typeof answer.reason === "string" ? answer.reason : "") } : { asked: true };
+    } catch (error) { if (error === TIMED_OUT) return { asked: true, timedOut: limit }; return { asked: true, failure: lineOf(String((error as Error)?.message ?? error)) }; }
+  }
+  // The tool's execution and what follows it: the backend's ask, the commit, then `replace` after the list is saved and `tool_result`. A refused or uncommitted call fails with the list unchanged, then omp resends its current list.
+  async function execute(params: any, context: any, callId: string, verdict?: { block?: boolean; reason?: string }): Promise<TodoResult> {
+    // A `tool_call` handler that returns `{ block, reason }` refuses the call: it never runs and omp reports no result for it.
+    const blocked = verdict ?? await fire("tool_call", { type: "tool_call", toolName: "todo", toolCallId: callId, input: params }, context);
+    if (blocked?.block) return { content: [{ type: "text", text: blocked.reason ?? "Blocked" }], isError: true, details: {} };
+    const previous = listOf(context);
+    const outcome = executeTodo(previous, params, context.sessionManager.getSessionFile?.() ? "session" : "memory");
+    let result = outcome.result;
+    if (outcome.committed) {
+      const at = manager.getSessionId();
+      const { asked, refusal, failure, timedOut } = await askBackend(context, result.details.op, previous, outcome.committed);
+      // The call can be aborted while `apply` still runs: the test's hook says so by returning true.
+      const aborted = (await app.beforeCommit?.()) === true;
+      // A failed call shows the session's list as it stands: `previous`, unless the list changed while the backend decided (omp's todo.ts returns the current list).
+      const fail = (text: string, uncommitted: "refused" | "stale" = "stale"): TodoResult => {
+        const now = listOf(context);
+        return { content: [{ type: "text", text: `${text}\n${executeTodo(now, { op: "view" }, "memory").result.content[0].text}` }], details: { ...result.details, phases: clonePhases(now), uncommitted }, isError: true };
+      };
+      const id = host.todoBackend.id;
+      // omp's commit rule: the list and the session are as they were when the backend was asked. Otherwise the backend is stale and gets the current list again.
+      // The resend and the commit's `replace` are queued: the tool result does not wait for them.
+      if (refusal !== undefined) {
+        result = fail(`Todo backend "${id}" did not accept this change: ${refusal}`, "refused");
+        sent = undefined; void sync(context);
+      } else if (failure !== undefined) {
+        result = fail(`Todo backend "${id}" failed: ${failure}; nothing was saved.`);
+        sent = undefined; void sync(context);
+      } else if (timedOut !== undefined) {
+        result = fail(`Todo backend "${id}" did not answer within ${timedOut} ms; nothing was saved.`);
+        sent = undefined; void sync(context);
+      } else if (asked && aborted) {
+        result = fail(`The call was aborted while todo backend "${id}" decided; nothing was saved.`);
+        sent = undefined; void sync(context);
+      } else if (asked && manager.getSessionId() !== at) {
+        result = fail(`The session changed while todo backend "${id}" decided; nothing was saved.`);
+        sent = undefined; void sync(context);
+      } else if (asked && JSON.stringify(listOf(context)) !== JSON.stringify(previous)) {
+        result = fail(`The todo list changed while todo backend "${id}" decided; nothing was saved.`);
+        sent = undefined; void sync(context);
+      } else { lists.set(listKey(context), outcome.committed); void sync(context); }
+    }
     await fire("tool_result", { type: "tool_result", toolName: "todo", toolCallId: callId, input: params, content: result.content, details: result.details, isError: !!result.isError }, context);
     return result;
   }
-  const call = async (params: any, context: any = ctx, callId = options.callId ?? "fixture"): Promise<TodoResult> => execute(params, context, callId, await guard(params, context, callId));
+  const call = async (params: any, context: any = ctx, callId = options.callId ?? "fixture"): Promise<TodoResult> => { const result = await execute(params, context, callId); await flush(draining); return result; };
 
   const kata = async (args: string[]) => {
     const out = await options.run(args, { cwd: options.cwd, timeout: EXEC_TIMEOUT });
@@ -262,7 +320,7 @@ export function ompHost(options: OmpHostOptions) {
     return ref;
   }
 
-  const app = { ctx, get sid() { return manager.getSessionId(); }, entries: host.entries, calls: host.calls, notices: host.notices, widgets: host.widgets,
+  const app = { beforeCommit: undefined as (() => unknown) | undefined, ctx, get sid() { return manager.getSessionId(); }, entries: host.entries, calls: host.calls, notices: host.notices, widgets: host.widgets,
     commands,
     contractReady: host.answered("agent-contract-hook"),
     /** Every warning the adapter showed except the backend-off one: a failing or refused mirror shows only here, because the adapter catches a failing `replace` and tells the user. */
@@ -275,21 +333,29 @@ export function ompHost(options: OmpHostOptions) {
           // A list set before `session_start` waited (omp's `syncTodoBackend`) and goes out now.
           const waitingContext = unsent;
           unsent = undefined;
-          if (waitingContext) await sync(waitingContext);
+          if (waitingContext) await flush(sync(waitingContext));
         }
         options.afterEvent?.();
       }
     },
     emit: (name: string, data: any) => bus.fire(name, data),
     /**
-     * One native `todo` call as omp runs it: the `tool_call` handlers (one that returns `{ block, reason }` refuses the call with
-     * `{ isError: true, content: [reason], details: {} }` and no `tool_result`), the op on the calling agent's own list, then, for a
+     * One native `todo` call as omp runs it: the `tool_call` handlers (one that returns `{ block, reason }` refuses the call with `{ isError: true, content: [reason], details: {} }` and no `tool_result`), the op on the calling agent's own list; then, for the model's call in the main session, the
+     * backend's `apply` when `todo.backend` selects a backend that has one (a throw fails the call with the list unchanged); then, for a
      * successful non-view op in the main session whose list differs from the last one sent, `replace(phases, ctx)` if `todo.backend`
      * selects the registered backend (awaited, unless `queuedReplace`), then `tool_result`. Returns the native result
      * (`details: { op, phases, storage, completedTasks? }`).
      */
     call,
+    /** Resolves once the adapter's backend has answered a `view`, which waits for the session's bind and for whatever it queued before. */
+    async bound(context: any = ctx) { await host.todoBackend.apply({ op: "view", previous: [], next: [] }, context); },
     async settled() { while (draining) await draining; },
+    /** Pauses omp's replace queue: calls return without it draining. Returns the release. */
+    holdReplace(): () => void {
+      let release!: () => void;
+      gate = new Promise<void>(resolve => { release = () => { gate = undefined; resolve(); }; });
+      return release;
+    },
     /**
      * The main session changes to another one (omp `/new`, or a fork with `fork`): a new id, and for a fork a header naming the
      * source and the list carried over. With `listFirst` omp sends the new session's list to the backend before `session_switch`.
@@ -298,18 +364,23 @@ export function ompHost(options: OmpHostOptions) {
       const previous = manager.getSessionId();
       manager.switchTo(next, fork ? { parentSession: previous } : {});
       if (!fork) lists.delete(mainId);
-      if (listFirst) await sync(ctx);
+      if (listFirst) await flush(sync(ctx));
       return app.event("session_switch", { type: "session_switch", reason: fork ? "fork" : "new" });
     },
-    /** A list edit from outside the tool (`/todo` editor, `set_todos`): no `tool_call`; the list is committed as given and goes to the backend. */
-    async edit(phases: TodoPhase[], context: any = ctx) { lists.set(listKey(context), clonePhases(phases)); await sync(context); },
-    /** One assistant message with several todo calls: every `tool_call` handler runs first, then the ops run in order, as omp does. */
-    async batch(paramsList: any[], context: any = ctx): Promise<TodoResult[]> {
-      const ids = paramsList.map((_, i) => `${options.callId ?? "fixture"}-${i}`);
-      const refusals: (TodoResult | undefined)[] = [];
-      for (const [i, params] of paramsList.entries()) refusals.push(await guard(params, context, ids[i]));
+    /** A list edit from outside the tool (`/todo` editor, `set_todos`): no `apply`; the list is committed as given and goes to the backend. */
+    async edit(phases: TodoPhase[], context: any = ctx) { lists.set(listKey(context), clonePhases(phases)); await flush(sync(context)); },
+    /** One assistant message with several calls, run in order: a todo call (asked when it commits) gives a result; a function stands for another tool's call (a `kata close` in bash) and gives none. */
+    async batch(calls: (Record<string, unknown> | (() => Promise<unknown>))[], context: any = ctx): Promise<TodoResult[]> {
       const results: TodoResult[] = [];
-      for (const [i, params] of paramsList.entries()) results.push(await execute(params, context, ids[i], refusals[i]));
+      const id = (i: number) => `${options.callId ?? "fixture"}-${i}`;
+      // As omp's agent loop does: every call's `tool_call` runs before any call executes.
+      const verdicts = new Map<number, any>();
+      for (const [i, step] of calls.entries()) if (typeof step !== "function") verdicts.set(i, (await fire("tool_call", { type: "tool_call", toolName: "todo", toolCallId: id(i), input: step }, context)) ?? {});
+      for (const [i, step] of calls.entries()) {
+        if (typeof step === "function") await step();
+        else results.push(await execute(step, context, id(i), verdicts.get(i)));
+      }
+      await flush(draining);
       return results;
     },
     /**
@@ -329,7 +400,7 @@ export function ompHost(options: OmpHostOptions) {
     /** Switches `todo.backend` (`"kata"` is this adapter's; `"native"` the default omp has), fires the setting's listeners, and, as omp's settings UI does for a non-native backend, hands it the current list. */
     async backend(value: string) {
       await setBackend(value);
-      await sync(ctx);
+      await flush(sync(ctx));
     },
     list: () => clonePhases(lists.get(mainId) ?? []),
   };

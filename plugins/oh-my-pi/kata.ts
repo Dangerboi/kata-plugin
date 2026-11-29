@@ -19,6 +19,15 @@ const NAMESPACE = "omp";
 const BACKEND_ID = "kata";
 const EXECUTABLE = process.env.KATA_OMP_EXECUTABLE || "kata";
 const EXECUTABLE_VARS = ["KATA_OMP_EXECUTABLE"];
+// The first omp that asks a todo backend's `apply`; an older one never refuses the lead's todo calls (see `oldNotice`).
+const OMP_MINIMUM = "19.3.0";
+const ompOlder = (version: string): boolean => {
+	const found = (text: string) => /^\D*(\d+)\.(\d+)\.(\d+)/.exec(text)?.slice(1).map(Number);
+	const have = found(version), need = found(OMP_MINIMUM)!;
+	if (!have) return false;
+	for (const [i, n] of need.entries()) if (have[i] !== n) return have[i]! < n;
+	return false;
+};
 
 // How a finished task job or lifecycle status ends its delegate; a status not listed is still running.
 const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "completed", failed: "failed", aborted: "aborted", cancelled: "aborted" };
@@ -139,24 +148,31 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		};
 	};
 
-	// omp's own `todo` tool runs; Kata mirrors its list through this backend after omp has saved it. A throw only
-	// reports an extension error, so nothing here rejects.
+	// What a backend call works on, read before its first await: a later /new changes what the session manager answers.
+	const captureContext = (ctx: any) => {
+		const sm = ctx?.sessionManager;
+		return boundContext(ctx, sessionId(ctx), { branch: [...(sm?.getBranch?.() ?? [])] as unknown[], header: sm?.getHeader?.() as Header });
+	};
+	// omp's own `todo` tool runs. `apply` refuses a main-session call Kata's rules forbid by returning `{ block, reason }`, before omp commits it
+	// (omp asks it for the main session only; a delegate's call is guarded in `tool_call`). A throw from `apply` is an extension error that fails
+	// the call, not a refusal, so the core's `applyRefusal` never rejects. Kata mirrors the list through `replace` after omp has saved it; a throw there
+	// only reports an extension error, so nothing in it rejects.
 	pi.registerTodoBackend({
 		id: BACKEND_ID,
 		label: "Kata",
 		description: "Mirrors the todo list into Kata issues",
 		async replace(phases: any, ctx: any) {
-			// Read before the first await: a later /new changes what the session manager answers.
-			const id = sessionId(ctx);
-			const sm = ctx?.sessionManager;
-			const captured = {
-				branch: [...(sm?.getBranch?.() ?? [])] as unknown[],
-				header: sm?.getHeader?.() as Header,
-			};
+			const bound = captureContext(ctx);
 			try {
 				await enter(ctx);
-				await core.todo.mirror(boundContext(ctx, id, captured), phases);
+				await core.todo.mirror(bound, phases);
 			} catch (error) { debug(error); }
+		},
+		async apply(change: any, ctx: any) {
+			const bound = captureContext(ctx);
+			await enter(ctx);
+			const reason = await core.todo.applyRefusal(bound, change);
+			if (reason) return { block: true, reason };
 		},
 	});
 
@@ -168,6 +184,17 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (!id || noticeFor === id) return;
 		noticeFor = id;
 		ctx.ui?.notify?.(`Kata is not tracking your todo list: omp's todo backend is "${backend}". Pick Kata under /settings → Tools → Todos → Todo Backend.`, "warning");
+	}
+	// An omp before 19.3.0 never asks a backend's `apply`, so the lead's todo calls would go unchecked with nothing said: the user is told once per session.
+	// A version omp does not report counts as new enough.
+	let oldFor: string | undefined;
+	function oldNotice(ctx: any, backend: string | undefined) {
+		const version = pi.pi?.VERSION;
+		if (!main(ctx) || backend !== BACKEND_ID || typeof version !== "string" || !ompOlder(version)) return;
+		const id = sessionId(ctx);
+		if (!id || oldFor === id) return;
+		oldFor = id;
+		ctx.ui?.notify?.(`Kata cannot refuse your todo calls: omp ${version} does not ask the todo backend before it commits a call, and the plugin needs omp ${OMP_MINIMUM} or later. The list is still mirrored into Kata. Update omp.`, "warning");
 	}
 	function offWatcher(next: string) { if (seen) offNotice(seen, next); }
 	// Only a main session shows the off-notice; sub-agent instances never watch.
@@ -276,9 +303,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 
 	async function todoCall(event: any, ctx: any, record: DelegateRecord | undefined) {
 		if (await kataBackend() !== BACKEND_ID) return;
-		const owner = main(ctx) ? core : record && !isUntracked(record) ? core.delegate(record.id) : undefined;
-		// A delegate's guard waits for its queued next use, inside the guard's own time bound.
-		const reason = await owner?.todo.guard(ctx, event.input, !main(ctx) ? nextUseOf(ctx) : undefined);
+		// omp asks a backend's `apply` about the main session's calls only; a tracked delegate's call is guarded here, and the guard waits for
+		// the delegate's queued next use, inside its own time bound.
+		if (main(ctx) || !record || isUntracked(record)) return;
+		const reason = await core.delegate(record.id).todo.guard(ctx, event.input, nextUseOf(ctx));
 		if (reason) return { block: true, reason };
 	}
 
@@ -374,6 +402,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const { sections } = await core.session.beforePrompt(ctx, { after: !main(ctx) ? nextUseOf(ctx) : undefined });
 		const backend = await kataBackend();
 		offNotice(ctx, backend);
+		oldNotice(ctx, backend);
 		return replay.build(event, ctx, sections, main(ctx) && backend === BACKEND_ID);
 	}, { skip: event => event.reason === "revive" });
 
@@ -388,6 +417,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const backend = await kataBackend();
 		await core.session.start(ctx);
 		offNotice(ctx, backend);
+		oldNotice(ctx, backend);
 	}
 
 	on("session_start", (_event, ctx) => begin(ctx));
