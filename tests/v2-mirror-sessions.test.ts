@@ -46,6 +46,51 @@ test("a fork whose list reaches the backend before session_switch holds the task
   await eventually(() => holder(parser), `${source}-fork`);
 });
 
+test("an append that is a fork's first change returns only after the handoff of the source's tasks, while its replace is still held", async () => {
+  const { parser: parserTask, docs: docsTask, tests: testsTask } = names();
+  const hold = holdNext(args => args[0] === "meta" && args[1] === "set");
+  const app = host({ before: hold.before }); await app.event("session_start");
+  const parent = await app.init([parserTask, docsTask]);
+  const parser = await childRef(parent, parserTask);
+  const source = app.sid;
+  // omp does not wait for session_switch before the model's next call: the handoff is still held in Kata when the append is asked.
+  hold.arm();
+  const switching = app.switchSession(`${source}-fork`, { fork: true });
+  await hold.entered;
+  const release = app.holdReplace();
+  let released = false;
+  // A real delay on purpose: a call that does not wait in apply for the handoff returns before the hold is released.
+  const timer = setTimeout(() => { released = true; hold.release(); }, 300);
+  try {
+    expect((await app.call({ op: "append", items: [testsTask] })).isError).toBeUndefined();
+    expect(released).toBe(true);
+    expect(await holder(parser)).toBe(`${source}-fork`);
+  } finally {
+    clearTimeout(timer); hold.release(); release();
+    await switching;
+  }
+  await app.settled();
+  expect(await childRef(parent, testsTask)).toBeTruthy();
+});
+
+test("an append that is a fork's first change enters the plan in apply, so the fork holds its source's tasks when apply resolves, before session_switch runs", async () => {
+  const { parser: parserTask, docs: docsTask, tests: testsTask } = names();
+  const source = `v2-fork-apply-${unique()}`;
+  const { app, event, replace, switchTo } = rawOmpHost(source, () => undefined);
+  await event("session_start");
+  const before = listOf([parserTask, "in_progress"], [docsTask, "pending"]);
+  await replace(before);
+  const parent = await planParentOf(parserTask);
+  const parser = await childRef(parent, parserTask);
+  expect(await holder(parser)).toBe(source);
+  // omp's fork changes the session before the model's next call, and session_switch is not waited for.
+  switchTo(`${source}-fork`, source);
+  const next = [{ name: "Tasks", tasks: [...before[0].tasks, { content: testsTask, status: "pending" as const }] }];
+  await app.todoBackend.apply({ op: "append", previous: before, next }, app.ctx);
+  expect(await holder(parser)).toBe(`${source}-fork`);
+  await event("session_switch");
+});
+
 test("a plain item and a ticket item set while Kata was away: the ticket gets no child titled after the item, and the item works the ticket", async () => {
   const ticket = await issue("Away ticket");
   let away = true;
@@ -217,9 +262,9 @@ test("a queued list of a session that runs after /new is diffed against that ses
   expect((await show(docs)).issue.status).toBe("open");
   const sessionA = app.sid;
   const parserBefore = JSON.stringify((await show(parser)).issue), commentsBefore = (await commentsOf(parser)).length;
-  // A todo call the core is still guarding (its Kata reads held) has A's next list (the docs task removed) queued behind it.
+  // A todo call the backend is still asked about (its Kata reads held) has A's next list (the docs task removed) queued behind it.
   armed = true;
-  const reading = app.call({ op: "start", task: `No such task ${sid}` });
+  const reading = app.call({ op: "start", task: docsTask });
   await hold.entered;
   await app.edit([{ name: "Tasks", tasks: [{ content: parserTask, status: "completed" as const }] }]);
   // /new: B's branch holds none of A's entries. The fake session manager has one entry list for every session, so B's is made by emptying it.
@@ -463,7 +508,7 @@ test("a snapshot of branch Z that landed on branch W (a mirror held across /tree
   expect((await show(docs)).issue.status).toBe("open");
 });
 
-test("a guarded call between a held mirror and the next one does not move the memory's branch, so the next list is still diffed against the held mirror's list", async () => {
+test("an accepted change between a held mirror and the next one does not move the memory's branch, so the next list is still diffed against the held mirror's list", async () => {
   const { parser: parserTask, docs: docsTask } = names();
   let creates = 0;
   const hold = holdKata((args) => args[0] === "create" && ++creates === 3);
@@ -475,15 +520,35 @@ test("a guarded call between a held mirror and the next one does not move the me
   const parent = await planParentOf(parserTask);
   // Another caller's entry lands right after N's snapshot, so the live branch ends past it and N's own snapshot is not its last entry.
   afterNextAppend(() => app.entries.push({ id: "entry-after-snapshot", type: "custom", customType: "other", data: {} }));
-  // A guarded call is queued behind N, and mirror N+1 captures N's branch, which has no snapshot of N's, with the docs task removed.
-  const guarded = app.event("tool_call", { toolName: "todo", toolCallId: "guard-keeps", input: { op: "start", task: `No such task ${unique()}` } });
-  // The adapter's guard handler awaits its cached backend lookup and job sync before queuing the guard; neither waits on Kata,
-  // so a few event-loop turns put the guard in the core's queue ahead of N+1.
+  // `apply` of a start is queued behind N, and mirror N+1 captures N's branch, which has no snapshot of N's, with the docs task removed.
+  const accepted = app.todoBackend.apply({ op: "start", previous: listOf([parserTask, "pending"], [docsTask, "pending"]), next: listOf([parserTask, "pending"], [docsTask, "in_progress"]) }, app.ctx);
+  // `apply` awaits its cached backend lookup and job sync before queuing; neither waits on Kata,
+  // so a few event-loop turns put it in the core's queue ahead of N+1.
   for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve));
   const second = replace(listOf([parserTask, "pending"]));
   hold.release();
-  await Promise.all([first, guarded, second]);
+  await Promise.all([first, accepted, second]);
   expect(mirrorFailures(app.notices)).toEqual([]);
-  // The guard did not move the memory to the live tip, which is not on the captured branch: N's list is what N+1 is diffed against, so the docs task is removed.
+  // `apply` did not move the memory to the live tip, which is not on the captured branch: N's list is what N+1 is diffed against, so the docs task is removed.
   expect((await show(await childRef(parent, docsTask))).issue.status).toBe("closed");
+});
+
+test("a done asked after a /tree to a branch whose memory is behind omp's list catches Kata up first, so the task Kata lacks is refused", async () => {
+  const { parser: parserTask, docs: docsTask } = names();
+  const refusal = { code: 1, stdout: "", stderr: '{"error":{"kind":"conflict","code":"create_refused","message":"create refused by a hook","exit_code":1}}\n' };
+  let refusing = false;
+  const { app, event, replace, moveToEntry } = rawOmpHost(`v2-tree-accept-${unique()}`, (args: string[]) => refusing && args[0] === "create" ? refusal : undefined);
+  await event("session_start");
+  await replace(listOf([parserTask, "pending"]));
+  // The first snapshot of the session: the branch up to it has a memory of no tasks.
+  const early = app.entries.find((e: any) => e.customType === snapshotEntry("omp")).id;
+  // Kata refuses the docs task's issue; the memory still counts it as mirrored, so omp's list and the tip's memory agree while Kata lacks it.
+  const both = listOf([parserTask, "pending"], [docsTask, "pending"]);
+  refusing = true;
+  await replace(both);
+  refusing = false;
+  // On the early branch only the catch-up from omp's list gives Kata a child for the docs task.
+  moveToEntry(early);
+  const done = listOf([parserTask, "pending"], [docsTask, "completed"]);
+  expect(await app.todoBackend.apply({ op: "done", previous: both, next: done }, app.ctx)).toEqual({ block: true, reason: expect.stringContaining(`"${docsTask}" is open in Kata`) });
 });

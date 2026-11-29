@@ -351,7 +351,7 @@ for (const match of ["active", "named"]) test(`delegation naming ${match === "ac
   expect(prompt).toContain(`comment 'v2test#${expected.short_id}' --body-stdin <<'EOF'\n<what you changed`);
   expect(prompt).toContain("\nEOF\nWhen verified, YOU must then run:");
   expect(prompt).not.toContain("--body '");
-  // The main cannot finish the delegated task on behalf of a running worker: the guard refuses the native done.
+  // The main cannot finish the delegated task on behalf of a running worker: the backend refuses the native done.
   expect((await app.call({ op: "done", task: expected.title })).isError).toBe(true);
   await kata(["close", expected.short_id, "--teammate", delegated.metadata.teammate, "--done", "--message", message, "--test", `delegate-${match}`, "--json"]);
   app.emit("task:subagent:lifecycle", { id: `reuse-${match}`, status: "completed", sessionFile });

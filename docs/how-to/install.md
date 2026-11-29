@@ -14,7 +14,7 @@ Plain `go build`, `go install` at a commit or a branch, `go install …@v0.23.0`
 
 ## Oh-my-pi
 
-Requires oh-my-pi 19.1.1 or later: the plugin registers a todo backend, which older omp releases cannot load.
+Requires oh-my-pi 19.3.0 or later: the plugin registers a todo backend whose `apply` omp asks before a `todo` call commits, and 19.3.0 also fixes omp crashing when it resumes a session that holds a refused `task` delegation. On an older omp the plugin shows a notice once per session, and only the main session's `todo` calls go unchecked; the delegate guard, the ref guard and the `task` reservation still refuse.
 
 ```sh
 omp plugin marketplace add /path/to/kata-plugin
@@ -64,7 +64,7 @@ To try it without installing:
 omp --no-extensions -e /path/to/kata-plugin/plugins/oh-my-pi/kata.ts
 ```
 
-Tested with oh-my-pi 19.2.1. To check another omp release, run `bun run smoke:omp` from a checkout (see [development](../development.md#smoke-test-against-a-real-omp)).
+Tested with oh-my-pi 19.3.0. To check another omp release, run `bun run smoke:omp` from a checkout (see [development](../development.md#smoke-test-against-a-real-omp)).
 
 ## Pi
 

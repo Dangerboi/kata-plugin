@@ -36,6 +36,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Requirements
 
+- **Breaking:** the plugin requires oh-my-pi 19.3.0 or later (was 19.1.1), the release whose todo backends can refuse a `todo` call before it commits and which no longer crashes when it resumes a session holding a refused `task` delegation. Tested with oh-my-pi 19.3.0.
+  - Upgrade omp. On an older omp the plugin shows a notice once per session, and only the main session's `todo` calls go unchecked; the delegate guard, the ref guard and the `task` reservation still refuse.
 - Tested with Kata 0.24.0. The minimum stays 0.23.0.
   - Kata 0.24.0 upgrades its SQLite schemas 51 through 55 in place, and older binaries cannot open schema 54. Back up `~/.kata` first if you may need to go back to an older Kata.
   - A 0.23 `kata` refuses a 0.24 daemon. Remove stale `kata` binaries from your `PATH`, and update a `KATA_OMP_EXECUTABLE` that points at an old copy.
@@ -43,6 +45,11 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
+- The main session's `todo` calls the plugin refuses are refused by the `kata` backend's `apply`, before omp commits the call, with the same refusal texts as before: a `done` on a task still open in Kata, an `init` that leaves open tasks out, and any op on a task another session holds.
+  - A refused call leaves omp's list unchanged. A `todo` call made in the same message as another tool, and one made from an eval cell, is refused the same way.
+  - A `kata close` and a `todo done` in the same assistant message now pass, because omp asks when the call commits and the close has run by then.
+  - When Kata does not answer in time the call is accepted, as before.
+  - Delegates keep the `tool_call` guard, because omp asks `apply` only in the main session. `/todo` edits and RPC `set_todos` are mirrored, never refused.
 - The todo rules in omp's system prompt and a delegate's assignment say `pr:<url>` is evidence only for a merged PR.
   - For an open PR the agent leaves the task and its issue open and runs `kata meta set <ref> work.pr_url <url>` itself.
 - Inbox and plan updates no longer change the system prompt, so they no longer make omp's prompt cache miss for the whole conversation. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).

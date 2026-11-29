@@ -31,9 +31,12 @@ export const LIMITS = {
 	// it lands would be overwritten. The margin is checked right before the `assign`, so it covers only how fast that call lands, provided
 	// the daemon clock is no more than 15 s ahead of this host.
 	claimDropMarginMs: 15_000,
-	// How long a todo call waits for the native guard's Kata reads, and `tools.refGuard` for its checks (the canonical path of each
+	// How long a delegate's todo call waits for the native guard's Kata reads, and `tools.refGuard` for its checks (the canonical path of each
 	// file the call writes): past it the call goes through unchecked.
 	todoGuardMs: 10_000,
+	// How long the lead's todo `apply` waits for Kata: omp commits the call only if `apply` answers within min(10 s, its extension handler timeout),
+	// so the wait ends 1 s earlier, and past it the call is accepted unchecked instead of failing with nothing saved.
+	todoApplyMs: 9000,
 	refGuardMs: 2000,
 	// What the probe and `/kata status` give `kata list --limit 1`, and what `git config user.name` gets for an actor with no ref.
 	probeMs: 15_000,
