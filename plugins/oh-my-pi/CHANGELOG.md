@@ -18,10 +18,6 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - A relative path is read from the session folder and must stay inside it, and a path starting with `~/` from the home folder; use an absolute path otherwise.
   - A file that does not exist gets one warning and the built-in contract. In a folder with a `.kata.toml`, a file Kata refuses (a folder, an unreadable or non-UTF-8 file) gets one warning naming the file and Kata's reason; without one it gets none.
   - The session keeps the contract it first gets: start a new session after editing the file or correcting its path.
-- Quitting omp flags the session's attended issues `needs-human` even when closes and hand backs outlast omp's 2 s shutdown budget. Thanks to @salmonumbrella ([#110](https://github.com/Dangerboi/kata-plugin/pull/110)).
-  - The attention ends now run as detached processes before that work.
-  - The `KATA_REF` issue's end still checks its owner and teammate first, outside the budget, and ends nothing if they changed or the check fails.
-  - An issue whose attention start is still running keeps its end behind that start; every other issue's end goes at once.
 - `/kata inbox` shows the trusted inbox as the next prompt would carry it, as a reply only the person sees. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
   - It delivers nothing and changes no prompt. It answers in the main session only.
 
@@ -137,6 +133,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Inbox and attention
 
+- Quitting omp flags the session's attended issues `needs-human` even when closes and hand backs outlast omp's 2 s shutdown budget. Thanks to @salmonumbrella ([#110](https://github.com/Dangerboi/kata-plugin/pull/110)).
+  - The attention ends now run as detached processes before that work.
+  - The `KATA_REF` issue's end still checks its owner and teammate first, outside the budget, and ends nothing if they changed or the check fails.
+  - An issue whose attention start is still running keeps its end behind that start; every other issue's end goes at once.
 - The live inbox shows nothing until its first read of the pending requests succeeds, and it retries a malformed first read until it lands. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
   - Requests that existed at session start are no longer missed, and an empty or partial inbox is no longer shown first.
 - A failed Kata contract fetch is no longer silent. Thanks to @salmonumbrella ([#107](https://github.com/Dangerboi/kata-plugin/pull/107)).
