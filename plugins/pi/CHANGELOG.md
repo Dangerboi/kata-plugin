@@ -13,7 +13,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - A file that does not exist gets one warning and the built-in contract. In a folder with a `.kata.toml`, a file Kata refuses (a folder, an unreadable or non-UTF-8 file) gets one warning naming the file and Kata's reason; without one it gets none.
   - The session keeps the contract it first gets: start a new session after editing the file or correcting its path.
   - No effect where Kata's native pi adapter covers the folder.
-- An interactive or RPC main session gets each new inbox request from its own actor as it arrives, even while idle or mid-run, as on omp. Thanks to @salmonumbrella ([#103](https://github.com/Dangerboi/kata-plugin/pull/103)).
+- An interactive or RPC main session gets each new inbox request from its own actor as it arrives, even while idle or mid-run, as on omp. Thanks to @salmonumbrella ([#103](https://github.com/Dangerboi/kata-plugin/pull/103), [#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
+  - It shows nothing until its first read of the pending requests succeeds, retrying a malformed first read, so requests that existed at session start are not missed.
   - It is on by default: a request that reaches an idle session starts a turn that can run tools with nobody watching.
   - Set `KATA_PI_LIVE_INBOX` to `0`, `false`, `off` or `no` to turn it off and read the inbox before each prompt instead; `1`, `true`, `on` and `yes` turn it on. Case and surrounding spaces are ignored, and a value the plugin cannot read leaves it on.
   - Print and JSON runs (`pi -p`), delegates (child pi processes) and sessions under Kata's native pi adapter still read the inbox before each prompt or leave it to Kata.
@@ -33,7 +34,9 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Requirements
 
-- The package's peer dependency on `@earendil-works/pi-coding-agent` is now `>=1.2.0` instead of any version, so a package manager warns on an older pi. Thanks to @salmonumbrella ([#103](https://github.com/Dangerboi/kata-plugin/pull/103)).
+- **Breaking:** the plugin requires pi 1.2.0 or later; its peer dependency on `@earendil-works/pi-coding-agent` is now `>=1.2.0` instead of any version. Thanks to @salmonumbrella ([#103](https://github.com/Dangerboi/kata-plugin/pull/103)).
+  - The live inbox, on by default, starts runs with `pi.sendMessage(…, { triggerTurn: true })`, and only pi 1.2 gives those runs Kata's prompt sections.
+  - Upgrade pi, or set `KATA_PI_LIVE_INBOX=0` to keep reading the inbox before each prompt on an older pi; a package manager warns about the peer either way.
 - Tested with Kata 0.24.0. The minimum stays 0.23.0.
   - Kata 0.24.0 upgrades its SQLite schemas 51 through 55 in place, and older binaries cannot open schema 54. Back up `~/.kata` first if you may need to go back to an older Kata.
   - A 0.23 `kata` refuses a 0.24 daemon. Remove stale `kata` binaries from your `PATH`, and update a `KATA_PI_EXECUTABLE` (or `KATA_OMP_EXECUTABLE`) that points at an old copy.
@@ -123,8 +126,6 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - A folder without a `.kata.toml` (empty contract), an incompatible Kata and an unreachable or timed-out Kata stay quiet, as before, and so does a custom source Kata refuses in a folder without a `.kata.toml`. Under Kata's native pi adapter, which inserts the contract itself, nothing changes.
   - When `KATA_CONTRACT_SOURCE` is set, the warning names the source and Kata's reason, and the section tells the model to read that source instead of running `kata quickstart --format contract`.
   - The contract fetch now waits up to 10 seconds instead of 1, so a slow Kata still delivers one in the background; the main prompt still waits 250 ms, and a delegate's prompt up to 1 second, on the contract.
-- The live inbox shows nothing until its first read of the pending requests succeeds, and it retries a malformed first read until it lands. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
-  - Requests that existed at session start are no longer missed, and an empty or partial inbox is no longer shown first.
 
 #### Repository content
 

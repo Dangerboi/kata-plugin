@@ -37,6 +37,8 @@ pi install git:github.com/Dangerboi/kata-plugin
 pi install ./kata-plugin/plugins/pi
 ```
 
+Requires pi 1.2.0 or later.
+
 OpenCode 2.2.7 or later:
 
 https://github.com/user-attachments/assets/740ec27e-1edb-479b-bd41-f00073ff748d
