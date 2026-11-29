@@ -230,6 +230,17 @@ test("pi refuses a write or commit that names a ref of the plan until KATA_REF_G
   expect(await write(`// tracked as ${ref}`)).toBeUndefined();
 });
 
+test("pi's ref guard is off for KATA_REF_GUARD false and no, in any case", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const ref = await app.init(["Guard spelling task"]);
+  const write = () => app.event("tool_call", { toolName: "write", input: { path: path.join(cwd, "notes.ts"), content: `// ${ref}` } });
+  try {
+    for (const value of ["false", "no", " No ", "FALSE"]) { process.env.KATA_REF_GUARD = value; expect(await write(), value).toBeUndefined(); }
+    process.env.KATA_REF_GUARD = "maybe";
+    expect(await write()).toMatchObject({ block: true });
+  } finally { delete process.env.KATA_REF_GUARD; }
+});
+
 test("pi adopts a successful Bash claim using isError without OMP exitCode details", async () => {
   const ref = await issue("Pi adopted parent");
   await kata(["claim", ref, "--json"]);

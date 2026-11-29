@@ -215,7 +215,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const leadOf = (ctx: any): { id: string; delegates?: bus.DelegateEvents } | undefined => {
 		if (main(ctx)) {
 			const id = sessionId(ctx);
-			if (id) registerLead(id);
+			if (id && !bus.hasShutDown(id)) registerLead(id);
 			return id ? { id, delegates: core.delegates } : undefined;
 		}
 		const owner = store.of(ctx);

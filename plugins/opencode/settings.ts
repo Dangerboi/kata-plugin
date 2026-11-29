@@ -1,4 +1,4 @@
-import { CORE_SETTINGS, hostSetting } from "./platform";
+import { CORE_SETTINGS, hostSetting, trimmed } from "./platform";
 
 // What the adapter reads from the host: plugin options (`ctx.options`, from opencode.json globally or per project) first,
 // then the server's environment. A shell variable reaches the plugin only when the server was started from that shell
@@ -20,13 +20,11 @@ export const EXECUTABLE_VARS = [SETTINGS.executable[1]];
 // The host's name: the namespace of its cores (their saved entries and Kata metadata keys) and the agent a close's transcript is for.
 export const NAMESPACE = "opencode";
 
-const text = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
-
 export function resolveSettings(options: Record<string, unknown> | undefined): Settings {
 	const environment = process.env;
 	const read = (key: keyof typeof SETTINGS) => {
 		const [option, variable] = SETTINGS[key];
-		return text(options?.[option]) ?? text(environment[variable]);
+		return trimmed(options?.[option]) ?? trimmed(environment[variable]);
 	};
 	// What the core's `env` lookup gets: each core setting from its option, else its variable (see `hostSetting`). A setting with no host option is left to the core's own read of its variable.
 	const forCore: Record<string, string> = {};

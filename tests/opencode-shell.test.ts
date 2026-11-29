@@ -124,6 +124,26 @@ test("the refGuard string option wins over the variable, and a JSON true is igno
 	}
 });
 
+test("the refGuard setting reads false and no as off, as a variable and as a string option, and an unreadable option still wins", async () => {
+	const cases: [option: unknown, variable: string | undefined, guarded: boolean][] = [
+		[undefined, "false", false], [undefined, "no", false], [undefined, " No ", false],
+		["false", undefined, false], ["no", undefined, false], ["false", "on", false],
+		["maybe", "off", true], ["maybe", undefined, true],
+	];
+	for (const [option, variable, guarded] of cases) {
+		if (variable === undefined) delete process.env.KATA_REF_GUARD; else process.env.KATA_REF_GUARD = variable;
+		try {
+			const { host, id } = await startLead(option === undefined ? {} : { refGuard: option });
+			await host.callTool(id, "todowrite", todos(["Spelled plan item", "in_progress"]));
+			const ref = qref(await parentOf(id));
+			const result = await host.callTool(id, "write", { path: `${cwd}/notes.ts`, content: `// ${ref}` }, { execute: () => "ok" });
+			expect(result.status === "completed", `${String(option)} / ${variable}`).toBe(!guarded);
+		} finally {
+			delete process.env.KATA_REF_GUARD;
+		}
+	}
+});
+
 test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches a lead's shell close as '', so Kata's config decides and none is recorded", async () => {
 	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
 	const { host, id } = await startLead({ executable: binary });

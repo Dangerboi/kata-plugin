@@ -1,5 +1,5 @@
 import type { EngineInterface } from "claude-code";
-import { coreSetting, CORE_ENV, optionSetting, switchValue, type CoreEnvName } from "../core/platform";
+import { coreSetting, CORE_ENV, optionSetting, switchValue, trimmed, type CoreEnvName } from "../core/platform";
 
 // The host's name: the core's namespace (what it writes to Kata and to the saved entries) and the agent a close's transcript is for.
 export const NAMESPACE = "claude";
@@ -54,12 +54,11 @@ export interface Settings {
 export const EXECUTABLE_VARS = ["KATA_CLAUDE_EXECUTABLE"];
 
 export function resolveSettings(options: Record<string, unknown> | undefined, env: Map<string, string>): Settings {
-	const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 	const context = options?.contract === true;
 	const liveInbox = options?.liveInbox !== false && switchValue(env.get("KATA_CLAUDE_LIVE_INBOX")) !== false;
 	return {
-		executable: text(options?.kataExecutable) ?? env.get("KATA_CLAUDE_EXECUTABLE") ?? "kata",
-		debugFile: text(options?.debugFile) ?? env.get("KATA_CLAUDE_DEBUG"),
+		executable: trimmed(options?.kataExecutable) ?? env.get("KATA_CLAUDE_EXECUTABLE") ?? "kata",
+		debugFile: trimmed(options?.debugFile) ?? env.get("KATA_CLAUDE_DEBUG"),
 		context,
 		nativeInbox: !context && !liveInbox,
 		liveInbox,

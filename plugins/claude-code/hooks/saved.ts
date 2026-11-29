@@ -30,10 +30,10 @@ export async function loadSession($: EngineInterface, id: string): Promise<Saved
 // `debug` gets the errors of a write: a record that was not saved must not fail the call that changed it.
 export function sessionWriter($: EngineInterface, id: string, now: () => Promise<number>, debug: (error: unknown) => void, saved: SavedSession | undefined, seed?: readonly SavedEntry[]) {
 	// Set by `end`: a write that lands later (a job of the session still queued) leaves the record ended.
-	let endedAt: number | undefined;
+	let endedAt: number | undefined, deleted = false;
 	const log = entryLog({
 		entries: saved?.entries ?? seed,
-		save: async entries => $.store.set(keyOf(id), { entries, updatedAt: await now(), ...(endedAt === undefined ? {} : { endedAt }) } satisfies SavedSession),
+		save: async entries => deleted && !keepsSaved(entries, NAMESPACE, false) ? undefined : $.store.set(keyOf(id), { entries, updatedAt: await now(), ...(endedAt === undefined ? {} : { endedAt }) } satisfies SavedSession),
 		debug,
 	});
 	return {
@@ -42,8 +42,8 @@ export function sessionWriter($: EngineInterface, id: string, now: () => Promise
 			endedAt = await now();
 			if (keepsSaved(log.entries, NAMESPACE, owed)) await log.flush();
 			else {
-				// Frozen first: a save already queued, or a core save after the end, must not bring the deleted record back.
-				log.freeze();
+				// Once deleted, a save of entries that hold nothing must not bring the record back; one that does (a close pended after the end) is still saved.
+				deleted = true;
 				await log.settled();
 				await $.store.delete(keyOf(id));
 			}

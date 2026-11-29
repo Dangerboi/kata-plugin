@@ -2080,7 +2080,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		for (const ref of output.refs) state.learnedProjects.add(projectOf(ref));
 	}
 	// Called before a tool runs: the text that refuses a call that would put a Kata ref into the repository, or undefined to let it run. It
-	// never rejects: an error, a slow check or an off switch (KATA_REF_GUARD=off, 0 or false) lets the call through. `also`: refs a host knows that
+	// never rejects: an error, a slow check or an off switch (KATA_REF_GUARD=off, 0, false or no) lets the call through. `also`: refs a host knows that
 	// this core does not (a delegate on another thread asks its lead); called once, inside the bound, and only for a call that adds text.
 	function refGuard(ctx: HostContext, call: { tool: string; input: unknown }, also: MoreRefs = () => undefined): Promise<string | undefined> {
 		if (!refGuardOn()) return Promise.resolve(undefined);

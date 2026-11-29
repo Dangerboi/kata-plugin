@@ -770,6 +770,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return event.type === "exited" ? work : track(assigning, r.id, work);
 	}
 
+	function used(id: string, within: Job): Promise<void> {
+		const r = env.store.get(id);
+		if (r && !r.ranTool) void apply({ type: "ranTool", id }, within);
+		return Promise.resolve();
+	}
+
 	return {
 		apply,
 		start: (host, within) => apply({ type: "started", leadTeammate: env.teammate(), teammate: teammateFor(host.id, host.leadSessionId), ...host }, within),
@@ -782,14 +788,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				env.debug(error);
 			}
 		},
-		used(id, within) {
-			const r = env.store.get(id);
-			if (r && !r.ranTool) void apply({ type: "ranTool", id }, within);
-			return Promise.resolve();
-		},
+		used,
 		retryAssignment(id, within) {
+			void used(id, within);
 			const r = env.store.get(id);
-			if (r && !r.ranTool) void apply({ type: "ranTool", id }, within);
 			return r && (r.exited || r.state === "started" || r.state === "failed") ? apply({ type: "nextUse", id }, within) : Promise.resolve();
 		},
 		heldBy,

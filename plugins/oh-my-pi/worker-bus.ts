@@ -58,6 +58,8 @@ export function registerLead(id: string, delegates: DelegateEvents, refs: () => 
 }
 /** Leads whose session shut down while a delegate was still unfinished. */
 const shutDown = new Set<string>();
+/** Whether the lead's session shut down and it stays registered only for a delegate still unfinished. */
+export const hasShutDown = (id: string): boolean => shutDown.has(id);
 export const leadDelegates = (id: string): DelegateEvents | undefined => leads.get(id);
 
 /** Drops a lead's finished records once its session shuts down, and the lead itself when no record of it is left. */

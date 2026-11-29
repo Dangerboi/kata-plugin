@@ -15,7 +15,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - No effect where Kata's native pi adapter covers the folder.
 - An interactive or RPC main session gets each new inbox request from its own actor as it arrives, even while idle or mid-run, as on omp. Thanks to @salmonumbrella ([#103](https://github.com/Dangerboi/kata-plugin/pull/103)).
   - It is on by default: a request that reaches an idle session starts a turn that can run tools with nobody watching.
-  - Set `KATA_PI_LIVE_INBOX` to `0`, `false` or `off` to turn it off and read the inbox before each prompt instead; `1`, `true` and `on` turn it on. Case and surrounding spaces are ignored, and a value the plugin cannot read leaves it on.
+  - Set `KATA_PI_LIVE_INBOX` to `0`, `false`, `off` or `no` to turn it off and read the inbox before each prompt instead; `1`, `true`, `on` and `yes` turn it on. Case and surrounding spaces are ignored, and a value the plugin cannot read leaves it on.
   - Print and JSON runs (`pi -p`), delegates (child pi processes) and sessions under Kata's native pi adapter still read the inbox before each prompt or leave it to Kata.
   - A child pi process that falls back to main mode, because Kata does not answer from the lead's workspace, reads no inbox at all, also after a session switch.
 - `/kata inbox` shows the trusted inbox as the next prompt would carry it, as a reply only the person sees. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).

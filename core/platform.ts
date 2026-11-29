@@ -35,11 +35,15 @@ export function resolveCoreSetting(setting: Pick<CoreSetting, "kind">, value: un
 	return on === undefined ? undefined : on ? "on" : "off";
 }
 
+// A string's text trimmed; nothing for a blank string or a value that is not one.
+export const trimmed = (value: unknown): string | undefined => typeof value === "string" && value.trim() ? value.trim() : undefined;
+
 // A host option's value for a setting, in the form the core reads it. Text: the trimmed string. Switch: `off` for a JSON
-// `false`, the spelling of a string, nothing for `true` (the default) or anything else. Undefined: the option says nothing.
+// `false`, the spelling of a string, nothing for `true` (the default); a string the switch cannot read passes through as its
+// trimmed text, so the option still wins over the variable and the core reads it as unreadable. Undefined: the option says nothing.
 export function optionSetting(setting: Pick<CoreSetting, "kind">, value: unknown): string | undefined {
-	if (setting.kind === "text") return typeof value === "string" && value.trim() ? value.trim() : undefined;
-	return value === true ? undefined : resolveCoreSetting(setting, value);
+	if (setting.kind === "text") return trimmed(value);
+	return value === true ? undefined : resolveCoreSetting(setting, value) ?? trimmed(value);
 }
 
 // The one rule of a host that has both: the option wins over the variable.
