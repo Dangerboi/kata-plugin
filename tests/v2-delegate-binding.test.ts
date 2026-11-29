@@ -409,6 +409,8 @@ test("adopting an explicit parent retires an empty automatic parent", async () =
   expect(auto).toMatch(/^v2test#/);
   const explicit = await issue(); await kata(["claim", explicit, "--json"]);
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${explicit}` }, isError: false, details: { exitCode: 0 } });
+  // The hook waits only a bounded time for the adoption, so a slow runner finishes it after the event returns.
+  await eventually(async () => (await show(auto)).issue.status, "closed");
   const retired = await show(auto);
   expect(retired.issue.status).toBe("closed");
   expect(retired.issue.closed_reason).toBe("superseded");
