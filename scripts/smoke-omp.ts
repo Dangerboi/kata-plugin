@@ -107,7 +107,7 @@ async function drive(scenario: Scenario, args: string[], env: NodeJS.ProcessEnv,
 		await ready;
 		checks = await scenario.drive!(session);
 	} catch (error) {
-		checks = [{ name: "drive the session", ok: false, detail: `${error}\n${lastLines(output.text)}` }];
+		checks = [{ name: "drive the session", ok: false, detail: `${String(error)}\n${lastLines(output.text)}` }];
 	}
 	child.proc.stdin!.end();
 	const code = await child.closed;

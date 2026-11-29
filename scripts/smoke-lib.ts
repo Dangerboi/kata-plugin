@@ -65,7 +65,7 @@ const cleanups: (() => void)[] = [];
 export function teardown() {
 	const errors: unknown[] = [];
 	for (let undo = cleanups.pop(); undo; undo = cleanups.pop()) { try { undo(); } catch (error) { errors.push(error); } }
-	for (const error of errors) console.error(`teardown: ${error}`);
+	for (const error of errors) console.error(`teardown: ${String(error)}`);
 }
 /** Registers `undo` for the teardown. The returned function runs it now instead, once. */
 export function defer(undo: () => void): () => void {

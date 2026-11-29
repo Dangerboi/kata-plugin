@@ -28,11 +28,11 @@ for (const yielded of [false, true]) test(`a delegate's report is ${yielded ? "w
   app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Report the gizmo" });
   await app.call({ op: "view" });
   await ran(app, id, sessionFile);
-  const emitMessage = (type: string, role: string, text: string) => app.emit("task:subagent:event", { id, event: { type, message: { role, content: [{ type: "text", text }, { type: "toolCall", name: "read" }] } } });
-  emitMessage("message_end", "assistant", "Looking at the gizmo first.");
-  emitMessage("message_end", "assistant", "The gizmo needs a new spring; I left it open.");
-  emitMessage("message_update", "assistant", "partial streaming text");
-  emitMessage("message_end", "user", "a user turn");
+  const emitMessage = async (type: string, role: string, text: string) => app.emit("task:subagent:event", { id, event: { type, message: { role, content: [{ type: "text", text }, { type: "toolCall", name: "read" }] } } });
+  await emitMessage("message_end", "assistant", "Looking at the gizmo first.");
+  await emitMessage("message_end", "assistant", "The gizmo needs a new spring; I left it open.");
+  await emitMessage("message_update", "assistant", "partial streaming text");
+  await emitMessage("message_end", "user", "a user turn");
   // Strict-mode providers send an untyped final yield as `type: null`, and some fill `error` with "" beside the data.
   if (yielded) app.emit("task:subagent:event", { id, event: { type: "tool_execution_start", toolName: "yield", args: { type: null, data: { spring: "replaced" }, error: "" } } });
   // An incremental section is part of a result, never the report.

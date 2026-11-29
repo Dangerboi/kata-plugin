@@ -14,7 +14,7 @@ export interface OpenCodePlugin {
 	readonly setup: (ctx: any) => Promise<(() => Promise<void> | void) | void> | (() => Promise<void> | void) | void;
 }
 
-type ToolExecute = (input: any, context: any) => Promise<any> | any;
+type ToolExecute = (input: any, context: any) => any;
 
 interface OpenCodeHostOptions {
 	plugin: OpenCodePlugin;

@@ -150,7 +150,7 @@ export function createLead(deps: LeadDeps): Lead {
 		reserved.delete(call);
 		core.delegates.release(call);
 	}
-	const releaseAll = () => { for (const call of [...reserved]) release(call); };
+	const releaseAll = () => { for (const call of Array.from(reserved)) release(call); };
 
 	// One end at a time. A change saved while it runs may be later than its last look at the core, so it ends once more.
 	let ending: Promise<boolean> | undefined;

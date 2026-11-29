@@ -404,7 +404,7 @@ test("shutdown ends attention before the held cleanup of a missed delegate exit"
   await app.event("session_start");
   await app.init(["Implement the widget", "Verify the widget"]);
   const id = `child-${unique()}`, sessionFile = `${scratch}/${id}.jsonl`;
-  app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Implement the widget" });
+  await app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Implement the widget" });
   await app.call({ op: "view" });
   const child = ompHost({ cwd, sid: `sub-${unique()}`, sessionFile, agent: { kind: "sub", id, parentId: app.ctx.agent.id }, run: kataRun });
   apps.push(child);

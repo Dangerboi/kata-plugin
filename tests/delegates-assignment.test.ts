@@ -198,7 +198,7 @@ test("a long init message titles the automatic parent cut to 120 characters", as
 test("session end can be called detached from the session object, as a host may", async () => {
   const a = lead(); await a.plan(["Build the psi widget"]);
   const { end } = a.core.session;
-  await expect(end(a.ctx)).resolves.toBeDefined();
+  expect(await end(a.ctx)).toBeDefined();
 });
 
 test("a check that finishes after its spawn's delegate started still gives the delegate its plan item", async () => {
