@@ -34,7 +34,6 @@ const kindOf = (ctx: any): Kind => ctx?.agent?.kind === "main" ? "main" : ctx?.a
 export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) {
 	const debug = debugTo(process.env.KATA_OMP_DEBUG, nodePlatform.appendFile);
 	const main = (ctx: any) => kindOf(ctx) === "main";
-	const sessionId = (ctx: any): string | undefined => ctx?.sessionManager?.getSessionId?.();
 	const sessionKeyOf = (ctx: { cwd: string; sessionManager?: { getSessionFile?(): string | undefined } } | undefined): string | undefined => {
 		const file = ctx?.sessionManager?.getSessionFile?.();
 		return file ? sessionKey(file, ctx!.cwd) : undefined;
@@ -294,7 +293,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		return { block: true, reason };
 	}
 
-	// Every delegate bash call goes through delegateCommand: omp keeps one shell per session, so an identity variable set without
+	// Every delegate bash call goes through the delegate rewrite: omp keeps one shell per session, so an identity variable set without
 	// a Kata call in the command still reaches the Kata calls after it.
 	function delegateBash(event: any, ctx: any, record: DelegateRecord | undefined) {
 		if (kindOf(ctx) !== "sub" || typeof event.input?.command !== "string") return;
