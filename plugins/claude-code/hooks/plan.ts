@@ -2,12 +2,13 @@ import type { PlanView } from "../core/kata-core";
 import type { EngineInterface, KataPlan, KataTodoCard } from "claude-code";
 
 // The plugin's name in `$.state`. Also written, and not importable from here, in .claude-plugin/plugin.json (`name`) and
-// types/index.d.ts (the `PluginState` key).
+// types/index.d.ts (the `PluginState` key). Claude Code's module check reads each `$.state` reference's `plugin` as a
+// string literal, so the three references below restate it instead of using `PLUGIN`.
 export const PLUGIN = "kata-cc";
 
-const plan = { plugin: PLUGIN, key: "plan" } as const;
-const cards = { plugin: PLUGIN, key: "cards" } as const;
-const cardIds = { plugin: PLUGIN, key: "cardIds" } as const;
+const plan = { plugin: "kata-cc", key: "plan" } as const;
+const cards = { plugin: "kata-cc", key: "cards" } as const;
+const cardIds = { plugin: "kata-cc", key: "cardIds" } as const;
 
 // The contract in types/index.d.ts must be self-contained, so it restates the core's `PlanView`: this fails to compile when the two differ.
 type Agree<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
