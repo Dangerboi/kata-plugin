@@ -11,39 +11,32 @@ const store = realKata({ prefix: "session-owner", author: "actor-a", project: "o
 const { cwd, run, kata, show } = store;
 const issue = (parent?: string) => store.issue(`Session owner ${unique()}`, { parent });
 const meta = async (ref: string) => (await show(ref)).issue.metadata ?? {};
-// A plan task the native list names by its title; the title is the list's content.
 const title = (label: string) => `${label} ${unique()}`;
 const task = (parent: string, content: string, status: "pending" | "in_progress" = "pending", extra: string[] = []) =>
   store.issue(content, { parent, meta: ["todo.phase=Tasks", `todo.status=${status}`, ...extra] });
 // The agent's own `kata close` in its shell: the guard lets a native done through once Kata has the close.
 const closeTask = (ref: string) => kata(["close", ref, "--done", "--message", MESSAGE, ...EVIDENCE.flatMap(e => ["--evidence", e]), "--json"]);
 
-// A refusal for a task another session holds: names the holder and sends the model to the user.
 function heldBy(result: { isError?: boolean; content: { text: string }[] }, session: string) {
   expect(result.isError).toBe(true);
   expect(result.content[0].text).toContain(`was started by another session (${session}), which has not released it`);
   expect(result.content[0].text).toContain("ask the user to run /todo takeover");
 }
-// A refusal for this session's own task: only the Kata close is missing.
 function ownTask(result: { isError?: boolean; content: { text: string }[] }) {
   expect(result.isError).toBe(true);
   expect(result.content[0].text).toContain("Close it first");
   expect(result.content[0].text).not.toContain("held by session");
 }
 
-// `header` makes the lead a fork of another session.
 function lead(sid: string, parent: string, header?: unknown) {
   const app = ompHost({ run: args => run(args), cwd, sid, agent: { kind: "main", id: `main-${sid}` }, header,
     entries: [{ type: "custom", customType: "io.kata.omp.parent", data: { parent } }] });
   return {
     app,
     entries: app.entries,
-    // The session starts and inits its native list with `titles`: the first starts, as omp's init does, so this session holds it.
     async begin(...titles: string[]) { await app.event("session_start"); if (titles.length) expect((await app.call({ op: "init", items: titles })).isError).toBeUndefined(); },
-    // The session starts with a native list it did not start itself (a fork's copy, a resumed list, a second lead's own list): nothing starts.
     async seed(...items: [string, TodoStatus][]) { await app.event("session_start"); await app.edit([{ name: "Tasks", tasks: items.map(([content, status]) => ({ content, status })) }]); },
     call: (params: any) => app.call(params),
-    // The lead's own shell close, then the native done.
     async done(ref: string, content: string) { await closeTask(ref); return app.call({ op: "done", task: content }); },
     command: async (text: string) => { await app.event("input", { text, source: "interactive" }); return app.notices.at(-1)?.[0] as string; },
     shutdown: () => app.event("session_shutdown"),
@@ -268,7 +261,7 @@ test("a switch to a fork whose history predates the plan releases the source's t
   const a = lead("session-a", parent);
   await a.begin(name);
   await a.switchTo("session-a-early-fork", { parentSession: "session-a" }, []);
-  expect((await meta(ref))["todo.session"]).toBeUndefined();
+  await eventually(async () => (await meta(ref))["todo.session"], undefined);
 });
 
 test("starting a task its session released holds it for the session that continues it", async () => {
@@ -309,7 +302,7 @@ test("a lead's start marks the task with its session when a sub identity's sessi
   let started: Promise<unknown> | undefined;
   midCall = () => { started = app.event("session_start", {}, { ...app.ctx, agent: { kind: "sub", id: "Advisor" } }); };
   expect((await app.call({ op: "start", task: name })).isError).toBeUndefined();
-  await started;
   expect(started).toBeDefined();
+  await started;
   expect((await meta(ref))["todo.session"]).toBe("session-midcall");
 });

@@ -94,24 +94,6 @@ test("a subagent's turn does not make the lead busy", async () => {
 	await clear(ref, address);
 });
 
-test("only the session's own actor is delivered, each request once, and a clear delivers nothing", async () => {
-	const address = addressOf("trust");
-	const h = live(address);
-	await h.start();
-	expect(await until(() => h.spawned.length === 1)).toBe(true);
-	const ref = await newIssue();
-	await notify(ref, address, "from-someone-else-5521", "someone-else");
-	await notify(ref, address, "own-request-6602");
-	await notify(ref, address, "own-request-6602");
-	await clear(ref, address);
-	// The stream is ordered: the sentinel arrives after everything above was processed.
-	const sentinel = await newIssue();
-	await notify(sentinel, address, "sentinel-9970");
-	expect(await until(() => texts(h.submitted).some(text => text.includes("sentinel-9970")))).toBe(true);
-	expect(texts(h.submitted).map(t => /(from-someone-else-5521|own-request-6602|sentinel-9970)/.exec(t)![1])).toEqual(["own-request-6602", "sentinel-9970"]);
-	await clear(sentinel, address);
-});
-
 test("with the contract option the live section follows the stream: shown while requested, gone after the clear", async () => {
 	const address = addressOf("section");
 	const h = live(address, {}, { contract: true });
@@ -129,6 +111,9 @@ test("with the contract option the live section follows the stream: shown while 
 test("with the live stream off by environment or by option, the per-prompt section still carries a request", async () => {
 	for (const [extra, options] of [
 		[{ KATA_CLAUDE_LIVE_INBOX: "0" }, {}],
+		[{ KATA_CLAUDE_LIVE_INBOX: "off" }, {}],
+		[{ KATA_CLAUDE_LIVE_INBOX: "false" }, {}],
+		[{ KATA_CLAUDE_LIVE_INBOX: " No " }, {}],
 		[{}, { liveInbox: false }]
 	] as const) {
 		const address = addressOf("off");
@@ -151,6 +136,8 @@ test("the stream child ends with the session, and no follower is started again",
 	timers.capture();
 	await h.end();
 	expect(await until(() => exited(h.streams[0]!))).toBe(true);
+	// Let the child's exit handler run: a follower that restarted after the end would have armed its backoff timer by now.
+	await new Promise(resolve => setImmediate(resolve));
 	timers.fireAll();
 	expect(h.spawned).toHaveLength(1);
 });

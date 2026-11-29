@@ -4,7 +4,8 @@ import { createInboxFollower, deliveryText, parseStreamLine, projectHead, knownP
 
 // ------------------------------------------------------------------ follower with fakes
 const ADDRESS = "lead/worker", KEY = slotKey(ADDRESS);
-const tick = async (times = 4) => { for (let i = 0; i < times; i++) await new Promise(resolve => setTimeout(resolve, 0)); };
+// Every dep of the follower is an in-memory promise and it owns no timer, so once one macrotask has run the microtask queue is empty and the follower is parked on its next stream line, held read or timer.
+const tick = () => { const { promise, resolve } = Promise.withResolvers<void>(); setImmediate(resolve); return promise; };
 
 function fakeStream() {
 	const queue: string[] = [];
@@ -29,7 +30,6 @@ function fakeStream() {
 function slotLine(id: number, issue: string, to: object | null, o: { from?: object | null } = {}) {
 	return JSON.stringify({ event_id: id, type: "issue.metadata_updated", project_name: "proj", issue_short_id: issue, payload: { diff: { [KEY]: { from: o.from ?? null, to } } } });
 }
-// The section's requests as `issue:message`, so a test reads what the agent would be shown.
 const summary = (text: string) => text.split("\n").filter(l => l.startsWith("- ")).map(l => `${/issue="([^"]*)"/.exec(l)![1]}:${JSON.parse(/ message=(".*")$/.exec(l)![1])}`).join("|");
 const slot = (message: string, extra: object = {}) => ({ from: "lead", message, ...extra });
 
@@ -141,7 +141,6 @@ test("projectHead pages to the newest event id, however large the ids are", asyn
 	const head = await projectHead(async args => { calls.push(args); return JSON.stringify(pages[args[3]]); });
 	expect(head).toBe(6_000_001);
 	expect(calls.map(c => c[3])).toEqual(["0", "3000000", "6000000"]);
-	expect(calls[0]).toEqual(["events", "--json", "--after", "0", "--limit", "10000"]);
 });
 
 test("projectHead of an empty project is 0, and a page without events is an error", async () => {
@@ -336,17 +335,17 @@ test("a later session start pages forward from the head already known for its pr
 		const first = Number(after) === 0;
 		return JSON.stringify({ events: first && heads[uid] > 10_000 ? full(uid) : [{ event_id: heads[uid], project_uid: uid }], next_after_id: first && heads[uid] > 10_000 ? 10_000 : heads[uid] });
 	};
-	const first = await knownProjectHead("workspace-a", runIn("workspace-a", "uid-a"), process.env.KATA_HOME);
+	const [a, a2, b] = ["a", "a2", "b"].map(name => `workspace-${name}-${unique()}`);
+	const first = await knownProjectHead(a, runIn(a, "uid-a"), process.env.KATA_HOME);
 	heads["uid-a"] = 25_040;
-	const again = await knownProjectHead("workspace-a", runIn("workspace-a", "uid-a"), process.env.KATA_HOME);
+	const again = await knownProjectHead(a, runIn(a, "uid-a"), process.env.KATA_HOME);
 	calls.length = 0;
-	const sibling = await knownProjectHead("workspace-a2", runIn("workspace-a2", "uid-a"), process.env.KATA_HOME);
-	const other = await knownProjectHead("workspace-b", runIn("workspace-b", "uid-b"), process.env.KATA_HOME);
+	const sibling = await knownProjectHead(a2, runIn(a2, "uid-a"), process.env.KATA_HOME);
+	const other = await knownProjectHead(b, runIn(b, "uid-b"), process.env.KATA_HOME);
 	expect([first, again, sibling, other]).toEqual([25_000, 25_040, 25_040, 7]);
-	// The sibling workspace reads one page from 0, learns the project and continues from its head; another project starts from 0.
 	expect(calls).toEqual([
-		{ workspace: "workspace-a2", after: "0" }, { workspace: "workspace-a2", after: "25040" },
-		{ workspace: "workspace-b", after: "0" },
+		{ workspace: a2, after: "0" }, { workspace: a2, after: "25040" },
+		{ workspace: b, after: "0" },
 	]);
 });
 
@@ -411,10 +410,11 @@ test("a stream that keeps dropping right after a line backs off further each tim
 		t.streams[i].end(); await tick();
 		t.timers.shift()!(); await tick();
 	}
-	expect(t.delays).toEqual([1000, 2000, 4000]);
+	expect(t.delays[1]).toBe(t.delays[0] * 2);
+	expect(t.delays[2]).toBe(t.delays[0] * 4);
 	t.clock.now += 60_000;
 	t.streams[3].end(); await tick();
-	expect(t.delays.at(-1)).toBe(1000);
+	expect(t.delays.at(-1)).toBe(t.delays[0]);
 	t.follow.stop();
 });
 

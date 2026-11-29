@@ -1,5 +1,5 @@
 import type { EngineInterface } from "claude-code";
-import { refGuardOff } from "../core/kata-cli";
+import { coreSetting, CORE_ENV, optionSetting, switchValue, trimmed, type CoreEnvName } from "../core/platform";
 
 // The host's name: the core's namespace (what it writes to Kata and to the saved entries) and the agent a close's transcript is for.
 export const NAMESPACE = "claude";
@@ -12,23 +12,26 @@ export async function readEnv($: EngineInterface): Promise<Map<string, string>> 
 	const note = (name: string, value: string | undefined) => {
 		if (value !== undefined && value !== "") found.set(name, value);
 	};
-	// An empty close switch is kept: Kata reads it as "let the config decide", which the plugin must pass through.
-	const keepEmpty = (name: string, value: string | undefined) => {
-		if (value !== undefined) found.set(name, value);
+	const core: Record<CoreEnvName, string | undefined> = {
+		KATA_REF: await $.env.get("KATA_REF"),
+		KATA_TEAMMATE: await $.env.get("KATA_TEAMMATE"),
+		KATA_AUTHOR: await $.env.get("KATA_AUTHOR"),
+		USER: await $.env.get("USER"),
+		KATA_DEFAULT_PROJECT: await $.env.get("KATA_DEFAULT_PROJECT"),
+		KATA_INBOX_USER: await $.env.get("KATA_INBOX_USER"),
+		KATA_INBOX_POLL_SECONDS: await $.env.get("KATA_INBOX_POLL_SECONDS"),
+		KATA_HOME: await $.env.get("KATA_HOME"),
+		KATA_ATTENTION_HOST: await $.env.get("KATA_ATTENTION_HOST"),
+		KATA_CLOSE_TRANSCRIPT_ENABLED: await $.env.get("KATA_CLOSE_TRANSCRIPT_ENABLED"),
+		KATA_REF_GUARD: await $.env.get("KATA_REF_GUARD"),
+		KATA_CONTRACT_SOURCE: await $.env.get("KATA_CONTRACT_SOURCE")
 	};
-	note("KATA_REF", await $.env.get("KATA_REF"));
-	note("KATA_DEFAULT_PROJECT", await $.env.get("KATA_DEFAULT_PROJECT"));
-	note("KATA_AUTHOR", await $.env.get("KATA_AUTHOR"));
-	note("KATA_TEAMMATE", await $.env.get("KATA_TEAMMATE"));
-	note("KATA_INBOX_USER", await $.env.get("KATA_INBOX_USER"));
-	note("KATA_INBOX_POLL_SECONDS", await $.env.get("KATA_INBOX_POLL_SECONDS"));
-	note("KATA_HOME", await $.env.get("KATA_HOME"));
-	note("KATA_ATTENTION_HOST", await $.env.get("KATA_ATTENTION_HOST"));
-	keepEmpty("KATA_CLOSE_TRANSCRIPT_ENABLED", await $.env.get("KATA_CLOSE_TRANSCRIPT_ENABLED"));
-	note("KATA_REF_GUARD", await $.env.get("KATA_REF_GUARD"));
-	note("KATA_CONTRACT_SOURCE", await $.env.get("KATA_CONTRACT_SOURCE"));
+	for (const name of CORE_ENV) {
+		// An empty close switch is kept: Kata reads it as "let the config decide", which the plugin must pass through.
+		if (name === "KATA_CLOSE_TRANSCRIPT_ENABLED" && core[name] !== undefined) found.set(name, core[name]);
+		else note(name, core[name]);
+	}
 	note("HOME", await $.env.get("HOME"));
-	note("USER", await $.env.get("USER"));
 	note("KATA_CLAUDE_EXECUTABLE", await $.env.get("KATA_CLAUDE_EXECUTABLE"));
 	note("KATA_CLAUDE_DEBUG", await $.env.get("KATA_CLAUDE_DEBUG"));
 	note("KATA_CLAUDE_LIVE_INBOX", await $.env.get("KATA_CLAUDE_LIVE_INBOX"));
@@ -38,26 +41,31 @@ export async function readEnv($: EngineInterface): Promise<Map<string, string>> 
 export interface Settings {
 	executable: string;
 	debugFile?: string;
-	// Add the contract and inbox sections to prompts. Off by default: `kata agent-hook install claude` owns them.
-	contract: boolean;
-	// Follow the session inbox live. Off: the inbox is read once per prompt, as for a subagent.
+	// Whether the plugin adds the contract and inbox sections to prompts (the `contract` option): `kata agent-hook install claude` owns them otherwise.
+	context: boolean;
+	// With the contract and the live inbox both off, Kata's agent hook reads the inbox into each prompt, unfiltered.
+	nativeInbox: boolean;
 	liveInbox: boolean;
-	// Refuse writes and commits that put a Kata ref into the repository. Off: the option or KATA_REF_GUARD is `off` or `0`.
-	refGuard: boolean;
-	// A file whose text replaces Kata's contract; blank leaves KATA_CONTRACT_SOURCE to the core.
-	contractSource?: string;
+	// The core's lookup for its settings (`CORE_SETTINGS`), from the options plugin.json declares (`refGuard`, `contractSource`):
+	// an option wins over the variable (a boolean option only turns the setting off); anything else is left to the core's environment.
+	env(name: string): string | undefined;
 }
 
 export const EXECUTABLE_VARS = ["KATA_CLAUDE_EXECUTABLE"];
 
 export function resolveSettings(options: Record<string, unknown> | undefined, env: Map<string, string>): Settings {
-	const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+	const context = options?.contract === true;
+	const liveInbox = options?.liveInbox !== false && switchValue(env.get("KATA_CLAUDE_LIVE_INBOX")) !== false;
 	return {
-		executable: text(options?.kataExecutable) ?? env.get("KATA_CLAUDE_EXECUTABLE") ?? "kata",
-		debugFile: text(options?.debugFile) ?? env.get("KATA_CLAUDE_DEBUG"),
-		contract: options?.contract === true,
-		liveInbox: options?.liveInbox !== false && env.get("KATA_CLAUDE_LIVE_INBOX") !== "0",
-		refGuard: options?.refGuard !== false && !refGuardOff(env.get("KATA_REF_GUARD")),
-		contractSource: text(options?.contractSource)
+		executable: trimmed(options?.kataExecutable) ?? env.get("KATA_CLAUDE_EXECUTABLE") ?? "kata",
+		debugFile: trimmed(options?.debugFile) ?? env.get("KATA_CLAUDE_DEBUG"),
+		context,
+		nativeInbox: !context && !liveInbox,
+		liveInbox,
+		env: name => {
+			const setting = coreSetting(name);
+			if (!setting) return undefined;
+			return optionSetting(setting, options?.[setting.option]);
+		}
 	};
 }

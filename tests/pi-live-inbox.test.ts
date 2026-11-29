@@ -47,7 +47,7 @@ for (const mode of ["print", "json", "rpc", "opt-out"]) test(`${mode} ${mode ===
   }
 });
 
-for (const value of ["false", "off", " OFF "]) test(`KATA_PI_LIVE_INBOX=${JSON.stringify(value)} keeps per-prompt reads`, async () => {
+for (const value of ["false", "off", " OFF ", "no", " No "]) test(`KATA_PI_LIVE_INBOX=${JSON.stringify(value)} keeps per-prompt reads`, async () => {
   process.env.KATA_PI_LIVE_INBOX = value;
   const app = await open("pi-builder/live-off-values");
   await app.event("before_agent_start", { systemPromptOptions: { sections: {} } });
@@ -56,7 +56,7 @@ for (const value of ["false", "off", " OFF "]) test(`KATA_PI_LIVE_INBOX=${JSON.s
   expect(children()).toHaveLength(0);
 });
 
-for (const value of ["1", "true", "on", " ON "]) test(`KATA_PI_LIVE_INBOX=${JSON.stringify(value)} keeps live delivery`, async () => {
+for (const value of ["1", "true", "on", " ON ", "yes"]) test(`KATA_PI_LIVE_INBOX=${JSON.stringify(value)} keeps live delivery`, async () => {
   process.env.KATA_PI_LIVE_INBOX = value;
   await open(`pi-builder/live-on-${value.trim()}`);
   expect(await until(() => children().length === 1)).toBe(true);
@@ -79,7 +79,7 @@ test("a child that cannot reach its parent workspace falls back to a main sessio
   expect(failed).toBe(true);
   const ref = await issue("Fallback child delivery");
   await kata(["notify", ref, "--to", address, "--message", "for the lead only", "--json"]);
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  await settle();
   expect(children()).toHaveLength(0);
   expect(app.messages).toEqual([]);
 });

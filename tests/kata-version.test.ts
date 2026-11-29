@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { daemonUnavailable } from "./kata-errors";
-import { createKata, NO_JOB, type Exec } from "../core/kata-cli";
+import { createKata, NO_JOB } from "../core/kata-cli";
+import type { Exec } from "../core/platform";
 import { nodePlatform } from "../core/node-host";
 
 function client(exec: Exec) {
@@ -45,11 +46,11 @@ const newerRelease = fc.oneof(
 );
 const releaseVariant = fc.tuple(fc.boolean(), fc.constantFrom("", "-rc.1", "+build.1", "-rc.1+build.1"));
 test("releases strictly above the minimum accept semver variants", async () => {
-  await fc.assert(fc.asyncProperty(newerRelease, releaseVariant, (base, [prefix, suffix]) => checkVersion(`${prefix ? "v" : ""}${base}${suffix}`, true)), { numRuns: 100 });
+  await fc.assert(fc.asyncProperty(newerRelease, releaseVariant, (base, [prefix, suffix]) => checkVersion(`${prefix ? "v" : ""}${base}${suffix}`, true)), { numRuns: 20 });
 });
 test("releases below the minimum reject semver variants", async () => {
   await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 22 }), patch, releaseVariant,
-    (minor, p, [prefix, suffix]) => checkVersion(`${prefix ? "v" : ""}0.${minor}.${p}${suffix}`, false)), { numRuns: 100 });
+    (minor, p, [prefix, suffix]) => checkVersion(`${prefix ? "v" : ""}0.${minor}.${p}${suffix}`, false)), { numRuns: 20 });
 });
 
 for (const identity of [

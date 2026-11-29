@@ -1,4 +1,4 @@
-import type { SavedEntry } from "./kata-core";
+import type { SavedEntry } from "./host-types";
 
 // `ctx.storage` is one key-value store per plugin id, shared by every location and kept across server restarts, so every
 // key is `session/<sessionID>/<part>`. This file names the parts and is the only one that reads or writes them.
@@ -9,7 +9,6 @@ export interface SessionStorage {
 	// `entries`: what the core of a lead of this location saved. A lead resumes from it, never from scratch, and only in its own folder.
 	entries(leadID: string): Promise<SavedEntry[] | undefined>;
 	saveEntries(leadID: string, entries: SavedEntry[]): Promise<void>;
-	// The leads of this location that have saved entries.
 	leads(): Promise<{ id: string; entries: SavedEntry[] }[]>;
 	// `accepted`: the contents of the last todowrite list Kata accepted from the session (a lead, or a delegate planning under its issue).
 	accepted(sessionID: string): Promise<string[]>;
@@ -18,14 +17,12 @@ export interface SessionStorage {
 	// Cleared when the session is seen alive again.
 	ended(leadID: string): Promise<boolean>;
 	setEnded(leadID: string, ended: boolean): Promise<void>;
-	// Forgets every part of the session.
 	clear(sessionID: string): Promise<void>;
 }
 
 const PREFIX = "session/";
 type Part = "entries" | "accepted" | "ended";
 type Row = { key: string; value: unknown };
-// The part of OpenCode's `ctx.storage` used here.
 interface KeyValue {
 	get(key: string): Promise<unknown>;
 	set(key: string, value: unknown): Promise<void>;
@@ -35,7 +32,6 @@ interface KeyValue {
 
 export function sessionStorage(storage: KeyValue, directory: string): SessionStorage {
 	const key = (sessionID: string, part: Part) => `${PREFIX}${sessionID}/${part}`;
-	// The entries of a saved lead, when they are this location's.
 	const here = (value: unknown) => {
 		const saved = value as Partial<SavedLead> | undefined;
 		return saved?.directory === directory && Array.isArray(saved.entries) ? saved.entries : undefined;

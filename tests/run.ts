@@ -1,7 +1,8 @@
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { assertIsolated, assertUnchanged, SCRUBBED_ENV, snapshot } from "./isolation";
+import { assertIsolated, assertUnchanged, ROOT_MARKER, ROOT_PREFIX, snapshot } from "./isolation";
+import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 
 // The adapter suites load the vendored copies in plugins/*, not core/: refuse to test a stale copy.
 if (Bun.spawnSync([process.execPath, "scripts/vendor-core.ts", "--check"], { stdout: "ignore", stderr: "inherit" }).exitCode !== 0) process.exit(1);
@@ -11,10 +12,9 @@ if (!binary || !path.isAbsolute(binary)) {
   process.exit(1);
 }
 
-const MARKER = ".omp-kata-test", ROOT_PREFIX = "omp-kata-tests-";
 const root = mkdtempSync(path.join(os.tmpdir(), ROOT_PREFIX));
 // The runner's pid tells a later run whether this root's runner is still alive.
-writeFileSync(path.join(root, MARKER), `throwaway\npid=${process.pid}\n`);
+writeFileSync(path.join(root, ROOT_MARKER), `throwaway\npid=${process.pid}\n`);
 const env: NodeJS.ProcessEnv & { KATA_TEST_ROOT: string; KATA_HOME: string } = { ...process.env, KATA_TEST_ROOT: root, KATA_HOME: path.join(root, "home") };
 mkdirSync(env.KATA_HOME);
 // Every `kata` a test or the plugin under test runs from PATH is the binary under test, whatever `kata` the caller's PATH has.
@@ -55,12 +55,11 @@ async function stopDaemons(dir: string): Promise<number> {
 // markers carried a pid counts once the root is an hour old, so a run of an older checkout is left alone.
 function abandoned(dir: string): boolean {
   try {
-    const pid = /^pid=(\d+)$/m.exec(readFileSync(path.join(dir, MARKER), "utf8"))?.[1];
+    const pid = /^pid=(\d+)$/m.exec(readFileSync(path.join(dir, ROOT_MARKER), "utf8"))?.[1];
     return pid ? !alive(Number(pid)) : Date.now() - statSync(dir).mtimeMs > 3_600_000;
   } catch { return false; }
 }
 
-// A finished run's root is removed: a passing one at its end, a killed or failed one by the next run, once its daemons are stopped.
 let stale = 0;
 for (const entry of readdirSync(os.tmpdir(), { withFileTypes: true })) {
   const dir = path.join(os.tmpdir(), entry.name);
@@ -142,7 +141,6 @@ try {
   // A slow file that was renamed would otherwise drop out of the order silently and change which CI job runs which file.
   const gone = SLOW_FIRST.filter(file => !allTests.includes(file));
   if (gone.length) throw new Error(`SLOW_FIRST in tests/run.ts names test files that do not exist: ${gone.join(", ")}.`);
-  // A shard applies to runs of every file; named files, `changed` and `revisions` ignore it.
   const slice = (k: number) => Math.floor(k / SHARDS) % 2 === 0 ? k % SHARDS : SHARDS - 1 - (k % SHARDS);
   const shardTests = slowFirst(allTests).filter((_, k) => slice(k) === SHARD - 1);
   if (SHARDS > 1) console.log(`Shard ${SHARD}/${SHARDS}: ${shardTests.length} of ${allTests.length} test files.`);
@@ -151,11 +149,10 @@ try {
   // (staged, unstaged, untracked, or since ref). It misses files read from disk and a changed Kata binary.
   const changed = args[0] === "changed" ? [args[1] ? `--changed=${args[1]}` : "--changed"] : [];
   const revisions = [process.execPath, "tests/revision-conformance.ts"];
-  // Every test file, as the pool or (KATA_TEST_JOBS=1) as one streaming process; anything narrower is one process.
-  const everything = args[0] === "all" || (!args.length && !changed.length);
+  const everything = !args.length || args[0] === "all";
   const suites: (() => Promise<number>)[] = args[0] === "revisions" ? [() => runOne(revisions)]
     : everything && JOBS > 1 ? [() => runPool(shardTests, bunTest)]
-    : [() => runOne([...bunTest, ...changed, ...(changed.length ? allTests : !args.length || args[0] === "all" ? shardTests : args)])];
+    : [() => runOne([...bunTest, ...changed, ...(changed.length ? allTests : everything ? shardTests : args)])];
   if (args[0] === "all" && SHARD === SHARDS) suites.push(() => runOne(revisions));
   for (const suite of suites) {
     const code = await suite();

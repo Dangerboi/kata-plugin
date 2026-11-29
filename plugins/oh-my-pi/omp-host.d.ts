@@ -1,4 +1,4 @@
-// The slice of omp's settings registry this plugin reads. The module exists only inside omp, so the typecheck needs this declaration.
+// The slices of omp's modules this plugin reads. They exist only inside omp, so the typecheck needs these declarations.
 declare module "@oh-my-pi/pi-coding-agent/config/registry" {
 	export interface Setting {
 		get(scope: unknown): string;

@@ -9,28 +9,32 @@ import { isMainThread } from "node:worker_threads";
 // @ts-expect-error
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 import { SCENARIOS, type Prompt, type Request } from "./smoke-omp-scenarios";
-import { linesIn } from "./smoke-lib";
-import { pickTurn, registerSmokeProvider } from "./smoke-provider";
+import { linesIn, SMOKE_ENV } from "./smoke-records";
+import { MODEL, PROVIDER, pickTurn, registerSmokeProvider } from "./smoke-provider";
+
+type Sink = "record" | "prompts" | "tools";
+const fileOf = (key: Sink) => process.env[SMOKE_ENV[key]];
+const record = (key: Sink, value: unknown) => { const file = fileOf(key); if (file) appendFileSync(file, JSON.stringify(value) + "\n"); };
 
 const textOf = (message: any): string => typeof message.content === "string" ? message.content
 	: (message.content ?? []).map((part: any) => part.text ?? (part.type === "toolCall" ? JSON.stringify(part.arguments) : "")).join("\n");
 
 export default function (pi: any) {
-	const scenario = SCENARIOS.find(s => s.name === process.env.KATA_SMOKE_SCENARIO);
-	if (!scenario) throw new Error(`Unknown KATA_SMOKE_SCENARIO ${process.env.KATA_SMOKE_SCENARIO}`);
+	const scenario = SCENARIOS.find(s => s.name === process.env[SMOKE_ENV.scenario]);
+	if (!scenario) throw new Error(`Unknown ${SMOKE_ENV.scenario} ${process.env[SMOKE_ENV.scenario]}`);
 	// Loaded after the plugin, so this sees the system prompt with the plugin's sections.
 	pi.on("before_agent_start", (event: any, ctx: any) => {
-		if (process.env.KATA_SMOKE_PROMPTS) appendFileSync(process.env.KATA_SMOKE_PROMPTS, JSON.stringify({ agent: ctx?.agent?.id ?? "", system: [event.systemPrompt].flat().filter(Boolean).join("\n"), mainThread: isMainThread }) + "\n");
+		record("prompts", { agent: ctx?.agent?.id ?? "", system: [event.systemPrompt].flat().filter(Boolean).join("\n"), mainThread: isMainThread });
 	});
 	pi.on("tool_result", (event: any, ctx: any) => {
-		if (process.env.KATA_SMOKE_TOOLS) appendFileSync(process.env.KATA_SMOKE_TOOLS, JSON.stringify({ agent: ctx?.agent?.id ?? "", tool: event.toolName, op: event.toolName === "todo" ? event.input?.op : undefined, isError: !!event.isError, mainThread: isMainThread }) + "\n");
+		record("tools", { agent: ctx?.agent?.id ?? "", tool: event.toolName, op: event.toolName === "todo" ? event.input?.op : undefined, isError: !!event.isError, mainThread: isMainThread });
 	});
 	registerSmokeProvider(pi, AssistantMessageEventStream, (context: any) => {
 		const messages: { role: string; text: string }[] = (context.messages ?? []).map((m: { role: string }) => ({ role: m.role, text: textOf(m) }));
 		const system = [context.systemPrompt].flat().filter(Boolean).join("\n");
 		const { agent, blocks } = pickTurn(scenario.scripts, messages);
 		const request: Request = { agent, system, users: messages.filter(m => m.role === "user").map(m => m.text), roles: messages.map(m => m.role), messages, results: messages.filter(m => m.role === "toolResult").map(m => m.text) };
-		if (process.env.KATA_SMOKE_RECORD) appendFileSync(process.env.KATA_SMOKE_RECORD, JSON.stringify(request) + "\n");
-		return blocks({ texts: messages.map(m => m.text), system, prompts: () => linesIn<Prompt>(process.env.KATA_SMOKE_PROMPTS) });
-	});
+		record("record", request);
+		return blocks({ texts: messages.map(m => m.text), system, prompts: () => linesIn<Prompt>(fileOf("prompts")) });
+	}, PROVIDER, MODEL);
 }

@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { piFixture } from "./pi-fixture";
 
-// Closes driven through pi's own todo tool: a ticket-only plan, an explicit parent whose close Kata rejects, and wontfix floors.
-// omp no longer has a todo tool of its own, so these ran against it before and now run here.
+// Closes driven through pi's todo tool: a ticket-only plan, an explicit parent whose close Kata rejects, and wontfix floors.
 const { issue, show, host, unique, evidence, message } = piFixture();
 
 test("a plan of only ticket items reports an id-shaped task that names no issue as a Kata error, as a plan with a parent does", async () => {
@@ -25,11 +24,12 @@ test("an explicit parent is never auto-closed and a close Kata rejects leaves th
   expect((await show(ref)).issue.status).toBe("open");
 });
 
-test("wontfix floors and the /todo done command pass real Kata guards", async () => {
+test("a drop closes wontfix and the /todo done command closes done, each through real Kata guards", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
   const ref = await app.init(["x", "y", "z"]);
   expect((await app.call({ op: "drop", task: "x", message: "no" })).isError).toBeUndefined();
   await app.command("done");
   await app.command("done");
-  expect((await show(ref)).children.every((c: any) => c.status === "closed")).toBe(true);
+  const reasons = Object.fromEntries((await show(ref)).children.map((c: any) => [c.title, c.closed_reason]));
+  expect(reasons).toEqual({ x: "wontfix", y: "done", z: "done" });
 });

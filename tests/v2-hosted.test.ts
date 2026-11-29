@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { eventually } from "./kata-fixture";
 import { v2Fixture } from "./v2-fixture";
+import { LIMITS } from "../core/limits";
 
 // The omp adapter against a real Kata: hosted parents and delegate mirroring through omp's native todo, the contract hook and the inbox section.
 const { scratch, cwd, outside, run, kata, show, issue, host, message } = v2Fixture();
@@ -12,14 +13,13 @@ const assignedChild = async (parent: string, id: string) => {
   return (await show(parent)).children.find((c: any) => c.metadata?.["omp.subagent_id"] === id);
 };
 
-// A hosted parent comes from KATA_REF, a stored binding or `/todo ref`; the todo calls themselves are omp's native ones.
 // Hosted reads routinely take longer than the old one-second process deadline.
 test("hosted show lasting over one second still mirrors a native init into the hosted parent", async () => {
   const ref = `v2test#${await issue()}`;
   process.env.KATA_REF = ref;
   const app = host({ before: async (args: string[], opts: any) => {
     if (args[0] !== "show") return;
-    if (opts.timeout < 1100) return { code: 0, killed: true, stdout: "", stderr: "" };
+    if (opts.timeout <= LIMITS.contractReadMs) return { code: 0, killed: true, stdout: "", stderr: "" };
   } });
   await app.event("session_start");
   expect((await app.call({ op: "init", items: ["Slow hosted read"] })).isError).toBeUndefined();

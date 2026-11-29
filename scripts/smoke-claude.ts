@@ -13,7 +13,6 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { ownComment } from "../core/delegates";
 import {
 	cleanEnv,
@@ -22,6 +21,7 @@ import {
 	closeEvidence,
 	closeTranscript,
 	closingTeammate,
+	delegateKeys,
 	eventsOf,
 	kataProject,
 	lastLines,
@@ -32,9 +32,12 @@ import {
 	scratchRoot,
 	teardown,
 	verdict,
+	waitFor,
 	type Check,
 	type Issue
 } from "./smoke-lib";
+
+const CLAUDE = delegateKeys("claude");
 
 const root = path.resolve(import.meta.dirname, "..");
 const model = option("--model") ?? "haiku";
@@ -71,9 +74,9 @@ const prompt = [
 ].join("\n");
 
 function checks(issues: Issue[], exit: { code: number | null; output: string }): Check[] {
-	const parents = issues.filter(i => i.metadata["claude.auto_parent"] === true);
+	const parents = issues.filter(i => i.metadata[CLAUDE.auto] === true);
 	const parent = parents[0];
-	const tasks = issues.filter(i => i !== parent && !i.metadata["claude.mission"]);
+	const tasks = issues.filter(i => i !== parent && !i.metadata[CLAUDE.mission]);
 	const write = tasks.find(i => i.title.includes(WRITE)),
 		verify = tasks.find(i => i.title.includes(VERIFY)),
 		shell = tasks.find(i => i.title.includes(SHELL));
@@ -82,7 +85,7 @@ function checks(issues: Issue[], exit: { code: number | null; output: string }):
 		{ name: "claude exited cleanly", ok: exit.code === 0, detail: `exit ${exit.code}\n${lastLines(exit.output)}` },
 		{
 			name: "one automatic parent was made for the session",
-			ok: parents.length === 1 && parent.metadata["claude.session_id"] === sessionId,
+			ok: parents.length === 1 && parent.metadata[CLAUDE.session] === sessionId,
 			detail: JSON.stringify(parents.map(p => [p.ref, p.metadata]))
 		},
 		{ name: "the plan has its two tasks under the parent", ok: !!write && !!verify, detail: JSON.stringify(issues.map(i => [i.ref, i.title, i.status])) },
@@ -93,7 +96,7 @@ function checks(issues: Issue[], exit: { code: number | null; output: string }):
 		},
 		{
 			name: `"${VERIFY}" was bound to the subagent: its issue carries the lead's session`,
-			ok: verify?.metadata["claude.session_id"] === sessionId,
+			ok: verify?.metadata[CLAUDE.session] === sessionId,
 			detail: JSON.stringify(verify?.metadata)
 		},
 		{
@@ -113,7 +116,7 @@ function checks(issues: Issue[], exit: { code: number | null; output: string }):
 		},
 		{
 			name: `"${VERIFY}" was returned to the lead: no subagent id left on it`,
-			ok: !!verify && verify.metadata["claude.subagent_id"] === undefined,
+			ok: !!verify && verify.metadata[CLAUDE.subagent] === undefined,
 			detail: JSON.stringify(verify?.metadata)
 		},
 		{
@@ -160,12 +163,9 @@ try {
 	];
 	console.log(`\n# claude -p (live, ${model}) in ${work}`);
 	const exit = await runToEnd("claude", args, { env, cwd: work, timeout: TIMEOUT_MS });
-	let issues = await project.issues().catch(() => [] as Issue[]);
+	let issues: Issue[] = [];
 	// The parent closes while the session ends; give a slow Kata a moment before judging.
-	for (let waited = 0; waited < 10_000 && !issues.some(i => i.metadata["claude.auto_parent"] === true && i.status === "closed"); waited += 500) {
-		await sleep(500);
-		issues = await project.issues().catch(() => issues);
-	}
+	await waitFor(async () => (issues = await project.issues()).some(i => i.metadata[CLAUDE.auto] === true && i.status === "closed"), 10_000, 500);
 	await reportChecks(() => checks(issues, exit));
 	if (verdict() !== 0) {
 		console.log("\nStore at the end of the run:");

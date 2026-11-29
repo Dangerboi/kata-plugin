@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { eventually, later } from "./kata-fixture";
 import { siblingThrottle } from "./kata-errors";
 import { piFixture } from "./pi-fixture";
@@ -6,12 +6,10 @@ import { piFixture } from "./pi-fixture";
 // Ownership of a plan task between two pi leads of one actor, through pi's own todo tool and /todo command: refusals for another
 // session's task, takeover, init that leaves held tasks out, bare done, blocked and same-title tasks.
 const { show, closesOf, host, evidence, message, unique } = piFixture();
-afterEach(() => { delete process.env.KATA_REF; });
 
 const held = (parent: string, title: string) => show(parent).then(shown => shown.children.find((c: { title: string }) => c.title === title));
 const said = (lead: { messages: any[] }) => lead.messages.at(-1)[0].content as string;
 const start = async () => { const lead = await host(); await lead.event("session_start", { reason: "startup" }); return lead; };
-// The first lead plans and starts `title`; the next host is a second lead on the same parent.
 async function twoLeads(title: string, ...others: string[]) {
   const a = await start();
   const parent = await a.init([title, ...others]);
@@ -32,7 +30,6 @@ test("start, done, drop and block of a task another pi lead started are refused"
   expect(after.issue.status).toBe("open");
   expect(after.issue.metadata["todo.status"]).toBe("in_progress");
   expect(after.issue.metadata["todo.session"]).toBe(a.sid);
-  // The first lead keeps working its task.
   expect((await a.call({ op: "done", task: "Held pi task", message, evidence })).isError).toBeUndefined();
   expect((await show(ref)).issue.status).toBe("closed");
 });
@@ -132,7 +129,7 @@ test("tasks of one title in two phases are dropped with close messages of their 
   for (const child of children) expect((await a.call({ op: "drop", task: child.qualified_id, message: "covered elsewhere" })).isError).toBeUndefined();
   const messages = (await Promise.all(children.map((c: { qualified_id: string }) => closesOf(c.qualified_id)))).flat().map(event => event.payload.message);
   expect(messages).toHaveLength(2);
-  // With Kata's close throttle on, a close that repeats a sibling's message is refused (duplicate_message).
+  // Kata's close throttle refuses a close whose message repeats a sibling's, so each drop must carry its own.
   expect(new Set(messages).size).toBe(2);
 });
 
@@ -153,7 +150,6 @@ test("a lead's end keeps the hold of a task whose close Kata deferred, and the r
   expect(kept.metadata["todo.session"]).toBe(sid);
   expect(kept.revision).toBe(open.issue.revision);
   throttled = false;
-  // The retry is due when the session resumes: its bind restores the pending close and makes it.
   const resumed = await host({ sid, entries: a.entries });
   await later(async () => {
     await resumed.event("session_start", { reason: "resume" });

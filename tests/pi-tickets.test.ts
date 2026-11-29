@@ -4,8 +4,8 @@ import path from "node:path";
 import { isRead } from "../core/kata-cli";
 import { piFixture } from "./pi-fixture";
 
-// The pi adapter's todo tool against a real Kata, for ticket items and replacement: what omp's native todo no longer has
-// (done with evidence, block, replace, a ticket close held until its open children close) and no other host's test covers.
+// The pi todo tool against a real Kata, for ticket items and replacement: done with evidence, block, replace and a ticket close held until its open children close.
+// The omp tests (v2-tickets, v2-claims) cover the same plan-to-ticket rules, but omp's agent closes a ticket itself; only pi's tool closes it from `done`.
 const { scratch, run, kata, show, issue, unique, host, down, evidence, message, commentsOf, closesOf } = piFixture();
 const start = async (options: { sid?: string; entries?: unknown[]; before?: (args: string[], opts: any) => unknown } = {}) => {
   const app = await host(options);
@@ -67,40 +67,9 @@ test("an umbrella ticket stays open after its outside children close, even acros
   const resumed = await start({ sid: app.sid, entries: copy(app.entries) });
   await resumed.call({ op: "view" }); await resumed.event("session_shutdown", { reason: "quit" });
   expect((await show(umbrella)).issue.status).toBe("open");
+  expect((await show(other)).issue.status).toBe("closed");
   expect(closeCalls(app, umbrella)).toHaveLength(1);
   expect(closeCalls(resumed, umbrella)).toHaveLength(0);
-});
-
-test("a ticket whose open child is named by another plan item closes after that child closes", async () => {
-  const app = await start();
-  const parent = await issue("Parent ticket");
-  const child = await issue("Named child", { parent });
-  await app.call({ op: "init", items: [`pitest#${parent}: finish the parent`, `pitest#${child}: finish the child`] });
-  await app.call({ op: "done", task: `pitest#${parent}: finish the parent`, message, evidence: ["test:parent item evidence"] });
-  expect(await blockingComments(parent)).toHaveLength(1);
-  expect((await blockingComments(parent))[0]).toMatch(/closes once that child is closed/);
-  const last = await app.call({ op: "done", task: `pitest#${child}: finish the child`, message, evidence });
-  expect(last.isError, last.content[0].text).toBeUndefined();
-  expect((await show(child)).issue.status).toBe("closed");
-  const closed = await show(parent);
-  expect(closed.issue.status).toBe("closed");
-  expect(JSON.stringify(closed)).toContain("test:parent item evidence");
-  expect(await blockingComments(parent)).toHaveLength(1);
-});
-
-test("an umbrella ticket whose open child is outside the plan stays open without repeated close attempts or comments", async () => {
-  const app = await start();
-  const umbrella = await issue("Umbrella"), other = await issue("Other ticket");
-  await issue("Outside child", { parent: umbrella });
-  await app.call({ op: "init", items: [`pitest#${umbrella}: finish the umbrella`, `pitest#${other}: unrelated step`] });
-  await app.call({ op: "done", task: `pitest#${umbrella}: finish the umbrella`, message, evidence });
-  await app.call({ op: "done", task: `pitest#${other}: unrelated step`, message, evidence });
-  await app.call({ op: "view" });
-  await app.event("session_shutdown", { reason: "quit" });
-  expect((await show(umbrella)).issue.status).toBe("open");
-  expect((await show(other)).issue.status).toBe("closed");
-  expect(await blockingComments(umbrella)).toHaveLength(1);
-  expect(closeCalls(app, umbrella)).toHaveLength(1);
 });
 
 test("a pending ticket close survives resume and closes once the children close", async () => {

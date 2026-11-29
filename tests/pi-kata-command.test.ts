@@ -21,8 +21,8 @@ test("pi /kata answers through notify, draws nothing and prints the usage for an
 	await app.init(["Pi status task"]);
 	await app.event("before_agent_start", { prompt: "go", systemPromptOptions: { sections: {} } });
 	await app.kata("status");
-	expect(app.notes().at(-1)).toContain("actor      pi-builder");
-	expect(app.notes().at(-1)).toMatch(/refs       pitest#\w+/);
+	expect(app.notes().at(-1)).toMatch(/actor\s+pi-builder/);
+	expect(app.notes().at(-1)).toMatch(/refs\s+pitest#\w+/);
 	await app.kata("inbox");
 	expect(app.notes().at(-1)).toBe("No session inbox: KATA_INBOX_USER is unset");
 	const calls = app.calls.length;
@@ -42,12 +42,15 @@ test("pi under Kata's native adapter says Kata supplies the contract and the inb
 	await app.event("session_start", { reason: "startup" });
 	const ref = await issue("Pi native inbox");
 	await kata(["notify", ref, "--to", address, "--message", "pi-native-ping-3318", "--json"]);
-	await app.kata("status");
-	const rows = Object.fromEntries(app.notes().at(-1)!.split("\n").map(line => [line.slice(0, 11).trim(), line.slice(11)]));
-	expect(rows).toMatchObject({ inbox: `${address} · kata supplies it`, contract: "off — kata agent-hook supplies it", requests: "Kata supplies the inbox, without this plugin's actor filter" });
-	await app.kata("inbox");
-	expect(app.notes().at(-1)).toStartWith(`Kata inbox for "${address}" (this plugin's trusted view; Kata supplies the inbox without that filter)`);
-	expect(app.notes().at(-1)).toContain("pi-native-ping-3318");
-	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
-	await app.event("session_shutdown", { reason: "quit" });
+	try {
+		await app.kata("status");
+		const rows = Object.fromEntries(app.notes().at(-1)!.split("\n").map(line => { const [, label, value] = line.match(/^(\S+)\s+(.*)$/) ?? []; return [label, value]; }));
+		expect(rows).toMatchObject({ inbox: `${address} · kata supplies it`, contract: "off — kata agent-hook supplies it", requests: "Kata supplies the inbox, without this plugin's actor filter" });
+		await app.kata("inbox");
+		expect(app.notes().at(-1)).toStartWith(`Kata inbox for "${address}" (this plugin's trusted view; Kata supplies the inbox without that filter)`);
+		expect(app.notes().at(-1)).toContain("pi-native-ping-3318");
+	} finally {
+		await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+		await app.event("session_shutdown", { reason: "quit" });
+	}
 });

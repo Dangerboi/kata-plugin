@@ -1,5 +1,6 @@
 import type { EngineInterface } from "claude-code";
-import { holdsWork, savedSnapshot, withEntry, type SavedEntry } from "../core/kata-core";
+import { entryLog, keepsSaved } from "../core/host-session";
+import type { SavedEntry } from "../core/host-types";
 import { NAMESPACE } from "./settings";
 
 // `$.store` is one JSON file for every Claude session on the machine, 4 MiB in all, and reading then writing a key is not
@@ -7,7 +8,6 @@ import { NAMESPACE } from "./settings";
 // writes, and ended sessions are pruned at the next start.
 
 type SavedSession = {
-	// The core's latest entry of each type (its snapshot and its parent binding).
 	entries: SavedEntry[];
 	updatedAt: number;
 	// Set when the process ended the session: nothing more runs in it unless it is resumed.
@@ -16,7 +16,6 @@ type SavedSession = {
 
 const PREFIX = "session/";
 const keyOf = (id: string) => `${PREFIX}${id}`;
-// An ended session is kept this long (a resume finishes what it owed); any session untouched this long is dropped.
 const ENDED_KEEP_MS = 7 * 86_400_000;
 const STALE_MS = 30 * 86_400_000;
 // Pruning also keeps the saved sessions together under this many bytes of JSON (counted as UTF-8, as the store holds them), well inside the store's 4 MiB.
@@ -28,54 +27,33 @@ export async function loadSession($: EngineInterface, id: string): Promise<Saved
 	return value && Array.isArray(value.entries) ? (value as SavedSession) : undefined;
 }
 
-// `debug` gets the errors of a write: a record that was not saved must not fail the call that changed it. `saved`: the
-// session's record when it has one; `seed`: the entries a fork copies from its source when it has none.
+// `debug` gets the errors of a write: a record that was not saved must not fail the call that changed it.
 export function sessionWriter($: EngineInterface, id: string, now: () => Promise<number>, debug: (error: unknown) => void, saved: SavedSession | undefined, seed?: readonly SavedEntry[]) {
-	const record: SavedSession = saved ? structuredClone(saved) : { entries: seed ? structuredClone([...seed]) : [], updatedAt: 0 };
-	let writing: Promise<unknown> = Promise.resolve();
 	// Set by `end`: a write that lands later (a job of the session still queued) leaves the record ended.
-	let endedAt: number | undefined;
-	const flush = () => {
-		const body = structuredClone(record);
-		writing = writing
-			.then(async () => {
-				body.updatedAt = await now();
-				await $.store.set(keyOf(id), body);
-			})
-			.catch(debug);
-		return writing;
-	};
+	let endedAt: number | undefined, deleted = false;
+	const log = entryLog({
+		entries: saved?.entries ?? seed,
+		save: async entries => deleted && !keepsSaved(entries, NAMESPACE, false) ? undefined : $.store.set(keyOf(id), { entries, updatedAt: await now(), ...(endedAt === undefined ? {} : { endedAt }) } satisfies SavedSession),
+		debug,
+	});
 	return {
-		get entries() {
-			return record.entries;
-		},
-		append(customType: string, data: unknown) {
-			record.entries = withEntry(record.entries, customType, data);
-			if (endedAt === undefined) delete record.endedAt;
-			else record.endedAt = endedAt;
-			void flush();
-		},
-		// The session ended. `owed`: the core still owes closes; a plan with open tasks keeps the record too, for a resume.
-		// Else its record goes.
+		...log,
 		async end(owed: boolean) {
-			const at = await now();
-			endedAt = at;
-			if (owed || holdsWork(savedSnapshot(record.entries, NAMESPACE))) {
-				record.endedAt = at;
-				await flush();
-			} else {
-				await writing;
+			endedAt = await now();
+			if (keepsSaved(log.entries, NAMESPACE, owed)) await log.flush();
+			else {
+				// Once deleted, a save of entries that hold nothing must not bring the record back; one that does (a close pended after the end) is still saved.
+				deleted = true;
+				await log.settled();
 				await $.store.delete(keyOf(id));
 			}
 		},
-		settled: () => writing
 	};
 }
 
 // Drops what no later start can use: records past their keep time, then, oldest first, while the store is over budget: ended
 // sessions that owe nothing, then ended ones that owe work. A session that owes work is otherwise kept until it is stale, but
 // a store over its limit fails the current session's saves, which costs more than an old session's debts.
-// The session `except` (the one starting) and sessions that have not ended stay.
 export async function pruneSessions($: EngineInterface, now: number, except?: string): Promise<number> {
 	const rows: { key: string; at: number; ended: boolean; owing: boolean; size: number }[] = [];
 	for (const key of (await $.store.keys()).filter(key => key.startsWith(PREFIX) && key !== keyOf(except ?? ""))) {
@@ -84,7 +62,7 @@ export async function pruneSessions($: EngineInterface, now: number, except?: st
 			rows.push({ key, at: 0, ended: true, owing: false, size: 0 });
 			continue;
 		}
-		const owing = holdsWork(savedSnapshot((record as SavedSession).entries, NAMESPACE));
+		const owing = keepsSaved((record as SavedSession).entries, NAMESPACE, false);
 		const at = record.endedAt ?? record.updatedAt ?? 0;
 		const expired = record.endedAt !== undefined ? now - at > (owing ? STALE_MS : ENDED_KEEP_MS) : now - at > STALE_MS;
 		rows.push({ key, at: expired ? 0 : at, ended: record.endedAt !== undefined, owing, size: encoder.encode(JSON.stringify(record)).length });

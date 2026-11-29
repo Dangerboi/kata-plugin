@@ -1,35 +1,18 @@
 import type { EngineInterface } from "claude-code";
-import { debugTo, waitAtMost, type Platform } from "../core/kata-cli";
+import { debugTo } from "../core/platform";
 import { recordStore } from "../core/delegates";
-import { canonicalPath, createKataCore, type KataCore } from "../core/kata-core";
-import { execOf, platformOf, timersOf, type RunContext, type Session } from "./host";
-import { planUi } from "./plan";
-import { liveInboxOf } from "./inbox";
+import { canonicalPath, createKataCore } from "../core/kata-core";
+import { contextOf, type Entered, type Runtime } from "./context";
+import { execOf, platformOf, type RunContext, type Session } from "./host";
+import { cardQueue } from "./plan";
+import { liveInboxOf } from "./live-inbox";
 import { loadSession, pruneSessions, sessionWriter } from "./saved";
-import { EXECUTABLE_VARS, NAMESPACE, readEnv, resolveSettings, type Settings } from "./settings";
+import { EXECUTABLE_VARS, NAMESPACE, readEnv, resolveSettings } from "./settings";
 
 // One core serves the process's one lead session. A hot reload starts a fresh module (and a fresh `session.start`), so
 // nothing here has to survive one; what must survive a restart is saved per session id (saved.ts).
 
-// How long `session.start` waits for the bind: a resumed session's saved work resumes with it.
 const READY_MS = 5000;
-
-export interface Runtime {
-	core: KataCore;
-	settings: Settings;
-	platform: Platform;
-	debug: (error: unknown) => void;
-	state: { cwd: string };
-	// The context of the latest event. Its session changes at /clear, /resume and /branch, which fire no `session.start`.
-	latest?: RunContext;
-	// The session the core is bound to, set only when the core switches to it (the host's `switched`); the core's own binding
-	// lags `latest` until its switch job has run. Its writer and its delegates' records are the ones the core works with.
-	bound?: Session;
-	// Spawn hooks still running: a subagent's first call can arrive before its spawn hook has recorded its agent id.
-	spawning: Set<Promise<unknown>>;
-	// Whether the lead's loop is working: a live inbox request joins the turn then, and starts one when idle (inbox.ts).
-	busy: boolean;
-}
 
 let options: Record<string, unknown> | undefined;
 let current: Runtime | undefined;
@@ -40,30 +23,9 @@ export const configure = (given: Record<string, unknown> | undefined) => {
 };
 export const runtime = () => current;
 
-// Waits for `promise` at most `ms`: undefined when the time runs out or the promise rejects (the error goes to the debug sink).
-export function waitFor<T>($: EngineInterface, rt: Runtime, promise: Promise<T>, ms: number): Promise<T | undefined> {
-	return waitAtMost(promise, ms, rt.debug, timersOf($));
-}
-
-// The context for a call made on behalf of `session`: an event's own, or the delegate `delegate`'s.
-export function contextOf($: EngineInterface, rt: Runtime, session: Session, delegate?: string): RunContext {
-	return {
-		cwd: rt.state.cwd,
-		held: session,
-		...(delegate ? { agent: { kind: "sub", id: delegate } } : {}),
-		sessionManager: { getSessionId: () => session.id, getBranch: () => session.writer.entries, getHeader: () => session.header },
-		run: (argv, init) => $.process.run(argv, init),
-		ui: planUi($),
-		timers: timersOf($)
-	};
-}
-
 async function create($: EngineInterface): Promise<Runtime> {
 	const env = await readEnv($);
 	const settings = resolveSettings(options, env);
-	// The core reads the switch from its environment, where the option becomes the variable.
-	if (!settings.refGuard) env.set("KATA_REF_GUARD", "off");
-	if (settings.contractSource) env.set("KATA_CONTRACT_SOURCE", settings.contractSource);
 	const state = { cwd: "" };
 	const platform = platformOf($, env, state);
 	const exec = execOf($, env, () => rt.latest);
@@ -75,6 +37,8 @@ async function create($: EngineInterface): Promise<Runtime> {
 		state,
 		spawning: new Set(),
 		busy: false,
+		rewrites: new Map(),
+		cards: cardQueue(),
 		core: createKataCore(
 			{
 				platform,
@@ -97,17 +61,14 @@ async function create($: EngineInterface): Promise<Runtime> {
 				),
 				liveInbox: settings.liveInbox ? liveInboxOf($, () => rt.busy) : undefined
 			},
-			{ namespace: NAMESPACE, executable: settings.executable, executableVars: EXECUTABLE_VARS, debugFile: settings.debugFile, widget: (_line, view) => view }
+			{ env: settings.env, namespace: NAMESPACE, executable: settings.executable, executableVars: EXECUTABLE_VARS, debugFile: settings.debugFile, widget: (_line, view) => view }
 		)
 	};
 	return rt;
 }
 
-export type Entered = { rt: Runtime; ctx: RunContext };
-
-// The runtime for the session `$` belongs to, bound to its plan. The first call creates it; a call that finds another
-// session id (/clear, /resume, /branch) switches the core to it, as omp's session switch does. `fork`: the new session
-// shares the plan of the one it replaces. Calls queue, so parallel hooks bind once.
+// A call that finds another session id (/clear, /resume, /branch, which fire no `session.start`) switches the core to it, as
+// omp's session switch does. `fork`: the new session shares the plan of the one it replaces. Calls queue, so parallel hooks bind once.
 export function enter($: EngineInterface, hint: { fork?: boolean } = {}): Promise<Entered> {
 	const run = chain.then(() => attach($, hint));
 	chain = run.catch(() => undefined);

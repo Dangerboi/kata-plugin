@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { assertIsolated, SCRUBBED_ENV } from "./isolation";
+import { assertIsolated } from "./isolation";
+import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 import { recordStore, type DelegateRecord, type DelegateStore } from "../core/delegates";
-import { CLAIM_EXPIRED } from "../core/model";
-import { RETRY_MS } from "../core/settlement";
+import { CLAIM_EXPIRED, parseAssignment } from "../core/model";
+import { LIMITS } from "../core/limits";
 import type { PlanView } from "../core/kata-core";
 
 export function memoryDelegateStore(): DelegateStore & { drop(id: string): void } {
@@ -17,8 +18,8 @@ export function memoryDelegateStore(): DelegateStore & { drop(id: string): void 
 }
 
 const exec = promisify(execFile);
-// One Kata call may take this long, well inside a test's 15 s.
-const EXEC_TIMEOUT = 5000;
+// One Kata call may take this long; the runner's per-test timeout is longer.
+export const EXEC_TIMEOUT = 5000;
 export function isolatedKata(binary: string, env: NodeJS.ProcessEnv, cwd: string) {
   return async (args: string[], workspace = cwd, timeout = EXEC_TIMEOUT, extraEnv: NodeJS.ProcessEnv = {}) => {
     assertIsolated(env);
@@ -61,7 +62,6 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
       after = page.next_after_id;
     }
   }
-  /** Creates an issue and returns its short id. */
   async function issue(title: string, options: { parent?: string; meta?: string[]; owner?: string; project?: string; body?: string; workspace?: string } = {}): Promise<string> {
     const args = ["create", title, "--force-new", "--json"];
     if (options.parent) args.push("--parent", options.parent);
@@ -77,7 +77,6 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
     await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
     await kata(["meta", "set", ref, "work.attention_msg", CLAIM_EXPIRED, "--json"]);
   };
-  /** The claim's expiry (`assignment_expires_on`), or null for an untimed claim. */
   const expiry = async (ref: string) => (await show(ref)).issue.assignment_expires_on ?? null;
   const deleteIssue = (ref: string) => kata(["delete", ref, "--force", "--confirm", `DELETE ${ref}`, "--json"]);
   const commentsOf = async (ref: string): Promise<string[]> => ((await show(ref)).comments ?? []).map((comment: any) => comment.body);
@@ -85,7 +84,6 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
   async function sessionParents(namespace: string, sid: string, label = false): Promise<any[]> {
     return (await kata(["list", "--status", "all", "--meta", `${namespace}.session_id=${sid}`, ...(label ? ["--label", `${namespace}-session`] : []), "--json"])).issues;
   }
-  /** The close events of an issue (a short or a qualified ref), oldest first, with their payloads. */
   async function closesOf(ref: string): Promise<any[]> {
     const shortId = ref.split("#").pop();
     return (await events()).filter(event => event.type === "issue.closed" && event.issue_short_id === shortId);
@@ -93,7 +91,7 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
   return { binary, scratch, cwd, home, env, run, text, kata, show, events, issue, sweptClaim, expiry, deleteIssue, commentsOf, sessionParents, closesOf };
 }
 
-export interface RealKataOptions {
+interface RealKataOptions {
   /** Names the scratch directory. */
   prefix: string;
   author: string;
@@ -221,7 +219,7 @@ export function fakeHost(options: FakeHostOptions) {
  * The omp adapter spawns its own transcript closes itself, outside the fake host's exec, using the
  * process environment and the default executable name. Returns the restore function.
  */
-export function adoptIsolatedKata(binary: string, home: string): () => void {
+function adoptIsolatedKata(binary: string, home: string): () => void {
   assertIsolated({ ...process.env, KATA_HOME: home });
   const bin = path.join(path.dirname(home), "bin");
   mkdirSync(bin, { recursive: true });
@@ -235,11 +233,11 @@ export function adoptIsolatedKata(binary: string, home: string): () => void {
 }
 
 /** What a deferred close tells the model about its retry, as the core words it. */
-export const retryNote = `retry after ${RETRY_MS / 1000} seconds`;
+export const retryNote = `retry after ${LIMITS.retryMs / 1000} seconds`;
 
 /** A retry deadline passes while `fn` runs, without sleeping: a throttled close is due again. */
 export async function later<T>(fn: () => Promise<T>): Promise<T> {
-	setSystemTime(new Date(Date.now() + 2 * RETRY_MS));
+	setSystemTime(new Date(Date.now() + 2 * LIMITS.retryMs));
 	try { return await fn(); } finally { setSystemTime(); }
 }
 
@@ -256,7 +254,6 @@ async function poll<T>(read: () => T | Promise<T>, done: (value: T) => boolean, 
 }
 /** Polls `condition` until it holds or `ms` pass; returns its final value. */
 export const until = (condition: () => boolean, ms = 8000): Promise<boolean> => poll(condition, Boolean, ms);
-/** Stream followers for this fixture workspace. */
 export const inboxChildren = (cwd: string): string[] => Bun.spawnSync(["pgrep", "-f", `events --tail --json --workspace ${cwd}`]).stdout.toString().split("\n").filter(Boolean);
 /**
  * Reads `read()` until it equals `expected` or `ms` pass, then asserts on the last value, so a wrong
@@ -334,16 +331,13 @@ export function holdNext(applies: (args: string[], opts: any) => boolean = () =>
   };
 }
 
-/** A value as one word of a POSIX shell command. */
-export const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
-
 /**
  * What the delegate's prompt holds for it: its issue, its teammate and the close command it is told to run, with the two
  * placeholders (the message and the evidence) still to fill. `close` is undefined when the prompt has no such command.
  */
 export function assignmentOf(system: string) {
-	const ref = /Your Kata issue is (\S+?);/.exec(system)?.[1] ?? "";
-	const teammate = /your teammate is ([a-z0-9._-]+?)\. Keep/.exec(system)?.[1] ?? "";
+	const assignment = parseAssignment(system);
+	if (!assignment) throw new Error(`The prompt holds no Kata assignment: ${system.slice(0, 200)}`);
 	const close = /YOU must then run: (.+?) --message '<[^']*>' --evidence '<[^']*>'/.exec(system)?.[1];
-	return { ref, teammate, close };
+	return { ...assignment, close };
 }

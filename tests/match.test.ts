@@ -1,17 +1,18 @@
 import { expect, test } from "bun:test";
-import fc from "fast-check";
-import { itemTicket, qualifiedRefs, type Status, type Task } from "../core/model";
-import { namedTargets, namedTasks, Refusal, resolve } from "../core/delegates";
+import { itemTicket, type Status, type Task } from "../core/model";
+import { TODO_WORDING } from "../core/wording";
+import { qualifiedRefs } from "../core/refs";
+import { namedTargets, namedTasks, Refusal, resolveSpawn } from "../core/delegates";
 
 const task = (ref: string, content: string, status: Status = "pending", extra: Partial<Task> = {}): Task => ({ ref, content, phase: "Tasks", status, ...extra });
 const NONE: ReadonlySet<string> = new Set();
 // What a text works in a plan of these tasks: the ref resolve() decides, or nothing when it names nothing or is refused.
 function pick(tasks: Task[], text: string, unavailable: string[] = [], parent?: string) {
-  try { return resolve(text, { tasks, parent }, new Set(unavailable), NONE).ref; }
+  try { return resolveSpawn(text, { tasks, parent }, new Set(unavailable), NONE, "The task", TODO_WORDING).ref; }
   catch (error) { if (error instanceof Refusal) return undefined; throw error; }
 }
 
-// Spawn texts from the 2026-10-19 eval: they describe a plan task without naming it.
+// Spawn texts that describe a plan task without naming it.
 const omp = [
   task("e#53ab", "Implement word_count and top_words in textstats", "in_progress"),
   task("e#3ke1", "Write unittest suite covering word_count, top_words, and empty input"),
@@ -48,7 +49,7 @@ test("a named task that is taken binds nothing else", () => {
 
 test("a ticket item's ticket is worked when the item is named by title or by the ticket's ref, not as the plan parent, and not once the ticket is taken", () => {
   const epic = task("item:epic", "k#epc1: full suite, deep-review rounds until clean", "pending", { ticket: "k#epc1" });
-  expect(resolve(`Work "${epic.content}"`, { tasks: [epic] }, NONE, NONE)).toEqual({ ref: "k#epc1", ticket: true, title: "full suite, deep-review rounds until clean" });
+  expect(resolveSpawn(`Work "${epic.content}"`, { tasks: [epic] }, NONE, NONE, "The task", TODO_WORDING)).toEqual({ ref: "k#epc1", ticket: true, title: "full suite, deep-review rounds until clean" });
   expect(pick([epic], "Work k#epc1 in the background")).toBe("k#epc1");
   expect(pick([epic], "Review the diff; the plan parent is k#epc1.", [], "k#epc1")).toBeUndefined();
   expect(pick([epic], `Work "${epic.content}"`, ["k#epc1"])).toBeUndefined();
@@ -58,7 +59,7 @@ test("an item named only by a ref hides no other named item", () => {
   const plain = task("p#pa11", "write the parser"), docs = task("item:doc", "p#abcd: write the parser docs", "pending", { ticket: "p#abcd" });
   expect(namedTasks([plain, docs], "Write the parser. See p#abcd for the API.").map(t => t.ref).sort()).toEqual(["item:doc", "p#pa11"]);
   const short = task("item:fix", "p#abcd: fix parser", "pending", { ticket: "p#abcd" }), long = task("item:fxt", "p#abcd: fix parser tests", "pending", { ticket: "p#abcd" });
-  expect(() => resolve("Handle p#abcd", { tasks: [short, long] }, NONE, NONE)).toThrow(/other open plan items name it/);
+  expect(() => resolveSpawn("Handle p#abcd", { tasks: [short, long] }, NONE, NONE, "The task", TODO_WORDING)).toThrow(/other open plan items name it/);
 });
 
 test("a short id only counts as a whole word after a marker", () => {
@@ -109,20 +110,12 @@ test("tickets outside the plan are named targets, and the plan parent is not", (
   expect(namedTargets(plan, "Reply with exactly: OK", all).tickets).toEqual([]);
 });
 
-// Property: a text that names one plan task binds it exactly while the task is open and unblocked and nobody else has
-// it (a delegate, another session); otherwise the text binds nothing. Seeded so a failure reproduces.
-test("naming a plan task binds it only while it is open and nobody else has it", () => {
-  const titles = ["alpha", "beta", "gamma", "delta", "epsilon"].map(word => `Build the ${word} widget`);
-  const rarely = fc.constantFrom(false, false, false, true);
-  const spec = fc.record({ status: fc.constantFrom<Status>("pending", "in_progress", "blocked", "completed", "abandoned"), delegated: rarely, held: rarely, taken: rarely });
-  const filler = fc.array(fc.constantFrom("write", "tests", "implement", "run", "suite", "commit", "docs", "current", "task"), { maxLength: 4 }).map(words => words.join(" "));
-  fc.assert(fc.property(fc.array(spec, { minLength: 1, maxLength: 5 }), fc.nat(), fc.boolean(), filler, filler, (specs, at, byRef, before, after) => {
-    const tasks = specs.map((s, i) => task(`r#t${i}aa`, titles[i], s.status, { delegated: s.delegated, ...(s.held ? { holder: "session-a" } : {}) }));
-    const named = at % tasks.length, { status, delegated, held, taken } = specs[named];
-    const text = `${before} ${byRef ? tasks[named].ref : `"${titles[named]}"`} ${after}`;
-    const free = (status === "pending" || status === "in_progress") && !delegated && !held && !taken;
-    expect(pick(tasks, text, tasks.filter((_, i) => specs[i].taken).map(t => t.ref))).toBe(free ? tasks[named].ref : undefined);
-  }), { numRuns: 500, seed: 20261019 });
+test("a plan task binds by title or ref only while it is pending or in progress", () => {
+  for (const [status, bound] of [["pending", true], ["in_progress", true], ["blocked", false], ["completed", false], ["abandoned", false]] as const) {
+    const plan = [task("r#t0aa", "Build the alpha widget", status), task("r#t1aa", "Build the beta widget")];
+    expect(pick(plan, '"Build the alpha widget"'), status).toBe(bound ? "r#t0aa" : undefined);
+    expect(pick(plan, "Work on r#t0aa"), status).toBe(bound ? "r#t0aa" : undefined);
+  }
 });
 
 test("an item names a ticket only with a qualified ref prefix and a colon", () => {

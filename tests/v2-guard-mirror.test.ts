@@ -3,8 +3,6 @@ import { eventually } from "./kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 import { kataViews } from "./omp-host";
 
-// The omp adapter against a real Kata, on omp's native `todo`: the guard that refuses calls (`tool_call`) and the mirror that follows
-// the list into Kata (the todo backend's `replace`). Edge cases of both, one behaviour per test.
 const { show, issue, host, down, total, commentsOf, sessionParents, closesOf, scratch, kata, message } = v2Fixture();
 
 const { refOf, childRef, issueOf, labelsOf, titles } = kataViews(show);
@@ -42,11 +40,11 @@ test("done passes after the child's close, and Kata keeps that close with its ev
   expect(closes[0].payload.reason).toBe("done");
 });
 
-test("an init that leaves out an open task is refused, naming it", async () => {
+test("an init with no op that leaves out an open task is refused like op init, naming it", async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Write parser", "Write docs"]);
   const before = app.list();
-  const refused = await app.call({ op: "init", items: ["Write parser", "Ship it"] });
+  const refused = await app.call({ list: [{ phase: "Tasks", items: ["Write parser", "Ship it"] }] });
   expect(refused.isError).toBe(true);
   expect(refused.content[0].text).toContain("Write docs");
   expect(refused.content[0].text).toContain("The new list leaves out tasks that are still open in Kata");
@@ -54,14 +52,12 @@ test("an init that leaves out an open task is refused, naming it", async () => {
   expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
 });
 
-test("a dropped task can then be left out of an init, and its child is closed wontfix", async () => {
+test("a dropped task can then be left out of an init", async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Write parser", "Write docs"]);
-  const dropped = await childRef(parent, "Write docs");
   expect((await app.call({ op: "drop", task: "Write docs" })).isError).toBeUndefined();
   const init = await app.call({ op: "init", items: ["Write parser"] });
   expect(init.isError, init.content[0]?.text).toBeUndefined();
-  expect(await issueOf(dropped)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
   expect((await issueOf(await childRef(parent, "Write parser"))).status).toBe("open");
 });
 
@@ -84,40 +80,28 @@ test("a user's /todo edit marking an open task completed labels it needs-review 
   expect((await issueOf(child)).status).toBe("open");
 });
 
-test("native drop closes the task's child wontfix", async () => {
+for (const op of ["drop", "rm"] as const) test(`native ${op} closes the task's child wontfix`, async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Write parser", "Write docs", "Write tests"]);
   const child = await childRef(parent, "Write docs");
-  expect((await app.call({ op: "drop", task: "Write docs" })).isError).toBeUndefined();
+  expect((await app.call({ op, task: "Write docs" })).isError).toBeUndefined();
   expect(await issueOf(child)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
   expect((await issueOf(await childRef(parent, "Write tests"))).status).toBe("open");
 });
 
-test("native rm of a task omp's list held closes its child wontfix", async () => {
+type Binding = "KATA_REF" | "/todo ref";
+const bindings: Binding[] = ["KATA_REF", "/todo ref"];
+async function startUnder(parent: string, binding: Binding) {
+  if (binding === "KATA_REF") process.env.KATA_REF = parent;
   const app = host(); await app.event("session_start");
-  const parent = await app.init(["Write parser", "Write docs", "Write tests"]);
-  const child = await childRef(parent, "Write docs");
-  expect((await app.call({ op: "rm", task: "Write docs" })).isError).toBeUndefined();
-  expect(await issueOf(child)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
-  expect((await issueOf(await childRef(parent, "Write tests"))).status).toBe("open");
-});
+  if (binding === "/todo ref") await app.event("input", { text: `/todo ref ${parent}`, source: "interactive" });
+  return app;
+}
 
-test("a task omp's list never held stays open when the list starts empty under a KATA_REF parent and another task is appended", async () => {
+for (const binding of bindings) test(`a task omp's list never held stays open when the list starts empty under a ${binding} parent and another task is appended`, async () => {
   const parent = refOf(await issue("Explicit parent"));
   const existing = refOf(await planTask("Existing work", parent));
-  process.env.KATA_REF = parent;
-  const app = host(); await app.event("session_start");
-  const appended = await app.call({ op: "append", items: ["Fresh work"] });
-  expect(appended.isError, appended.content[0].text).toBeUndefined();
-  expect((await issueOf(existing)).status).toBe("open");
-  expect(await titles(parent)).toEqual([(await issueOf(existing)).title, "Fresh work"]);
-});
-
-test("a task omp's list never held stays open when the list starts empty under a /todo ref parent and another task is appended", async () => {
-  const parent = refOf(await issue("Explicit parent"));
-  const existing = refOf(await planTask("Existing work", parent));
-  const app = host(); await app.event("session_start");
-  await app.event("input", { text: `/todo ref ${parent}`, source: "interactive" });
+  const app = await startUnder(parent, binding);
   const appended = await app.call({ op: "append", items: ["Fresh work"] });
   expect(appended.isError, appended.content[0].text).toBeUndefined();
   expect((await issueOf(existing)).status).toBe("open");
@@ -245,18 +229,6 @@ test("a mirror while Kata is unreachable does not throw, and the change lands in
   expect(await titles(parent.qualified_id)).toEqual(["Write docs", "Write parser", "Write tests"]);
 });
 
-test("an init with no op that leaves out an open task is refused like op init, and nothing changes", async () => {
-  const app = host(); await app.event("session_start");
-  const parent = await app.init(["Write parser", "Write docs"]);
-  const before = app.list();
-  const refused = await app.call({ list: [{ phase: "Tasks", items: ["Write parser"] }] });
-  expect(refused.isError).toBe(true);
-  expect(refused.content[0].text).toContain("Write docs");
-  expect(refused.content[0].text).toContain("The new list leaves out tasks that are still open in Kata");
-  expect(app.list()).toEqual(before);
-  expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
-});
-
 test("an init with an empty list is refused while tasks are open, and closes nothing", async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Write parser", "Write docs"]);
@@ -321,16 +293,14 @@ test("/todo ref with a bare short id makes that issue the plan parent", async ()
 test("/todo ref while KATA_REF names another issue is refused and the plan stays under KATA_REF", async () => {
   const fixed = refOf(await issue("Fixed parent")), other = refOf(await issue("Other parent"));
   process.env.KATA_REF = fixed;
-  try {
-    const app = host(); await app.event("session_start");
-    await app.event("input", { text: `/todo ref ${other}`, source: "interactive" });
-    expect(app.notices.at(-1)![0]).toContain("KATA_REF is set to");
-    expect(app.notices.at(-1)![0]).toContain("is not used");
-    const init = await app.call({ op: "init", items: ["Fresh one"] });
-    expect(init.isError, init.content[0].text).toBeUndefined();
-    expect(await titles(fixed)).toEqual(["Fresh one"]);
-    expect(await titles(other)).toEqual([]);
-  } finally { delete process.env.KATA_REF; }
+  const app = host(); await app.event("session_start");
+  await app.event("input", { text: `/todo ref ${other}`, source: "interactive" });
+  expect(app.notices.at(-1)![0]).toContain("KATA_REF is set to");
+  expect(app.notices.at(-1)![0]).toContain("is not used");
+  const init = await app.call({ op: "init", items: ["Fresh one"] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  expect(await titles(fixed)).toEqual(["Fresh one"]);
+  expect(await titles(other)).toEqual([]);
 });
 
 test("/todo ref when the plan already has another parent says nothing changed, and the plan keeps its parent", async () => {
@@ -374,31 +344,16 @@ test("/todo takeover with todo.backend native is not handled by the plugin", asy
   expect((await app.event("input", { text: "/todo takeover Write parser", source: "interactive" }))?.handled).toBe(true);
 });
 
-test("an init with no op and only items, sent while omp's list is empty, is refused when it leaves out an open task from /todo ref", async () => {
+for (const binding of bindings) test(`an init with no op and only items, sent while omp's list is empty, is refused when it leaves out an open task from ${binding}`, async () => {
   const parent = refOf(await issue("Explicit parent"));
   const existing = refOf(await planTask("Existing work", parent));
-  const app = host(); await app.event("session_start");
-  await app.event("input", { text: `/todo ref ${parent}`, source: "interactive" });
+  const app = await startUnder(parent, binding);
   const refused = await app.call({ items: ["Fresh one"] });
   expect(refused.isError).toBe(true);
   expect(refused.content[0].text).toContain("leaves out tasks that are open in Kata");
   expect(app.list()).toEqual([]);
   expect((await issueOf(existing)).status).toBe("open");
   expect(await titles(parent)).toEqual([(await issueOf(existing)).title]);
-});
-
-test("an init with no op and only items, sent while omp's list is empty, is refused when it leaves out an open task from KATA_REF", async () => {
-  const parent = refOf(await issue("Fixed parent"));
-  const existing = refOf(await planTask("Existing work", parent));
-  process.env.KATA_REF = parent;
-  try {
-    const app = host(); await app.event("session_start");
-    const refused = await app.call({ items: ["Fresh one"] });
-    expect(refused.isError).toBe(true);
-    expect(refused.content[0].text).toContain("leaves out tasks that are open in Kata");
-    expect(app.list()).toEqual([]);
-    expect((await issueOf(existing)).status).toBe("open");
-  } finally { delete process.env.KATA_REF; }
 });
 
 test("after every task is removed, leaving empty phases, a call with only items and no op is not an init for the guard", async () => {

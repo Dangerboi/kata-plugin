@@ -1,0 +1,180 @@
+// Generated from core/attention.ts; edit there.
+import type { Job, Kata } from "./kata-cli";
+import { LIMITS } from "./limits";
+import { META, sweepMarked, teammateOf, type KataIssue } from "./model";
+import type { OwnerGuard, Platform } from "./platform";
+
+// Session attention: Kata owns its semantics; the harness name only selects payload parsing and the session token. A main
+// session's attention starts when it begins, follows the plan's explicit parent, and ends when the session switches or ends.
+
+// What the core hands the attention of a session that starts: its id, the folder and ref its own start is for (`ref`, set only
+// with an explicit KATA_REF), the host's folder and explicit ref (published to the shell as the host marker), and the plan's parent.
+type AttentionStart = { id: string; cwd: string; ref?: string; hostCwd: string; hostRef?: string; parent?: string };
+export type ParentStart = "started" | "skipped" | "failed";
+
+interface AttentionDeps {
+	// The harness name Kata's `agent-hook attention-native` is told; absent: no attention at all.
+	harness?: string;
+	// Names the launcher this process attends under (`<namespace>-<pid>-<start time>`), the same for every session it serves.
+	namespace: string;
+	executable: string;
+	platform: Pick<Platform, "pid" | "env">;
+	kata: Kata;
+	// Spawns a command that outlives the host's shutdown; absent: the ends run inside the shutdown's bounded work.
+	detached?(file: string, args: string[], options: { cwd: string; env?: Record<string, string>; guard?: OwnerGuard }): void;
+	owned(job: Job, ref: string, cwd: string): Promise<KataIssue>;
+	log(error: unknown): void;
+}
+
+// Refs this session started attention for after it began (a ticket the lead claimed, named with `/todo ref` or marked with
+// `kata meta set ... work.attention ok`, and the explicit parent a fork or resume restored), with the workspace and the attention
+// sessions to end them under: this session's, and every earlier one that may still hold the ref because a start for a restored
+// parent may not have applied. Each stays until the session ends or switches: Kata's end flags a ticket still on `ok`, and does
+// nothing to a closed one.
+type Attended = Map<string, { cwd: string; sessions: Set<string> }>;
+type Session = { id: string; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number> };
+
+const HOST_MARKER = "KATA_ATTENTION_HOST";
+
+export function createAttention(deps: AttentionDeps) {
+	const { harness, kata, platform } = deps;
+	let current: Session | undefined;
+	// The session a switch is replacing while the new one starts: its refs' ends wait behind that start, so a quit in the meantime ends them from here.
+	let departing: Session | undefined;
+	const launcher = `${deps.namespace}-${platform.pid}-${performance.timeOrigin}`;
+	const env = () => ({ KATA_SESSION_ID: launcher });
+	const args = (mode: "start" | "end", id: string, ref: string) =>
+		["agent-hook", "attention-native", harness!, mode, "--session", id, "--host-pid", String(platform.pid), "--ref", ref];
+	const guardOf = (ref: string, cwd: string, issue: KataIssue): OwnerGuard => ({ show: kata.argv(["show", ref], cwd), owner: issue.owner ?? "", teammate: teammateOf(issue) });
+	const hook = (job: Job, mode: "start" | "end", sessionId: string, ref: string, cwd: string) =>
+		kata.run(job, args(mode, sessionId, ref), cwd, { timeout: mode === "start" ? LIMITS.attentionStartHookMs : LIMITS.attentionEndHookMs, env: env() });
+	// A ref's attention start that has not finished: a shutdown leaves its end to the queue, behind that start, and ends every other ref at once.
+	const starting = (session: Session, ref: string, by: 1 | -1) => {
+		const count = (session.starting.get(ref) ?? 0) + by;
+		if (count > 0) session.starting.set(ref, count); else session.starting.delete(ref);
+	};
+	const withdrawMarker = (session: Session) => {
+		if (session.marker && platform.env.get(HOST_MARKER) === session.marker) platform.env.set(HOST_MARKER, undefined);
+	};
+
+	// Starts or ends the session's own ref, and for a start with a host ref publishes the marker omp's bash tool passes on.
+	async function run(job: Job, mode: "start" | "end", session: Session) {
+		const ref = session.ref;
+		if (!ref || !harness) return;
+		try {
+			// The native hook guards revisions, not the actor or teammate.
+			session.guard = guardOf(ref, session.cwd, await deps.owned(job, ref, session.cwd));
+			await hook(job, mode, session.id, ref, session.cwd);
+			if (mode === "start" && session.hostRef) {
+				const route = JSON.parse(await kata.run(job, ["daemon", "locate"], session.hostCwd, { timeout: LIMITS.daemonLocateMs }));
+				const daemon = route.request_base_url || route.address;
+				if (typeof daemon === "string" && daemon) {
+					const identity = JSON.stringify({ ref: session.hostRef.trim(), daemon, cwd: session.hostCwd });
+					platform.env.set(HOST_MARKER, session.marker = JSON.stringify({ pid: platform.pid, identity }));
+				}
+			}
+		} catch (err) {
+			deps.log(err);
+		} finally {
+			if (mode === "end") withdrawMarker(session);
+		}
+	}
+
+	// Kata ends only what the given attention session holds, so no ownership check is needed here. Together, not one by one: omp gives a shutdown handler 2 s.
+	async function endAttended(job: Job, session: Session) {
+		await Promise.all([...session.attended].flatMap(([ref, { cwd, sessions }]) => [...sessions].map(id => hook(job, "end", id, ref, cwd).catch(deps.log))));
+		session.attended.clear();
+	}
+
+	// Spawns the end of every ref whose start has finished, this session's own ref included, and forgets it; a ref still starting is left for the end the queue runs.
+	function detach(session: Session) {
+		const end = (id: string, ref: string, cwd: string, guard?: OwnerGuard) => deps.detached!(deps.executable, kata.argv(args("end", id, ref), cwd), { cwd, env: env(), guard });
+		const ownStarting = !!session.ref && session.starting.has(session.ref);
+		if (session.ref && session.guard && !ownStarting) { end(session.id, session.ref, session.cwd, session.guard); session.guard = undefined; }
+		for (const [ref, held] of session.attended) {
+			if (session.starting.has(ref)) continue;
+			for (const id of held.sessions) end(id, ref, held.cwd);
+			session.attended.delete(ref);
+		}
+		if (!ownStarting) withdrawMarker(session);
+	}
+
+	return {
+		enabled: !!harness,
+
+		// A main session starts: the session it replaces ends, then this one's attention starts. A session already attended does nothing.
+		// `startParent` starts attention for the plan's explicit parent a restored session already has (see `startParent`).
+		async enter(job: Job, next: AttentionStart, startParent: () => Promise<ParentStart>): Promise<void> {
+			const previous = current;
+			if (!harness || previous?.id === next.id) return;
+			if (previous) { departing = previous; await run(job, "end", previous); previous.guard = undefined; }
+			const session: Session = current = { id: next.id, cwd: next.cwd, ref: next.ref, hostCwd: next.hostCwd, hostRef: next.hostRef, attended: new Map(), starting: new Map() };
+			// Both refs this step may start stay marked until its carry-over below is done.
+			const marked = [session.ref, next.parent].filter((ref): ref is string => !!ref);
+			for (const ref of marked) starting(session, ref, 1);
+			await run(job, "start", session);
+			// Refs the previous session holds under this session's own attention session (a switch back after a failed fork start) are this session's again.
+			if (previous) for (const [ref, held] of previous.attended) {
+				if (!held.sessions.delete(next.id)) continue;
+				session.attended.set(ref, { cwd: held.cwd, sessions: new Set([next.id]) });
+				if (!held.sessions.size) previous.attended.delete(ref);
+			}
+			// A parent this session restored (a fork, or a resume of a ticket still `ok`) starts under the new attention session before the previous session's end runs: Kata keeps
+			// the newest attention session, so that end then does nothing to it. When the start may not have applied, an earlier session may still hold the parent:
+			// it is not ended here but carried with every attention session that may hold it, and the next start or the end of this session takes it over.
+			const failed = (await startParent()) === "failed";
+			if (previous && failed && next.parent && previous.attended.has(next.parent)) {
+				const carried = previous.attended.get(next.parent)!;
+				const held = session.attended.get(next.parent);
+				if (held) for (const carriedId of carried.sessions) held.sessions.add(carriedId); else session.attended.set(next.parent, carried);
+				previous.attended.delete(next.parent);
+			}
+			for (const ref of marked) starting(session, ref, -1);
+			if (previous) { await endAttended(job, previous); departing = undefined; }
+		},
+
+		// Starts attention for the plan's explicit parent: "started" once the hook ran; "failed" when the start may not have applied (a failure, including a timeout after Kata wrote ok);
+		// "skipped" when none was wanted or the issue's flag is left alone. Kata's start would reset any `stuck` or `needs-human` to ok, Kata's own session-ended flag included, so those issues
+		// are skipped; `kata meta set <ref> work.attention ok` clears the flag and starts attention. A repeat start with the same attention session changes nothing.
+		async startParent(job: Job, parent: string, cwd: string): Promise<ParentStart> {
+			const session = current;
+			if (!session || !harness) return "skipped";
+			// Counted while it runs: a shutdown leaves this ref's end behind the start.
+			starting(session, parent, 1);
+			try {
+				const issue = await deps.owned(job, parent, cwd);
+				const flag = issue.metadata?.[META.attention];
+				// Kata's start clears its own claim-expiry flag, so that state is no flag to leave alone.
+				if (flag === "stuck" || (flag === "needs-human" && !sweepMarked(issue))) return "skipped";
+				// Recorded first: a start that times out after Kata wrote ok must still be ended.
+				const held = session.attended.get(parent) ?? { cwd, sessions: new Set<string>() };
+				held.sessions.add(session.id); session.attended.set(parent, held);
+				await hook(job, "start", session.id, parent, cwd);
+				return "started";
+			} catch (err) {
+				deps.log(err);
+				return "failed";
+			} finally { starting(session, parent, -1); }
+		},
+
+		// A shutdown's first step, before it enters the queue: the detached ends of every ref whose start finished go at once, so a slow job
+		// queued ahead (a turn end's drain) cannot delay them past the host's shutdown cap. A ref whose start is still running keeps its place:
+		// its end waits behind it, so the marker it publishes is the one that is withdrawn.
+		detachStarted() {
+			if (!deps.detached) return;
+			if (departing) { detach(departing); departing = undefined; }
+			const held = current;
+			if (held) { detach(held); if (!held.starting.size) current = undefined; }
+		},
+
+		// A shutdown's step inside the queue: takes the session (a bind queued ahead may have started attention since) and returns what is
+		// left of its end to run once the plan's work is done. A host that detaches has spawned every end already.
+		release(): (job: Job) => Promise<void> {
+			const session = current;
+			current = undefined;
+			if (!session) return async () => {};
+			if (deps.detached) { detach(session); return async () => {}; }
+			return async job => { await run(job, "end", session); await endAttended(job, session); };
+		},
+	};
+}

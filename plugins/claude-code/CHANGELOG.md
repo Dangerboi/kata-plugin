@@ -62,6 +62,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Plans
 
+- A session's automatic parent whose automatic-parent mark was never written (Kata failed or the session stopped before it landed) is closed from its children's evidence once the work settles, as it already counts as the session's parent when the session starts again; it no longer stays open.
 - `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so the ref is the issue a claim adopts as the plan parent (not `2h`), and a delegate's `kata` call in `Bash` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
 - A `kata claim <ref>` (or `kata meta set <ref> work.attention ok`) the lead runs inside a compound shell command is adopted as the plan parent only when the command's success proves it ran. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
   - A proven claim is at the top level, not right after `||`, in no pipeline, block or background job, and followed only by `&&` up to the last command.
@@ -102,6 +103,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Inbox and attention
 
+- `KATA_CLAUDE_LIVE_INBOX` turns live delivery off when it is `off`, `false` or `no`, as it does for `0`; before, only `0` did.
 - The live inbox shows nothing until its first read of the pending requests succeeds, and it retries a malformed first read until it lands. Thanks to @salmonumbrella ([#112](https://github.com/Dangerboi/kata-plugin/pull/112)).
   - Requests that existed at session start are no longer missed, and an empty or partial inbox is no longer shown first.
 - With the `contract` option on, a failed Kata contract fetch is no longer silent. Thanks to @salmonumbrella ([#107](https://github.com/Dangerboi/kata-plugin/pull/107)).
@@ -118,6 +120,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - The ref guard also reads more `git` messages, so a Kata ref the session works is denied there too. Thanks to @salmonumbrella ([#104](https://github.com/Dangerboi/kata-plugin/pull/104)).
   - It reads `git commit` and `git tag` `--trailer` values, the messages of `git merge`, `git tag` and `git notes add` or `append`, and a heredoc or here-string message read with `-F -`, `-F /dev/stdin` or `--file=/dev/stdin`.
 - The ref guard also checks a `Bash` `git commit` behind `nohup`, `exec`, `timeout`, `env`, `command` or `time`. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
+- The ref guard also checks `MultiEdit` calls.
+- `KATA_REF_GUARD` turns the ref guard off when it is `false` or `no`, as it does for `off` and `0`; before, those two values left the guard on.
+
+#### Display
+
+- A plan band or toast that fails to update now leaves a line in the debug file.
 
 ## [1.2.0] - 2026-11-26
 

@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { teammateOf } from "./model";
-import { transcriptEnv, type ExecResult, type OwnerGuard, type Platform } from "./kata-cli";
+import { TRANSCRIPT_ENV, transcriptEnv, type ExecResult, type OwnerGuard, type Platform } from "./platform";
 
 // The Node implementations of what the core takes from its host. Only adapters that run on Node import this module:
 // the core itself never does.
@@ -38,6 +38,12 @@ export function exportTranscriptSession(agent: string, sessionId: string | undef
 	if (sessionId) Object.assign(process.env, transcriptEnv(nodePlatform.env, agent, sessionId));
 }
 
+// The pair `exportTranscriptSession` put in this process's environment, for the one adapter that reads it back.
+export function exportedTranscript(): { agent: string; id: string } | undefined {
+	const [agent, id] = TRANSCRIPT_ENV.map(name => process.env[name]);
+	return agent && id ? { agent, id } : undefined;
+}
+
 // Runs Kata without a shell, for an adapter whose host cannot put an environment on the call. Like pi.exec, a non-zero exit
 // or any spawn failure other than a missing executable is a result, a timeout or abort reports `killed`, and ENOENT rejects.
 export function execKata(file: string, args: string[], options: { cwd: string; timeout: number; env?: Record<string, string> }): Promise<Required<ExecResult>> {
@@ -63,7 +69,6 @@ try {
 	if (issue.owner === guard.owner && teammateOf(issue) === guard.teammate) execFileSync(file, args, { stdio: "ignore", timeout: 5000 });
 } catch {}`;
 
-// The detached child's command, as `spawn` takes it.
 function spawnArgs(file: string, args: string[], { cwd, env, guard }: { cwd: string; env?: Record<string, string>; guard?: OwnerGuard }): [string, string[], SpawnOptions] {
 	const spawned: SpawnOptions = { cwd, env: { ...process.env, ...env }, detached: true, stdio: "ignore", windowsHide: true };
 	return guard ? [process.execPath, ["-e", GUARDED, file, JSON.stringify(guard), JSON.stringify(args)], { ...spawned, env: { ...spawned.env, BUN_BE_BUN: "1" } }] : [file, args, spawned];

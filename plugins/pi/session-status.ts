@@ -1,10 +1,20 @@
 // Generated from core/session-status.ts; edit there.
-import type { InboxView, SessionView } from "./kata-core";
+import type { InboxCounts } from "./inbox";
+import { messageOf } from "./platform";
 
 // What `/kata status` and `/kata inbox` show the person: plain text from the core's plain data. Nothing here runs Kata.
 
+export type SessionView = {
+	workspace: string; scope: string; outage: string; project?: string;
+	actor?: string; actorError?: string; teammate: string;
+	inbox: { address?: string; none?: "unset" | "personal"; delivery?: "live" | "per prompt" | "failed" | "kata" };
+	refs: string[]; contract: "off" | "not-fetched" | number; contractError?: string; contractSource?: string; counts?: InboxCounts;
+	settings: { executable: string; refGuard: boolean; liveInbox: boolean; debug: boolean; contractSource?: string };
+};
+export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; native?: true };
+
 export const KATA_SUBCOMMANDS = ["status", "inbox"] as const;
-export type KataSubcommand = (typeof KATA_SUBCOMMANDS)[number];
+type KataSubcommand = (typeof KATA_SUBCOMMANDS)[number];
 export const USAGE = `Usage: /kata [${KATA_SUBCOMMANDS.join("|")}]`;
 export const KATA_DESCRIPTION = "Show this session's Kata actor, inbox, refs and contract";
 export const MAIN_ONLY = "/kata answers in the main session only.";
@@ -65,8 +75,7 @@ export function inboxText(result: InboxView): string {
 	return `Kata inbox for ${name} (${result.native ? `this plugin's trusted view; ${native}` : "shown here only; the next prompt is unchanged"})\n${lines}${foreign}`;
 }
 
-/** The part of a core's session `/kata` reads. */
-export type KataStatusSource = {
+type KataStatusSource = {
 	view(ctx: any, opts?: { context?: boolean; nativeInbox?: boolean }): Promise<SessionView>;
 	inbox(ctx: any, opts?: { nativeInbox?: boolean }): Promise<InboxView>;
 };
@@ -80,4 +89,13 @@ export async function kataCommand(session: KataStatusSource, ctx: any, args: str
 	if (!sub) return USAGE;
 	if (sub === "inbox") return inboxText(await session.inbox(ctx, { nativeInbox: opts.nativeInbox }));
 	return statusText(await session.view(ctx, opts));
+}
+
+/** What a host shows for `/kata`: the answer, or the words for why there is none (with the error, for the host's debug log). */
+export async function answerKataCommand(answer: () => Promise<string>): Promise<{ text: string; error?: unknown }> {
+	try {
+		return { text: await answer() };
+	} catch (error) {
+		return { text: `Kata could not answer /kata: ${messageOf(error)}`, error };
+	}
 }

@@ -6,8 +6,6 @@ import { eventually, later } from "./kata-fixture";
 import { siblingThrottle } from "./kata-errors";
 import { v2Fixture } from "./v2-fixture";
 
-// The omp adapter against a real Kata, with omp's native todo: binding task delegations to plan items, untracked delegates and hand-backs.
-// Lead tasks finish through `app.done` (a Kata close, then the native done); a delegate's own list reaches Kata through the delegate mirror.
 const exec = promisify(execFile);
 const { binary, cwd, env, scratch, outside, kata, show, issue, host, down, message, ran, closeSessions, total, commentsOf, sessionParents, closesOf } = v2Fixture();
 const boundTo = async (ref: string, title: string) => (await show(ref)).children.find((c: any) => c.title === title)?.metadata?.["omp.subagent_id"];
@@ -157,8 +155,6 @@ test("queued close survives extension recreation and retries only after its dead
   // Drop asks the mirror to close the still-open task, so the throttle queues a task close with a deadline.
   expect((await app.call({ op: "drop", task: "Durable queued close" })).isError).toBeUndefined();
   const entries = JSON.parse(JSON.stringify(app.entries));
-  const snapshot = entries.filter((entry: any) => entry.data?.retries).at(-1);
-  expect(snapshot?.data.retries.some(([ref]: [string, unknown]) => ref === task)).toBe(true);
   expect((await show(task)).issue.status).toBe("open");
   const resumed = host({ sid: app.sid, entries }); await resumed.event("session_start");
   // The view queues behind the restart's bind and drain, so no close sent before the deadline is missed here.
@@ -362,10 +358,8 @@ test("a delegate whose assignment failed is handed back when it exits, and the a
   await eventually(async () => (await show(ref)).issue.status, "closed");
 });
 
-// A lead assigns one delegate, whose session header names `<name>-delegate`; with close transcripts on, the delegate plans
-// one step and closes it with a shell `kata close`, which the plugin rewrites to carry the delegate's session. The rewritten
-// command runs where the lead's pair is exported, as it does in the lead's process. `midCall` runs once, while the delegate's
-// close event is in flight. Returns the sessions the step's closes recorded.
+// The rewritten close runs where the lead's pair is exported, as it does in the lead's process; `midCall` runs once, while the delegate's
+// close event is in flight.
 async function delegateStepCloseSessions(name: string, midCall?: (delegate: ReturnType<typeof host>) => void) {
   const lead = host({ sid: `${name}-lead`, transcript: true });
   await lead.event("session_start");
@@ -415,6 +409,8 @@ test("adopting an explicit parent retires an empty automatic parent", async () =
   expect(auto).toMatch(/^v2test#/);
   const explicit = await issue(); await kata(["claim", explicit, "--json"]);
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${explicit}` }, isError: false, details: { exitCode: 0 } });
+  // The hook waits only a bounded time for the adoption, so a slow runner finishes it after the event returns.
+  await eventually(async () => (await show(auto)).issue.status, "closed");
   const retired = await show(auto);
   expect(retired.issue.status).toBe("closed");
   expect(retired.issue.closed_reason).toBe("superseded");
@@ -465,7 +461,7 @@ test("a task call that never spawns releases its plan task", async () => {
 async function lateStart(app: ReturnType<typeof host>, ref: string, id: string, expected: string | undefined) {
   app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile: `${scratch}/${id}.jsonl`, parentToolCallId: id, index: 0 });
   await app.call({ op: "view" });
-  await eventually(() => boundTo(ref, "Write sprocket tests"), expected);
+  if (expected !== undefined) await eventually(() => boundTo(ref, "Write sprocket tests"), expected);
   return boundTo(ref, "Write sprocket tests");
 }
 
@@ -519,7 +515,6 @@ test("a later turn of a delegate that closed its plan task reports on that task 
   app.emit("task:subagent:event", assistantText("wake-bound", "The tests also cover empty input."));
   app.emit("task:subagent:lifecycle", { ...lifecycle, status: "completed" });
   await eventually(async () => (await commentsOf(taskRef)).includes("Report from subagent wake-bound (after a follow-up):\n\nThe tests also cover empty input."), true);
-  expect(await commentsOf(taskRef)).toContain("Report from subagent wake-bound (after a follow-up):\n\nThe tests also cover empty input.");
   const children = (await show(ref)).children;
   expect(children.filter((c: any) => c.metadata?.["omp.mission"] === "true")).toEqual([]);
   expect(children.find((c: any) => c.short_id === task.short_id).status).toBe("closed");

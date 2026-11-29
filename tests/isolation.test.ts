@@ -1,11 +1,12 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { TRANSCRIPT_ENV } from "../core/kata-cli";
+import { CORE_ENV, TRANSCRIPT_ENV } from "../core/platform";
 import { cleanEnv } from "../scripts/smoke-lib";
-import { assertIsolated, FIXTURE_ACTORS, FIXTURE_PROJECT, SCRUBBED_ENV, snapshot, assertUnchanged } from "./isolation";
+import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
+import { assertIsolated, FIXTURE_ACTORS, FIXTURE_PROJECT, ROOT_MARKER, snapshot, assertUnchanged } from "./isolation";
 assertIsolated();
 // Scratch directories live under the run's root, which the runner removes.
 const scratch = (prefix: string) => mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, prefix));
@@ -14,12 +15,16 @@ test("isolation rejects defaults, remote routing, unmarked stores and escaped ho
   const root = scratch("omp-kata-guard-");
   const env = { KATA_TEST_ROOT: root, KATA_HOME: path.join(root, "home") };
   mkdirSync(env.KATA_HOME);
-  expect(() => assertIsolated(env)).toThrow();
-  writeFileSync(path.join(root, ".omp-kata-test"), "throwaway\n");
+  expect(() => assertIsolated(env)).toThrow(/marked throwaway test root/);
+  writeFileSync(path.join(root, ROOT_MARKER), "throwaway\n");
   expect(() => assertIsolated(env)).not.toThrow();
-  for (const override of [{ KATA_HOME: path.join(os.homedir(), ".kata") }, { KATA_HOME: root + "-escape" }, { KATA_SERVER: "localhost" }, { KATA_DAEMON: "default" }]) {
-    expect(() => assertIsolated({ ...env, ...override })).toThrow();
-  }
+  const rejected: [Record<string, string>, RegExp][] = [
+    [{ KATA_HOME: path.join(os.homedir(), ".kata") }, /marked throwaway test root/],
+    [{ KATA_HOME: root + "-escape" }, /marked throwaway test root/],
+    [{ KATA_SERVER: "localhost" }, /explicit throwaway KATA_HOME/],
+    [{ KATA_DAEMON: "default" }, /explicit throwaway KATA_HOME/],
+  ];
+  for (const [override, message] of rejected) expect(() => assertIsolated({ ...env, ...override })).toThrow(message);
 });
 
 function fixture() {
@@ -68,13 +73,26 @@ test("semantic canary fails closed on invalid databases and missing schema versi
   finally { f.db.close(); }
 });
 
+// Every test source under tests/ and the plugins' own tests, found by walking the folders.
+function testSources(dir: string): string[] {
+  return readdirSync(dir).flatMap(name => {
+    const file = path.join(dir, name);
+    if (statSync(file).isDirectory()) return name === "node_modules" ? [] : testSources(file);
+    return /\.tsx?$/.test(name) && name !== "isolation.test.ts" ? [file] : [];
+  });
+}
+
 test("every actor and project the test files name literally is in the canary lists", () => {
+  const root = path.resolve(import.meta.dir, "..");
+  const folders = [import.meta.dir, ...readdirSync(path.join(root, "plugins")).map(name => path.join(root, "plugins", name, "tests")).filter(dir => { try { return statSync(dir).isDirectory(); } catch { return false; } })];
   const actors = new Set<string>(), projects = new Set<string>();
-  for (const file of readdirSync(import.meta.dir).filter(name => name.endsWith(".ts") && !name.startsWith("isolation"))) {
-    const source = readFileSync(path.join(import.meta.dir, file), "utf8");
+  for (const file of folders.flatMap(testSources)) {
+    const source = readFileSync(file, "utf8");
     for (const match of source.matchAll(/\bauthor: "([^"]+)"|\bAUTHOR = "([^"]+)"/g)) actors.add(match[1] ?? match[2]);
     for (const match of source.matchAll(/\bproject: "([^"]+)"|\bPROJECT = "([^"]+)"|"--project", "([^"]+)"|"projects", "create", "([^"]+)"/g)) projects.add(match[1] ?? match[2] ?? match[3] ?? match[4]);
   }
+  expect(actors.size).toBeGreaterThan(0);
+  expect(projects.size).toBeGreaterThan(0);
   expect([...actors].filter(actor => !FIXTURE_ACTORS.has(actor))).toEqual([]);
   expect([...projects].filter(project => !FIXTURE_PROJECT.test(project))).toEqual([]);
 });
@@ -83,13 +101,17 @@ test("the scrubbed variables include every transcript variable the core exports"
   for (const name of TRANSCRIPT_ENV) expect(SCRUBBED_ENV).toContain(name);
 });
 
-test("the smoke runners drop the identity and executable variables a developer's shell sets", () => {
-  const names = ["KATA_TEAMMATE", "KATA_INBOX_USER", "KATA_AUTHOR", "KATA_OMP_EXECUTABLE", "KATA_OPENCODE_DEBUG", "KATA_HOME", "KEEP_ME"];
+// USER and KATA_HOME are not scrubbed: the runner and `cleanEnv` set or drop them by name.
+test("the scrubbed variables include every variable the core reads", () => {
+  for (const name of CORE_ENV.filter(name => name !== "USER" && name !== "KATA_HOME")) expect(SCRUBBED_ENV).toContain(name);
+});
+
+test("the smoke runners drop every scrubbed variable and KATA_HOME a developer's shell sets, and keep the rest", () => {
+  const names = [...SCRUBBED_ENV, "KATA_HOME", "KEEP_ME"];
   const saved = names.map(name => [name, process.env[name]] as const);
   try {
     for (const name of names) process.env[name] = "x";
-    const env = cleanEnv();
-    expect(names.filter(name => name in env)).toEqual(["KEEP_ME"]);
+    expect(Object.keys(cleanEnv()).filter(name => names.includes(name))).toEqual(["KEEP_ME"]);
   } finally {
     for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   }

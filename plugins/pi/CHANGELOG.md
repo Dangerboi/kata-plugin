@@ -15,7 +15,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - No effect where Kata's native pi adapter covers the folder.
 - An interactive or RPC main session gets each new inbox request from its own actor as it arrives, even while idle or mid-run, as on omp. Thanks to @salmonumbrella ([#103](https://github.com/Dangerboi/kata-plugin/pull/103)).
   - It is on by default: a request that reaches an idle session starts a turn that can run tools with nobody watching.
-  - Set `KATA_PI_LIVE_INBOX` to `0`, `false` or `off` to turn it off and read the inbox before each prompt instead; `1`, `true` and `on` turn it on. Case and surrounding spaces are ignored, and a value the plugin cannot read leaves it on.
+  - Set `KATA_PI_LIVE_INBOX` to `0`, `false`, `off` or `no` to turn it off and read the inbox before each prompt instead; `1`, `true`, `on` and `yes` turn it on. Case and surrounding spaces are ignored, and a value the plugin cannot read leaves it on.
   - Print and JSON runs (`pi -p`), delegates (child pi processes) and sessions under Kata's native pi adapter still read the inbox before each prompt or leave it to Kata.
   - A child pi process that falls back to main mode, because Kata does not answer from the lead's workspace, reads no inbox at all, also after a session switch.
 - `/kata inbox` shows the trusted inbox as the next prompt would carry it, as a reply only the person sees. Thanks to @salmonumbrella ([#111](https://github.com/Dangerboi/kata-plugin/pull/111)).
@@ -75,6 +75,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Plans
 
+- A session's automatic parent whose automatic-parent mark was never written (Kata failed or the session stopped before it landed) is closed from its children's evidence once the work settles, as it already counts as the session's parent when the session starts again; it no longer stays open.
 - `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so the ref is the issue a claim adopts as the plan parent (not `2h`), and a delegate's `kata` call in `bash` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
 - A `kata claim <ref>` (or `kata meta set <ref> work.attention ok`) the lead runs inside a compound shell command is adopted as the plan parent only when the command's success proves it ran. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
   - A proven claim is at the top level, not right after `||`, in no pipeline, block or background job, and followed only by `&&` up to the last command.
@@ -128,6 +129,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - The ref guard also reads more `git` messages, so a Kata ref the session works is refused there too. Thanks to @salmonumbrella ([#104](https://github.com/Dangerboi/kata-plugin/pull/104)).
   - It reads `git commit` and `git tag` `--trailer` values, the messages of `git merge`, `git tag` and `git notes add` or `append`, and a heredoc or here-string message read with `-F -`, `-F /dev/stdin` or `--file=/dev/stdin`.
 - The ref guard also checks a `bash` `git commit` behind `nohup`, `exec`, `timeout`, `env`, `command` or `time`. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
+- `KATA_REF_GUARD` turns the ref guard off when it is `false` or `no`, as it does for `off` and `0`; before, those two values left the guard on.
 
 ## [1.13.0] - 2026-11-26
 

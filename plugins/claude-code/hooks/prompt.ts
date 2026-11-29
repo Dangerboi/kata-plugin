@@ -1,22 +1,18 @@
 import type { Hook } from "claude-code";
-import { turnEnded } from "./inbox";
-import { tagged, type PromptSections } from "../core/kata-core";
-import { delegateTurn } from "./delegates";
+import { PROMPT_SECTIONS, tagged, type PromptSections } from "../core/kata-core";
 import type { Session } from "./host";
-import { contextOf, enter, runtime } from "./lead";
+import { enter, runtime } from "./lead";
 
-type Section = readonly ["contract" | "inbox" | "todo", string];
+type Section = readonly [(typeof PROMPT_SECTIONS)[number], string];
 
 function unsent(session: Session, sections: PromptSections): Section[] {
-	return (["contract", "inbox", "todo"] as const).flatMap(name => {
+	return PROMPT_SECTIONS.flatMap(name => {
 		const text = sections[name];
 		return text && session.sent[name] !== text ? [[name, text] as const] : [];
 	});
 }
 
-// The user's prompt gets the plan (and, when the option is on, the contract and inbox) as hidden context after it.
-// What a thread was sent is fixed, so a section the model already holds is not repeated; compaction forgets them. A section
-// counts as sent once the prompt that carries it went through: a dropped prompt leaves it for the next.
+// A section counts as sent once the prompt that carries it went through: a dropped prompt leaves it for the next.
 export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 	let session: Session | undefined;
 	let carried: Section[] = [];
@@ -24,7 +20,7 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 		const { rt, ctx } = await enter($);
 		session = ctx.held;
 		if (e.origin.kind === "composer" && !e.isMeta) rt.core.session.input();
-		const { sections } = await rt.core.session.beforePrompt(ctx, { context: rt.settings.contract });
+		const { sections } = await rt.core.session.beforePrompt(ctx, { context: rt.settings.context });
 		carried = unsent(session, sections);
 	} catch (error) {
 		runtime()?.debug(error);
@@ -39,25 +35,6 @@ export const onCompact: Hook<"session.compact"> = async ($, e, next) => {
 	const latest = runtime()?.latest;
 	if (latest) latest.held.sent = {};
 	return next(e);
-};
-
-export const onTurnComplete: Hook<"turn.complete"> = async ($, e, next) => {
-	turnEnded(e);
-	const done = await next(e);
-	if (e.agentId !== undefined) {
-		await delegateTurn($, e);
-		return done;
-	}
-	const rt = runtime();
-	const latest = rt?.latest;
-	if (rt?.bound && latest) {
-		try {
-			await rt.core.session.settle(contextOf($, rt, latest.held), next.signal);
-		} catch (error) {
-			rt.debug(error);
-		}
-	}
-	return done;
 };
 
 // The end-of-turn Stop of a settings hook: open tasks come back as a reminder that keeps the model working. Skipped by Claude

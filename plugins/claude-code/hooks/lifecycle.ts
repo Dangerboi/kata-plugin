@@ -1,15 +1,29 @@
-import type { Hook } from "claude-code";
-import { contextOf, enter, runtime, waitFor } from "./lead";
-import { registerTodoCommand } from "./ui";
+import type { EngineInterface, Hook } from "claude-code";
+import { TODO_COMMANDS } from "../core/kata-core";
+import { KATA_DESCRIPTION, KATA_SUBCOMMANDS } from "../core/session-status";
+import { contextOf, waitFor } from "./context";
+import { enter, runtime } from "./lead";
 
-// Awaited before the first prompt: binds the session's plan (a resumed session's saved work resumes with it) and prunes.
+async function registerCommands($: EngineInterface) {
+	try {
+		await $.command.register({
+			name: "todo",
+			description: "Show or change the Kata plan",
+			argumentHint: `[${TODO_COMMANDS.join("|")}] [task]`
+		});
+		await $.command.register({ name: "kata", description: KATA_DESCRIPTION, argumentHint: `[${KATA_SUBCOMMANDS.join("|")}]` });
+	} catch (error) {
+		runtime()?.debug(error);
+	}
+}
+
 export const onStart: Hook<"session.start"> = async ($, e, next) => {
 	try {
 		await enter($);
 	} catch (error) {
 		runtime()?.debug(error);
 	}
-	await registerTodoCommand($);
+	await registerCommands($);
 	return next(e);
 };
 
@@ -29,7 +43,7 @@ export const onSessionSwitch: Hook<"classic.SessionStart"> = async ($, e, next) 
 const SHUTDOWN_MS = 1200;
 const SAVE_RESERVE_MS = 300;
 
-// A /clear or /resume goes on in the same process: nothing ends here, the core's next switch ends the session it leaves.
+// A /clear or /resume goes on in the same process, so the core's next switch ends the session it leaves.
 export const onEnd: Hook<"session.end"> = async ($, e, next) => {
 	const rt = runtime();
 	if (!rt) return next(e);

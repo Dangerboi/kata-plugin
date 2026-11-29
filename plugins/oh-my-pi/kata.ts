@@ -1,40 +1,24 @@
-// omp-kata: Kata mirrors oh-my-pi's todo list.
-//
-// omp's own `todo` tool, `/todo`, HUD and reminders stay. This extension plugs into them:
-//   - a todo backend (`registerTodoBackend`) that mirrors the whole list into Kata after omp saves it, with every
-//     task a Kata child issue. It works once `todo.backend` is `kata` (/settings → Tools → Todos); with another
-//     backend selected the plugin leaves todos alone and says so once per session;
-//   - a `tool_call` guard that refuses todo calls Kata's rules forbid (a done on a task still open in Kata, an init that
-//     leaves open tasks out, a task another session holds), so the model gets the reason as the tool's error;
-//   - `/todo takeover` and `/todo ref`, intercepted on input; every other `/todo` is omp's;
-//   - the todo rules in the system prompt, cached Kata contracts, guarded main-session attention, and delegate identity.
-//
-// Plan items are children carrying `todo.phase`; other children participate in
-// parent closure. A folder with no Kata project plans in KATA_DEFAULT_PROJECT
-// (labeled with the repo) or in its inferred project, registered on first use.
-// The plan is session-local only while Kata is unreachable, then it replays.
+// omp-kata: the adapter between oh-my-pi's extension API and the Kata core. What it does is described in docs/reference/oh-my-pi.md.
 
-import { BroadcastChannel, isMainThread, threadId } from "node:worker_threads";
 import { closeSync, openSync, readSync } from "node:fs";
-import { createKataCore, NATIVE_TODO_COMMANDS, PROMPT_TAGS, snapshotEntry, tagged, type Known } from "./kata-core";
-import { execKata, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
-import { closeEnv, debugTo, NO_JOB } from "./kata-cli";
-import { delegateCommand, kataCommands as parseKataCommands } from "./shell";
-import { FINAL, isUntracked, Refusal, teammateFor } from "./delegates";
-import { textOf } from "./model";
+import { createKataCore, NATIVE_TODO_COMMANDS, snapshotEntry } from "./kata-core";
+import { execKata, exportedTranscript, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
+import { NO_JOB } from "./kata-cli";
+import { closeEnv, debugTo } from "./platform";
+import { isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
+import { delegateKeys, textOf } from "./model";
+import { sessionIdOf as sessionId } from "./host-types";
 import { loadPluginSettings, resolveSettings } from "./settings";
-import { KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
-import type { DelegateOutcome, DelegateRecord, Delegates, DelegateStore } from "./delegates";
-import type { Setting } from "@oh-my-pi/pi-coding-agent/config/registry";
-
-// What the lead's Delegates takes from an adapter other than the lead itself: a delegate's next use runs in the lead's queue.
-type DelegateEvents = Pick<Delegates, "apply" | "start">;
+import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
+import { selectedBackend, watchBackend } from "./backend-setting";
+import { promptReplay } from "./prompt-replay";
+import * as bus from "./worker-bus";
+import type { DelegateOutcome, DelegateRecord } from "./delegates";
 
 const NAMESPACE = "omp";
 const BACKEND_ID = "kata";
 const EXECUTABLE = process.env.KATA_OMP_EXECUTABLE || "kata";
 const EXECUTABLE_VARS = ["KATA_OMP_EXECUTABLE"];
-export const kataCommands = (command: string) => parseKataCommands(nodePlatform.path, command, EXECUTABLE, EXECUTABLE_VARS);
 
 // How a finished task job or lifecycle status ends its delegate; a status not listed is still running.
 const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "completed", failed: "failed", aborted: "aborted", cancelled: "aborted" };
@@ -44,153 +28,35 @@ const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "complet
 // the end of its background jobs for an async one (`jobs` holds their ids), whose spawns may start after the result.
 type TaskCall = { texts: string[]; jobs?: Set<string> };
 
-// OMP rebinds extension factories in the same module graph, so every instance on a thread shares the delegate records and
-// the lead Delegates that own them. A delegate's session file is the correlation key: agent names alone can collide across simultaneous sessions.
-const recordsBySession = new Map<string, DelegateRecord>();
-const leads = new Map<string, DelegateEvents>();
-// The refs and learned projects each lead session works, read by the ref guard of a delegate on a worker thread (see askRefs).
-const leadRefs = new Map<string, () => Known | undefined>();
-
-// The `todo.backend` setting, found once per module copy (per thread), and one settings listener that only feeds the
-// main session's off-notice through `backendWatchers`. Whether the backend is Kata is read through `setting` against the
-// calling instance's own settings each time, so it stays right when the listener's settings object is gone.
-let setting: Setting | undefined;
-const backendWatchers = new Set<(next: string) => void>();
-// One import shared by concurrent callers; kept once the setting is found, dropped when it is not (yet) available so a later call retries.
-let following: Promise<void> | undefined;
-function followBackend(settings: unknown, debug: (error: unknown) => void): Promise<void> {
-	following ??= (async () => {
-		try {
-			// A static import cannot work: the module resolves only inside omp, and tests mock it after this module loads.
-			const { lookup } = await import("@oh-my-pi/pi-coding-agent/config/registry");
-			const found = lookup("todo.backend");
-			if (!found) { following = undefined; return; }
-			found.listen(settings, (next: string) => { for (const watcher of backendWatchers) watcher(next); });
-			setting = found;
-		} catch (error) { following = undefined; debug(error); }
-	})();
-	return following;
-}
-
-// omp runs a subagent on a worker thread once enough run at once, and loads a separate copy of this module there, so
-// the records and lead Delegates above stay on the main thread. A worker's copy asks the main thread's copy over this
-// channel (omp's event bus does not cross threads) and keeps the answer in its own map, which its store then reads.
-type DelegateWire =
-	| { kind: "nextUse"; req: string; key: string; id: string }
-	| { kind: "record"; req: string; record?: DelegateRecord }
-	| { kind: "refsAsk"; req: string; key: string }
-	| { kind: "refsAnswer"; req: string; known?: Known }
-	| { kind: "ranTool"; key: string; id: string };
-const delegateChannel = new BroadcastChannel("kata-plugin:omp-delegates:1");
-// Never keep omp alive for the channel.
-delegateChannel.unref();
-// How long the main thread waits for a lead's started event that has not arrived yet, and a worker for an answer.
-const RECORD_WAIT_MS = 3000;
-const ANSWER_WAIT_MS = 30_000;
-// A worker's ref guard gives up on the lead's refs after this; the core asks inside its own 2 s bound, and only for a call that adds text.
-const REFS_WAIT_MS = 1000;
-const arrivals = new Map<string, (() => void)[]>();
-function putRecord(record: DelegateRecord) {
-	recordsBySession.set(record.sessionId, record);
-	for (const arrived of arrivals.get(record.sessionId) ?? []) arrived();
-	arrivals.delete(record.sessionId);
-}
-function recordArrival(key: string): Promise<void> {
-	return new Promise(resolve => {
-		const arrived = () => { clearTimeout(timer); resolve(); };
-		// A wait that times out drops only itself; later waits for the same session keep theirs.
-		const timer = setTimeout(() => {
-			const rest = (arrivals.get(key) ?? []).filter(wait => wait !== arrived);
-			if (rest.length) arrivals.set(key, rest); else arrivals.delete(key);
-			resolve();
-		}, RECORD_WAIT_MS);
-		timer.unref?.();
-		arrivals.set(key, [...(arrivals.get(key) ?? []), arrived]);
-	});
-}
-async function answerWorker(message: DelegateWire) {
-	if (message.kind === "record" || message.kind === "refsAnswer") return;
-	if (!recordsBySession.has(message.key)) await recordArrival(message.key);
-	const record = recordsBySession.get(message.key);
-	if (message.kind === "refsAsk") return delegateChannel.postMessage({ kind: "refsAnswer", req: message.req, known: record ? leadRefs.get(record.leadSessionId)?.() : undefined } satisfies DelegateWire);
-	if (record?.id !== message.id) return message.kind === "nextUse" ? delegateChannel.postMessage({ kind: "record", req: message.req } satisfies DelegateWire) : undefined;
-	await leads.get(record.leadSessionId)?.apply({ type: message.kind, id: message.id }, NO_JOB);
-	if (message.kind === "nextUse") delegateChannel.postMessage({ kind: "record", req: message.req, record: recordsBySession.get(message.key) } satisfies DelegateWire);
-}
-let requestCount = 0;
-// A worker's questions by request id, until the main thread answers; a wait that gave up keeps its entry, so a late answer still lands.
-const awaitingAnswer = new Map<string, (record: DelegateRecord | undefined) => void>();
-// The latest question a worker's copy has out per delegate session: a tool call waits for its answer before reading the record.
-const latestQuestion = new Map<string, Promise<void>>();
-// A worker's copy: the lead's queue runs the delegate's next use, and the record it answers with replaces this thread's copy.
-function askMain(key: string, id: string): Promise<void> {
-	const req = `${threadId}:${++requestCount}`;
-	const answered = new Promise<void>(resolve => {
-		const timer = setTimeout(resolve, ANSWER_WAIT_MS);
-		timer.unref?.();
-		awaitingAnswer.set(req, record => {
-			clearTimeout(timer);
-			if (record) recordsBySession.set(key, record); else recordsBySession.delete(key);
-			resolve();
-		});
-		delegateChannel.postMessage({ kind: "nextUse", req, key, id } satisfies DelegateWire);
-	});
-	latestQuestion.set(key, answered);
-	void answered.then(() => { if (latestQuestion.get(key) === answered) latestQuestion.delete(key); });
-	return answered;
-}
-delegateChannel.onmessage = (event: { data: unknown }) => {
-	// Only this module's copies post on this channel.
-	const message = event.data as DelegateWire;
-	if (isMainThread) void answerWorker(message).catch(() => { /* the worker's wait ends on its own */ });
-	else if (message.kind === "record") { awaitingAnswer.get(message.req)?.(message.record); awaitingAnswer.delete(message.req); }
-	else if (message.kind === "refsAnswer") { awaitingRefs.get(message.req)?.(message.known); awaitingRefs.delete(message.req); }
-};
-const awaitingRefs = new Map<string, (known?: Known) => void>();
-// A worker's copy knows only its delegate's own issue; the lead's refs (its plan and its other delegates) and learned projects come from the main thread. Nothing when it does not answer in time.
-function askRefs(key: string): Promise<Known | undefined> {
-	const req = `${threadId}:${++requestCount}`;
-	return new Promise(resolve => {
-		const timer = setTimeout(() => { awaitingRefs.delete(req); resolve(undefined); }, REFS_WAIT_MS);
-		timer.unref?.();
-		awaitingRefs.set(req, known => { clearTimeout(timer); resolve(known); });
-		delegateChannel.postMessage({ kind: "refsAsk", req, key } satisfies DelegateWire);
-	});
-}
+type Kind = "main" | "sub" | "none";
+const kindOf = (ctx: any): Kind => ctx?.agent?.kind === "main" ? "main" : ctx?.agent?.kind === "sub" ? "sub" : "none";
 
 export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) {
 	const debug = debugTo(process.env.KATA_OMP_DEBUG, nodePlatform.appendFile);
-	const main = (ctx: any) => ctx?.agent?.kind === "main";
-	const sessionId = (ctx: any): string | undefined => ctx?.sessionManager?.getSessionId?.();
-	// A delegate's correlation key: its session file, resolved against its cwd.
+	const main = (ctx: any) => kindOf(ctx) === "main";
 	const sessionKeyOf = (ctx: { cwd: string; sessionManager?: { getSessionFile?(): string | undefined } } | undefined): string | undefined => {
 		const file = ctx?.sessionManager?.getSessionFile?.();
 		return file ? sessionKey(file, ctx!.cwd) : undefined;
 	};
 	// The context of the latest event: the lifecycle bus carries none. A sub identity that reaches a main-session handler (omp's advisor) never replaces the main one.
 	let seen: any;
-	const see = (ctx: any) => {
-		if (main(ctx) || !seen || !main(seen)) seen = ctx;
-		// Only a main session shows the off-notice: sub-agent instances never subscribe, so nothing holds their context.
-		if (main(ctx)) backendWatchers.add(offWatcher);
-	};
+	const see = (ctx: any) => { if (main(ctx) || !seen || !main(seen)) seen = ctx; };
 	const leadSession = () => seen && main(seen) ? sessionId(seen) : undefined;
-	const store: DelegateStore = {
-		records: () => [...recordsBySession.values()].filter(record => record.leadSessionId === leadSession()),
-		get: id => store.records().find(record => record.id === id),
-		put: putRecord,
-		of: ctx => {
+	bus.joinBus(debug);
+	const store = recordStore(
+		() => bus.records.of(leadSession()),
+		ctx => {
 			const key = sessionKeyOf(ctx);
-			const record = key ? recordsBySession.get(key) : undefined;
+			const record = key ? bus.records.at(key) : undefined;
 			return record?.id === ctx.agent?.id ? record : undefined;
 		},
-	};
+		bus.records.put,
+	);
 	let resolved = resolveSettings({});
-	const reload = async (ctx: any) => { resolved = resolveSettings(await loadPluginSettings(ctx.cwd)); };
+	const reload = async (ctx: any) => { resolved = resolveSettings(await loadPluginSettings(ctx.cwd, debug)); };
 	const core = createKataCore({
 		platform: nodePlatform,
 		detached: (file, args, opts) => runtime.spawnDetached(file, args, opts, error => debug(`Kata attention skipped: ${String(error)}`)),
-		// omp's timers, contained in the session and cleared at its shutdown.
 		contextTimers: ctx => typeof ctx?.setTimeout === "function" && typeof ctx.clearTimer === "function" ? { setTimer: (fire, ms) => ctx.setTimeout(fire, ms), clearTimer: handle => ctx.clearTimer(handle) } : undefined,
 		// omp's exec spawns with the environment it captured at startup and ignores an env option, so
 		// a close that must carry the transcript identity is spawned here, without a shell or an env program.
@@ -211,14 +77,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		getSessionName: () => pi.getSessionName?.(),
 		isMain: main,
 		delegateStore: store,
-		// Live delivery needs the aside delivery, and no opt-out (tern-kata delivers for the agents it starts).
 		get liveInbox() {
 			if (!resolved.liveInbox || typeof pi.sendUserMessage !== "function") return undefined;
 			return { spawn: spawnEvents, deliver: (text: string) => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }) };
 		},
 	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: process.env.KATA_OMP_DEBUG, attentionHarness: "pi", prefetch: true,
-		native: true });
-	// The task calls of the lead session `callsLead` that are not over yet.
+		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status } });
 	const taskCalls = new Map<string, TaskCall>();
 	let callsLead: string | undefined;
 	const over = (call: string) => { taskCalls.delete(call); core.delegates.release(call); };
@@ -244,7 +108,17 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			void core.delegates.apply({ type: "exited", id: record.id, outcome }, NO_JOB);
 		}
 	}
+	// Every handler runs `enter` first, so `seen`, `leadSession()` and the lead's records are right when it reads them.
 	const enter = async (ctx: any) => { see(ctx); await syncJobs(ctx); };
+	type Handler = (event: any, ctx: any) => unknown;
+	// `skip` drops events nothing needs; `jobs: false` leaves the job sync to a handler that must not wait for it.
+	const on = (name: string, handler: Handler, options: { skip?: (event: any) => boolean; jobs?: false } = {}) => {
+		pi.on(name, async (event: any, ctx: any) => {
+			if (options.skip?.(event)) return;
+			if (options.jobs === false) see(ctx); else await enter(ctx);
+			return handler(event, ctx);
+		});
+	};
 
 	// omp's context and session manager are class instances with private fields: a method only works called on the
 	// original, so the view is a plain object (never Object.create or a spread). The branch and header are captured
@@ -286,13 +160,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		},
 	});
 
-	// Which backend omp has selected is read lazily (see `followBackend`), from this instance's own settings.
 	let noticeFor: string | undefined;
-	async function kataBackend(): Promise<string | undefined> {
-		await followBackend(pi.pi.settings, debug);
-		return setting?.get(pi.pi.settings);
-	}
-	// Once per session, main session only: with another backend selected nothing reaches Kata.
+	const kataBackend = () => selectedBackend(pi.pi.settings, debug);
 	function offNotice(ctx: any, backend: string | undefined) {
 		if (!main(ctx) || backend === undefined || backend === BACKEND_ID) return;
 		const id = sessionId(ctx);
@@ -301,9 +170,11 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		ctx.ui?.notify?.(`Kata is not tracking your todo list: omp's todo backend is "${backend}". Pick Kata under /settings → Tools → Todos → Todo Backend.`, "warning");
 	}
 	function offWatcher(next: string) { if (seen) offNotice(seen, next); }
+	// Only a main session shows the off-notice; sub-agent instances never watch.
+	let unwatch: (() => void) | undefined;
 
 	// /todo is built in and omp reserves its name; intercept the Kata subcommands before its dispatcher. Every other /todo is omp's.
-	pi.on("input", async (event: any, ctx: any) => {
+	on("input", async (event, ctx) => {
 		if (!main(ctx)) return;
 		const text = event.text.trim();
 		const match = /^\/todo\s+(\S+)(?:\s+([\s\S]*))?$/.exec(text);
@@ -320,43 +191,35 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	pi.registerCommand?.("kata", {
 		description: KATA_DESCRIPTION,
 		async handler(args: string, ctx: any) {
+			await enter(ctx);
 			const at = main(ctx) ? ctx : !ctx?.agent && seen && main(seen) ? seen : undefined;
-			try { ctx?.ui?.notify?.(at ? await kataCommand(core.session, at, args) : MAIN_ONLY, "info"); }
-			catch (error) { debug(error); ctx?.ui?.notify?.(`Kata could not answer /kata: ${error instanceof Error ? error.message : String(error)}`, "warning"); }
+			const { text, error } = await answerKataCommand(async () => at ? kataCommand(core.session, at, args) : MAIN_ONLY);
+			if (error !== undefined) debug(error);
+			ctx?.ui?.notify?.(text, error === undefined ? "info" : "warning");
 		},
 	});
 
-	// The Delegates that owns a delegate's record is the lead's, on the main thread; a worker's copy reaches it over the channel.
 	const nextUseOf = (ctx: any): Promise<void> | undefined => {
-		if (!isMainThread) {
-			const key = ctx?.agent?.kind === "sub" ? sessionKeyOf(ctx) : undefined;
-			return key ? askMain(key, ctx.agent.id) : undefined;
-		}
-		const record = store.of(ctx);
-		return record ? leads.get(record.leadSessionId)?.apply({ type: "nextUse", id: record.id }, NO_JOB) : undefined;
-	};
-	const ranTool = (record: DelegateRecord) => {
-		if (isMainThread) void leads.get(record.leadSessionId)?.apply({ type: "ranTool", id: record.id }, NO_JOB);
-		else delegateChannel.postMessage({ kind: "ranTool", key: record.sessionId, id: record.id } satisfies DelegateWire);
+		const key = kindOf(ctx) === "sub" ? sessionKeyOf(ctx) : undefined;
+		return key ? bus.nextUse(key, ctx.agent.id) : undefined;
 	};
 	// A worker's copy holds a delegate's record only once the main thread answered: wait for an answer still on its way,
 	// or a tool call made before it is neither reported nor attributed to the delegate's teammate.
 	const recordOf = async (ctx: any) => {
-		const key = isMainThread ? undefined : sessionKeyOf(ctx);
-		if (key) await latestQuestion.get(key);
+		const key = bus.onWorker ? sessionKeyOf(ctx) : undefined;
+		if (key) await bus.awaitAnswer(key);
 		return store.of(ctx);
 	};
 
-	// The lead Delegates that the delegates started from `ctx` report to: this session's own (registered here for its
-	// delegates' later events, and for worker threads), or a nested delegate's lead.
-	const leadOf = (ctx: any): { id: string; delegates?: DelegateEvents } | undefined => {
+	const registerLead = (id: string) => bus.registerLead(id, core.delegates, () => { try { return core.tools.refs(seen); } catch (error) { debug(error); return undefined; } });
+	const leadOf = (ctx: any): { id: string; delegates?: bus.DelegateEvents } | undefined => {
 		if (main(ctx)) {
 			const id = sessionId(ctx);
-			if (id) { leads.set(id, core.delegates); leadRefs.set(id, () => { try { return core.tools.refs(seen); } catch (error) { debug(error); return undefined; } }); return { id, delegates: core.delegates }; }
-			return undefined;
+			if (id && !bus.hasShutDown(id)) registerLead(id);
+			return id ? { id, delegates: core.delegates } : undefined;
 		}
 		const owner = store.of(ctx);
-		return owner ? { id: owner.leadSessionId, delegates: leads.get(owner.leadSessionId) } : undefined;
+		return owner ? { id: owner.leadSessionId, delegates: bus.leadDelegates(owner.leadSessionId) } : undefined;
 	};
 
 	pi.events?.on("task:subagent:lifecycle", (event: any) => {
@@ -366,11 +229,11 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (!lead?.delegates) return;
 		if (event.status === "started") {
 			forLead(lead.id);
-			for (const [key, record] of recordsBySession) if (record.leadSessionId !== lead.id && record.exited && FINAL.has(record.state)) recordsBySession.delete(key);
+			bus.releaseOthers(lead.id);
 			const index = event.index ?? 0;
 			void lead.delegates.start({
 				id: event.id, sessionId: event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : `${lead.id}:${event.id}`, leadSessionId: lead.id,
-				text: [taskCalls.get(event.parentToolCallId)?.texts[index], event.description].filter(Boolean).join("\n"),
+				text: spawnText({ prompt: taskCalls.get(event.parentToolCallId)?.texts[index], description: event.description }),
 				agent: typeof event.agent === "string" && event.agent ? event.agent : undefined, parentAgentId: ctx.agent?.id, call: event.parentToolCallId, index,
 			}, NO_JOB);
 		} else if (OUTCOME[event.status]) {
@@ -397,53 +260,59 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		void leadOf(seen)?.delegates?.apply({ type: "reported", id: payload.id, text }, NO_JOB);
 	});
 
-	pi.on("tool_call", async (event: any, ctx: any) => {
-		await enter(ctx);
+	on("tool_call", async (event, ctx) => {
 		await core.tools.call(ctx);
-		const record = ctx.agent?.kind === "sub" ? await recordOf(ctx) : undefined;
-		if (record) ranTool(record);
-		const key = !isMainThread && ctx.agent?.kind === "sub" ? sessionKeyOf(ctx) : undefined;
-		const refused = await core.tools.guard(ctx, { tool: event.toolName, input: event.input }, () => key ? askRefs(key) : undefined);
+		const record = kindOf(ctx) === "sub" ? await recordOf(ctx) : undefined;
+		if (record) bus.ranTool(record);
+		const key = bus.onWorker && kindOf(ctx) === "sub" ? sessionKeyOf(ctx) : undefined;
+		const refused = await core.tools.refGuard(ctx, { tool: event.toolName, input: event.input }, () => key ? bus.askRefs(key) : undefined);
 		if (refused) return { block: true, reason: refused };
-		if (event.toolName === "todo" && await kataBackend() === BACKEND_ID) {
-			const owner = main(ctx) ? core : record && !isUntracked(record) ? core.delegate(record.id) : undefined;
-			// A delegate's guard waits for its queued next use, inside the guard's own time bound.
-			const reason = await owner?.todo.guard(ctx, event.input, !main(ctx) ? nextUseOf(ctx) : undefined);
-			if (reason) return { block: true, reason };
+		switch (event.toolName) {
+			case "todo": return todoCall(event, ctx, record);
+			case "task": return taskCall(event, ctx);
+			case "bash": return delegateBash(event, ctx, record);
 		}
-		if (main(ctx) && event.toolName === "task" && event.toolCallId) {
-			const items: any[] = Array.isArray(event.input?.tasks) ? event.input.tasks : [event.input];
-			const texts = items.map(item => [item?.task, item?.description, item?.name].filter(value => typeof value === "string").join("\n"));
-			forLead(leadSession());
-			taskCalls.set(event.toolCallId, { texts });
-			// A spawn Kata could not be asked about runs unreserved: its delegate decides from its text when it starts.
-			return core.delegates.check(texts, event.toolCallId, undefined, NO_JOB)
-				.then(() => undefined, error => {
-					if (!(error instanceof Refusal)) { debug(error); return; }
-					over(event.toolCallId);
-					return { block: true, reason: String(error) };
-				});
-		}
-		if (ctx.agent?.kind !== "sub" || event.toolName !== "bash" || typeof event.input?.command !== "string") return;
-		// Every delegate bash call goes through delegateCommand: omp keeps one shell per session, so an identity variable set without
-		// a Kata call in the command still reaches the Kata calls after it.
+	});
+
+	async function todoCall(event: any, ctx: any, record: DelegateRecord | undefined) {
+		if (await kataBackend() !== BACKEND_ID) return;
+		const owner = main(ctx) ? core : record && !isUntracked(record) ? core.delegate(record.id) : undefined;
+		// A delegate's guard waits for its queued next use, inside the guard's own time bound.
+		const reason = await owner?.todo.guard(ctx, event.input, !main(ctx) ? nextUseOf(ctx) : undefined);
+		if (reason) return { block: true, reason };
+	}
+
+	async function taskCall(event: any, ctx: any) {
+		if (!main(ctx) || !event.toolCallId) return;
+		const items: any[] = Array.isArray(event.input?.tasks) ? event.input.tasks : [event.input];
+		const texts = items.map(item => spawnText({ prompt: item?.task, description: item?.description, name: item?.name }));
+		forLead(leadSession());
+		taskCalls.set(event.toolCallId, { texts });
+		// A spawn Kata could not be asked about runs unreserved: its delegate decides from its text when it starts.
+		const reason = await core.delegates.reserve(texts, event.toolCallId, NO_JOB);
+		if (!reason) return;
+		over(event.toolCallId);
+		return { block: true, reason };
+	}
+
+	// Every delegate bash call goes through the delegate rewrite: omp keeps one shell per session, so an identity variable set without
+	// a Kata call in the command still reaches the Kata calls after it.
+	function delegateBash(event: any, ctx: any, record: DelegateRecord | undefined) {
+		if (kindOf(ctx) !== "sub" || typeof event.input?.command !== "string") return;
 		const teammate = record?.teammate || teammateFor(ctx.agent.id, leadSession());
 		const pair = transcriptPairOf(ctx);
 		try {
-			const command = delegateCommand(nodePlatform.path, event.input.command, EXECUTABLE, EXECUTABLE_VARS, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair });
+			const command = core.shell.delegate(event.input.command, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair });
 			return command === event.input.command ? undefined : { input: { ...event.input, command } };
 		}
 		catch (error) { return { block: true, reason: String(error) }; }
-	});
+	}
 
 	// The session a close made in `ctx` records. A delegate runs in the lead's process, so its closes carry its own session,
 	// never the lead's: its id is unknown until its session file has a header, and until then `id` is undefined (its closes
 	// record nothing). Undefined for the lead before session start exported its pair: its closes go as omp spawns them.
 	function transcriptPairOf(ctx: any): { agent: string; id: string | undefined } | undefined {
-		if (!ctx || main(ctx)) {
-			const { KATA_TRANSCRIPT_AGENT: agent, KATA_TRANSCRIPT_SESSION_ID: id } = process.env;
-			return agent && id ? { agent, id } : undefined;
-		}
+		if (!ctx || main(ctx)) return exportedTranscript();
 		return childSession(store.of(ctx)?.sessionId) ?? { agent: NAMESPACE, id: undefined };
 	}
 
@@ -461,15 +330,17 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 					const header = line.startsWith('{"type":"session"') ? JSON.parse(line) : undefined;
 					if (header) { id = typeof header.id === "string" ? header.id : ""; break; }
 				}
-			} catch { /* the file may not be flushed yet; try again on the next close */ }
+			} catch (error) {
+				// The file may not be flushed yet; try again on the next close.
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error);
+			}
 			if (!id) return undefined;
 			childSessions.set(file, id);
 		}
 		return { agent: NAMESPACE, id: childSessions.get(file)! };
 	}
 
-	pi.on("tool_result", async (event: any, ctx: any) => {
-		await enter(ctx);
+	on("tool_result", async (event, ctx) => {
 		// A call that ran its spawns inside it is over at its result, and so is one that failed (it spawned nothing). An async
 		// call's background jobs may start their spawns after this result: it stays until they stop running.
 		const call = event.toolName === "task" ? taskCalls.get(event.toolCallId) : undefined;
@@ -479,7 +350,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		} else if (call) over(event.toolCallId);
 		await core.tools.result(ctx, event);
 		// A delegate's todo list is not mirrored by omp (backends are main-session only), so its result carries the list here.
-		if (event.toolName === "todo" && !event.isError && ctx.agent?.kind === "sub" && event.details?.op !== "view" && Array.isArray(event.details?.phases) && await kataBackend() === BACKEND_ID) {
+		if (event.toolName === "todo" && !event.isError && kindOf(ctx) === "sub" && event.details?.op !== "view" && Array.isArray(event.details?.phases) && await kataBackend() === BACKEND_ID) {
 			const record = await recordOf(ctx);
 			if (record && !isUntracked(record)) {
 				await nextUseOf(ctx);
@@ -490,73 +361,28 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (main(ctx) || event.toolName === "task" || event.parentToolCallId) return;
 		const notice = core.tools.inbox(ctx);
 		if (notice) {
-			toolShown.set(ctx.agent?.id, { inbox: core.tools.delivered(ctx) ?? "", at: ctx.sessionManager?.getBranch?.()?.length ?? 0 });
+			replay.shown(ctx, core.tools.delivered(ctx));
 			return { content: [...event.content, { type: "text", text: notice }] };
 		}
 	});
 	// omp's own todo tracker does the reminding; the mirror keeps Kata in step with it.
-	pi.on("session_stop", async (event: any, ctx: any) => {
-		await enter(ctx);
-		await core.session.settle(ctx, event.signal);
-	});
+	on("session_stop", (event, ctx) => core.session.settle(ctx, event.signal));
 
-	// The inbox a delegate's tool result last showed, and where the branch stood then.
-	const toolShown = new Map<string | undefined, { inbox: string; at: number }>();
-	// What the model was last told of the inbox and the plan. Only committed messages count: omp can retry or discard a hook result.
-	// Compaction and /clear can change context, so replay after crossing either boundary and clear old state when needed.
-	// /tree changes the branch inspected here. A tool result may have shown the inbox after the last snapshot.
-	function told(ctx: any): { previous: { inbox: string; plan: string }; crossed: boolean; inbox: string } {
-		let previous = { inbox: "", plan: "" }, crossed = false, at = -1;
-		const branch = ctx.sessionManager?.getBranch?.() ?? [];
-		for (let i = branch.length - 1; i >= 0; i--) {
-			const entry = branch[i];
-			if (entry.type === "compaction" || entry.type === "reset_boundary") { crossed = true; continue; }
-			if (entry.type === "custom_message" && entry.customType === "kata-prompt" && typeof entry.details?.inbox === "string" && typeof entry.details?.plan === "string") {
-				previous = entry.details; at = i; break;
-			}
-		}
-		const shown = toolShown.get(ctx.agent?.id);
-		if (shown && !crossed && shown.at > at) previous = { ...previous, inbox: shown.inbox };
-		return { previous, crossed, inbox: previous.inbox };
-	}
-
-	pi.on("before_agent_start", async (event: any, ctx: any) => {
-		// omp discards the result of a revive and nothing needs the work.
-		if (event.reason === "revive") return;
-		await enter(ctx);
+	const replay = promptReplay(core.tools);
+	// omp discards the result of a revive and nothing needs the work.
+	on("before_agent_start", async (event, ctx) => {
 		const { sections } = await core.session.beforePrompt(ctx, { after: !main(ctx) ? nextUseOf(ctx) : undefined });
-		const ours = new RegExp(`^<(${Object.values(PROMPT_TAGS).join("|")})>`);
-		const base = (Array.isArray(event.systemPrompt) ? event.systemPrompt : [event.systemPrompt || ""]).filter((s: string) => !ours.test(s));
-		const out: string[] = [];
-		// Something else (an earlier injection, another installer) may already carry the contract.
-		// The stub of a failed fetch also yields to a contract already in the prompt: two contract sections confuse more than a missing stub.
-		const stub = sections.contractStub && base.some((s: string) => s.includes("<kata_contract>"));
-		if (sections.contract && !stub && !base.some((s: string) => s.includes(sections.contract!.slice(0, 80)))) out.push(tagged("contract", sections.contract));
-		if (sections.assignment) out.push(tagged("assignment", sections.assignment));
 		const backend = await kataBackend();
 		offNotice(ctx, backend);
-		const useTodo = main(ctx) && backend === BACKEND_ID;
-		if (useTodo && sections.todoRules) out.push(tagged("todo", sections.todoRules));
-
-		const { previous, crossed } = told(ctx);
-		const inbox = sections.inbox ?? previous.inbox;
-		// A plan the core has not read yet (a rebind still running, Kata unreachable) keeps the last snapshot; only a known empty plan, or another todo backend, announces a clear.
-		const plan = useTodo ? sections.plan ?? previous.plan : "";
-		const updates: string[] = [];
-		const send = (current: string, last: string) => current !== last || (crossed && !!current);
-		if (send(inbox, previous.inbox)) updates.push(inbox ? tagged("inbox", `Current Kata inbox (replaces earlier inbox messages):\n${inbox}`) : "The Kata inbox is now empty or disabled; earlier inbox messages no longer apply.");
-		if (send(plan, previous.plan)) updates.push(plan ? tagged("todo", `This is the current plan and replaces earlier plan messages.\n${plan}`) : "The current Kata plan has been cleared; earlier plan messages no longer apply.");
-		// The message carries the inbox (or its clear) to the model, so a tool result does not announce it again.
-		if (sections.inbox !== undefined && send(inbox, previous.inbox)) core.tools.delivered(ctx, inbox);
-		const message = updates.length ? { customType: "kata-prompt", content: updates.join("\n\n"), display: false, attribution: "agent", details: { inbox, plan } } : undefined;
-		if (!out.length && !message) return;
-		return { ...(out.length ? { systemPrompt: [...base, out.join("\n\n")] } : {}), ...(message ? { message } : {}) };
-	});
+		return replay.build(event, ctx, sections, main(ctx) && backend === BACKEND_ID);
+	}, { skip: event => event.reason === "revive" });
 
 	async function begin(ctx: any) {
 		await reload(ctx);
-		await enter(ctx);
 		if (!main(ctx)) { await core.session.start(ctx, { after: nextUseOf(ctx) }); return; }
+		const id = sessionId(ctx);
+		if (id) registerLead(id);
+		unwatch ??= watchBackend(offWatcher);
 		core.offerTickets(ctx.ui);
 		exportTranscriptSession(NAMESPACE, sessionId(ctx));
 		const backend = await kataBackend();
@@ -564,21 +390,28 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		offNotice(ctx, backend);
 	}
 
-	pi.on("session_start", (_event: any, ctx: any) => begin(ctx));
-	pi.on("session_switch", (_event: any, ctx: any) => begin(ctx));
-	pi.on("session_branch", async (_event: any, ctx: any) => { await reload(ctx); await enter(ctx); await core.session.branch(ctx); });
-	pi.on("session_tree", async (_event: any, ctx: any) => { await enter(ctx); await core.session.tree(ctx); });
+	on("session_start", (_event, ctx) => begin(ctx));
+	on("session_switch", (_event, ctx) => begin(ctx));
+	on("session_branch", async (_event, ctx) => { await reload(ctx); await core.session.branch(ctx); });
+	on("session_tree", (_event, ctx) => core.session.tree(ctx));
 	// The transcript pair is left for the next session_start to overwrite: clearing after a slow cleanup could delete the pair of an instance omp already started in this process.
-	pi.on("session_shutdown", async (_event: any, ctx: any) => {
+	// A main session's shutdown runs the job sync beside the core's shutdown, which omp gives only a short budget.
+	on("session_shutdown", async (_event, ctx) => {
 		if (!main(ctx)) {
-			await enter(ctx);
+			await syncJobs(ctx);
 			await core.session.shutdown(ctx);
-			backendWatchers.delete(offWatcher);
+			replay.forget(ctx);
 			return;
 		}
-		see(ctx);
 		const shutdown = core.session.shutdown(ctx);
 		try { await syncJobs(ctx); }
-		finally { try { await shutdown; } finally { backendWatchers.delete(offWatcher); } }
-	});
+		finally {
+			try { await shutdown; } finally {
+				unwatch?.();
+				unwatch = undefined;
+				const id = sessionId(ctx);
+				if (id) bus.releaseLead(id);
+			}
+		}
+	}, { jobs: false });
 }

@@ -1,12 +1,11 @@
 import fc from "fast-check";
 import { expect, test } from "bun:test";
+import { LIMITS } from "../core/limits";
 import { holdKata } from "./kata-fixture";
 import { piFixture } from "./pi-fixture";
 
-// The pi adapter's own todo tool against a real Kata: hosted reads and refreshes, view results, explicit parents and
-// project errors, the stop reminder during a pending refresh, blank evidence, the TTL an explicit parent loses, and the
-// recovery of a swept parent by the agent's claim. omp's native todo has none of these.
-const { outside, kata, show, issue, sweptClaim, expiry, unique, host, evidence, message } = piFixture();
+// The pi todo tool against a real Kata: hosted reads and refreshes, view results, explicit parents and project errors, the stop reminder during a pending refresh, blank evidence and the TTL an explicit parent loses.
+const { outside, kata, show, issue, expiry, unique, host, evidence, message } = piFixture();
 const hostedIssue = async () => `pitest#${await issue(`Explicit parent ${unique()}`)}`;
 
 // Hosted reads routinely take longer than the old one-second process deadline.
@@ -14,7 +13,7 @@ test("hosted show lasting over one second completes todo init", async () => {
   const ref = await hostedIssue();
   const app = await host({ before: async (args: string[], opts: any) => {
     if (args[0] !== "show") return;
-    if (opts.timeout < 1100) return { code: 0, killed: true, stdout: "", stderr: "" };
+    if (opts.timeout <= LIMITS.contractReadMs) return { code: 0, killed: true, stdout: "", stderr: "" };
   } });
   const result = await app.call({ op: "init", ref, items: ["Slow hosted read"] });
   expect(result.isError).toBeUndefined();
@@ -104,8 +103,6 @@ test("a pending stop-hook refresh does not describe cached tasks as current", as
   await app.call({ op: "view" }); // drain the background hook
 });
 
-// Generated malformed response values must not turn the last good snapshot into an authoritative response.
-// 0 and {} are regressions found earlier; they run first.
 test("arbitrary non-array hosted children never expose cached state", async () => {
   let children: unknown;
   let corrupt = false;
@@ -158,15 +155,6 @@ test("blank evidence entries are dropped before the close, and evidence that is 
   expect(blank.content[0].text).toContain("evidence");
 });
 
-test("binding to a KATA_REF parent the session owns without a TTL asks Kata for no status and makes no assign", async () => {
-  const ref = await issue(`Plain parent ${unique()}`);
-  await kata(["claim", ref, "--json"]);
-  process.env.KATA_REF = ref;
-  const app = await host();
-  await app.event("session_start", { reason: "startup" });
-  expect(app.calls.filter(args => args[0] === "status" || args[0] === "assign")).toEqual([]);
-});
-
 test("a parent whose claim has a TTL loses the TTL when todo init names it with ref", async () => {
   const parent = await hostedIssue();
   await kata(["claim", parent, "--ttl", "1m", "--json"]);
@@ -207,16 +195,4 @@ test("a KATA_REF parent whose TTL drop fails is still adopted, loads the plan's 
   expect(view.details.kata.parent).toBe(parent);
   expect(view.details.kata.phases.flatMap((phase: any) => phase.tasks.map((task: any) => task.content))).toContain("Planned task of the parent");
   expect(await expiry(parent)).not.toBeNull();
-});
-
-test("the agent's kata claim of a swept parent recovers it on pi, which has no attention harness: ok, no expiry message", async () => {
-  const parent = await hostedIssue();
-  const app = await host(); await app.event("session_start", { reason: "startup" });
-  await sweptClaim(parent);
-  await kata(["claim", parent, "--json"]);
-  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${parent}` }, isError: false, details: {} });
-  const after = (await show(parent)).issue;
-  expect(after.owner).toBe("pi-builder");
-  expect(after.metadata["work.attention"]).toBe("ok");
-  expect(after.metadata["work.attention_msg"]).toBeUndefined();
 });

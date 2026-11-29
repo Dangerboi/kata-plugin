@@ -3,7 +3,9 @@
 // through one trust rule and one render, and a live follower owns the retry and backoff policy for the
 // reads and the stream. The host supplies Kata and the process: reads, spawning the stream, timers, the clock.
 
-import { quoteIfNeeded } from "./shell";
+import { LIMITS } from "./limits";
+import { qualify, shortIdOf } from "./refs";
+import { quoteIfNeeded } from "./shell-lex";
 
 const INBOX_MESSAGE_LIMIT = 1024;
 type Capped = { text: string; truncated: boolean };
@@ -23,7 +25,6 @@ function base64url(bytes: Uint8Array): string {
 	return out;
 }
 
-/** `value` as text, cut to `limit` bytes on a character boundary with a trailing ellipsis. */
 function capText(value: unknown, limit: number): Capped {
 	const text = String(value ?? ""), bytes = encoder.encode(text);
 	if (bytes.length <= limit) return { text, truncated: false };
@@ -39,17 +40,14 @@ function capText(value: unknown, limit: number): Capped {
 // handling differ slightly, so the text is not byte-identical. One more difference: `&`, `<` and `>`
 // are written as entities so a request cannot close the host's tag.
 const INBOX_BUDGET = 8 * 1024, INBOX_LIMITS = { ref: 256, title: 256, from: 128, message: INBOX_MESSAGE_LIMIT, teammate: 64 };
-// One quoted field, cut to `limit` bytes on a character boundary. Escaping comes last so a cut never splits an entity.
 function capField(value: unknown, limit: number): Capped {
 	const c = capText(value, limit);
 	return { text: escapeMarkup(JSON.stringify(c.text)), truncated: c.truncated };
 }
-/** The one trust rule: a request counts only when its writer is the session's own actor. */
 const isTrusted = (request: { from?: unknown }, mine: string | undefined) => typeof request.from === "string" && request.from === mine;
 
 type Request = { ref: string; message: string; from?: unknown; teammate?: unknown; re?: unknown; broadcast?: unknown; kind?: unknown; title?: unknown };
 const requestsOf = (requests: unknown): Request[] => (Array.isArray(requests) ? requests : []).filter((r): r is Request => r && typeof r.ref === "string" && typeof r.message === "string");
-/** The requests of a `kata inbox` reply this plugin can read: Kata's schema 1 with a request list. */
 export function inboxRequests(out: unknown): unknown[] {
 	const record = asRecord(out);
 	if (record?.kata_api_version !== 1 || !Array.isArray(record.requests)) throw new Error("kata inbox answered with a schema this plugin cannot read");
@@ -102,11 +100,9 @@ export function trustedInbox(requests: unknown, mine: string, recipient: string,
 // A request as Kata stores it in the slot `notify.<base64url(address)>` of one issue.
 type Slot = { from: string; message: string; re?: string; kind?: string; broadcast?: boolean };
 export type InboxStream = { lines: AsyncIterable<string>; exited: Promise<unknown>; kill(): void };
-/** What a host gives the core to follow a session inbox live: the event stream child, and where a delivered request goes. */
 export type LiveInbox = {
 	/** Runs `argv` (the core's Kata executable, then `events --tail --json …`, which the follower parses) in `cwd`: its output lines, a promise of its exit, a way to stop it. */
 	spawn(argv: string[], cwd: string): InboxStream;
-	/** Hands one request to the session as an aside. */
 	deliver(text: string): void | Promise<unknown>;
 };
 type SlotState = { eventId?: number; identity: string | null; slot?: Slot; title?: string; ref: string; streamed: number; seeded: boolean };
@@ -131,9 +127,6 @@ export type InboxFollowerDeps = {
 	debug(error: unknown): void;
 };
 
-const MIN_BACKOFF_MS = 1000, MAX_BACKOFF_MS = 30_000;
-// A stream that ended after staying up this long was healthy: only then does the restart backoff start over.
-const HEALTHY_STREAM_MS = 30_000;
 export const slotKey = (address: string) => "notify." + base64url(encoder.encode(address));
 const identityOf = (slot: Slot) => JSON.stringify([slot.from, slot.message, slot.re ?? "", slot.kind ?? "", slot.broadcast ?? false]);
 const asRecord = (value: unknown): Record<string, unknown> | undefined => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -162,16 +155,15 @@ export function parseStreamLine(line: string, key: string): StreamEvent | undefi
 	if (parsed.type !== "issue.metadata_updated" || typeof parsed.event_id !== "number" || typeof parsed.issue_short_id !== "string") return undefined;
 	const change = asRecord(asRecord(asRecord(parsed.payload)?.diff)?.[key]);
 	if (!change) return undefined;
-	const ref = typeof parsed.project_name === "string" && parsed.project_name ? `${parsed.project_name}#${parsed.issue_short_id}` : parsed.issue_short_id;
+	const ref = qualify(parsed.issue_short_id, typeof parsed.project_name === "string" ? parsed.project_name : undefined);
 	if (change.to === null) return { type: "slot", key: parsed.issue_short_id, ref, eventId: parsed.event_id, to: null };
 	const to = toSlot(change.to);
 	return to ? { type: "slot", key: parsed.issue_short_id, ref, eventId: parsed.event_id, to } : undefined;
 }
 
 // The issue's qualified ref when it is a plain word; else its short id, which resolves in the workspace's own project.
-const clearRef = (ref: string) => /^[\w.][\w.-]*#[A-Za-z0-9]+$/.test(ref) ? ref : quoteIfNeeded(ref.slice(ref.lastIndexOf("#") + 1), /^[A-Za-z0-9]+$/);
+const clearRef = (ref: string) => /^[\w.][\w.-]*#[A-Za-z0-9]+$/.test(ref) ? ref : quoteIfNeeded(shortIdOf(ref), /^[A-Za-z0-9]+$/);
 
-/** What the agent is told when a request arrives. */
 export function deliveryText(ref: string, address: string, slot: Slot): string {
 	// The sender, comment, kind and message are the request's, and a project can be renamed to carry markup, so the ref is escaped
 	// in the header. The clear command is run, not read: the ref adds no markup (the short id stands in for an odd ref), and the
@@ -242,8 +234,8 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 	const key = slotKey(deps.address);
 	const states = new Map<string, SlotState>();
 	let running = false, generation = 0, mine: string | undefined, seededOnce = false, headed = false;
-	let child: InboxStream | undefined, timer: unknown, cursor = 0, backoff = MIN_BACKOFF_MS;
-	let reading = false, readAgain = false, readTimer: unknown, readBackoff = MIN_BACKOFF_MS;
+	let child: InboxStream | undefined, timer: unknown, cursor = 0, backoff: number = LIMITS.streamBackoffMinMs;
+	let reading = false, readAgain = false, readTimer: unknown, readBackoff: number = LIMITS.streamBackoffMinMs;
 	// Counts slot events from the stream, so a read leaves alone the issues the stream changed while it ran.
 	let streamed = 0;
 
@@ -293,7 +285,7 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 	function scheduleSeedRetry(gen: number) {
 		if (seededOnce || gen !== generation || readTimer !== undefined) return;
 		const delay = readBackoff;
-		readBackoff = Math.min(readBackoff * 2, MAX_BACKOFF_MS);
+		readBackoff = Math.min(readBackoff * 2, LIMITS.streamBackoffMaxMs);
 		readTimer = deps.setTimer(() => { readTimer = undefined; if (gen === generation && !seededOnce) void readInbox(); }, delay);
 	}
 
@@ -327,13 +319,13 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 			await stream.exited;
 		} catch (error) { deps.debug(error); }
 		if (gen !== generation) return;
-		scheduleRestart(gen, deps.now() - startedAt >= HEALTHY_STREAM_MS);
+		scheduleRestart(gen, deps.now() - startedAt >= LIMITS.streamHealthyMs);
 	}
 
 	function scheduleRestart(gen: number, healthy: boolean) {
-		if (healthy) backoff = MIN_BACKOFF_MS;
+		if (healthy) backoff = LIMITS.streamBackoffMinMs;
 		const delay = backoff;
-		backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
+		backoff = Math.min(backoff * 2, LIMITS.streamBackoffMaxMs);
 		timer = deps.setTimer(() => { timer = undefined; if (gen === generation) void boot(gen); }, delay);
 	}
 
@@ -358,7 +350,7 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 			if (running) return;
 			running = true;
 			generation++;
-			backoff = readBackoff = MIN_BACKOFF_MS;
+			backoff = readBackoff = LIMITS.streamBackoffMinMs;
 			void boot(generation);
 		},
 		stop() {

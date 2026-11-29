@@ -2,12 +2,13 @@ import { afterEach, beforeEach, expect } from "bun:test";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
-import { assignmentOf, EVIDENCE, MESSAGE, quote, realKata, unique } from "./kata-fixture";
+import { assignmentOf, EVIDENCE, MESSAGE, realKata, unique } from "./kata-fixture";
+import { quote } from "../core/shell-lex";
+import { parseRefusal } from "../scripts/smoke-records";
 import { openCodeHost, type FakeSession, type OpenCodePlugin, type OpenCodeInstance } from "./opencode-host";
 import opencode from "../plugins/opencode/kata";
-import { eventsHandled } from "../plugins/opencode/seam";
 
-export const PROJECT = "pi-port-opencode";
+export const PROJECT = "opencodetest";
 const AUTHOR = "opencode-builder";
 
 /** The end of the storage keys a session's saved parts live under, named once for `savedOf` and for tests that gate a read of one. */
@@ -20,7 +21,7 @@ export const write = (host: OpenCodeInstance, id: string, input: unknown) => hos
 export const qref = (issue: any): string => issue.qualified_id ?? `${PROJECT}#${issue.short_id}`;
 export const statusOf = (child: any) => (child.status === "closed" ? `closed:${child.closed_reason}` : child.metadata?.["todo.status"]);
 /** The list a refused todowrite ends with, to send back. */
-export const currentList = (text: string) => JSON.parse(text.slice(text.lastIndexOf('{"todos"'))).todos;
+export const currentList = parseRefusal;
 
 /**
  * A real Kata for OpenCode adapter tests (`realKata`, adopted, one project) and the pieces they share. The adapter's
@@ -35,10 +36,12 @@ export function openCodeKata(prefix: string) {
 	const { binary, scratch, cwd, env, show } = store;
 
 	const wrapper = path.join(scratch, "kata-wrapper.sh");
-	const calls = path.join(scratch, "calls.log"), throttle = path.join(scratch, "throttle"), hold = path.join(scratch, "hold"), down = path.join(scratch, "down");
-	writeFileSync(wrapper, `#!/bin/sh
+	const calls = path.join(scratch, "calls.log"), throttle = path.join(scratch, "throttle"), hold = path.join(scratch, "hold"), down = path.join(scratch, "down"), gate = path.join(scratch, "gate");
+	if (Bun.spawnSync(["mkfifo", gate]).exitCode !== 0) throw new Error("mkfifo failed");
+	// A held call blocks reading `gate`, a fifo `releaseCalls` writes to. The 1 s timeout only covers a release that lands between the hold check and the read.
+	writeFileSync(wrapper, `#!/bin/bash
 echo "$@" >> "${calls}"
-while [ -e "${hold}" ] && { [ "$(cat "${hold}")" = "*" ] || [ "$(cat "${hold}")" = "$1" ]; }; do sleep 0.05; done
+while [ -e "${hold}" ] && { [ "$(cat "${hold}")" = "*" ] || [ "$(cat "${hold}")" = "$1" ]; }; do read -r -t 1 _ <> "${gate}" || true; done
 if [ -e "${down}" ]; then
 	printf '%s\\n' '${daemonUnavailable().stderr.trim()}' >&2
 	exit ${daemonUnavailable().code}
@@ -55,7 +58,11 @@ exec "${binary}" "$@"
 	const throttleCloses = (on = true) => (on ? writeFileSync(throttle, "") : rmSync(throttle, { force: true }));
 	const kataDown = (on = true) => (on ? writeFileSync(down, "") : rmSync(down, { force: true }));
 	const holdCalls = (verb = "*") => writeFileSync(hold, verb);
-	const releaseCalls = () => rmSync(hold, { force: true });
+	const releaseCalls = () => {
+		if (!existsSync(hold)) return;
+		rmSync(hold, { force: true });
+		writeFileSync(gate, "\n".repeat(64), { flag: "r+" });
+	};
 
 	const hosts: OpenCodeInstance[] = [];
 	beforeEach(() => { forgetCalls(); throttleCloses(false); kataDown(false); releaseCalls(); });
@@ -65,9 +72,8 @@ exec "${binary}" "$@"
 		await Promise.all(hosts.splice(0).map(host => host.shutdown()));
 	});
 
-	/** A fresh host with the plugin set up; `options` are the plugin's options (the executable defaults to the wrapper). */
 	async function startHost({ executable = wrapper, plugin = opencode, ...options }: { executable?: string; plugin?: OpenCodePlugin; [option: string]: unknown } = {}) {
-		const host = await openCodeHost({ plugin, directory: cwd, options: { executable, author: AUTHOR, ...options }, eventsHandled });
+		const host = await openCodeHost({ plugin, directory: cwd, options: { executable, author: AUTHOR, ...options } });
 		hosts.push(host);
 		return host;
 	}
@@ -77,14 +83,12 @@ exec "${binary}" "$@"
 		const session = newSession(host);
 		return { host, id: session.id, session };
 	}
-	/** A server restart on the same storage and sessions: the new instance is shut down after the test like the others. */
 	async function restart(host: OpenCodeInstance) {
 		const restarted = await host.restart();
 		hosts.push(restarted);
 		return restarted;
 	}
 
-	/** A ticket outside any plan, qualified, with a body. */
 	const ticketRef = async (title: string, body: string) => `${PROJECT}#${await store.issue(title, { body, project: PROJECT })}`;
 	async function parentOf(id: string): Promise<any> {
 		const list = await store.sessionParents("opencode", id, true);

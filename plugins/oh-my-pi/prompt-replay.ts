@@ -1,0 +1,63 @@
+// What the model has been told of the inbox and the plan, and the system-prompt sections and hidden message that bring it up to date.
+
+import { PROMPT_TAGS, tagged, type KataCore, type PromptSections } from "./kata-core";
+
+export const PROMPT_MESSAGE = "kata-prompt";
+type Details = { inbox: string; plan: string };
+
+export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
+	// The inbox a delegate's tool result last showed, and where the branch stood then.
+	const toolShown = new Map<string | undefined, { inbox: string; at: number }>();
+
+	// Only committed messages count: omp can retry or discard a hook result. Compaction and /clear can change context, so
+	// replay after crossing either boundary. /tree changes the branch inspected here. A tool result may have shown the inbox after the last snapshot.
+	function told(ctx: any): { previous: Details; crossed: boolean } {
+		let previous: Details = { inbox: "", plan: "" }, crossed = false, at = -1;
+		const branch = ctx.sessionManager?.getBranch?.() ?? [];
+		for (let i = branch.length - 1; i >= 0; i--) {
+			const entry = branch[i];
+			if (entry.type === "compaction" || entry.type === "reset_boundary") { crossed = true; continue; }
+			if (entry.type === "custom_message" && entry.customType === PROMPT_MESSAGE && typeof entry.details?.inbox === "string" && typeof entry.details?.plan === "string") {
+				previous = entry.details; at = i; break;
+			}
+		}
+		const shown = toolShown.get(ctx.agent?.id);
+		if (shown && !crossed && shown.at > at) previous = { ...previous, inbox: shown.inbox };
+		return { previous, crossed };
+	}
+
+	return {
+		/** A delegate's tool result showed `inbox` (what the core delivered), so the next prompt need not announce it again. */
+		shown(ctx: any, inbox: string | undefined) {
+			toolShown.set(ctx.agent?.id, { inbox: inbox ?? "", at: ctx.sessionManager?.getBranch?.()?.length ?? 0 });
+		},
+		forget(ctx: any) { toolShown.delete(ctx.agent?.id); },
+		/** The prompt update for a turn: new system-prompt sections and the hidden message, or nothing when the model already holds them. */
+		build(event: any, ctx: any, sections: PromptSections, useTodo: boolean) {
+			const ours = new RegExp(`^<(${Object.values(PROMPT_TAGS).join("|")})>`);
+			const base = (Array.isArray(event.systemPrompt) ? event.systemPrompt : [event.systemPrompt || ""]).filter((s: string) => !ours.test(s));
+			const out: string[] = [];
+			// Something else (an earlier injection, another installer) may already carry the contract.
+			// The stub of a failed fetch also yields to a contract already in the prompt: two contract sections confuse more than a missing stub.
+			const stub = sections.contractStub && base.some((s: string) => s.includes("<kata_contract>"));
+			if (sections.contract && !stub && !base.some((s: string) => s.includes(sections.contract!.slice(0, 80)))) out.push(tagged("contract", sections.contract));
+			if (sections.assignment) out.push(tagged("assignment", sections.assignment));
+			if (useTodo && sections.todoRules) out.push(tagged("todo", sections.todoRules));
+
+			const { previous, crossed } = told(ctx);
+			const inbox = sections.inbox ?? previous.inbox;
+			// A plan the core has not read yet (a rebind still running, Kata unreachable) keeps the last snapshot; only a known empty plan, or another todo backend, announces a clear.
+			const plan = useTodo ? sections.plan ?? previous.plan : "";
+			const updates: string[] = [];
+			const send = (current: string, last: string) => current !== last || (crossed && !!current);
+			if (send(inbox, previous.inbox)) updates.push(inbox ? tagged("inbox", `Current Kata inbox (replaces earlier inbox messages):\n${inbox}`) : "The Kata inbox is now empty or disabled; earlier inbox messages no longer apply.");
+			if (send(plan, previous.plan)) updates.push(plan ? tagged("todo", `This is the current plan and replaces earlier plan messages.\n${plan}`) : "The current Kata plan has been cleared; earlier plan messages no longer apply.");
+			// The message carries the inbox (or its clear) to the model, so a tool result does not announce it again.
+			if (sections.inbox !== undefined && send(inbox, previous.inbox)) tools.delivered(ctx, inbox);
+			const details: Details = { inbox, plan };
+			const message = updates.length ? { customType: PROMPT_MESSAGE, content: updates.join("\n\n"), display: false, attribution: "agent", details } : undefined;
+			if (!out.length && !message) return;
+			return { ...(out.length ? { systemPrompt: [...base, out.join("\n\n")] } : {}), ...(message ? { message } : {}) };
+		},
+	};
+}

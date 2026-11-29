@@ -49,16 +49,21 @@ test("a delegate's kata close runs under its teammate with its own transcript pa
 	expect((view.comments ?? []).map((comment: any) => comment.teammate)).toContain(teammate);
 });
 
-test("--as is refused for a delegate and the command does not run", async () => {
+test("--as and an assigned author are refused for a delegate and the command does not run", async () => {
 	const { host, id } = await startLead({ executable: binary });
 	await host.callTool(id, "todowrite", todos(["Implement shell guard", "in_progress"]));
-	let refused: any;
+	let refused: any, identity: any;
 	await delegate(host, id, "Please implement shell guard.", async (child, system) => {
-		refused = await shell(host, child.id, `kata comment ${assignmentOf(system).ref} --as someone-else --body "hi"`);
+		const { ref } = assignmentOf(system);
+		refused = await shell(host, child.id, `kata comment ${ref} --as someone-else --body "hi"`);
+		identity = await shell(host, child.id, `KATA_AUTHOR=boss kata close ${ref} --done`);
 	});
 	expect(refused.status).toBe("error");
 	expect(refused.text).toContain("--as is not permitted");
 	expect(refused.executed).toBe(false);
+	expect(identity.status).toBe("error");
+	expect(identity.text).toContain("Do not assign KATA_AUTHOR");
+	expect(identity.executed).toBe(false);
 });
 
 test("a child session the lead does not track runs Kata under a teammate derived from its session, and --as is refused", async () => {
@@ -69,7 +74,8 @@ test("a child session the lead does not track runs Kata under a teammate derived
 	for (const session of [child, grandchild]) {
 		const teammate = teammateFor(session.id, id);
 		const listed = await shell(host, session.id, "kata list --agent");
-		expect(listed.input.command).toBe(`env KATA_AUTHOR='opencode-builder' kata --teammate '${teammate}' list --agent`);
+		expect(listed.input.command).toContain(`--teammate '${teammate}'`);
+		expect(listed.input.command).toContain("KATA_AUTHOR='opencode-builder'");
 		const closed = await shell(host, session.id, "kata close x#1 --done");
 		expect(closed.input.command).toContain(`KATA_TRANSCRIPT_SESSION_ID='${session.id}'`);
 		expect(closed.input.command).toContain(`kata --teammate '${teammate}' close x#1 --done`);
@@ -93,6 +99,49 @@ test("a lead's command is unchanged apart from the author and the close transcri
 	expect(result.input.command).toBe(`${pair}'${binary}' close x#1`);
 	result = await shell(host, id, `exec -a named '${binary}' close x#1`);
 	expect(result.input.command).toBe(`${pair.replace("env ", "")}exec -a named '${binary}' close x#1`);
+});
+
+test("a lead's close that already sets the transcript pair gets no second pair", async () => {
+	const { host, id } = await startLead({ executable: binary });
+	await host.callTool(id, "todowrite", todos(["Lead item", "pending"]));
+	const ran = await shell(host, id, `KATA_TRANSCRIPT_AGENT=opencode KATA_TRANSCRIPT_SESSION_ID=${id} KATA_CLOSE_TRANSCRIPT_ENABLED=true kata close x#1 --done`);
+	expect(ran.input.command.match(/KATA_TRANSCRIPT_AGENT=/g)).toHaveLength(1);
+	expect(ran.input.command.match(/KATA_TRANSCRIPT_SESSION_ID=/g)).toHaveLength(1);
+});
+
+test("the refGuard string option wins over the variable, and a JSON true is ignored", async () => {
+	for (const [option, variable, guarded] of [["on", "off", true], ["off", "on", false], [true, "off", false]] as const) {
+		process.env.KATA_REF_GUARD = variable;
+		try {
+			const { host, id } = await startLead({ refGuard: option });
+			await host.callTool(id, "todowrite", todos(["Guarded plan item", "in_progress"]));
+			const ref = qref(await parentOf(id));
+			const result = await host.callTool(id, "write", { path: `${cwd}/notes.ts`, content: `// ${ref}` }, { execute: () => "ok" });
+			expect(result.status === "completed", `${option} over ${variable}`).toBe(!guarded);
+		} finally {
+			delete process.env.KATA_REF_GUARD;
+		}
+	}
+});
+
+test("the refGuard setting reads false and no as off, as a variable and as a string option, and an unreadable option still wins", async () => {
+	const cases: [option: unknown, variable: string | undefined, guarded: boolean][] = [
+		[undefined, "false", false], [undefined, "no", false], [undefined, " No ", false],
+		["false", undefined, false], ["no", undefined, false], ["false", "on", false],
+		["maybe", "off", true], ["maybe", undefined, true],
+	];
+	for (const [option, variable, guarded] of cases) {
+		if (variable === undefined) delete process.env.KATA_REF_GUARD; else process.env.KATA_REF_GUARD = variable;
+		try {
+			const { host, id } = await startLead(option === undefined ? {} : { refGuard: option });
+			await host.callTool(id, "todowrite", todos(["Spelled plan item", "in_progress"]));
+			const ref = qref(await parentOf(id));
+			const result = await host.callTool(id, "write", { path: `${cwd}/notes.ts`, content: `// ${ref}` }, { execute: () => "ok" });
+			expect(result.status === "completed", `${String(option)} / ${variable}`).toBe(!guarded);
+		} finally {
+			delete process.env.KATA_REF_GUARD;
+		}
+	}
 });
 
 test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches a lead's shell close as '', so Kata's config decides and none is recorded", async () => {
@@ -186,18 +235,6 @@ test("OpenCode learns lone issue output", async () => {
   const call = (command: string, result: unknown = "ok") => host.callTool(id, "shell", { command }, { execute: () => result });
   await call("kata next --agent", { content: [{ type: "text", text: "OK next issue=z7x2" }] });
   expect((await call('git commit -m "fix z7x2"')).status).toBe("error");
-});
-
-test("a delegate is refused an identity assignment and the command does not run", async () => {
-	const { host, id } = await startLead({ executable: binary });
-	await host.callTool(id, "todowrite", todos(["Implement identity guard", "in_progress"]));
-	let refused: any;
-	await delegate(host, id, "Please implement identity guard.", async (child, system) => {
-		refused = await shell(host, child.id, `KATA_AUTHOR=boss kata close ${assignmentOf(system).ref} --done`);
-	});
-	expect(refused.status).toBe("error");
-	expect(refused.text).toContain("Do not assign KATA_AUTHOR");
-	expect(refused.executed).toBe(false);
 });
 
 test("OpenCode learns nothing from a shell call that exited non-zero, and a write with its bare id passes", async () => {

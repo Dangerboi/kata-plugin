@@ -18,7 +18,6 @@ test("an untracked delegate that exits with a report gets a closed mission under
   expect(mission.issue.body).toContain("Survey the unrelated build system");
   expect(mission.comments.map((c: any) => [c.teammate, c.body.includes("plain make, with no generated files")])).toEqual([["mate-rho-scout", true]]);
   expect(labels(mission)).not.toContain("needs-review");
-  // The plan is still the lead's own work.
   expect((await a.view()).content[0].text).not.toContain(mission.issue.title);
 });
 
@@ -163,7 +162,6 @@ test("a mission is saved with its delegate as soon as it is made, so a resumed l
   expect(open.status).toBe("open");
   expect(savedDelegates(a.entries)).toMatchObject([{ id: "xi-scout", state: "untracked", exited: "completed", mission: { ref: qref(open) } }]);
   expect(a.core.session.owes()).toBe(true);
-  // The lead dies before its retry: the resumed one finishes the mission, as one issue with one report.
   const b = await resume(a);
   await b.view();
   const missions = await missionsOf(parent);

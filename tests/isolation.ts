@@ -3,8 +3,9 @@ import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-export { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 
+/** The file that marks a directory as the test runner's throwaway root, and the prefix of the root's name. */
+export const ROOT_MARKER = ".omp-kata-test", ROOT_PREFIX = "omp-kata-tests-";
 export function assertIsolated(env: NodeJS.ProcessEnv = process.env) {
   const root = env.KATA_TEST_ROOT;
   const home = env.KATA_HOME;
@@ -12,7 +13,7 @@ export function assertIsolated(env: NodeJS.ProcessEnv = process.env) {
   const resolvedRoot = realpathSync(root);
   const resolvedHome = existsSync(home) ? realpathSync(home) : path.join(realpathSync(path.dirname(home)), path.basename(home));
   const tmp = realpathSync(os.tmpdir());
-  if (!resolvedRoot.startsWith(tmp + path.sep) || !resolvedHome.startsWith(resolvedRoot + path.sep) || !existsSync(path.join(resolvedRoot, ".omp-kata-test")) || resolvedHome === path.join(os.homedir(), ".kata")) throw new Error("KATA_HOME is not inside the marked throwaway test root.");
+  if (!resolvedRoot.startsWith(tmp + path.sep) || !resolvedHome.startsWith(resolvedRoot + path.sep) || !existsSync(path.join(resolvedRoot, ROOT_MARKER)) || resolvedHome === path.join(os.homedir(), ".kata")) throw new Error("KATA_HOME is not inside the marked throwaway test root.");
 }
 
 // The actors and projects the test files name literally (isolation.test.ts scans them for it, so a new one cannot be
@@ -20,7 +21,7 @@ export function assertIsolated(env: NodeJS.ProcessEnv = process.env) {
 // actor. Only actors and project names count: real sessions write to the default store during a run, and their free
 // text (task titles, comments) can name any fixture.
 export const FIXTURE_ACTORS = new Set(["actor-a", "actor-b", "lead-actor", "mallory", "someone-else", "token-actor", "v2-builder", "revision-a", "revision-b", "pi-builder", "opencode-builder", "claude-builder", "configured-author"]);
-export const FIXTURE_PROJECT = /^(?:authenticated-fixture|omptest|ompshell|v2test|v2other|v2alpha|v2evidence|v2moved[0-9]+x?|pitest|pialpha|pimoved|pi-port-[a-z0-9_-]+|revision-conformance|omp-v2-[a-z0-9_-]+|delegates-test|settlement-test|reliability-test|local-reliability|takeover-home|takeinit|contractrepo)$/i;
+export const FIXTURE_PROJECT = /^(?:authenticated-fixture|omptest|ompshell|v2test|v2other|v2alpha|v2evidence|v2moved[0-9]+x?|pitest|pialpha|pimoved|pi-port-(?:inferred|labeled)|claudetest|opencodetest|revision-conformance|omp-v2-[a-z0-9_-]+|delegates-test|settlement-test|reliability-test|local-reliability|takeover-home|takeinit|contractrepo)$/i;
 type Snapshot = { present: boolean; schema?: string; projects: string[]; forbidden: string[] };
 
 function stamp(file: string): string {

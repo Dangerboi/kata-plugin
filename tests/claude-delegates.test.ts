@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, pausedClock, type ClaudeHost } from "./claude-fixture";
-import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE, quote } from "./kata-fixture";
+import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE } from "./kata-fixture";
+import { quote } from "../core/shell-lex";
 import { PR_URL } from "./open-pr";
 
 // Subagents and Workflow agents on the Claude mod, against a real Kata: a hand-made `$` stands in for the engine.
-const { host, kata, show, commentsOf, closesOf, sh, sessionParents } = claudeKata("claude-delegates");
+const { host, kata, show, commentsOf, closesOf, sh, sessionParents, binary } = claudeKata("claude-delegates");
 
 const itemsOf = async (h: ClaudeHost) => {
 	const [parent] = await sessionParents("claude", h.state.session, true);
@@ -171,6 +172,8 @@ test("a subagent's kata commands run under its teammate; --as is refused; a comm
 
 	const asked = await h.agentCall("agent-shell", "Bash", { command: `kata close ${ref} --as someone --done` });
 	expect(asked.deny).toContain("--as is not permitted");
+	const identity = await h.agentCall("agent-shell", "Bash", { command: `KATA_AUTHOR=boss kata close ${ref} --done` });
+	expect(identity.deny).toContain("Do not assign KATA_AUTHOR");
 	expect((await h.agentCall("agent-shell", "Bash", { command: "ls -la" })).command).toBe("ls -la");
 	expect((await h.fire("tool.call", { tool: "Bash", tool_use_id: "t", command: `kata show ${ref}` })).command).toBe(`kata show ${ref}`);
 });
@@ -272,8 +275,7 @@ test("a subagent works its own issue through todo, and one without an issue is t
 	const refused = await h.todo({ op: "view" }, "agent-loose");
 	expect(refused.isError).toBe(true);
 	expect(refused.result).toContain("no Kata issue");
-	const stranger = await h.todo({ op: "view" }, "agent-never-spawned");
-	expect(stranger.isError).toBe(true);
+	expect((await h.todo({ op: "view" }, "agent-never-spawned")).isError).toBe(true);
 });
 
 test("an agent still running when the session ends is picked up by the resumed session, which finds it by its agent id", async () => {
@@ -350,7 +352,7 @@ test("a delegate's exit still running at a session switch saves to its own sessi
 	const a = h.state.session;
 	await h.todo({ op: "init", items: ["Implement parser module"] });
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-switch");
-	expect(assignmentOf(spawned.prompt).ref).not.toBe("");
+	expect(assignmentOf(tagged(spawned.prompt)).ref).not.toBe("");
 	const before = JSON.stringify(snapshotOf(a));
 	gate.arm();
 	const exiting = h.agentTurn("agent-switch", "The parser module is implemented and verified.");
@@ -391,10 +393,9 @@ test("a delegate is recorded for the session its spawn began in when the session
 	expect(mission.body).toContain(`session ${a}`);
 }, 30_000);
 
-test("a subagent is refused an identity assignment, with the identity reason", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-identity");
-	const { ref } = assignmentOf(tagged(spawned.prompt));
-	const asked = await h.agentCall("agent-identity", "Bash", { command: `KATA_AUTHOR=boss kata close ${ref} --done` });
-	expect(asked.deny).toContain("Do not assign KATA_AUTHOR");
+test("a delegate's note names no inbox: the Claude path shows a delegate none", async () => {
+	const h = await started({ env: { KATA_INBOX_USER: "claude-builder/lead" }, options: { kataExecutable: binary, contract: true } });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-noter");
+	expect(spawned.prompt).toContain("Your Kata issue is");
+	expect(spawned.prompt).not.toContain("Your Kata inbox");
 });

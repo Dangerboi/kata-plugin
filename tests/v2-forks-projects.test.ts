@@ -252,6 +252,8 @@ test("plan tasks and automatic parents take no default priority", () => withDefa
   expect((await show(parent)).issue.priority).toBeUndefined();
   const child = (await show(parent)).children.find((c: any) => c.title === "Fresh priority child");
   expect((await show(`v2test#${child.short_id}`)).issue.priority).toBeUndefined();
+  // The same config gives an issue made by plain `kata create` its default, so the two checks above mean the plugin passes no priority.
+  expect((await show(`v2test#${await issue("Plain created")}`)).issue.priority).toBe(2);
 }));
 
 // Just before the plugin's first create that `matches`, runs that create as an earlier version did: without `--priority`,
@@ -261,7 +263,8 @@ function earlierVersion(matches: (args: string[]) => boolean) {
   const before = async (args: string[], opts: { cwd: string }) => {
     if (made.issue || args[0] !== "create" || !matches(args)) return;
     const at = args.indexOf("--priority");
-    const out = await run([...args.slice(0, at), ...args.slice(at + 2)], opts.cwd);
+    const withoutPriority = at < 0 ? args : [...args.slice(0, at), ...args.slice(at + 2)];
+    const out = await run(withoutPriority, opts.cwd);
     if (out.code) throw new Error(out.stderr);
     const issue: { short_id: string; priority?: number } = JSON.parse(out.stdout).issue;
     made.issue = issue;

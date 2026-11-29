@@ -10,7 +10,7 @@ const { host, issue, deleteIssue, sessionParents, binary, author } = claudeKata(
 // The engine's JSX factory, which the render hooks call: an element is its type, props and children.
 (globalThis as any).h = (type: string, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props, children });
 
-/** The engine's `$.state`, `$.ui` and `$.command.register` for a host the hand-made `$` lacks them. `engine.latencyMs` is what each state call takes, as a round trip to the engine does. */
+/** The engine's `$.state`, `$.ui` and `$.command.register` for a host the hand-made `$` lacks them. */
 function engineUi(h: ClaudeHost) {
 	const held = new Map<string, unknown>();
 	const toasts: string[] = [];
@@ -272,12 +272,10 @@ test("a slow Kata adds no rows and holds typing for 400 ms at most; the list sho
 	expect((await rows(h, "#slow")).map(r => r.description)).toEqual(["Slow board ticket"]);
 });
 
-test("an unreachable Kata adds no rows, fails nothing and shows no error", async () => {
+test("with no Kata a todo call shows the person an unreachable notice and is not an error", async () => {
 	const h = host({ options: LOCAL });
 	const ui = engineUi(h);
 	await h.start();
-	expect(await rows(h, "#anything")).toEqual([]);
-	expect(await rows(h, "#anything")).toEqual([]);
 	const init = await h.todo({ op: "init", items: ["Offline task"] });
 	expect(init.isError, init.result).toBeUndefined();
 	expect(ui.toasts.some(t => /unreachable/i.test(t))).toBe(true);

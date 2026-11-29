@@ -63,7 +63,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Inbox and attention
 
-- `KATA_OMP_LIVE_INBOX` also reads `false`/`off` as off and `1`/`true`/`on` as on; before, only `0` turned live delivery off. Thanks to @salmonumbrella ([#108](https://github.com/Dangerboi/kata-plugin/pull/108)).
+- `KATA_OMP_LIVE_INBOX` also reads `false`, `off` or `no` as off and `1`, `true`, `on` or `yes` as on; before, only `0` turned live delivery off. Thanks to @salmonumbrella ([#108](https://github.com/Dangerboi/kata-plugin/pull/108)).
 - A delegate checks its session inbox on tool results while it works, so a request sent mid-run arrives on a later tool result without waiting for a new prompt. Thanks to @salmonumbrella ([#102](https://github.com/Dangerboi/kata-plugin/pull/102)).
   - It also reaches a revived delegate that keeps running tools.
   - A new or changed inbox is appended to the first tool result after the read has answered as a `<kata_inbox>` text part, under the same own-actor filter and escaping as the prompt's section.
@@ -73,8 +73,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Repository content
 
-- `KATA_REF_GUARD` reads `block`, `1`, `true`, `on` or `yes` as on and `off` or `0` as off. Thanks to @salmonumbrella ([#108](https://github.com/Dangerboi/kata-plugin/pull/108)).
-  - Any other value, `false` included, used to mean on; it is now skipped for the stored `refGuard`, then `block`.
+- `KATA_REF_GUARD` reads `block`, `1`, `true`, `on` or `yes` as on and `off`, `0`, `false` or `no` as off. Thanks to @salmonumbrella ([#108](https://github.com/Dangerboi/kata-plugin/pull/108)).
+  - Any other value is skipped for the stored `refGuard`, then `block`.
 - The ref guard knows more refs. A `<project>#<id>` of the workspace project (from a version 1 `.kata.toml` as `kata init` writes it, else the plan parent's) counts before any of its issues is known. Thanks to @salmonumbrella ([#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
   - Each `kata` command in a lead's `bash` call teaches, before it runs, every argument that is a whole qualified ref, the bare id it takes as an issue and the project it runs under, so `kata comment q7x2 -m done && git commit -am "fix q7x2"` is refused.
   - A `kata show`, `create`, `next` or `claim` the lead runs alone teaches only the issue it prints as a ref.
@@ -85,6 +85,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
+- A session's automatic parent whose automatic-parent mark was never written (Kata failed or the session stopped before it landed) is closed from its children's evidence once the work settles, as it already counts as the session's parent when the session starts again; it no longer stays open.
 - The `kata close` command that the system prompt and the `todo done` refusal show ends with `(or --commit, --reviewed, or --pr for a merged PR only)`, Kata's flags, not `--reviewed-paths`, which `kata close` rejects as an unknown flag.
 - `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so the ref is the issue a claim adopts as the plan parent (not `2h`), and a delegate's `kata` call in `bash` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
 - A `kata claim <ref>` (or `kata meta set <ref> work.attention ok`) the lead runs inside a compound shell command is adopted as the plan parent only when the command's success proves it ran. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).

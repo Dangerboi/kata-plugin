@@ -38,6 +38,9 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
+- A session that is archived with open plan tasks keeps its saved plan, as one with a close still owed does, so unarchiving it resumes the plan; before, only owed closes kept it and the plan was forgotten. A deleted session keeps only what it owes.
+- The event subscription that drives the lead's end-of-turn and end-of-session handling is reported and taken again when it fails, instead of stopping those handlers for the life of the plugin instance.
+- A session's automatic parent whose automatic-parent mark was never written (Kata failed or the session stopped before it landed) is closed from its children's evidence once the work settles, as it already counts as the session's parent when the session starts again; it no longer stays open.
 - `kata claim --ttl 2h <ref>` and the other `kata` options that take a value are read as option values, so a delegate's `kata` call in `shell` is rewritten around them. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106), [#115](https://github.com/Dangerboi/kata-plugin/pull/115)).
 - The shell reader keeps arithmetic, redirections and nested substitutions in one command, so a `kata` call in them is found or ignored correctly. Thanks to @salmonumbrella ([#106](https://github.com/Dangerboi/kata-plugin/pull/106)).
   - It keeps arithmetic (`(( ))`, `$(( ))`), redirections (`2>&1`, `&>`, `>|`), line continuations, ANSI-C quoting and nested `$( )` and backtick substitutions, and a newline ends the command before it after a closing `)` or backtick.
@@ -50,6 +53,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - When a delegate exits having done nothing, its rollback gives the lead's claim the time left to its old deadline, at least 1 minute and at most 24 hours, if the lead still owns the issue and the claim is untimed.
   - A renewal made while the delegate was being assigned becomes that deadline; OpenCode has no claim hook, so a renewal during the run stays timed and the rollback leaves it alone.
   - A claim the sweep already took back leaves the issue `needs-human` with "claim expired without hand-off". When the plugin claims it again, it sets `ok` and removes that message, as Kata's own attention start does.
+- A lead's `kata close` in `shell` that already sets the close transcript variables (`KATA_TRANSCRIPT_SESSION_ID` and its companions) no longer gets a second set in front of it.
 
 #### Delegates
 
@@ -74,6 +78,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - The ref guard also reads more `git` messages, so a Kata ref the session works is refused there too. Thanks to @salmonumbrella ([#104](https://github.com/Dangerboi/kata-plugin/pull/104)).
   - It reads `git commit` and `git tag` `--trailer` values, the messages of `git merge`, `git tag` and `git notes add` or `append`, and a heredoc or here-string message read with `-F -`, `-F /dev/stdin` or `--file=/dev/stdin`.
 - The ref guard also checks a `shell` `git commit` behind `nohup`, `exec`, `timeout`, `env`, `command` or `time`. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
+- `KATA_REF_GUARD` and the `refGuard` option turn the ref guard off when they are `false` or `no`, as they do for `off` and `0`; before, those two values left the guard on.
 
 ## [1.3.0] - 2026-11-26
 

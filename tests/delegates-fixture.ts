@@ -1,9 +1,9 @@
 import { beforeEach, expect } from "bun:test";
-import { createKataCore } from "../core/kata-core";
+import { createKataCore, snapshotEntry } from "../core/kata-core";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { type DelegateEvent } from "../core/delegates";
-import { type ToolWording } from "../core/model";
+import { type ToolWording } from "../core/wording";
 import { EVIDENCE, MESSAGE, memoryDelegateStore, planParent, realKata, unique } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
 
@@ -17,8 +17,8 @@ export function delegatesFixture() {
   const LEAD = "lead-mate";
   const { binary, cwd, run, kata, show, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf } = realKata({ prefix: "delegates", author: "lead-actor", project: PROJECT, process: { KATA_TEAMMATE: LEAD } });
   const labels = (view: any) => (view.labels ?? []).map((l: any) => l.label);
-  // Faults a test sets for its own duration: `failing`, `throttled` and `unreachable` pick the Kata calls to refuse, and `holding` pauses one.
-  const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown> } = {};
+  // Faults a test sets for its own duration: `failing`, `throttled` and `unreachable` pick the Kata calls to refuse, `holding` pauses one, and `skew` moves the core's clock ahead (Kata keeps the real one).
+  const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown>, skew?: number } = {};
 
   // A lead session and its delegates: each is an agent with its own core, as in omp, sharing the one delegate store.
   // `from` resumes a past session (same id and entries, no records in memory) or, with `fork`, forks it (new id, parentSession in the header).
@@ -33,7 +33,7 @@ export function delegatesFixture() {
       exec: async (_file, args, opts) => { await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : run(args, opts.cwd); },
       isMain: ctx => ctx.agent?.kind === "main",
       delegateStore: store,
-    }, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], wording });
+    }, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], wording, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" }, clock: () => Date.now() + (fault.skew ?? 0) });
     const core = agent();
     // omp's ctx timer: the settlement's retries are armed here and fired by the test.
     const timers: (() => void)[] = [];
@@ -48,9 +48,7 @@ export function delegatesFixture() {
     const delegate = (name: string) => {
       const own = agent(), delegateCtx = { cwd, agent: { kind: "sub", id: name }, sessionManager: { getSessionId: () => name } };
       return {
-        // What the delegate's next prompt tells it about its issue; undefined when it has none.
         assignment: async () => (await own.session.beforePrompt(delegateCtx, { context: false })).sections.assignment,
-        // The message its todo call gives a delegate with no issue.
         unassigned: async () => (await own.todo.apply(delegateCtx, "view", {}, NO_JOB)).content[0].text as string,
       };
     };
@@ -70,12 +68,11 @@ export function delegatesFixture() {
     return { core, ctx, id, entries, store, plan, view, delegate, started, delegated, scout, timers, delegates: core.delegates };
   }
 
-  beforeEach(() => { fault.failing = fault.throttled = fault.unreachable = fault.holding = undefined; });
+  beforeEach(() => { fault.failing = fault.throttled = fault.unreachable = fault.holding = fault.skew = undefined; });
 
   const taskOf = async (parent: string, title: string) => (await show(parent)).children.find((c: any) => c.title === title);
   const qref = (issue: { short_id: string }) => `${PROJECT}#${issue.short_id}`;
   const refOf = async (parent: string, title: string) => qref(await taskOf(parent, title));
-  // A ticket outside any plan, qualified.
   const ticketRef = async (title: string) => `${PROJECT}#${await issue(title)}`;
   // The same session resumed on `options.entries` (default: what `a` saved), or forked from it: a lead holding no records in memory.
   async function resume(a: ReturnType<typeof lead>, options: { entries?: any[]; fork?: boolean } = {}) {
@@ -97,14 +94,14 @@ export function delegatesFixture() {
   };
 
   const missionsOf = async (parent: string) => (await show(parent)).children.filter((c: any) => c.metadata?.["omp.mission"] === "true");
-  const latestSnapshot = (entries: any[]) => entries.filter(e => e.customType === "io.kata.omp.state").at(-1)?.data;
+  const latestSnapshot = (entries: any[]) => entries.filter(e => e.customType === snapshotEntry("omp")).at(-1)?.data;
   const savedDelegates = (entries: any[]) => latestSnapshot(entries)?.delegates;
   const requestsFor = async (ref: string) => (await kata(["inbox", "--for", `lead-actor/${LEAD}`, "--json"])).requests.filter((r: any) => r.ref.endsWith(ref.split("#").pop()!)).length;
   // The newest saved snapshot with `change` applied to its first delegate, as a process that died at that point would have left it.
   const withSnapshot = (entries: any[], change: (record: any) => void) => {
     const data = structuredClone(latestSnapshot(entries));
     change(data.delegates[0]);
-    return [...structuredClone(entries), { type: "custom", customType: "io.kata.omp.state", data }];
+    return [...structuredClone(entries), { type: "custom", customType: snapshotEntry("omp"), data }];
   };
   const reportsOf = async (ref: string): Promise<{ body: string; teammate?: string }[]> => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));
 

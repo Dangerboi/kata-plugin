@@ -14,16 +14,14 @@ export interface OpenCodePlugin {
 	readonly setup: (ctx: any) => Promise<(() => Promise<void> | void) | void> | (() => Promise<void> | void) | void;
 }
 
-export type ToolExecute = (input: any, context: any) => Promise<any> | any;
+type ToolExecute = (input: any, context: any) => any;
 
-export interface OpenCodeHostOptions {
+interface OpenCodeHostOptions {
 	plugin: OpenCodePlugin;
 	/** `ctx.options`. */
 	options?: Record<string, unknown>;
 	/** `ctx.location.directory`. */
 	directory?: string;
-	/** Settles once the plugin set up with `ctx` has handled the events emitted so far, for a plugin whose consumer takes the next event before it has handled the last. `emit` waits for it. */
-	eventsHandled?: (ctx: any) => Promise<void>;
 }
 
 export interface FakeSession {
@@ -37,14 +35,14 @@ export interface FakeSession {
 	archived?: number;
 }
 
-export interface CreateSessionInput {
+interface CreateSessionInput {
 	id?: string;
 	parentID?: string;
 	title?: string;
 	messages?: any[];
 }
 
-export interface ToolCallOptions {
+interface ToolCallOptions {
 	/** Executor for this call only; takes precedence over the registered tool. */
 	execute?: ToolExecute;
 }
@@ -140,7 +138,7 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 	const hooks = { before: [] as ((event: any) => any)[], after: [] as ((event: any) => any)[], context: [] as ((event: any) => any)[] };
 	const subscribers = new Set<{ types?: readonly string[]; push: (event: any) => void; end: () => void; idle: () => Promise<void> }>();
 	let registry = new Map<string, any>();
-	let stopped = false, cleanup: (() => Promise<void> | void) | undefined;
+	let stopped = false, cleanup: ((() => Promise<void> | void) & { eventsHandled?(): Promise<void> }) | undefined;
 
 	// Tool.Service state. Deviation: a transform runs once, when the plugin registers it; OpenCode replays transforms on
 	// reload and config changes, which no test can observe through a registry keyed by name.
@@ -373,11 +371,11 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 			// has a defect.
 			const stuck = Symbol("stuck");
 			const timer = Promise.withResolvers<typeof stuck>();
-			const handle = setTimeout(() => timer.resolve(stuck), 30_000);
-			const handled = Promise.all(receivers.map((subscriber) => subscriber.idle())).then(() => options.eventsHandled?.(guarded));
+			const handle = setTimeout(() => timer.resolve(stuck), 10_000);
+			const handled = Promise.all(receivers.map((subscriber) => subscriber.idle())).then(() => cleanup?.eventsHandled?.());
 			const outcome = await Promise.race([handled, timer.promise]);
 			clearTimeout(handle);
-			if (outcome === stuck) throw new Error(`fake OpenCode host: the plugin did not finish handling ${type} within 30 s`);
+			if (outcome === stuck) throw new Error(`fake OpenCode host: the plugin did not finish handling ${type} within 10 s`);
 			await tick();
 		},
 		async shutdown() {
@@ -397,8 +395,8 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 		},
 	};
 
-	// setup may return a cleanup function (adapter.ts acquireRelease).
+	// setup may return a cleanup function (adapter.ts acquireRelease). A plugin whose consumer takes the next event before it has handled the last may give it an `eventsHandled()` that settles once the events emitted so far are handled; `emit` waits for it.
 	const result = await plugin.setup(guarded);
-	if (typeof result === "function") cleanup = result;
+	if (typeof result === "function") cleanup = result as typeof cleanup;
 	return self;
 }

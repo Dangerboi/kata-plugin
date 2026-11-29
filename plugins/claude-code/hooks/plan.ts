@@ -1,14 +1,19 @@
 import type { PlanView } from "../core/kata-core";
-import type { EngineInterface, KataTodoCard } from "claude-code";
+import type { EngineInterface, KataPlan, KataTodoCard } from "claude-code";
 
-// What the lead's plan leaves in `$.state` for the band and the todo cards. A render hook reads it with `planOf` and `cardOf`
-// and never runs Kata.
+// The plugin's name in `$.state`. Also written, and not importable from here, in .claude-plugin/plugin.json (`name`) and
+// types/index.d.ts (the `PluginState` key).
+export const PLUGIN = "kata-cc";
 
-const plan = { plugin: "kata-cc", key: "plan" } as const;
-const cards = { plugin: "kata-cc", key: "cards" } as const;
-const cardIds = { plugin: "kata-cc", key: "cardIds" } as const;
+const plan = { plugin: PLUGIN, key: "plan" } as const;
+const cards = { plugin: PLUGIN, key: "cards" } as const;
+const cardIds = { plugin: PLUGIN, key: "cardIds" } as const;
 
-// Cards kept for the transcript's todo results; an older one is replaced by the null the render hook passes over.
+// The contract in types/index.d.ts must be self-contained, so it restates the core's `PlanView`: this fails to compile when the two differ.
+type Agree<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const planViewsAgree: Agree<KataPlan, PlanView> = true;
+void planViewsAgree;
+
 const KEPT_CARDS = 40;
 
 export function planOf($: EngineInterface) {
@@ -19,23 +24,24 @@ export function cardOf($: EngineInterface, id: string) {
 	return $.state.get({ ...cards, id });
 }
 
-// The context's `ui` for the core: it pushes the plan to `setWidget` whenever it changes (a todo call, /todo, a delegate
-// closing its task, a replayed local plan) and warnings to `notify`. Nothing here may fail the call that caused it.
-export function planUi($: EngineInterface) {
+// The context's `ui` for the core: `setWidget` takes each plan change, `notify` its warnings. Nothing here may fail the call
+// that caused it; what fails goes to `debug`.
+export function planUi($: EngineInterface, debug: (error: unknown) => void) {
 	return {
 		setWidget(_key: string, content: unknown) {
 			const shown = content === undefined ? null : Array.isArray(content) ? { phases: [], error: String(content[0] ?? "") } : (content as PlanView);
 			try {
-				$.state.set(plan, shown).catch(() => undefined);
-			} catch {
-				/* The band keeps its last plan. */
+				$.state.set(plan, shown).catch(debug);
+			} catch (error) {
+				debug(error);
 			}
 		},
 		notify(message: string) {
 			try {
 				$.ui.toast(message);
-			} catch {
-				/* A session with no surface has nobody to tell. */
+			} catch (error) {
+				// A session with no surface has nobody to tell.
+				debug(error);
 			}
 		}
 	};
@@ -43,13 +49,14 @@ export function planUi($: EngineInterface) {
 
 // Card updates run one at a time: each reads the id list, changes it and writes it back, so two calls finishing together
 // would lose an id (and leave its card behind for good).
-let queue: Promise<unknown> = Promise.resolve();
+export interface CardQueue {
+	tail: Promise<unknown>;
+}
+export const cardQueue = (): CardQueue => ({ tail: Promise.resolve() });
 
-// The checklist card of a finished `todo` call: `kata` is the result's `details.kata`, the plan as the call left it. Its `notice`
-// is what the result said before the plan (a pending close, a deleted parent).
-export function rememberCard($: EngineInterface, id: string, text: string, kata: Partial<PlanView> & { notice?: string }) {
-	const run = queue.then(() => write($, id, text, kata));
-	queue = run.catch(() => undefined);
+export function rememberCard($: EngineInterface, queue: CardQueue, id: string, text: string, kata: Partial<PlanView> & { notice?: string }) {
+	const run = queue.tail.then(() => write($, id, text, kata));
+	queue.tail = run.catch(() => undefined);
 	return run;
 }
 

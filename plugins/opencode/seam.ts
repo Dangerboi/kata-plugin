@@ -1,7 +1,8 @@
-import { debugTo, waitAtMost } from "./kata-cli";
+import { debugTo, waitAtMost } from "./platform";
 import { nodePlatform } from "./node-host";
 import { createLead, type Child, type Fate, type Lead } from "./lead";
-import { owes, savedSnapshot, type SavedEntry } from "./kata-core";
+import { owes, savedSnapshot } from "./kata-core";
+import type { SavedEntry } from "./host-types";
 import { sessionStorage, type SessionStorage } from "./saved";
 import type { DelegateOutcome } from "./delegates";
 import { createKataExec } from "./spawn";
@@ -18,21 +19,22 @@ export const SESSION_ENDED = ["session.deleted", "session.archived"] as const;
 
 // What a session is to this instance. OpenCode serves many sessions from one process and one plugin instance per location;
 // only leads have a core (see Lead in lead.ts).
-type Role =
-	// A session with no parent.
+export type Role =
 	| { kind: "lead"; lead: Lead }
 	// A child session, and what the lead at the root of its parents knows of it (see Child): it is a delegate once it has a record.
 	| ({ kind: "delegate"; lead: Lead } & Child)
-	// A session that cannot be read, or whose lead cannot be.
 	| { kind: "other" };
+
+// What kata.ts installs: a module that registers a tool awaits OpenCode's answer, so it returns a promise.
+export type Module = (seam: Seam) => void | Promise<unknown>;
 
 // A `before` handler's deliberate refusal of the tool call: the call ends as an error with this message.
 export class CallRefused extends Error {}
 
 // The adapter's internal seam: what kata.ts hands to every module that adds behaviour to one plugin instance (an instance
-// is one location). A module is a file exporting `install(seam: Seam): void`; kata.ts calls it once, after its own handlers
-// are registered, so a module's handlers run after the adapter's. A new module is wired by one `import` and one
-// `install(seam)` line in the `MODULES` list of kata.ts.
+// is one location). A module is a file exporting `install(seam: Seam)`, a `Module`; kata.ts calls it once, after its own
+// handlers are registered, so a module's handlers run after the adapter's. A new module is wired by one `import` and one
+// entry in the `MODULES` list of kata.ts.
 export interface Seam {
 	readonly ctx: any;
 	readonly settings: Settings;
@@ -72,7 +74,6 @@ interface SessionInfo {
 	parentID?: string;
 }
 
-// What kata.ts needs on top of the Seam: the dispatchers it registers with OpenCode, and the lifecycle.
 interface SeamRegistry {
 	seam: Seam;
 	hooks: {
@@ -80,11 +81,9 @@ interface SeamRegistry {
 		after(event: any): Promise<void>;
 		context(event: any): Promise<void>;
 	};
-	// Every event type some handler asked for.
 	eventTypes(): string[];
 	// Queues an event behind the earlier events of its session and returns at once. An event that names no session is dropped.
 	dispatchEvent(event: any): void;
-	// Settles once every event dispatched so far is handled.
 	eventsHandled(): Promise<void>;
 	// Starts, in the background, the work an earlier instance left: binds every lead of this location with saved closes or delegates
 	// waiting, and ends the saved sessions OpenCode no longer holds. Never waits for Kata; errors go to the debug file.
@@ -97,11 +96,6 @@ const MAX_DEPTH = 8;
 // How long the instance's cleanup waits for the background resume before it suspends the leads.
 const RESUME_WAIT_MS = 10_000;
 const OTHER: Role = { kind: "other" };
-
-// The instance set up with a `ctx`. For a caller that holds nothing of the plugin but that `ctx`: the tests' host, which
-// waits for the events it emitted (OpenCode itself never waits for a plugin's event handlers).
-const instances = new WeakMap<object, SeamRegistry>();
-export const eventsHandled = (ctx: object): Promise<void> => instances.get(ctx)?.eventsHandled() ?? Promise.resolve();
 
 export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 	const directory: string = ctx.location.directory;
@@ -118,7 +112,6 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 		events: [] as { types: readonly string[]; handler: (event: SessionEvent, role: Role) => void | Promise<void> }[],
 	};
 
-	// The session as OpenCode reports it, asked once. Undefined when it cannot be read (deleted).
 	function sessionOf(sessionID: string): Promise<SessionInfo | undefined> {
 		let known = sessions.get(sessionID);
 		if (!known) {
@@ -148,15 +141,17 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 		for (let depth = 0; root?.parentID !== undefined && depth < MAX_DEPTH; depth++) root = await sessionOf(root.parentID);
 		if (!session || !root || root.parentID !== undefined) return OTHER;
 		const lead = leads.get(root.id) ?? leadFor(root.id, await storage.entries(root.id));
-		return session === root ? { kind: "lead", lead } : { kind: "delegate", lead, ...lead.child(sessionID) };
+		return roleIn(lead, sessionID);
 	}
+
+	const roleIn = (lead: Lead, sessionID: string): Role =>
+		sessionID === lead.id ? { kind: "lead", lead } : { kind: "delegate", lead, ...lead.child(sessionID) };
 
 	async function knownRole(sessionID: string): Promise<Role> {
 		const held = leads.get(sessionID);
-		if (held) return { kind: "lead", lead: held };
+		if (held) return roleIn(held, sessionID);
 		for (const lead of leads.values()) {
-			const child = lead.child(sessionID);
-			if (child.record) return { kind: "delegate", lead, ...child };
+			if (lead.child(sessionID).record) return roleIn(lead, sessionID);
 		}
 		const entries = await storage.entries(sessionID);
 		return entries ? { kind: "lead", lead: leadFor(sessionID, entries) } : OTHER;
@@ -194,7 +189,6 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 		events: (types, handler) => void handlers.events.push({ types, handler }),
 	};
 
-	// Hooks run one after another on the one event object.
 	const run = async <E>(list: ((event: E) => void | Promise<void>)[], event: E, refusable = false) => {
 		for (const handler of list) {
 			try { await handler(event); }
@@ -202,7 +196,6 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 		}
 	};
 
-	// The events of each session still to handle, as the promise of the last one.
 	const queues = new Map<string, Promise<void>>();
 
 	const registry: SeamRegistry = {
@@ -243,6 +236,5 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 			await Promise.all([...leads.values()].map(lead => lead.suspend().catch(debug)));
 		},
 	};
-	instances.set(ctx, registry);
 	return registry;
 }

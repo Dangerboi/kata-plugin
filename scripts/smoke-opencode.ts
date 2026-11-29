@@ -5,29 +5,22 @@
 // Each run gets a fresh Git folder, a throwaway KATA_HOME, HOME and XDG_* directories, and an opencode.json that registers
 // the repo's plugins/opencode folder directly and a scripted OpenAI-compatible provider (scripts/smoke-opencode-provider.ts,
 // started in this process). No credentials or network are needed.
-//
-// Add a scenario by appending an entry to SCENARIOS: scripted turns per agent (keyed by a marker in the agent's first user
-// message) plus assertions over the throwaway Kata store. The driver changes only for a scenario that restarts OpenCode.
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import type { SmokeBlock } from "./smoke-provider";
-import { cleanEnv, closeCount, closeEvent, closeEvidence, closeTranscript, commentsOn, defer, eventsOf, kataProject, labelled, lastLines, option, pickScenarios, report, reportChecks, runToEnd, scratchRoot, teardown, verdict, type Check, type Issue } from "./smoke-lib";
-import { MODEL, PROVIDER, startProvider, type Request, type Turn } from "./smoke-opencode-provider";
+import { META, parseAssignment } from "../core/model";
+import { cleanEnv, closeCount, closeEvent, closeEvidence, closeTranscript, commentsOn, defer, eventsOf, FOREIGN_AGENT_ENV, kataProject, labelled, lastLines, option, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check, type Issue } from "./smoke-lib";
+import { parseRefusal } from "./smoke-records";
+import { PROVIDER, startProvider, type Request, type Turn } from "./smoke-opencode-provider";
+import { MODEL } from "./smoke-provider";
 import { SUBAGENT_PREFIX } from "../plugins/opencode/subagents";
 
 type Store = {
-	/** Requests recorded by the scripted provider, oldest first. */
 	requests(): Request[];
-	/** Every `--format json` event OpenCode printed, oldest first. */
 	events(): any[];
-	/** Exit code of `opencode run`. */
-	code: number | null;
-	/** Every issue in the project. */
 	issues(): Promise<Issue[]>;
-	/** Short ids of the children of an issue. */
 	children(ref: string): string[];
 };
 type Scenario = {
@@ -36,7 +29,6 @@ type Scenario = {
 	prompt: string;
 	/** Scripted turns keyed by a marker that appears in the agent's first user message (the lead's prompt; a subagent's prompt). */
 	scripts: Record<string, Turn[]>;
-	/** Assertions run after OpenCode has exited. */
 	check?(store: Store): Promise<Check[]>;
 };
 
@@ -44,22 +36,14 @@ const SCENARIOS: Scenario[] = [];
 
 const PLAN = ["Write the parser", "Wire the parser into the CLI", "Document the parser"];
 const PLAN_MSG = (what: string) => `${what}: implemented and verified by running the parser tests, all green.`;
-// The JSON list a refusal ends with. OpenCode hands a thrown tool error back as {"error":{"message":...},"content":[]}.
-const refusedList = (texts: string[]): any[] => {
-	const text = [...texts].reverse().find(t => t.includes("Refused: this list disagrees"))!;
-	let message = text;
-	try { message = JSON.parse(text).error.message; } catch {}
-	return JSON.parse(message.trim().split("\n").pop()!).todos;
-};
+const refusedList = (texts: string[]) => parseRefusal([...texts].reverse().find(t => t.includes("Refused: this list disagrees"))!);
 SCENARIOS.push({
 	name: "plan",
 	prompt: "[smoke:plan] Plan and do the parser work.",
 	scripts: {
 		"[smoke:plan]": [
 			[{ tool: "todowrite", args: { todos: [{ content: PLAN[0], status: "in_progress" }, { content: PLAN[1], status: "pending" }, { content: PLAN[2], status: "pending" }] } }],
-			// Completing without message/evidence: refused.
 			[{ tool: "todowrite", args: { todos: [{ content: PLAN[0], status: "completed" }, { content: PLAN[1], status: "pending" }, { content: PLAN[2], status: "pending" }] } }],
-			// Resend on top of the list the refusal carried.
 			ctx => {
 				const list = refusedList(ctx.texts);
 				return [{ tool: "todowrite", args: { todos: list.map((t: any) => t.content === PLAN[0]
@@ -99,7 +83,6 @@ SCENARIOS.push({
 			{ name: "item 2 closed done with its evidence", ok: two?.status === "closed" && closeEvent(two)?.reason === "done" && hasTest(two, "bun test cli"), detail: JSON.stringify(closeEvent(two)) },
 			{ name: "item 3 closed wontfix", ok: three?.status === "closed" && closeEvent(three)?.reason === "wontfix", detail: JSON.stringify(closeEvent(three)) },
 			{ name: "closes carry a transcript of agent opencode and the lead's session", ok: !!sessionID && [one, two].every(i => closeTranscript(i)?.agent === "opencode" && closeTranscript(i)?.session_id === sessionID), detail: JSON.stringify([sessionID, closeTranscript(one), closeTranscript(two)]) },
-			// The refusal came before the resend: a close it had let through would be item 1's first close, without the resend's message and evidence.
 			{ name: "the refused call changed nothing", ok: closeCount(one) === 1 && closeCount(two) === 1 && closeCount(three) === 1 && String(closeEvent(one)?.message).includes("Parser written") && hasTest(one, "bun test parser"), detail: JSON.stringify([one, two, three].map(i => i?.events.map(e => e.type))) },
 			{ name: "the plan section is in the system prompt after the first accepted list", ok: !requests[0].system.includes("Current plan:") && requests.slice(1).every(r => r.system.includes("The todowrite tool is backed by Kata. Current plan:")), detail: JSON.stringify(requests.map(r => r.system.includes("Current plan:"))) },
 		];
@@ -121,13 +104,13 @@ function delegateChecks(store: Store, issues: Issue[], marker: string, report: s
 	const one = issues.find(i => i.title.includes(DELEGATE_PLAN[0]));
 	const two = issues.find(i => i.title.includes(DELEGATE_PLAN[1]));
 	const child = store.requests().filter(r => r.agent === marker);
-	const assignment = child[0]?.system.match(/You are subagent [^\n]*Your Kata issue is ([^;]+); your teammate is ([^.\s]+)\./);
+	const assignment = parseAssignment(child[0]?.system ?? "");
 	const events = (i?: Issue) => i?.events.map(e => e.type) ?? [];
 	return [
-		{ name: "the delegate's system prompt carries the assignment naming item 1 and its teammate", ok: !!assignment && !!one && assignment[1].endsWith(`#${one.ref}`), detail: JSON.stringify([assignment, one?.ref, child[0]?.system.slice(-600)]) },
+		{ name: "the delegate's system prompt carries the assignment naming item 1 and its teammate", ok: !!assignment && !!one && assignment.ref.endsWith(`#${one.ref}`), detail: JSON.stringify([assignment, one?.ref, child[0]?.system.slice(-600)]) },
 		{ name: "the delegate ran a tool and ended with text", ok: child.length === 2 && child[0].tools.includes("read"), detail: `${child.length} child requests` },
-		{ name: "item 1 was assigned to the delegate's teammate while it ran", ok: !!assignment && JSON.stringify(one?.events ?? []).includes(assignment[2]), detail: JSON.stringify(one?.events) },
-		{ name: "item 1 is open again and not owned by the delegate", ok: one?.status === "open" && !!assignment && one.metadata.teammate !== assignment[2], detail: JSON.stringify([one?.status, one?.metadata]) },
+		{ name: "item 1 was assigned to the delegate's teammate while it ran", ok: !!assignment && JSON.stringify(one?.events ?? []).includes(assignment.teammate), detail: JSON.stringify(one?.events) },
+		{ name: "item 1 is open again and not owned by the delegate", ok: one?.status === "open" && !!assignment && one.metadata[META.teammate] !== assignment.teammate, detail: JSON.stringify([one?.status, one?.metadata]) },
 		{ name: "item 1 carries needs-review", ok: labelled(one), detail: JSON.stringify(events(one)) },
 		{ name: "the delegate's report is a comment on item 1", ok: commentsOn(one).some(c => c.includes(report)), detail: JSON.stringify(commentsOn(one)) },
 		{ name: "item 2 was left alone", ok: two?.status === "open" && !commentsOn(two).length, detail: JSON.stringify([two?.status, events(two)]) },
@@ -181,11 +164,10 @@ SCENARIOS.push({
 	},
 });
 // The lead's turns after a subagent call, for an action that needs the child's end: on 2.4.2 the lead says `wait` and acts on the wake;
-// on 2.2.7 it acts at once. The last turns end the lead.
+// on 2.2.7 it acts at once. The last turn ends the lead.
 const afterChildEnds = (wait: string, act: (texts: string[]) => SmokeBlock[]): Turn[] => [
 	ctx => waits(ctx.texts) ? [wait] : act(ctx.texts),
 	ctx => woken(ctx.texts) ? act(ctx.texts) : ["lead done"],
-	["lead done"],
 	["lead done"],
 ];
 const followUp = (texts: string[]): SmokeBlock[] => [{ tool: "subagent", args: { agent: "general", description: "Build parser", sessionID: childOf(texts), prompt: "[smoke:fu-more] Also add a changelog line." } }];
@@ -256,7 +238,7 @@ SCENARIOS.push({
 		const child = requests.filter(r => r.agent === "[smoke:dc-child]");
 		const one = issues.find(i => i.title.includes(DELEGATE_PLAN[0]));
 		const two = issues.find(i => i.title.includes(DELEGATE_PLAN[1]));
-		const assignment = child[0]?.system.match(/Your Kata issue is ([^;]+); your teammate is ([^.\s]+)\./);
+		const assignment = parseAssignment(child[0]?.system ?? "");
 		const leadSession = store.events().find(e => e.sessionID)?.sessionID;
 		const childSession = childOf(lead[2]?.toolResults ?? []);
 		const closed = closeEvent(one);
@@ -268,9 +250,9 @@ SCENARIOS.push({
 			{ name: "the --as call ended as an error and ran nothing", ok: /--as is not permitted/.test(asResult) && !all.includes("DC-AS"), detail: asResult },
 			{ name: "item 1 closed done with the delegate's message and evidence", ok: one?.status === "closed" && closed?.reason === "done" && String(closed?.message).includes(DC_MESSAGE) && closeEvidence(one).some(e => e.type === "test" && e.command === "bun test parser"), detail: JSON.stringify(closed) },
 			{ name: "the close carries agent opencode and the child's session, not the lead's", ok: !!childSession && childSession !== leadSession && closeTranscript(one)?.agent === "opencode" && closeTranscript(one)?.session_id === childSession, detail: JSON.stringify([leadSession, childSession, closeTranscript(one)]) },
-			{ name: "the close and the comment are the delegate's teammate's", ok: !!assignment && JSON.stringify([...eventsOf(one, "issue.closed"), ...eventsOf(one, "issue.commented")]).includes(assignment[2]) && !!one?.events.some(e => e.type === "issue.commented" && String(e.payload?.body).includes("DC-REPORT")), detail: JSON.stringify([assignment, one?.events]) },
+			{ name: "the close and the comment are the delegate's teammate's", ok: !!assignment && JSON.stringify([...eventsOf(one, "issue.closed"), ...eventsOf(one, "issue.commented")]).includes(assignment.teammate) && !!one?.events.some(e => e.type === "issue.commented" && String(e.payload?.body).includes("DC-REPORT")), detail: JSON.stringify([assignment, one?.events]) },
 			{ name: "the lead's resend with item 1 completed and no fields was accepted", ok: resend !== "" && !resend.includes("Refused"), detail: resend },
-			{ name: "item 2 is in progress", ok: two?.status === "open" && two.metadata["todo.status"] === "in_progress", detail: JSON.stringify([two?.status, two?.owner, two?.metadata]) },
+			{ name: "item 2 is in progress", ok: two?.status === "open" && two.metadata[META.status] === "in_progress", detail: JSON.stringify([two?.status, two?.owner, two?.metadata]) },
 			{ name: "item 1 has no needs-review", ok: !labelled(one), detail: JSON.stringify(one?.events.map(e => e.type)) },
 		];
 	},
@@ -283,15 +265,14 @@ const scenarios = pickScenarios(SCENARIOS, [SHARED]);
 
 const PROJECT = "opencode-smoke";
 const TIMEOUT_MS = 120_000;
-const base = cleanEnv(/^(OPENCODE|XDG)_/);
+const base = cleanEnv(FOREIGN_AGENT_ENV);
 const tmp = scratchRoot("opencode-kata-smoke-");
 
 /** The folders of one scenario under the run's root, and the environment that points OpenCode and Kata at them. */
 function sandbox(name: string, extra: NodeJS.ProcessEnv = {}) {
 	const dir = path.join(tmp, name), work = path.join(dir, "repo"), kataHome = path.join(dir, "kata"), home = path.join(dir, "home");
 	for (const d of [work, kataHome, home]) mkdirSync(d, { recursive: true });
-	const xdg = Object.fromEntries(["config", "data", "cache", "state"].map(k => [`XDG_${k.toUpperCase()}_HOME`, path.join(home, `.${k}`)]));
-	const env: NodeJS.ProcessEnv = { ...base, ...extra, ...xdg, HOME: home, KATA_HOME: kataHome, PWD: work };
+	const env: NodeJS.ProcessEnv = { ...base, ...extra, ...syntheticHome(home), KATA_HOME: kataHome, PWD: work };
 	return { dir, work, env };
 }
 
@@ -324,7 +305,7 @@ async function run(scenario: Scenario) {
 		const { code, output, events } = await opencodeRun(env, work, ["--standalone"], scenario.prompt);
 		report("opencode exited cleanly", code === 0, `exit ${code}\n${lastLines(output)}`);
 		report("the provider saw a request", provider.requests.length > 0, "no model request reached the scripted provider");
-		const store: Store = { requests: () => provider.requests, events: () => events, code, children: project.children, issues: project.issues };
+		const store: Store = { requests: () => provider.requests, events: () => events, children: project.children, issues: project.issues };
 		await reportChecks(() => scenario.check?.(store) ?? []);
 	} catch (error) {
 		report("scenario setup", false, String(error));
@@ -372,14 +353,11 @@ async function runShared() {
 		writeConfig(work, provider.url, { defaultProject: SHARED_PROJECT });
 
 		const port = await freePort(), url = `http://127.0.0.1:${port}`;
-		let serverLog = "";
-		const server = spawn("opencode", ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { env, cwd: work, stdio: ["ignore", "pipe", "pipe"] });
-		// Registered before any lead starts, so a teardown kills the leads first.
-		stopServer = defer(() => void server.kill("SIGKILL"));
-		server.stdout.on("data", d => serverLog += d);
-		server.stderr.on("data", d => serverLog += d);
-		const up = async () => { for (let n = 0; n < 150; n++) { try { await fetch(url); return true; } catch { await sleep(200); } } return false; };
-		report("opencode serve is reachable", await up(), lastLines(serverLog, 10));
+		// Started before any lead, so a teardown kills the leads first.
+		const server = startChild("opencode", ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { env, cwd: work });
+		stopServer = () => void server.proc.kill("SIGKILL");
+		const up = () => waitFor(() => fetch(url).then(() => true, () => false), 30_000, 200);
+		report("opencode serve is reachable", await up(), lastLines(server.output.text, 10));
 
 		const runs = await Promise.all(tags.map(tag => opencodeRun(env, work, ["--server", url], `[smoke:${tag}] Plan and do the ${tag} work.`)));
 		runs.forEach((r, n) => report(`lead ${tags[n]} exited cleanly`, r.code === 0, `exit ${r.code}\n${lastLines(r.output)}`));
