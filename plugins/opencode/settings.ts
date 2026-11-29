@@ -1,4 +1,4 @@
-import { CORE_SETTINGS, resolveCoreSetting } from "./platform";
+import { CORE_SETTINGS, hostSetting } from "./platform";
 
 // What the adapter reads from the host: plugin options (`ctx.options`, from opencode.json globally or per project) first,
 // then the server's environment. A shell variable reaches the plugin only when the server was started from that shell
@@ -28,17 +28,12 @@ export function resolveSettings(options: Record<string, unknown> | undefined): S
 		const [option, variable] = SETTINGS[key];
 		return text(options?.[option]) ?? text(environment[variable]);
 	};
-	// What the core's `env` lookup gets: each core setting from its option, else its variable. A setting with no host option is left to the core's own read of its variable.
+	// What the core's `env` lookup gets: each core setting from its option, else its variable (see `hostSetting`). A setting with no host option is left to the core's own read of its variable.
 	const forCore: Record<string, string> = {};
 	for (const setting of CORE_SETTINGS) {
 		if ("hostOption" in setting && !setting.hostOption) continue;
-		for (const [fromOption, value] of [[true, options?.[setting.option]], [false, environment[setting.env]]] as const) {
-			const found = resolveCoreSetting(setting, setting.kind === "text" ? text(value) : value);
-			// A switch option only turns the setting off, so a variable that turns it off is not overridden by an option that leaves it on.
-			if (found === undefined || (fromOption && setting.kind === "switch" && found !== "off")) continue;
-			forCore[setting.env] = found;
-			break;
-		}
+		const found = hostSetting(setting, options?.[setting.option], environment[setting.env]);
+		if (found !== undefined) forCore[setting.env] = found;
 	}
 	return {
 		executable: read("executable") ?? "kata",

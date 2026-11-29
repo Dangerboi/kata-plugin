@@ -1,5 +1,5 @@
 import type { EngineInterface } from "claude-code";
-import { coreSetting, CORE_ENV, resolveCoreSetting, switchValue, type CoreEnvName } from "../core/platform";
+import { coreSetting, CORE_ENV, optionSetting, switchValue, type CoreEnvName } from "../core/platform";
 
 // The host's name: the core's namespace (what it writes to Kata and to the saved entries) and the agent a close's transcript is for.
 export const NAMESPACE = "claude";
@@ -47,7 +47,7 @@ export interface Settings {
 	nativeInbox: boolean;
 	liveInbox: boolean;
 	// The core's lookup for its settings (`CORE_SETTINGS`), from the options plugin.json declares (`refGuard`, `contractSource`):
-	// a text option wins over the variable, a switch option only turns the setting off; anything else is left to the core's environment.
+	// an option wins over the variable (a boolean option only turns the setting off); anything else is left to the core's environment.
 	env(name: string): string | undefined;
 }
 
@@ -66,9 +66,7 @@ export function resolveSettings(options: Record<string, unknown> | undefined, en
 		env: name => {
 			const setting = coreSetting(name);
 			if (!setting) return undefined;
-			const value = options?.[setting.option];
-			const found = resolveCoreSetting(setting, setting.kind === "text" ? text(value) : value);
-			return setting.kind === "switch" && found !== "off" ? undefined : found;
+			return optionSetting(setting, options?.[setting.option]);
 		}
 	};
 }

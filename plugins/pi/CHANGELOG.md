@@ -73,10 +73,6 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Fixed
 
-#### Repository content
-
-- `KATA_REF_GUARD` turns the ref guard off when it is `false` or `no`, as it does for `off` and `0`; before, those two values left the guard on.
-
 #### Plans
 
 - A session's automatic parent whose automatic-parent mark was never written (Kata failed or the session stopped before it landed) is closed from its children's evidence once the work settles, as it already counts as the session's parent when the session starts again; it no longer stays open.
@@ -133,6 +129,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - The ref guard also reads more `git` messages, so a Kata ref the session works is refused there too. Thanks to @salmonumbrella ([#104](https://github.com/Dangerboi/kata-plugin/pull/104)).
   - It reads `git commit` and `git tag` `--trailer` values, the messages of `git merge`, `git tag` and `git notes add` or `append`, and a heredoc or here-string message read with `-F -`, `-F /dev/stdin` or `--file=/dev/stdin`.
 - The ref guard also checks a `bash` `git commit` behind `nohup`, `exec`, `timeout`, `env`, `command` or `time`. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
+- `KATA_REF_GUARD` turns the ref guard off when it is `false` or `no`, as it does for `off` and `0`; before, those two values left the guard on.
 
 ## [1.13.0] - 2026-11-26
 

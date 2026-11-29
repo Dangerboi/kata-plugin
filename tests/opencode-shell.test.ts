@@ -101,6 +101,29 @@ test("a lead's command is unchanged apart from the author and the close transcri
 	expect(result.input.command).toBe(`${pair.replace("env ", "")}exec -a named '${binary}' close x#1`);
 });
 
+test("a lead's close that already sets the transcript pair gets no second pair", async () => {
+	const { host, id } = await startLead({ executable: binary });
+	await host.callTool(id, "todowrite", todos(["Lead item", "pending"]));
+	const ran = await shell(host, id, `KATA_TRANSCRIPT_AGENT=opencode KATA_TRANSCRIPT_SESSION_ID=${id} KATA_CLOSE_TRANSCRIPT_ENABLED=true kata close x#1 --done`);
+	expect(ran.input.command.match(/KATA_TRANSCRIPT_AGENT=/g)).toHaveLength(1);
+	expect(ran.input.command.match(/KATA_TRANSCRIPT_SESSION_ID=/g)).toHaveLength(1);
+});
+
+test("the refGuard string option wins over the variable, and a JSON true is ignored", async () => {
+	for (const [option, variable, guarded] of [["on", "off", true], ["off", "on", false], [true, "off", false]] as const) {
+		process.env.KATA_REF_GUARD = variable;
+		try {
+			const { host, id } = await startLead({ refGuard: option });
+			await host.callTool(id, "todowrite", todos(["Guarded plan item", "in_progress"]));
+			const ref = qref(await parentOf(id));
+			const result = await host.callTool(id, "write", { path: `${cwd}/notes.ts`, content: `// ${ref}` }, { execute: () => "ok" });
+			expect(result.status === "completed", `${option} over ${variable}`).toBe(!guarded);
+		} finally {
+			delete process.env.KATA_REF_GUARD;
+		}
+	}
+});
+
 test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches a lead's shell close as '', so Kata's config decides and none is recorded", async () => {
 	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "";
 	const { host, id } = await startLead({ executable: binary });

@@ -42,9 +42,9 @@ export function sessionWriter($: EngineInterface, id: string, now: () => Promise
 			endedAt = await now();
 			if (keepsSaved(log.entries, NAMESPACE, owed)) await log.flush();
 			else {
-				await log.settled();
-				// A core save after the end must not bring the deleted record back.
+				// Frozen first: a save already queued, or a core save after the end, must not bring the deleted record back.
 				log.freeze();
+				await log.settled();
 				await $.store.delete(keyOf(id));
 			}
 		},

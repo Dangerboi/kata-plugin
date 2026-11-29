@@ -181,6 +181,18 @@ for (const type of ["session.deleted", "session.archived"]) {
 	});
 }
 
+test("an archived session with open tasks keeps its plan, and a deleted one keeps only what it owes", async () => {
+	for (const type of ["session.archived", "session.deleted"]) {
+		const { host, id, session } = await startLead();
+		await write(host, id, todos(["Open item", "pending"]));
+		if (type === "session.archived") session.archived = Date.now();
+		else host.sessions.delete(id);
+		await host.emit(type, { sessionID: id });
+		if (type === "session.archived") expect(savedOf(host, id)).toMatchObject({ entries: true, ended: true });
+		else expect(forgotten(host, id)).toBe(true);
+	}
+});
+
 test("session.deleted while a close is refused keeps the saved state, and the next setup finishes it and then forgets the session", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Throttled item", "in_progress"]));

@@ -33,7 +33,7 @@ const request: CloseRequest = { key: "k", message, evidence: ["test:x"] };
 // Real Kata, a fake clock and a fake timer. `fail` makes a Kata call throw before it runs.
 function build(options: { fail?: (args: string[]) => Error | undefined; running?: () => boolean } = {}) {
   let now = 1_000_000, due = 0;
-  const timers = new Set<() => void>(), calls: string[][] = [], flagged: { ref: string; error: unknown }[] = [], performed: string[] = [], itemsOpen = new Set<string>();
+  const timers = new Set<() => void>(), delays: number[] = [], calls: string[][] = [], flagged: { ref: string; error: unknown }[] = [], performed: string[] = [], itemsOpen = new Set<string>();
   const handlers: { task: (pending: TaskClose) => Promise<void>; ticket: (ticket: string) => Promise<void> } = {
     task: async pending => { performed.push(pending.task.ref); await closeDone(pending.task.ref); },
     ticket: async ticket => { performed.push(ticket); await closeDone(ticket); },
@@ -51,7 +51,7 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     kata: { run: (_job, args) => runKata(args), show: async (_job, ref) => JSON.parse(await runKata(["show", ref])), projects: async () => [], fresh: job => job },
     owned: async (_job, ref) => (await show(ref)).issue,
     clock: () => now,
-    timer: fire => { timers.add(fire); return () => { timers.delete(fire); }; },
+    timer: (fire, ms) => { delays.push(ms); timers.add(fire); return () => { timers.delete(fire); }; },
     due: () => { due++; },
     delegatesRunning: () => options.running?.() ?? false,
     itemsOpen: ticket => itemsOpen.has(ticket),
@@ -60,7 +60,7 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     flag: async (_job, ref, _cwd, error) => { flagged.push({ ref, error }); },
     debug: () => {},
   });
-  return { settlement, timers, calls, flagged, performed, handlers, itemsOpen,
+  return { settlement, timers, delays, calls, flagged, performed, handlers, itemsOpen,
     advance: (ms: number) => { now += ms; }, dueCount: () => due,
     fire: () => { for (const fire of [...timers]) { timers.delete(fire); fire(); } } };
 }
@@ -200,6 +200,35 @@ test("an automatic parent closes once every child is closed with evidence", asyn
   await closeDone(child);
   await s.settlement.drain(NO_JOB);
   expect((await show(parent)).issue.status).toBe("closed");
+});
+
+test("an automatic parent whose auto mark never landed is closed by the audit while the binding holds it as automatic", async () => {
+  const parent = await create("Plan");
+  await kata(["meta", "set", parent, "omp.session_id", JSON.stringify(SESSION), "--json-value"]);
+  const child = await create("Only task", { parent });
+  await closeDone(child);
+  const s = build();
+  s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
+  await s.settlement.drain(NO_JOB);
+  expect((await show(parent)).issue.status).toBe("closed");
+});
+
+test("an unmarked parent the binding does not hold as automatic is left open", async () => {
+  const parent = await create("Plan");
+  await kata(["meta", "set", parent, "omp.session_id", JSON.stringify(SESSION), "--json-value"]);
+  const child = await create("Only task", { parent });
+  await closeDone(child);
+  const s = build();
+  s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: false });
+  await s.settlement.drain(NO_JOB);
+  expect((await show(parent)).issue.status).toBe("open");
+});
+
+test("the timer is armed 100 ms after the earliest pending close is due", async () => {
+  const child = await create("Margin task");
+  const s = build();
+  s.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
+  expect(s.delays).toEqual([LIMITS.retryMs + 100]);
 });
 
 test("an automatic parent whose children are only recorded subagent runs and retired tasks closes as audit-no-change", async () => {

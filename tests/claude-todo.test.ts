@@ -484,6 +484,7 @@ test("Write, Edit and a git commit that name a ref of the plan are denied until 
 		const attempts = [
 			{ tool: "Write", file_path: file, content: `// tracked as ${ref}` },
 			{ tool: "Edit", file_path: file, old_string: "x", new_string: `// ${ref}` },
+			{ tool: "MultiEdit", file_path: file, edits: [{ old_string: "x", new_string: `// ${ref}` }] },
 			{ tool: "Bash", command: `git commit -m "fix ${ref}"` },
 		];
 		for (const attempt of attempts) {

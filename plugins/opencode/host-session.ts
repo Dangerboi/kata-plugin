@@ -27,7 +27,7 @@ export function entryLog(init: { entries?: readonly SavedEntry[]; save(entries: 
 			void log.flush();
 		},
 		flush() {
-			if (!frozen) writes = writes.then(() => init.save(structuredClone(log.entries))).catch(init.debug);
+			writes = writes.then(() => frozen ? undefined : init.save(structuredClone(log.entries))).catch(init.debug);
 			return writes;
 		},
 		settled: () => writes,

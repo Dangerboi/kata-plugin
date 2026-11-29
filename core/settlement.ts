@@ -3,6 +3,9 @@ import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, mi
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
 
+// The timer fires this long after the earliest close is due, so the throttle window has passed.
+const TIMER_MARGIN_MS = 100;
+
 // Settlement: the closes the plugin still owes a session. Throttled task closes,
 // ticket closes waiting on open children, and the automatic parent's close (with
 // any mission its delegate's settle left open) are retried by one drain, woken by
@@ -96,7 +99,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	function schedule() {
 		if (cancelTimer) return;
 		const now = clock(), waits = [...retries.values()].map(pending => pending.at > now ? pending.at - now : LIMITS.retryMs);
-		cancelTimer = deps.timer(() => { cancelTimer = undefined; deps.due(); }, waits.length ? Math.min(...waits) : LIMITS.retryMs);
+		cancelTimer = deps.timer(() => { cancelTimer = undefined; deps.due(); }, (waits.length ? Math.min(...waits) : LIMITS.retryMs) + TIMER_MARGIN_MS);
 	}
 	function clearTimer() { cancelTimer?.(); cancelTimer = undefined; }
 

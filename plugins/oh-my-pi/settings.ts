@@ -8,7 +8,7 @@ type Key = { env: string; default: unknown; read?: (value: unknown) => unknown }
 export const KEYS = {
 	defaultProject: { env: "KATA_DEFAULT_PROJECT", default: "" },
 	liveInbox: { env: "KATA_OMP_LIVE_INBOX", default: true },
-	refGuard: { env: "KATA_REF_GUARD", default: REF_GUARD_VALUES[0], read: (value: unknown) => value === REF_GUARD_VALUES[0] ? true : value },
+	refGuard: { env: "KATA_REF_GUARD", default: REF_GUARD_VALUES[0], read: (value: unknown) => typeof value === "string" && value.trim().toLowerCase() === REF_GUARD_VALUES[0] ? true : value },
 	contractSource: { env: "KATA_CONTRACT_SOURCE", default: "" },
 } as const satisfies Record<string, Key>;
 export type StoredSettings = Record<string, unknown>;

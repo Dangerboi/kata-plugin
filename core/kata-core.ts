@@ -1355,6 +1355,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		catch (error) {
 			if (!isKataCode(error, "sibling_throttle")) throw error;
 			const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent);
+			persist(job);
 			throw new ClosePending(text);
 		}
 	}
@@ -2675,6 +2676,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			release: delegates.release,
 			reserve: delegates.reserve,
 			used: delegates.used,
+			retryAssignment: delegates.retryAssignment,
 			join: piChild.join,
 		},
 		offerTickets: completion.offer,

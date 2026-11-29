@@ -56,10 +56,6 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Fixed
 
-#### Repository content
-
-- `KATA_REF_GUARD` turns the ref guard off when it is `false` or `no`, as it does for `off` and `0`; before, those two values left the guard on.
-
 #### Settings
 
 - An empty `KATA_CLOSE_TRANSCRIPT_ENABLED` in Claude Code's environment is passed to Kata as empty, so Kata's config decides whether a close records the session, per-project entries included. It was read as unset, so the plugin sent `true`.
@@ -124,10 +120,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - The ref guard also reads more `git` messages, so a Kata ref the session works is denied there too. Thanks to @salmonumbrella ([#104](https://github.com/Dangerboi/kata-plugin/pull/104)).
   - It reads `git commit` and `git tag` `--trailer` values, the messages of `git merge`, `git tag` and `git notes add` or `append`, and a heredoc or here-string message read with `-F -`, `-F /dev/stdin` or `--file=/dev/stdin`.
 - The ref guard also checks a `Bash` `git commit` behind `nohup`, `exec`, `timeout`, `env`, `command` or `time`. Thanks to @salmonumbrella ([#109](https://github.com/Dangerboi/kata-plugin/pull/109)).
+- The ref guard also checks `MultiEdit` calls.
 
-#### Guard and plan band
+#### Display
 
-- The ref guard also checks `MultiEdit` calls, and a plan band or toast that fails to update now leaves a line in the debug file.
+- A plan band or toast that fails to update now leaves a line in the debug file.
 
 ## [1.2.0] - 2026-11-26
 

@@ -111,6 +111,9 @@ test("with the contract option the live section follows the stream: shown while 
 test("with the live stream off by environment or by option, the per-prompt section still carries a request", async () => {
 	for (const [extra, options] of [
 		[{ KATA_CLAUDE_LIVE_INBOX: "0" }, {}],
+		[{ KATA_CLAUDE_LIVE_INBOX: "off" }, {}],
+		[{ KATA_CLAUDE_LIVE_INBOX: "false" }, {}],
+		[{ KATA_CLAUDE_LIVE_INBOX: " No " }, {}],
 		[{}, { liveInbox: false }]
 	] as const) {
 		const address = addressOf("off");

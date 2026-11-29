@@ -154,16 +154,21 @@ export function createLead(deps: LeadDeps): Lead {
 
 	// One end at a time. A change saved while it runs may be later than its last look at the core, so it ends once more.
 	let ending: Promise<boolean> | undefined;
+	let endingResumable = true;
 	function end(resumable = true): Promise<boolean> {
+		// A delete that arrives during a resumable end (an archived session that was ending again) must not keep the open plan tasks: it ends once more, non-resumable, unless that end forgot the session.
+		if (ending && endingResumable && !resumable) return ending.then(forgotten => forgotten || end(false));
 		return ending ??= (async () => {
+			endingResumable = resumable;
 			releaseAll();
 			await bound;
 			if (state.kind === "owing") state.changed = false;
 			const keep = await core.session.end(ctx, { resumable });
+			// Owing from here: a change saved during the awaits below ends the session again.
+			if (keep && state.kind === "live") state = { kind: "owing", changed: false };
 			await log.settled();
 			if (keep) {
 				await storage.setEnded(id, true);
-				if (state.kind === "live") state = { kind: "owing", changed: false };
 				return false;
 			}
 			state = { kind: "ended" };

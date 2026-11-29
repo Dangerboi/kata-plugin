@@ -19,6 +19,17 @@ test("a padded legacy guard variable overrides a stored block setting", async ()
   expect(await app.event("tool_call", { toolName: "write", input: { path: `${cwd}/padded.ts`, content: ref } })).toBeUndefined();
 });
 
+test("a padded, mixed-case block guard variable still blocks over a stored off setting", async () => {
+  setPluginSettings(() => ({ refGuard: "off" }));
+  process.env.KATA_REF_GUARD = " Block ";
+  try {
+    const app = ompHost({ cwd, run: args => run(args), sid: "settings-block-case" });
+    await app.event("session_start");
+    const ref = await app.init(["Block case task"]);
+    expect(await app.event("tool_call", { toolName: "write", input: { path: `${cwd}/case.ts`, content: ref } })).toMatchObject({ block: true });
+  } finally { delete process.env.KATA_REF_GUARD; }
+});
+
 test("an environment variable beats the stored setting, and an unrecognised one falls back to the stored setting", () => {
   const stored = { defaultProject: " Mixed Project ", liveInbox: "false", refGuard: "block" };
   expect(resolveSettings(stored, {}).env("KATA_DEFAULT_PROJECT")).toBe(" Mixed Project ");

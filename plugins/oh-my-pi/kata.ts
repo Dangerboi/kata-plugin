@@ -211,9 +211,11 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		return store.of(ctx);
 	};
 
+	const registerLead = (id: string) => bus.registerLead(id, core.delegates, () => { try { return core.tools.refs(seen); } catch (error) { debug(error); return undefined; } });
 	const leadOf = (ctx: any): { id: string; delegates?: bus.DelegateEvents } | undefined => {
 		if (main(ctx)) {
 			const id = sessionId(ctx);
+			if (id) registerLead(id);
 			return id ? { id, delegates: core.delegates } : undefined;
 		}
 		const owner = store.of(ctx);
@@ -379,7 +381,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		await reload(ctx);
 		if (!main(ctx)) { await core.session.start(ctx, { after: nextUseOf(ctx) }); return; }
 		const id = sessionId(ctx);
-		if (id) bus.registerLead(id, core.delegates, () => { try { return core.tools.refs(seen); } catch (error) { debug(error); return undefined; } });
+		if (id) registerLead(id);
 		unwatch ??= watchBackend(offWatcher);
 		core.offerTickets(ctx.ui);
 		exportTranscriptSession(NAMESPACE, sessionId(ctx));

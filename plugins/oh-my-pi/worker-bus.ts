@@ -54,7 +54,10 @@ export const records = {
 export function registerLead(id: string, delegates: DelegateEvents, refs: () => Known | undefined) {
 	leads.set(id, delegates);
 	leadRefs.set(id, refs);
+	shutDown.delete(id);
 }
+/** Leads whose session shut down while a delegate was still unfinished. */
+const shutDown = new Set<string>();
 export const leadDelegates = (id: string): DelegateEvents | undefined => leads.get(id);
 
 /** Drops a lead's finished records once its session shuts down, and the lead itself when no record of it is left. */
@@ -64,17 +67,17 @@ export function releaseLead(id: string) {
 		if (record.leadSessionId !== id) continue;
 		if (record.exited && FINAL.has(record.state)) recordsBySession.delete(key); else kept = true;
 	}
-	if (!kept) { leads.delete(id); leadRefs.delete(id); }
+	if (!kept) { leads.delete(id); leadRefs.delete(id); shutDown.delete(id); } else shutDown.add(id);
 }
 
-/** Drops the finished records of every lead but `current`, and a lead left with none: one that shut down with a delegate still running is never released again. */
+/** Drops the finished records of every lead but `current`, and a lead that has shut down and is left with none; a live lead stays registered. */
 export function releaseOthers(current: string) {
 	const held = new Set<string>(), purged = new Set<string>();
 	for (const [key, record] of recordsBySession) {
 		if (record.leadSessionId === current) continue;
 		if (record.exited && FINAL.has(record.state)) { recordsBySession.delete(key); purged.add(record.leadSessionId); } else held.add(record.leadSessionId);
 	}
-	for (const id of purged) if (!held.has(id)) { leads.delete(id); leadRefs.delete(id); }
+	for (const id of purged) if (!held.has(id) && shutDown.has(id)) { leads.delete(id); leadRefs.delete(id); shutDown.delete(id); }
 }
 
 const arrivals = new Map<string, (() => void)[]>();

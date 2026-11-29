@@ -35,6 +35,17 @@ export function resolveCoreSetting(setting: Pick<CoreSetting, "kind">, value: un
 	return on === undefined ? undefined : on ? "on" : "off";
 }
 
+// A host option's value for a setting, in the form the core reads it. Text: the trimmed string. Switch: `off` for a JSON
+// `false`, the spelling of a string, nothing for `true` (the default) or anything else. Undefined: the option says nothing.
+export function optionSetting(setting: Pick<CoreSetting, "kind">, value: unknown): string | undefined {
+	if (setting.kind === "text") return typeof value === "string" && value.trim() ? value.trim() : undefined;
+	return value === true ? undefined : resolveCoreSetting(setting, value);
+}
+
+// The one rule of a host that has both: the option wins over the variable.
+export const hostSetting = (setting: Pick<CoreSetting, "kind">, option: unknown, variable: unknown): string | undefined =>
+	optionSetting(setting, option) ?? optionSetting(setting, variable);
+
 // What the core needs from the machine it runs on, so that it imports nothing from Node. A Node host passes node-host.ts's
 // `nodePlatform`; a host without a process environment, timers or a synchronous filesystem supplies what it has.
 export interface Platform {

@@ -77,6 +77,10 @@ async function abandon($: EngineInterface, rt: Runtime, id: string, ms = EVENT_M
 	await waitFor($, rt, finish(rt, id, "failed", ""), ms);
 }
 
+// The delegate ran a tool: the core records its first, and a use after the run ended (or while its assignment failed) retries
+// the assignment, which only this host does; the wait is bounded.
+const used = ($: EngineInterface, rt: Runtime, id: string) => waitFor($, rt, rt.core.delegates.retryAssignment(id, NO_JOB), EVENT_MS);
+
 export const onSpawn: Hook<"agent.spawn"> = async ($, e, next) => {
 	if (e.fork && !e.tool_use_id) return next(e);
 	const spend = await budgetOf($, next);
@@ -197,7 +201,7 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	let found: Found | undefined;
 	try {
 		found = await find($, e.agentId);
-		if (found?.record) await waitFor($, found.rt, found.rt.core.delegates.used(found.record.id, NO_JOB), EVENT_MS);
+		if (found?.record) await used($, found.rt, found.record.id);
 	} catch (error) {
 		runtime()?.debug(error);
 	}
@@ -222,7 +226,7 @@ export async function delegateTodo($: EngineInterface, agentId: string, op: stri
 	const { rt, session, record } = found;
 	if (!record) return { text: "This subagent has no Kata assignment: it is not one the lead tracks, so report your work in your reply.", isError: true };
 	try {
-		await waitFor($, rt, rt.core.delegates.used(record.id, NO_JOB), EVENT_MS);
+		await used($, rt, record.id);
 		const out = await rt.core.delegate(record.id).todo.apply(contextOf($, rt, session, record.id), op, params, NO_JOB);
 		return todoAnswer(out);
 	} catch (error) {

@@ -23,8 +23,9 @@ const RESUBSCRIBE_MS = 1000;
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
 	if (signal.aborted) return resolve();
-	const timer = setTimeout(resolve, ms);
-	signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+	const stop = () => { clearTimeout(timer); resolve(); };
+	const timer = setTimeout(() => { signal.removeEventListener("abort", stop); resolve(); }, ms);
+	signal.addEventListener("abort", stop, { once: true });
 });
 
 export default {

@@ -242,9 +242,10 @@ export interface Delegates {
 	// Reads what the texts of a call's spawns work (see check) against the lead's plan: the text of the refusal that makes the
 	// call refuse its spawns, or undefined. A check that fails otherwise (Kata unusable) is logged and the spawns run unreserved.
 	reserve(texts: string[], call: string | undefined, within: Job): Promise<string | undefined>;
-	// The delegate ran a tool: its first blocks the rollback at exit, and a use after the run ended (or while its assignment
-	// failed) goes on with the record. Resolves once that retry settled.
+	// The delegate ran a tool: its first blocks the rollback at exit. Later uses change nothing.
 	used(id: string, within: Job): Promise<void>;
+	// `used`, then a use after the run ended (or while its assignment failed) goes on with the record. Resolves once that retry settled.
+	retryAssignment(id: string, within: Job): Promise<void>;
 	assignment(ctx: any): DelegateAssignment | undefined;
 	unassigned(ctx: any): string;
 	holds(ref: string): boolean;
@@ -781,6 +782,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 		},
 		used(id, within) {
+			const r = env.store.get(id);
+			if (r && !r.ranTool) void apply({ type: "ranTool", id }, within);
+			return Promise.resolve();
+		},
+		retryAssignment(id, within) {
 			const r = env.store.get(id);
 			if (r && !r.ranTool) void apply({ type: "ranTool", id }, within);
 			return r && (r.exited || r.state === "started" || r.state === "failed") ? apply({ type: "nextUse", id }, within) : Promise.resolve();

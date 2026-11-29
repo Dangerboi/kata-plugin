@@ -1,5 +1,5 @@
 import type { EngineInterface } from "claude-code";
-import { waitAtMost, type Platform } from "../core/platform";
+import { messageOf, waitAtMost, type Platform } from "../core/platform";
 import { todoText, type KataCore } from "../core/kata-core";
 import { hostContext } from "../core/host-session";
 import { timersOf, type RunContext, type Session } from "./host";
@@ -29,7 +29,7 @@ export const TODO_TOOL_NAME = "todo";
 
 // What a `todo` call answers: the core's result as text and whether it failed.
 export const todoAnswer = (out: Parameters<typeof todoText>[0] & { isError?: boolean }) => ({ text: todoText(out), isError: out.isError === true });
-export const todoFailed = (error: unknown) => `Kata todo could not run: ${error instanceof Error ? error.message : String(error)}`;
+export const todoFailed = (error: unknown) => `Kata todo could not run: ${messageOf(error)}`;
 
 export type Entered = { rt: Runtime; ctx: RunContext };
 
