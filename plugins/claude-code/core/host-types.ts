@@ -20,3 +20,6 @@ export interface HostContext {
 
 // An entry a host saves for the core (`appendEntry`) and gives back at the next bind (`getBranch`).
 export type SavedEntry = { type: "custom"; customType: string; data: unknown };
+
+// The id of the session a context belongs to, when the host gives one.
+export const sessionIdOf = (ctx: HostContext | undefined): string | undefined => ctx?.sessionManager?.getSessionId?.();

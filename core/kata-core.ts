@@ -16,11 +16,8 @@ import { createPiChild } from "./pi-child";
 import { LIMITS } from "./limits";
 import { projectOfToml, readKataToml } from "./kata-toml";
 import { closeCommand, NATIVE_TODO_RULES, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, wontfixCommand, type ToolWording } from "./wording";
-import type { HostContext, SavedEntry } from "./host-types";
+import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import type { InboxView, SessionView } from "./session-status";
-
-export type { NativePhase, NativeStatus } from "./native-mirror";
-export { delegateKeys } from "./model";
 
 // Canonical shared source. scripts/vendor-core.ts copies it, and the core modules it imports, into each self-contained
 // plugin; host adapters own their event/schema/identity APIs.
@@ -401,7 +398,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const refGuardOn = () => switchValue(setting("KATA_REF_GUARD")) !== false;
 	// A leading `~/` is expanded here: omp's stored setting reaches no shell. A relative value stays relative, for Kata to resolve against the folder.
 	const contractSourceSetting = () => { const value = setting("KATA_CONTRACT_SOURCE")?.trim(); return value ? home(value) : undefined; };
-	const sid = (ctx: HostContext | undefined): string | undefined => ctx?.sessionManager?.getSessionId?.();
 	const now = options.clock ?? (() => Date.now());
 	const uiOf = (ctx: HostContext | undefined) => main(ctx) && host.allowUI?.(ctx) !== false ? ctx?.ui : undefined;
 	let state = newSessionState(path.resolve(platform.cwd()));
@@ -617,9 +613,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// The sweep's flag cleared from a claim that is held again.
 	const recoverClaim = (job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue> =>
 		issue.status === "open" && sweepMarked(issue) ? clearExpiryFlag(job, ref, cwd, issue) : Promise.resolve(issue);
-
-	// An explicit parent loses its claim expiry for the session. A drop that fails leaves the claim to Kata's sweep: `bind` logs that and goes on, `adopt` fails with it.
-	const holdExplicitParent = async (job: Job, ref: string, cwd: string, issue?: KataIssue): Promise<void> => { await dropExpiry(job, ref, cwd, issue); };
 
 	// `ok`, and the sweep's message dropped if that is what the issue says.
 	async function clearExpiryFlag(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<KataIssue> {
@@ -930,7 +923,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const owner = savedChoice?.auto && typeof savedChoice.sessionId === "string" && savedChoice.sessionId !== id ? savedChoice.sessionId : id;
 				const auto = !isExplicitParent(choice) && isAutomaticParent(namespace, issue, owner, savedChoice?.auto);
 				setParent({ parent: qualified, workspace, sessionId: owner, auto, label: savedChoice?.label });
-				if (isExplicitParent(choice)) await holdExplicitParent(job, qualified, workspace, issue).catch(logFailure("Kata claim expiry not dropped"));
+				// An explicit parent loses its claim expiry for the session. A failed drop leaves the claim to Kata's sweep: bind logs that and goes on.
+				if (isExplicitParent(choice)) await dropExpiry(job, qualified, workspace, issue).catch(logFailure("Kata claim expiry not dropped"));
 				await load(job, workspace);
 			}
 		}
@@ -952,7 +946,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	async function adopt(job: Job, ref: string, ctx: HostContext, workspace = ctx.cwd) {
 		const parent = await kata.pin(job, ref, workspace);
-		await holdExplicitParent(job, parent, workspace);
+		// A failed drop fails adopt: the explicit parent was asked for, so its claim must not be left to Kata's sweep.
+		await dropExpiry(job, parent, workspace);
 		if (state.plan.auto && state.plan.parent && state.plan.parent !== parent) {
 			// An automatic parent with no children only marks the session; retire it
 			// rather than leave an empty child that can never auto-close.
@@ -1673,12 +1668,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				return withNotice(deletionNotice(params.op === "init"), planText);
 			} catch (err) {
 				// A failed initial binding has no authoritative plan to render yet; a deleted parent's notice is one.
-				if (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent) state.plan.error = (err as Error).message;
+				if (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent) state.plan.error = messageOf(err);
 				// Kata may have applied part of a batch. A failed reload marks the
 				// cached tasks unavailable instead of presenting them as current.
 				if (state.plan.parent || state.named.length) await load(job, state.plan.workspace).catch(debug);
 				const planText = render(state.plan, wording);
-				const notice = [deletionNotice(), (err as Error).message].filter(Boolean).join("\n\n");
+				const notice = [deletionNotice(), messageOf(err)].filter(Boolean).join("\n\n");
 				return { ...withNotice(notice, planText), failed: err instanceof ClosePending ? "pending" : "error" };
 			} finally {
 				persist(job);

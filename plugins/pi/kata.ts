@@ -1,13 +1,13 @@
 import path from "node:path";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createKataCore, delegateKeys, entryName, PROMPT_TAGS, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
+import { createKataCore, entryName, PROMPT_TAGS, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
 import { DESCRIPTION } from "./wording";
 import type { ChildParent } from "./pi-child";
 import { NO_JOB } from "./kata-cli";
 import { debugTo, switchValue } from "./platform";
 import { exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host";
 import { recordStore, type DelegateRecord } from "./delegates";
-import { lastText } from "./model";
+import { delegateKeys, lastText } from "./model";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 
 const NAMESPACE = "pi";

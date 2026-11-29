@@ -1,12 +1,13 @@
 // omp-kata: the adapter between oh-my-pi's extension API and the Kata core. What it does is described in docs/reference/oh-my-pi.md.
 
 import { closeSync, openSync, readSync } from "node:fs";
-import { createKataCore, delegateKeys, NATIVE_TODO_COMMANDS, snapshotEntry } from "./kata-core";
-import { execKata, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
+import { createKataCore, NATIVE_TODO_COMMANDS, snapshotEntry } from "./kata-core";
+import { execKata, exportedTranscript, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
 import { NO_JOB } from "./kata-cli";
 import { closeEnv, debugTo } from "./platform";
 import { isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
-import { textOf } from "./model";
+import { delegateKeys, textOf } from "./model";
+import { sessionIdOf as sessionId } from "./host-types";
 import { loadPluginSettings, resolveSettings } from "./settings";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 import { selectedBackend, watchBackend } from "./backend-setting";
@@ -310,10 +311,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// never the lead's: its id is unknown until its session file has a header, and until then `id` is undefined (its closes
 	// record nothing). Undefined for the lead before session start exported its pair: its closes go as omp spawns them.
 	function transcriptPairOf(ctx: any): { agent: string; id: string | undefined } | undefined {
-		if (!ctx || main(ctx)) {
-			const { KATA_TRANSCRIPT_AGENT: agent, KATA_TRANSCRIPT_SESSION_ID: id } = process.env;
-			return agent && id ? { agent, id } : undefined;
-		}
+		if (!ctx || main(ctx)) return exportedTranscript();
 		return childSession(store.of(ctx)?.sessionId) ?? { agent: NAMESPACE, id: undefined };
 	}
 

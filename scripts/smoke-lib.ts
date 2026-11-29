@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { slotKey } from "../core/inbox";
-import { missionKey, sessionParentKeys } from "../core/model";
+import { delegateKeys as coreDelegateKeys, missionKey, sessionParentKeys } from "../core/model";
 import { SCRUBBED_ENV } from "./scrubbed-env";
 
 export type Issue = {
@@ -16,11 +16,8 @@ export type Issue = {
 };
 export type Check = { name: string; ok: boolean; detail?: string };
 
-/** The metadata keys a plugin namespace writes. The session keys, mission key and inbox prefix come from the core; the delegate keys are spelled once here. */
-export const delegateKeys = (namespace: string) => ({
-	...sessionParentKeys(namespace), mission: missionKey(namespace),
-	subagent: `${namespace}.subagent_id`, status: `${namespace}.status`, missionAgent: `${namespace}.mission_agent`,
-});
+/** The metadata keys a plugin namespace writes: the core's delegate keys beside the session keys and the mission key. */
+export const delegateKeys = (namespace: string) => ({ ...coreDelegateKeys(namespace), ...sessionParentKeys(namespace), mission: missionKey(namespace) });
 /** Every inbox request an issue carries is a metadata key with this prefix. */
 export const NOTIFY_PREFIX = slotKey("");
 

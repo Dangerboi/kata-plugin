@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { teammateOf } from "./model";
-import { transcriptEnv, type ExecResult, type OwnerGuard, type Platform } from "./platform";
+import { TRANSCRIPT_ENV, transcriptEnv, type ExecResult, type OwnerGuard, type Platform } from "./platform";
 
 // The Node implementations of what the core takes from its host. Only adapters that run on Node import this module:
 // the core itself never does.
@@ -35,6 +35,12 @@ export function sessionKey(file: string, cwd: string): string {
 // Every later close from this process and what it spawns (the bash tool, delegates, harnesses launched from bash) then records this session.
 export function exportTranscriptSession(agent: string, sessionId: string | undefined): void {
 	if (sessionId) Object.assign(process.env, transcriptEnv(nodePlatform.env, agent, sessionId));
+}
+
+// The pair `exportTranscriptSession` put in this process's environment, for the one adapter that reads it back.
+export function exportedTranscript(): { agent: string; id: string } | undefined {
+	const [agent, id] = TRANSCRIPT_ENV.map(name => process.env[name]);
+	return agent && id ? { agent, id } : undefined;
 }
 
 // Runs Kata without a shell, for an adapter whose host cannot put an environment on the call. Like pi.exec, a non-zero exit
