@@ -410,6 +410,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	let queue: Promise<unknown> = Promise.resolve();
 	let warnedFor: string | undefined;
 	let currentId: string | undefined;
+	// The automatic parents this core created or bound since it started: the only closed ones a rebind may bind again. Forks in this core share it.
+	const boundHere = new Set<string>();
 	// The session a lead's writes mark plan tasks with. A delegate never marks: its issue is held through the delegate keys.
 	const markingSession = (job: Job) => isLeadCall(job) && currentId ? currentId : undefined;
 	const configuredRef = () => options.explicitRef?.() ?? setting("KATA_REF");
@@ -853,9 +855,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return found;
 	}
 
-	// The newest closed automatic parent of a session made after `since`: one the session made after it started on a closed one.
+	// The newest closed automatic parent of a session made after `since` that this core created or bound: one the session made after it started on a closed one.
 	async function closedParentOf(job: Job, id: string, cwd: string, since: number): Promise<Binding | undefined> {
-		const found = (await sessionParentsAt(job, id, cwd, "closed")).find(issue => Date.parse(issue.created_at) > since);
+		const found = (await sessionParentsAt(job, id, cwd, "closed")).find(issue => Date.parse(issue.created_at) > since && boundHere.has(issue.qualified_id));
 		if (found) return { parent: found.qualified_id, workspace: found.metadata[keys.workspace], sessionId: id, auto: true, label: candidate(cwd).label };
 	}
 
@@ -951,8 +953,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						// a closed one made since, which its next plan task reopens as in a running session; a new start never binds a closed parent.
 						const owners = [...new Set([id, parentOwner].filter((x): x is string => !!x))];
 						let own: Binding | undefined;
-						for (const who of owners) own ??= await automaticParentOf(job, who, ctx.cwd);
-						if (!isNew || source) for (const who of owners) own ??= await closedParentOf(job, who, ctx.cwd, Date.parse(issue.created_at));
+						for (const who of owners) {
+							own ??= await automaticParentOf(job, who, ctx.cwd);
+							if (!isNew || source) own ??= await closedParentOf(job, who, ctx.cwd, Date.parse(issue.created_at));
+						}
 						if (own) { setParent(own); await load(job, own.workspace); }
 					}
 					markPlanRead();
@@ -976,7 +980,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (state.plan.parent === binding.parent && state.plan.workspace === binding.workspace && state.plan.auto === binding.auto && state.plan.label === binding.label) return;
 		if (state.plan.parent !== binding.parent) state.aliases.clear();
 		state.plan = { ...binding, tasks: withNamed(state.plan.parent === binding.parent ? state.plan.tasks : []) };
-		if (binding.auto) settlement.addAutoParent(binding);
+		if (binding.auto) { settlement.addAutoParent(binding); boundHere.add(binding.parent); }
 		saveParent(binding);
 	}
 

@@ -404,3 +404,17 @@ test("a fork that made its own parent keeps it after a /tree to the fork point",
   expect((await b.core.todo.apply(back, "view", {}, NO_JOB)).content[0].text).toContain("Fork's own work");
   expect(own).toBeTruthy();
 });
+
+test("a /tree after resuming from before a closed second parent starts a new parent: a parent an earlier process made is not reopened", async () => {
+  const { a, old } = await closedLead();
+  const before = a.entries.length;
+  const b = await resume(a);
+  await b.scout("tau-scout", "tests only.");
+  const [second] = (await sessionParents("omp", a.id, true)).filter((p: any) => p.qualified_id !== old);
+  const cut = await resume(b, { entries: b.entries.slice(0, before) });
+  await cut.core.session.start(cut.ctx);
+  const parent = await cut.plan(["After the tree move from the earlier point"]);
+  expect(parent).not.toBe(old);
+  expect(parent).not.toBe(second.qualified_id);
+  expect(await reopenings(second.qualified_id)).toBe(0);
+});
