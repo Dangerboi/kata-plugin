@@ -107,8 +107,8 @@ test("the agent's own kata claim --ttl on the KATA_REF parent or a planned ticke
 test("a parent named with /todo ref that nobody owns is adopted when the agent claims it, and its expired claim is recovered", async () => {
   const parent = `v2test#${await issue("Named parent")}`;
   const app = await begin();
-  await app.init(["Implement fixture"]);
   await adopt(app, parent);
+  await app.init(["Implement fixture"]);
   expect((await show(parent)).issue.owner).toBeUndefined();
   await sweptClaim(parent);
   await kata(["claim", parent, "--ttl", "1m", "--json"]);
@@ -326,8 +326,8 @@ test("when the attention start on a swept parent the agent claims fails, the plu
     return { code: 1, stdout: "", stderr: "attention failed" };
   } });
   const parent = `v2test#${await issue("Swept parent, attention down")}`;
-  await app.init(["Implement fixture"]);
   await adopt(app, parent);
+  await app.init(["Implement fixture"]);
   await sweptClaim(parent);
   await kata(["claim", parent, "--json"]);
   const before = starts.length;

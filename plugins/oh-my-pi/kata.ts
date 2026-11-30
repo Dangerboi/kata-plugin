@@ -369,6 +369,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 
 	on("tool_result", async (event, ctx) => {
+		// A todo call's list gets the Kata lines of what its mirror did. The context is read before the first await, as `captureContext` says.
+		const isTodoList = event.toolName === "todo" && !event.isError && event.details?.op !== "view" && Array.isArray(event.details?.phases);
+		const captured = isTodoList ? captureContext(ctx) : undefined;
 		// A call that ran its spawns inside it is over at its result, and so is one that failed (it spawned nothing). An async
 		// call's background jobs may start their spawns after this result: it stays until they stop running.
 		const call = event.toolName === "task" ? taskCalls.get(event.toolCallId) : undefined;
@@ -377,28 +380,26 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			await syncJobs(ctx);
 		} else if (call) over(event.toolCallId);
 		await core.tools.result(ctx, event);
-		// The Kata lines for a todo call that dropped or removed tasks: the mirror's close of each issue, which the model cannot otherwise see.
-		let kataLines: string | undefined;
-		const listed = event.toolName === "todo" && !event.isError && event.details?.op !== "view" && Array.isArray(event.details?.phases);
+		// The Kata lines for a todo call: what the mirror did for the tasks it dropped or removed, which the model cannot otherwise see.
+		let kataText: string | undefined;
 		// A delegate's todo list is not mirrored by omp (backends are main-session only), so its result carries the list here.
-		if (listed && kindOf(ctx) === "sub" && await kataBackend() === BACKEND_ID) {
+		if (captured && kindOf(ctx) === "sub" && await kataBackend() === BACKEND_ID) {
 			const record = await recordOf(ctx);
 			if (record && !isUntracked(record)) {
 				await nextUseOf(ctx);
-				const delegate = core.delegate(record.id);
-				await delegate.todo.mirror(ctx, event.details.phases);
-				kataLines = await delegate.todo.notice(ctx, event.details.phases);
+				kataText = await core.delegate(record.id).todo.notice(ctx, event.details.phases, { applies: true });
 			}
-		} else if (listed && main(ctx) && await kataBackend() === BACKEND_ID) kataLines = await core.todo.notice(captureContext(ctx), event.details.phases);
-		const withLines = (content: unknown[]) => kataLines ? [...content, { type: "text", text: kataLines }] : content;
+		} else if (captured && main(ctx) && await kataBackend() === BACKEND_ID) kataText = await core.todo.notice(captured, event.details.phases);
+		// Right after the list, before anything else the result carries.
+		const content = kataText ? [...event.content, { type: "text", text: kataText }] : event.content;
 		// The main session gets its requests from the host (live aside, or tern-kata's own delivery), so only a delegate checks here.
-		if (main(ctx) || event.toolName === "task" || event.parentToolCallId) return kataLines ? { content: withLines(event.content) } : undefined;
+		if (main(ctx) || event.toolName === "task" || event.parentToolCallId) return kataText ? { content } : undefined;
 		const notice = core.tools.inbox(ctx);
 		if (notice) {
 			replay.shown(ctx, core.tools.delivered(ctx));
-			return { content: withLines([...event.content, { type: "text", text: notice }]) };
+			return { content: [...content, { type: "text", text: notice }] };
 		}
-		if (kataLines) return { content: withLines(event.content) };
+		if (kataText) return { content };
 	});
 	// omp's own todo tracker does the reminding; the mirror keeps Kata in step with it.
 	on("session_stop", (event, ctx) => core.session.settle(ctx, event.signal));

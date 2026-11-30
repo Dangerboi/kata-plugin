@@ -8,9 +8,19 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
-- A `todo` call that drops or removes tasks ends with a `Kata:` line per issue the plugin closed as wontfix, with the command to reopen it; an item that names a ticket says the ticket stays open, and a close that is still running, delayed or refused says so.
-- The `todo` result that leaves a plan under an automatic parent with no open task says the plugin closes that parent itself once delegated work settles, so Kata's hint to close it can be ignored.
-- A `kata claim` that does not become the plan parent (chained with `;`, piped, made while `KATA_REF` fixes the parent, or one the plugin could not adopt) adds a `Kata:` line to the next `todo` result naming the parent the plan uses, and the system prompt says the claim must run as its own command.
+- A `todo` call that drops or removes tasks ends with a `Kata:` line for each Kata issue it handled, so the result no longer hides a close.
+  - A plan task closed as wontfix names the issue and the command to reopen it; an item that names a ticket says the ticket stays open.
+  - A close still running when the call returns, one Kata delayed by its close limit, one that landed before a later write of its step failed, and one Kata refused (with the reason and the `kata close` command) are each told as what they are.
+  - While Kata is unreachable the line says the plugin retries the close on the next `todo` call, once rather than on every call.
+  - A delegate's `todo` result carries the same lines, right after its list and before its inbox notice, and waits at most nine seconds for them.
+- The `todo` result that leaves a plan under an automatic parent with no open task says the plugin closes that parent itself once delegated work settles, so Kata's `parent_ready` hint can be ignored.
+  - The line appears only when the plugin will close the parent: a parent whose tasks were all dropped stays open for review and gets no line.
+- A `kata claim` that does not become the plan parent adds a `Kata:` line to the next `todo` result, the `init` included, naming the parent the plan keeps.
+  - It covers a claim the plugin did not read as proven, one made in a folder it could not follow, one it could not adopt, one made after the plan had a parent, and one made while `KATA_REF` fixes the parent.
+  - A claimed bare id from another folder is named as given, not as an issue of the plan's project.
+- A `kata claim` makes its issue the plan parent only while the plan has none, so a claim made after the first `todo` list no longer replaces the parent and strands the plan's tasks under the old one.
+  - The line for such a claim says the claimed issue can be worked as an item `<project>#<id>: <action>` in the list.
+- The system prompt says a parent claim runs alone, or last in a chain with only `&&` after it, and sets the parent only of the session's first plan.
 
 ## [4.0.0] - 2026-11-29
 

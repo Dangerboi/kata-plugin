@@ -2,7 +2,7 @@
 import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent, type ParentSources, type SavedParent } from "./plan-parent";
 import { countInbox, createInboxFollower, escapeMarkup, inboxRequests, knownProjectHead, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
 import { createDelegates, FINAL, isUntracked, nameOf, type DelegateAssignment, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
-import { createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
+import { autoParentCloses, createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
 import { createKata, isKataCode, isUnusable, KataError, NO_JOB, type Job } from "./kata-cli";
 import { debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { createTicketCompletion } from "./autocomplete";
@@ -16,7 +16,7 @@ import { createAttention, type ParentStart } from "./attention";
 import { createPiChild } from "./pi-child";
 import { LIMITS } from "./limits";
 import { projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, NATIVE_TODO_RULES, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, todoNoticeLine, wontfixCommand, type ToolWording, type TodoNotice } from "./wording";
+import { closeCommand, NATIVE_TODO_RULES, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, todoNoticeLine, wontfixCommand, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import type { InboxView, SessionView } from "./session-status";
 
@@ -346,6 +346,9 @@ const savedNative = (memory: NativeMemory, withLeaf = false): Snapshot["native"]
 };
 const nativeMemory = (saved: Snapshot["native"], leaf?: string): NativeMemory => ({ prev: mapOf<NativeStatus>(saved?.prev), phase: mapOf<string>(saved?.phase), listed: saved?.listed === true, leaf });
 const tipOf = (branch: readonly any[]): string | undefined => branch[branch.length - 1]?.id;
+// A shell `kata claim` the lead ran: `workspace` is the folder it resolved in (undefined when unknown), `proven` whether the plugin read it as able to set
+// the parent, and `outcome` what its adoption found once it ran: the plan already had a parent, or the issue could not be adopted.
+type ClaimNote = { ref: string; workspace?: string; proven: boolean; outcome?: "kept" | "refused" };
 // Everything a bound session holds: `bind` replaces it as a whole, so a field added here starts fresh with each bind.
 type SessionState = {
 	// Whether the last bind ended; `planRead`: whether that bind read the plan from Kata (false while it runs and when it ended with Kata unreachable).
@@ -378,13 +381,20 @@ type SessionState = {
 	// This session and the sessions it was forked from: plan tasks any of them started are this session's own. Saved in the snapshot.
 	ownSessions: string[];
 	native: NativeMemory;
-	// Issues the lead's shell `kata claim` named that may not be the plan parent, until a todo result says so: `proven` is whether the plugin read the claim as setting it.
-	claimNotes: Map<string, { proven: boolean }>;
+	// What todo results still owe the model about Kata (see `todoNotice`), kept per session so a new session starts with none.
+	todoNotices: TodoNotice[];
+	// Refs whose unfinished close a result already told of: not told again, and not waited on, until the mirror closes them.
+	toldWaiting: Set<string>;
+	// Whether the line saying the plugin closes the automatic parent was given for the plan's current stretch with no open task.
+	autoParentTold: boolean;
+	// Issues the lead's shell `kata claim` named that may not be the plan parent, until a todo result says so.
+	claimNotes: Map<string, ClaimNote>;
 	toldClaims: Set<string>;
 };
 const newSessionState = (workspace: string): SessionState => ({
 	bound: false, planRead: false, plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), scope: "unknown", outage: "", notices: new Set(),
-	claimed: new Set(), learned: new Set(), learnedProjects: new Set(), ownSessions: [], native: nativeMemory(undefined), claimNotes: new Map(), toldClaims: new Set(),
+	claimed: new Set(), learned: new Set(), learnedProjects: new Set(), ownSessions: [], native: nativeMemory(undefined),
+	todoNotices: [], toldWaiting: new Set(), autoParentTold: false, claimNotes: new Map(), toldClaims: new Set(),
 });
 
 // `newSession` runs after the host's `switched`, when a bind makes a different session the core's.
@@ -889,7 +899,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const isNew = currentId !== id, previous = currentId;
 		currentId = id;
 		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); }
-		else state.notices = prior.notices;
+		else { state.notices = prior.notices; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.autoParentTold = prior.autoParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; }
 		currentCtx = ctx;
 		const branch: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
 		// A fork gets a new session id and copies the source's entries. It shares the source's work:
@@ -1799,45 +1809,81 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		flagged.add(flag);
 	}
 
+	const inPlan = (ref: string) => state.plan.tasks.some(t => hasRef(t.ref, ref) || (t.ticket !== undefined && hasRef(t.ticket, ref)));
+
 	// The Kata lines of a todo result (see TodoNotice): what a mirror pass did for a dropped or removed task, kept until a result takes them.
 	// A ticket item is only commented on; a plan task's issue is closed as wontfix. A local plan has no issue to close, so it says nothing.
-	const todoNotices: TodoNotice[] = [];
-	function noteRetired(task: Task, wasOpen: boolean): void {
-		if (!wasOpen || state.plan.local) return;
-		todoNotices.push(task.ticket ? { kind: "ticket-open", ref: task.ticket, content: task.content } : { kind: "closed", ref: task.ref, content: task.content });
+	// A pass for a session the core has left behind tells nothing: its lines would reach another session's result.
+	function pushNotice(ctx: HostContext, notice: TodoNotice): void {
+		if (sid(ctx) === currentId && !state.plan.local) state.todoNotices.push(notice);
 	}
-	function noteRetireFailure(task: Task, error: unknown): void {
-		const ref = task.ticket ?? task.ref;
-		todoNotices.push(error instanceof ClosePending ? { kind: "delayed", ref, content: task.content } : { kind: "failed", ref, content: task.content, ticket: !!task.ticket, reason: messageOf(error).replace(/\s+/g, " ").trim().slice(0, 200) });
+	function noteDropped(ctx: HostContext, task: Task, wasOpen: boolean): void {
+		if (sid(ctx) === currentId) state.toldWaiting.delete(task.ticket ?? task.ref);
+		if (wasOpen) pushNotice(ctx, task.ticket ? { kind: "ticket-open", ref: task.ticket, content: task.content } : { kind: "closed", ref: task.ref, content: task.content });
 	}
-
-	// The tasks the plan has open that a list leaves dropped or removed, which the last mirrored list had open.
-	function retiredBy(phases: NativePhase[]) {
-		const now = statusMap(nativeItems(phases));
-		return state.plan.tasks.filter(t => OPEN.has(t.status) && nativeOpen(state.native.prev.get(t.content)) && !nativeOpen(now.get(t.content)) && now.get(t.content) !== "completed" && leads(t));
-	}
-
-	// The Kata lines for the result of a todo call whose list is `phases`, or undefined when Kata did nothing worth telling. A call that drops
-	// or removes tasks waits (at most `LIMITS.todoApplyMs`) for the mirror to apply it, since omp's own mirror does not hold the result; a task
-	// whose Kata step has not finished by then is reported as still running. Anything else the mirror recorded since the last result is told too.
-	let planWasOpen = false;
-	async function todoNotice(ctx: HostContext, phases: NativePhase[]): Promise<string | undefined> {
-		const open = nativeItems(phases).some(item => nativeOpen(item.status));
-		const emptied = planWasOpen && !open;
-		planWasOpen = open;
-		const retired = retiredBy(phases).map(t => ({ ref: t.ticket ?? t.ref, content: t.content, ticket: !!t.ticket }));
-		let finished = true;
-		if (retired.length) finished = await bounded(mirror(ctx, phases).then(() => true), LIMITS.todoApplyMs) === true;
-		const notices = todoNotices.splice(0);
-		const inPlan = (ref: string) => state.plan.tasks.some(t => hasRef(t.ref, ref) || (t.ticket !== undefined && hasRef(t.ticket, ref)));
-		if (state.plan.parent && !state.plan.local) for (const [ref, { proven }] of state.claimNotes) {
-			state.claimNotes.delete(ref);
-			if (namesPlanParent(state.plan.parent, state.aliases, ref) || inPlan(ref) || state.toldClaims.has(ref)) continue;
-			state.toldClaims.add(ref);
-			notices.push({ kind: "claim", ref: qualify(ref, projectOf(state.plan.parent)), parent: state.plan.parent, auto: !!state.plan.auto, proven, fixed: !!configuredRef() });
+	async function noteDropFailure(job: Job, ctx: HostContext, task: Task, error: unknown, outage: boolean): Promise<void> {
+		const ref = task.ticket ?? task.ref, base = { ref, content: task.content };
+		if (error instanceof ClosePending) return pushNotice(ctx, { kind: "delayed", ...base });
+		// An outage is retried by the next mirror: told once, not on every later call.
+		if (outage) {
+			if (sid(ctx) !== currentId || state.toldWaiting.has(ref)) return;
+			state.toldWaiting.add(ref);
+			return pushNotice(ctx, { kind: "waiting", ...base, ticket: !!task.ticket });
 		}
-		if (!finished) for (const r of retired) if (!notices.some(n => n.ref === r.ref)) notices.push({ kind: "closing", ...r });
-		if (emptied && state.plan.auto && state.plan.parent && !state.plan.local) notices.push({ kind: "auto-parent", ref: state.plan.parent });
+		// The close may have landed before a later write of the step failed: the issue is closed then.
+		const landed = !task.ticket && await kata.show(kata.fresh(job), ref, state.plan.workspace).then(shown => shown.issue.status === "closed", () => false);
+		pushNotice(ctx, landed ? { kind: "closed", ...base } : { kind: "failed", ...base, ticket: !!task.ticket, reason: messageOf(error).replace(/\s+/g, " ").trim().slice(0, 200) });
+	}
+
+	// The tasks the plan has open that a list leaves dropped or removed, which the last mirrored list had open and whose unfinished close was not told yet.
+	function droppedBy(phases: NativePhase[]) {
+		const now = statusMap(nativeItems(phases));
+		return state.plan.tasks.filter(t => OPEN.has(t.status) && !state.toldWaiting.has(t.ticket ?? t.ref) && nativeOpen(state.native.prev.get(t.content)) && !nativeOpen(now.get(t.content)) && now.get(t.content) !== "completed" && leads(t));
+	}
+
+	// Why a proven or unproven claim did not become the plan parent.
+	function claimWhy(note: ClaimNote): ClaimWhy {
+		if (configuredRef()) return "fixed";
+		if (!note.proven) return "unread";
+		if (!note.workspace) return "folder";
+		return note.outcome ?? "pending";
+	}
+
+	// When `applyRefusal` last gave up waiting on Kata: the result that follows has used omp's time, so its notice does not wait again.
+	let applyStalledAt = -Infinity;
+	// The Kata lines for the result of a todo call whose list is `phases`, or undefined when Kata did nothing worth telling. A call that drops
+	// or removes tasks waits (at most `LIMITS.todoApplyMs` in all) for the mirror to apply it, since omp's own mirror does not hold the result; a task
+	// whose Kata step has not finished by then is reported as still running. So does a call while a claim waits to be told and the plan has no
+	// parent yet (the mirror makes it), and one for a list nothing else mirrors (`applies`: a delegate's). Anything else the mirror recorded since the last result is told too.
+	async function todoNotice(ctx: HostContext, phases: NativePhase[], { applies = false }: { applies?: boolean } = {}): Promise<string | undefined> {
+		const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());
+		const open = nativeItems(phases).some(item => nativeOpen(item.status));
+		if (open) state.autoParentTold = false;
+		const dropped = droppedBy(phases).map(t => ({ ref: t.ticket ?? t.ref, content: t.content, ticket: !!t.ticket }));
+		let applied = true;
+		// The pass for `phases` ran, or a newer list's, and every job queued before it is done.
+		if (applies || dropped.length || (!state.plan.parent && state.claimNotes.size)) applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
+		const notices = state.todoNotices.splice(0);
+		if (state.plan.parent && !state.plan.local) for (const [key, note] of state.claimNotes) {
+			state.claimNotes.delete(key);
+			if (namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref) || state.toldClaims.has(note.ref)) continue;
+			state.toldClaims.add(note.ref);
+			// A bare id names a ticket only with the project of the folder it ran in: the plan's, when that folder is the plan's.
+			const itemRef = QUALIFIED_REF_ONLY.test(note.ref) ? note.ref : note.workspace && note.workspace === state.plan.workspace ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
+			notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, auto: !!state.plan.auto, why: claimWhy(note) });
+		}
+		for (const d of dropped) {
+			if (notices.some(n => n.ref === d.ref)) continue;
+			if (!applied) notices.push({ kind: "closing", ...d });
+			// A pass that failed before any step ran left the task unmirrored, with nothing said.
+			else if (!state.plan.local && nativeOpen(state.native.prev.get(d.content))) { state.toldWaiting.add(d.ref); notices.push({ kind: "waiting", ...d }); }
+		}
+		// Only when the settlement audit will close the parent: one whose children are all wontfix is left open for review.
+		if (!open && !state.autoParentTold && state.plan.auto && state.plan.parent && !state.plan.local) {
+			const parent = state.plan.parent, binding = { sessionId: state.plan.sessionId, auto: state.plan.auto };
+			const closes = await bounded(serial(async job => autoParentCloses(namespace, await kata.show(kata.fresh(job), parent, state.plan.workspace), binding)), left());
+			if (closes) { state.autoParentTold = true; notices.push({ kind: "auto-parent", ref: parent, closed: closes === "closed" }); }
+		}
 		const lines = [...new Set(notices.map(todoNoticeLine))];
 		return lines.length ? lines.join("\n") : undefined;
 	}
@@ -1909,8 +1955,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const current = () => state.plan.tasks.find(t => "task" in step && t.ref === step.task.ref);
 				const wasOpen = "task" in step && OPEN.has(step.task.status);
 				switch (step.step) {
-					case "rm": await apply(job, { op: "rm", task: step.task.ref, message: `removed from ${listName}` }, ctx); noteRetired(step.task, wasOpen); break;
-					case "drop": await apply(job, { op: "drop", task: step.task.ref, message: `dropped in ${listName}` }, ctx); noteRetired(step.task, wasOpen); break;
+					case "rm": await apply(job, { op: "rm", task: step.task.ref, message: `removed from ${listName}` }, ctx); noteDropped(ctx, step.task, wasOpen); break;
+					case "drop": await apply(job, { op: "drop", task: step.task.ref, message: `dropped in ${listName}` }, ctx); noteDropped(ctx, step.task, wasOpen); break;
 					case "start": await apply(job, { op: "start", task: step.task.ref }, ctx); break;
 					case "append": {
 						await apply(job, { op: "append", items: [step.content], phase: step.phase }, ctx);
@@ -1938,7 +1984,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				debug(error);
 				const task = step.step === "append" ? { content: step.content } : { content: step.task.content, ref: step.task.ref };
 				const next = failureOf(error, task, step.step === "rm" ? (step.task.ticket ? "ticket" : "task") : undefined);
-				if ((step.step === "rm" || step.step === "drop") && OPEN.has(step.task.status)) noteRetireFailure(step.task, error);
+				if ((step.step === "rm" || step.step === "drop") && OPEN.has(step.task.status)) await noteDropFailure(job, ctx, step.task, error, next.outage);
 				// An outage is what the next mirror repeats, so the step stays unmirrored. A refusal fails the same way next time: it counts as applied
 				// (the list is remembered with it, and the diff asks for it again only when its status changes).
 				if (next.outage) failed.add(task.content);
@@ -2128,6 +2174,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// it is mirrored first. That pass is not stamped: a newer list reaching the plugin meanwhile wins.
 	function applyRefusal(ctx: HostContext, change: NativeChange): Promise<string | undefined> {
 		if (!main(ctx)) return Promise.resolve(undefined);
+		let answered = false;
 		return bounded(serial(async job => {
 			// Every op, append too, enters the plan here, while omp still waits: otherwise a fork's handoff runs in the `replace` omp does not
 			// wait for, and Kata lags the call's result. The memory compared below is the bound branch's only after this.
@@ -2140,7 +2187,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				return await todoRefusal(job, "init", { init: { kept: contents(change.next), was: contents(change.previous) } });
 			}
 			return await todoRefusal(job, change.op, { contents: targetsOf(change) });
-		}, { ctx }), LIMITS.todoApplyMs);
+		}, { ctx }).finally(() => { answered = true; }), LIMITS.todoApplyMs).then(text => { if (!answered) applyStalledAt = now(); return text; });
 	}
 
 	type MoreRefs = () => Promise<Known | undefined> | Known | undefined;
@@ -2289,36 +2336,42 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (!invocation) return;
 		for (const found of shell.call(invocation.command, invocation.cwd).calls) {
 			if (!found.target || found.as) continue;
-			let ref = found.target;
 			const claiming = found.kind === "claim";
 			// Only a bare id, which Kata resolves in a folder, and the adoption below need to know the folder; a qualified claim counts wherever it ran.
 			const workspace = callFolder(found);
-			ref = qualify(ref, found.project);
+			const ref = qualify(found.target, found.project);
+			const names = QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref);
+			const note: ClaimNote | undefined = claiming && names ? { ref, workspace, proven: found.proven } : undefined;
+			if (note) state.claimNotes.set(ref, note);
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the
 			// plan's project when the workspace is its own) and replaced by the ref Kata resolves it to, in the background: the hook never waits.
 			if (claiming && QUALIFIED_REF_ONLY.test(ref)) state.claimed.add(ref);
 			else if (workspace && claiming && SHORT_ID_ONLY.test(ref)) {
 				const bare = ref, session = currentId;
 				state.claimed.add(qualify(bare, state.plan.parent && state.plan.workspace === workspace ? projectOf(state.plan.parent) : undefined));
-				void serial(job => kata.pin(job, bare, workspace)).then(pinned => { if (currentId === session) { state.claimed.delete(bare); state.claimed.add(pinned); } }).catch(debug);
+				void serial(job => kata.pin(job, bare, workspace)).then(pinned => { if (currentId === session) { state.claimed.delete(bare); state.claimed.add(pinned); if (note) note.ref = pinned; } }).catch(debug);
 			}
-			if (claiming && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) state.claimNotes.set(ref, { proven: found.proven });
-			if (!workspace || !found.proven || (!QUALIFIED_REF_ONLY.test(ref) && !SHORT_ID_ONLY.test(ref))) continue;
+			if (!workspace || !found.proven || !names) continue;
 			const target = ref;
 			await bounded(serial(async job => {
-				const inPlan = state.plan.tasks.some(t => hasRef(t.ref, target) || (t.ticket !== undefined && hasRef(t.ticket, target)));
+				const planned = inPlan(target);
 				const configuredParent = !!configuredRef() && namesPlanParent(state.plan.parent, state.aliases, target);
 				// A claim of a planned ticket or of the configured parent may bring a TTL back, as a renewal does; the claim also recovers
-				// an expired one, since no attention start follows. Any other plan parent is adopted below.
-				if (inPlan || configuredRef()) {
-					if (claiming && (inPlan || configuredParent)) {
+				// an expired one, since no attention start follows. Any other claim adopts its issue below.
+				if (planned || configuredRef()) {
+					if (claiming && (planned || configuredParent)) {
 						await dropExpiry(job, target, workspace);
 						await recoverClaim(job, target, workspace, await owned(job, target, workspace));
 					}
 					return;
 				}
-				await owned(job, target, workspace);
-				const applied = await adoptParent(job, target, ctx, workspace);
+				// A claim sets the parent only of the session's first plan: a plan that has one keeps it, whatever it is.
+				if (state.plan.parent && !namesPlanParent(state.plan.parent, state.aliases, target)) { if (note) note.outcome = "kept"; return; }
+				let applied = false;
+				try {
+					await owned(job, target, workspace);
+					applied = await adoptParent(job, target, ctx, workspace);
+				} catch (error) { if (note) note.outcome = "refused"; throw error; }
 				// Without an attention start, nothing else recovers the parent's expired claim.
 				if (claiming && !applied && state.plan.parent) await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace));
 			}));

@@ -402,18 +402,15 @@ test("delegate teammates differ across sessions that reuse an agent name", async
   expect(teammates[0]).not.toBe(teammates[1]);
 });
 
-test("adopting an explicit parent retires an empty automatic parent", async () => {
+test("a claim made after an automatic parent exists leaves it as the plan parent, even while it has no children", async () => {
   const app = host({ before: (args: string[]) => args[0] === "create" && args.includes("--parent") ? { code: 1, stdout: "", stderr: "child create refused" } : undefined });
   await app.event("session_start");
   const auto = await app.init(["Never created"]);
   expect(auto).toMatch(/^v2test#/);
   const explicit = await issue(); await kata(["claim", explicit, "--json"]);
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${explicit}` }, isError: false, details: { exitCode: 0 } });
-  // The hook waits only a bounded time for the adoption, so a slow runner finishes it after the event returns.
-  await eventually(async () => (await show(auto)).issue.status, "closed");
-  const retired = await show(auto);
-  expect(retired.issue.status).toBe("closed");
-  expect(retired.issue.closed_reason).toBe("superseded");
+  await app.settled();
+  expect((await show(auto)).issue.status).toBe("open");
   expect((await show(explicit)).children ?? []).toHaveLength(0);
 });
 
