@@ -133,7 +133,7 @@ export type TodoNotice =
 	| { kind: "failed"; ref: string; content: string; ticket: boolean; reason: string }
 	| { kind: "auto-parent"; ref: string; closed: boolean }
 	// `itemRef`: the qualified ref a list item can name, when the claimed id is known well enough to qualify it.
-	| { kind: "claim"; ref: string; itemRef?: string; parent: string; auto: boolean; why: ClaimWhy };
+	| { kind: "claim"; ref: string; itemRef?: string; parent: string; auto: boolean; why: ClaimWhy; reason?: string };
 
 function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 	const head = `Kata: ${n.ref} is not this plan's parent: `;
@@ -141,11 +141,11 @@ function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 	const rest = `The plan's parent is ${n.parent}${n.auto ? ", which the plugin made for this session" : ""}, and it keeps it.${item}`;
 	switch (n.why) {
 		case "fixed": return `${head}KATA_REF fixes the parent as ${n.parent}, and neither a claim nor the user's \`/todo ref\` changes it.${item}`;
-		case "kept": return `${head}a claim sets the parent only of the session's first plan, and this plan already had one. ${rest}`;
+		case "kept": return `${head}a claim sets the parent only while the plan has no tasks yet, and this plan already has some. ${rest}`;
 		case "unread": return `${head}the plugin takes a \`kata claim\` as the parent only when it runs ${CLAIM_SHAPE}. ${rest}`;
 		case "folder": return `${head}the plugin did not know the folder the claim ran in (a \`cd\` it cannot follow), so it could not look the issue up. ${rest}`;
-		case "refused": return `${head}the plugin could not adopt it (it adopts only an open issue you own in Kata). ${rest}`;
-		case "pending": return `${head}the plugin had not finished looking it up when this result was built, and a claim sets the parent only of the session's first plan. ${rest}`;
+		case "refused": return `${head}the plugin could not adopt it: ${n.reason ?? "Kata refused"}. ${rest}`;
+		case "pending": return `${head}the plugin had not finished looking it up when this result was built, and a claim sets the parent only while the plan has no tasks yet. ${rest}`;
 	}
 }
 
@@ -178,7 +178,7 @@ export const NATIVE_TODO_RULES = [
 	`- ${RULES.openPr("leave the task and its issue open")}`,
 	"- todo drop and rm close the task's Kata issue as wontfix; an item that names a ticket only comments on it. The todo result ends with a `Kata:` line for each issue closed, with the command to reopen it: it is not left open.",
 	"- Leave no open task out of an init. A task your list holds: todo drop it first, in an earlier call, then init. A task your list never held (it came from Kata): keep it in the list, or todo append it and then todo drop it, in earlier calls. An init that leaves open Kata tasks out is refused.",
-	`- Set the plan parent before the first init: run \`kata claim <ref>\` on the issue this plan serves ${CLAIM_SHAPE}, or ask the user to run \`/todo ref <ref>\`. A claim sets the parent only of the session's first plan: once the plan has one (the one the plugin makes for your first init, \`/todo ref\`, an earlier claim, KATA_REF), a later claim is recorded and changes nothing else, and KATA_REF is never changed. To work another issue under the plan, put an item \`<project>#<id>: <action>\` in the list. Without a parent the plugin makes one for this session.`,
+	`- Set the plan parent before the first init: run \`kata claim <ref>\` on the issue this plan serves ${CLAIM_SHAPE}, or ask the user to run \`/todo ref <ref>\`. A claim sets the parent only while the plan has no tasks yet: once you have a plan (under the parent the plugin makes for your first init, \`/todo ref\`, an earlier claim or KATA_REF), a later claim is recorded and changes nothing else, and KATA_REF is never changed. To work another issue under the plan, put an item \`<project>#<id>: <action>\` in the list. Without a parent the plugin makes one for this session.`,
 	`- ${RULES.heldClaims("`/todo ref` or KATA_REF", NATIVE_WORDING)}`,
 	`- ${delegateRule({ agent: "subagent", intro: "A subagent you start with the task tool", shown: "in Kata, so mark it done in your list without a close of your own", leaveIn: "the task text" })}`,
 	"- A task another session started stays that session's: ops on it are refused, and only the user's `/todo takeover <task>` moves it here.",

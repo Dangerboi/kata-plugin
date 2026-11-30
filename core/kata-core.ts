@@ -346,8 +346,9 @@ const savedNative = (memory: NativeMemory, withLeaf = false): Snapshot["native"]
 const nativeMemory = (saved: Snapshot["native"], leaf?: string): NativeMemory => ({ prev: mapOf<NativeStatus>(saved?.prev), phase: mapOf<string>(saved?.phase), listed: saved?.listed === true, leaf });
 const tipOf = (branch: readonly any[]): string | undefined => branch[branch.length - 1]?.id;
 // A shell `kata claim` the lead ran: `workspace` is the folder it resolved in (undefined when unknown), `proven` whether the plugin read it as able to set
-// the parent, and `outcome` what its adoption found once it ran: the plan already had a parent, or the issue could not be adopted.
-type ClaimNote = { ref: string; workspace?: string; proven: boolean; outcome?: "kept" | "refused" };
+// the parent, `hadPlan` whether the plan already had tasks or named items when it ran, and `outcome` what its adoption found once it ran: the
+// plan had a parent it keeps, or the issue could not be adopted (`reason`).
+type ClaimNote = { ref: string; workspace?: string; proven: boolean; hadPlan: boolean; outcome?: "kept" | "refused"; reason?: string };
 // Everything a bound session holds: `bind` replaces it as a whole, so a field added here starts fresh with each bind.
 type SessionState = {
 	// Whether the last bind ended; `planRead`: whether that bind read the plan from Kata (false while it runs and when it ended with Kata unreachable).
@@ -1843,6 +1844,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// Why a proven or unproven claim did not become the plan parent.
 	function claimWhy(note: ClaimNote): ClaimWhy {
 		if (configuredRef()) return "fixed";
+		if (note.hadPlan || note.outcome === "kept") return "kept";
 		if (!note.proven) return "unread";
 		if (!note.workspace) return "folder";
 		return note.outcome ?? "pending";
@@ -1861,15 +1863,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const dropped = droppedBy(phases).map(t => ({ ref: t.ticket ?? t.ref, content: t.content, ticket: !!t.ticket }));
 		let applied = true;
 		// The pass for `phases` ran, or a newer list's, and every job queued before it is done.
-		if (applies || dropped.length || (!state.plan.parent && state.claimNotes.size)) applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
+		if (applies || dropped.length || state.claimNotes.size) applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
 		const notices = state.todoNotices.splice(0);
 		if (state.plan.parent && !state.plan.local) for (const [key, note] of state.claimNotes) {
 			state.claimNotes.delete(key);
-			if (namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref) || state.toldClaims.has(note.ref)) continue;
+			// An item this call's list names is the claim worked as an item: nothing to advise, even before the mirror has appended it.
+			const listed = nativeItems(phases).some(item => { const ticket = itemTicket(item.content); return ticket !== undefined && hasRef(ticket.ref, note.ref); });
+			if (namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref) || listed || state.toldClaims.has(note.ref)) continue;
 			state.toldClaims.add(note.ref);
 			// A bare id names a ticket only with the project of the folder it ran in: the plan's, when that folder is the plan's.
 			const itemRef = QUALIFIED_REF_ONLY.test(note.ref) ? note.ref : note.workspace && note.workspace === state.plan.workspace ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
-			notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, auto: !!state.plan.auto, why: claimWhy(note) });
+			notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, auto: !!state.plan.auto, why: claimWhy(note), reason: note.reason });
 		}
 		for (const d of dropped) {
 			if (notices.some(n => n.ref === d.ref)) continue;
@@ -2340,7 +2344,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const workspace = callFolder(found);
 			const ref = qualify(found.target, found.project);
 			const names = QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref);
-			const note: ClaimNote | undefined = claiming && names ? { ref, workspace, proven: found.proven } : undefined;
+			const note: ClaimNote | undefined = claiming && names ? { ref, workspace, proven: found.proven, hadPlan: state.plan.tasks.length > 0 } : undefined;
 			if (note) state.claimNotes.set(ref, note);
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the
 			// plan's project when the workspace is its own) and replaced by the ref Kata resolves it to, in the background: the hook never waits.
@@ -2364,13 +2368,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					}
 					return;
 				}
-				// A claim sets the parent only of the session's first plan: a plan that has one keeps it, whatever it is.
-				if (state.plan.parent && !namesPlanParent(state.plan.parent, state.aliases, target)) { if (note) note.outcome = "kept"; return; }
+				// A claim sets the parent only while the plan has no tasks yet: once the lead has made a plan, it keeps its parent, whatever it is.
+				// A parent the plugin made for a subagent's run or a launch holds no plan, so it is replaced (an empty automatic one is retired).
+				if (state.plan.parent && state.plan.tasks.length && !namesPlanParent(state.plan.parent, state.aliases, target)) { if (note) note.outcome = "kept"; return; }
 				let applied = false;
 				try {
 					await owned(job, target, workspace);
 					applied = await adoptParent(job, target, ctx, workspace);
-				} catch (error) { if (note) note.outcome = "refused"; throw error; }
+				} catch (error) { if (note) { note.outcome = "refused"; note.reason = messageOf(error).replace(/\s+/g, " ").trim().slice(0, 200); } throw error; }
 				// Without an attention start, nothing else recovers the parent's expired claim.
 				if (claiming && !applied && state.plan.parent) await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace));
 			}));

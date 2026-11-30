@@ -915,7 +915,7 @@ test("a proven claim made after the plan has a parent leaves the plan under it, 
   await kata(["claim", other, "--json"]);
   await claimOutput(app, `kata claim ${other} --agent`);
   const [line] = notices(textOf(await app.call({ op: "append", items: ["Write docs"] })));
-  expect(line).toContain(`Kata: ${other} is not this plan's parent: a claim sets the parent only of the session's first plan`);
+  expect(line).toContain(`Kata: ${other} is not this plan's parent: a claim sets the parent only while the plan has no tasks yet`);
   expect(line).toContain(`The plan's parent is ${parent}, which the plugin made for this session, and it keeps it.`);
   expect(line).toContain(`put an item \`${other}: <action>\``);
   expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
@@ -923,7 +923,7 @@ test("a proven claim made after the plan has a parent leaves the plan under it, 
   expect(notices(textOf(await app.call({ op: "append", items: ["Write tests"] })))).toEqual([]);
 });
 
-test("the todo call that closes the last open task under a claimed parent does not say the plugin closes it", async () => {
+test("the todo call that closes the last open task under an explicit parent does not say the plugin closes it", async () => {
   const claimed = refOf(await issue("Claimed parent"));
   const app = host(); await app.event("session_start");
   await kata(["claim", claimed, "--json"]);
@@ -1022,3 +1022,25 @@ test("a drop whose close is still running past the wait says so", async () => {
   expect(dropped).toContain(`Kata: closing ${docs} ("Write docs") as wontfix is still running`);
   stalled = false; hold.release(); resume(); await app.settled();
 }, 30_000);
+
+test("a claim made after the plan has tasks is told as kept, not as a claim to read differently", async () => {
+  const claimed = refOf(await issue("Late piped claim"));
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  await claimOutput(app, `kata claim ${claimed} --agent 2>&1 | head -2`);
+  const [line] = notices(textOf(await app.call({ op: "append", items: ["Write docs"] })));
+  expect(line).toContain("only while the plan has no tasks yet");
+  expect(line).not.toContain("runs alone");
+  expect(line).toContain(`The plan's parent is ${parent}`);
+});
+
+test("a claim of an issue the same call adds as an item gets no line telling it to add itself", async () => {
+  const ticket = refOf(await issue("Claimed then listed"));
+  const app = host(); await app.event("session_start");
+  await app.init(["Write parser"]);
+  await kata(["claim", ticket, "--json"]);
+  await claimOutput(app, `kata claim ${ticket} --agent`);
+  const appended = await app.call({ op: "append", items: [`${ticket}: fix it`] });
+  expect(appended.isError, appended.content[0].text).toBeUndefined();
+  expect(notices(textOf(appended))).toEqual([]);
+});

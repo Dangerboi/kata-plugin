@@ -258,7 +258,7 @@ test("authenticated daemon actor can create and complete a plan despite local ac
   } finally { await authRun(["daemon", "stop"]); }
 });
 
-// The agent's own `kata claim` of another issue makes that issue the plan parent only while the plan has none. The result is read through a view: adoption runs in the session queue.
+// The agent's own `kata claim` of another issue makes that issue the plan parent only while the plan has no tasks yet. The result is read through a view: adoption runs in the session queue.
 const claimed = (a: ReturnType<typeof app>, ref: string) => a.core.tools.result(a.ctx, { toolName: "bash", input: { command: `kata claim ${ref}` }, details: { exitCode: 0 } });
 test("a claim after the plan has a populated automatic parent leaves the plan under it, and the parent unchanged", async () => {
   const a = app(); const old = await init(a); const b = app(); const next = await init(b, ["Elsewhere"]);
@@ -267,7 +267,7 @@ test("a claim after the plan has a populated automatic parent leaves the plan un
   expect(planParent(await a.call({ op: "view" }))).toBe(old);
   expect(await issueOf(old)).toEqual(before);
 });
-test("a claim leaves an empty automatic parent that another actor owns untouched", async () => {
+test("adoption refuses a foreign empty automatic parent", async () => {
   const a = app(); const old = (await a.core.tools.call(a.ctx, { startsChild: true })).parent!;
   await kata(["claim", old, "--as", "actor-b", "--force", "--json"]);
   const next = `reliability-test#${await issue("Adoption destination")}`;

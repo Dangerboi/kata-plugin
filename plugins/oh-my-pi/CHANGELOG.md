@@ -4,6 +4,14 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+#### Plans
+
+- A `kata claim` makes its issue the plan parent only while the plan has no tasks yet, so a claim made after the first plan no longer replaces the parent and strands the plan's tasks under the old one.
+  - The claim is still recorded; the plan keeps its parent, whether `/todo ref`, `KATA_REF`, an earlier claim or the one the plugin made for the session.
+  - A parent the plugin made for a subagent's run, with no plan under it, is still replaced by a claim made before the first plan.
+
 ### Fixed
 
 #### Plans
@@ -16,11 +24,9 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - The `todo` result that leaves a plan under an automatic parent with no open task says the plugin closes that parent itself once delegated work settles, so Kata's `parent_ready` hint can be ignored.
   - The line appears only when the plugin will close the parent: a parent whose tasks were all dropped stays open for review and gets no line.
 - A `kata claim` that does not become the plan parent adds a `Kata:` line to the next `todo` result, the `init` included, naming the parent the plan keeps.
-  - It covers a claim the plugin did not read as proven, one made in a folder it could not follow, one it could not adopt, one made after the plan had a parent, and one made while `KATA_REF` fixes the parent.
+  - It covers a claim the plugin did not read as proven, one made in a folder it could not follow, one it could not adopt, one made after the plan had tasks, one Kata refused or could not reach (the line gives the reason), and one made while `KATA_REF` fixes the parent.
   - A claimed bare id from another folder is named as given, not as an issue of the plan's project.
-- A `kata claim` makes its issue the plan parent only while the plan has none, so a claim made after the first `todo` list no longer replaces the parent and strands the plan's tasks under the old one.
-  - The line for such a claim says the claimed issue can be worked as an item `<project>#<id>: <action>` in the list.
-- The system prompt says a parent claim runs alone, or last in a chain with only `&&` after it, and sets the parent only of the session's first plan.
+- The system prompt says a parent claim runs alone, or last in a chain with only `&&` after it, and sets the parent only while the plan has no tasks yet.
 
 ## [4.0.0] - 2026-11-29
 
