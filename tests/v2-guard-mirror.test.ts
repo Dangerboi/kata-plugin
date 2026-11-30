@@ -1098,6 +1098,23 @@ test("a claim after the only task was removed is kept: the session has planned",
   expect(await titles(parent)).toContain("Write docs");
 });
 
+test("a claim in a session that starts on its closed automatic parent becomes the new plan's parent", async () => {
+  const claimed = refOf(await issue("Claim after a resume"));
+  const app = host(); await app.event("session_start");
+  const old = await app.init(["Write parser"]);
+  expect((await app.done("Write parser")).isError).toBeUndefined();
+  await app.event("session_stop");
+  await eventually(async () => (await issueOf(old)).status, "closed");
+  const resumed = host({ sid: app.sid, entries: JSON.parse(JSON.stringify(app.entries)) });
+  await resumed.event("session_start");
+  await kata(["claim", claimed, "--json"]);
+  await claimOutput(resumed, `kata claim ${claimed} --agent`);
+  const appended = await resumed.call({ op: "append", items: ["Write docs"] });
+  expect(appended.isError, appended.content[0].text).toBeUndefined();
+  expect(await titles(claimed)).toContain("Write docs");
+  expect((await issueOf(old)).status).toBe("closed");
+});
+
 test("a refused claim before the first init is told on that init's result", async () => {
   const claimed = refOf(await issue("Claim Kata refuses to read"));
   const app = host({ before: (args: string[]) => args[0] === "show" && args.includes(claimed) ? refuse("show refused by the test") : undefined });

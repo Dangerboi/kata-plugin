@@ -1024,6 +1024,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const leftClosed = prior.endedParent === qualified;
 				if (auto && issue.status === "closed" && (source ? leftClosed : isNew || leftClosed)) {
 					state.endedParent = qualified;
+					// The ended parent ends the plan as a deleted one does: the next plan is the session's first again, unless what is bound below or a ticket item says otherwise.
+					state.planned = false;
 					settlement.dropAutoParent(qualified);
 					if (parentOwner && await probe(job, ctx.cwd)) {
 						// The session's own open parent made since is bound; a fork looks under its own id, then its source's. A rebind or an in-process fork also binds

@@ -515,13 +515,13 @@ test("cross-project adoption pins new children to the claimed project", async ()
     ];
     for (const makeCommand of commands) {
       const foreign = await issue("Cross-project claimed issue", { owner: "v2-builder", workspace: other });
-      const app = host(); await app.event("session_start"); const original = await app.init(["Original task"]);
+      const app = host(); await app.event("session_start");
       await app.event("tool_result", { toolName: "bash", input: { command: makeCommand(foreign), cwd }, isError: false, details: { exitCode: 0 } });
-      expect((await app.call({ op: "append", items: ["Claimed-project task"] })).isError).toBeUndefined();
+      expect((await app.call({ op: "init", items: ["Claimed-project task"] })).isError).toBeUndefined();
       const view = await show(`v2other#${foreign}`);
       const child = view.children.find((c: any) => c.title === "Claimed-project task");
       expect(child.project_id).toBe(view.issue.project_id);
-      expect((await show(original)).issue.status).toBe("open");
+      expect(await sessionParents(app.sid)).toHaveLength(0);
       await app.event("session_shutdown");
     }
   } finally { nodePlatform.home = oldHome; }
