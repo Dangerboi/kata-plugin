@@ -1,7 +1,7 @@
 // Generated from core/delegates.ts; edit there.
 import { ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, heldBySession, heldMessage, itemTicket, META, missionCloseArgs, missionKey, OPEN, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, TITLE_MAX, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import type { ToolWording } from "./wording";
-import { escapeRegExp, hasRef, projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
+import { escapeRegExp, hasRef, projectOf, QUALIFIED_REF_ONLY, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { messageOf } from "./platform";
@@ -276,7 +276,7 @@ export interface Delegates {
 export const spawnText = ({ prompt, description, name }: { prompt?: string; description?: string; name?: string }) => [prompt, description, name].filter(Boolean).join("\n");
 
 const REPORT_LIMIT = 4000;
-const MARKER_ONLY = /^[#>*_=\s-]+$/;
+const MARKER_ONLY = /^(?:[#>*_=\s-]+|\|.*\|)$/;
 const FENCE = /^(?:`{3,}|~{3,})/;
 const TAG_LINE = /^<\/?[\w-]+>$/;
 const LIST_MARKERS = /^(?:>\s*|[-*+]\s+|\d+[.)]\s+|\[[ xX]\]\s+)+/;
@@ -289,29 +289,29 @@ const clip = (text: string, end: number) => /[\ud800-\udbff]/.test(text[end - 1]
 // A label is one or two words, or, with no spaces in a script that writes none, at most four characters.
 const labelOnly = (text: string) => { const words = text.split(/\s+/).length; return words > 1 ? words <= 2 : !CJK.test(text) || [...text].length <= 4; };
 
-// What follows the pointers that open a line (path-like tokens, `Label:` groups of up to two words, punctuation): undefined for a
-// line with no pointer or one that has prose before its last pointer, "" for a line of only pointers, else its prose. Prose
-// counts as the task only after a pointer that ends a sentence or clause, so `Bug: /api/x returns 401` stays whole.
+const POINTER_LABEL = /^(?:brief|checkout|context|spec|plan|path|paths|file|files|report|notes|repo|worktree|ticket|branch|dir):$/i;
+// A pointer token holds a slash or backslash (a path, a URL) or is a qualified Kata ref (`project#id`).
+const isPointerToken = (t: string) => /[\/\\]/.test(t) || QUALIFIED_REF_ONLY.test(t.replace(/[.,;:]+$/, ""));
+
+// What follows the pointers that open a line (pointer tokens, labels from POINTER_LABEL, `Ticket` before a ref, punctuation): undefined
+// for a line with no pointer or with prose before its last one, "" for a line of only pointers, else the rest of the line as written.
+// The rest is the task only after a pointer token that ends a sentence or clause, so `Bug: /api/x returns 401` stays whole.
 function afterPointers(line: string): string | undefined {
-	const tokens = line.split(/\s+/).map(t => t.replace(/^[`*_]+|[`*_]+$/g, "")).filter(Boolean);
-	const isPath = (t: string) => /[\/\\]/.test(t);
-	let i = 0, path = false, last = "";
+	const tokens = [...line.matchAll(/\S+/g)].map(m => ({ at: m.index!, text: m[0].replace(/^[`*_]+|[`*_]+$/g, "") })).filter(t => t.text);
+	let i = 0, pointer = false, last = "";
 	while (i < tokens.length) {
-		const t = tokens[i]!;
-		if (isPath(t)) path = true;
-		else if (!PUNCTUATION.test(t)) {
-			const label = [1, 2].find(n => tokens[i + n - 1]?.endsWith(":") && !tokens.slice(i, i + n).some(isPath));
-			if (!label) break;
-			i += label - 1;
-		}
-		last = tokens[i]!; i++;
+		const t = tokens[i]!.text;
+		if (isPointerToken(t)) pointer = true;
+		else if (/^ticket$/i.test(t) && tokens[i + 1] && QUALIFIED_REF_ONLY.test(tokens[i + 1]!.text.replace(/[.,;:]+$/, ""))) i++, pointer = true;
+		else if (!POINTER_LABEL.test(t) && !PUNCTUATION.test(t)) break;
+		last = tokens[i]!.text; i++;
 	}
-	if (!path) return undefined;
+	if (!pointer) return undefined;
 	if (i === tokens.length) return "";
-	return /[.,;:]$/.test(last) || PUNCTUATION.test(last) ? tokens.slice(i).join(" ") : undefined;
+	return /[.,;:]$/.test(last) || PUNCTUATION.test(last) ? line.slice(tokens[i]!.at) : undefined;
 }
 
-/** `Subagent <name>: <first meaningful line of the task>`. Skipped: fenced code blocks (an unclosed one to the end), lines of only markdown markers, `<tag>` lines, setext underlines, one- or two-word headings and emphasised or colon-ended labels, lines that are only pointers (every token a path, a URL, a `Label:` or punctuation), and lines that are the delegate's name (a host that names the delegate adds it to the text; omp's id may add a `-2` or `Parent.` to it). The line used loses its list marker, the `#`s of an ATX heading (which need a space after them) and emphasis that wraps the whole line; text after leading pointers that end a sentence is the task. A line cut to fit `TITLE_MAX` ends on a word boundary when one is near the limit (in its back half). */
+/** `Subagent <name>: <first meaningful line of the task>`. Skipped: fenced code blocks (an unclosed one to the end), lines of only markdown markers, table rows, `<tag>` lines, setext underlines, headings of one or two words (ATX needs a space after the `#`s; closing `#`s are dropped), emphasised or colon-ended labels of one or two words, lines that are only pointers (every token contains a slash or backslash, is a URL or a Kata ref, is one of the labels Brief, Checkout, Context, Spec, Plan, Path, Paths, File, Files, Report, Notes, Repo, Worktree, Ticket, Branch, Dir with a colon, `Ticket` before a ref, or is punctuation), and lines that are the delegate's name (a host that names the delegate adds it to the text; omp's id may add a `-2` or `Parent.` to it). The line used loses its list marker and emphasis that wraps the whole line; the text after leading pointers is the task when the last pointer ends a sentence or clause (`.`, `,`, `;`, `:` or punctuation). A line cut to fit `TITLE_MAX` ends on a word boundary when one is near the limit (in its back half), else at the limit, never inside a surrogate pair. */
 export function missionTitle(name: string, text: string): string {
 	const prefix = `Subagent ${name}`;
 	const own = name.replace(/-\d+$/, "");
@@ -324,7 +324,7 @@ export function missionTitle(name: string, text: string): string {
 		if (mark) { fence = mark; continue; }
 		if (!line || names.has(line) || MARKER_ONLY.test(line) || TAG_LINE.test(line)) continue;
 		let body = line.replace(LIST_MARKERS, "");
-		const atx = /^#{1,6}\s+(.*)$/.exec(body)?.[1];
+		const atx = /^#{1,6}\s+(.*)$/.exec(body)?.[1]?.replace(/\s+#+$/, "");
 		const setext = atx === undefined && /^(?:=+|-+)$/.test(lines[n + 1] ?? "");
 		body = atx ?? body;
 		const wrapped = WRAPPED.exec(body);
