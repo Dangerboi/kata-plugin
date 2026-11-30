@@ -138,7 +138,7 @@ export type TodoNotice =
 function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 	const head = `Kata: ${n.ref} is not this plan's parent: `;
 	const item = n.itemRef ? ` To work ${n.ref} under this plan, put an item \`${n.itemRef}: <action>\` in the list.` : "";
-	const rest = n.parent ? `The plan's parent is ${n.parent}${n.auto ? ", which the plugin made for this session" : ""}, and it keeps it.${item}` : `The plan has no parent issue (its items name tickets), and it keeps none.${item}`;
+	const rest = n.parent ? `The plan's parent is ${n.parent}${n.auto ? ", which the plugin made for this session" : ""}, and it keeps it.${item}` : `The plan has no parent issue yet (its items name tickets); a plain task gets one the plugin makes, and a claim does not change that.${item}`;
 	switch (n.why) {
 		case "fixed": return `${head}KATA_REF fixes the parent as ${n.parent}, and neither a claim nor the user's \`/todo ref\` changes it.${item}`;
 		case "kept": return `${head}a claim sets the parent only of the session's first plan, and this plan already has items. ${rest}`;

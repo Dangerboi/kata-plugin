@@ -106,14 +106,14 @@ export const tagged = (name: keyof typeof PROMPT_TAGS, text: string) => `<${PROM
 export const entryName = (namespace: string, kind: string) => `io.kata.${namespace}.${kind}`;
 // The session entry the core saves its state in: appended after each change, and the session's latest is read at the next bind.
 export const snapshotEntry = (namespace: string) => entryName(namespace, "state");
-export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; deletedParent?: string; native?: { prev: Record<string, NativeStatus>; phase: Record<string, string>; listed?: true; leaf?: string } };
+export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; deletedParent?: string; planned?: true; native?: { prev: Record<string, NativeStatus>; phase: Record<string, string>; listed?: true; leaf?: string } };
 const SNAPSHOT_VERSION = 1;
-type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; native?: Snapshot["native"] };
-function writeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, settlement, delegates, native }: SnapshotParts): Snapshot {
+type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; native?: Snapshot["native"] };
+function writeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, native }: SnapshotParts): Snapshot {
 	return { version: SNAPSHOT_VERSION, sessionId, ...(ownSessions.length ? { ownSessions: [...ownSessions] } : {}),
 		plan: structuredClone({ ...plan, tasks: plan.tasks.filter(t => !t.ticket) }), ...settlement,
 		...(delegates.length ? { delegates: structuredClone(delegates) as SavedDelegate[] } : {}),
-		...(named.length ? { named: structuredClone(named) as Task[] } : {}), ...(deletedParent ? { deletedParent } : {}),
+		...(named.length ? { named: structuredClone(named) as Task[] } : {}), ...(deletedParent ? { deletedParent } : {}), ...(planned ? { planned: true as const } : {}),
 		...(native ? { native } : {}) };
 }
 function readSnapshot(snapshot: Snapshot | undefined) {
@@ -122,6 +122,7 @@ function readSnapshot(snapshot: Snapshot | undefined) {
 		delegates: Array.isArray(snapshot?.delegates) ? snapshot.delegates : [],
 		named: structuredClone(snapshot?.named ?? []),
 		deletedParent: typeof snapshot?.deletedParent === "string" ? snapshot.deletedParent : undefined,
+		planned: snapshot?.planned === true,
 		localPlan: snapshot?.plan?.local ? structuredClone(snapshot.plan) : undefined,
 		parent: snapshot?.plan?.parent ? { ...snapshot.plan, parent: snapshot.plan.parent } : undefined,
 	};
@@ -391,11 +392,13 @@ type SessionState = {
 	// Issues the lead's shell `kata claim` named that may not be the plan parent, until a todo result says so.
 	claimNotes: Map<string, ClaimNote>;
 	toldClaims: Set<string>;
+	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
+	planned: boolean;
 };
 const newSessionState = (workspace: string): SessionState => ({
 	bound: false, planRead: false, plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), scope: "unknown", outage: "", notices: new Set(),
 	claimed: new Set(), learned: new Set(), learnedProjects: new Set(), ownSessions: [], native: nativeMemory(undefined),
-	todoNotices: [], toldWaiting: new Set(), autoParentTold: false, claimNotes: new Map(), toldClaims: new Set(),
+	todoNotices: [], toldWaiting: new Set(), autoParentTold: false, claimNotes: new Map(), toldClaims: new Set(), planned: false,
 });
 
 // `newSession` runs after the host's `switched`, when a bind makes a different session the core's.
@@ -484,9 +487,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		debug,
 		clock: now,
 	});
-	const snapshotNow = (): Snapshot => writeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.plan, named: state.named, deletedParent: state.deletedParent,
+	const snapshotNow = (): Snapshot => writeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.plan, named: state.named, deletedParent: state.deletedParent, planned: state.planned,
 		settlement: settlement.snapshot(), delegates: delegates.saved(), native: savedNative(state.native) });
 	function persist(job: Job): boolean {
+		state.planned ||= state.plan.tasks.length > 0;
 		if (!currentId || !isLeadCall(job)) return false;
 		const data = snapshotNow();
 		const encoded = JSON.stringify(data);
@@ -788,7 +792,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return done;
 	}
 	function wentDown(error: unknown) {
-		state.scope = "down"; state.outage = messageOf(error); debug(error);
+		state.scope = "down"; state.outage = messageOf(retireCause.get(error as object) ?? error); debug(error);
 	}
 
 	function candidate(cwd: string): { project?: string; label?: string; register?: boolean } {
@@ -900,7 +904,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const isNew = currentId !== id, previous = currentId;
 		currentId = id;
 		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); }
-		else { state.notices = prior.notices; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.autoParentTold = prior.autoParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; }
+		else { state.notices = prior.notices; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.autoParentTold = prior.autoParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; state.planned = prior.planned; }
 		currentCtx = ctx;
 		const branch: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
 		// A fork gets a new session id and copies the source's entries. It shares the source's work:
@@ -912,6 +916,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// A forked session keeps the source id as the parent's owner: the parent's session_id metadata names it.
 		const parentOwner = source ?? id;
 		const saved = readSnapshot(snapshot);
+		state.planned ||= saved.planned;
 		// A resumed lead keeps its saved sessions; a fork adds itself to its source's, so it works on what its source started.
 		// A delegate has none: its own issue is held through the delegate keys, and the lead's tasks are not its to judge.
 		state.ownSessions = id && main(ctx) ? [...new Set([id, ...(source ? [source] : []), ...saved.lineage])] : [];
@@ -963,14 +968,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		saveParent(binding);
 	}
 
-	// The session has planned: its plan has had a task (open or closed) or a ticket item, with or without a parent. A claim or `/todo ref` sets the parent of the session's first plan only.
-	const hasPlanned = () => state.plan.tasks.length > 0;
-	// Runs `fn`, whose failure concerns the automatic parent `old` that adopting a parent retires: the error keeps its class and code, its message says so.
+	const retireCause = new WeakMap<object, Error>();
+	// The session has planned: its plan has held a task (open, closed or since removed) or a ticket item, with or without a parent (`state.planned`). A claim or `/todo ref` sets the parent of the session's first plan only.
+	const hasPlanned = () => state.planned ||= state.plan.tasks.length > 0;
+	// Runs `fn`, whose failure concerns the automatic parent `old` that adopting a parent retires: the error is a fresh one of the same class, code and info
+	// (the original is its `cause`, and `retireCause` gives it back for a message that should not carry the prefix).
 	async function retireStep<T>(old: string, fn: () => Promise<T>): Promise<T> {
 		try { return await fn(); }
 		catch (error) {
-			if (error instanceof Error) error.message = `could not retire the empty automatic parent ${old}: ${error.message}`;
-			throw error;
+			if (!(error instanceof Error)) throw error;
+			const message = `could not retire the empty automatic parent ${old}: ${error.message}`;
+			const wrapped = error instanceof KataError ? new KataError(message, error.info) : new Error(message);
+			Object.assign(wrapped, { cause: error });
+			retireCause.set(wrapped, error);
+			throw wrapped;
 		}
 	}
 	// Makes `ref` the plan parent. An empty automatic parent is retired as superseded: every read-only check (it and its owner) comes first, then the claim's
@@ -1870,6 +1881,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// or removes tasks waits (at most `LIMITS.todoApplyMs` in all) for the mirror to apply it, since omp's own mirror does not hold the result; a task
 	// whose Kata step has not finished by then is reported as still running. So does a call while a claim waits to be told and the plan has no
 	// parent yet (the mirror makes it), and one for a list nothing else mirrors (`applies`: a delegate's). Anything else the mirror recorded since the last result is told too.
+	// Whether a claim line may still depend on the mirror: while the plan has no parent, a note whose adoption is not settled, or a call that adds or holds an open plain item (the mirror makes the parent then).
+	function claimWait(phases: NativePhase[]): boolean {
+		if (state.plan.parent || state.plan.local || !state.claimNotes.size) return false;
+		return [...state.claimNotes.values()].some(n => !n.hadPlan && !n.outcome && n.proven && n.workspace) || nativeItems(phases).some(item => nativeOpen(item.status) && !itemTicket(item.content));
+	}
 	async function todoNotice(ctx: HostContext, phases: NativePhase[], { applies = false }: { applies?: boolean } = {}): Promise<string | undefined> {
 		const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());
 		const open = nativeItems(phases).some(item => nativeOpen(item.status));
@@ -1877,7 +1893,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const dropped = droppedBy(phases).map(t => ({ ref: t.ticket ?? t.ref, content: t.content, ticket: !!t.ticket }));
 		let applied = true;
 		// The pass for `phases` ran, or a newer list's, and every job queued before it is done.
-		if (applies || dropped.length || [...state.claimNotes.values()].some(n => !n.hadPlan && !n.outcome && ((n.proven && n.workspace) || !state.plan.parent))) applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
+		if (applies || dropped.length || claimWait(phases)) applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
 		const notices = state.todoNotices.splice(0);
 		if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local) for (const [key, note] of state.claimNotes) {
 			state.claimNotes.delete(key);
