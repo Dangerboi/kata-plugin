@@ -258,3 +258,17 @@ test("a delegate's done on an item of its own plan writes the item's final statu
   expect(child.status).toBe("closed");
   expect(child.metadata["todo.status"]).toBe("completed");
 });
+
+test("a delegate's ticket item that names a sibling another live delegate holds does not tidy it when it closes", async () => {
+  const a = lead(); await a.plan(["Build the eta2 widget", "Lead step"]);
+  const sibling = await ticketRef("Sibling ticket");
+  await a.delegates.apply(a.started("eta2", "Build the eta2 widget"), NO_JOB);
+  const own = a.delegate("eta2");
+  expect((await own.todo("init", { items: [`${sibling}: read the sibling`] })).isError).toBeUndefined();
+  await heldByAnotherDelegate(sibling, "other");
+  await closeByDelegate(sibling, "mate-other");
+  expect((await own.todo("view", {})).isError).toBeUndefined();
+  const metadata = (await show(sibling)).issue.metadata;
+  expect(metadata["omp.status"]).toBe("running");
+  expect(metadata["omp.subagent_id"]).toBe("other");
+});

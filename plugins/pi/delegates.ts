@@ -123,7 +123,8 @@ export interface DelegateRecord {
 	teammate: string;
 	// Everything the lead gave the spawn (its task, description and name), read for what it names and kept as its mission's task.
 	text: string;
-	// The lead's task text (or the context a batch of spawns shares) asked it to leave its issue open (see asksLeaveOpen); read when the record is made, since `text` is not saved.
+	// The lead's text for the spawn (or the context a batch of spawns shares) asks it to leave its issue open (see asksLeaveOpen), unless one of them refuses it.
+	// Set when the record is made, and by a later run whose text says the phrase (set) or negates it (cleared); `text` is not saved.
 	leaveOpen?: boolean;
 	// The kind of agent the host started it as (omp's agent name, OpenCode's subagent `agent`), when the host says.
 	agent?: string;
@@ -164,7 +165,9 @@ const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.mi
 export type TidyBy = { by: "lead"; teammate: string; sessions: readonly string[] } | { by: "delegate" };
 
 // Whether a spawn's text, or the context a batch of spawns shares, asks the delegate to leave its issue open.
-const leavesOpen = ({ text, context }: { text: string; context?: string }) => asksLeaveOpen(text) || asksLeaveOpen(context ?? "");
+// Refusing wins: a spawn's own text that negates the phrase overrides a batch context that asks, and the reverse.
+const refusesOpen = ({ text, context }: { text: string; context?: string }) => refusesLeaveOpen(text) || refusesLeaveOpen(context ?? "");
+const leavesOpen = (spawn: { text: string; context?: string }) => !refusesOpen(spawn) && (asksLeaveOpen(spawn.text) || asksLeaveOpen(spawn.context ?? ""));
 
 export const nameOf = (r: Pick<DelegateRecord, "id" | "name">) => r.name || r.id;
 
@@ -770,7 +773,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			save(job, r);
 		}
 		// A run that says the phrase sets the flag, and one that negates it clears it; a text without the phrase (a follow-up that only asks for more) leaves the flag as it was.
-		const told = leavesOpen(event) ? true : refusesLeaveOpen(event.text) || refusesLeaveOpen(event.context ?? "") ? undefined : r.leaveOpen;
+		const told = leavesOpen(event) ? true : refusesOpen(event) ? undefined : r.leaveOpen;
 		if (told !== r.leaveOpen) { r.leaveOpen = told; save(job, r); }
 		if (undecided(r)) await assign(job, r);
 	}

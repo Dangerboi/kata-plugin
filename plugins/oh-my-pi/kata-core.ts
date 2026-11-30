@@ -674,18 +674,29 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		holder: c => heldBySession(c, state.ownSessions),
 	});
 
+	// Whether a closed issue's owner and teammate are this session's; `heldOk`: a teammate that a delegate's keys explain (the lead's return) passes.
+	async function ours(job: Job, ref: string, cwd: string, issue: KataIssue, heldOk = false): Promise<boolean> {
+		const teammate = teammateOf(issue);
+		if (issue.owner && issue.owner !== await actor(job, cwd, ref)) return false;
+		return !teammate || teammate === ownTeammate() || (heldOk && delegates.heldBy(issue.metadata));
+	}
 	// A closed issue the plugin worked, tidied as the role of the job's session finds it (see Delegates.tidyClosed).
 	// The lead tidies only what is its own: an issue owned by another actor, or held by another teammate, is left as it is. A delegate
-	// tidies the issue it was assigned and its own plan (the plan under that issue, its children and ticket items), never the lead's plan.
+	// tidies the issue it was assigned and its own plan: the plan tasks under that issue, and the tickets of its ticket items when they are its
+	// own (its owner and teammate, no other delegate's keys). It never tidies the lead's plan.
 	async function tidy(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<number> {
 		if (!isLeadCall(job)) {
 			const own = host.delegateStore.of(job.ctx ?? currentCtx);
 			const assigned = own?.ref ?? own?.planRef;
-			const ownPlan = !!assigned && (sameRef(assigned, ref) || (!!state.plan.parent && sameRef(assigned, state.plan.parent)));
-			return ownPlan ? delegates.tidyClosed(job, ref, cwd, issue, { by: "delegate" }) : issue.revision;
+			if (!assigned) return issue.revision;
+			if (!sameRef(assigned, ref)) {
+				const ticketItem = state.named.some(t => t.ticket && sameRef(t.ticket, ref));
+				const taskOfOwnPlan = !ticketItem && !!state.plan.parent && sameRef(assigned, state.plan.parent);
+				if (!taskOfOwnPlan && !(ticketItem && await ours(job, ref, cwd, issue) && !delegates.heldBy(issue.metadata))) return issue.revision;
+			}
+			return delegates.tidyClosed(job, ref, cwd, issue, { by: "delegate" });
 		}
-		const teammate = teammateOf(issue);
-		if (issue.status === "closed" && ((issue.owner && issue.owner !== await actor(job, cwd, ref)) || (teammate && teammate !== ownTeammate() && !delegates.heldBy(issue.metadata)))) return issue.revision;
+		if (issue.status === "closed" && !await ours(job, ref, cwd, issue, true)) return issue.revision;
 		return delegates.tidyClosed(job, ref, cwd, issue, { by: "lead", teammate: ownTeammate(), sessions: state.ownSessions });
 	}
 

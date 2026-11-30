@@ -13,7 +13,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Delegates
 
 - A delegate started with the `task` tool whose task text (the task, its description and name, and the batch's shared `context`) says "leave the Kata issue open" and that exits normally with its issue open is handed back quietly: its report comment stays, and the issue gets no `needs-human`, no `needs-review` label and no request to the lead.
-  - The request survives a resume of the lead. A delegate that failed or was aborted still gets the full hand-back, and so does one whose text says "do not leave the Kata issue open".
+  - The request survives a resume of the lead. A delegate that failed or was aborted still gets the full hand-back, and so does one whose text refuses the phrase ("do not leave the Kata issue open"; a refusal wins over a request, also between the task and the batch context). A later run keeps the request unless its new text says the phrase or refuses it.
 - A closed issue a delegate left marked, with no unfinished delegate of the session holding it, is returned to the lead at the next plan read.
 
 #### Inbox and attention

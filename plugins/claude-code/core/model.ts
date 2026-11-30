@@ -71,11 +71,12 @@ export const META = { phase: "todo.phase", status: "todo.status", removed: "todo
 // The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
 export const NEEDS_REVIEW = "needs-review";
 // What a lead writes in a delegate's task text to close the issue itself: the delegate then exits with it open and hands it back quietly.
-// The phrase is refused when a negation stands right before it (`do not`, `don't`, `never`, `must not`, `should not`, `cannot`, each with an optional `ever`,
-// emphasis marks allowed, no other word or line break between): "Do not merge it, leave the Kata issue open" still asks for it.
+// The phrase is refused when a negation stands right before it (`do not`, `don't`, `never`, `must not`, `should not`, `cannot`, each with an optional `ever` and
+// `to`). Only spaces, tabs, emphasis marks, quotes, brackets, commas, colons and dashes may sit between: no other word and no line break, so
+// "Do not merge it, leave the Kata issue open" and "Don't forget to leave the Kata issue open" still ask for it.
 export const LEAVE_OPEN = "leave the Kata issue open";
-const PHRASE = escapeRegExp(LEAVE_OPEN).replace(/ /g, "\\s+"), BREAK = "[ \\t*_~`]+";
-const NEGATION = `(?:\\b\\w*n['\u2019]t|\\bnot|\\bnever|\\bcannot)(?:${BREAK}ever)?${BREAK}`;
+const PHRASE = escapeRegExp(LEAVE_OPEN).replace(/ /g, "\\s+"), BREAK = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019()\\[\\]{}<>,:\\-\u2013\u2014]+";
+const NEGATION = `(?:\\b\\w*n['\u2019]t|\\bnot|\\bnever|\\bcannot)(?:${BREAK}ever)?(?:${BREAK}to)?${BREAK}`;
 const LEAVE_OPEN_ASKED = new RegExp(`(?<!${NEGATION})${PHRASE}`, "i"), LEAVE_OPEN_REFUSED = new RegExp(`(?<=${NEGATION})${PHRASE}`, "i");
 export const asksLeaveOpen = (text: string) => LEAVE_OPEN_ASKED.test(text);
 export const refusesLeaveOpen = (text: string) => LEAVE_OPEN_REFUSED.test(text);

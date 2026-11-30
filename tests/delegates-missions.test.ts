@@ -178,12 +178,23 @@ test("a delegate told to leave its issue open by the context its batch shares ha
   expect(await raised(ref)).toEqual({ flagged: false, labeled: false, requests: 0 });
 });
 
-for (const [index, [name, text]] of [["do not", "Do not leave the Kata issue open; close it once it is verified."], ["don't", "Don't leave the Kata issue open."], ["never", "Never leave the Kata issue open."], ["must not, emphasised", "You must **not** ever leave the Kata issue open."], ["should not", "You should not leave the Kata issue open."], ["cannot", "You cannot leave the Kata issue open."], ["don't ever", "Please don't ever leave the Kata issue open."]].entries()) test(`a delegate whose text says ${name} leave the issue open gets the full hand back`, async () => {
+for (const [index, [name, text]] of [["do not", "Do not leave the Kata issue open; close it once it is verified."], ["don't", "Don't leave the Kata issue open."], ["never", "Never leave the Kata issue open."], ["must not, emphasised", "You must **not** ever leave the Kata issue open."], ["should not", "You should not leave the Kata issue open."], ["quoted", 'Do not "leave the Kata issue open".'], ["never, ever", "Never, ever leave the Kata issue open."], ["bracketed ever", "Do not (ever) leave the Kata issue open."], ["capitals and colon", "Do NOT: leave the Kata issue open."], ["not to", "Be careful not to leave the Kata issue open."], ["cannot", "You cannot leave the Kata issue open."], ["don't ever", "Please don't ever leave the Kata issue open."]].entries()) test(`a delegate whose text says ${name} leave the issue open gets the full hand back`, async () => {
   const a = lead(); const parent = await a.plan([`Build the upsilon ${index} gadget`, "Lead step"]);
   const ref = await refOf(parent, `Build the upsilon ${index} gadget`);
   await exitsOpen(a, `upsilon${index}`, `Build the upsilon ${index} gadget. ${text}`);
   expect(await raised(ref)).toMatchObject({ flagged: true, labeled: true });
   expect(await requestsFor(ref)).toBeGreaterThan(0);
+});
+
+test("a refusal in the task's own text wins over a batch context that asks, and one text that says both is refused", async () => {
+  const a = lead(); const parent = await a.plan(["Build the eta gadget", "Build the theta gadget", "Lead step"]);
+  const eta = await refOf(parent, "Build the eta gadget"), theta = await refOf(parent, "Build the theta gadget");
+  await exitsOpen(a, "eta", "Build the eta gadget. Do not leave the Kata issue open.", "completed", { context: "Leave the Kata issue open." });
+  await exitsOpen(a, "theta", "Build the theta gadget. Leave the Kata issue open. On second thought, do not leave the Kata issue open.");
+  for (const ref of [eta, theta]) {
+    expect(await raised(ref)).toMatchObject({ flagged: true, labeled: true });
+    expect(await requestsFor(ref)).toBeGreaterThan(0);
+  }
 });
 
 test("a delegate told to leave its issue open that failed gets the full hand back", async () => {
