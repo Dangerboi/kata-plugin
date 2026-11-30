@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { eventually } from "./kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 
 // The omp adapter against a real Kata: what it does with an issue it holds whose claim has an expiry, or has already expired.
@@ -100,7 +101,7 @@ test("the agent's own kata claim --ttl on the KATA_REF parent or a planned ticke
     await kata(["claim", ref, "--ttl", "1m", "--json"]);
     expect(await expiry(ref)).not.toBeNull();
     await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref} --ttl 1m` }, isError: false, details: { exitCode: 0 } });
-    expect(await expiry(ref)).toBeNull();
+    await eventually(() => expiry(ref), null);
   }
 });
 
@@ -113,12 +114,13 @@ test("a parent named with /todo ref that nobody owns is adopted when the agent c
   await sweptClaim(parent);
   await kata(["claim", parent, "--ttl", "1m", "--json"]);
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${parent} --ttl 1m` }, isError: false, details: { exitCode: 0 } });
-  const after = (await show(parent)).issue;
-  expect(after.owner).toBe("v2-builder");
-  expect(after.assignment_expires_on ?? null).toBeNull();
-  expect(after.metadata["work.attention"]).toBe("ok");
   // Kata 0.23 writes no such mark, and its attention start leaves a hand-written message in place.
-  if (!(await kata(["version", "--json"])).version.startsWith("v0.23.")) expect(after.metadata["work.attention_msg"]).toBeUndefined();
+  const marked = (await kata(["version", "--json"])).version.startsWith("v0.23.");
+  // The hook waits only so long for Kata; the claim's recovery finishes in the background.
+  await eventually(async () => {
+    const after = (await show(parent)).issue;
+    return [after.owner, after.assignment_expires_on ?? null, after.metadata["work.attention"], marked ? undefined : after.metadata["work.attention_msg"]];
+  }, ["v2-builder", null, "ok", undefined]);
 });
 
 test("a claim due within the margin gets no assign and is left to lapse", async () => {
@@ -164,10 +166,11 @@ test("the agent's kata claim of a planned ticket whose claim lapsed recovers it"
   await sweptClaim(ticket);
   await kata(["claim", ticket, "--ttl", "1m", "--json"]);
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ticket} --ttl 1m` }, isError: false, details: { exitCode: 0 } });
-  const after = (await show(ticket)).issue;
-  expect(after.metadata["work.attention"]).toBe("ok");
-  expect(after.metadata["work.attention_msg"]).toBeUndefined();
-  expect(await expiry(ticket)).toBeNull();
+  // The hook waits only so long for Kata; the claim's recovery finishes in the background.
+  await eventually(async () => {
+    const after = (await show(ticket)).issue;
+    return [after.metadata["work.attention"], after.metadata["work.attention_msg"], after.assignment_expires_on ?? null];
+  }, ["ok", undefined, null]);
 });
 
 test("a KATA_REF parent the actor claimed with a TTL loses it when the session binds to it", async () => {
@@ -289,11 +292,11 @@ test("the agent's kata claim of a swept KATA_REF parent recovers it: ok, no expi
   await sweptClaim(parent);
   await kata(["claim", parent, "--ttl", "1m", "--json"]);
   await claimHook(app, `kata claim ${parent} --ttl 1m`);
-  const after = (await show(parent)).issue;
-  expect(after.owner).toBe("v2-builder");
-  expect(after.metadata["work.attention"]).toBe("ok");
-  expect(after.metadata["work.attention_msg"]).toBeUndefined();
-  expect(await expiry(parent)).toBeNull();
+  // The hook waits only so long for Kata; the claim's recovery finishes in the background.
+  await eventually(async () => {
+    const after = (await show(parent)).issue;
+    return [after.owner, after.metadata["work.attention"], after.metadata["work.attention_msg"], after.assignment_expires_on ?? null];
+  }, ["v2-builder", "ok", undefined, null]);
 });
 
 test("the automatic parent loses a TTL the agent put on it with kata claim --ttl at the next todo call", async () => {
@@ -315,7 +318,7 @@ test("the agent's kata claim --ttl of a planned ticket by its bare short id drop
   await kata(["claim", ticket, "--ttl", "2m", "--json"]);
   expect(await expiry(ticket)).not.toBeNull();
   await claimHook(app, `kata claim ${ticket} --ttl 2m`);
-  expect(await expiry(ticket)).toBeNull();
+  await eventually(() => expiry(ticket), null);
 });
 
 test("when the attention start on a swept parent the agent claims fails, the plugin still recovers the mark", async () => {
@@ -332,9 +335,9 @@ test("when the attention start on a swept parent the agent claims fails, the plu
   await kata(["claim", parent, "--json"]);
   const before = starts.length;
   await claimHook(app, `kata claim ${parent}`);
+  await eventually(async () => {
+    const after = (await show(parent)).issue;
+    return [after.owner, after.metadata["work.attention"], after.metadata["work.attention_msg"]];
+  }, ["v2-builder", "ok", undefined]);
   expect(starts.length).toBeGreaterThan(before);
-  const after = (await show(parent)).issue;
-  expect(after.owner).toBe("v2-builder");
-  expect(after.metadata["work.attention"]).toBe("ok");
-  expect(after.metadata["work.attention_msg"]).toBeUndefined();
 });

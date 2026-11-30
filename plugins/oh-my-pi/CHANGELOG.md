@@ -20,6 +20,13 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - The shell reader leaves redirections (`>log`, `2>/dev/null`, `> log`, `{fd}>file`, `0<<<word`, `< <(cmd)`) and their targets out of a `kata` or `git` call's arguments wherever they sit, and keeps an empty argument written next to one (`''>log`), so a claim, a delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
 - The shell reader reads `$'…'` and `$"…"` words as the text the shell makes of them (`\n`, `\t`, `\xHH`), so a `cd` into such a folder, a delegate's `--as` refusal and the ref guard's `git commit` message check act on what the command runs.
 - An issue the plugin worked that is closed outside the mirror (a person, a delegate, your `kata close`) and that is still yours (its owner and teammate unchanged) ends with `todo.status` set from its close reason (omp finds your `kata close` in the lead's shell at once; the `todo` call or the end of a turn finds the rest; the ticket of an item that is no longer open is read once more and then at the next session start).
+- An `append` or `init` made only of ticket items no longer reopens the plan's closed automatic parent.
+  - The parent's audit no longer closes it again right after.
+  - An item that creates a plan task still reopens it.
+- A session that starts on a closed automatic parent (a resume, a restart or a reload) no longer puts new work under it.
+  - The next plan task or mission starts a new automatic parent, and the closed one stays closed as you left it.
+  - `append` after a resume starts the new parent as `init` does, where it used to put the item under the closed parent and reopen it.
+  - A fork made in the same process as a session that left the closed parent closed leaves it closed too, and its next plan task starts or shares the session's new parent; a fork from another process still shares the parent and a plan task in it reopens it.
 
 #### Delegates
 

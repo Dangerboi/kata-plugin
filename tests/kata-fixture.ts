@@ -88,7 +88,8 @@ export function kataStore(prefix: string, author: string, extra: Record<string, 
     const shortId = ref.split("#").pop();
     return (await events()).filter(event => event.type === "issue.closed" && event.issue_short_id === shortId);
   }
-  return { binary, scratch, cwd, home, env, run, text, kata, show, events, issue, sweptClaim, expiry, deleteIssue, commentsOf, sessionParents, closesOf };
+  const reopenings = async (ref: string) => (await events()).filter(event => event.type === "issue.reopened" && event.issue_short_id === ref.split("#").pop()).length;
+  return { binary, scratch, cwd, home, env, run, text, kata, show, events, reopenings, issue, sweptClaim, expiry, deleteIssue, commentsOf, sessionParents, closesOf };
 }
 
 interface RealKataOptions {

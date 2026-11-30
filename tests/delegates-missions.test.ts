@@ -5,7 +5,7 @@ import { eventually } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Delegate missions and reports: an untracked delegate's closed mission, its follow-ups, and the report posted under its teammate.
-const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, qref, refOf, ticketRef, resume, closeByDelegate, missionsOf, savedDelegates, reportsOf, requestsFor } = delegatesFixture();
+const { kata, show, reopenings, commentsOf, sessionParents, closesOf, labels, fault, lead, qref, refOf, ticketRef, resume, closeByDelegate, missionsOf, savedDelegates, reportsOf, requestsFor } = delegatesFixture();
 
 test("an untracked delegate that exits with a report gets a closed mission under the plan parent: its task, and its report under its teammate", async () => {
   const a = lead(); const parent = await a.plan(["Build the rho widget"]);
@@ -31,6 +31,24 @@ test("a lead with no plan parent gets an automatic parent for an untracked deleg
   expect(view.children.map((c: any) => [c.metadata["omp.mission_subagent_id"], c.status])).toEqual([["sigma-scout", "closed"]]);
   expect(view.issue).toMatchObject({ status: "closed", closed_reason: "done" });
   expect(labels(view)).not.toContain("needs-review");
+});
+
+test("a lead resumed on a closed automatic parent leaves it closed and records a new mission under a new automatic parent", async () => {
+  const a = lead(); await a.view();
+  await a.scout("upsilon-scout", "core, docs, plugins, scripts and tests.");
+  const [old] = await sessionParents("omp", a.id, true);
+  const closed = (await show(old.qualified_id)).issue;
+  expect(closed).toMatchObject({ status: "closed", closed_reason: "done" });
+  const b = await resume(a);
+  await b.scout("phi-scout", "tests only.");
+  const parents = await sessionParents("omp", a.id, true);
+  expect(parents).toHaveLength(2);
+  const fresh = parents.find((p: any) => p.qualified_id !== old.qualified_id);
+  expect((await missionsOf(fresh.qualified_id)).map((c: any) => c.metadata["omp.mission_subagent_id"])).toEqual(["phi-scout"]);
+  expect((await missionsOf(old.qualified_id)).map((c: any) => c.metadata["omp.mission_subagent_id"])).toEqual(["upsilon-scout"]);
+  expect(await reopenings(old.qualified_id)).toBe(0);
+  expect((await show(old.qualified_id)).issue).toMatchObject({ status: "closed", closed_reason: closed.closed_reason });
+  expect((await show(fresh.qualified_id)).issue.metadata["omp.auto_parent"]).toBe(true);
 });
 
 test("an explicit parent takes the mission, and no automatic parent is made beside it", async () => {

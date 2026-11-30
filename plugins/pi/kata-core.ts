@@ -364,7 +364,9 @@ type SessionState = {
 	aliases: Set<string>;
 	// An automatic parent a person deleted: todo results say so until a new plan starts. Saved in the session snapshot.
 	deletedParent?: string;
-	// unknown: not probed; workspace: the cwd has its own project; unbound: Kata is up but the cwd is unregistered; bound: a parent is set; down: Kata unusable.
+	// The ref of the closed automatic parent the session started on and did not bind: the next work that creates a child issue starts a new one.
+	endedParent?: string;
+	// unknown: not probed; workspace: the cwd has its own project; unbound: Kata is up but the cwd is unregistered; bound: a parent is set or an ended one was left; down: Kata unusable.
 	scope: "unknown" | "workspace" | "unbound" | "bound" | "down";
 	refusal?: Record<string, unknown>;
 	outage: string;
@@ -411,6 +413,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	let queue: Promise<unknown> = Promise.resolve();
 	let warnedFor: string | undefined;
 	let currentId: string | undefined;
+	// The automatic parents this core created or bound since it started: the only closed ones a rebind may bind again. Forks in this core share it.
+	const boundHere = new Set<string>();
 	// The session a lead's writes mark plan tasks with. A delegate never marks: its issue is held through the delegate keys.
 	const markingSession = (job: Job) => isLeadCall(job) && currentId ? currentId : undefined;
 	const configuredRef = () => options.explicitRef?.() ?? setting("KATA_REF");
@@ -892,22 +896,33 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 	}
 
-	async function sessionParents(job: Job, sessionId: string, project: string | undefined, cwd: string): Promise<any[]> {
-		try { return JSON.parse(await kata.run(job, ["list", "--status", "all", ...(project ? ["--project", project] : []), "--meta", `${keys.session}=${sessionId}`, "--label", keys.label, "--limit", "2"], cwd)).issues ?? []; }
+	// The session's automatic parents of one status, newest created first. Open ones: two are enough to tell the session has more than one.
+	async function sessionParents(job: Job, sessionId: string, project: string | undefined, cwd: string, status: "open" | "closed"): Promise<any[]> {
+		try { return JSON.parse(await kata.run(job, ["list", "--status", status, "--sort", "created", ...(project ? ["--project", project] : []), "--meta", `${keys.session}=${sessionId}`, "--label", keys.label, "--limit", status === "open" ? "2" : "20"], cwd)).issues ?? []; }
 		catch (error) { if (project && isKataCode(error, "project_not_initialized")) return []; throw error; }
 	}
 
-	// The automatic parent Kata holds for a session that plans from `cwd`, when there is exactly one: the lead finds its own
-	// with it, and a pi child its lead's.
-	async function automaticParentOf(job: Job, id: string, cwd: string): Promise<Binding | undefined> {
-		const where = candidate(cwd);
-		const list = await sessionParents(job, id, where.project, cwd);
-		// Creation records session identity before the guarded claim can finish.
-		const here = await canonicalPath(platform, cwd, cwd), candidates = [];
+	// The session's automatic parents of one status that were made for `cwd`. Creation records session identity before the guarded claim can finish.
+	async function sessionParentsAt(job: Job, id: string, cwd: string, status: "open" | "closed"): Promise<any[]> {
+		const list = await sessionParents(job, id, candidate(cwd).project, cwd, status);
+		const here = await canonicalPath(platform, cwd, cwd), found = [];
 		for (const issue of list) {
-			if (isAutomaticParent(namespace, issue, id, true) && await canonicalPath(platform, issue.metadata?.[keys.workspace] || ".", cwd) === here) candidates.push(issue);
+			if (isAutomaticParent(namespace, issue, id, true) && await canonicalPath(platform, issue.metadata?.[keys.workspace] || ".", cwd) === here) found.push(issue);
 		}
-		if (candidates.length === 1) return { parent: candidates[0].qualified_id, workspace: candidates[0].metadata[keys.workspace], sessionId: id, auto: true, label: where.label };
+		return found;
+	}
+
+	// The newest closed automatic parent of a session made after `since` that this core created or bound: one the session made after it started on a closed one.
+	async function closedParentOf(job: Job, id: string, cwd: string, since: number): Promise<Binding | undefined> {
+		const found = (await sessionParentsAt(job, id, cwd, "closed")).find(issue => Date.parse(issue.created_at) > since && boundHere.has(issue.qualified_id));
+		if (found) return { parent: found.qualified_id, workspace: found.metadata[keys.workspace], sessionId: id, auto: true, label: candidate(cwd).label };
+	}
+
+	// The open automatic parent Kata holds for a session that plans from `cwd`, when there is exactly one: the lead finds its own
+	// with it, and a pi child its lead's. A closed one is never the session's parent for new work.
+	async function automaticParentOf(job: Job, id: string, cwd: string): Promise<Binding | undefined> {
+		const open = await sessionParentsAt(job, id, cwd, "open");
+		if (open.length === 1) return { parent: open[0].qualified_id, workspace: open[0].metadata[keys.workspace], sessionId: id, auto: true, label: candidate(cwd).label };
 	}
 	// The automatic parent Kata holds for the session of `ctx`, "down" when Kata cannot be reached to ask. A restored local plan (`local`)
 	// replays into its parent itself, so none is found for it.
@@ -942,7 +957,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const isNew = currentId !== id, previous = currentId;
 		currentId = id;
 		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); }
-		else state.notices = prior.notices;
+		else { state.notices = prior.notices; state.endedParent = prior.endedParent; }
 		currentCtx = ctx;
 		const branch: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
 		// A fork gets a new session id and copies the source's entries. It shares the source's work:
@@ -983,10 +998,31 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const { qualified, issue } = shown;
 				const owner = savedChoice?.auto && typeof savedChoice.sessionId === "string" && savedChoice.sessionId !== id ? savedChoice.sessionId : id;
 				const auto = !isExplicitParent(choice) && isAutomaticParent(namespace, issue, owner, savedChoice?.auto);
-				setParent({ parent: qualified, workspace, sessionId: owner, auto, label: savedChoice?.label });
-				// An explicit parent loses its claim expiry for the session. A failed drop leaves the claim to Kata's sweep: bind logs that and goes on.
-				if (isExplicitParent(choice)) await dropExpiry(job, qualified, workspace, issue).catch(logFailure("Kata claim expiry not dropped"));
-				await load(job, workspace);
+				// A session that starts on an automatic parent that is already closed leaves it closed: its next child issue goes under a new one.
+				// A rebind (`/tree`) leaves that same parent closed wherever it moves to, and one the session made since and closed is its own to reopen.
+				// A fork is ended on it only when the session it forks from was, in this process.
+				const leftClosed = prior.endedParent === qualified;
+				if (auto && issue.status === "closed" && (source ? leftClosed : isNew || leftClosed)) {
+					state.endedParent = qualified;
+					settlement.dropAutoParent(qualified);
+					if (parentOwner && await probe(job, ctx.cwd)) {
+						// The session's own open parent made since is bound; a fork looks under its own id, then its source's. A rebind or an in-process fork also binds
+						// a closed one made since, which its next plan task reopens as in a running session; a new start never binds a closed parent.
+						const owners = [...new Set([id, parentOwner].filter((x): x is string => !!x))];
+						let own: Binding | undefined;
+						for (const who of owners) {
+							own ??= await automaticParentOf(job, who, ctx.cwd);
+							if (!isNew || source) own ??= await closedParentOf(job, who, ctx.cwd, Date.parse(issue.created_at));
+						}
+						if (own) { setParent(own); await load(job, own.workspace); }
+					}
+					markPlanRead();
+				} else {
+					setParent({ parent: qualified, workspace, sessionId: owner, auto, label: savedChoice?.label });
+					// An explicit parent loses its claim expiry for the session. A failed drop leaves the claim to Kata's sweep: bind logs that and goes on.
+					if (isExplicitParent(choice)) await dropExpiry(job, qualified, workspace, issue).catch(logFailure("Kata claim expiry not dropped"));
+					await load(job, workspace);
+				}
 			}
 		}
 		if (replay) await drain(job);
@@ -1001,7 +1037,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (state.plan.parent === binding.parent && state.plan.workspace === binding.workspace && state.plan.auto === binding.auto && state.plan.label === binding.label) return;
 		if (state.plan.parent !== binding.parent) state.aliases.clear();
 		state.plan = { ...binding, tasks: withNamed(state.plan.parent === binding.parent ? state.plan.tasks : []) };
-		if (binding.auto) settlement.addAutoParent(binding);
+		if (binding.auto) { settlement.addAutoParent(binding); boundHere.add(binding.parent); }
 		saveParent(binding);
 	}
 
@@ -1339,18 +1375,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return { path, cwd: ctx.cwd, assigned, explicit: configuredRef(), initRef, stored: state.plan.parent ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined };
 	}
 
-	// Creates the session's automatic parent. Once a person deleted it, the new parent takes a key derived from the
-	// deleted one, so a retry, the lead and its pi children all reach the same issue.
+	// Creates the session's automatic parent. When the key replays a parent that is closed or that a person deleted, the new parent
+	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue.
 	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string): Promise<Created> {
 		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", `Todo plan from ${namespace} session ${sessionId}.`, ...(teammate !== undefined ? ["--teammate", teammate] : []),
 			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, "--label", keys.label, "--", title];
 		let key = `${namespace}-session:${sessionId}`;
 		for (const spent = new Set<string>(); ;) {
 			const created = await keyedCreate(job, key, args, workspace);
-			if (!("deleted" in created)) return created;
-			if (spent.has(created.deleted)) throw created.error;
-			spent.add(created.deleted);
-			key = `${namespace}-session:${sessionId}:after:${created.deleted}`;
+			// A key that replays a closed parent, or a deleted one, hands over to the key derived from that parent, one hop at a time.
+			const past = "deleted" in created ? created.deleted : created.issue.status === "closed" ? created.issue.uid : undefined;
+			if (past === undefined) return created as Created;
+			if (spent.has(past)) { if ("deleted" in created) throw created.error; return created; }
+			spent.add(past);
+			key = `${namespace}-session:${sessionId}:after:${past}`;
 		}
 	}
 
@@ -1362,6 +1400,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (attention && decision.metadata?.[META.attention] === undefined) await work(job, ref, META.attention, "ok", cwd, decision);
 	}
 
+	// Establishes the plan parent and leaves a closed automatic parent closed: a caller that is about to create a child issue reopens it (`reopenForChild`).
 	async function ensureParent(job: Job, params: any, ctx: HostContext): Promise<string | undefined> {
 		const choice = await decidePlanParent({
 			...parentSources(ctx, params.ref),
@@ -1378,10 +1417,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (state.plan.parent) {
 			const ref = state.plan.parent;
 			let decision: KataIssue | undefined;
-			try { decision = await reopenParent(job); }
+			try { decision = state.plan.auto ? await owned(job, ref, state.plan.workspace, { mayClaim: true, allowClosed: true }) : undefined; }
 			catch (error) { orForgotten(error, ref); }
 			if (state.plan.parent) {
-				if (decision) await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision);
+				if (decision && decision.status !== "closed") await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision);
 				return state.plan.parent;
 			}
 		}
@@ -1403,6 +1442,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision }));
 		setParent({ parent: ref, workspace: cwd, sessionId, auto: true, label: where.label });
 		return ref;
+	}
+
+	// About to create a child issue under the plan parent: an automatic parent that is closed is reopened and marked.
+	async function reopenForChild(job: Job): Promise<void> {
+		const decision = await reopenParent(job);
+		if (decision && state.plan.parent) await markAutomaticParent(job, state.plan.parent, state.plan.workspace, decision);
 	}
 
 	async function reopenParent(job: Job) {
@@ -1582,7 +1627,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				for (const task of affected) await owned(job, task.ref, workspace, { mayClaim: "check", allowClosed: true, revision: task.revision });
 			}
 			if (!target) refuseDropped(params.replace === true, state.plan.tasks, wanted);
-			if (target || needsParent(desired.map(d => d.content))) await ensureParent(job, params, ctx);
+			const creates = needsParent(desired.map(d => d.content));
+			if (target || creates) {
+				await ensureParent(job, params, ctx);
+				if (creates && !state.plan.local) await reopenForChild(job);
+			}
 			cwd = state.plan.workspace;
 			await load(job, cwd);
 			// ensureParent may have found a parent with open tasks (a restored one, or one a pi child created).
@@ -1604,7 +1653,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			return render(state.plan, wording);
 		}
 		let children = await load(job, cwd);
-		if (!state.plan.parent && !state.plan.local && !state.named.length) throw new Error(`No todo plan yet. ${wording.planFirst}`);
+		if (!state.plan.parent && !state.plan.local && !state.named.length && !(op === "append" && state.endedParent)) throw new Error(`No todo plan yet. ${wording.planFirst}`);
 		let taken: Set<string> | undefined;
 		if (params.takeover === true) {
 			if (!params.task && !(params.phase && ["done", "drop", "rm"].includes(op))) throw new Error("takeover needs the task it takes over; nothing was taken over.");
@@ -1618,7 +1667,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (items.some(content => !content.trim()) || (params.phase !== undefined && !params.phase.trim())) throw new Error("Task and phase names must not be blank.");
 				const phase = params.phase || state.plan.tasks[state.plan.tasks.length - 1]?.phase || "Tasks";
 				const resolved = await resolveNamed(job, items.map(content => ({ phase, content })), cwd, d => !state.named.some(t => itemKey(t) === itemKey(d) && OPEN.has(t.status)));
-				if (needsParent(items) && !state.plan.parent && !state.plan.local) {
+				const creates = needsParent(items);
+				if (creates && !state.plan.parent && !state.plan.local) {
 					await ensureParent(job, { list: [{ phase }], message: params.message }, ctx);
 					cwd = state.plan.workspace;
 					children = await load(job, cwd);
@@ -1632,7 +1682,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						}
 					}
 				}
-				await reopenParent(job);
+				if (creates) await reopenForChild(job);
 				for (const content of items) {
 					const key = itemKey({ phase, content }), ticket = resolved.get(key);
 					if (!ticket && itemTicket(content)) continue;
@@ -1877,20 +1927,25 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// A local plan with no task yet (Kata was down when the session bound) starts from omp's list the same way: init builds it locally.
 		if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
 			const open = items.filter(item => nativeOpen(item.status));
-			if (!open.length) { remember(items); return []; }
+			// A session that started on a closed automatic parent makes the new one only for what the list adds: an item omp kept from before
+			// stays with the old parent until its status changes, when the diff appends it again.
+			const added = state.endedParent ? new Set(diffNativeList(state.plan.tasks, state.native.prev, items, leads).flatMap(step => step.step === "append" ? [step.content] : [])) : undefined;
+			const wanted = added ? open.filter(item => added.has(item.content)) : open;
+			if (!wanted.length) { remember(items); return []; }
 			const list: { phase: string; items: string[] }[] = [];
-			for (const item of open) {
+			for (const item of wanted) {
 				const phase = list.find(p => p.phase === item.phase) ?? list[list.push({ phase: item.phase, items: [] }) - 1];
 				phase.items.push(item.content);
 			}
 			// A parent this plan lands in (adopted, KATA_REF, a restored session's) may hold open tasks omp's list never had: they stay open.
 			// So the parent is established first and the diff below appends what it lacks; an init would refuse to leave them out.
 			try {
-				if (needsParent(open.map(item => item.content)) || (await decidePlanParent(parentSources(ctx))).parent) {
+				const creates = needsParent(wanted.map(item => item.content));
+				if (creates || (await decidePlanParent(parentSources(ctx))).parent) {
 					await ensureParent(job, { list }, ctx);
 					// Kata is unreachable: the plan is local, so it takes omp's open items itself, as init does, for the replay to create later. A ticket item
 					// waits: Kata alone can resolve it, so the next mirror once Kata is back appends it (a plain local task would lose its ticket).
-					if (state.plan.local) for (const { phase, content } of open) { if (!itemTicket(content) && !state.plan.tasks.some(t => itemKey(t) === itemKey({ phase, content }))) state.plan.tasks.push(localTask(phase, content)); }
+					if (state.plan.local) for (const { phase, content } of wanted) { if (!itemTicket(content) && !state.plan.tasks.some(t => itemKey(t) === itemKey({ phase, content }))) state.plan.tasks.push(localTask(phase, content)); }
 					else await load(job, state.plan.workspace);
 				} else await apply(job, { op: "init", list }, ctx);
 			} catch (error) {
