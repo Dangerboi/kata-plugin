@@ -10,7 +10,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - A `kata claim` makes its issue the plan parent only while the plan has no tasks yet, so a claim made after the first plan no longer replaces the parent and strands the plan's tasks under the old one.
   - The claim is still recorded; the plan keeps its parent, whether `KATA_REF`, an earlier claim or the one the plugin made for the session.
-  - A parent the plugin made for a subagent's run, with no plan under it, is still replaced by a claim made before the first plan.
+  - A parent the plugin made for an `Agent`'s run, with no plan under it, is still replaced by a claim made before the first plan.
 
 ## [1.3.0] - 2026-11-29
 

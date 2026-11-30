@@ -271,11 +271,14 @@ test("adoption refuses a foreign empty automatic parent", async () => {
   const a = app(); const old = (await a.core.tools.call(a.ctx, { startsChild: true })).parent!;
   await kata(["claim", old, "--as", "actor-b", "--force", "--json"]);
   const next = `reliability-test#${await issue("Adoption destination")}`;
-  await kata(["claim", next, "--json"]);
-  const before = await issueOf(old);
+  await kata(["claim", next, "--ttl", "1h", "--json"]);
+  const before = await issueOf(old), expiry = (await issueOf(next)).assignment_expires_on;
+  expect(expiry).toBeTruthy();
   await claimed(a, next);
   expect(planParent(await a.call({ op: "view" }))).toBe(old);
   expect(await issueOf(old)).toEqual(before);
+  // The refused retire leaves the claimed issue's TTL alone.
+  expect((await issueOf(next)).assignment_expires_on).toBe(expiry);
 });
 
 test("blank append leaves a completed automatic parent closed", async () => {
