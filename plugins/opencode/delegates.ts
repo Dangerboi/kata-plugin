@@ -157,6 +157,9 @@ export type SavedDelegate = Omit<DelegateRecord, "text">;
 // ended record without either has nothing in Kata to resume, so it is not saved and a later run starts a new record.
 const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.mission);
 
+// The teammates of a lead session's delegates, started and not yet forgotten.
+export const delegateTeammates = (store: Pick<DelegateStore, "records">, lead: string): string[] => store.records(lead).filter(r => r.leadSessionId === lead).map(r => r.teammate);
+
 export const nameOf = (r: Pick<DelegateRecord, "id" | "name">) => r.name || r.id;
 
 export type DelegateEvent =
@@ -178,15 +181,16 @@ type DelegateStart = Omit<Extract<DelegateEvent, { type: "started" }>, "type" | 
 export type DelegateAssignment = { ref: string; workspace: string; teammate: string; binding: Binding };
 
 export interface DelegateStore {
-	records(): DelegateRecord[];
+	// The live lead session's records, or those of the lead session `lead` (a host that keeps records per session may no longer hold the ended one's as the live ones).
+	records(lead?: string): DelegateRecord[];
 	get(id: string): DelegateRecord | undefined;
 	put(record: DelegateRecord): void;
 	of(ctx: any): DelegateRecord | undefined;
 }
 // A store over records a host keeps in memory, by id; `of` finds the record of the delegate running in a context. `put` is the
 // host's own way to keep a record (to persist it, or to wake what waits for it); by default the record goes into `records()`.
-export const recordStore = (records: () => Map<string, DelegateRecord>, of: (ctx: any) => DelegateRecord | undefined, put: (record: DelegateRecord) => void = record => { records().set(record.id, record); }): DelegateStore => ({
-	records: () => [...records().values()],
+export const recordStore = (records: (lead?: string) => Map<string, DelegateRecord>, of: (ctx: any) => DelegateRecord | undefined, put: (record: DelegateRecord) => void = record => { records().set(record.id, record); }): DelegateStore => ({
+	records: lead => [...records(lead).values()],
 	get: id => records().get(id),
 	put,
 	of,

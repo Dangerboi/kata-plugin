@@ -5,7 +5,7 @@ import { appendFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { heldAs } from "./model";
+import { heldAs, teammateOf } from "./model";
 import { TRANSCRIPT_ENV, transcriptEnv, type ExecResult, type OwnerGuard, type Platform } from "./platform";
 
 // The Node implementations of what the core takes from its host. Only adapters that run on Node import this module:
@@ -60,6 +60,7 @@ export function execKata(file: string, args: string[], options: { cwd: string; t
 // Run by the host's own runtime when an end has a guard: the end follows only while the issue still has the owner and one of the teammates the guard names (see `heldAs`).
 // A failed read ends nothing, as a failed awaited end would not. A compiled Bun host (omp) runs a script only with BUN_BE_BUN.
 const GUARDED = `const { execFileSync } = require("node:child_process");
+${teammateOf}
 ${heldAs}
 const [file, guard, args] = process.argv.slice(1).map((value, index) => index ? JSON.parse(value) : value);
 delete process.env.BUN_BE_BUN;
