@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
-import { expectRejection, finishes, holdKata } from "./kata-fixture";
+import { EVIDENCE, expectRejection, finishes, holdKata, MESSAGE } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Delegate settle: handing back, rolling back, failed assignments, closed issues, and forks that share a delegate name.
@@ -19,6 +19,34 @@ for (const outcome of ["completed", "aborted"] as const) test(`a delegate that r
   expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
   expect(JSON.stringify(view)).toContain(`${outcome} without closing its Kata issue`);
   expect(await a.delegated("Build the gamma widget")).toBe(false);
+});
+
+test("an issue the lead closes after a delegate handed it back loses the hand-back's flag, message and notify at the next todo call", async () => {
+  const a = lead(); const parent = await a.plan(["Build the gamma2 widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the gamma2 widget");
+  await a.delegates.apply(a.started("gamma2", "Build the gamma2 widget"), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "gamma2" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "gamma2", outcome: "completed" }, NO_JOB);
+  const handedBack = (await show(ref)).issue.metadata;
+  expect(handedBack["work.attention"]).toBe("needs-human");
+  expect(Object.keys(handedBack).filter(k => k.startsWith("notify."))).toHaveLength(1);
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await a.view();
+  const view = await show(ref);
+  expect(view.issue.metadata).toMatchObject({ "todo.status": "completed", "work.attention": "ok", "omp.status": "completed" });
+  expect(view.issue.metadata["work.attention_msg"]).toBeUndefined();
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(Object.keys(view.issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
+});
+
+test("a hand-back flag a person set on an issue the lead closes stays", async () => {
+  const a = lead(); const parent = await a.plan(["Build the gamma3 widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the gamma3 widget");
+  await kata(["meta", "set", ref, "work.attention", "needs-human", "--json"]);
+  await kata(["meta", "set", ref, "work.attention_msg", "Ask the user which API to keep.", "--json"]);
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await a.view();
+  expect((await show(ref)).issue.metadata).toMatchObject({ "todo.status": "completed", "work.attention": "needs-human", "work.attention_msg": "Ask the user which API to keep." });
 });
 
 test("a delegate that exits having run no tool has its assignment rolled back, with no needs-review", async () => {

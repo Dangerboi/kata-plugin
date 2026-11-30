@@ -70,6 +70,32 @@ export const SESSION_KEY = "todo.session";
 export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", teammate: "teammate" } as const;
 // The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
 export const NEEDS_REVIEW = "needs-review";
+// What a lead writes in a delegate's task text to close the issue itself: the delegate then exits with it open and hands it back quietly.
+export const LEAVE_OPEN = "leave the Kata issue open";
+export const asksLeaveOpen = (text: string) => new RegExp(LEAVE_OPEN.replace(/ /g, "\\s+"), "i").test(text);
+// The two sentences a hand-back leaves on an issue the delegate did not close: `work.attention_msg` beside needs-human, and the `kata notify` to the lead.
+// Their shapes are how a later close finds what the plugin wrote.
+export const handBackAttention = (name: string, exited: string) => `Subagent ${name} ${exited} without closing its issue; review its report and verification.`;
+export const handBackNotice = (name: string, exited: string, ref: string) => `Subagent ${name} ${exited} without closing ${ref}; review it, then close or reassign it.`;
+export const isHandBackAttention = (text: unknown) => typeof text === "string" && /^Subagent .+ without closing its issue; review its report and verification\.$/.test(text);
+export const isHandBackNotice = (text: unknown) => typeof text === "string" && /^Subagent .+ without closing \S+; review it, then close or reassign it\.$/.test(text);
+// The request a `notify.<base64url(address)>` slot holds, parsed from the metadata value Kata prints, and the address its key names.
+export const slotMessage = (value: unknown): unknown => {
+	if (typeof value === "string") { try { value = JSON.parse(value); } catch { return undefined; } }
+	return value && typeof value === "object" ? (value as { message?: unknown }).message : undefined;
+};
+export function slotAddress(key: string): string | undefined {
+	if (!key.startsWith("notify.")) return undefined;
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", text = key.slice("notify.".length), bytes: number[] = [];
+	let bits = 0, acc = 0;
+	for (const char of text) {
+		const value = alphabet.indexOf(char);
+		if (value < 0) return undefined;
+		acc = (acc << 6) | value; bits += 6;
+		if (bits >= 8) { bits -= 8; bytes.push((acc >> bits) & 0xff); }
+	}
+	return new TextDecoder().decode(Uint8Array.from(bytes));
+}
 export const reviewLabelArgs = (ref: string, on = true) => ["label", on ? "add" : "rm", ref, NEEDS_REVIEW];
 // The session holding an open, started or blocked plan task, when it is none of `own` (this session and the sessions it was
 // forked from). Pending and closed tasks, tasks without the key and other issues are held by no session. No `own`: unknown.

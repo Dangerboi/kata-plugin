@@ -4,7 +4,7 @@ import { eventually } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Delegate missions and reports: an untracked delegate's closed mission, its follow-ups, and the report posted under its teammate.
-const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, qref, refOf, ticketRef, resume, closeByDelegate, missionsOf, savedDelegates, reportsOf } = delegatesFixture();
+const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, qref, refOf, ticketRef, resume, closeByDelegate, missionsOf, savedDelegates, reportsOf, requestsFor } = delegatesFixture();
 
 test("an untracked delegate that exits with a report gets a closed mission under the plan parent: its task, and its report under its teammate", async () => {
   const a = lead(); const parent = await a.plan(["Build the rho widget"]);
@@ -136,6 +136,29 @@ test("a delegate handed back without a comment of its own gets its latest report
   expect(reports[0].body).not.toContain("Starting on the gadget");
   expect(reports[0].teammate).toBe("mate-lambda");
   expect((await commentsOf(ref)).join("\n")).toContain("completed without closing its Kata issue");
+});
+
+test("a delegate told to leave its issue open hands it back with its report alone; another delegate gets the full hand back", async () => {
+  const a = lead(); const parent = await a.plan(["Build the nu gadget", "Build the pi gadget", "Lead step"]);
+  const nu = await refOf(parent, "Build the nu gadget"), pi = await refOf(parent, "Build the pi gadget");
+  await a.delegates.apply(a.started("nu", "Build the nu gadget. Leave the  Kata issue open; I close it after my own checks."), NO_JOB);
+  await a.delegates.apply(a.started("pi", "Build the pi gadget"), NO_JOB);
+  for (const id of ["nu", "pi"]) {
+    await a.delegates.apply({ type: "ranTool", id }, NO_JOB);
+    await a.delegates.apply({ type: "reported", id, text: `The ${id} gadget is built; its tests still fail.` }, NO_JOB);
+    await a.delegates.apply({ type: "exited", id, outcome: "completed" }, NO_JOB);
+  }
+  const quiet = await show(nu), loud = await show(pi);
+  expect(quiet.issue.metadata["work.attention"]).not.toBe("needs-human");
+  expect(labels(quiet)).not.toContain("needs-review");
+  expect(await requestsFor(nu)).toBe(0);
+  expect((await reportsOf(nu)).map(c => c.body).join("\n")).toContain("The nu gadget is built");
+  expect((await commentsOf(nu)).join("\n")).not.toContain("without closing its Kata issue");
+  expect(quiet.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(loud.issue.metadata["work.attention"]).toBe("needs-human");
+  expect(labels(loud)).toContain("needs-review");
+  expect(await requestsFor(pi)).toBeGreaterThan(0);
+  expect((await commentsOf(pi)).join("\n")).toContain("without closing its Kata issue");
 });
 
 test("a delegate that closed its issue gets its report posted only when it left no comment of its own", async () => {

@@ -683,9 +683,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const shown: KataIssue = (await kata.show(job, ticket, cwd)).issue;
 				if (shown.status !== "closed") continue;
 				for (const task of open) if (task.ticket === ticket) { task.status = closedTaskStatus(shown.closed_reason); task.blocker = undefined; }
+				await delegates.retire(job, ticket, cwd, shown, { lead: true }).catch(debug);
 			} catch (error) { debug(error); if (isUnusable(error)) answered = false; }
 		}
 		return answered;
+	}
+
+	// A child closed outside the mirror (by the lead's shell, a person, a delegate) keeps what the plugin wrote while it was open; the
+	// children read already carry it, so an issue with nothing stale costs no call. A write that fails is tried again by the next read.
+	async function retireClosed(job: Job, children: KataIssue[], parent: string, cwd: string): Promise<void> {
+		for (const child of children) {
+			if (child?.status !== "closed") continue;
+			try { child.revision = await delegates.retire(job, qualifiedRef(child, parent), cwd, child, { lead: true }); }
+			catch (error) { debug(error); }
+		}
 	}
 
 	const markPlanRead = () => { if (state.bound) state.planRead = true; };
@@ -698,6 +709,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			await rehome(job, shown, ref, cwd);
 			const children = shown.children ?? [];
 			const followed = await followTickets(job, cwd);
+			await retireClosed(job, children, state.plan.parent, cwd);
 			state.plan.tasks = withNamed(planTasks(children, state.plan.parent));
 			delete state.plan.error;
 			if (followed) markPlanRead();
@@ -1040,7 +1052,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	const isClosing = (to: Status) => to === "completed" || to === "abandoned";
-	const afterClose = (issue: KataIssue): KataIssue => ({ ...issue, status: "closed", revision: nextRevision(issue) });
+	const afterClose = (issue: KataIssue, closed_reason: string): KataIssue => ({ ...issue, status: "closed", closed_reason, revision: nextRevision(issue) });
+	// What the close just made leaves on the issue (see Delegates.retire), as the issue the next write guards on.
+	const retired = async (job: Job, ref: string, cwd: string, closed: KataIssue): Promise<KataIssue> => ({ ...closed, revision: await delegates.retire(job, ref, cwd, closed, { lead: true }) });
 
 	async function transition(job: Job, task: Task, to: Status, change: Change, cwd: string, validated?: KataIssue): Promise<void> {
 		const from = task.status;
@@ -1078,14 +1092,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const args = doneCloseArgs(ref, decision.revision, message, change.evidence!, { comment: `Done: ${change.message}\nEvidence: ${change.evidence!.join(", ")}` });
 				task.revision = decision.revision;
 				await closeTask(job, args, task, to, change, cwd);
-				decision = await work(job, ref, META.status, "completed", cwd, afterClose(decision));
+				decision = await retired(job, ref, cwd, afterClose(decision, "done"));
 				if (task.review) await markReview(job, task, false, cwd, decision.revision);
 				break;
 			}
 			case "abandoned":
 				task.revision = decision.revision;
 				await closeTask(job, ["close", ref, "--wontfix", "--if-match", String(decision.revision), "--message", wontfix("Dropped", task, change)], task, to, change, cwd);
-				decision = await work(job, ref, META.status, "abandoned", cwd, afterClose(decision));
+				decision = await retired(job, ref, cwd, afterClose(decision, "wontfix"));
 				break;
 		}
 		task.revision = decision.revision;
@@ -1194,9 +1208,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	async function closeWith(job: Job, ticket: string, decision: KataIssue, request: PendingClose) {
 		await kata.run(job, doneCloseArgs(ticket, decision.revision, request.message, request.evidence, { key: request.key }), request.cwd);
-		if (decision.metadata?.[META.status] !== undefined) {
-			await owned(job, ticket, request.cwd, { mayClaim: "check", allowClosed: true, who: TICKET }).then(closed => work(job, ticket, META.status, "completed", request.cwd, closed)).catch(debug);
-		}
+		await owned(job, ticket, request.cwd, { mayClaim: "check", allowClosed: true, who: TICKET }).then(closed => delegates.retire(job, ticket, request.cwd, closed, { lead: true })).catch(debug);
 	}
 
 	// Kata wants WONTFIX_MIN characters for wontfix; the task and plan context supply that around the caller's reason. The ref
@@ -2240,6 +2252,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const invocation = failedResult(event) ? undefined : shellInvocation(ctx, event.toolName, event.input);
 		if (!invocation) return;
 		for (const found of shell.call(invocation.command, invocation.cwd).calls) {
+			// A close the command's success proves: what the plugin wrote on that issue while it was open no longer holds.
+			if (found.kind === "close" && found.closes && found.proven && !found.as) {
+				const workspace = callFolder(found), ref = qualify(found.closes, found.project);
+				if (workspace && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) {
+					await bounded(serial(async job => { await delegates.retire(job, ref, workspace, (await kata.show(job, ref, workspace)).issue, { lead: true }); }).catch(debug));
+				}
+				continue;
+			}
 			if (!found.target || found.as) continue;
 			let ref = found.target;
 			const claiming = found.kind === "claim";

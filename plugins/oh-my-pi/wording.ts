@@ -1,5 +1,5 @@
 // Generated from core/wording.ts; edit there.
-import { EVIDENCE, NEEDS_REVIEW, PROOF_MIN, WONTFIX_MIN } from "./model";
+import { EVIDENCE, LEAVE_OPEN, NEEDS_REVIEW, PROOF_MIN, WONTFIX_MIN } from "./model";
 
 // What the model is told of Kata's evidence: the `<kind>:<value>` forms of the types it supplies, and the close flags that take them,
 // the test form first, the rest as alternatives, the limited ones last.
@@ -96,7 +96,7 @@ export const TODO_PARAMS = {
 // The plan-item paragraph on what a host's delegated agents do with the plan item they are bound to: the same sentences for the `todo` tool's
 // description and a native host's rules. `agent` is what the host calls them, `intro` names who is bound, `shown` how the item shows their close, `leaveIn` where "leave the Kata issue open" goes.
 const delegateRule = (host: { agent: string; intro: string; shown: string; leaveIn: string }) =>
-	`${RULES.delegate} ${host.intro} is bound to a plan item ${RULES.named("task text", "title")} A ${host.agent} whose text names neither is untracked: it ${RULES.untracked}, and you finish the item yourself with done. A bound ${host.agent} is told to close ${RULES.ownClose("task text")}. That close is expected: the item then shows done ${host.shown}. To close it yourself after your own checks, write "leave the Kata issue open" in ${host.leaveIn}. A ${host.agent} that exits with its issue still open hands it back to you, labeled \`${NEEDS_REVIEW}\`.`;
+	`${RULES.delegate} ${host.intro} is bound to a plan item ${RULES.named("task text", "title")} A ${host.agent} whose text names neither is untracked: it ${RULES.untracked}, and you finish the item yourself with done. A bound ${host.agent} is told to close ${RULES.ownClose("task text")}. That close is expected: the item then shows done ${host.shown}. To close it yourself after your own checks, write "${LEAVE_OPEN}" in ${host.leaveIn}: the ${host.agent} then hands the issue back with its comment alone. Any other ${host.agent} that exits with its issue still open hands it back to you, labeled \`${NEEDS_REVIEW}\`.`;
 
 export const DESCRIPTION = `${RULES.summary} Tasks are identified by verbatim content (or Kata ref), NEVER generated IDs. Unique, stable task/phase names; lost text: view, NEVER guess.
 Before work, init for 3+ steps, requested task sets, or new instructions. MUST list EVERY user item separately; NEVER omit or remember leftovers.

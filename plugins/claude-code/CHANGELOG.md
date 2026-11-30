@@ -4,6 +4,16 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+#### Plans
+
+- An issue the plugin worked that is closed outside the mirror (your `kata close`, a person, a delegate) ends with `todo.status` set from its close reason; a `needs-human` or `stuck` flag the plugin wrote (a hand-back or an older version's block) is set back to `ok` without its message, and the hand-back's request to the lead is cleared.
+
+#### Delegates
+
+- A `Agent` subagent whose task says "leave the Kata issue open" and that exits with its issue open hands it back quietly: its report comment stays, and the issue gets no `needs-human`, no `needs-review` label and no request to the lead.
+
 ## [1.3.0] - 2026-11-29
 
 ### Added
