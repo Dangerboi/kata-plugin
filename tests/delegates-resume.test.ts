@@ -293,3 +293,33 @@ test("a rebind after a resume on a closed automatic parent (/tree) does not brin
   expect(await reopenings(old)).toBe(0);
   expect((await show(old)).issue.status).toBe("closed");
 });
+
+test("a /tree to a point before the resume keeps the session ended: the next plan task starts a new parent", async () => {
+  const { a, old } = await closedLead();
+  const before = a.entries.length;
+  const b = await resume(a);
+  b.entries.splice(before);
+  await b.core.session.start(b.ctx);
+  const parent = await b.plan(["After the earlier point"]);
+  expect(parent).not.toBe(old);
+  expect(await reopenings(old)).toBe(0);
+});
+
+test("an append after two resumes on a closed automatic parent starts the new parent", async () => {
+  const { a, old } = await closedLead();
+  const c = await resume(await resume(a));
+  const result = await c.core.todo.apply(c.ctx, "append", { items: ["Appended after two resumes"] }, NO_JOB);
+  expect(result.isError, result.content[0].text).toBeUndefined();
+  const parent = planParent(result);
+  expect(parent).not.toBe(old);
+  expect((await show(parent)).issue.status).toBe("open");
+  expect(await reopenings(old)).toBe(0);
+});
+
+test("a fork of a resumed session that has done no work shares the closed parent and makes none of its own", async () => {
+  const { a, old } = await closedLead();
+  const b = await resume(a);
+  const f = await resume(b, { fork: true });
+  expect(await f.plan(["Fork work after a resume"])).toBe(old);
+  expect(await sessionParents("omp", f.id, true)).toEqual([]);
+});

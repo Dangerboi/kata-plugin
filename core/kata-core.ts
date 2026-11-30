@@ -934,12 +934,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const owner = savedChoice?.auto && typeof savedChoice.sessionId === "string" && savedChoice.sessionId !== id ? savedChoice.sessionId : id;
 				const auto = !isExplicitParent(choice) && isAutomaticParent(namespace, issue, owner, savedChoice?.auto);
 				// A session that starts on an automatic parent that is already closed leaves it closed: its next child issue goes under a new one.
-				// A running core that rebinds (`/tree`) and a fork (which shares its source's parent) bind it as it is.
-				if (auto && issue.status === "closed" && isNew && !source) {
+				// A rebind (`/tree`) of a session that started that way stays ended, wherever it moves to. A fork shares its source's parent and binds it as it is.
+				if (auto && issue.status === "closed" && (isNew || prior.endedParent) && !source) {
 					state.endedParent = true;
 					settlement.dropAutoParent(qualified);
-					// A saved binding without a parent, as a deletion leaves: a later rebind (`/tree`) looks the session's open parent up and never takes the closed one back.
-					saveParent({ parent: null, sessionId: owner });
 					await probe(job, ctx.cwd);
 					markPlanRead();
 				} else {
