@@ -254,7 +254,7 @@ test("an untracked child that ends with a report leaves a closed mission under t
   const record = delegateRecord(child);
   await endWithReport(child, "The build system is plain make.");
   const [mission] = await missionsUnder(ref);
-  expect(mission).toMatchObject({ status: "closed", closed_reason: "audit-no-change", metadata: { "pi.mission_subagent_id": child.sid } });
+  expect(mission).toMatchObject({ status: "closed", closed_reason: "done", metadata: { "pi.mission_subagent_id": child.sid } });
   expect(await reportsOn(`pitest#${mission.short_id}`)).toEqual([[record.teammate, `Report from subagent ${record.name}:\n\nThe build system is plain make.`]]);
 });
 
@@ -293,7 +293,7 @@ test("a lead with no plan closes, when it ends, the parent its untracked child m
   const [made] = await sessionParents("pi", parent.sid, true);
   expect((await missionsUnder(made.qualified_id)).map((c: any) => c.status)).toEqual(["closed"]);
   await parent.event("session_shutdown", { reason: "quit" });
-  expect((await show(made.qualified_id)).issue).toMatchObject({ status: "closed", closed_reason: "audit-no-change" });
+  expect((await show(made.qualified_id)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
 });
 
 test("a child that worked but left its plan task open hands it back for review", async () => {

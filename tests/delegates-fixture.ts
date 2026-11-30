@@ -50,6 +50,7 @@ export function delegatesFixture() {
       return {
         assignment: async () => (await own.session.beforePrompt(delegateCtx, { context: false })).sections.assignment,
         unassigned: async () => (await own.todo.apply(delegateCtx, "view", {}, NO_JOB)).content[0].text as string,
+        todo: (op: string, params: Record<string, unknown>) => own.todo.apply(delegateCtx, op as any, params, NO_JOB),
       };
     };
     const started = (name: string, text: string, extra: Partial<Extract<DelegateEvent, { type: "started" }>> = {}): DelegateEvent => ({
