@@ -295,9 +295,9 @@ const isPointerToken = (t: string) => /[\/\\]/.test(t) || QUALIFIED_REF_ONLY.tes
 
 // What follows the pointers that open a line (pointer tokens, labels from POINTER_LABEL, `Ticket` before a ref, punctuation): undefined
 // for a line with no pointer or with prose before its last one, "" for a line of only pointers, else the rest of the line as written.
-// The rest is the task only after a pointer token that ends a sentence or clause, so `Bug: /api/x returns 401` stays whole.
+// The rest is the task only after a pointer, label or punctuation token that ends a sentence or clause, so `Bug: /api/x returns 401` stays whole.
 function afterPointers(line: string): string | undefined {
-	const tokens = [...line.matchAll(/\S+/g)].map(m => ({ at: m.index!, text: m[0].replace(/^[`*_]+|[`*_]+$/g, "") })).filter(t => t.text);
+	const tokens = [...line.matchAll(/\S+/g)].map(m => ({ at: m.index!, text: m[0].replace(/^[`*_]+/, "").replace(/[`*_]+(:?)$/, "$1") })).filter(t => t.text);
 	let i = 0, pointer = false, last = "";
 	while (i < tokens.length) {
 		const t = tokens[i]!.text;
@@ -311,7 +311,7 @@ function afterPointers(line: string): string | undefined {
 	return /[.,;:]$/.test(last) || PUNCTUATION.test(last) ? line.slice(tokens[i]!.at) : undefined;
 }
 
-/** `Subagent <name>: <first meaningful line of the task>`. Skipped: fenced code blocks (an unclosed one to the end), lines of only markdown markers, table rows, `<tag>` lines, setext underlines, headings of one or two words (ATX needs a space after the `#`s; closing `#`s are dropped), emphasised or colon-ended labels of one or two words, lines that are only pointers (every token contains a slash or backslash, is a URL or a Kata ref, is one of the labels Brief, Checkout, Context, Spec, Plan, Path, Paths, File, Files, Report, Notes, Repo, Worktree, Ticket, Branch, Dir with a colon, `Ticket` before a ref, or is punctuation), and lines that are the delegate's name (a host that names the delegate adds it to the text; omp's id may add a `-2` or `Parent.` to it). The line used loses its list marker and emphasis that wraps the whole line; the text after leading pointers is the task when the last pointer ends a sentence or clause (`.`, `,`, `;`, `:` or punctuation). A line cut to fit `TITLE_MAX` ends on a word boundary when one is near the limit (in its back half), else at the limit, never inside a surrogate pair. */
+/** `Subagent <name>: <first meaningful line of the task>`. Skipped: fenced code blocks (an unclosed one to the end), lines of only markdown markers, table rows written with a pipe at each end, `<tag>` lines, setext underlines, headings of one or two words (ATX needs a space after the `#`s; closing `#`s are dropped), emphasised or colon-ended labels of one or two words, lines that are only pointers (every token contains a slash or backslash, is a URL or a Kata ref, is one of the labels Brief, Checkout, Context, Spec, Plan, Path, Paths, File, Files, Report, Notes, Repo, Worktree, Ticket, Branch, Dir with a colon, `Ticket` before a ref, or is punctuation), and lines that are the delegate's name (a host that names the delegate adds it to the text; omp's id may add a `-2` or `Parent.` to it). The line used loses its list marker and emphasis that wraps the whole line; the text after leading pointers is the task when the last pointer ends a sentence or clause (`.`, `,`, `;`, `:` or punctuation). A line cut to fit `TITLE_MAX` ends on a word boundary when one is near the limit (in its back half), else at the limit, never inside a surrogate pair. */
 export function missionTitle(name: string, text: string): string {
 	const prefix = `Subagent ${name}`;
 	const own = name.replace(/-\d+$/, "");
