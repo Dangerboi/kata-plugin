@@ -4,6 +4,16 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+#### Plans
+
+- A `todo append` made only of ticket items no longer reopens the plan's closed automatic parent, which the parent's audit then closed again at once; an append that creates a task issue still reopens it.
+
+#### Delegates
+
+- A subagent run recorded after the session was resumed no longer lands under the session's closed automatic parent: the parent is reopened for it, as for a new plan task.
+
 ## [4.0.0] - 2026-11-29
 
 ### Added

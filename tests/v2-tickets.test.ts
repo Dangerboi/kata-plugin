@@ -3,9 +3,10 @@ import { eventually } from "./kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 import { kataViews } from "./omp-host";
 import { isRead } from "../core/kata-cli";
+import { execKata } from "../core/node-host";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in pi-tickets.test.ts.
-const { scratch, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf } = v2Fixture();
+const { scratch, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf, events } = v2Fixture();
 const namingPlan = (a: string, b: string) => [
   { phase: "Smoke test", items: [`v2test#${a}: write the script`, `v2test#${a}: bump the version`] },
   { phase: "Inbox", items: [`v2test#${b}: fetch the inbox`] },
@@ -440,4 +441,27 @@ test("init needs no drop once every task of the plan is closed", async () => {
   const result = await app.call({ op: "init", items: ["Follow-up task"] });
   expect(result.isError, result.content[0].text).toBeUndefined();
   expect((await show(ref)).children.find((c: any) => c.title === "Follow-up task").status).toBe("open");
+});
+
+test("appending only ticket items to a plan whose automatic parent is closed leaves the parent closed; an append that also creates a child reopens it", async () => {
+  const app = host({ execKata });
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  const parent = await app.init(["only step"]);
+  expect((await app.done("only step")).isError).toBeUndefined();
+  await app.event("session_stop");
+  await eventually(async () => (await show(parent)).issue.status, "closed");
+  const uid = (await show(parent)).issue.uid;
+  const reopenings = async () => (await events()).filter((e: any) => e.type === "issue.reopened" && e.issue_uid === uid).length;
+  const before = await reopenings(), total0 = await total();
+  const ticketOnly = await app.call({ op: "append", items: [`v2test#${a}: write the script`], phase: "More" });
+  expect(ticketOnly.isError).toBeUndefined();
+  expect((await show(parent)).issue.status).toBe("closed");
+  expect(await reopenings()).toBe(before);
+  expect(await total()).toBe(total0);
+  expect(app.list().find(phase => phase.name === "More")!.tasks.map(task => task.content)).toEqual([`v2test#${a}: write the script`]);
+  const mixed = await app.call({ op: "append", items: [`v2test#${a}: bump the version`, "plain step"], phase: "More" });
+  expect(mixed.isError).toBeUndefined();
+  expect((await show(parent)).issue.status).toBe("open");
+  expect(titles(await show(parent))).toContain("plain step");
 });

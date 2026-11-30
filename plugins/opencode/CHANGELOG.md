@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- A subagent run recorded after the session was resumed no longer lands under the session's closed automatic parent: the parent is reopened for it, as for a new plan task.
+
 ## [1.4.0] - 2026-11-29
 
 ### Changed

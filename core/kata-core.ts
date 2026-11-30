@@ -458,7 +458,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		async missionParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
-			if (!state.plan.parent) await ensureParent(job, {}, currentCtx);
+			await ensureParent(job, {}, currentCtx);
 			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label } : undefined;
 		},
 		async create(job, key, args, cwd) {
@@ -1574,7 +1574,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						}
 					}
 				}
-				await reopenParent(job);
+				if (items.some(content => !resolved.get(itemKey({ phase, content })) && !itemTicket(content))) await reopenParent(job);
 				for (const content of items) {
 					const key = itemKey({ phase, content }), ticket = resolved.get(key);
 					if (!ticket && itemTicket(content)) continue;
