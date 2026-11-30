@@ -4,6 +4,14 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+#### Plans
+
+- A `todo` call that drops or removes tasks ends with a `Kata:` line per issue the plugin closed as wontfix, with the command to reopen it; an item that names a ticket says the ticket stays open, and a close that is still running, delayed or refused says so.
+- The `todo` result that leaves a plan under an automatic parent with no open task says the plugin closes that parent itself once delegated work settles, so Kata's hint to close it can be ignored.
+- A `kata claim` that does not become the plan parent (chained with `;`, piped, made while `KATA_REF` fixes the parent, or one the plugin could not adopt) adds a `Kata:` line to the next `todo` result naming the parent the plan uses, and the system prompt says the claim must run as its own command.
+
 ## [4.0.0] - 2026-11-29
 
 ### Added

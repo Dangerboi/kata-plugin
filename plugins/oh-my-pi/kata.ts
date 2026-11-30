@@ -377,21 +377,28 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			await syncJobs(ctx);
 		} else if (call) over(event.toolCallId);
 		await core.tools.result(ctx, event);
+		// The Kata lines for a todo call that dropped or removed tasks: the mirror's close of each issue, which the model cannot otherwise see.
+		let kataLines: string | undefined;
+		const listed = event.toolName === "todo" && !event.isError && event.details?.op !== "view" && Array.isArray(event.details?.phases);
 		// A delegate's todo list is not mirrored by omp (backends are main-session only), so its result carries the list here.
-		if (event.toolName === "todo" && !event.isError && kindOf(ctx) === "sub" && event.details?.op !== "view" && Array.isArray(event.details?.phases) && await kataBackend() === BACKEND_ID) {
+		if (listed && kindOf(ctx) === "sub" && await kataBackend() === BACKEND_ID) {
 			const record = await recordOf(ctx);
 			if (record && !isUntracked(record)) {
 				await nextUseOf(ctx);
-				await core.delegate(record.id).todo.mirror(ctx, event.details.phases);
+				const delegate = core.delegate(record.id);
+				await delegate.todo.mirror(ctx, event.details.phases);
+				kataLines = await delegate.todo.notice(ctx, event.details.phases);
 			}
-		}
+		} else if (listed && main(ctx) && await kataBackend() === BACKEND_ID) kataLines = await core.todo.notice(captureContext(ctx), event.details.phases);
+		const withLines = (content: unknown[]) => kataLines ? [...content, { type: "text", text: kataLines }] : content;
 		// The main session gets its requests from the host (live aside, or tern-kata's own delivery), so only a delegate checks here.
-		if (main(ctx) || event.toolName === "task" || event.parentToolCallId) return;
+		if (main(ctx) || event.toolName === "task" || event.parentToolCallId) return kataLines ? { content: withLines(event.content) } : undefined;
 		const notice = core.tools.inbox(ctx);
 		if (notice) {
 			replay.shown(ctx, core.tools.delivered(ctx));
-			return { content: [...event.content, { type: "text", text: notice }] };
+			return { content: withLines([...event.content, { type: "text", text: notice }]) };
 		}
+		if (kataLines) return { content: withLines(event.content) };
 	});
 	// omp's own todo tracker does the reminding; the mirror keeps Kata in step with it.
 	on("session_stop", (event, ctx) => core.session.settle(ctx, event.signal));

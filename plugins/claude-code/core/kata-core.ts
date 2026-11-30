@@ -16,7 +16,7 @@ import { createAttention, type ParentStart } from "./attention";
 import { createPiChild } from "./pi-child";
 import { LIMITS } from "./limits";
 import { projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, NATIVE_TODO_RULES, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, wontfixCommand, type ToolWording } from "./wording";
+import { closeCommand, NATIVE_TODO_RULES, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, todoNoticeLine, wontfixCommand, type ToolWording, type TodoNotice } from "./wording";
 import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import type { InboxView, SessionView } from "./session-status";
 
@@ -378,10 +378,13 @@ type SessionState = {
 	// This session and the sessions it was forked from: plan tasks any of them started are this session's own. Saved in the snapshot.
 	ownSessions: string[];
 	native: NativeMemory;
+	// Issues the lead's shell `kata claim` named that may not be the plan parent, until a todo result says so: `proven` is whether the plugin read the claim as setting it.
+	claimNotes: Map<string, { proven: boolean }>;
+	toldClaims: Set<string>;
 };
 const newSessionState = (workspace: string): SessionState => ({
 	bound: false, planRead: false, plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), scope: "unknown", outage: "", notices: new Set(),
-	claimed: new Set(), learned: new Set(), learnedProjects: new Set(), ownSessions: [], native: nativeMemory(undefined),
+	claimed: new Set(), learned: new Set(), learnedProjects: new Set(), ownSessions: [], native: nativeMemory(undefined), claimNotes: new Map(), toldClaims: new Set(),
 });
 
 // `newSession` runs after the host's `switched`, when a bind makes a different session the core's.
@@ -1796,6 +1799,49 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		flagged.add(flag);
 	}
 
+	// The Kata lines of a todo result (see TodoNotice): what a mirror pass did for a dropped or removed task, kept until a result takes them.
+	// A ticket item is only commented on; a plan task's issue is closed as wontfix. A local plan has no issue to close, so it says nothing.
+	const todoNotices: TodoNotice[] = [];
+	function noteRetired(task: Task, wasOpen: boolean): void {
+		if (!wasOpen || state.plan.local) return;
+		todoNotices.push(task.ticket ? { kind: "ticket-open", ref: task.ticket, content: task.content } : { kind: "closed", ref: task.ref, content: task.content });
+	}
+	function noteRetireFailure(task: Task, error: unknown): void {
+		const ref = task.ticket ?? task.ref;
+		todoNotices.push(error instanceof ClosePending ? { kind: "delayed", ref, content: task.content } : { kind: "failed", ref, content: task.content, ticket: !!task.ticket, reason: messageOf(error).replace(/\s+/g, " ").trim().slice(0, 200) });
+	}
+
+	// The tasks the plan has open that a list leaves dropped or removed, which the last mirrored list had open.
+	function retiredBy(phases: NativePhase[]) {
+		const now = statusMap(nativeItems(phases));
+		return state.plan.tasks.filter(t => OPEN.has(t.status) && nativeOpen(state.native.prev.get(t.content)) && !nativeOpen(now.get(t.content)) && now.get(t.content) !== "completed" && leads(t));
+	}
+
+	// The Kata lines for the result of a todo call whose list is `phases`, or undefined when Kata did nothing worth telling. A call that drops
+	// or removes tasks waits (at most `LIMITS.todoApplyMs`) for the mirror to apply it, since omp's own mirror does not hold the result; a task
+	// whose Kata step has not finished by then is reported as still running. Anything else the mirror recorded since the last result is told too.
+	let planWasOpen = false;
+	async function todoNotice(ctx: HostContext, phases: NativePhase[]): Promise<string | undefined> {
+		const open = nativeItems(phases).some(item => nativeOpen(item.status));
+		const emptied = planWasOpen && !open;
+		planWasOpen = open;
+		const retired = retiredBy(phases).map(t => ({ ref: t.ticket ?? t.ref, content: t.content, ticket: !!t.ticket }));
+		let finished = true;
+		if (retired.length) finished = await bounded(mirror(ctx, phases).then(() => true), LIMITS.todoApplyMs) === true;
+		const notices = todoNotices.splice(0);
+		const inPlan = (ref: string) => state.plan.tasks.some(t => hasRef(t.ref, ref) || (t.ticket !== undefined && hasRef(t.ticket, ref)));
+		if (state.plan.parent && !state.plan.local) for (const [ref, { proven }] of state.claimNotes) {
+			state.claimNotes.delete(ref);
+			if (namesPlanParent(state.plan.parent, state.aliases, ref) || inPlan(ref) || state.toldClaims.has(ref)) continue;
+			state.toldClaims.add(ref);
+			notices.push({ kind: "claim", ref: qualify(ref, projectOf(state.plan.parent)), parent: state.plan.parent, auto: !!state.plan.auto, proven, fixed: !!configuredRef() });
+		}
+		if (!finished) for (const r of retired) if (!notices.some(n => n.ref === r.ref)) notices.push({ kind: "closing", ...r });
+		if (emptied && state.plan.auto && state.plan.parent && !state.plan.local) notices.push({ kind: "auto-parent", ref: state.plan.parent });
+		const lines = [...new Set(notices.map(todoNoticeLine))];
+		return lines.length ? lines.join("\n") : undefined;
+	}
+
 	// One mirror pass: starts the plan from omp's list when there is none, then brings each plan task in line with it (see diffNativeList). One
 	// task's failure does not stop the others; each distinct failure is returned.
 	async function mirrorList(job: Job, ctx: HostContext, phases: NativePhase[]): Promise<MirrorFailure[]> {
@@ -1861,9 +1907,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const cwd = state.plan.workspace;
 				// `apply` reloads the plan, so a step names its task by ref; the task object may be stale.
 				const current = () => state.plan.tasks.find(t => "task" in step && t.ref === step.task.ref);
+				const wasOpen = "task" in step && OPEN.has(step.task.status);
 				switch (step.step) {
-					case "rm": await apply(job, { op: "rm", task: step.task.ref, message: `removed from ${listName}` }, ctx); break;
-					case "drop": await apply(job, { op: "drop", task: step.task.ref, message: `dropped in ${listName}` }, ctx); break;
+					case "rm": await apply(job, { op: "rm", task: step.task.ref, message: `removed from ${listName}` }, ctx); noteRetired(step.task, wasOpen); break;
+					case "drop": await apply(job, { op: "drop", task: step.task.ref, message: `dropped in ${listName}` }, ctx); noteRetired(step.task, wasOpen); break;
 					case "start": await apply(job, { op: "start", task: step.task.ref }, ctx); break;
 					case "append": {
 						await apply(job, { op: "append", items: [step.content], phase: step.phase }, ctx);
@@ -1891,6 +1938,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				debug(error);
 				const task = step.step === "append" ? { content: step.content } : { content: step.task.content, ref: step.task.ref };
 				const next = failureOf(error, task, step.step === "rm" ? (step.task.ticket ? "ticket" : "task") : undefined);
+				if ((step.step === "rm" || step.step === "drop") && OPEN.has(step.task.status)) noteRetireFailure(step.task, error);
 				// An outage is what the next mirror repeats, so the step stays unmirrored. A refusal fails the same way next time: it counts as applied
 				// (the list is remembered with it, and the diff asks for it again only when its status changes).
 				if (next.outage) failed.add(task.content);
@@ -2254,6 +2302,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				state.claimed.add(qualify(bare, state.plan.parent && state.plan.workspace === workspace ? projectOf(state.plan.parent) : undefined));
 				void serial(job => kata.pin(job, bare, workspace)).then(pinned => { if (currentId === session) { state.claimed.delete(bare); state.claimed.add(pinned); } }).catch(debug);
 			}
+			if (claiming && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) state.claimNotes.set(ref, { proven: found.proven });
 			if (!workspace || !found.proven || (!QUALIFIED_REF_ONLY.test(ref) && !SHORT_ID_ONLY.test(ref))) continue;
 			const target = ref;
 			await bounded(serial(async job => {
@@ -2738,6 +2787,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			batch,
 			command,
 			mirror,
+			notice: todoNotice,
 			applyRefusal,
 			guard,
 		},

@@ -286,8 +286,9 @@ export function ompHost(options: OmpHostOptions) {
         sent = undefined; void sync(context);
       } else { lists.set(listKey(context), outcome.committed); void sync(context); }
     }
-    await fire("tool_result", { type: "tool_result", toolName: "todo", toolCallId: callId, input: params, content: result.content, details: result.details, isError: !!result.isError }, context);
-    return result;
+    // A `tool_result` handler that returns `{ content }` replaces the result's content, as omp lets it.
+    const patched = await fire("tool_result", { type: "tool_result", toolName: "todo", toolCallId: callId, input: params, content: result.content, details: result.details, isError: !!result.isError }, context);
+    return Array.isArray(patched?.content) ? { ...result, content: patched.content } : result;
   }
   const call = async (params: any, context: any = ctx, callId = options.callId ?? "fixture"): Promise<TodoResult> => { const result = await execute(params, context, callId); await flush(draining); return result; };
 
