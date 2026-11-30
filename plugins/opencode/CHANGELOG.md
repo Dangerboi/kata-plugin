@@ -20,6 +20,11 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - The shell reader leaves redirections (`>log`, `2>/dev/null`, `> log`, `{fd}>file`, `0<<<word`, `< <(cmd)`) and their targets out of a `kata` or `git` call's arguments wherever they sit, and keeps an empty argument written next to one (`''>log`), so a claim, a delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
 - The shell reader reads `$'…'` and `$"…"` words as the text the shell makes of them (`\n`, `\t`, `\xHH`), so a `cd` into such a folder, a delegate's `--as` refusal and the ref guard's `git commit` message check act on what the command runs.
 - An issue the plugin worked that is closed outside the mirror (a person, a delegate, your `kata close`) and that is still yours (its owner and teammate unchanged) ends with `todo.status` set from its close reason (the next `todowrite` call or end of a turn finds it; OpenCode does not see your `kata close` as it runs; the ticket of an item that is no longer open is read once more and then at the next session start).
+- A `todowrite` list made only of ticket items no longer reopens the plan's closed automatic parent.
+  - The parent's audit no longer closes it again right after.
+  - An item that creates a plan task still reopens it.
+- A session that starts on a closed automatic parent (a resume, a restart or a reload) no longer puts new work under it.
+  - The next plan task or mission starts a new automatic parent, and the closed one stays closed as you left it.
 
 #### Delegates
 

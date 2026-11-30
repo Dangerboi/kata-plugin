@@ -20,6 +20,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - The mission issue of an untracked `task` delegate closes as `done`, not `audit-no-change`.
   - The evidence is `external:subagent-run`, and the message says the mission records the delegate's run and that any change it made is the lead's to verify, so one close is true of research and implementation runs alike.
   - An automatic parent whose children are only missions closes the same way.
+  - The evidence is `external:subagent-run`, and the message says the mission records the delegate's run and that any change it made is the lead's to verify, so one close is true of research and implementation runs alike.
+  - An automatic parent whose children are only missions closes the same way.
 
 ### Fixed
 
@@ -29,6 +31,13 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - The shell reader leaves redirections (`>log`, `2>/dev/null`, `> log`, `{fd}>file`, `0<<<word`, `< <(cmd)`) and their targets out of a `kata` or `git` call's arguments wherever they sit, and keeps an empty argument written next to one (`''>log`), so a claim, a delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
 - The shell reader reads `$'…'` and `$"…"` words as the text the shell makes of them (`\n`, `\t`, `\xHH`), so a `cd` into such a folder, a delegate's `--as` refusal and the ref guard's `git commit` message check act on what the command runs.
 - An issue the plugin worked that is closed outside the mirror (a person, a delegate, your `kata close`) and that is still yours (its owner and teammate unchanged) ends with `todo.status` set from its close reason (omp finds your `kata close` in the lead's shell at once; the `todo` call or the end of a turn finds the rest; the ticket of an item that is no longer open is read once more and then at the next session start).
+- An `append` or `init` made only of ticket items no longer reopens the plan's closed automatic parent.
+  - The parent's audit no longer closes it again right after.
+  - An item that creates a plan task still reopens it.
+- A session that starts on a closed automatic parent (a resume, a restart or a reload) no longer puts new work under it.
+  - The next plan task or mission starts a new automatic parent, and the closed one stays closed as you left it.
+  - `append` after a resume starts the new parent as `init` does, where it used to put the item under the closed parent and reopen it.
+  - A fork made in the same process as a session that left the closed parent closed leaves it closed too, and its next plan task starts or shares the session's new parent; a fork from another process still shares the parent and a plan task in it reopens it.
 - A `todo` call that drops or removes tasks ends with a `Kata:` line for each Kata issue it handled, so the result no longer hides a close.
   - A plan task closed as wontfix names the issue and the command to reopen it; an item that names a ticket says the ticket stays open.
   - A close still running when the call returns, one Kata delayed by its close limit, one that landed before a later write of its step failed, and one Kata refused (with the reason and the `kata close` command) are each told as what they are.
@@ -50,6 +59,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A delegate started with the `task` tool whose task text (the task, its description and name, and the batch's shared `context`) says "leave the Kata issue open" and that exits normally with its issue open is handed back quietly: its report comment stays, and the issue gets no `needs-human`, no `needs-review` label and no request to the lead.
   - The request survives a resume of the lead. A delegate that failed or was aborted still gets the full hand-back, and so does one whose text refuses the phrase, that is a negation directly before it such as "do not leave the Kata issue open" (a refusal wins over a request, also between the task and the batch `context`). A later run keeps the request unless its new text says the phrase or refuses it.
 - A closed issue a delegate left marked, with no unfinished delegate of the session holding it, is returned to the lead at the next plan read.
+  - Fenced code blocks, lines of only markdown markers, table rows written with a pipe at each end, `<tag>` lines, one- or two-word headings, emphasised or colon-ended labels of one or two words (`# Target`, `**Context:**`), lines that hold only pointers (a token with a slash or backslash, a URL or a Kata ref, or a label such as `Brief:`, `Checkout:` or `Ticket:`) and the delegate's name are skipped.
+  - A heading with content (`# Fix the crash`) gives its text; a list marker and emphasis that wraps the whole line are dropped, and the text after pointers that end a sentence or clause is the title.
+  - A long title is cut on a word boundary when one is near the limit.
+  - The request survives a resume of the lead. A delegate that failed or was aborted still gets the full hand-back, and so does one whose text refuses the phrase, that is a negation directly before it such as "do not leave the Kata issue open" (a refusal wins over a request, also between the task and the batch `context`). A later run keeps the request unless its new text says the phrase or refuses it.
 
 #### Inbox and attention
 
@@ -57,6 +70,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - Another actor, another teammate of the same actor, or no owner at all counts as someone else.
   - A ticket the lead still owns, or handed to one of its own delegates, still becomes `needs-human`.
 - A `needs-human` or `stuck` flag the plugin wrote on an issue that is then closed outside the mirror and is still yours (a hand-back's, or a blocked item's) is set back to `ok` without its message, and the hand-back's request to the lead is cleared.
+  - Another actor, another teammate of the same actor, or no owner at all counts as someone else.
+  - A ticket the lead still owns, or handed to one of its own delegates, still becomes `needs-human`.
 
 #### Repository content
 

@@ -3,9 +3,10 @@ import { eventually } from "./kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 import { kataViews } from "./omp-host";
 import { isRead } from "../core/kata-cli";
+import { execKata } from "../core/node-host";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in pi-tickets.test.ts.
-const { scratch, cwd, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf } = v2Fixture();
+const { scratch, cwd, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf, reopenings } = v2Fixture();
 const namingPlan = (a: string, b: string) => [
   { phase: "Smoke test", items: [`v2test#${a}: write the script`, `v2test#${a}: bump the version`] },
   { phase: "Inbox", items: [`v2test#${b}: fetch the inbox`] },
@@ -440,6 +441,43 @@ test("init needs no drop once every task of the plan is closed", async () => {
   const result = await app.call({ op: "init", items: ["Follow-up task"] });
   expect(result.isError, result.content[0].text).toBeUndefined();
   expect((await show(ref)).children.find((c: any) => c.title === "Follow-up task").status).toBe("open");
+});
+
+async function closedPlan(app: ReturnType<typeof host>) {
+  await app.event("session_start");
+  const parent = await app.init(["only step"]);
+  expect((await app.done("only step")).isError).toBeUndefined();
+  await app.event("session_stop");
+  await eventually(async () => (await show(parent)).issue.status, "closed");
+  return parent;
+}
+
+test("appending only ticket items, several at once, to a plan whose automatic parent is closed leaves the parent closed; an append that also creates a Plan task reopens it", async () => {
+  const app = host({ execKata });
+  const [a, b] = [await issue("Ticket A"), await issue("Ticket B")];
+  const parent = await closedPlan(app);
+  const before = await reopenings(parent), total0 = await total();
+  const ticketOnly = await app.call({ op: "append", items: [`v2test#${a}: write the script`, `v2test#${b}: bump the version`], phase: "More" });
+  expect(ticketOnly.isError).toBeUndefined();
+  expect((await show(parent)).issue.status).toBe("closed");
+  expect(await reopenings(parent)).toBe(before);
+  expect(await total()).toBe(total0);
+  expect(app.list().find(phase => phase.name === "More")!.tasks.map(task => task.content)).toEqual([`v2test#${a}: write the script`, `v2test#${b}: bump the version`]);
+  const mixed = await app.call({ op: "append", items: [`v2test#${a}: bump the version`, "plain step"], phase: "More" });
+  expect(mixed.isError).toBeUndefined();
+  expect((await show(parent)).issue.status).toBe("open");
+  expect(titles(await show(parent))).toContain("plain step");
+});
+
+test("an init of only ticket items leaves a closed automatic parent closed", async () => {
+  const app = host({ execKata });
+  const a = await issue("Ticket A");
+  const parent = await closedPlan(app);
+  const before = await reopenings(parent);
+  const result = await app.call({ op: "init", items: [`v2test#${a}: write the script`] });
+  expect(result.isError, result.content[0].text).toBeUndefined();
+  expect((await show(parent)).issue.status).toBe("closed");
+  expect(await reopenings(parent)).toBe(before);
 });
 
 // What an older plugin version or a hand-back left on an issue the plugin later sees closed: blocked status, stuck flag and its message.

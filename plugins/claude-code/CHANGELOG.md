@@ -28,6 +28,13 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - The shell reader leaves redirections (`>log`, `2>/dev/null`, `> log`, `{fd}>file`, `0<<<word`, `< <(cmd)`) and their targets out of a `kata` or `git` call's arguments wherever they sit, and keeps an empty argument written next to one (`''>log`), so a claim, an `Agent` delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
 - The shell reader reads `$'…'` and `$"…"` words as the text the shell makes of them (`\n`, `\t`, `\xHH`), so a `cd` into such a folder, an `Agent` delegate's `--as` refusal and the ref guard's `git commit` message check act on what the command runs.
 - An issue the plugin worked that is closed outside the mirror (a person, a delegate, your `kata close`) and that is still yours (its owner and teammate unchanged) ends with `todo.status` set from its close reason (the next `todo` call or end of a turn finds it; Claude Code does not clear it as your `kata close` runs; the ticket of an item that is no longer open is read once more and then at the next session start).
+- An `append` or `init` made only of ticket items no longer reopens the plan's closed automatic parent.
+  - The parent's audit no longer closes it again right after.
+  - An item that creates a plan task still reopens it.
+- A session that starts on a closed automatic parent (`claude --resume` or `/reload-plugins`) no longer puts new work under it.
+  - The next plan task, mission or `Agent` spawn starts a new automatic parent, and the closed one stays closed as you left it.
+  - A `/branch` after a `claude --resume` or `/reload-plugins` on a closed parent leaves it closed too, instead of reopening it for a plan task.
+  - After a resume the next `init` starts the new parent; `append` still says there is no plan yet, as in a fresh session.
 
 #### Delegates
 
