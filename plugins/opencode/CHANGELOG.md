@@ -4,6 +4,14 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Changed
+
+#### Delegates
+
+- The mission issue of an untracked `subagent` delegate closes as `done`, not `audit-no-change`.
+  - The evidence is `external:subagent-run`, and the message says the mission records the delegate's run and that any change it made is the lead's to verify, so one close is true of research and implementation runs alike.
+  - An automatic parent whose children are only missions closes the same way.
+
 ### Fixed
 
 #### Plans
@@ -11,6 +19,13 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - The shell reader reads `$$'…'` as the process id followed by an ordinary quote, so a claim, a delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
 - The shell reader leaves redirections (`>log`, `2>/dev/null`, `> log`, `{fd}>file`, `0<<<word`, `< <(cmd)`) and their targets out of a `kata` or `git` call's arguments wherever they sit, and keeps an empty argument written next to one (`''>log`), so a claim, a delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
 - The shell reader reads `$'…'` and `$"…"` words as the text the shell makes of them (`\n`, `\t`, `\xHH`), so a `cd` into such a folder, a delegate's `--as` refusal and the ref guard's `git commit` message check act on what the command runs.
+
+#### Delegates
+
+- The mission issue of an untracked `subagent` delegate is titled from the first line of its task that says something.
+  - Fenced code blocks, lines of only markdown markers, table rows written with a pipe at each end, `<tag>` lines, one- or two-word headings, emphasised or colon-ended labels of one or two words (`# Target`, `**Context:**`), lines that hold only pointers (a token with a slash or backslash, a URL or a Kata ref, or a label such as `Brief:`, `Checkout:` or `Ticket:`) and the delegate's name are skipped.
+  - A heading with content (`# Fix the crash`) gives its text; a list marker and emphasis that wraps the whole line are dropped, and the text after pointers that end a sentence or clause is the title.
+  - A long title is cut on a word boundary when one is near the limit.
 
 #### Repository content
 

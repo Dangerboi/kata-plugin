@@ -1,7 +1,7 @@
 // Generated from core/delegates.ts; edit there.
 import { ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, heldBySession, heldMessage, itemTicket, META, missionCloseArgs, missionKey, OPEN, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, TITLE_MAX, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import type { ToolWording } from "./wording";
-import { escapeRegExp, hasRef, projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
+import { escapeRegExp, hasRef, projectOf, QUALIFIED_REF_ONLY, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { messageOf } from "./platform";
@@ -276,6 +276,76 @@ export interface Delegates {
 export const spawnText = ({ prompt, description, name }: { prompt?: string; description?: string; name?: string }) => [prompt, description, name].filter(Boolean).join("\n");
 
 const REPORT_LIMIT = 4000;
+const MARKER_ONLY = /^(?:[#>*_=\s-]+|\|.*\|)$/;
+const FENCE = /^(?:`{3,}|~{3,})/;
+const TAG_LINE = /^<\/?[\w-]+>$/;
+const LIST_MARKERS = /^(?:>\s*|[-*+]\s+|\d+[.)]\s+|\[[ xX]\]\s+)+/;
+const WRAPPED = /^(\*{1,2}|_{1,2})((?:(?!\1).)+)\1$/;
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const PUNCTUATION = /^[\p{P}\p{S}]+$/u;
+// The room's last code point whole: a cut never splits a surrogate pair.
+const clip = (text: string, end: number) => /[\ud800-\udbff]/.test(text[end - 1] ?? "") ? text.slice(0, end - 1) : text.slice(0, end);
+
+// A label is one or two words, or, with no spaces in a script that writes none, at most four characters.
+const labelOnly = (text: string) => { const words = text.split(/\s+/).length; return words > 1 ? words <= 2 : !CJK.test(text) || [...text].length <= 4; };
+
+const POINTER_LABEL = /^(?:brief|checkout|context|spec|plan|path|paths|file|files|report|notes|repo|worktree|ticket|branch|dir):$/i;
+// A pointer token holds a slash or backslash (a path, a URL) or is a qualified Kata ref (`project#id`).
+const isPointerToken = (t: string) => /[\/\\]/.test(t) || QUALIFIED_REF_ONLY.test(t.replace(/[.,;:]+$/, ""));
+
+// What follows the pointers that open a line (pointer tokens, labels from POINTER_LABEL, `Ticket` before a ref, punctuation): undefined
+// for a line with no pointer or with prose before its last one, "" for a line of only pointers, else the rest of the line as written.
+// The rest is the task only after a pointer, label or punctuation token that ends a sentence or clause, so `Bug: /api/x returns 401` stays whole.
+function afterPointers(line: string): string | undefined {
+	const tokens = [...line.matchAll(/\S+/g)].map(m => ({ at: m.index!, text: m[0].replace(/^[`*_]+/, "").replace(/[`*_]+(:?)$/, "$1") })).filter(t => t.text);
+	let i = 0, pointer = false, last = "";
+	while (i < tokens.length) {
+		const t = tokens[i]!.text;
+		if (isPointerToken(t)) pointer = true;
+		else if (/^ticket$/i.test(t) && tokens[i + 1] && QUALIFIED_REF_ONLY.test(tokens[i + 1]!.text.replace(/[.,;:]+$/, ""))) i++, pointer = true;
+		else if (!POINTER_LABEL.test(t) && !PUNCTUATION.test(t)) break;
+		last = tokens[i]!.text; i++;
+	}
+	if (!pointer) return undefined;
+	if (i === tokens.length) return "";
+	return /[.,;:]$/.test(last) || PUNCTUATION.test(last) ? line.slice(tokens[i]!.at) : undefined;
+}
+
+/** `Subagent <name>: <first meaningful line of the task>`. Skipped: fenced code blocks (an unclosed one to the end), lines of only markdown markers, table rows written with a pipe at each end, `<tag>` lines, setext underlines, headings of one or two words (ATX needs a space after the `#`s; closing `#`s are dropped), emphasised or colon-ended labels of one or two words, lines that are only pointers (every token contains a slash or backslash, is a URL or a Kata ref, is one of the labels Brief, Checkout, Context, Spec, Plan, Path, Paths, File, Files, Report, Notes, Repo, Worktree, Ticket, Branch, Dir with a colon, `Ticket` before a ref, or is punctuation), and lines that are the delegate's name (a host that names the delegate adds it to the text; omp's id may add a `-2` or `Parent.` to it). The line used loses its list marker and emphasis that wraps the whole line; the text after leading pointers is the task when the last pointer ends a sentence or clause (`.`, `,`, `;`, `:` or punctuation). A line cut to fit `TITLE_MAX` ends on a word boundary when one is near the limit (in its back half), else at the limit, never inside a surrogate pair. */
+export function missionTitle(name: string, text: string): string {
+	const prefix = `Subagent ${name}`;
+	const own = name.replace(/-\d+$/, "");
+	const names = new Set([name, own, own.slice(own.lastIndexOf(".") + 1)]);
+	const lines = text.split(/\r?\n/).map(l => l.trim());
+	let task: string | undefined, fence: string | undefined;
+	for (const [n, line] of lines.entries()) {
+		const mark = FENCE.exec(line)?.[0];
+		if (fence) { if (mark && mark[0] === fence[0] && mark.length >= fence.length) fence = undefined; continue; }
+		if (mark) { fence = mark; continue; }
+		if (!line || names.has(line) || MARKER_ONLY.test(line) || TAG_LINE.test(line)) continue;
+		let body = line.replace(LIST_MARKERS, "");
+		const atx = /^#{1,6}\s+(.*)$/.exec(body)?.[1]?.replace(/\s+#+$/, "");
+		const setext = atx === undefined && /^(?:=+|-+)$/.test(lines[n + 1] ?? "");
+		body = atx ?? body;
+		const wrapped = WRAPPED.exec(body);
+		body = (wrapped ? wrapped[2]! : body).trim();
+		if (!body || names.has(body)) continue;
+		const label = body.replace(/:$/, "");
+		if (atx !== undefined || setext ? labelOnly(label) : (wrapped || label !== body) && labelOnly(label)) continue;
+		const rest = afterPointers(body);
+		if (rest === "") continue;
+		task = rest ?? body;
+		break;
+	}
+	if (!task) return clip(prefix, TITLE_MAX);
+	const head = `${prefix}: `;
+	if (head.length + task.length <= TITLE_MAX) return head + task;
+	const room = TITLE_MAX - head.length;
+	if (room <= 0) return clip(prefix, TITLE_MAX);
+	const space = task[room] === " " ? room : task.lastIndexOf(" ", room);
+	return head + (space >= room / 2 ? task.slice(0, space) : clip(task, room)).trimEnd();
+}
+
 const cut = (text: string) => text.length > REPORT_LIMIT ? `${text.slice(0, REPORT_LIMIT)}\n\n(cut at ${REPORT_LIMIT} characters)` : text;
 const REPORT_HEADING = "Report from subagent";
 // A delegate's own comment is the better record; its report only stands in for a delegate that left none. A report the
@@ -589,7 +659,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	// A mission records an untracked delegate's run: a child of the plan parent holding its task, with its report under its
-	// teammate, closed as audit-no-change since a report proves no change. It is keyed by the delegate, so a retry after a failed
+	// teammate, closed as done with a note that it records a run and leaves any change to the lead. It is keyed by the delegate, so a retry after a failed
 	// step reaches the same issue, and the close comes last. The record keeps the mission from its create on, so a close Kata
 	// refused for now is still owed by a lead that ends or crashes meanwhile. A later run's report goes on the mission its
 	// first run made.
@@ -597,12 +667,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (r.mission && r.followUp) return reportOn(job, r, r.mission.ref, r.mission.workspace, "after a follow-up");
 		const where = r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace, label: r.parentLabel } : await env.missionParent(job);
 		if (!where) throw new Error(`Subagent ${nameOf(r)} has no plan parent for its mission yet.`);
-		const task = r.text.split("\n").map(line => line.replace(/^[\s#>*-]+/, "").trim()).find(Boolean);
+		const name = nameOf(r);
 		const created = await env.create(job, `${ns}-mission:${r.leadSessionId}:${r.id}`, [
 			"--parent", where.parent, "--project", projectOf(where.parent), ...(where.label ? ["--label", where.label] : []),
 			"--meta", `${missionKey(ns)}=true`, "--meta", `${keys.missionSubagent}=${r.id}`, ...(r.agent ? ["--meta", `${keys.missionAgent}=${r.agent}`] : []),
-			"--body", `Subagent ${nameOf(r)}${r.agent ? ` (agent ${r.agent})` : ""} ran this task for ${ns} session ${r.leadSessionId} with no plan item or ticket of its own; its report is in the comments.\n\n${cut(r.text)}`,
-			"--", `Subagent ${nameOf(r)}${task ? `: ${task}` : ""}`.slice(0, TITLE_MAX)], where.workspace);
+			"--body", `Subagent ${name}${r.agent ? ` (agent ${r.agent})` : ""} ran this task for ${ns} session ${r.leadSessionId} with no plan item or ticket of its own; its report is in the comments.\n\n${cut(r.text)}`,
+			"--", missionTitle(name, r.text)], where.workspace);
 		if (!created) return;
 		const { ref, issue } = created;
 		r.mission = { ref, workspace: where.workspace };

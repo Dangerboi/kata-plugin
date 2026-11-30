@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
+import { MISSION_EVIDENCE } from "../core/model";
 import { eventually } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
@@ -13,7 +14,7 @@ test("an untracked delegate that exits with a report gets a closed mission under
   await a.delegates.apply({ type: "exited", id: "rho-scout", outcome: "completed" }, NO_JOB);
   const [record] = await missionsOf(parent);
   const mission = await show(qref(record));
-  expect(mission.issue).toMatchObject({ status: "closed", closed_reason: "audit-no-change" });
+  expect(mission.issue).toMatchObject({ status: "closed", closed_reason: "done" });
   expect(mission.issue.metadata).toMatchObject({ "omp.mission_subagent_id": "rho-scout", "omp.mission_agent": "scout" });
   expect(mission.issue.body).toContain("Survey the unrelated build system");
   expect(mission.comments.map((c: any) => [c.teammate, c.body.includes("plain make, with no generated files")])).toEqual([["mate-rho-scout", true]]);
@@ -21,14 +22,14 @@ test("an untracked delegate that exits with a report gets a closed mission under
   expect((await a.view()).content[0].text).not.toContain(mission.issue.title);
 });
 
-test("a lead with no plan parent gets an automatic parent for an untracked delegate's mission, which closes it as audit-no-change", async () => {
+test("a lead with no plan parent gets an automatic parent for an untracked delegate's mission, which closes it as done", async () => {
   const a = lead(); await a.view();
   await a.scout("sigma-scout", "core, docs, plugins, scripts and tests.");
   const [parent] = await sessionParents("omp", a.id, true);
   expect(parent.metadata["omp.auto_parent"]).toBe(true);
   const view = await show(parent.qualified_id);
   expect(view.children.map((c: any) => [c.metadata["omp.mission_subagent_id"], c.status])).toEqual([["sigma-scout", "closed"]]);
-  expect(view.issue).toMatchObject({ status: "closed", closed_reason: "audit-no-change" });
+  expect(view.issue).toMatchObject({ status: "closed", closed_reason: "done" });
   expect(labels(view)).not.toContain("needs-review");
 });
 
@@ -44,7 +45,7 @@ test("an explicit parent takes the mission, and no automatic parent is made besi
 
 test("a mission whose close failed is finished by the next settle, as one issue with one report", async () => {
   const a = lead(); const parent = await a.plan(["Build the upsilon widget"]);
-  fault.failing = args => args[0] === "close" && args.includes("--audit-no-change");
+  fault.failing = args => args[0] === "close" && args.includes(MISSION_EVIDENCE);
   await a.scout("upsilon-scout", "The layout is flat.");
   expect((await missionsOf(parent)).map((c: any) => c.status)).toEqual(["open"]);
   fault.failing = undefined;
@@ -56,7 +57,7 @@ test("a mission whose close failed is finished by the next settle, as one issue 
 
 test("a mission close Kata throttles is retried by the settlement timer, with no turn end needed", async () => {
   const a = lead(); const parent = await a.plan(["Build the omega widget"]);
-  fault.throttled = args => args[0] === "close" && args.includes("--audit-no-change");
+  fault.throttled = args => args[0] === "close" && args.includes(MISSION_EVIDENCE);
   await a.scout("omega-scout", "The layout is flat.");
   expect((await missionsOf(parent)).map((c: any) => c.status)).toEqual(["open"]);
   fault.throttled = undefined;
@@ -155,7 +156,7 @@ test("a delegate that closed its issue gets its report posted only when it left 
 
 test("a mission is saved with its delegate as soon as it is made, so a resumed lead still closes one whose close Kata refused", async () => {
   const a = lead(); const parent = await a.plan(["Build the xi gadget"]);
-  fault.throttled = args => args[0] === "close" && args.includes("--audit-no-change");
+  fault.throttled = args => args[0] === "close" && args.includes(MISSION_EVIDENCE);
   await a.scout("xi-scout", "The layout is flat.");
   fault.throttled = undefined;
   const [open] = await missionsOf(parent);
