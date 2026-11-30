@@ -162,6 +162,9 @@ const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.mi
 // Who found the issue closed: the lead (with its teammate and the sessions it counts as its own), or a delegate, as when it closes its ticket.
 export type TidyBy = { by: "lead"; teammate: string; sessions: readonly string[] } | { by: "delegate" };
 
+// Whether a spawn's text, or the context a batch of spawns shares, asks the delegate to leave its issue open.
+const leavesOpen = ({ text, context }: { text: string; context?: string }) => asksLeaveOpen(text) || asksLeaveOpen(context ?? "");
+
 export const nameOf = (r: Pick<DelegateRecord, "id" | "name">) => r.name || r.id;
 
 export type DelegateEvent =
@@ -749,7 +752,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	function fresh(event: Started): DelegateRecord {
 		const { type: _type, call, index, untracked, context, ...fields } = event;
 		const reserved = call === undefined ? undefined : take(call, index ?? 0);
-		const r: DelegateRecord = { ...fields, ...(asksLeaveOpen(fields.text) || asksLeaveOpen(context ?? "") ? { leaveOpen: true } : {}), state: untracked || fields.refused ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket };
+		const r: DelegateRecord = { ...fields, ...(leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}), state: untracked || fields.refused ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket };
 		if (call !== undefined) spawnOf.set(r, { call, index: index ?? 0 });
 		return r;
 	}
@@ -767,6 +770,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			else r = fresh(event);
 			save(job, r);
 		}
+		// Each run is told afresh: a follow-up or rejoin that adds the phrase, or drops it, changes how its exit is handed back.
+		if (leavesOpen(event) !== !!r.leaveOpen) { r.leaveOpen = leavesOpen(event) || undefined; save(job, r); }
 		if (undecided(r)) await assign(job, r);
 	}
 

@@ -10,7 +10,7 @@ import { offendingRefs } from "./ref-guard";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
 import { assignmentText, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PROOF_MIN, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
-import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY } from "./refs";
+import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, shortIdOf } from "./refs";
 import { diffNativeList, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
 import { createPiChild } from "./pi-child";
@@ -675,9 +675,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	});
 
 	// A closed issue the plugin worked, tidied as the role of the job's session finds it (see Delegates.tidyClosed).
-	// The lead tidies only what is its own: an issue owned by another actor, or held by another teammate, is left as it is.
+	// The lead tidies only what is its own: an issue owned by another actor, or held by another teammate, is left as it is. A delegate
+	// tidies only the issue it was assigned; the plan's other issues and tickets are the lead's.
 	async function tidy(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<number> {
-		if (!isLeadCall(job)) return delegates.tidyClosed(job, ref, cwd, issue, { by: "delegate" });
+		if (!isLeadCall(job)) {
+			const own = host.delegateStore.of(job.ctx ?? currentCtx);
+			const assigned = own?.ref ?? own?.planRef;
+			return assigned && shortIdOf(assigned) === shortIdOf(ref) ? delegates.tidyClosed(job, ref, cwd, issue, { by: "delegate" }) : issue.revision;
+		}
 		const teammate = teammateOf(issue);
 		if (issue.status === "closed" && ((issue.owner && issue.owner !== await actor(job, cwd, ref)) || (teammate && teammate !== ownTeammate() && !delegates.heldBy(issue.metadata)))) return issue.revision;
 		return delegates.tidyClosed(job, ref, cwd, issue, { by: "lead", teammate: ownTeammate(), sessions: state.ownSessions });
@@ -686,14 +691,19 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// An item follows its ticket: closed by anyone (a delegate, the user) it is completed,
 	// or abandoned when closed as wontfix. A ticket that cannot be read keeps its item as is. False when Kata answered nothing
 	// (it is down), so the statuses held are not known to be current. A closed ticket is tidied (see Delegates.tidyClosed) before
-	// its items change, and a ticket whose items are no longer open (dropped, or done with the ticket left open) is looked at until it
-	// is seen closed and tidied once; one that is also a plan child is tidied here, and its read child takes the revision (`done` lists it).
+	// its items change. A ticket with an open item is read on every load. A ticket whose items are all past open (dropped, or done with the
+	// ticket left open) is read once after its last item left open, since a ticket the mirror left open has nothing stale until a person
+	// closes it; then it is settled (`state.tidied`) until an item for it opens again. One that is also a plan child is tidied here, and
+	// its read child takes the revision (`done` lists it).
 	async function followTickets(job: Job, cwd: string, children: KataIssue[] = [], done = new Set<string>()): Promise<boolean> {
 		let answered = true;
 		for (const ticket of new Set(state.named.filter(t => OPEN.has(t.status) || !state.tidied.has(t.ticket!)).map(t => t.ticket!))) {
 			try {
 				const shown: KataIssue = (await kata.show(job, ticket, cwd)).issue;
-				if (shown.status !== "closed") continue;
+				if (shown.status !== "closed") {
+					if (!state.named.some(t => t.ticket === ticket && OPEN.has(t.status))) state.tidied.add(ticket);
+					continue;
+				}
 				let tidied = true;
 				try {
 					const revision = await tidy(job, ticket, cwd, shown);
@@ -1180,6 +1190,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	function addNamed(phase: string, content: string, ticket: string) {
 		state.named.push({ ref: `item:${digest(phase, content)}`, content, phase, status: "pending", ticket, at: nextStamp() });
+		state.tidied.delete(ticket);
 	}
 	const localTask = (phase: string, content: string): Task => ({ phase, content, ref: `local-${digest(phase, content)}`, status: "pending", at: nextStamp() });
 

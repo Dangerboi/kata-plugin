@@ -1,6 +1,6 @@
 import { diffTodoList, LIST_STATUSES, listOf, planTail, type ListItem, type ListOp } from "./list-diff";
 import { RULES } from "./wording";
-import { LEAVE_OPEN, NEEDS_REVIEW, PROOF_MIN } from "./model";
+import { PROOF_MIN } from "./model";
 import type { PlanItem } from "./plan-copies";
 import type { Planner, TodoResult } from "./lead";
 import type { Seam } from "./seam";
@@ -47,7 +47,7 @@ Every call is compared with the Kata plan. A call that disagrees with it is refu
 - Every other item becomes a child issue of one parent issue. On the first call pass \`ref\` with the Kata issue this plan serves (${RULES.search}); without it the session gets its own parent issue.
 - ${RULES.heldClaims("the first call's `ref` or KATA_REF", WORDING)}
 - The tool does the Kata bookkeeping for its items (claims, attention, closes). ${RULES.bookkeeping("an item")}
-- ${RULES.delegate} A \`subagent\` call is bound to an item ${RULES.named("prompt", "content")} A prompt that names neither ${RULES.untracked}, and you complete the item yourself. A bound delegate closes ${RULES.ownClose("prompt")}; the item then shows completed. To close it yourself after your own checks, write "${LEAVE_OPEN}" in the prompt: the delegate then hands the issue back with its comment alone. Any other delegate that exits with its issue still open hands it back to you, labeled \`${NEEDS_REVIEW}\`.
+- ${RULES.delegate} A \`subagent\` call is bound to an item ${RULES.named("prompt", "content")} A prompt that names neither ${RULES.untracked}, and you complete the item yourself. A bound delegate closes ${RULES.ownClose("prompt")}; the item then shows completed. ${RULES.leaveOpen("delegate", "the prompt")}
 - An item another session started stays that session's until it ends: a call that changes it is refused. ${RULES.takeover("send the list again")}
 - Contents are kept as written (spaces and newlines included); send them back exactly as the list shows them. When the plan has the same content twice (in two phases), the list shows it once and a change to it applies to every open copy. The exception is copies that name the same ticket: todowrite cannot change them, so ask the user to remove the duplicate item. If the copies were closed both ways (some completed, some cancelled), the item may be sent as either.`;
 

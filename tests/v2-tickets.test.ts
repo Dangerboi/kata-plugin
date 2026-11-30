@@ -500,7 +500,7 @@ test("a plan item closed by a kata command in the lead's shell is cleared at onc
   expect(metadata["work.attention_msg"]).toBeUndefined();
 });
 
-test("a ticket item the agent dropped, whose ticket a person closes later, ends completed and ok at the next todo call", async () => {
+test("a ticket item the agent dropped, whose ticket a person closes later, is cleaned when the session starts again on the same plan", async () => {
   const app = await begin();
   const a = await issue("Ticket A");
   const item = `v2test#${a}: only step`;
@@ -512,6 +512,11 @@ test("a ticket item the agent dropped, whose ticket a person closes later, ends 
   await kata(["meta", "set", a, "todo.status", "blocked", "--json"]);
   await closeRef(`v2test#${a}`, "closed by a person");
   await app.call({ op: "done", task: "update the docs" });
+  expect((await show(a)).issue.metadata["todo.status"]).toBe("blocked");
+  const resumed = host({ sid: app.sid, entries: JSON.parse(JSON.stringify(app.entries)) });
+  await resumed.event("session_start");
+  await resumed.call({ op: "view" });
+  await eventually(async () => (await show(a)).issue.metadata["todo.status"], "completed");
   const metadata = (await show(a)).issue.metadata;
   expect(metadata).toMatchObject({ "todo.status": "completed", "work.attention": "ok" });
   expect(metadata["work.attention_msg"]).toBeUndefined();

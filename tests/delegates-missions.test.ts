@@ -178,13 +178,37 @@ test("a delegate told to leave its issue open by the context its batch shares ha
   expect(await raised(ref)).toEqual({ flagged: false, labeled: false, requests: 0 });
 });
 
-test("a delegate told not to leave its issue open, or one told to that failed, gets the full hand back", async () => {
-  const a = lead(); const parent = await a.plan(["Build the upsilon gadget", "Build the phi gadget", "Lead step"]);
-  const upsilon = await refOf(parent, "Build the upsilon gadget"), phi = await refOf(parent, "Build the phi gadget");
-  await exitsOpen(a, "upsilon", "Build the upsilon gadget. Do not leave the Kata issue open; close it once it is verified.");
+for (const [index, [name, text]] of [["do not", "Do not leave the Kata issue open; close it once it is verified."], ["don't", "Don't leave the Kata issue open."], ["never", "Never leave the Kata issue open."], ["must not, emphasised", "You must **not** ever leave the Kata issue open."], ["don't ever", "Please don't ever leave the Kata issue open."]].entries()) test(`a delegate whose text says ${name} leave the issue open gets the full hand back`, async () => {
+  const a = lead(); const parent = await a.plan([`Build the upsilon ${index} gadget`, "Lead step"]);
+  const ref = await refOf(parent, `Build the upsilon ${index} gadget`);
+  await exitsOpen(a, `upsilon${index}`, `Build the upsilon ${index} gadget. ${text}`);
+  expect(await raised(ref)).toMatchObject({ flagged: true, labeled: true });
+  expect(await requestsFor(ref)).toBeGreaterThan(0);
+});
+
+test("a delegate told to leave its issue open that failed gets the full hand back", async () => {
+  const a = lead(); const parent = await a.plan(["Build the phi gadget", "Lead step"]);
+  const ref = await refOf(parent, "Build the phi gadget");
   await exitsOpen(a, "phi", "Build the phi gadget. Leave the Kata issue open.", "failed");
-  for (const ref of [upsilon, phi]) expect(await raised(ref)).toMatchObject({ flagged: true, labeled: true });
-  expect((await requestsFor(upsilon)) + (await requestsFor(phi))).toBeGreaterThan(1);
+  expect(await raised(ref)).toMatchObject({ flagged: true, labeled: true });
+  expect(await requestsFor(ref)).toBeGreaterThan(0);
+});
+
+test("a negation in an earlier sentence does not stop the phrase", async () => {
+  const a = lead(); const parent = await a.plan(["Build the rho2 gadget", "Lead step"]);
+  const ref = await refOf(parent, "Build the rho2 gadget");
+  await exitsOpen(a, "rho2", "Build the rho2 gadget. Do not touch the parser. Leave the Kata issue open.");
+  expect(await raised(ref)).toEqual({ flagged: false, labeled: false, requests: 0 });
+});
+
+test("a follow-up that adds the phrase is saved on the delegate's record", async () => {
+  const a = lead(); await a.plan(["Build the kappa gadget", "Lead step"]);
+  await a.delegates.apply(a.started("kappa", "Build the kappa gadget"), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "kappa" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "kappa", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("kappa", "Keep going on the kappa gadget. Leave the Kata issue open."), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "kappa" }, NO_JOB);
+  expect(savedDelegates(a.entries)).toMatchObject([{ id: "kappa", leaveOpen: true }]);
 });
 
 test("a lead resumed before a quiet settle finished still hands the delegate back quietly", async () => {

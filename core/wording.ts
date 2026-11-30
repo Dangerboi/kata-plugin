@@ -73,6 +73,8 @@ export const RULES = {
 	openPr: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, and run \`kata meta set <ref> work.pr_url <url>\` yourself to record it.`,
 	named: (text: string, title: string) => `only when its ${text} names that item: its exact ${title} in quotes, its ref, or for a ticket item its ticket's ref. Naming a ticket outside the plan by qualified ref binds it to that ticket.`,
 	untracked: "gets no issue to work, the plugin records its run and report as a closed child issue of the plan parent",
+	// What a lead writes to close a delegate's issue itself, and what each outcome then does; `agent` is what the host calls its delegates, `where` the text they get.
+	leaveOpen: (agent: string, where: string) => `To close it yourself after your own checks, write "${LEAVE_OPEN}" in ${where}: the ${agent} then hands the issue back with its comment alone, when it exits normally. Any other ${agent} that exits with its issue still open, or fails, hands it back to you, labeled \`${NEEDS_REVIEW}\`.`,
 	ownClose: (text: string) => `that issue itself, with its own evidence, once its work is verified, unless its ${text} says "${LEAVE_OPEN}"`,
 	// `how` follows the clause: a host whose tool has no `takeover` parameter gives "" and names the user's command in `repeat`.
 	takeover: (repeat: string, how = " with `takeover: true`") => `If that session crashed or was killed (or the user says so), ${repeat}${how}; never take over work another session may still be doing.`,
@@ -95,7 +97,7 @@ export const TODO_PARAMS = {
 // The plan-item paragraph on what a host's delegated agents do with the plan item they are bound to: the same sentences for the `todo` tool's
 // description and a native host's rules. `agent` is what the host calls them, `intro` names who is bound, `shown` how the item shows their close, `leaveIn` where "leave the Kata issue open" goes.
 const delegateRule = (host: { agent: string; intro: string; shown: string; leaveIn: string }) =>
-	`${RULES.delegate} ${host.intro} is bound to a plan item ${RULES.named("task text", "title")} A ${host.agent} whose text names neither is untracked: it ${RULES.untracked}, and you finish the item yourself with done. A bound ${host.agent} is told to close ${RULES.ownClose("task text")}. That close is expected: the item then shows done ${host.shown}. To close it yourself after your own checks, write "${LEAVE_OPEN}" in ${host.leaveIn}: the ${host.agent} then hands the issue back with its comment alone. Any other ${host.agent} that exits with its issue still open hands it back to you, labeled \`${NEEDS_REVIEW}\`.`;
+	`${RULES.delegate} ${host.intro} is bound to a plan item ${RULES.named("task text", "title")} A ${host.agent} whose text names neither is untracked: it ${RULES.untracked}, and you finish the item yourself with done. A bound ${host.agent} is told to close ${RULES.ownClose("task text")}. That close is expected: the item then shows done ${host.shown}. ${RULES.leaveOpen(host.agent, host.leaveIn)}`;
 
 export const DESCRIPTION = `${RULES.summary} Tasks are identified by verbatim content (or Kata ref), NEVER generated IDs. Unique, stable task/phase names; lost text: view, NEVER guess.
 Before work, init for 3+ steps, requested task sets, or new instructions. MUST list EVERY user item separately; NEVER omit or remember leftovers.

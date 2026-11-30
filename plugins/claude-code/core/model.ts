@@ -71,9 +71,10 @@ export const META = { phase: "todo.phase", status: "todo.status", removed: "todo
 // The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
 export const NEEDS_REVIEW = "needs-review";
 // What a lead writes in a delegate's task text to close the issue itself: the delegate then exits with it open and hands it back quietly.
-// The phrase counts unless `do not`, `don't` or `never` stands right before it.
+// The phrase counts unless a `not`, `never` or `n't` word (`do not`, `must not`, `don't ever`) stands within the three words before it, in the same sentence.
 export const LEAVE_OPEN = "leave the Kata issue open";
-const LEAVE_OPEN_ASKED = new RegExp(`(?<!(?:\\bdo\\s+not|\\bdon['\u2019]t|\\bnever)\\s+)${escapeRegExp(LEAVE_OPEN).replace(/ /g, "\\s+")}`, "i");
+const NEGATED = "(?:\\b\\w*n['\u2019]t|\\bnot|\\bnever|\\bcannot)\\b", GAP = "[^\\w.;:!?\\n]+";
+const LEAVE_OPEN_ASKED = new RegExp(`(?<!${NEGATED}(?:${GAP}\\w+){0,2}${GAP})${escapeRegExp(LEAVE_OPEN).replace(/ /g, "\\s+")}`, "i");
 export const asksLeaveOpen = (text: string) => LEAVE_OPEN_ASKED.test(text);
 // The two sentences a hand-back leaves on an issue the delegate did not close: `work.attention_msg` beside needs-human, and the `kata notify` to the lead.
 // A later close finds what the plugin wrote by matching them, so each matcher is built from its sentence.
