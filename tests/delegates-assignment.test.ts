@@ -272,3 +272,18 @@ test("a delegate's ticket item that names a sibling another live delegate holds 
   expect(metadata["omp.status"]).toBe("running");
   expect(metadata["omp.subagent_id"]).toBe("other");
 });
+
+test("a delegate's ticket item whose ticket still carries another delegate's keys is not tidied even when its owner and teammate are the delegate's", async () => {
+  const a = lead(); await a.plan(["Build the eta3 widget", "Lead step"]);
+  const sibling = await ticketRef("Sibling ticket");
+  await a.delegates.apply(a.started("eta3", "Build the eta3 widget"), NO_JOB);
+  const own = a.delegate("eta3");
+  expect((await own.todo("init", { items: [`${sibling}: read the sibling`] })).isError).toBeUndefined();
+  await kata(["meta", "set", sibling, "omp.subagent_id", "other", "--json"]);
+  await kata(["meta", "set", sibling, "omp.status", "running", "--json"]);
+  await kata(["close", sibling, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  expect((await own.todo("view", {})).isError).toBeUndefined();
+  const metadata = (await show(sibling)).issue.metadata;
+  expect(metadata["omp.status"]).toBe("running");
+  expect(metadata["omp.subagent_id"]).toBe("other");
+});

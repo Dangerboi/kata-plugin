@@ -32,7 +32,7 @@ Giving a closed issue a delegate still marks back to the lead, with no review: t
 _Avoid_: retire; release (a lead session giving up its own tasks)
 
 **Tidy**:
-Clearing what the plugin wrote on an issue it finds closed, right after its own close or later: the final plan status from the close reason, its stuck or hand-back flag and message, a hand-back's `kata notify`. The lead tidies only issues that are its own (its actor and teammate); a delegate tidies only its own issue. A Return tidies the issue too, and also removes the delegate's keys.
+Clearing what the plugin wrote on an issue it finds closed, right after its own close or later: the final plan status from the close reason, its stuck or hand-back flag and message, a hand-back's `kata notify`. The lead tidies only issues that are its own (its actor and teammate); a delegate tidies its own issue, its own plan's tasks and the tickets of its own ticket items (when they are its own, with no other delegate's keys). A Return tidies the issue too, and also removes the delegate's keys.
 _Avoid_: retire, clean up
 
 **Holder**:

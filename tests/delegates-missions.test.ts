@@ -178,7 +178,7 @@ test("a delegate told to leave its issue open by the context its batch shares ha
   expect(await raised(ref)).toEqual({ flagged: false, labeled: false, requests: 0 });
 });
 
-for (const [index, [name, text]] of [["do not", "Do not leave the Kata issue open; close it once it is verified."], ["don't", "Don't leave the Kata issue open."], ["never", "Never leave the Kata issue open."], ["must not, emphasised", "You must **not** ever leave the Kata issue open."], ["should not", "You should not leave the Kata issue open."], ["quoted", 'Do not "leave the Kata issue open".'], ["never, ever", "Never, ever leave the Kata issue open."], ["bracketed ever", "Do not (ever) leave the Kata issue open."], ["capitals and colon", "Do NOT: leave the Kata issue open."], ["not to", "Be careful not to leave the Kata issue open."], ["cannot", "You cannot leave the Kata issue open."], ["don't ever", "Please don't ever leave the Kata issue open."]].entries()) test(`a delegate whose text says ${name} leave the issue open gets the full hand back`, async () => {
+for (const [index, [name, text]] of [["do not", "Do not leave the Kata issue open; close it once it is verified."], ["don't", "Don't leave the Kata issue open."], ["never", "Never leave the Kata issue open."], ["must not, emphasised", "You must **not** ever leave the Kata issue open."], ["should not", "You should not leave the Kata issue open."], ["quoted", 'Do not "leave the Kata issue open".'], ["never, ever", "Never, ever leave the Kata issue open."], ["bracketed ever", "Do not (ever) leave the Kata issue open."], ["not to", "Be careful not to leave the Kata issue open."], ["cannot", "You cannot leave the Kata issue open."], ["don't ever", "Please don't ever leave the Kata issue open."]].entries()) test(`a delegate whose text says ${name} leave the issue open gets the full hand back`, async () => {
   const a = lead(); const parent = await a.plan([`Build the upsilon ${index} gadget`, "Lead step"]);
   const ref = await refOf(parent, `Build the upsilon ${index} gadget`);
   await exitsOpen(a, `upsilon${index}`, `Build the upsilon ${index} gadget. ${text}`);
@@ -205,7 +205,7 @@ test("a delegate told to leave its issue open that failed gets the full hand bac
   expect(await requestsFor(ref)).toBeGreaterThan(0);
 });
 
-for (const [index, text] of ["Do not touch the parser. Leave the Kata issue open.", "Do not merge it, leave the Kata issue open.", "Never mind the tests, leave the Kata issue open.", "Don't forget to leave the Kata issue open.", "Do not\nleave the Kata issue open."].entries()) test(`a text with a negation that is not right before the phrase still asks to leave the issue open (${index})`, async () => {
+for (const [index, text] of ["Do not touch the parser. Leave the Kata issue open.", "Do not merge it, leave the Kata issue open.", "Never mind the tests, leave the Kata issue open.", "Don't forget to leave the Kata issue open.", "Do not\nleave the Kata issue open.", "Do NOT: leave the Kata issue open.", "If not, leave the Kata issue open.", "Whether it passes or not, leave the Kata issue open.", "You can't \u2014 leave the Kata issue open."].entries()) test(`a text with a negation that is not right before the phrase still asks to leave the issue open (${index})`, async () => {
   const a = lead(); const parent = await a.plan([`Build the rho${index} gadget`, "Lead step"]);
   const ref = await refOf(parent, `Build the rho${index} gadget`);
   await exitsOpen(a, `rho${index}`, `Build the rho${index} gadget. ${text}`);

@@ -70,12 +70,13 @@ export const META = { phase: "todo.phase", status: "todo.status", removed: "todo
 // The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
 export const NEEDS_REVIEW = "needs-review";
 // What a lead writes in a delegate's task text to close the issue itself: the delegate then exits with it open and hands it back quietly.
-// The phrase is refused when a negation stands right before it (`do not`, `don't`, `never`, `must not`, `should not`, `cannot`, each with an optional `ever` and
-// `to`). Only spaces, tabs, emphasis marks, quotes, brackets, commas, colons and dashes may sit between: no other word and no line break, so
-// "Do not merge it, leave the Kata issue open" and "Don't forget to leave the Kata issue open" still ask for it.
+// The phrase is refused by a negation (`not`, `never`, `cannot`, a word ending in `n't`) directly before it, with only spaces, tabs, emphasis marks, backticks,
+// quotes, an opening bracket, an optional `to` and an optional `ever` between. A comma, colon or dash may sit only between the negation and `ever`
+// ("Never, ever leave"). Any other word, a line break, or punctuation right before the phrase ends the negation, so "Do not merge it, leave…",
+// "Don't forget to leave…" and "If not, leave…" still ask. A refusal wins over a request (see the spawn checks in delegates.ts).
 export const LEAVE_OPEN = "leave the Kata issue open";
-const PHRASE = escapeRegExp(LEAVE_OPEN).replace(/ /g, "\\s+"), BREAK = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019()\\[\\]{}<>,:\\-\u2013\u2014]+";
-const NEGATION = `(?:\\b\\w*n['\u2019]t|\\bnot|\\bnever|\\bcannot)(?:${BREAK}ever)?(?:${BREAK}to)?${BREAK}`;
+const PHRASE = escapeRegExp(LEAVE_OPEN).replace(/ /g, "\\s+"), SOFT = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019\u00ab\u00bb(\\[{<]+", HARD = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019\u00ab\u00bb(\\[{<,:\\-\u2013\u2014]+";
+const NEGATION = `(?:\\b\\w*n['\u2019]t|\\bnot|\\bnever|\\bcannot)(?:${HARD}ever[)\\]}>]*)?(?:${SOFT}to)?${SOFT}`;
 const LEAVE_OPEN_ASKED = new RegExp(`(?<!${NEGATION})${PHRASE}`, "i"), LEAVE_OPEN_REFUSED = new RegExp(`(?<=${NEGATION})${PHRASE}`, "i");
 export const asksLeaveOpen = (text: string) => LEAVE_OPEN_ASKED.test(text);
 export const refusesLeaveOpen = (text: string) => LEAVE_OPEN_REFUSED.test(text);
