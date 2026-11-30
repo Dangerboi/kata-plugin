@@ -6,9 +6,20 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Changed
 
+#### Plans
+
+- A `kata claim` makes its issue the plan parent only of the session's first plan, so a claim made once the plan has had a task or ticket item no longer replaces the parent and strands the plan's tasks under the old one.
+  - The plan keeps its parent, whether `/todo ref`, `KATA_REF`, an earlier claim or the one the plugin made for the session, and the claimed issue is still kept for the session: its claim expiry is dropped.
+  - A parent the plugin made for a subagent's run, with no plan under it, is still replaced by a claim made before the first plan.
+  - Removing every task does not reopen the plan to a claim or `/todo ref`.
+  - A plan that holds no ticket items starts over when its parent was deleted or the session started on a closed automatic parent, and is open to a claim or `/todo ref` again from the plugin's next read of the plan.
+- `/todo ref` sets the plan parent only of the session's first plan, and replaces the empty automatic parent the plugin made (a subagent's run, or an `init` whose tasks Kata never created), which it retires as superseded; before, it refused any other parent.
+
 #### Delegates
 
 - The mission issue of an untracked `task` delegate closes as `done`, not `audit-no-change`.
+  - The evidence is `external:subagent-run`, and the message says the mission records the delegate's run and that any change it made is the lead's to verify, so one close is true of research and implementation runs alike.
+  - An automatic parent whose children are only missions closes the same way.
   - The evidence is `external:subagent-run`, and the message says the mission records the delegate's run and that any change it made is the lead's to verify, so one close is true of research and implementation runs alike.
   - An automatic parent whose children are only missions closes the same way.
 
@@ -27,6 +38,17 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - The next plan task or mission starts a new automatic parent, and the closed one stays closed as you left it.
   - `append` after a resume starts the new parent as `init` does, where it used to put the item under the closed parent and reopen it.
   - A fork made in the same process as a session that left the closed parent closed leaves it closed too, and its next plan task starts or shares the session's new parent; a fork from another process still shares the parent and a plan task in it reopens it.
+- A `todo` call that drops or removes tasks ends with a `Kata:` line for each Kata issue it handled, so the result no longer hides a close.
+  - A plan task closed as wontfix names the issue and the command to reopen it; an item that names a ticket says the ticket stays open.
+  - A close still running when the call returns, one Kata delayed by its close limit, one that landed before a later write of its step failed, and one Kata refused (with the reason and the `kata close` command) are each told as what they are.
+  - While Kata is unreachable the line says the plugin retries the close on the next `todo` call, once rather than on every call.
+  - A delegate's `todo` result carries the same lines, right after its list and before its inbox notice, and waits at most nine seconds for them.
+- The `todo` result that leaves a plan under an automatic parent with no open task says the plugin closes that parent itself once delegated work settles, so Kata's `parent_ready` hint can be ignored.
+  - The line appears only when the plugin will close the parent: a parent whose tasks were all dropped stays open for review and gets no line.
+- A `kata claim` that does not become the plan parent adds a `Kata:` line to the next `todo` result, the `init` included, naming the parent the plan keeps.
+  - It covers a claim the plugin did not read as proven, one made in a folder it could not follow, one made after the plan had a task or ticket item, one the plugin could not adopt because Kata refused it or could not be reached (the line gives the reason), and one made while `KATA_REF` fixes the parent.
+  - A claimed bare id from another folder is named as given, not as an issue of the plan's project.
+- The system prompt says a parent claim runs alone, or last in a chain with only `&&` after it, and sets the parent only of the session's first plan.
 
 #### Delegates
 
@@ -37,6 +59,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A delegate started with the `task` tool whose task text (the task, its description and name, and the batch's shared `context`) says "leave the Kata issue open" and that exits normally with its issue open is handed back quietly: its report comment stays, and the issue gets no `needs-human`, no `needs-review` label and no request to the lead.
   - The request survives a resume of the lead. A delegate that failed or was aborted still gets the full hand-back, and so does one whose text refuses the phrase, that is a negation directly before it such as "do not leave the Kata issue open" (a refusal wins over a request, also between the task and the batch `context`). A later run keeps the request unless its new text says the phrase or refuses it.
 - A closed issue a delegate left marked, with no unfinished delegate of the session holding it, is returned to the lead at the next plan read.
+  - Fenced code blocks, lines of only markdown markers, table rows written with a pipe at each end, `<tag>` lines, one- or two-word headings, emphasised or colon-ended labels of one or two words (`# Target`, `**Context:**`), lines that hold only pointers (a token with a slash or backslash, a URL or a Kata ref, or a label such as `Brief:`, `Checkout:` or `Ticket:`) and the delegate's name are skipped.
+  - A heading with content (`# Fix the crash`) gives its text; a list marker and emphasis that wraps the whole line are dropped, and the text after pointers that end a sentence or clause is the title.
+  - A long title is cut on a word boundary when one is near the limit.
+  - The request survives a resume of the lead. A delegate that failed or was aborted still gets the full hand-back, and so does one whose text refuses the phrase, that is a negation directly before it such as "do not leave the Kata issue open" (a refusal wins over a request, also between the task and the batch `context`). A later run keeps the request unless its new text says the phrase or refuses it.
 
 #### Inbox and attention
 
@@ -44,6 +70,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - Another actor, another teammate of the same actor, or no owner at all counts as someone else.
   - A ticket the lead still owns, or handed to one of its own delegates, still becomes `needs-human`.
 - A `needs-human` or `stuck` flag the plugin wrote on an issue that is then closed outside the mirror and is still yours (a hand-back's, or a blocked item's) is set back to `ok` without its message, and the hand-back's request to the lead is cleared.
+  - Another actor, another teammate of the same actor, or no owner at all counts as someone else.
+  - A ticket the lead still owns, or handed to one of its own delegates, still becomes `needs-human`.
 
 #### Repository content
 

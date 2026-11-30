@@ -9,7 +9,7 @@ Package: `@dangerboi/kata-pi` on npm; portable entry: `plugins/pi/kata.ts`. The 
 | `before_agent_start` | Bind inherited child work, inject its contract and exact issue/teammate/comment and close commands, or add the main plan and fallback context. |
 | `agent_before_settle` | Add a hidden continuation for actionable unfinished main work, within a three-reminder progress budget. Questions, blockers, aborts and errors suppress it. |
 | `tool_call` | Ensure a parent before a Bash command that launches `pi`; mutate Bash input in place to route bare `kata` and enforce child teammate attribution. Refuse child `--as` and identity assignments (`KATA_AUTHOR`, `KATA_TEAMMATE`, `KATA_INBOX_USER`). |
-| `tool_result` | Observe main claims the command's success proves (`make && kata claim <ref>`, `make; kata claim <ref>`; not `kata claim <ref>; kata show <ref>` or `kata claim <ref> \|\| true`, see [binding](../how-to/bind-work-to-an-issue.md)); ignore failed results. Append a changed inbox as a `<kata_inbox>` text part (below). |
+| `tool_result` | Observe main claims the command's success proves (`make && kata claim <ref>`, `make; kata claim <ref>`; not `kata claim <ref>; kata show <ref>` or `kata claim <ref> \|\| true`, see [binding](../how-to/bind-work-to-an-issue.md)); a claim makes its issue the plan parent only of the session's first plan. Ignore failed results. Append a changed inbox as a `<kata_inbox>` text part (below). |
 | `registerCommand("todo")`, `input` | Provide `/todo` and visible command replies. |
 | `registerCommand("kata")` | Provide `/kata status` and `/kata inbox` as replies shown on request in the main session (below). |
 

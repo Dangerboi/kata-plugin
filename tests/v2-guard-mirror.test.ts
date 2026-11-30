@@ -6,7 +6,7 @@ import { LIMITS } from "../core/limits";
 
 // The omp adapter against a real Kata, on omp's native `todo`: the backend's `apply` that refuses calls before they commit and the mirror that follows
 // the list into Kata (the todo backend's `replace`). Edge cases of both, one behaviour per test.
-const { show, issue, host, down, total, commentsOf, sessionParents, closesOf, scratch, kata, message, run, cwd, unique } = v2Fixture();
+const { show, issue, host, down, total, commentsOf, sessionParents, closesOf, scratch, kata, message, run, cwd, unique, throttledClose } = v2Fixture();
 
 const { refOf, childRef, issueOf, labelsOf, titles } = kataViews(show);
 // A pre-existing plan task (todo.phase set), as an earlier session's mirror leaves it; `issue` suffixes the title.
@@ -735,4 +735,428 @@ test("on an omp older than 19.3.0 the plugin says once per session that it canno
   const current = host(); await current.event("session_start");
   await current.event("before_agent_start", { systemPrompt: [] });
   expect(current.notices.filter(n => /cannot refuse/.test(String(n[0])))).toEqual([]);
+});
+
+const textOf = (result: { content: { text: string }[] }) => result.content.map(c => c.text).join("\n");
+
+test("a drop and an rm of plan tasks end the result with a line naming each closed issue and its reopen command", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser", "Write docs", "Write tests"]);
+  const docs = await childRef(parent, "Write docs"), tests = await childRef(parent, "Write tests");
+  const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
+  expect(dropped).toContain(`Kata: closed ${docs} ("Write docs") as wontfix (reopen with kata reopen ${docs}).`);
+  expect(dropped).not.toContain(tests);
+  const removed = textOf(await app.call({ op: "rm", task: "Write tests" }));
+  expect(removed).toContain(`Kata: closed ${tests} ("Write tests") as wontfix (reopen with kata reopen ${tests}).`);
+  expect(removed).not.toContain(docs);
+  expect(await issueOf(docs)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
+  expect(await issueOf(tests)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
+  expect(textOf(await app.call({ op: "view" }))).not.toContain("Kata:");
+});
+
+test("a drop whose replace is still queued names the close from the result itself", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser", "Write docs"]);
+  const docs = await childRef(parent, "Write docs");
+  const release = app.holdReplace();
+  const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
+  expect(dropped).toContain(`Kata: closed ${docs} ("Write docs") as wontfix (reopen with kata reopen ${docs}).`);
+  release(); await app.settled();
+  expect(app.mirrorFailures()).toEqual([]);
+});
+
+test("a drop and an rm of ticket items say the ticket stays open, and name no close", async () => {
+  const app = host(); await app.event("session_start");
+  const a = await issue("Ticket A");
+  await app.call({ op: "init", items: [`v2test#${a}: first step`, `v2test#${a}: second step`] });
+  const dropped = textOf(await app.call({ op: "drop", task: `v2test#${a}: first step` }));
+  expect(dropped).toContain(`Kata: ticket v2test#${a} ("v2test#${a}: first step") stays open`);
+  expect(dropped).not.toContain("wontfix");
+  const removed = textOf(await app.call({ op: "rm", task: `v2test#${a}: second step` }));
+  expect(removed).toContain(`Kata: ticket v2test#${a} ("v2test#${a}: second step") stays open`);
+  expect((await show(a)).issue.status).toBe("open");
+});
+
+test("a drop Kata refuses says the close failed and how to do it by hand, rather than claiming it", async () => {
+  let refusing = false;
+  const app = host({ before: (args: string[]) => refusing && args[0] === "close" ? refuse("close refused by the test") : undefined });
+  await app.event("session_start");
+  const parent = await app.init(["Write parser", "Write docs"]);
+  const docs = await childRef(parent, "Write docs");
+  refusing = true;
+  const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
+  expect(dropped).not.toContain(`Kata: closed ${docs}`);
+  expect(dropped).toContain(`Kata: closing ${docs} ("Write docs") as wontfix failed (`);
+  expect(dropped).toContain("close refused by the test");
+  expect(dropped).toContain(`kata close ${docs} --wontfix`);
+  expect((await issueOf(docs)).status).toBe("open");
+});
+
+test("the todo call that closes the last open task under an automatic parent says the plugin closes the parent, and only that call", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser", "Write docs"]);
+  await app.close("Write parser");
+  const first = textOf(await app.call({ op: "done", task: "Write parser" }));
+  expect(first).not.toContain("automatic");
+  await app.close("Write docs");
+  const last = textOf(await app.call({ op: "done", task: "Write docs" }));
+  expect(last).toContain(`Parent ${parent} is automatic: the plugin closes it itself once delegated work settles`);
+  expect(last).toContain("ignore Kata's parent_ready hint");
+  expect(textOf(await app.call({ op: "view" }))).not.toContain("automatic");
+});
+
+test("a drop that leaves no open task beside a finished one says the plugin has closed the parent", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser", "Write docs"]);
+  const child = await childRef(parent, "Write docs");
+  await app.close("Write parser");
+  await app.call({ op: "done", task: "Write parser" });
+  const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
+  expect(dropped).toContain(`Kata: closed ${child}`);
+  expect(dropped).toContain(`Parent ${parent} is automatic and the plugin has closed it`);
+});
+
+test("a drop of every task under an automatic parent does not say the plugin closes it: the audit leaves it for review", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  const child = await childRef(parent, "Write parser");
+  const dropped = textOf(await app.call({ op: "drop", task: "Write parser" }));
+  expect(dropped).toContain(`Kata: closed ${child}`);
+  expect(dropped).not.toContain("automatic");
+  expect(dropped).not.toContain("parent_ready");
+});
+
+test("the todo call that closes the last open task under an explicit parent does not claim the plugin closes it", async () => {
+  const parent = refOf(await issue("Explicit parent"));
+  const app = await startUnder(parent, "/todo ref");
+  const init = await app.call({ op: "init", items: ["Write parser"] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  await app.close("Write parser");
+  const done = await app.call({ op: "done", task: "Write parser" });
+  expect(done.isError, done.content[0].text).toBeUndefined();
+  expect(textOf(done)).not.toContain("automatic");
+  expect(textOf(done)).not.toContain("parent_ready");
+});
+
+const claimOutput = (app: Awaited<ReturnType<typeof startUnder>>, command: string) => app.event("tool_result", { toolName: "bash", input: { command, cwd }, isError: false, details: { exitCode: 0 } });
+const notices = (text: string) => text.split("\n").filter(line => line.startsWith("Kata: ") && line.includes("not this plan's parent"));
+
+test("a claim piped before the first init is not the parent: the init result names the automatic parent the plan uses", async () => {
+  const claimed = refOf(await issue("Claimed work"));
+  const app = host(); await app.event("session_start");
+  await claimOutput(app, `kata claim ${claimed} --agent 2>&1 | head -2`);
+  const init = await app.call({ op: "init", items: ["Write parser"] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  const [line] = notices(textOf(init));
+  expect(line).toContain(`Kata: ${claimed} is not this plan's parent`);
+  expect(line).toContain("only when it runs alone, or last in a chain with only `&&` commands after it");
+  const used = /The plan's parent is (\S+?),/.exec(line)![1];
+  expect(used).not.toBe(claimed);
+  expect(await titles(used)).toEqual(["Write parser"]);
+  expect(await titles(claimed)).toEqual([]);
+  expect(line).toContain("which the plugin made for this session");
+  expect(line).not.toContain("again");
+  expect(notices(textOf(await app.call({ op: "append", items: ["Write tests"] })))).toEqual([]);
+});
+
+test("a claim chained with a semicolon before the first init is told the same way, in the init result", async () => {
+  const claimed = refOf(await issue("Chained claim"));
+  const app = host(); await app.event("session_start");
+  await claimOutput(app, `kata claim ${claimed} --agent; echo done`);
+  const init = await app.call({ op: "init", items: ["Write parser"] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  expect(notices(textOf(init))).toHaveLength(1);
+  expect(await titles(claimed)).toEqual([]);
+});
+
+test("a claim made while KATA_REF fixes the parent leaves the plan under it, and the next todo result names that parent", async () => {
+  const parent = refOf(await issue("Explicit parent"));
+  const other = refOf(await issue("Late claim"));
+  process.env.KATA_REF = parent;
+  try {
+    const app = host(); await app.event("session_start");
+    const init = await app.call({ op: "init", items: ["Write parser"] });
+    expect(notices(textOf(init))).toEqual([]);
+    await claimOutput(app, `kata claim ${other} --agent`);
+    const next = await app.call({ op: "append", items: ["Write docs"] });
+    const [line] = notices(textOf(next));
+    expect(line).toContain(`Kata: ${other} is not this plan's parent`);
+    expect(line).toContain(`KATA_REF fixes the parent as ${parent}`);
+    expect(line).not.toContain("made for this session");
+    expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
+    expect(await titles(other)).toEqual([]);
+  } finally { delete process.env.KATA_REF; }
+});
+
+test("a claim made on its own before the first init becomes the parent and the todo result says nothing of it", async () => {
+  const claimed = refOf(await issue("Claimed parent"));
+  const app = host(); await app.event("session_start");
+  await kata(["claim", claimed, "--json"]);
+  await claimOutput(app, `kata claim ${claimed} --agent`);
+  const init = await app.call({ op: "init", items: ["Write parser"] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  expect(notices(textOf(init))).toEqual([]);
+  expect(await titles(claimed)).toEqual(["Write parser"]);
+});
+
+test("a claim of a ticket the plan holds as an item, and of the plan's own parent, gets no notice", async () => {
+  const ticket = await issue("Planned ticket");
+  const app = host(); await app.event("session_start");
+  const parent = await app.init([`v2test#${ticket}: first step`, "Write parser"]);
+  await claimOutput(app, `kata claim v2test#${ticket} --agent 2>&1 | head -2`);
+  await claimOutput(app, `kata claim ${parent} --agent 2>&1 | head -2`);
+  expect(notices(textOf(await app.call({ op: "append", items: ["Write docs"] })))).toEqual([]);
+});
+
+test("a proven claim made after the plan has a parent leaves the plan under it, and the next todo result names the parent kept and the claimed issue as an item", async () => {
+  const other = refOf(await issue("Late claim"));
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  await kata(["claim", other, "--json"]);
+  await claimOutput(app, `kata claim ${other} --agent`);
+  const [line] = notices(textOf(await app.call({ op: "append", items: ["Write docs"] })));
+  expect(line).toContain(`Kata: ${other} is not this plan's parent: a claim sets the parent only of the session's first plan`);
+  expect(line).toContain(`The plan's parent is ${parent}, which the plugin made for this session, and it keeps it.`);
+  expect(line).toContain(`put an item \`${other}: <action>\``);
+  expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
+  expect(await titles(other)).toEqual([]);
+  expect(notices(textOf(await app.call({ op: "append", items: ["Write tests"] })))).toEqual([]);
+});
+
+test("the todo call that closes the last open task under an explicit parent does not say the plugin closes it", async () => {
+  const claimed = refOf(await issue("Claimed parent"));
+  const app = host(); await app.event("session_start");
+  await kata(["claim", claimed, "--json"]);
+  await claimOutput(app, `kata claim ${claimed} --agent`);
+  const init = await app.call({ op: "init", items: ["Write parser"] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  await app.close("Write parser");
+  const done = textOf(await app.call({ op: "done", task: "Write parser" }));
+  expect(done).not.toContain("automatic");
+  expect(done).not.toContain("parent_ready");
+});
+
+test("a bare id claimed in a folder the plugin cannot follow is told as unknown, not qualified with the plan's project", async () => {
+  const id = await issue("Claimed elsewhere");
+  const app = host(); await app.event("session_start");
+  await claimOutput(app, `cd "$elsewhere" && kata claim ${id} --agent`);
+  const init = await app.call({ op: "init", items: ["Write parser"] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  const [line] = notices(textOf(init));
+  expect(line).toContain(`Kata: ${id} is not this plan's parent`);
+  expect(line).toContain("did not know the folder");
+  expect(line).not.toContain(`#${id}`);
+  expect(line).not.toContain("put an item");
+});
+
+test("a delegate's drop and rm end its result with the line for each closed issue", async () => {
+  const lead = host(); await lead.event("session_start");
+  const parent = await lead.init(["Delegated plan task"]);
+  const assigned = await childRef(parent, "Delegated plan task");
+  const sessionFile = `${scratch}/delegate-drop.jsonl`;
+  lead.emit("task:subagent:lifecycle", { id: "delegate-drop", status: "started", sessionFile, description: "Delegated plan task" });
+  await lead.call({ op: "view" });
+  await eventually(async () => (await show(assigned)).issue.metadata?.["omp.subagent_id"], "delegate-drop");
+  const worker = host({ sessionFile, agent: { kind: "sub", id: "delegate-drop", parentId: lead.ctx.agent.id } });
+  await worker.event("session_start");
+  const init = await worker.call({ op: "init", items: ["Step one", "Step two", "Step three"] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  const two = await childRef(assigned, "Step two"), three = await childRef(assigned, "Step three");
+  const dropped = textOf(await worker.call({ op: "drop", task: "Step two" }));
+  expect(dropped).toContain(`Kata: closed ${two} ("Step two") as wontfix (reopen with kata reopen ${two}).`);
+  const removed = textOf(await worker.call({ op: "rm", task: "Step three" }));
+  expect(removed).toContain(`Kata: closed ${three} ("Step three") as wontfix (reopen with kata reopen ${three}).`);
+  expect(removed).not.toContain(two);
+  expect(await issueOf(three)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
+});
+
+test("a close that landed before a later write failed is told as closed, not as failed", async () => {
+  let refusing = false, refused = 0;
+  const app = host({ before: (args: string[]) => refusing && args[0] === "meta" && args[3] === "todo.status" && args[4] === "abandoned" ? (refused++, refuse("status write refused by the test")) : undefined });
+  await app.event("session_start");
+  const parent = await app.init(["Write parser", "Write docs"]);
+  const docs = await childRef(parent, "Write docs");
+  refusing = true;
+  const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
+  expect(dropped).toContain(`Kata: closed ${docs} ("Write docs") as wontfix`);
+  expect(dropped).not.toContain("failed");
+  expect((await issueOf(docs)).status).toBe("closed");
+  expect(refused).toBeGreaterThan(0);
+});
+
+test("a drop while Kata is unreachable says the close will be retried, once", async () => {
+  let unreachable = false;
+  const app = host({ before: (args: string[]) => unreachable && args[0] === "close" ? down() : undefined });
+  await app.event("session_start");
+  const parent = await app.init(["Write parser", "Write docs"]);
+  const docs = await childRef(parent, "Write docs");
+  unreachable = true;
+  const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
+  expect(dropped).toContain(`Kata: closing ${docs} ("Write docs") as wontfix did not go through yet`);
+  expect(dropped).toContain("retries it on the next todo call");
+  expect(dropped).not.toContain("Close it with");
+  const next = textOf(await app.call({ op: "append", items: ["Write tests"] }));
+  expect(next).not.toContain("did not go through yet");
+  unreachable = false;
+});
+
+test("a drop whose close the throttle delays says Kata's limit holds it back", async () => {
+  const { app, lift } = throttledClose();
+  await app.event("session_start");
+  const parent = await app.init(["Write parser", "Write docs"]);
+  const docs = await childRef(parent, "Write docs");
+  const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
+  expect(dropped).toContain(`Kata: closing ${docs} ("Write docs") as wontfix is delayed by Kata's close limit`);
+  lift();
+});
+
+test("a drop whose close is still running past the wait says so", async () => {
+  const hold = holdKata();
+  let stalled = false;
+  const app = host({ before: (args: string[], opts: any) => stalled && args[0] === "close" ? hold.before(args, opts) : undefined });
+  await app.event("session_start");
+  const parent = await app.init(["Write parser", "Write docs"]);
+  const docs = await childRef(parent, "Write docs");
+  const resume = app.holdReplace();
+  stalled = true;
+  const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
+  expect(dropped).toContain(`Kata: closing ${docs} ("Write docs") as wontfix is still running`);
+  stalled = false; hold.release(); resume(); await app.settled();
+}, 30_000);
+
+test("a claim made after the plan has tasks is told as kept, not as a claim to read differently", async () => {
+  const claimed = refOf(await issue("Late piped claim"));
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  await claimOutput(app, `kata claim ${claimed} --agent 2>&1 | head -2`);
+  const [line] = notices(textOf(await app.call({ op: "append", items: ["Write docs"] })));
+  expect(line).toContain("only of the session's first plan");
+  expect(line).not.toContain("runs alone");
+  expect(line).toContain(`The plan's parent is ${parent}`);
+});
+
+test("a claim of an issue the same call adds as an item gets no line telling it to add itself", async () => {
+  const ticket = refOf(await issue("Claimed then listed"));
+  const app = host(); await app.event("session_start");
+  await app.init(["Write parser"]);
+  await kata(["claim", ticket, "--json"]);
+  await claimOutput(app, `kata claim ${ticket} --agent`);
+  const appended = await app.call({ op: "append", items: [`${ticket}: fix it`] });
+  expect(appended.isError, appended.content[0].text).toBeUndefined();
+  expect(notices(textOf(appended))).toEqual([]);
+});
+
+test("a claim and /todo ref on a plan whose tasks are all closed are both kept", async () => {
+  const claimed = refOf(await issue("Claim after a finished plan")), named = refOf(await issue("Ref after a finished plan"));
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  await app.close("Write parser");
+  expect((await app.call({ op: "done", task: "Write parser" })).isError).toBeUndefined();
+  await kata(["claim", claimed, "--json"]);
+  await claimOutput(app, `kata claim ${claimed} --agent`);
+  const [line] = notices(textOf(await app.call({ op: "append", items: ["Write docs"] })));
+  expect(line).toContain("only of the session's first plan");
+  expect(line).toContain(`The plan's parent is ${parent}`);
+  await app.event("input", { text: `/todo ref ${named}`, source: "interactive" });
+  expect(await titles(named)).toEqual([]);
+  expect(await titles(claimed)).toEqual([]);
+  expect(await titles(parent)).toContain("Write docs");
+});
+
+test("/todo ref retires an automatic parent that holds no tasks in Kata (its child create was refused)", async () => {
+  const named = refOf(await issue("Named after a mission"));
+  const app = host({ before: (args: string[]) => args[0] === "create" && args.includes("--parent") ? refuse("child create refused") : undefined });
+  await app.event("session_start");
+  const auto = await app.init(["Never created"]);
+  await app.event("input", { text: `/todo ref ${named}`, source: "interactive" });
+  await eventually(async () => (await issueOf(auto)).status, "closed");
+  expect(await issueOf(auto)).toMatchObject({ status: "closed", closed_reason: "superseded" });
+});
+
+test("a claim made while the plan holds only ticket items is told as kept, with no parent issue yet, on the next result", async () => {
+  const ticket = await issue("Plan ticket"), claimed = refOf(await issue("Claim beside tickets"));
+  const app = host(); await app.event("session_start");
+  await app.call({ op: "init", items: [`v2test#${ticket}: first step`] });
+  await kata(["claim", claimed, "--json"]);
+  await claimOutput(app, `kata claim ${claimed} --agent`);
+  const [line] = notices(textOf(await app.call({ op: "append", items: [`v2test#${ticket}: second step`] })));
+  expect(line).toContain(`Kata: ${claimed} is not this plan's parent`);
+  expect(line).toContain("only of the session's first plan");
+  expect(line).toContain("The plan has no parent issue yet");
+});
+
+test("a claim after the only task was removed is kept: the session has planned", async () => {
+  const claimed = refOf(await issue("Claim after rm"));
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  await app.call({ op: "rm", task: "Write parser" });
+  await kata(["claim", claimed, "--json"]);
+  await claimOutput(app, `kata claim ${claimed} --agent`);
+  const [line] = notices(textOf(await app.call({ op: "append", items: ["Write docs"] })));
+  expect(line).toContain("only of the session's first plan");
+  expect(await titles(claimed)).toEqual([]);
+  expect(await titles(parent)).toContain("Write docs");
+});
+
+test("a claim in a session that starts on its closed automatic parent becomes the new plan's parent", async () => {
+  const claimed = refOf(await issue("Claim after a resume"));
+  const app = host(); await app.event("session_start");
+  const old = await app.init(["Write parser"]);
+  expect((await app.done("Write parser")).isError).toBeUndefined();
+  await app.event("session_stop");
+  await eventually(async () => (await issueOf(old)).status, "closed");
+  const resumed = host({ sid: app.sid, entries: JSON.parse(JSON.stringify(app.entries)) });
+  await resumed.event("session_start");
+  await kata(["claim", claimed, "--json"]);
+  await claimOutput(resumed, `kata claim ${claimed} --agent`);
+  const appended = await resumed.call({ op: "append", items: ["Write docs"] });
+  expect(appended.isError, appended.content[0].text).toBeUndefined();
+  expect(await titles(claimed)).toContain("Write docs");
+  expect((await issueOf(old)).status).toBe("closed");
+});
+
+test("a refused claim before the first init is told on that init's result", async () => {
+  const claimed = refOf(await issue("Claim Kata refuses to read"));
+  const app = host({ before: (args: string[]) => args[0] === "show" && args.includes(claimed) ? refuse("show refused by the test") : undefined });
+  await app.event("session_start");
+  await claimOutput(app, `kata claim ${claimed} --agent`);
+  const init = await app.call({ op: "init", items: ["Write parser"] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  const [line] = notices(textOf(init));
+  expect(line).toContain(`Kata: ${claimed} is not this plan's parent`);
+  expect(line).toContain("could not adopt it");
+});
+
+test("a claim recorded on a ticket-only plan is told with the parent the next plain task makes", async () => {
+  const ticket = await issue("Ticket then task"), claimed = refOf(await issue("Claim beside a ticket plan"));
+  const app = host(); await app.event("session_start");
+  await app.call({ op: "init", items: [`v2test#${ticket}: first step`] });
+  await kata(["claim", claimed, "--json"]);
+  await claimOutput(app, `kata claim ${claimed} --agent`);
+  const appended = await app.call({ op: "append", items: ["Write docs"] });
+  expect(appended.isError, appended.content[0].text).toBeUndefined();
+  const [line] = notices(textOf(appended));
+  expect(line).toMatch(/The plan's parent is v2test#\w+, which the plugin made for this session/);
+  expect(line).not.toContain("no parent issue");
+});
+
+test("a claim made before a first init that holds only ticket items is told on that init's result", async () => {
+  const ticket = await issue("First ticket plan"), claimed = refOf(await issue("Piped claim before tickets"));
+  const app = host(); await app.event("session_start");
+  await claimOutput(app, `kata claim ${claimed} --agent 2>&1 | head -2`);
+  const init = await app.call({ op: "init", items: [`v2test#${ticket}: first step`] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  const [line] = notices(textOf(init));
+  expect(line).toContain(`Kata: ${claimed} is not this plan's parent`);
+});
+
+test("after the plan's parent is deleted and its last task removed, /todo ref starts the next plan", async () => {
+  const named = refOf(await issue("Parent after a deleted plan"));
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  await kata(["delete", parent, "--force", "--confirm", `DELETE ${parent}`, "--json"]);
+  await app.call({ op: "rm", task: "Write parser" });
+  await app.event("input", { text: `/todo ref ${named}`, source: "interactive" });
+  await app.call({ op: "append", items: ["Write docs"] });
+  expect(await titles(named)).toContain("Write docs");
 });

@@ -69,6 +69,26 @@ export interface Settlement {
 
 export const openChildren = (view: KataShow, ticket: string): string[] => (view.children ?? []).filter(c => c.status !== "closed").map(c => qualifiedRef(c, ticket));
 
+// The work an automatic parent's closed children show: those that prove a change (a wontfix close proves none) and the missions that record a delegate's run.
+function workOf(namespace: string, children: readonly KataIssue[]): { proven: KataIssue[]; missionCount: number } {
+	const proven: KataIssue[] = [];
+	let missionCount = 0;
+	for (const c of children) if (isMission(namespace, c)) missionCount++; else if (c.closed_reason !== "wontfix") proven.push(c);
+	return { proven, missionCount };
+}
+
+// What the settlement audit does with this automatic parent: "closed" when it already closed it, "closes" when it will once delegated work settles
+// (every child is closed, an open mission is closed by the audit, with some work of its own or a mission to show), undefined otherwise. A parent
+// whose children are all wontfix gets a review label instead.
+export function autoParentCloses(namespace: string, view: KataShow, binding: Pick<Binding, "sessionId" | "auto">): "closed" | "closes" | undefined {
+	if (!isAutomaticParent(namespace, view.issue, binding.sessionId, binding.auto)) return undefined;
+	if (view.issue.status === "closed") return "closed";
+	const children = view.children ?? [];
+	if (!children.length || children.some(c => c.status !== "closed" && !isMission(namespace, c))) return undefined;
+	const { proven, missionCount } = workOf(namespace, children);
+	return proven.length > 0 || missionCount > 0 ? "closes" : undefined;
+}
+
 function proofArgs(items: any[]): string[] {
 	const values = new Set<string>();
 	for (const item of items) {
@@ -171,9 +191,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				if (flagged.get(parent) === verdictKey(initial)) { parentDone.add(parent); continue; }
 				decision = await owned(job, parent, workspace, { revision: initial.issue.revision });
 				// Retired tasks and missions add no evidence: a mission records a delegate's run, not proof of work.
-				const proven: KataIssue[] = [];
-				let missionCount = 0;
-				for (const c of children) if (isMission(namespace, c)) missionCount++; else if (c.closed_reason !== "wontfix") proven.push(c);
+				const { proven, missionCount } = workOf(namespace, children);
 				const closedTimes = proven.map(c => Date.parse(c.closed_at ?? ""));
 				if (closedTimes.some((time: number) => !Number.isFinite(time))) throw new Error("Kata child close time unavailable");
 				const since = closedTimes.length ? new Date(Math.min(...closedTimes)).toISOString() : undefined;

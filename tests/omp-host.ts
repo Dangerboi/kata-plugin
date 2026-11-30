@@ -286,8 +286,9 @@ export function ompHost(options: OmpHostOptions) {
         sent = undefined; void sync(context);
       } else { lists.set(listKey(context), outcome.committed); void sync(context); }
     }
-    await fire("tool_result", { type: "tool_result", toolName: "todo", toolCallId: callId, input: params, content: result.content, details: result.details, isError: !!result.isError }, context);
-    return result;
+    // A `tool_result` handler that returns `{ content }` replaces the result's content, as omp lets it.
+    const patched = await fire("tool_result", { type: "tool_result", toolName: "todo", toolCallId: callId, input: params, content: result.content, details: result.details, isError: !!result.isError }, context);
+    return Array.isArray(patched?.content) ? { ...result, content: patched.content } : result;
   }
   const call = async (params: any, context: any = ctx, callId = options.callId ?? "fixture"): Promise<TodoResult> => { const result = await execute(params, context, callId); await flush(draining); return result; };
 
@@ -343,8 +344,8 @@ export function ompHost(options: OmpHostOptions) {
      * One native `todo` call as omp runs it: the `tool_call` handlers (one that returns `{ block, reason }` refuses the call with `{ isError: true, content: [reason], details: {} }` and no `tool_result`), the op on the calling agent's own list; then, for the model's call in the main session, the
      * backend's `apply` when `todo.backend` selects a backend that has one (a throw fails the call with the list unchanged); then, for a
      * successful non-view op in the main session whose list differs from the last one sent, `replace(phases, ctx)` if `todo.backend`
-     * selects the registered backend (awaited, unless `queuedReplace`), then `tool_result`. Returns the native result
-     * (`details: { op, phases, storage, completedTasks? }`).
+     * selects the registered backend (awaited, unless `queuedReplace`), then `tool_result`. Returns the native result, with the content a
+     * `tool_result` handler returned in place of its own (`details: { op, phases, storage, completedTasks? }`).
      */
     call,
     /** Resolves once the adapter's backend has answered a `view`, which waits for the session's bind and for whatever it queued before. */

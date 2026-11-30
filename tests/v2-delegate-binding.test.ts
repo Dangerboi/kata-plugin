@@ -456,6 +456,22 @@ test("adopting an explicit parent retires an empty automatic parent", async () =
   expect((await show(explicit)).children ?? []).toHaveLength(0);
 });
 
+test("a claim made before the plan has a task replaces the parent the plugin made for a subagent's run", async () => {
+  const lead = host(); await lead.event("session_start");
+  await lead.event("tool_call", { toolName: "task", toolCallId: "explore", input: { tasks: [{ name: "Explore", agent: "scout", task: "Survey the repository layout and report the top-level directories." }] } });
+  const sessionFile = `${scratch}/explore.jsonl`;
+  lead.emit("task:subagent:lifecycle", { id: "Explore", agent: "scout", status: "started", sessionFile, parentToolCallId: "explore", index: 0 });
+  await lead.call({ op: "view" });
+  lead.emit("task:subagent:event", { id: "Explore", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Top level: core, docs." }] } } });
+  lead.emit("task:subagent:lifecycle", { id: "Explore", agent: "scout", status: "completed", sessionFile });
+  await eventually(async () => (await sessionParents(lead.sid)).length, 1);
+  const explicit = await issue(); await kata(["claim", explicit, "--json"]);
+  await lead.event("tool_result", { toolName: "bash", input: { command: `kata claim ${explicit}` }, isError: false, details: { exitCode: 0 } });
+  const init = await lead.call({ op: "init", items: ["Write parser"] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  await eventually(async () => (await show(explicit)).children?.map((c: any) => c.title), ["Write parser"]);
+});
+
 test("a handed-back plan task can be delegated again", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement gadget", "Write gadget tests"]);
