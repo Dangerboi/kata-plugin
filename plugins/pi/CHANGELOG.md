@@ -8,11 +8,12 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Plans
 
-- The shell reader reads `$$'…'` as the process id followed by an ordinary quote, and leaves redirections (`>log`, `2>/dev/null`, `> log`) out of a `kata` or `git` call wherever they sit, so a claim, a subagent's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
+- The shell reader reads `$$'…'` as the process id followed by an ordinary quote, so a claim, a delegate's (child pi process) `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
+- The shell reader leaves redirections (`>log`, `2>/dev/null`, `> log`) and their targets out of a `kata` or `git` call's words wherever they sit, so a claim, a delegate's (child pi process) `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
 
 #### Repository content
 
-- The ref guard lets writes and edits inside the repository's git dir through (`.git/`, or a linked worktree's git dir), since nothing there is committed.
+- The ref guard lets writes and edits inside a `.git/` directory through, a nested repository's included, since git never commits anything there.
 
 ## [2.0.0] - 2026-11-29
 

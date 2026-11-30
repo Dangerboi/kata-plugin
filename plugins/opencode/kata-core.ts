@@ -2161,33 +2161,21 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			await learnCall(ctx, call);
 			const workspaces = await Promise.all([...new Set([cwd, state.plan.workspace])].map(root => canonicalPath(platform, ".", root)));
 			const prefix = (root: string) => path.join(root, "x").slice(0, -1);
-			let gitDirs: Promise<string[][]> | undefined;
-			// A linked worktree's `.git` is a file naming its git dir, whose `commondir` names the main one; neither is repository content.
-			const gitDirsOf = async (root: string): Promise<string[]> => {
-				const dot = path.join(root, ".git"), dirs = [dot];
-				try {
-					const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(await platform.readFile(dot))?.[1];
-					if (!gitdir) return dirs;
-					const linked = await canonicalNew(platform, gitdir, root);
-					dirs.push(linked);
-					const common = (await platform.readFile(path.join(linked, "commondir")).catch(() => "")).trim();
-					if (common) dirs.push(await canonicalNew(platform, common, linked));
-				} catch { /* `.git` is a folder, or absent */ }
-				return dirs;
-			};
+			const within = (file: string, root: string) => file === root || file.startsWith(prefix(root));
 			let asked: Promise<Known | undefined> | undefined; const more = () => asked ??= Promise.resolve(also());
 			const found = await offendingRefs({
 				...call,
 				async projects() { return [...state.learnedProjects, ...(await more())?.projects ?? [], ...(await Promise.all(workspaces.map(workspaceProject))).filter((name): name is string => !!name)]; },
 				async known() { return new Set([...knownRefs(ctx), ...(await more())?.refs ?? []]); },
-				async locate(file) {
+				async locate(file, folder) {
 					// `~` is the home folder, as the host's own tools read it; a host that knows none cannot place the file.
 					if (!platform.home && (file === "~" || file.startsWith("~/"))) return undefined;
 					file = home(file);
 					const canonical = await canonicalNew(platform, file, cwd);
-					if (!workspaces.some(root => canonical === root || canonical.startsWith(prefix(root)))) return undefined;
-					gitDirs ??= Promise.all(workspaces.map(root => gitDirsOf(root)));
-					return (await gitDirs).flat().some(dir => canonical === dir || canonical.startsWith(prefix(dir))) ? undefined : canonical;
+					const root = workspaces.find(dir => within(canonical, dir));
+					if (!root) return undefined;
+					// Git never tracks a `.git` path component, so a file written inside one is not repository content; a folder a git message is placed in still counts.
+					return !folder && canonical.slice(prefix(root).length).split(/[\\/]/).includes(".git") ? undefined : canonical;
 				},
 				read: file => platform.readFile(file),
 			});

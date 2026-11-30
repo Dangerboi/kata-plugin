@@ -151,20 +151,23 @@ export function commandSegments(command: string): Segment[] {
 	const wordAt = (at: number) => {
 		if (lastWord?.end === at) return lastWord;
 		const word = { value: "", start: at, end: at };
-		addWord(cur, word);
-		started.add(cur);
+		if (skipTarget === cur) skipTarget = undefined;
+		else { addWord(cur, word); started.add(cur); }
 		return word;
 	};
 	let i = 0, backtick = false, heredoc: string | undefined, dashed = false, owner: Segment | undefined, wantDelimiter = false, wantDash = false, hereString = false, heredocQuoted = false;
 	const continued = (at: number) => command.slice(at, at + 2) === "\\\n" ? 2 : 0;
 	const resumeInQuote = new Set<ShellWord>();
+	// Redirection words stay out of a segment's words; the word after a bare operator is its target.
+	const redirected = new Set<Segment>();
+	let skipTarget: Segment | undefined;
 	const pendingHereStrings = new Set<ShellWord>();
 	const readWord = () => {
 		const arith = arithmetic.at(-1);
 		const resumed = joinable?.end === i ? joinable : undefined;
 		joinable = undefined;
 		const start = resumed?.start ?? i;
-		let value = resumed?.value ?? "", quote = resumed && resumeInQuote.delete(resumed) ? '"' : "", redirectAt = -1, dollarAt = -1, ansi = false, stopped = false;
+		let value = resumed?.value ?? "", quote = resumed && resumeInQuote.delete(resumed) ? '"' : "", redirectAt = -1, dollarAt = -1, ansi = false, stopped = false, operator = false;
 		while (i < command.length) {
 			const char = command[i];
 			if (quote !== "'" && continued(i)) { i += 2; continue; }
@@ -172,15 +175,23 @@ export function commandSegments(command: string): Segment[] {
 			if (!quote && (/[\s()`]/.test(char) || (char === "<" && command[i + 1] === "<" && (!arith || arith.substAt)) || (";&|".includes(char) && (!arith || arith.substAt)))) break;
 			if (char === "\\" && (quote !== "'" || ansi)) { value += command[i + 1] || ""; i += 2; continue; }
 			if (char === quote) { quote = ""; ansi = false; i++; continue; }
-			if (!quote && (char === "'" || char === '"')) { quote = char; ansi = char === "'" && dollarAt >= 0 && dollarAt === i - 1; i++; continue; }
-			if (!quote && char === "$") dollarAt = i;
+			if (!quote && (char === "'" || char === '"')) { quote = char; ansi = char === "'" && dollarAt >= 0 && dollarAt === i - 1; if (ansi) value = value.slice(0, -1); i++; continue; }
+			if (!quote && char === "$") {
+				if (command[i + 1] === "$" && command[i + 2] !== "(") { value += "$$"; i += 2; dollarAt = -1; continue; }
+				dollarAt = i;
+			}
 			if (quote !== "'" && (char === "`" || (char === "$" && command[i + 1] === "("))) cur.unsafe = true;
 			// A substitution in double quotes runs as code, as an unquoted one does (a heredoc delimiter stays text).
 			if (quote === '"' && !wantDelimiter && (char === "`" || (char === "$" && command[i + 1] === "("))) {
 				if (char === "$") { value += char; i++; }
 				stopped = true; break;
 			}
-			if (!quote && (char === "<" || char === ">")) { redirectAt = i; cur.unsafe = true; }
+			if (!quote && (char === "<" || char === ">")) {
+				const redirecting = !arith || arith.substAt;
+				if (redirecting && redirectAt < 0 && value !== "" && !/^\d+$/.test(command.slice(start, i))) break;
+				redirectAt = i; cur.unsafe = true;
+				if (redirecting) operator = true;
+			}
 			value += char; i++;
 		}
 		if (wantDelimiter) { heredoc = value; dashed = wantDash; heredocQuoted = /['"\\]/.test(command.slice(start, i)); owner = cur; wantDelimiter = false; return; }
@@ -193,6 +204,11 @@ export function commandSegments(command: string): Segment[] {
 			return;
 		}
 		if (resumed) { resumed.value = value; resumed.end = i; lastWord = resumed; }
+		else if (operator) {
+			lastWord = { value, start, end: i };
+			redirected.add(cur);
+			if (/^\d*[<>][<>|&]*$/.test(value) && command[i] !== "(") skipTarget = cur;
+		} else if (skipTarget === cur) { skipTarget = undefined; lastWord = { value, start, end: i }; }
 		else { caseWord(value); lastWord = { value, start, end: i }; addWord(cur, lastWord); }
 		if (stopped) resumeInQuote.add(lastWord);
 	};
@@ -223,7 +239,7 @@ export function commandSegments(command: string): Segment[] {
 		if (continued(i)) { i += 2; continue; }
 		if (/\s/.test(command[i])) {
 			// A newline ends the command it follows, also after a closing parenthesis (a subshell as the last word).
-			if (command[i] === "\n" && (cur.words.length || lastSplit === ")")) split("\n");
+			if (command[i] === "\n" && (cur.words.length || redirected.has(cur) || lastSplit === ")")) split("\n");
 			i++; continue;
 		}
 		if (command[i] === "#" && joinable?.end !== i) { const end = command.indexOf("\n", i); if (end < 0) break; i = end; continue; }

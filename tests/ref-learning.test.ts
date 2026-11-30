@@ -183,21 +183,19 @@ test('a qualified claim from a folder the text does not show stays in the status
  expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2']);
 });
 
-test('a write inside the git dir is not repository content', async () => {
- const h = setup(); mkdirSync(path.join(h.cwd, '.git')); mkdirSync(path.join(h.cwd, 'src'));
+test('a write inside a .git directory is not repository content', async () => {
+ const h = setup(); mkdirSync(path.join(h.cwd, '.git')); mkdirSync(path.join(h.cwd, 'src')); mkdirSync(path.join(h.cwd, 'sub/.git'), { recursive: true });
  await h.call('kata comment q7x2');
  const write = (file: string) => h.core.tools.refGuard(h.ctx, { tool: 'write', input: { path: path.join(h.cwd, file), content: 'see q7x2' } });
  expect(await write('.git/x.md')).toBeUndefined();
+ expect(await write('sub/.git/x.md')).toBeUndefined();
  expect(await write('src/x.md')).toContain('q7x2');
+ expect(await h.core.tools.refGuard(h.ctx, { tool: 'edit', input: { path: path.join(h.cwd, '.git/x.md'), oldText: 'a', newText: 'see q7x2' } })).toBeUndefined();
 });
 
-test('a linked worktree and its common git dir are not repository content', async () => {
- const h = setup(); const main = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, 'common-'));
- const common = path.join(main, '.git'), linked = path.join(common, 'worktrees', 'w');
- mkdirSync(linked, { recursive: true }); writeFileSync(path.join(linked, 'commondir'), '../..\n');
- writeFileSync(path.join(h.cwd, '.git'), `gitdir: ${linked}\n`);
+test('a git message is refused when its command runs inside a .git directory', async () => {
+ const h = setup(); mkdirSync(path.join(h.cwd, '.git'));
  await h.call('kata comment q7x2');
- const write = (file: string) => h.core.tools.refGuard(h.ctx, { tool: 'write', input: { path: file, content: 'see q7x2' } });
- expect(await write(path.join(linked, 'x.md'))).toBeUndefined();
- expect(await write(path.join(h.cwd, 'x.md'))).toContain('q7x2');
+ expect(await h.call('git -C .git tag -a v1 -m "fixes q7x2"')).toContain('q7x2');
+ expect(await h.call('cd .git && git commit -m "q7x2"')).toContain('q7x2');
 });
