@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
-import { holdKata } from "./kata-fixture";
+import { holdKata, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A lead resumed after a delegate's settle was cut short: saved records, restore points, forks and /tree.
-const { kata, show, labels, fault, lead, LEAD, refOf, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
+const { kata, show, reopenings, sessionParents, deleteIssue, labels, fault, lead, LEAD, refOf, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
 
 test("a lead resumed with a delegate's hand back unfinished finishes it: needs-review, needs-human, a request to the lead", async () => {
   const a = lead(); const parent = await a.plan(["Build the xi widget", "Lead step"]);
@@ -200,4 +200,85 @@ test("an assignment saves its restore point before its first write", async () =>
   expect(savedDelegates(a.entries)).toMatchObject([{ id: "omega", state: "started", restore: { meta: {} } }]);
   held.release();
   await start;
+});
+
+// A session that starts on an automatic parent that is already closed: the closed one stays closed, new work goes under a new one.
+async function closedLead() {
+  const a = lead(); await a.view();
+  await a.scout("kappa-scout", "core, docs, plugins, scripts and tests.");
+  const [old] = await sessionParents("omp", a.id, true);
+  expect((await show(old.qualified_id)).issue.status).toBe("closed");
+  return { a, old: old.qualified_id as string };
+}
+
+test("a plan task after a resume or a reload on a closed automatic parent goes under a new open one, and the closed one keeps its close", async () => {
+  const { a, old } = await closedLead();
+  const reason = (await show(old)).issue.closed_reason;
+  const b = await resume(a);
+  const parent = await b.plan(["Next step"]);
+  expect(parent).not.toBe(old);
+  expect((await show(parent)).issue.status).toBe("open");
+  expect((await show(parent)).children.map((c: any) => c.title)).toEqual(["Next step"]);
+  expect(await reopenings(old)).toBe(0);
+  expect((await show(old)).issue).toMatchObject({ status: "closed", closed_reason: reason });
+});
+
+test("an append after a resume on a closed automatic parent starts the new parent as an init does", async () => {
+  const { a, old } = await closedLead();
+  const b = await resume(a);
+  const result = await b.core.todo.apply(b.ctx, "append", { items: ["Appended step"] }, NO_JOB);
+  expect(result.isError, result.content[0].text).toBeUndefined();
+  const parent = planParent(result);
+  expect(parent).not.toBe(old);
+  expect((await show(parent)).issue.status).toBe("open");
+  expect(await reopenings(old)).toBe(0);
+});
+
+test("a deleted automatic parent and a closed one both start a new parent after a resume, and neither comes back", async () => {
+  const gone = lead(); await gone.view();
+  const deleted = await gone.plan(["Deleted plan"]);
+  await deleteIssue(deleted);
+  const afterDelete = await (await resume(gone)).plan(["After the delete"]);
+  expect(afterDelete).not.toBe(deleted);
+  expect((await show(afterDelete)).issue.status).toBe("open");
+  const { a, old } = await closedLead();
+  const afterClose = await (await resume(a)).plan(["After the close"]);
+  expect(afterClose).not.toBe(old);
+  expect((await show(afterClose)).issue.status).toBe("open");
+  expect((await show(old)).issue.status).toBe("closed");
+});
+
+test("resuming twice before any work makes no new automatic parent; the work then makes exactly one", async () => {
+  const { a, old } = await closedLead();
+  const b = await resume(a), c = await resume(b);
+  expect((await sessionParents("omp", a.id, true)).map((p: any) => p.qualified_id)).toEqual([old]);
+  const parent = await c.plan(["First work"]);
+  expect((await sessionParents("omp", a.id, true)).map((p: any) => p.qualified_id).sort()).toEqual([old, parent].sort());
+  const d = await resume(c);
+  const more = await d.core.todo.apply(d.ctx, "append", { items: ["More work"] }, NO_JOB);
+  expect(more.isError, more.content[0].text).toBeUndefined();
+  expect(planParent(more)).toBe(parent);
+});
+
+test("a running session reopens its own closed automatic parent for a plan task", async () => {
+  const { a, old } = await closedLead();
+  expect(await a.plan(["Running session work"])).toBe(old);
+  expect((await show(old)).issue.status).toBe("open");
+  expect(await reopenings(old)).toBe(1);
+});
+
+test("a fork of a session whose automatic parent is closed shares it: it makes no parent of its own and a plan task reopens the shared one", async () => {
+  const { a, old } = await closedLead();
+  const f = await resume(a, { fork: true });
+  expect(await f.plan(["Fork work"])).toBe(old);
+  expect(await sessionParents("omp", f.id, true)).toEqual([]);
+  expect((await show(old)).issue.status).toBe("open");
+});
+
+test("a spawn that delegates a ticket does not reopen a closed automatic parent", async () => {
+  const { a, old } = await closedLead();
+  const before = await reopenings(old);
+  await a.core.tools.call(a.ctx, { startsChild: true });
+  expect((await show(old)).issue.status).toBe("closed");
+  expect(await reopenings(old)).toBe(before);
 });

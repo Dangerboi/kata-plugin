@@ -8,11 +8,13 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
-- An `append` or `init` made only of ticket items no longer reopens the plan's closed automatic parent, so the parent's audit no longer closes it again. An item that creates a Plan task still reopens it.
-
-#### Delegates
-
-- A session resumed on an automatic parent that is already closed leaves it closed, as you left it: the next Plan task or Mission starts a new automatic parent.
+- An `append` or `init` made only of ticket items no longer reopens the plan's closed automatic parent.
+  - The parent's audit no longer closes it again right after.
+  - An item that creates a plan task still reopens it.
+- A session that starts on a closed automatic parent (a resume, a restart or a reload) no longer puts new work under it.
+  - The next plan task or mission starts a new automatic parent, and the closed one stays closed as you left it.
+  - `append` starts the new parent as `init` does, where it used to say there is no plan yet.
+  - A fork still shares its source's parent, and a plan task in it reopens the parent.
 
 ## [4.0.0] - 2026-11-29
 

@@ -403,6 +403,26 @@ test("an untracked child leaves the lead's marker for the children it starts", a
   leaveChild();
 });
 
+test("a pi child started before the resumed lead plans makes a new automatic parent and does not join the closed one", async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  const old = await lead.init(["Closed before the resume"]);
+  expect((await lead.call({ op: "done", task: "Closed before the resume", message, evidence })).isError).toBeUndefined();
+  expect((await show(old)).issue.status).toBe("closed");
+  leaveChild();
+  const resumed = await host({ sid: lead.sid, entries: JSON.parse(JSON.stringify(lead.entries)) });
+  await resumed.event("session_start", { reason: "resume" });
+  expect(JSON.parse(process.env.KATA_PI_PARENT!).ref).toBeUndefined();
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: "Reply with exactly: SUBAGENT-OK", systemPromptOptions: { sections: {} } });
+  const { ref } = JSON.parse(process.env.KATA_PI_PARENT!);
+  expect(ref).toBeTruthy();
+  expect(ref).not.toBe(old);
+  expect((await show(ref)).issue.status).toBe("open");
+  expect((await show(old)).issue.status).toBe("closed");
+  expect((await sessionParents("pi", lead.sid, true)).map((p: any) => p.qualified_id).sort()).toEqual([old, ref].sort());
+  leaveChild();
+});
+
 test("a resumed assigned child shows the sub-plan it made under its issue in its first prompt", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Implement resume fixture", "Write resume fixture tests"]);

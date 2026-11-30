@@ -57,7 +57,7 @@ The issue a plan's plan tasks are children of.
 _Avoid_: session parent, binding
 
 **Automatic parent**:
-A plan parent the plugin created for one session; it closes itself once its children are closed with evidence, or as audit-no-change when every child that is not wontfix is a mission (at least one).
+A plan parent the plugin created for one session; it closes itself once its children are closed with evidence, or as audit-no-change when every child that is not wontfix is a mission (at least one). A closed automatic parent stays closed when its session starts again: the next plan task or mission starts a new one.
 _Avoid_: auto parent, session issue
 
 **Explicit parent**:
