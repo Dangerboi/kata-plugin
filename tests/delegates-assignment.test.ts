@@ -245,3 +245,45 @@ test("a delegate's core restores nothing from the saved entries of the session i
   expect(own.session.owes()).toBe(false);
   expect(a.core.session.owes()).toBe(true);
 });
+
+test("a delegate's done on an item of its own plan writes the item's final status", async () => {
+  const a = lead(); const parent = await a.plan(["Build the zeta widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the zeta widget");
+  await a.delegates.apply(a.started("zeta", "Build the zeta widget"), NO_JOB);
+  const own = a.delegate("zeta");
+  expect((await own.todo("init", { items: ["Zeta sub step"] })).isError).toBeUndefined();
+  const done = await own.todo("done", { task: "Zeta sub step", message: "Wrote the zeta sub step and verified it against the fixture.", evidence: ["test:delegates fixture"] });
+  expect(done.isError, done.content[0].text).toBeUndefined();
+  const child = (await show(ref)).children.find((c: any) => c.title === "Zeta sub step");
+  expect(child.status).toBe("closed");
+  expect(child.metadata["todo.status"]).toBe("completed");
+});
+
+test("a delegate's ticket item that names a sibling another live delegate holds does not tidy it when it closes", async () => {
+  const a = lead(); await a.plan(["Build the eta2 widget", "Lead step"]);
+  const sibling = await ticketRef("Sibling ticket");
+  await a.delegates.apply(a.started("eta2", "Build the eta2 widget"), NO_JOB);
+  const own = a.delegate("eta2");
+  expect((await own.todo("init", { items: [`${sibling}: read the sibling`] })).isError).toBeUndefined();
+  await heldByAnotherDelegate(sibling, "other");
+  await closeByDelegate(sibling, "mate-other");
+  expect((await own.todo("view", {})).isError).toBeUndefined();
+  const metadata = (await show(sibling)).issue.metadata;
+  expect(metadata["omp.status"]).toBe("running");
+  expect(metadata["omp.subagent_id"]).toBe("other");
+});
+
+test("a delegate's ticket item whose ticket still carries another delegate's keys is not tidied, whatever its owner and teammate (it has neither)", async () => {
+  const a = lead(); await a.plan(["Build the eta3 widget", "Lead step"]);
+  const sibling = await ticketRef("Sibling ticket");
+  await a.delegates.apply(a.started("eta3", "Build the eta3 widget"), NO_JOB);
+  const own = a.delegate("eta3");
+  expect((await own.todo("init", { items: [`${sibling}: read the sibling`] })).isError).toBeUndefined();
+  await kata(["meta", "set", sibling, "omp.subagent_id", "other", "--json"]);
+  await kata(["meta", "set", sibling, "omp.status", "running", "--json"]);
+  await kata(["close", sibling, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  expect((await own.todo("view", {})).isError).toBeUndefined();
+  const metadata = (await show(sibling)).issue.metadata;
+  expect(metadata["omp.status"]).toBe("running");
+  expect(metadata["omp.subagent_id"]).toBe("other");
+});

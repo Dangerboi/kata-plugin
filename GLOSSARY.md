@@ -20,16 +20,20 @@ _Avoid_: binding, worker binding (`Binding` is the stored plan parent and worksp
 A delegate with no assignment, because its task named no plan task it could take and no ticket, or (a pi child) the plugin refused its assignment; the lead tracks its work. When it exits with a report, the plugin records its run as a mission; a refused pi child gets no mission, and its report goes on the tickets or plan items it named only when it named several.
 
 **Mission**:
-The issue the plugin makes under the plan parent to record an untracked delegate's run: its task as the body, its report as a comment, closed as audit-no-change because a report proves no change.
+The issue the plugin makes under the plan parent to record an untracked delegate's run: its task as the body, its report as a comment, closed as done with a message that it records a run and that any change is the lead's to verify.
 _Avoid_: subagent issue, run record
 
 **Hand back**:
-Returning an exited delegate's still-open issue to the lead, marked for review.
+Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`), unless the lead's task text said "leave the Kata issue open" and the delegate exited normally: then only its comment stays.
 _Avoid_: settle-back; release (a lead session giving up its own tasks)
 
 **Return**:
 Giving a closed issue a delegate still marks back to the lead, with no review: the lead's teammate, the final plan status, the delegate's keys removed.
 _Avoid_: retire; release (a lead session giving up its own tasks)
+
+**Tidy**:
+Clearing what the plugin wrote on an issue it finds closed, right after its own close or later: the final plan status from the close reason, its stuck or hand-back flag and message, a hand-back's `kata notify`. The lead tidies only issues that are its own (its actor and teammate); a delegate tidies its own issue, its own plan's tasks and the tickets of its own ticket items (when they are its own, with no other delegate's keys). A Return tidies the issue too, and also removes the delegate's keys.
+_Avoid_: retire, clean up
 
 **Holder**:
 The lead session that started or blocked an open plan task (`todo.session`); other lead sessions are refused on the task until it releases it, a fork that replaces it inherits it, or one takes it over.
@@ -57,7 +61,7 @@ The issue a plan's plan tasks are children of.
 _Avoid_: session parent, binding
 
 **Automatic parent**:
-A plan parent the plugin created for one session; it closes itself once its children are closed with evidence, or as audit-no-change when every child that is not wontfix is a mission (at least one).
+A plan parent the plugin created for one session; it closes itself once its children are closed with evidence, or as done with the evidence `external:subagent-run` when every child that is not wontfix is a mission (at least one).
 _Avoid_: auto parent, session issue
 
 **Explicit parent**:

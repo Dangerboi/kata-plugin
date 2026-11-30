@@ -229,9 +229,30 @@ test("an untracked scout's run is recorded as a closed mission with its agent an
   app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "completed", sessionFile });
   await eventually(async () => (await missionOf(ref))?.status, "closed");
   const mission = (await show(ref)).children.find((c: any) => c.metadata["omp.mission"] === "true");
-  expect(mission).toMatchObject({ status: "closed", closed_reason: "audit-no-change", metadata: { "omp.mission_subagent_id": "Survey", "omp.mission_agent": "scout" } });
+  expect(mission).toMatchObject({ status: "closed", closed_reason: "done", metadata: { "omp.mission_subagent_id": "Survey", "omp.mission_agent": "scout" } });
   expect(mission.title).toBe("Subagent Survey: Survey the repository layout and report the top-level directories.");
   expect(await commentsOf(`v2test#${mission.short_id}`)).toEqual(["Report from subagent Survey:\n\nTop level: core, docs, plugins."]);
+});
+
+test("a mission is titled through missionTitle: the heading skipped, omp's allocated id filtered, the description as fallback", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement gadget"]);
+  const tasks: { name: string; task: string; description?: string; id?: string }[] = [
+    { name: "Head", task: "# Target\nSurvey the core modules." },
+    { name: "R9Fix", task: "## Items", id: "R9Fix-2" },
+    { name: "Described", task: "## Items", description: "Audit the mirror" },
+  ];
+  await app.event("tool_call", { toolName: "task", toolCallId: "batch", input: { tasks: tasks.map(t => ({ name: t.name, task: t.task, agent: "scout" })) } });
+  for (const [index, t] of tasks.entries()) {
+    const id = t.id ?? t.name, sessionFile = `${scratch}/${id}.jsonl`;
+    app.emit("task:subagent:lifecycle", { id, agent: "scout", status: "started", sessionFile, parentToolCallId: "batch", index, ...(t.description ? { description: t.description } : {}) });
+    await app.call({ op: "view" });
+    app.emit("task:subagent:event", { id, event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "done" }] } } });
+    app.emit("task:subagent:lifecycle", { id, agent: "scout", status: "completed", sessionFile });
+  }
+  const titles = async () => (await show(ref)).children.filter((c: any) => c.metadata?.["omp.mission"] === "true" && c.status === "closed").map((c: any) => c.title).sort();
+  await eventually(async () => (await titles()).length, tasks.length);
+  expect(await titles()).toEqual(["Subagent Described: Audit the mirror", "Subagent Head: Survey the core modules.", "Subagent R9Fix-2"]);
 });
 
 test("a cancelled subagent lifecycle ends its delegate as aborted, like a cancelled job", async () => {
@@ -335,6 +356,24 @@ test("a finished delegate that leaves its plan task open hands it back for revie
   const closed = await show(`v2test#${task.short_id}`);
   expect(closed.issue.status).toBe("closed");
   expect(closed.labels.some((l: any) => l.label === "needs-review")).toBe(false);
+});
+
+test("a delegate whose batch context says to leave the Kata issue open is handed back with its comment alone", async () => {
+  process.env.KATA_TEAMMATE = "lead-mate";
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement widget", "Write widget tests"]);
+  await app.event("tool_call", { toolName: "task", toolCallId: "quiet-back", input: { tasks: [{ name: "WriteTests", task: 'Complete "Write widget tests"' }], context: "I close the issues myself: leave the Kata issue open." } });
+  const sessionFile = `${scratch}/quiet-back.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "quiet-back", status: "started", sessionFile, parentToolCallId: "quiet-back", index: 0 });
+  await eventually(() => boundTo(ref, "Write widget tests"), "quiet-back");
+  await ran(app, "quiet-back", sessionFile);
+  app.emit("task:subagent:lifecycle", { id: "quiet-back", status: "completed", sessionFile });
+  await eventually(() => boundTo(ref, "Write widget tests"), undefined);
+  const task = (await show(ref)).children.find((c: any) => c.title === "Write widget tests");
+  expect(task.metadata.teammate).toBe("lead-mate");
+  expect(await needsReview(`v2test#${task.short_id}`)).toBe(false);
+  expect(task.metadata["work.attention"]).not.toBe("needs-human");
+  expect((await kata(["inbox", "--for", "v2-builder/lead-mate", "--json"])).requests.some((r: any) => r.ref.endsWith(task.short_id))).toBe(false);
 });
 
 test("a delegate whose assignment failed is handed back when it exits, and the automatic parent closes", async () => {

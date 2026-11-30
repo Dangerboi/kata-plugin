@@ -337,7 +337,7 @@ test("an untracked subagent's run is recorded as a closed mission with its agent
 	expect(first.result.status, first.result.text).toBe("completed");
 	const missions = async () => (await itemsOf(id)).filter(child => child.metadata?.["opencode.mission"] === "true");
 	const [mission] = await missions();
-	expect(mission).toMatchObject({ status: "closed", closed_reason: "audit-no-change", metadata: { "opencode.mission_agent": "general" } });
+	expect(mission).toMatchObject({ status: "closed", closed_reason: "done", metadata: { "opencode.mission_agent": "general" } });
 	expect(await commentsOf(qref(mission))).toEqual(["Report from subagent Weather:\n\nSunny, with a light breeze."]);
 
 	const restarted = await restart(host);

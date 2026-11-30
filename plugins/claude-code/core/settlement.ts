@@ -1,6 +1,6 @@
 // Generated from core/settlement.ts; edit there.
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
-import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, missionCloseArgs, reviewLabelArgs, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
+import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, MISSION_EVIDENCE, missionCloseArgs, reviewLabelArgs, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
 
@@ -190,7 +190,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				if (!children.length || children.some(c => c.status !== "closed")) { parentDone.add(parent); continue; }
 				if (flagged.get(parent) === verdictKey(initial)) { parentDone.add(parent); continue; }
 				decision = await owned(job, parent, workspace, { revision: initial.issue.revision });
-				// Retired tasks and missions add no evidence: a mission records a delegate's run and proves no change.
+				// Retired tasks and missions add no evidence: a mission records a delegate's run, not proof of work.
 				const { proven, missionCount } = workOf(namespace, children);
 				const closedTimes = proven.map(c => Date.parse(c.closed_at ?? ""));
 				if (closedTimes.some((time: number) => !Number.isFinite(time))) throw new Error("Kata child close time unavailable");
@@ -215,8 +215,8 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				const runsPhrase = `${missionCount} recorded subagent run${missionCount === 1 ? "" : "s"}`;
 				let verdict: string[], basis: string;
 				if (!proven.length && missionCount) {
-					verdict = ["--audit-no-change", "--evidence", evidenceValue("no-change-audit", `The plan had no work beyond ${runsPhrase}; any change a run made is the lead's to verify.`)];
-					basis = `The plan had no work of its own beyond ${runsPhrase}.`;
+					verdict = ["--done", "--evidence", MISSION_EVIDENCE];
+					basis = `The plan had no work of its own beyond ${runsPhrase}; any change a run made is the lead's to verify.`;
 				} else {
 					const proof = proofArgs(evidence);
 					if (!proof.length) throw new Error("Kata child close evidence union is empty");
