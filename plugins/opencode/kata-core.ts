@@ -2533,14 +2533,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// A parent the plugin made for a subagent's run or a launch holds no plan, so it is replaced (an empty automatic one is retired).
 				if (hasPlanned() && !(state.plan.parent && namesPlanParent(state.plan.parent, state.aliases, target))) {
 					if (note) note.outcome = "kept";
-					// The claim is still the session's work, as a planned ticket's is: its expiry dropped, a swept flag cleared, and attention started
-					// (recorded in `attended`, so the session's end ends it under the owner guard). A failure leaves the claim as it was.
+					// The claim is still the session's work: owned first (a refusal stops here, and nothing is written), then its expiry dropped and attention started,
+					// which `recoverClaim` replaces only when the start did not apply, as in `adopt`. Attention is recorded in `attended`, so the session's end ends it
+					// under the owner guard. A failure leaves the claim as it was. Only the lead's shell reaches this (`shellInvocation`), never a delegate's.
 					try {
-						if (claiming) {
-							await dropExpiry(job, target, workspace);
-							await recoverClaim(job, target, workspace, await owned(job, target, workspace));
-						}
-						await attention.startParent(job, target, workspace);
+						const issue = await owned(job, target, workspace);
+						if (claiming) await dropExpiry(job, target, workspace, issue);
+						const started = await attention.startParent(job, target, workspace) === "started";
+						if (claiming && !started) await recoverClaim(job, target, workspace, await owned(job, target, workspace));
 					} catch (error) { debug(error); }
 					return;
 				}
