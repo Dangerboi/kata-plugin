@@ -359,3 +359,21 @@ test("a /tree to before the resume binds the session's open parent made since", 
   expect(made).not.toBe(old);
   expect(await reopenings(old)).toBe(0);
 });
+
+test("a /tree to before the resume reopens the closed parent the session made since, and an in-process fork from there shares the source's open one", async () => {
+  const { a, old } = await closedLead();
+  const before = a.entries.length;
+  const b = await resume(a);
+  await b.scout("psi-scout", "tests only.");
+  const [next] = (await sessionParents("omp", a.id, true)).filter((p: any) => p.qualified_id !== old);
+  expect((await show(next.qualified_id)).issue.status).toBe("closed");
+  b.entries.splice(before);
+  await b.core.session.start(b.ctx);
+  expect(await b.plan(["After the tree move"])).toBe(next.qualified_id);
+  expect(await reopenings(next.qualified_id)).toBe(1);
+  expect(await reopenings(old)).toBe(0);
+  const forkCtx = { ...b.ctx, sessionManager: { getSessionId: () => `${a.id}-fork-2`, getBranch: () => b.entries.slice(0, before), getHeader: () => ({ parentSession: a.id }) } };
+  await b.core.session.start(forkCtx);
+  const view = (await b.core.todo.apply(forkCtx, "view", {}, NO_JOB)).content[0].text as string;
+  expect(view).toContain("After the tree move");
+});

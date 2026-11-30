@@ -837,15 +837,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 	}
 
-	// The session's open automatic parents: two are enough to tell the session has more than one.
-	async function sessionParents(job: Job, sessionId: string, project: string | undefined, cwd: string): Promise<any[]> {
-		try { return JSON.parse(await kata.run(job, ["list", "--status", "open", ...(project ? ["--project", project] : []), "--meta", `${keys.session}=${sessionId}`, "--label", keys.label, "--limit", "2"], cwd)).issues ?? []; }
+	// The session's automatic parents of one status, newest created first. Open ones: two are enough to tell the session has more than one.
+	async function sessionParents(job: Job, sessionId: string, project: string | undefined, cwd: string, status: "open" | "closed"): Promise<any[]> {
+		try { return JSON.parse(await kata.run(job, ["list", "--status", status, "--sort", "created", ...(project ? ["--project", project] : []), "--meta", `${keys.session}=${sessionId}`, "--label", keys.label, "--limit", status === "open" ? "2" : "20"], cwd)).issues ?? []; }
 		catch (error) { if (project && isKataCode(error, "project_not_initialized")) return []; throw error; }
 	}
 
-	// The session's open automatic parents that were made for `cwd`. Creation records session identity before the guarded claim can finish.
-	async function sessionParentsAt(job: Job, id: string, cwd: string): Promise<any[]> {
-		const list = await sessionParents(job, id, candidate(cwd).project, cwd);
+	// The session's automatic parents of one status that were made for `cwd`. Creation records session identity before the guarded claim can finish.
+	async function sessionParentsAt(job: Job, id: string, cwd: string, status: "open" | "closed"): Promise<any[]> {
+		const list = await sessionParents(job, id, candidate(cwd).project, cwd, status);
 		const here = await canonicalPath(platform, cwd, cwd), found = [];
 		for (const issue of list) {
 			if (isAutomaticParent(namespace, issue, id, true) && await canonicalPath(platform, issue.metadata?.[keys.workspace] || ".", cwd) === here) found.push(issue);
@@ -853,10 +853,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return found;
 	}
 
+	// The newest closed automatic parent of a session made after `since`: one the session made after it started on a closed one.
+	async function closedParentOf(job: Job, id: string, cwd: string, since: string): Promise<Binding | undefined> {
+		const found = (await sessionParentsAt(job, id, cwd, "closed")).find(issue => issue.created_at > since);
+		if (found) return { parent: found.qualified_id, workspace: found.metadata[keys.workspace], sessionId: id, auto: true, label: candidate(cwd).label };
+	}
+
 	// The open automatic parent Kata holds for a session that plans from `cwd`, when there is exactly one: the lead finds its own
 	// with it, and a pi child its lead's. A closed one is never the session's parent for new work.
 	async function automaticParentOf(job: Job, id: string, cwd: string): Promise<Binding | undefined> {
-		const open = await sessionParentsAt(job, id, cwd);
+		const open = await sessionParentsAt(job, id, cwd, "open");
 		if (open.length === 1) return { parent: open[0].qualified_id, workspace: open[0].metadata[keys.workspace], sessionId: id, auto: true, label: candidate(cwd).label };
 	}
 	// The automatic parent Kata holds for the session of `ctx`, "down" when Kata cannot be reached to ask. A restored local plan (`local`)
@@ -940,9 +946,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (auto && issue.status === "closed" && (source ? leftClosed : isNew || leftClosed)) {
 					state.endedParent = qualified;
 					settlement.dropAutoParent(qualified);
-					if (id && await probe(job, ctx.cwd)) {
-						const open = await automaticParentOf(job, id, ctx.cwd);
-						if (open) { setParent({ ...open, label: savedChoice?.label ?? open.label }); await load(job, open.workspace); }
+					if (parentOwner && await probe(job, ctx.cwd)) {
+						// The session's own parent made since, open or closed (a running session reopens it for its next plan task), is bound; a fork looks under its source's id.
+						const own = await automaticParentOf(job, parentOwner, ctx.cwd) ?? await closedParentOf(job, parentOwner, ctx.cwd, issue.created_at);
+						if (own) { setParent(own); await load(job, own.workspace); }
 					}
 					markPlanRead();
 				} else {

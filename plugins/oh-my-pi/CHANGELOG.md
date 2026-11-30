@@ -14,7 +14,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A session that starts on a closed automatic parent (a resume, a restart or a reload) no longer puts new work under it.
   - The next plan task or mission starts a new automatic parent, and the closed one stays closed as you left it.
   - `append` after a resume starts the new parent as `init` does, where it used to put the item under the closed parent and reopen it.
-  - A fork still shares its source's parent, and a plan task in it reopens the parent.
+  - A fork made in the same process as a session that left the closed parent closed leaves it closed too, and its next plan task starts or shares the session's new parent; a fork from another process still shares the parent and a plan task in it reopens it.
 
 ## [4.0.0] - 2026-11-29
 
