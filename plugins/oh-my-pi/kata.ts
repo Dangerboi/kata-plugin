@@ -273,7 +273,6 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	pi.events?.on("task:subagent:event", (payload: any) => {
 		const event = payload?.event, type = event?.type;
 		if (type !== "message_end" && type !== "tool_execution_start") return;
-		if (type === "tool_execution_start" && seen && typeof payload.id === "string" && typeof event.toolName === "string") void leadOf(seen)?.delegates?.used(payload.id, NO_JOB, { tool: event.toolName, input: event.args });
 		let text: string | undefined;
 		if (type === "message_end" && event.message?.role === "assistant") text = textOf(event.message.content);
 		// A yield whose `type` is a non-empty list is one section of an incremental result, not the whole report; a string

@@ -1,5 +1,5 @@
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
-import { delegateKeys, EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, missionCloseArgs, reviewLabelArgs, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
+import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, missionCloseArgs, reviewLabelArgs, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
 
@@ -162,14 +162,14 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				// one that lands after the delegate's own close (a pi child settling in its own process) changes nothing.
 				const open = (initial.children ?? []).filter(c => c.status !== "closed");
 				if (open.length && open.every(c => isMission(namespace, c))) {
-					for (const c of open) await kata.run(job, missionCloseArgs(qualifiedRef(c, parent), c.metadata?.[delegateKeys(namespace).missionChanged] === "true"), workspace);
+					for (const c of open) await kata.run(job, missionCloseArgs(qualifiedRef(c, parent)), workspace);
 					initial = await kata.show(job, parent, workspace);
 				}
 				const children = initial.children ?? [];
 				if (!children.length || children.some(c => c.status !== "closed")) { parentDone.add(parent); continue; }
 				if (flagged.get(parent) === verdictKey(initial)) { parentDone.add(parent); continue; }
 				decision = await owned(job, parent, workspace, { revision: initial.issue.revision });
-				// Retired tasks and missions add no evidence: a mission records a delegate's run and proves no change.
+				// Retired tasks and missions add no evidence: a mission records a delegate's run, not proof of work.
 				const proven: KataIssue[] = [];
 				let missionCount = 0;
 				for (const c of children) if (isMission(namespace, c)) missionCount++; else if (c.closed_reason !== "wontfix") proven.push(c);
@@ -196,8 +196,8 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				const runsPhrase = `${missionCount} recorded subagent run${missionCount === 1 ? "" : "s"}`;
 				let verdict: string[], basis: string;
 				if (!proven.length && missionCount) {
-					verdict = ["--audit-no-change", "--evidence", evidenceValue("no-change-audit", `The plan had no work beyond ${runsPhrase}; any change a run made is the lead's to verify.`)];
-					basis = `The plan had no work of its own beyond ${runsPhrase}.`;
+					verdict = ["--done", "--evidence", evidenceValue("external", "subagent-run")];
+					basis = `The plan had no work of its own beyond ${runsPhrase}; any change a run made is the lead's to verify.`;
 				} else {
 					const proof = proofArgs(evidence);
 					if (!proof.length) throw new Error("Kata child close evidence union is empty");

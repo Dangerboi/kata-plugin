@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { eventually, later } from "./kata-fixture";
 import { siblingThrottle } from "./kata-errors";
+import { TITLE_MAX } from "../core/model";
 import { v2Fixture } from "./v2-fixture";
 
 const exec = promisify(execFile);
@@ -229,39 +230,9 @@ test("an untracked scout's run is recorded as a closed mission with its agent an
   app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "completed", sessionFile });
   await eventually(async () => (await missionOf(ref))?.status, "closed");
   const mission = (await show(ref)).children.find((c: any) => c.metadata["omp.mission"] === "true");
-  expect(mission).toMatchObject({ status: "closed", closed_reason: "audit-no-change", metadata: { "omp.mission_subagent_id": "Survey", "omp.mission_agent": "scout" } });
+  expect(mission).toMatchObject({ status: "closed", closed_reason: "done", metadata: { "omp.mission_subagent_id": "Survey", "omp.mission_agent": "scout" } });
   expect(mission.title).toBe("Subagent Survey: Survey the repository layout and report the top-level directories.");
   expect(await commentsOf(`v2test#${mission.short_id}`)).toEqual(["Report from subagent Survey:\n\nTop level: core, docs, plugins."]);
-});
-
-const missionRun = async (calls: { toolName: string; args: unknown }[]) => {
-  const app = host(); await app.event("session_start");
-  const ref = await app.init(["Implement gadget"]);
-  await app.event("tool_call", { toolName: "task", toolCallId: "run", input: { tasks: [{ name: "Runner", agent: "task", task: "Look at the repository layout and report the top-level directories." }] } });
-  const sessionFile = `${scratch}/runner.jsonl`;
-  app.emit("task:subagent:lifecycle", { id: "Runner", agent: "task", status: "started", sessionFile, parentToolCallId: "run", index: 0 });
-  await app.call({ op: "view" });
-  for (const call of calls) app.emit("task:subagent:event", { id: "Runner", event: { type: "tool_execution_start", ...call } });
-  app.emit("task:subagent:event", { id: "Runner", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Done." }] } } });
-  app.emit("task:subagent:lifecycle", { id: "Runner", agent: "task", status: "completed", sessionFile });
-  await eventually(async () => (await missionOf(ref))?.status, "closed");
-  return (await show(ref)).children.find((c: any) => c.metadata["omp.mission"] === "true");
-};
-
-test("a mission whose subagent wrote or edited a file closes as done, with the change marked on it", async () => {
-  const mission = await missionRun([{ toolName: "read", args: { path: "README.md" } }, { toolName: "write", args: { path: "a.ts", content: "export {}\n" } }]);
-  expect(mission).toMatchObject({ status: "closed", closed_reason: "done", metadata: { "omp.mission_changed": "true" } });
-});
-
-test("a mission whose subagent ran git commit closes as done", async () => {
-  const committed = await missionRun([{ toolName: "bash", args: { command: "git add -A && git commit -m 'fix it'" } }]);
-  expect(committed).toMatchObject({ status: "closed", closed_reason: "done", metadata: { "omp.mission_changed": "true" } });
-});
-
-test("a mission whose subagent only read or ran other shell commands closes as audit-no-change", async () => {
-  const read = await missionRun([{ toolName: "read", args: { path: "README.md" } }, { toolName: "bash", args: { command: "git status && git log --oneline -3" } }]);
-  expect(read).toMatchObject({ status: "closed", closed_reason: "audit-no-change" });
-  expect(read.metadata["omp.mission_changed"]).toBeUndefined();
 });
 
 test("a mission is titled by the first task line that is not a heading or a path pointer, cut on a word boundary", async () => {
@@ -270,8 +241,13 @@ test("a mission is titled by the first task line that is not a heading or a path
   const long = `${"alpha ".repeat(30)}omega`;
   const tasks = [
     { name: "Head", task: "# Target\nSurvey the core modules." },
+    { name: "Content", task: "# Fix the crash\nSecond line." },
+    { name: "Rule", task: "---\nTrace the parser." },
     { name: "Brief", task: "Brief: /tmp/x.md. Checkout: /home/me/repo\n/tmp/x.md\nTrace the settle path." },
+    { name: "Bold", task: "**Brief:** /tmp/x.md\nRead the docs." },
+    { name: "Bug", task: "Bug: /api/x returns 401\nSecond line." },
     { name: "Plain", task: "Count the plugin hosts." },
+    { name: "Bare", task: "## Items" },
     { name: "Long", task: long },
   ];
   await app.event("tool_call", { toolName: "task", toolCallId: "batch", input: { tasks: tasks.map(t => ({ ...t, agent: "scout" })) } });
@@ -283,13 +259,18 @@ test("a mission is titled by the first task line that is not a heading or a path
     app.emit("task:subagent:lifecycle", { id: t.name, agent: "scout", status: "completed", sessionFile });
   }
   const titles = async () => (await show(ref)).children.filter((c: any) => c.metadata?.["omp.mission"] === "true" && c.status === "closed").map((c: any) => c.title).sort();
-  await eventually(async () => (await titles()).length, 4);
+  await eventually(async () => (await titles()).length, tasks.length);
   const got = await titles();
   expect(got).toContain("Subagent Head: Survey the core modules.");
+  expect(got).toContain("Subagent Content: Fix the crash");
+  expect(got).toContain("Subagent Rule: Trace the parser.");
   expect(got).toContain("Subagent Brief: Trace the settle path.");
+  expect(got).toContain("Subagent Bold: Read the docs.");
+  expect(got).toContain("Subagent Bug: Bug: /api/x returns 401");
   expect(got).toContain("Subagent Plain: Count the plugin hosts.");
+  expect(got).toContain("Subagent Bare");
   const cutTitle = got.find((t: string) => t.startsWith("Subagent Long: "))!;
-  expect(cutTitle.length).toBeLessThanOrEqual(120);
+  expect(cutTitle.length).toBeLessThanOrEqual(TITLE_MAX);
   expect(cutTitle.endsWith("alpha")).toBe(true);
 });
 

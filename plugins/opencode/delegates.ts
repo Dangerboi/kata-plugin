@@ -1,7 +1,6 @@
 // Generated from core/delegates.ts; edit there.
 import { ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, heldBySession, heldMessage, itemTicket, META, missionCloseArgs, missionKey, OPEN, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, TITLE_MAX, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import type { ToolWording } from "./wording";
-import { isShellTool } from "./shell-lex";
 import { escapeRegExp, hasRef, projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
@@ -138,8 +137,6 @@ export interface DelegateRecord {
 	error?: string;
 	restore?: Restore;
 	ranTool?: boolean;
-	// It made a call that writes or edits files, or a `git commit`: its mission closes as done, not audit-no-change.
-	changed?: boolean;
 	exited?: DelegateOutcome;
 	// Its latest report (its last assistant text, or what it yielded), posted for a delegate that left no comment of its own.
 	report?: string;
@@ -170,7 +167,7 @@ export type DelegateEvent =
 	| { type: "started"; id: string; sessionId: string; leadSessionId: string; leadTeammate: string; teammate: string; text: string; agent?: string;
 		name?: string; parentAgentId?: string; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
 	// The delegate ran a tool: blocks rollback at exit.
-	| { type: "ranTool"; id: string; changed?: boolean }
+	| { type: "ranTool"; id: string }
 	// Its next prompt or todo call: retries a failed assignment.
 	| { type: "nextUse"; id: string }
 	// What it reported last, superseding an earlier report.
@@ -246,11 +243,10 @@ export interface Delegates {
 	// Reads what the texts of a call's spawns work (see check) against the lead's plan: the text of the refusal that makes the
 	// call refuse its spawns, or undefined. A check that fails otherwise (Kata unusable) is logged and the spawns run unreserved.
 	reserve(texts: string[], call: string | undefined, within: Job): Promise<string | undefined>;
-	// The delegate ran a tool: its first blocks the rollback at exit, and one that writes files or commits (when the host says which
-	// tool and input) marks the run as having changed code. Other later uses change nothing.
-	used(id: string, within: Job, call?: { tool: string; input: unknown }): Promise<void>;
+	// The delegate ran a tool: its first blocks the rollback at exit. Later uses change nothing.
+	used(id: string, within: Job): Promise<void>;
 	// `used`, then a use after the run ended (or while its assignment failed) goes on with the record. Resolves once that retry settled.
-	retryAssignment(id: string, within: Job, call?: { tool: string; input: unknown }): Promise<void>;
+	retryAssignment(id: string, within: Job): Promise<void>;
 	assignment(ctx: any): DelegateAssignment | undefined;
 	unassigned(ctx: any): string;
 	holds(ref: string): boolean;
@@ -280,26 +276,33 @@ export interface Delegates {
 export const spawnText = ({ prompt, description, name }: { prompt?: string; description?: string; name?: string }) => [prompt, description, name].filter(Boolean).join("\n");
 
 const REPORT_LIMIT = 4000;
-/** `Subagent <name>: <first meaningful line>`: heading-only and path or brief-pointer lines carry no task, and an over-long line is cut on a word boundary. */
-// Whether a delegate's tool call changes code: a file write or edit, or a shell command that runs `git commit`.
-export function changesCode(tool: string, input: unknown): boolean {
-	if (isShellTool(tool)) { const command = (input as { command?: unknown } | undefined)?.command; return typeof command === "string" && /\bgit\b[^\n;&|]*\bcommit\b/.test(command); }
-	return WRITING_TOOLS.has(tool.toLowerCase());
-}
-const WRITING_TOOLS = new Set(["write", "edit", "multiedit", "notebookedit", "apply_patch", "patch", "ast_edit"]);
+const MARKER_ONLY = /^[#>*_=\s-]+$/;
+const POINTER_LABELLED = /^(?:brief|checkout|context|spec|plan|path|file|report|notes):\s*(?:file:\/\/)?[~.]{0,2}\/\S*/i;
+const isPointer = (line: string) => { const plain = line.replace(/[*`]/g, "").trim(); return POINTER_LABELLED.test(plain) || /^\S*\/\S*$/.test(plain); };
 
-export function missionTitle(prefix: string, text: string, name?: string): string {
-	const line = text.split("\n").map(l => l.trim()).find(l => l && !/^#+(?:\s|$)/.test(l) && !isPointer(l) && l !== name);
-	const task = line?.replace(/^[>*-]+\s*/, "").trim();
-	if (!task) return prefix.slice(0, TITLE_MAX);
+/** `Subagent <name>: <first meaningful line of the task>`. Skipped: lines of only markdown markers, headings of one or two words, path or brief-pointer lines and lines that are the name (a host that names the delegate adds it to the text). A line cut to fit `TITLE_MAX` ends on a word boundary when one lies in the back half of the room. */
+function missionTitle(prefix: string, text: string, name: string): string {
+	const lines = text.split("\n").map(l => l.trim()).filter(l => l && l !== name);
+	let task: string | undefined;
+	for (const line of lines) {
+		if (MARKER_ONLY.test(line)) continue;
+		const heading = /^#+\s+(.*)$/.exec(line)?.[1];
+		if (heading !== undefined && heading.split(/\s+/).length <= 2) continue;
+		const body = (heading ?? line).replace(/^[>*-]+\s*/, "").trim();
+		if (!body || isPointer(body)) continue;
+		task = body;
+		break;
+	}
 	const head = `${prefix}: `;
+	if (!task) return prefix.slice(0, TITLE_MAX);
 	if (head.length + task.length <= TITLE_MAX) return head + task;
 	const room = TITLE_MAX - head.length;
 	if (room <= 0) return prefix.slice(0, TITLE_MAX);
 	const space = task[room] === " " ? room : task.lastIndexOf(" ", room);
-	return head + task.slice(0, space > 0 ? space : room).trimEnd();
+	let end = space >= room / 2 ? space : room;
+	if (end === room && /[\ud800-\udbff]/.test(task[room - 1] ?? "")) end--;
+	return head + task.slice(0, end).trimEnd();
 }
-const isPointer = (line: string) => /^\S+$/.test(line) && line.includes("/") || /^[\w -]{1,20}:\s*(?:file:\/\/)?[~.]{0,2}\/\S*/.test(line);
 
 const cut = (text: string) => text.length > REPORT_LIMIT ? `${text.slice(0, REPORT_LIMIT)}\n\n(cut at ${REPORT_LIMIT} characters)` : text;
 const REPORT_HEADING = "Report from subagent";
@@ -614,7 +617,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	// A mission records an untracked delegate's run: a child of the plan parent holding its task, with its report under its
-	// teammate, closed as done when the run wrote, edited or committed, else as audit-no-change. It is keyed by the delegate, so a retry after a failed
+	// teammate, closed as done with a note that it records a run and leaves any change to the lead. It is keyed by the delegate, so a retry after a failed
 	// step reaches the same issue, and the close comes last. The record keeps the mission from its create on, so a close Kata
 	// refused for now is still owed by a lead that ends or crashes meanwhile. A later run's report goes on the mission its
 	// first run made.
@@ -625,15 +628,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const prefix = `Subagent ${nameOf(r)}`;
 		const created = await env.create(job, `${ns}-mission:${r.leadSessionId}:${r.id}`, [
 			"--parent", where.parent, "--project", projectOf(where.parent), ...(where.label ? ["--label", where.label] : []),
-			"--meta", `${missionKey(ns)}=true`, "--meta", `${keys.missionSubagent}=${r.id}`, ...(r.changed ? ["--meta", `${keys.missionChanged}=true`] : []), ...(r.agent ? ["--meta", `${keys.missionAgent}=${r.agent}`] : []),
+			"--meta", `${missionKey(ns)}=true`, "--meta", `${keys.missionSubagent}=${r.id}`, ...(r.agent ? ["--meta", `${keys.missionAgent}=${r.agent}`] : []),
 			"--body", `Subagent ${nameOf(r)}${r.agent ? ` (agent ${r.agent})` : ""} ran this task for ${ns} session ${r.leadSessionId} with no plan item or ticket of its own; its report is in the comments.\n\n${cut(r.text)}`,
-			"--", missionTitle(prefix, r.text, r.name)], where.workspace);
+			"--", missionTitle(prefix, r.text, nameOf(r))], where.workspace);
 		if (!created) return;
 		const { ref, issue } = created;
 		r.mission = { ref, workspace: where.workspace };
 		save(job, r);
 		await commentReport(job, r, ref, where.workspace);
-		if (issue.status === "open") await env.kata.run(job, missionCloseArgs(ref, !!r.changed), where.workspace);
+		if (issue.status === "open") await env.kata.run(job, missionCloseArgs(ref), where.workspace);
 	}
 
 	// A delegate that exited with no issue (untracked, or never decided) and a report leaves its run on record: a mission, or for
@@ -758,7 +761,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const r = env.store.get(event.id);
 		switch (event.type) {
 			case "ranTool":
-				if (r && (!r.ranTool || (event.changed && !r.changed))) { r.ranTool = true; if (event.changed) r.changed = true; save(job, r); }
+				if (r && !r.ranTool) { r.ranTool = true; save(job, r); }
 				return r;
 			case "exited":
 				if (r && !r.exited) { r.exited = event.outcome; save(job, r); }
@@ -795,10 +798,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return event.type === "exited" ? work : track(assigning, r.id, work);
 	}
 
-	function used(id: string, within: Job, call?: { tool: string; input: unknown }): Promise<void> {
+	function used(id: string, within: Job): Promise<void> {
 		const r = env.store.get(id);
-		const changed = !!call && changesCode(call.tool, call.input);
-		if (r && (!r.ranTool || (changed && !r.changed))) void apply({ type: "ranTool", id, changed }, within);
+		if (r && !r.ranTool) void apply({ type: "ranTool", id }, within);
 		return Promise.resolve();
 	}
 
@@ -815,8 +817,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 		},
 		used,
-		retryAssignment(id, within, call) {
-			void used(id, within, call);
+		retryAssignment(id, within) {
+			void used(id, within);
 			const r = env.store.get(id);
 			return r && (r.exited || r.state === "started" || r.state === "failed") ? apply({ type: "nextUse", id }, within) : Promise.resolve();
 		},

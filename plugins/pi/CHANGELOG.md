@@ -4,12 +4,17 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Changed
+
+#### Delegates
+
+- The mission issue of an untracked pi delegate (child pi process) closes as `done` with `external:subagent-run` as evidence, whether the delegate researched or changed code, instead of as `audit-no-change`. Its message says the mission records the delegate's run and that any change it made is the lead's to verify. An automatic parent whose children are only missions closes the same way.
+
 ### Fixed
 
 #### Delegates
 
-- An untracked delegate (child pi process)'s mission issue is titled from the first line of its task that is not a markdown heading or a path or brief pointer (`Brief: /tmp/x.md`), and a long title is cut on a word boundary.
-- A mission closes as done when the delegate wrote, edited or committed files (`<namespace>.mission_changed` marks it), and as `audit-no-change` only when it made none of those calls.
+- The mission issue of an untracked pi delegate (child pi process) is titled from the first line of its task that says something: lines of only markdown markers, headings of one or two words (`# Target`), path or brief pointers (`Brief: /tmp/x.md`) and the delegate's name are skipped. A heading with content gives its text, and a long title is cut on a word boundary.
 
 ## [2.0.0] - 2026-11-29
 

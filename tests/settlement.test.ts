@@ -22,7 +22,7 @@ async function create(title: string, options: { parent?: string; auto?: boolean;
   return ref;
 }
 const closeDone = (ref: string) => kata(["close", ref, "--done", "--message", message, "--evidence", EVIDENCE[0]]);
-const closeMission = (ref: string) => kata(missionCloseArgs(ref, false));
+const closeMission = (ref: string) => kata(missionCloseArgs(ref));
 const closeWontfix = (ref: string) => kata(["close", ref, "--wontfix", "--message", `${message} The task was intentionally retired without asserting completion.`]);
 const labels = async (ref: string) => (await show(ref)).labels.map((l: any) => l.label);
 const throttled = () => new KataError("sibling-close throttle", { exit: 1, code: "sibling_throttle" });
@@ -231,7 +231,7 @@ test("the timer is armed 100 ms after the earliest pending close is due", async 
   expect(s.delays).toEqual([LIMITS.retryMs + 100]);
 });
 
-test("an automatic parent whose children are only recorded subagent runs and retired tasks closes as audit-no-change", async () => {
+test("an automatic parent whose children are only recorded subagent runs and retired tasks closes as done", async () => {
   const parent = await create("Plan", { auto: true });
   await closeMission(await create("Subagent scout run", { parent, mission: true }));
   await closeMission(await create("Subagent reviewer run", { parent, mission: true }));
@@ -241,9 +241,25 @@ test("an automatic parent whose children are only recorded subagent runs and ret
   await s.settlement.drain(NO_JOB);
   const closed = await show(parent);
   expect(closed.issue.status).toBe("closed");
-  expect(closed.issue.closed_reason).toBe("audit-no-change");
+  expect(closed.issue.closed_reason).toBe("done");
   expect(await labels(parent)).not.toContain("needs-review");
   expect(s.settlement.owes()).toBe(false);
+});
+
+test("a mission and a parent of only missions close as done with the neutral record message and the subagent-run token", async () => {
+  const parent = await create("Plan", { auto: true });
+  const mission = await create("Subagent scout run", { parent, mission: true });
+  await closeMission(mission);
+  const s = build();
+  s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
+  await s.settlement.drain(NO_JOB);
+  for (const ref of [mission, parent]) {
+    expect((await show(ref)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
+    const [close] = await closesOf(ref);
+    expect(close.payload.evidence).toEqual([expect.objectContaining({ type: "external", account: "subagent-run" })]);
+    expect(close.payload.message).toMatch(/any change/i);
+    expect(close.payload.message).toContain("lead's to verify");
+  }
 });
 
 test("missions beside plan tasks leave the parent's done close to the plan tasks' evidence", async () => {
@@ -269,7 +285,7 @@ test("a mission its settle never closed is closed by the audit once nothing else
   expect((await show(mission)).issue.status).toBe("open");
   await closeDone(task);
   await s.settlement.drain(NO_JOB);
-  expect((await show(mission)).issue).toMatchObject({ status: "closed", closed_reason: "audit-no-change" });
+  expect((await show(mission)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
   expect((await show(parent)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
   expect(await labels(parent)).not.toContain("needs-review");
 });
