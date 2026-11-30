@@ -2530,7 +2530,19 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				}
 				// A claim sets the parent only of the session's first plan: once the plan has had a task or ticket item, it keeps its parent (or lack of one), whatever it is.
 				// A parent the plugin made for a subagent's run or a launch holds no plan, so it is replaced (an empty automatic one is retired).
-				if (hasPlanned() && !(state.plan.parent && namesPlanParent(state.plan.parent, state.aliases, target))) { if (note) note.outcome = "kept"; return; }
+				if (hasPlanned() && !(state.plan.parent && namesPlanParent(state.plan.parent, state.aliases, target))) {
+					if (note) note.outcome = "kept";
+					// The claim is still the session's work, as a planned ticket's is: its expiry dropped, a swept flag cleared, and attention started
+					// (recorded in `attended`, so the session's end ends it under the owner guard). A failure leaves the claim as it was.
+					try {
+						if (claiming) {
+							await dropExpiry(job, target, workspace);
+							await recoverClaim(job, target, workspace, await owned(job, target, workspace));
+						}
+						await attention.startParent(job, target, workspace);
+					} catch (error) { debug(error); }
+					return;
+				}
 				let applied = false;
 				try {
 					await owned(job, target, workspace);
