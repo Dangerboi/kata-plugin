@@ -973,8 +973,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// The session has planned: its plan has held a task (open, closed or since removed) or a ticket item, with or without a parent (`state.planned`). A claim or `/todo ref` sets the parent of the session's first plan only.
 	const hasPlanned = () => state.planned ||= state.plan.tasks.length > 0;
 	// Runs `fn`, whose failure concerns the automatic parent `old` that adopting a parent retires: the error is a fresh one with the original as its `cause`
-	// (so outage detection still finds it): a `KataError` keeps its class, code and info, any other error becomes a plain `Error`. Only a mirror pass with no parent
-	// adopts, so no error with this prefix reaches `wentDown`.
+	// (so outage detection still finds it): a `KataError` keeps its class, code and info, any other error becomes a plain `Error`. `wentDown` gets errors only from mirror passes
+	// and `ensureParent`, which adopt only while the plan has no parent to retire; a claim and `/todo ref` catch their own, so none with this prefix reaches it.
 	async function retireStep<T>(old: string, fn: () => Promise<T>): Promise<T> {
 		try { return await fn(); }
 		catch (error) {
@@ -1882,11 +1882,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// or removes tasks waits (at most `LIMITS.todoApplyMs` in all) for the mirror to apply it, since omp's own mirror does not hold the result; a task
 	// whose Kata step has not finished by then is reported as still running. So does a call while a claim waits to be told and the plan has no
 	// parent yet (the mirror makes it), and one for a list nothing else mirrors (`applies`: a delegate's). Anything else the mirror recorded since the last result is told too.
-	// Whether a claim line may still depend on the mirror: while the plan has no parent, a note whose adoption is not settled, or a call that adds or holds an open plain item (the mirror makes the parent then).
+	// Whether a claim line may still depend on the mirror, while the plan has no parent: a note whose adoption is not settled, or a call that holds an open
+	// item the mirror turns into what the line needs (a plain item makes the parent; while the plan has no tasks, a ticket item makes the first one).
 	function claimWait(phases: NativePhase[]): boolean {
 		if (state.plan.parent || state.plan.local || !state.claimNotes.size) return false;
-		// A call that holds an open item may start the plan: a plain item makes the parent, any item (a ticket item too) makes the tasks the claim line needs.
-		return [...state.claimNotes.values()].some(n => !n.hadPlan && !n.outcome && n.proven && n.workspace) || (!state.plan.tasks.length && nativeItems(phases).some(item => nativeOpen(item.status))) || nativeItems(phases).some(item => nativeOpen(item.status) && !itemTicket(item.content));
+		return [...state.claimNotes.values()].some(n => !n.hadPlan && !n.outcome && n.proven && n.workspace) || nativeItems(phases).some(item => nativeOpen(item.status) && (!state.plan.tasks.length || !itemTicket(item.content)));
 	}
 	async function todoNotice(ctx: HostContext, phases: NativePhase[], { applies = false }: { applies?: boolean } = {}): Promise<string | undefined> {
 		const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());

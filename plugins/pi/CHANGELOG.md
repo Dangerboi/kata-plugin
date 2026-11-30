@@ -12,6 +12,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - The claim is still recorded; the plan keeps its parent, whether an `init` `ref`, `KATA_REF`, an earlier claim or the one the plugin made for the session.
   - A parent the plugin made when a `pi` child was launched, with no plan under it, is still replaced by a claim made before the first plan.
   - Removing every task does not reopen the plan to a claim.
+  - A plan whose parent was deleted starts over, and is open to a claim again from the plugin's next read of the plan.
 
 ## [2.0.0] - 2026-11-29
 

@@ -12,6 +12,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - The claim is still recorded; the plan keeps its parent, whether `KATA_REF`, an earlier claim or the one the plugin made for the session.
   - A parent the plugin made for an `Agent`'s run, with no plan under it, is still replaced by a claim made before the first plan.
   - Removing every task does not reopen the plan to a claim.
+  - A plan whose parent was deleted starts over, and is open to a claim again from the plugin's next read of the plan.
 
 ## [1.3.0] - 2026-11-29
 
