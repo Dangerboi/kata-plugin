@@ -21,8 +21,8 @@ function ansiEscape(text: string, at: number): [string, number] {
 	if (next in ANSI_ESCAPES) return [ANSI_ESCAPES[next], at + 2];
 	if (next === "c") {
 		// `\c` before the closing quote or at the end stands for itself. A backslash after it gives 0x1c, and the character after that
-		// is taken literally, a quote included; `\c\\` is one escape. A character past ASCII gives its first UTF-8 byte masked to the low
-		// five bits, and the rest of its bytes follow.
+		// is taken literally, a quote included; `\c\\` is one escape, and `\c?` gives 0x7f. A character past ASCII gives its first UTF-8
+		// byte masked to the low five bits followed by the rest of its bytes; a masked byte of 0 (U+0800-U+0FFF) is a NUL and ends the string.
 		const control = text.codePointAt(at + 2);
 		if (control === undefined || control === 39) return ["\\c", at + 2];
 		if (control === 92) { const literal = text[at + 3] ?? ""; return ["\x1c" + (literal === "\\" ? "" : literal), at + 4]; }
