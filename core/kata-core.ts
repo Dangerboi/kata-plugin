@@ -363,8 +363,8 @@ type SessionState = {
 	aliases: Set<string>;
 	// An automatic parent a person deleted: todo results say so until a new plan starts. Saved in the session snapshot.
 	deletedParent?: string;
-	// The session started on an automatic parent that is already closed and did not bind it: the next work that creates a child issue starts a new one.
-	endedParent?: boolean;
+	// The ref of the closed automatic parent the session started on and did not bind: the next work that creates a child issue starts a new one.
+	endedParent?: string;
 	// unknown: not probed; workspace: the cwd has its own project; unbound: Kata is up but the cwd is unregistered; bound: a parent is set or an ended one was left; down: Kata unusable.
 	scope: "unknown" | "workspace" | "unbound" | "bound" | "down";
 	refusal?: Record<string, unknown>;
@@ -934,11 +934,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const owner = savedChoice?.auto && typeof savedChoice.sessionId === "string" && savedChoice.sessionId !== id ? savedChoice.sessionId : id;
 				const auto = !isExplicitParent(choice) && isAutomaticParent(namespace, issue, owner, savedChoice?.auto);
 				// A session that starts on an automatic parent that is already closed leaves it closed: its next child issue goes under a new one.
-				// A rebind (`/tree`) of a session that started that way stays ended, wherever it moves to. A fork shares its source's parent and binds it as it is.
-				if (auto && issue.status === "closed" && (isNew || prior.endedParent) && !source) {
-					state.endedParent = true;
+				// A rebind (`/tree`) leaves that same parent closed wherever it moves to, and one the session made since and closed is its own to reopen.
+				// A fork is ended on it only when the session it forks from was, in this process.
+				const leftClosed = prior.endedParent === qualified;
+				if (auto && issue.status === "closed" && (source ? leftClosed : isNew || leftClosed)) {
+					state.endedParent = qualified;
 					settlement.dropAutoParent(qualified);
-					await probe(job, ctx.cwd);
+					if (id && await probe(job, ctx.cwd)) {
+						const open = await automaticParentOf(job, id, ctx.cwd);
+						if (open) { setParent({ ...open, label: savedChoice?.label ?? open.label }); await load(job, open.workspace); }
+					}
 					markPlanRead();
 				} else {
 					setParent({ parent: qualified, workspace, sessionId: owner, auto, label: savedChoice?.label });

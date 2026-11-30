@@ -316,10 +316,46 @@ test("an append after two resumes on a closed automatic parent starts the new pa
   expect(await reopenings(old)).toBe(0);
 });
 
-test("a fork of a resumed session that has done no work shares the closed parent and makes none of its own", async () => {
+test("a fork made in another process of a resumed session that has done no work shares the closed parent: a plan task reopens it", async () => {
   const { a, old } = await closedLead();
   const b = await resume(a);
   const f = await resume(b, { fork: true });
   expect(await f.plan(["Fork work after a resume"])).toBe(old);
   expect(await sessionParents("omp", f.id, true)).toEqual([]);
+});
+
+test("a fork made in the resumed session's own process leaves the closed parent closed and starts a new one", async () => {
+  const { a, old } = await closedLead();
+  const b = await resume(a);
+  const forkId = `${a.id}-fork`;
+  const forkCtx = { ...b.ctx, sessionManager: { getSessionId: () => forkId, getBranch: () => b.entries, getHeader: () => ({ parentSession: a.id }) } };
+  await b.core.session.start(forkCtx);
+  const result = await b.core.todo.apply(forkCtx, "init", { items: ["Fork work"] }, NO_JOB);
+  expect(result.isError, result.content[0].text).toBeUndefined();
+  expect(planParent(result)).not.toBe(old);
+  expect(await reopenings(old)).toBe(0);
+});
+
+test("a parent the session made after the resume and then closed is reopened after a /tree, as in a running session", async () => {
+  const { a, old } = await closedLead();
+  const b = await resume(a);
+  await b.scout("chi-scout", "tests only.");
+  const [next] = (await sessionParents("omp", a.id, true)).filter((p: any) => p.qualified_id !== old);
+  expect((await show(next.qualified_id)).issue.status).toBe("closed");
+  await b.core.session.start(b.ctx);
+  expect(await b.plan(["After the second parent closed"])).toBe(next.qualified_id);
+  expect(await reopenings(next.qualified_id)).toBe(1);
+});
+
+test("a /tree to before the resume binds the session's open parent made since", async () => {
+  const { a, old } = await closedLead();
+  const before = a.entries.length;
+  const b = await resume(a);
+  const made = await b.plan(["Open task on the new parent"]);
+  b.entries.splice(before);
+  await b.core.session.start(b.ctx);
+  const view = (await b.view()).content[0].text as string;
+  expect(view).toContain("Open task on the new parent");
+  expect(made).not.toBe(old);
+  expect(await reopenings(old)).toBe(0);
 });
