@@ -31,7 +31,7 @@ interface AttentionDeps {
 // `kata meta set ... work.attention ok`, and the explicit parent a fork or resume restored), with the workspace and the attention
 // sessions to end them under: this session's, and every earlier one that may still hold the ref because a start for a restored
 // parent may not have applied. Each stays until the session ends or switches: Kata's end flags a ticket still on `ok`, and does
-// nothing to a closed one. The `guard` is the owner and teammate the ticket had when attention began, and the session that began it; the end runs
+// nothing to a closed one. The `guard` is the owner and teammate the ticket had at its latest start, and the session that made that start; the end runs
 // only while the ticket still has that owner and that teammate or a teammate of the delegates of a session holding the entry (see `claimedGuard`), so a ticket taken
 // over or left unowned is left as it is.
 type Owned = Pick<OwnerGuard, "show" | "owner"> & { teammate: string; lead: string };
@@ -96,7 +96,7 @@ export function createAttention(deps: AttentionDeps) {
 		}
 	}
 
-	// Kata's end compares only the attention session stored on the issue, so a ticket handed to another owner or teammate is checked first (the read and the end are two calls). The refs are checked in parallel, so a switch with many pays for one read, not one per ref.
+	// Kata's end compares only the attention session stored on the issue, so a ticket handed to another owner or teammate is checked first (the read and the end are two calls). The refs are read in parallel, so a switch waits about one read, not one after another (it still makes one read per ref).
 	async function endAttended(job: Job, session: Session) {
 		await Promise.all([...session.attended].map(async ([ref, entry]) => {
 			const { cwd, sessions } = entry;
