@@ -38,7 +38,7 @@ test("a lead resumed on a closed automatic parent leaves it closed and records a
   await a.scout("upsilon-scout", "core, docs, plugins, scripts and tests.");
   const [old] = await sessionParents("omp", a.id, true);
   const closed = (await show(old.qualified_id)).issue;
-  expect(closed).toMatchObject({ status: "closed", closed_reason: "audit-no-change" });
+  expect(closed).toMatchObject({ status: "closed", closed_reason: "done" });
   const b = await resume(a);
   await b.scout("phi-scout", "tests only.");
   const parents = await sessionParents("omp", a.id, true);
