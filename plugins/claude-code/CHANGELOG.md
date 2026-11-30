@@ -4,6 +4,16 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+#### Plans
+
+- The shell reader reads `$$'…'` as the process id followed by an ordinary quote, and leaves redirections (`>log`, `2>/dev/null`, `> log`) out of a `kata` or `git` call wherever they sit, so a claim, an `Agent` subagent's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
+
+#### Repository content
+
+- The ref guard lets writes and edits inside the repository's git dir through (`.git/`, or a linked worktree's git dir), since nothing there is committed.
+
 ## [1.3.0] - 2026-11-29
 
 ### Added

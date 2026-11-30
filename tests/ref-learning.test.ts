@@ -182,3 +182,22 @@ test('a qualified claim from a folder the text does not show stays in the status
  await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd "$REPO" && kata claim demo#c7x2' }, isError: false } as any);
  expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2']);
 });
+
+test('a write inside the git dir is not repository content', async () => {
+ const h = setup(); mkdirSync(path.join(h.cwd, '.git')); mkdirSync(path.join(h.cwd, 'src'));
+ await h.call('kata comment q7x2');
+ const write = (file: string) => h.core.tools.refGuard(h.ctx, { tool: 'write', input: { path: path.join(h.cwd, file), content: 'see q7x2' } });
+ expect(await write('.git/x.md')).toBeUndefined();
+ expect(await write('src/x.md')).toContain('q7x2');
+});
+
+test('a linked worktree and its common git dir are not repository content', async () => {
+ const h = setup(); const main = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, 'common-'));
+ const common = path.join(main, '.git'), linked = path.join(common, 'worktrees', 'w');
+ mkdirSync(linked, { recursive: true }); writeFileSync(path.join(linked, 'commondir'), '../..\n');
+ writeFileSync(path.join(h.cwd, '.git'), `gitdir: ${linked}\n`);
+ await h.call('kata comment q7x2');
+ const write = (file: string) => h.core.tools.refGuard(h.ctx, { tool: 'write', input: { path: file, content: 'see q7x2' } });
+ expect(await write(path.join(linked, 'x.md'))).toBeUndefined();
+ expect(await write(path.join(h.cwd, 'x.md'))).toContain('q7x2');
+});
