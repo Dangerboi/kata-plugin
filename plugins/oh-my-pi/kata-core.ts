@@ -2495,7 +2495,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// --------------------------------------------------------------- attention
 
-	const attention = createAttention({ harness: options.attentionHarness, namespace, executable: options.executable, platform, kata, detached: host.detached, owned, log: logFailure("Kata attention skipped") });
+	const attention = createAttention({ harness: options.attentionHarness, namespace, executable: options.executable, platform, kata, detached: host.detached, owned,
+		teammates: id => [ownTeammate(), ...host.delegateStore.records().filter(r => r.leadSessionId === id).map(r => r.teammate)], log: logFailure("Kata attention skipped") });
 	const startParentAttention = async (job: Job): Promise<ParentStart> => configuredRef() || !state.plan.parent || state.plan.auto ? "skipped" : attention.startParent(job, state.plan.parent, state.plan.workspace);
 	const adoptParent = async (job: Job, ref: string, ctx: HostContext, workspace?: string) => { await adopt(job, ref, ctx, workspace); return await startParentAttention(job) === "started"; };
 

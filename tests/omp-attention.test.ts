@@ -6,6 +6,7 @@ import { ompHost } from "./omp-host";
 import { nodePlatform, spawnDetached } from "../core/node-host";
 import { createKataCore } from "../core/kata-core";
 import { LIMITS } from "../core/limits";
+import type { DelegateRecord } from "../core/delegates";
 const store = realKata({ prefix: "omp-attention", author: "v2-builder", project: "omptest", adopt: true });
 const { binary, scratch, cwd, env, run, text, kata } = store;
 mkdirSync(path.join(cwd, "sub"));
@@ -190,6 +191,77 @@ test("real detached shutdown leaves a claimed ticket assigned to someone else as
     await eventually(async () => { try { process.kill(guardedPid, 0); return false; } catch (error: any) { return error.code === "ESRCH"; } }, true);
     expect((await meta(ref)).owner).toBe("other-actor");
     expect(await attention(ref)).toMatchObject({ state: "ok", message: undefined });
+  } finally { processHost.kill(); }
+});
+
+// A lead on the real core with its own delegate store. `handoff` changes the claimed ticket as a teammate would: its own delegate takes it, or another teammate of the same actor.
+function leadCore(options: { detached?: typeof spawnDetached; executable?: string; platformPid?: number; failShow?: () => string | undefined } = {}) {
+  const entries: any[] = [], delegates = memoryDelegateStore(), leadId = `lead-${unique()}`;
+  const ctxOf = (id: string) => ({ cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } });
+  const core = createKataCore({
+    platform: options.platformPid ? { ...nodePlatform, pid: options.platformPid } : nodePlatform,
+    exec: async (_file, args, opts) => args[0] === "show" && options.failShow?.() && args.includes(options.failShow()!) ? { code: 1, stdout: "", stderr: "unreachable" } : run(args, opts.cwd, opts.timeout, opts.env),
+    ...options.detached && { detached: options.detached },
+    appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+    delegateStore: delegates,
+  }, { namespace: "omp", executable: options.executable ?? binary, executableVars: [], attentionHarness: "pi" });
+  const claim = async (ref: string, ctx: ReturnType<typeof ctxOf>) => {
+    await text(["claim", ref]);
+    await core.tools.result(ctx, { toolName: "bash", input: { command: `kata claim ${ref}`, cwd }, isError: false });
+    await eventually(async () => (await attention(ref)).state, "ok");
+  };
+  const handoff = async (ref: string, who: "delegate" | "teammate") => {
+    const teammate = who === "delegate" ? "delegate-mate" : "b";
+    if (who === "delegate") delegates.put({ id: "own-delegate", sessionId: "own-delegate", leadSessionId: leadId, leadTeammate: "", teammate, text: "Work the ticket", state: "settled" } satisfies DelegateRecord);
+    await text(["meta", "set", ref, "teammate", teammate]);
+  };
+  return { core, ctxOf, leadId, claim, handoff };
+}
+
+for (const who of ["delegate", "teammate"] as const) test(`a session switch ${who === "delegate" ? "still ends a claimed ticket the lead handed to its own delegate" : "leaves a claimed ticket another teammate of the same actor took"}`, async () => {
+  delete process.env.KATA_REF;
+  const ref = await fresh(), lead = leadCore(), ctx = lead.ctxOf(lead.leadId);
+  await lead.core.session.start(ctx);
+  await lead.claim(ref, ctx);
+  await lead.handoff(ref, who);
+  await lead.core.session.start(lead.ctxOf(`next-${unique()}`), { wait: 15_000 });
+  if (who === "delegate") await eventually(async () => (await attention(ref)).state, "needs-human");
+  else expect(await attention(ref)).toMatchObject({ state: "ok", message: undefined });
+  expect((await meta(ref)).metadata.teammate).toBe(who === "delegate" ? "delegate-mate" : "b");
+});
+
+test("a session switch ends nothing when the owner read fails", async () => {
+  delete process.env.KATA_REF;
+  const ref = await fresh(); let failing: string | undefined;
+  const lead = leadCore({ failShow: () => failing }), ctx = lead.ctxOf(lead.leadId);
+  await lead.core.session.start(ctx);
+  await lead.claim(ref, ctx);
+  failing = ref;
+  await lead.core.session.start(lead.ctxOf(`next-${unique()}`), { wait: 15_000 });
+  failing = undefined;
+  expect(await attention(ref)).toMatchObject({ state: "ok", message: undefined });
+});
+
+for (const who of ["delegate", "teammate"] as const) test(`real detached shutdown ${who === "delegate" ? "still ends a claimed ticket the lead handed to its own delegate" : "leaves a claimed ticket another teammate of the same actor took"}`, async () => {
+  delete process.env.KATA_REF;
+  const ref = await fresh();
+  const processHost = Bun.spawn(["/bin/sleep", "30"], { stdout: "ignore", stderr: "ignore" });
+  const pidFile = path.join(scratch, `handoff-pid-${unique()}`), wrapper = path.join(scratch, `handoff-kata-${unique()}`);
+  writeFileSync(wrapper, `#!/bin/sh\nprintf '%s' "$PPID" > '${pidFile}'\nexec '${binary}' "$@"\n`, { mode: 0o755 });
+  const lead = leadCore({ detached: spawnDetached, executable: wrapper, platformPid: processHost.pid }), ctx = lead.ctxOf(lead.leadId);
+  try {
+    await lead.core.session.start(ctx);
+    await lead.claim(ref, ctx);
+    await lead.handoff(ref, who);
+    processHost.kill(); await processHost.exited;
+    await lead.core.session.shutdown(ctx);
+    if (who === "delegate") await eventually(async () => (await attention(ref)).state, "needs-human");
+    else {
+      await eventually(async () => existsSync(pidFile), true);
+      const guardedPid = Number(readFileSync(pidFile, "utf8"));
+      await eventually(async () => { try { process.kill(guardedPid, 0); return false; } catch (error: any) { return error.code === "ESRCH"; } }, true);
+      expect(await attention(ref)).toMatchObject({ state: "ok", message: undefined });
+    }
   } finally { processHost.kill(); }
 });
 
