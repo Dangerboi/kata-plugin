@@ -337,6 +337,24 @@ test("a finished delegate that leaves its plan task open hands it back for revie
   expect(closed.labels.some((l: any) => l.label === "needs-review")).toBe(false);
 });
 
+test("a delegate whose batch context says to leave the Kata issue open is handed back with its comment alone", async () => {
+  process.env.KATA_TEAMMATE = "lead-mate";
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement widget", "Write widget tests"]);
+  await app.event("tool_call", { toolName: "task", toolCallId: "quiet-back", input: { tasks: [{ name: "WriteTests", task: 'Complete "Write widget tests"' }], context: "I close the issues myself: leave the Kata issue open." } });
+  const sessionFile = `${scratch}/quiet-back.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "quiet-back", status: "started", sessionFile, parentToolCallId: "quiet-back", index: 0 });
+  await eventually(() => boundTo(ref, "Write widget tests"), "quiet-back");
+  await ran(app, "quiet-back", sessionFile);
+  app.emit("task:subagent:lifecycle", { id: "quiet-back", status: "completed", sessionFile });
+  await eventually(() => boundTo(ref, "Write widget tests"), undefined);
+  const task = (await show(ref)).children.find((c: any) => c.title === "Write widget tests");
+  expect(task.metadata.teammate).toBe("lead-mate");
+  expect(await needsReview(`v2test#${task.short_id}`)).toBe(false);
+  expect(task.metadata["work.attention"]).not.toBe("needs-human");
+  expect((await kata(["inbox", "--for", "v2-builder/lead-mate", "--json"])).requests.some((r: any) => r.ref.endsWith(task.short_id))).toBe(false);
+});
+
 test("a delegate whose assignment failed is handed back when it exits, and the automatic parent closes", async () => {
   process.env.KATA_TEAMMATE = "lead-mate";
   const app = host({ before: (args: string[]) => args[0] === "meta" && args[3] === "omp.subagent_id" ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : undefined });

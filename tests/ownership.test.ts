@@ -155,7 +155,7 @@ for (const race of ["teammate", "metadata"]) {
     expect(refused(app)).toBe(true);
     expect(raced).toBe(true);
     expect((await issueOf(ref)).metadata["work.attention"]).toBe("stuck");
-    expect((await issueOf(ref)).metadata["todo.status"]).toBe("pending");
+    expect((await issueOf(ref)).metadata["todo.status"]).toBe("abandoned");
   });
 }
 for (const foreign of ["actor", "teammate", "closed"]) {

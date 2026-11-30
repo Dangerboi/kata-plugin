@@ -39,6 +39,67 @@ test("an issue the lead closes after a delegate handed it back loses the hand-ba
   expect(Object.keys(view.issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
 });
 
+test("the lead's own done on a handed-back item clears the hand-back's flag, message and notify in the same call", async () => {
+  const a = lead(); const parent = await a.plan(["Build the gamma4 widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the gamma4 widget");
+  await a.delegates.apply(a.started("gamma4", "Build the gamma4 widget"), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "gamma4" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "gamma4", outcome: "completed" }, NO_JOB);
+  expect(Object.keys((await show(ref)).issue.metadata).filter(k => k.startsWith("notify."))).toHaveLength(1);
+  const done = await a.core.todo.apply(a.ctx, "done", { task: "Build the gamma4 widget", message: MESSAGE, evidence: EVIDENCE }, NO_JOB);
+  expect(done.isError).toBeUndefined();
+  const view = await show(ref);
+  expect(view.issue.status).toBe("closed");
+  expect(view.issue.metadata).toMatchObject({ "todo.status": "completed", "work.attention": "ok" });
+  expect(view.issue.metadata["work.attention_msg"]).toBeUndefined();
+  expect(Object.keys(view.issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
+  expect(labels(view)).not.toContain("needs-review");
+});
+
+test("a failed write while tidying an older version's block leaves the status for a retry, with the flag and message already cleared", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the sigma widget");
+  for (const [key, value] of [["todo.status", "blocked"], ["work.attention", "stuck"], ["work.attention_msg", "Waiting on review"]]) await kata(["meta", "set", ref, key, value, "--json"]);
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  fault.failing = args => args[0] === "meta" && args[3] === "todo.status";
+  await a.view();
+  fault.failing = undefined;
+  const partial = (await show(ref)).issue.metadata;
+  expect(partial).toMatchObject({ "todo.status": "blocked", "work.attention": "ok" });
+  expect(partial["work.attention_msg"]).toBeUndefined();
+  await a.view();
+  expect((await show(ref)).issue.metadata["todo.status"]).toBe("completed");
+});
+
+test("a closed issue a dead delegate still marks is returned to the lead by the next plan read", async () => {
+  const a = lead(); const parent = await a.plan(["Build the omega widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the omega widget");
+  for (const [key, value] of [["teammate", "mate-omega"], ["omp.subagent_id", "omega"], ["omp.session_id", a.id], ["omp.status", "running"]]) await kata(["meta", "set", ref, key, value, "--json"]);
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--teammate", "mate-omega", "--json"]);
+  await a.view();
+  const metadata = (await show(ref)).issue.metadata;
+  expect(metadata["omp.subagent_id"]).toBeUndefined();
+  expect(metadata).toMatchObject({ teammate: LEAD, "omp.status": "ended", "todo.status": "completed" });
+});
+
+test("a delegate told to leave its issue open whose issue the lead closed before the settle read it leaves no delegate keys on the closed issue", async () => {
+  const a = lead(); const parent = await a.plan(["Build the psi2 widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the psi2 widget");
+  await a.delegates.apply(a.started("psi2", "Build the psi2 widget. Leave the Kata issue open."), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "psi2" }, NO_JOB);
+  let armed = false;
+  fault.holding = async args => {
+    if (args[0] === "meta" && args[3] === "omp.status") armed = true;
+    else if (armed && args[0] === "show") { armed = false; await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]); }
+  };
+  await a.delegates.apply({ type: "exited", id: "psi2", outcome: "completed" }, NO_JOB);
+  fault.holding = undefined;
+  const view = await show(ref);
+  expect(view.issue.status).toBe("closed");
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(view.issue.metadata.teammate).toBe(LEAD);
+});
+
 test("a hand-back flag a person set on an issue the lead closes stays", async () => {
   const a = lead(); const parent = await a.plan(["Build the gamma3 widget", "Lead step"]);
   const ref = await refOf(parent, "Build the gamma3 widget");

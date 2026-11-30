@@ -8,11 +8,17 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
-- An issue the plugin worked that is closed outside the mirror (your `kata close`, a person, a delegate) ends with `todo.status` set from its close reason; a `needs-human` or `stuck` flag the plugin wrote (a hand-back or an older version's block) is set back to `ok` without its message, and the hand-back's request to the lead is cleared.
+- An issue the plugin worked that is closed outside the mirror (a person, a delegate, your `kata close`) ends with `todo.status` set from its close reason (the next `todowrite` call or end of a turn finds it; OpenCode does not see your `kata close` as it runs).
 
 #### Delegates
 
-- A subagent whose task says "leave the Kata issue open" and that exits with its issue open hands it back quietly: its report comment stays, and the issue gets no `needs-human`, no `needs-review` label and no request to the lead.
+- A delegate started with the `subagent` tool whose prompt says "leave the Kata issue open" and that exits normally with its issue open is handed back quietly: its report comment stays, and the issue gets no `needs-human`, no `needs-review` label and no request to the lead.
+  - The request survives a resume of the lead. A delegate that failed or was aborted still gets the full hand-back, and so does one whose text says "do not leave the Kata issue open".
+  - A closed issue a delegate left marked, with no unfinished delegate of the session holding it, is returned to the lead at the next plan read.
+
+#### Inbox and attention
+
+- A `needs-human` or `stuck` flag the plugin wrote on an issue that is then closed outside the mirror (a hand-back's, or a blocked item's) is set back to `ok` without its message, and the hand-back's request to the lead is cleared.
 
 ## [1.4.0] - 2026-11-29
 

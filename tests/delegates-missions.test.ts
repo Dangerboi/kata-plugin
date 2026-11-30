@@ -161,6 +161,45 @@ test("a delegate told to leave its issue open hands it back with its report alon
   expect((await commentsOf(pi)).join("\n")).toContain("without closing its Kata issue");
 });
 
+const exitsOpen = async (a: ReturnType<typeof lead>, name: string, text: string, outcome: "completed" | "failed" = "completed", extra: Parameters<ReturnType<typeof lead>["started"]>[2] = {}) => {
+  await a.delegates.apply(a.started(name, text, extra), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: name, outcome }, NO_JOB);
+};
+const raised = async (ref: string) => {
+  const view = await show(ref);
+  return { flagged: view.issue.metadata["work.attention"] === "needs-human", labeled: labels(view).includes("needs-review"), requests: await requestsFor(ref) };
+};
+
+test("a delegate told to leave its issue open by the context its batch shares hands it back quietly", async () => {
+  const a = lead(); const parent = await a.plan(["Build the tau gadget", "Lead step"]);
+  const ref = await refOf(parent, "Build the tau gadget");
+  await exitsOpen(a, "tau", "Build the tau gadget", "completed", { context: "Every delegate here must leave the Kata issue open." });
+  expect(await raised(ref)).toEqual({ flagged: false, labeled: false, requests: 0 });
+});
+
+test("a delegate told not to leave its issue open, or one told to that failed, gets the full hand back", async () => {
+  const a = lead(); const parent = await a.plan(["Build the upsilon gadget", "Build the phi gadget", "Lead step"]);
+  const upsilon = await refOf(parent, "Build the upsilon gadget"), phi = await refOf(parent, "Build the phi gadget");
+  await exitsOpen(a, "upsilon", "Build the upsilon gadget. Do not leave the Kata issue open; close it once it is verified.");
+  await exitsOpen(a, "phi", "Build the phi gadget. Leave the Kata issue open.", "failed");
+  for (const ref of [upsilon, phi]) expect(await raised(ref)).toMatchObject({ flagged: true, labeled: true });
+  expect((await requestsFor(upsilon)) + (await requestsFor(phi))).toBeGreaterThan(1);
+});
+
+test("a lead resumed before a quiet settle finished still hands the delegate back quietly", async () => {
+  const a = lead(); const parent = await a.plan(["Build the chi2 gadget", "Lead step"]);
+  const ref = await refOf(parent, "Build the chi2 gadget");
+  fault.failing = args => args[0] === "meta" && args[3] === "omp.status";
+  await exitsOpen(a, "chi2", "Build the chi2 gadget. Leave the Kata issue open.");
+  fault.failing = undefined;
+  expect(savedDelegates(a.entries)).toMatchObject([{ id: "chi2", leaveOpen: true, exited: "completed" }]);
+  const b = await resume(a);
+  await b.view();
+  expect(await raised(ref)).toEqual({ flagged: false, labeled: false, requests: 0 });
+  expect((await show(ref)).issue.metadata["omp.subagent_id"]).toBeUndefined();
+});
+
 test("a delegate that closed its issue gets its report posted only when it left no comment of its own", async () => {
   const a = lead(); const parent = await a.plan(["Build the mu gadget", "Build the xi gadget", "Lead step"]);
   const mu = await refOf(parent, "Build the mu gadget"), xi = await refOf(parent, "Build the xi gadget");
