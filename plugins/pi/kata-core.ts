@@ -972,9 +972,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// The session has planned: its plan has held a task (open, closed or since removed) or a ticket item, with or without a parent (`state.planned`). A claim or `/todo ref` sets the parent of the session's first plan only.
 	const hasPlanned = () => state.planned ||= state.plan.tasks.length > 0;
-	// Runs `fn`, whose failure concerns the automatic parent `old` that adopting a parent retires: the error is a fresh one with the original as its `cause`
-	// (so outage detection still finds it): a `KataError` keeps its class, code and info, any other error becomes a plain `Error`. `wentDown` gets errors only from mirror passes
-	// and `ensureParent`, which adopt only while the plan has no parent to retire; a claim and `/todo ref` catch their own, so none with this prefix reaches it.
+	// Runs `fn`; a failure is rethrown as a fresh error whose message says it concerns retiring the automatic parent `old`. A `KataError` keeps its class, code and info,
+	// any other error becomes a plain `Error`; the original is the `cause`, so outage detection still finds it.
 	async function retireStep<T>(old: string, fn: () => Promise<T>): Promise<T> {
 		try { return await fn(); }
 		catch (error) {
