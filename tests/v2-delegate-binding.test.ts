@@ -417,7 +417,7 @@ test("adopting an explicit parent retires an empty automatic parent", async () =
   expect((await show(explicit)).children ?? []).toHaveLength(0);
 });
 
-test("a claim made while the plan has no tasks yet replaces the parent the plugin made for a subagent's run", async () => {
+test("a claim made before the plan has a task replaces the parent the plugin made for a subagent's run", async () => {
   const lead = host(); await lead.event("session_start");
   await lead.event("tool_call", { toolName: "task", toolCallId: "explore", input: { tasks: [{ name: "Explore", agent: "scout", task: "Survey the repository layout and report the top-level directories." }] } });
   const sessionFile = `${scratch}/explore.jsonl`;

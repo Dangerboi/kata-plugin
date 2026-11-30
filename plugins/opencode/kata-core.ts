@@ -347,7 +347,7 @@ const savedNative = (memory: NativeMemory, withLeaf = false): Snapshot["native"]
 const nativeMemory = (saved: Snapshot["native"], leaf?: string): NativeMemory => ({ prev: mapOf<NativeStatus>(saved?.prev), phase: mapOf<string>(saved?.phase), listed: saved?.listed === true, leaf });
 const tipOf = (branch: readonly any[]): string | undefined => branch[branch.length - 1]?.id;
 // A shell `kata claim` the lead ran: `workspace` is the folder it resolved in (undefined when unknown), `proven` whether the plugin read it as able to set
-// the parent, `hadPlan` whether the plan already had tasks or named items when it ran, and `outcome` what its adoption found once it ran: the
+// the parent, `hadPlan` whether the plan had already had a task or ticket item when it ran, and `outcome` what its adoption found once it ran: the
 // plan had a parent it keeps, or the issue could not be adopted (`reason`).
 type ClaimNote = { ref: string; workspace?: string; proven: boolean; hadPlan: boolean; outcome?: "kept" | "refused"; reason?: string };
 // Everything a bound session holds: `bind` replaces it as a whole, so a field added here starts fresh with each bind.
@@ -963,28 +963,34 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		saveParent(binding);
 	}
 
-	// The plan has work of its own: an open task or ticket item. A plan whose tasks are all closed is finished, and a later claim or `/todo ref` starts the next one.
-	const hasPlan = () => state.plan.tasks.some(t => OPEN.has(t.status));
-	// The automatic parent `adopt` is retiring, for the refusal text of a claim whose adoption failed there.
-	let retiring: string | undefined;
+	// The session has planned: its plan has had a task (open or closed) or a ticket item, with or without a parent. A claim or `/todo ref` sets the parent of the session's first plan only.
+	const hasPlanned = () => state.plan.tasks.length > 0;
+	// Runs `fn`, whose failure concerns the automatic parent `old` that adopting a parent retires: the error keeps its class and code, its message says so.
+	async function retireStep<T>(old: string, fn: () => Promise<T>): Promise<T> {
+		try { return await fn(); }
+		catch (error) {
+			if (error instanceof Error) error.message = `could not retire the empty automatic parent ${old}: ${error.message}`;
+			throw error;
+		}
+	}
+	// Makes `ref` the plan parent. An empty automatic parent is retired as superseded: every read-only check (it and its owner) comes first, then the claim's
+	// expiry is dropped, then the close, so a failure before the close changes nothing. A close that fails after the drop leaves the plan bound to the old
+	// parent, which is still open and automatic (so nothing is stranded), and the claimed issue without its expiry.
 	async function adopt(job: Job, ref: string, ctx: HostContext, workspace = ctx.cwd) {
 		const parent = await kata.pin(job, ref, workspace);
-		retiring = undefined;
-		if (state.plan.auto && state.plan.parent && state.plan.parent !== parent) {
-			// An automatic parent with no children only marks the session; retire it
-			// rather than leave an empty child that can never auto-close.
-			const old = state.plan.parent;
-			retiring = old;
+		const old = state.plan.auto && state.plan.parent && state.plan.parent !== parent ? state.plan.parent : undefined;
+		// An automatic parent with no children only marks the session; retire it rather than leave an empty child that can never auto-close.
+		const retire = old ? await retireStep(old, async () => {
 			const shown = await kata.show(job, old, state.plan.workspace).catch(error => orForgotten(error, old));
-			if (shown?.issue.status === "open" && !shown.children?.length) {
-				const decision = await owned(job, old, state.plan.workspace, { revision: shown.issue.revision });
-				await kata.run(job, ["close", old, "--if-match", String(decision.revision), "--superseded-by", parent, "--message", `This session adopted ${parent} as its plan parent.`], state.plan.workspace);
-				settlement.dropAutoParent(old);
-			}
-			retiring = undefined;
-		}
-		// A failed drop fails adopt: the explicit parent was asked for, so its claim must not be left to Kata's sweep. It runs after the retire, so a refused retire leaves the claim's expiry alone.
+			if (shown?.issue.status !== "open" || shown.children?.length) return undefined;
+			return (await owned(job, old, state.plan.workspace, { revision: shown.issue.revision })).revision;
+		}) : undefined;
+		// A failed drop fails adopt: the explicit parent was asked for, so its claim must not be left to Kata's sweep.
 		await dropExpiry(job, parent, workspace);
+		if (old && retire !== undefined) {
+			await retireStep(old, () => kata.run(job, ["close", old, "--if-match", String(retire), "--superseded-by", parent, "--message", `This session adopted ${parent} as its plan parent.`], state.plan.workspace));
+			settlement.dropAutoParent(old);
+		}
 		setParent({ parent, workspace: path.resolve(workspace), sessionId: sid(ctx), auto: false });
 		await load(job, workspace);
 	}
@@ -1871,16 +1877,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const dropped = droppedBy(phases).map(t => ({ ref: t.ticket ?? t.ref, content: t.content, ticket: !!t.ticket }));
 		let applied = true;
 		// The pass for `phases` ran, or a newer list's, and every job queued before it is done.
-		if (applies || dropped.length || (!state.plan.parent && state.claimNotes.size) || [...state.claimNotes.values()].some(n => n.proven && n.workspace && !n.hadPlan && !n.outcome)) applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
+		if (applies || dropped.length || [...state.claimNotes.values()].some(n => !n.hadPlan && !n.outcome && ((n.proven && n.workspace) || !state.plan.parent))) applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
 		const notices = state.todoNotices.splice(0);
-		if (state.plan.parent && !state.plan.local) for (const [key, note] of state.claimNotes) {
+		if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local) for (const [key, note] of state.claimNotes) {
 			state.claimNotes.delete(key);
 			// An item this call's list names is the claim worked as an item: nothing to advise, even before the mirror has appended it.
 			const listed = nativeItems(phases).some(item => { const ticket = itemTicket(item.content); return ticket !== undefined && hasRef(ticket.ref, note.ref); });
 			if (namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref) || listed || state.toldClaims.has(note.ref)) continue;
 			state.toldClaims.add(note.ref);
 			// A bare id names a ticket only with the project of the folder it ran in: the plan's, when that folder is the plan's.
-			const itemRef = QUALIFIED_REF_ONLY.test(note.ref) ? note.ref : note.workspace && note.workspace === state.plan.workspace ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
+			const itemRef = QUALIFIED_REF_ONLY.test(note.ref) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
 			notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, auto: !!state.plan.auto, why: claimWhy(note), reason: note.reason });
 		}
 		for (const d of dropped) {
@@ -2286,7 +2292,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		})(), LIMITS.refGuardMs);
 	}
 
-	// `/todo ref <id>`: makes the Kata issue the plan's parent at once, loading its open children, while the plan has no open tasks or ticket items (as a claim does; an empty automatic parent is retired). A plan that has work keeps its parent.
+	// `/todo ref <id>`: makes the Kata issue the plan's parent at once, loading its open children, but only for the session's first plan (as a claim does; an empty automatic parent is retired). A plan that has had a task or ticket item keeps its parent.
 	function pinRef(ctx: HostContext, ref: string | undefined): Promise<string> {
 		if (!ref) return Promise.resolve("/todo ref needs the Kata issue the todo plan serves: /todo ref <project>#<id>.");
 		if (!main(ctx)) return Promise.resolve("/todo ref sets the main session's plan parent.");
@@ -2297,8 +2303,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				state.claimed.add(pinned);
 				const explicit = configuredRef();
 				if (explicit && await kata.pin(job, explicit, path.resolve(ctx.cwd)) !== pinned) return `KATA_REF is set to ${explicit}, which fixes the plan parent; ${ref} is not used.`;
-				if (state.plan.parent && (hasPlan() || namesPlanParent(state.plan.parent, state.aliases, pinned))) {
-					if (!namesPlanParent(state.plan.parent, state.aliases, pinned)) return `This plan's parent is ${state.plan.parent}; it is not changed.`;
+				const names = !!state.plan.parent && namesPlanParent(state.plan.parent, state.aliases, pinned);
+				// The same rule as a claim: only the session's first plan takes a parent from the user.
+				if (hasPlanned() && !names) return state.plan.parent ? `This plan's parent is ${state.plan.parent}; it is not changed.` : "This plan already has items and no parent issue; it is not changed.";
+				if (state.plan.parent && names) {
 					if (!state.plan.auto) return `${state.plan.parent} is already this plan's parent.`;
 					// Naming the automatic parent makes it explicit: it no longer closes by itself, and the plan keeps it.
 					state.requestedRef = state.plan.parent;
@@ -2352,7 +2360,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const workspace = callFolder(found);
 			const ref = qualify(found.target, found.project);
 			const names = QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref);
-			const note: ClaimNote | undefined = claiming && names ? { ref, workspace, proven: found.proven, hadPlan: hasPlan() } : undefined;
+			const note: ClaimNote | undefined = claiming && names ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
 			if (note) state.claimNotes.set(ref, note);
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the
 			// plan's project when the workspace is its own) and replaced by the ref Kata resolves it to, in the background: the hook never waits.
@@ -2376,14 +2384,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					}
 					return;
 				}
-				// A claim sets the parent only while the plan has no open tasks or ticket items: once the lead has made a plan, it keeps its parent (or lack of one), whatever it is.
+				// A claim sets the parent only of the session's first plan: once the plan has had a task or ticket item, it keeps its parent (or lack of one), whatever it is.
 				// A parent the plugin made for a subagent's run or a launch holds no plan, so it is replaced (an empty automatic one is retired).
-				if (hasPlan() && !namesPlanParent(state.plan.parent, state.aliases, target)) { if (note) note.outcome = "kept"; return; }
+				if (hasPlanned() && !(state.plan.parent && namesPlanParent(state.plan.parent, state.aliases, target))) { if (note) note.outcome = "kept"; return; }
 				let applied = false;
 				try {
 					await owned(job, target, workspace);
 					applied = await adoptParent(job, target, ctx, workspace);
-				} catch (error) { if (note) { note.outcome = "refused"; note.reason = `${retiring ? `could not retire the empty automatic parent ${retiring}: ` : ""}${messageOf(error).replace(/\s+/g, " ").trim().slice(0, 200)}`; } retiring = undefined; throw error; }
+				} catch (error) { if (note) { note.outcome = "refused"; note.reason = messageOf(error).replace(/\s+/g, " ").trim().slice(0, 200); } throw error; }
 				// Without an attention start, nothing else recovers the parent's expired claim.
 				if (claiming && !applied && state.plan.parent) await recoverClaim(job, state.plan.parent, state.plan.workspace, await owned(job, state.plan.parent, state.plan.workspace));
 			}));

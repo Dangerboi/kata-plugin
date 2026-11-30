@@ -8,10 +8,9 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
-- A `kata claim` makes its issue the plan parent only while the plan has no tasks yet, so a claim made after the first plan no longer replaces the parent and strands the plan's tasks under the old one.
+- A `kata claim` makes its issue the plan parent only of the session's first plan, so a claim made once the plan has had a task or ticket item no longer replaces the parent and strands the plan's tasks under the old one.
   - The claim is still recorded; the plan keeps its parent, whether `/todo ref`, `KATA_REF`, an earlier claim or the one the plugin made for the session.
-  - A parent the plugin made for a subagent's run, with no plan under it, is still replaced by a claim made before the first plan, and `/todo ref` follows the same rule.
-  - A plan whose tasks are all closed no longer keeps its parent against a claim.
+  - A parent the plugin made for a subagent's run, with no plan under it, is still replaced by a claim made before the first plan, and `/todo ref` follows the same rule (the empty automatic parent is retired as superseded).
 
 ### Fixed
 
@@ -25,9 +24,9 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - The `todo` result that leaves a plan under an automatic parent with no open task says the plugin closes that parent itself once delegated work settles, so Kata's `parent_ready` hint can be ignored.
   - The line appears only when the plugin will close the parent: a parent whose tasks were all dropped stays open for review and gets no line.
 - A `kata claim` that does not become the plan parent adds a `Kata:` line to the next `todo` result, the `init` included, naming the parent the plan keeps.
-  - It covers a claim the plugin did not read as proven, one made in a folder it could not follow, one made after the plan had tasks, one the plugin could not adopt because Kata refused it or could not be reached (the line gives the reason), and one made while `KATA_REF` fixes the parent.
+  - It covers a claim the plugin did not read as proven, one made in a folder it could not follow, one made after the plan had a task or ticket item, one the plugin could not adopt because Kata refused it or could not be reached (the line gives the reason), and one made while `KATA_REF` fixes the parent.
   - A claimed bare id from another folder is named as given, not as an issue of the plan's project.
-- The system prompt says a parent claim runs alone, or last in a chain with only `&&` after it, and sets the parent only while the plan has no tasks yet.
+- The system prompt says a parent claim runs alone, or last in a chain with only `&&` after it, and sets the parent only of the session's first plan.
 
 ## [4.0.0] - 2026-11-29
 

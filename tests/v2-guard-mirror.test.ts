@@ -915,7 +915,7 @@ test("a proven claim made after the plan has a parent leaves the plan under it, 
   await kata(["claim", other, "--json"]);
   await claimOutput(app, `kata claim ${other} --agent`);
   const [line] = notices(textOf(await app.call({ op: "append", items: ["Write docs"] })));
-  expect(line).toContain(`Kata: ${other} is not this plan's parent: a claim sets the parent only while the plan has no tasks yet`);
+  expect(line).toContain(`Kata: ${other} is not this plan's parent: a claim sets the parent only of the session's first plan`);
   expect(line).toContain(`The plan's parent is ${parent}, which the plugin made for this session, and it keeps it.`);
   expect(line).toContain(`put an item \`${other}: <action>\``);
   expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
@@ -1029,7 +1029,7 @@ test("a claim made after the plan has tasks is told as kept, not as a claim to r
   const parent = await app.init(["Write parser"]);
   await claimOutput(app, `kata claim ${claimed} --agent 2>&1 | head -2`);
   const [line] = notices(textOf(await app.call({ op: "append", items: ["Write docs"] })));
-  expect(line).toContain("only while the plan has no tasks yet");
+  expect(line).toContain("only of the session's first plan");
   expect(line).not.toContain("runs alone");
   expect(line).toContain(`The plan's parent is ${parent}`);
 });
@@ -1043,4 +1043,43 @@ test("a claim of an issue the same call adds as an item gets no line telling it 
   const appended = await app.call({ op: "append", items: [`${ticket}: fix it`] });
   expect(appended.isError, appended.content[0].text).toBeUndefined();
   expect(notices(textOf(appended))).toEqual([]);
+});
+
+test("a claim and /todo ref on a plan whose tasks are all closed are both kept", async () => {
+  const claimed = refOf(await issue("Claim after a finished plan")), named = refOf(await issue("Ref after a finished plan"));
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  await app.close("Write parser");
+  expect((await app.call({ op: "done", task: "Write parser" })).isError).toBeUndefined();
+  await kata(["claim", claimed, "--json"]);
+  await claimOutput(app, `kata claim ${claimed} --agent`);
+  const [line] = notices(textOf(await app.call({ op: "append", items: ["Write docs"] })));
+  expect(line).toContain("only of the session's first plan");
+  expect(line).toContain(`The plan's parent is ${parent}`);
+  await app.event("input", { text: `/todo ref ${named}`, source: "interactive" });
+  expect(await titles(named)).toEqual([]);
+  expect(await titles(claimed)).toEqual([]);
+  expect(await titles(parent)).toContain("Write docs");
+});
+
+test("/todo ref retires an empty automatic parent before the first plan", async () => {
+  const named = refOf(await issue("Named after a mission"));
+  const app = host({ before: (args: string[]) => args[0] === "create" && args.includes("--parent") ? refuse("child create refused") : undefined });
+  await app.event("session_start");
+  const auto = await app.init(["Never created"]);
+  await app.event("input", { text: `/todo ref ${named}`, source: "interactive" });
+  await eventually(async () => (await issueOf(auto)).status, "closed");
+  expect(await issueOf(auto)).toMatchObject({ status: "closed", closed_reason: "superseded" });
+});
+
+test("a claim made while the plan holds only ticket items is told as kept on the next result, and no call waits for it", async () => {
+  const ticket = await issue("Plan ticket"), claimed = refOf(await issue("Claim beside tickets"));
+  const app = host(); await app.event("session_start");
+  await app.call({ op: "init", items: [`v2test#${ticket}: first step`] });
+  await kata(["claim", claimed, "--json"]);
+  await claimOutput(app, `kata claim ${claimed} --agent`);
+  const [line] = notices(textOf(await app.call({ op: "append", items: [`v2test#${ticket}: second step`] })));
+  expect(line).toContain(`Kata: ${claimed} is not this plan's parent`);
+  expect(line).toContain("only of the session's first plan");
+  expect(line).toContain("The plan has no parent issue");
 });
