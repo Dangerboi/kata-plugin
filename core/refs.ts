@@ -20,6 +20,9 @@ export const shortIdOf = (ref: string) => ref.slice(ref.lastIndexOf("#") + 1);
 export const qualify = (ref: string, project?: string) => ref.includes("#") || !project ? ref : `${project}#${ref}`;
 export const qualifiedRef = (issue: { qualified_id?: string; short_id: string }, parent: string) => issue.qualified_id || qualify(issue.short_id, projectOf(parent));
 
+// Whether two refs name one issue: exactly when both are qualified, else by short id (a shell `kata close` names a bare short id).
+export const sameRef = (a: string, b: string) => a.includes("#") && b.includes("#") ? a === b : shortIdOf(a) === shortIdOf(b);
+
 export const hasRef = (ref: string, target: string) => ref === target || shortIdOf(ref) === target;
 
 export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

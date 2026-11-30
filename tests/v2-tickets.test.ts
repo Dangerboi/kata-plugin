@@ -5,7 +5,7 @@ import { kataViews } from "./omp-host";
 import { isRead } from "../core/kata-cli";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in pi-tickets.test.ts.
-const { scratch, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf } = v2Fixture();
+const { scratch, cwd, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf } = v2Fixture();
 const namingPlan = (a: string, b: string) => [
   { phase: "Smoke test", items: [`v2test#${a}: write the script`, `v2test#${a}: bump the version`] },
   { phase: "Inbox", items: [`v2test#${b}: fetch the inbox`] },
@@ -440,4 +440,84 @@ test("init needs no drop once every task of the plan is closed", async () => {
   const result = await app.call({ op: "init", items: ["Follow-up task"] });
   expect(result.isError, result.content[0].text).toBeUndefined();
   expect((await show(ref)).children.find((c: any) => c.title === "Follow-up task").status).toBe("open");
+});
+
+// What an older plugin version or a hand-back left on an issue the plugin later sees closed: blocked status, stuck flag and its message.
+const stuck = async (ref: string) => {
+  await kata(["meta", "set", ref, "todo.status", "blocked", "--json"]);
+  await kata(["meta", "set", ref, "work.attention", "stuck", "--json"]);
+  await kata(["meta", "set", ref, "work.attention_msg", "Waiting on review", "--json"]);
+};
+
+test("a ticket item whose ticket the agent closed in Kata, still blocked and stuck, ends completed and ok at the next todo call", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: only step`;
+  await app.call({ op: "init", items: [item] });
+  await stuck(a);
+  await closeRef(`v2test#${a}`, "closed outside the list");
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  const metadata = (await show(a)).issue.metadata;
+  expect(metadata).toMatchObject({ "todo.status": "completed", "work.attention": "ok" });
+  expect(metadata["work.attention_msg"]).toBeUndefined();
+});
+
+test("a ticket item whose ticket was closed as wontfix ends abandoned", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: only step`;
+  await app.call({ op: "init", items: [item] });
+  await kata(["close", a, "--wontfix", "--message", "Not needed any more: the work is covered by another ticket already.", "--json"]);
+  expect((await app.call({ op: "drop", task: item })).isError).toBeUndefined();
+  expect((await show(a)).issue.metadata["todo.status"]).toBe("abandoned");
+});
+
+test("a plan item the agent closed in Kata, still blocked and stuck, ends completed and ok at the next todo call", async () => {
+  const app = await begin();
+  await app.call({ op: "init", items: ["update the docs"] });
+  const [parent] = await sessionParents(app.sid);
+  const child = (await show(parent.qualified_id)).children[0].short_id;
+  await stuck(child);
+  await closeRef(child, "closed outside the list");
+  expect((await app.call({ op: "done", task: "update the docs" })).isError).toBeUndefined();
+  const metadata = (await show(child)).issue.metadata;
+  expect(metadata).toMatchObject({ "todo.status": "completed", "work.attention": "ok" });
+  expect(metadata["work.attention_msg"]).toBeUndefined();
+});
+
+test("a plan item closed by a kata command in the lead's shell is cleared at once, without another todo call", async () => {
+  const app = await begin();
+  await app.call({ op: "init", items: ["update the docs"] });
+  const [parent] = await sessionParents(app.sid);
+  const child = (await show(parent.qualified_id)).children[0].short_id;
+  await stuck(child);
+  const ref = `v2test#${child}`;
+  await closeRef(ref, "closed in the shell");
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata close ${ref} --done --message m --test t`, cwd }, content: [], isError: false });
+  await eventually(async () => (await show(child)).issue.metadata["work.attention"], "ok");
+  const metadata = (await show(child)).issue.metadata;
+  expect(metadata["todo.status"]).toBe("completed");
+  expect(metadata["work.attention_msg"]).toBeUndefined();
+});
+
+test("a ticket item the agent dropped, whose ticket a person closes later, is cleaned when the session starts again on the same plan", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: only step`;
+  await app.call({ op: "init", items: [item, "update the docs"] });
+  await app.call({ op: "drop", task: item });
+  expect((await show(a)).issue.metadata["todo.status"]).toBe("pending");
+  await kata(["meta", "set", a, "work.attention", "stuck", "--json"]);
+  await kata(["meta", "set", a, "work.attention_msg", "Waiting on review", "--json"]);
+  await kata(["meta", "set", a, "todo.status", "blocked", "--json"]);
+  await closeRef(`v2test#${a}`, "closed by a person");
+  await app.call({ op: "done", task: "update the docs" });
+  expect((await show(a)).issue.metadata["todo.status"]).toBe("blocked");
+  const resumed = host({ sid: app.sid, entries: JSON.parse(JSON.stringify(app.entries)) });
+  await resumed.event("session_start");
+  await resumed.call({ op: "view" });
+  await eventually(async () => (await show(a)).issue.metadata["todo.status"], "completed");
+  const metadata = (await show(a)).issue.metadata;
+  expect(metadata).toMatchObject({ "todo.status": "completed", "work.attention": "ok" });
+  expect(metadata["work.attention_msg"]).toBeUndefined();
 });

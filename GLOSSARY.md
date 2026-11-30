@@ -24,12 +24,16 @@ The issue the plugin makes under the plan parent to record an untracked delegate
 _Avoid_: subagent issue, run record
 
 **Hand back**:
-Returning an exited delegate's still-open issue to the lead, marked for review.
+Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`), unless the lead's task text said "leave the Kata issue open" and the delegate exited normally: then only its comment stays.
 _Avoid_: settle-back; release (a lead session giving up its own tasks)
 
 **Return**:
 Giving a closed issue a delegate still marks back to the lead, with no review: the lead's teammate, the final plan status, the delegate's keys removed.
 _Avoid_: retire; release (a lead session giving up its own tasks)
+
+**Tidy**:
+Clearing what the plugin wrote on an issue it finds closed, right after its own close or later: the final plan status from the close reason, its stuck or hand-back flag and message, a hand-back's `kata notify`. The lead tidies only issues that are its own (its actor and teammate); a delegate tidies its own issue, its own plan's tasks and the tickets of its own ticket items (when they are its own, with no other delegate's keys). A Return tidies the issue too, and also removes the delegate's keys.
+_Avoid_: retire, clean up
 
 **Holder**:
 The lead session that started or blocked an open plan task (`todo.session`); other lead sessions are refused on the task until it releases it, a fork that replaces it inherits it, or one takes it over.

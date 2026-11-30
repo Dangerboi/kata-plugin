@@ -418,7 +418,8 @@ for (const outcome of ["interrupted", "unrelated", "reassigned"]) test(`deferred
   if (outcome === "interrupted") {
     expect((await b.call({ op: "rm", task: "First" })).isError).toBeUndefined();
     expect((await issueOf(ref)).metadata["todo.removed"]).toBe(true);
-  } else expect(final).toEqual(newer);
+  } else if (outcome === "unrelated") expect(final.metadata).toEqual({ ...newer.metadata, "todo.status": "abandoned" });
+  else expect(final).toEqual(newer);
   expect(tasksOf(await b.call({ op: "view" })).some(t => t.content === "First")).toBe(outcome !== "interrupted");
 });
 

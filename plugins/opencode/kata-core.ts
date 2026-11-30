@@ -9,8 +9,8 @@ import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { assignmentText, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PROOF_MIN, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
-import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY } from "./refs";
+import { assignmentText, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PROOF_MIN, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
 import { createPiChild } from "./pi-child";
@@ -234,7 +234,7 @@ export const TODO_SCHEMA = {
 
 function delegateContext(executable: string, name: string, ref: string, teammate: string, binding: Binding, inbox?: string): string {
 	const command = `${quote(executable)} --workspace ${quote(binding.workspace)} --project ${quote(projectOf(binding.parent))} --teammate ${quote(teammate)}`;
-	return `You are subagent ${name}. ${assignmentText(ref, teammate)} Keep the existing actor and use this issue instead of inherited KATA_REF. Track attention on your own issue. Before you finish, whatever the outcome, YOU must comment on your issue what you did, since other subagents may work it before or after you: ${command} comment ${quote(ref)} --body-stdin <<'EOF'\n<what you changed, how you verified it, and what remains, in a few sentences>\nEOF\nWhen verified, YOU must then run: ${command} close ${quote(ref)} --done --message '<describe this task and its verification in at least ${PROOF_MIN} characters>' --evidence '<typed evidence for your actual verification>'. Exception: if your task text tells you not to close issues, or to leave this issue open, do not close it; the lead closes it after its own checks. If unfinished, leave it open; your comment says what remains. ${RULES.openPr("leave your issue open and say so in your comment")}${inboxLine(inbox)}`;
+	return `You are subagent ${name}. ${assignmentText(ref, teammate)} Keep the existing actor and use this issue instead of inherited KATA_REF. Track attention on your own issue. Before you finish, whatever the outcome, YOU must comment on your issue what you did, since other subagents may work it before or after you: ${command} comment ${quote(ref)} --body-stdin <<'EOF'\n<what you changed, how you verified it, and what remains, in a few sentences>\nEOF\nWhen verified, YOU must then run: ${command} close ${quote(ref)} --done --message '<describe this task and its verification in at least ${PROOF_MIN} characters>' --evidence '<typed evidence for your actual verification>'. Exception: if your task text says "${LEAVE_OPEN}", do not close it; the lead closes it after its own checks. If unfinished, leave it open; your comment says what remains. ${RULES.openPr("leave your issue open and say so in your comment")}${inboxLine(inbox)}`;
 }
 
 const inboxLine = (address?: string) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
@@ -377,11 +377,13 @@ type SessionState = {
 	learnedProjects: Set<string>;
 	// This session and the sessions it was forked from: plan tasks any of them started are this session's own. Saved in the snapshot.
 	ownSessions: string[];
+	// Tickets of the plan's items that need no more reads this session: seen closed and tidied, or seen open once none of their items is open. A new item for the ticket removes it.
+	tidied: Set<string>;
 	native: NativeMemory;
 };
 const newSessionState = (workspace: string): SessionState => ({
 	bound: false, planRead: false, plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), scope: "unknown", outage: "", notices: new Set(),
-	claimed: new Set(), learned: new Set(), learnedProjects: new Set(), ownSessions: [], native: nativeMemory(undefined),
+	claimed: new Set(), learned: new Set(), learnedProjects: new Set(), ownSessions: [], tidied: new Set(), native: nativeMemory(undefined),
 });
 
 // `newSession` runs after the host's `switched`, when a bind makes a different session the core's.
@@ -672,20 +674,72 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		holder: c => heldBySession(c, state.ownSessions),
 	});
 
+	// Whether a closed issue's owner and teammate are this session's; `heldOk`: a teammate that a delegate's keys explain (the lead's return) passes.
+	async function ours(job: Job, ref: string, cwd: string, issue: KataIssue, heldOk = false): Promise<boolean> {
+		const teammate = teammateOf(issue);
+		if (issue.owner && issue.owner !== await actor(job, cwd, ref)) return false;
+		return !teammate || teammate === ownTeammate() || (heldOk && delegates.heldBy(issue.metadata));
+	}
+	// A closed issue the plugin worked, tidied as the role of the job's session finds it (see Delegates.tidyClosed).
+	// The lead tidies only what is its own: an issue owned by another actor, or held by another teammate, is left as it is. A delegate
+	// tidies the issue it was assigned and its own plan: the plan tasks under that issue, and the tickets of its ticket items when they are its
+	// own (its owner and teammate, no other delegate's keys). It never tidies the lead's plan.
+	async function tidy(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<number> {
+		if (!isLeadCall(job)) {
+			const own = host.delegateStore.of(job.ctx ?? currentCtx);
+			const assigned = own?.ref ?? own?.planRef;
+			if (!assigned) return issue.revision;
+			if (!sameRef(assigned, ref)) {
+				const ticketItem = state.named.some(t => t.ticket && sameRef(t.ticket, ref));
+				const taskOfOwnPlan = !ticketItem && !!state.plan.parent && sameRef(assigned, state.plan.parent);
+				if (!taskOfOwnPlan && !(ticketItem && await ours(job, ref, cwd, issue) && !delegates.heldBy(issue.metadata))) return issue.revision;
+			}
+			return delegates.tidyClosed(job, ref, cwd, issue, { by: "delegate" });
+		}
+		if (issue.status === "closed" && !await ours(job, ref, cwd, issue, true)) return issue.revision;
+		return delegates.tidyClosed(job, ref, cwd, issue, { by: "lead", teammate: ownTeammate(), sessions: state.ownSessions });
+	}
+
 	// An item follows its ticket: closed by anyone (a delegate, the user) it is completed,
 	// or abandoned when closed as wontfix. A ticket that cannot be read keeps its item as is. False when Kata answered nothing
-	// (it is down), so the statuses held are not known to be current.
-	async function followTickets(job: Job, cwd: string): Promise<boolean> {
+	// (it is down), so the statuses held are not known to be current. A closed ticket is tidied (see Delegates.tidyClosed) before
+	// its items change. A ticket with an open item is read on every load. A ticket whose items are all past open (dropped, or done with the
+	// ticket left open) is read once after its last item left open, since a ticket the mirror left open has nothing stale until a person
+	// closes it; then it is settled (`state.tidied`) until an item for it opens again. One that is also a plan child is tidied here, and
+	// its read child takes the revision (`done` lists it).
+	async function followTickets(job: Job, cwd: string, children: KataIssue[] = [], done = new Set<string>()): Promise<boolean> {
 		let answered = true;
-		const open = state.named.filter(t => OPEN.has(t.status));
-		for (const ticket of new Set(open.map(t => t.ticket!))) {
+		for (const ticket of new Set(state.named.filter(t => OPEN.has(t.status) || !state.tidied.has(t.ticket!)).map(t => t.ticket!))) {
 			try {
 				const shown: KataIssue = (await kata.show(job, ticket, cwd)).issue;
-				if (shown.status !== "closed") continue;
-				for (const task of open) if (task.ticket === ticket) { task.status = closedTaskStatus(shown.closed_reason); task.blocker = undefined; }
+				if (shown.status !== "closed") {
+					if (!state.named.some(t => t.ticket === ticket && OPEN.has(t.status))) state.tidied.add(ticket);
+					continue;
+				}
+				let tidied = true;
+				try {
+					const revision = await tidy(job, ticket, cwd, shown);
+					const child = state.plan.parent ? children.find(c => qualifiedRef(c, state.plan.parent!) === ticket) : undefined;
+					if (child) child.revision = revision;
+					done.add(ticket);
+				} catch (error) { debug(error); tidied = false; }
+				for (const task of state.named) if (task.ticket === ticket && OPEN.has(task.status)) { task.status = closedTaskStatus(shown.closed_reason); task.blocker = undefined; }
+				if (tidied) state.tidied.add(ticket);
 			} catch (error) { debug(error); if (isUnusable(error)) answered = false; }
 		}
 		return answered;
+	}
+
+	// A child closed outside the mirror (by the lead's shell, a person, a delegate) keeps what the plugin wrote while it was open; the
+	// children read already carry it, so an issue with nothing stale costs no call. A write that fails is tried again by the next read.
+	async function tidyChildren(job: Job, children: KataIssue[], parent: string, cwd: string, done: ReadonlySet<string>): Promise<void> {
+		for (const child of children) {
+			if (child?.status !== "closed") continue;
+			const ref = qualifiedRef(child, parent);
+			if (done.has(ref)) continue;
+			try { child.revision = await tidy(job, ref, cwd, child); }
+			catch (error) { debug(error); }
+		}
 	}
 
 	const markPlanRead = () => { if (state.bound) state.planRead = true; };
@@ -697,7 +751,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const shown = await showParent(job, ref, cwd);
 			await rehome(job, shown, ref, cwd);
 			const children = shown.children ?? [];
-			const followed = await followTickets(job, cwd);
+			const done = new Set<string>();
+			const followed = await followTickets(job, cwd, children, done);
+			await tidyChildren(job, children, state.plan.parent, cwd, done);
 			state.plan.tasks = withNamed(planTasks(children, state.plan.parent));
 			delete state.plan.error;
 			if (followed) markPlanRead();
@@ -1040,7 +1096,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	const isClosing = (to: Status) => to === "completed" || to === "abandoned";
-	const afterClose = (issue: KataIssue): KataIssue => ({ ...issue, status: "closed", revision: nextRevision(issue) });
+	const afterClose = (issue: KataIssue, closed_reason: string): KataIssue => ({ ...issue, status: "closed", closed_reason, revision: nextRevision(issue) });
+	// What the close just made leaves on the issue (see Delegates.tidyClosed), as the issue the next write guards on.
+	const tidyAfterClose = async (job: Job, ref: string, cwd: string, closed: KataIssue): Promise<KataIssue> => ({ ...closed, revision: await tidy(job, ref, cwd, closed) });
 
 	async function transition(job: Job, task: Task, to: Status, change: Change, cwd: string, validated?: KataIssue): Promise<void> {
 		const from = task.status;
@@ -1078,14 +1136,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const args = doneCloseArgs(ref, decision.revision, message, change.evidence!, { comment: `Done: ${change.message}\nEvidence: ${change.evidence!.join(", ")}` });
 				task.revision = decision.revision;
 				await closeTask(job, args, task, to, change, cwd);
-				decision = await work(job, ref, META.status, "completed", cwd, afterClose(decision));
+				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "done"));
 				if (task.review) await markReview(job, task, false, cwd, decision.revision);
 				break;
 			}
 			case "abandoned":
 				task.revision = decision.revision;
 				await closeTask(job, ["close", ref, "--wontfix", "--if-match", String(decision.revision), "--message", wontfix("Dropped", task, change)], task, to, change, cwd);
-				decision = await work(job, ref, META.status, "abandoned", cwd, afterClose(decision));
+				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "wontfix"));
 				break;
 		}
 		task.revision = decision.revision;
@@ -1144,6 +1202,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	function addNamed(phase: string, content: string, ticket: string) {
 		state.named.push({ ref: `item:${digest(phase, content)}`, content, phase, status: "pending", ticket, at: nextStamp() });
+		state.tidied.delete(ticket);
 	}
 	const localTask = (phase: string, content: string): Task => ({ phase, content, ref: `local-${digest(phase, content)}`, status: "pending", at: nextStamp() });
 
@@ -1194,9 +1253,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	async function closeWith(job: Job, ticket: string, decision: KataIssue, request: PendingClose) {
 		await kata.run(job, doneCloseArgs(ticket, decision.revision, request.message, request.evidence, { key: request.key }), request.cwd);
-		if (decision.metadata?.[META.status] !== undefined) {
-			await owned(job, ticket, request.cwd, { mayClaim: "check", allowClosed: true, who: TICKET }).then(closed => work(job, ticket, META.status, "completed", request.cwd, closed)).catch(debug);
-		}
+		await tidy(job, ticket, request.cwd, afterClose(decision, "done")).then(() => { state.tidied.add(ticket); }, debug);
 	}
 
 	// Kata wants WONTFIX_MIN characters for wontfix; the task and plan context supply that around the caller's reason. The ref
@@ -2245,6 +2302,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const invocation = failedResult(event) ? undefined : shellInvocation(ctx, event.toolName, event.input);
 		if (!invocation) return;
 		for (const found of shell.call(invocation.command, invocation.cwd).calls) {
+			// A close the command's success proves: what the plugin wrote on that issue while it was open no longer holds.
+			if (found.kind === "close" && found.closes && found.proven && !found.as) {
+				const workspace = callFolder(found), ref = qualify(found.closes, found.project);
+				if (workspace && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) {
+					await bounded(serial(async job => { const closed = (await kata.show(job, ref, workspace)).issue; await tidy(job, closed.qualified_id || ref, workspace, closed); }).catch(debug));
+				}
+				continue;
+			}
 			if (!found.target || found.as) continue;
 			let ref = found.target;
 			const claiming = found.kind === "claim";

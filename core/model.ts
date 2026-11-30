@@ -1,4 +1,4 @@
-import { qualifiedRef, qualifiedRefs, QUALIFIED_REF, QUALIFIED_REF_ONLY, SHORT_ID_ONLY } from "./refs";
+import { escapeRegExp, qualifiedRef, qualifiedRefs, QUALIFIED_REF, QUALIFIED_REF_ONLY, SHORT_ID_ONLY } from "./refs";
 import { sha256Hex } from "./sha256";
 
 // The plan vocabulary every core module shares: tasks, plan parents, Kata's issue shape, metadata keys, evidence and the assignment.
@@ -74,6 +74,28 @@ export const SESSION_KEY = "todo.session";
 export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", teammate: "teammate" } as const;
 // The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
 export const NEEDS_REVIEW = "needs-review";
+// What a lead writes in a delegate's task text to close the issue itself: the delegate then exits with it open and hands it back quietly.
+// The phrase is refused by a negation (`not`, `never`, `cannot`, a word ending in `n't`) directly before it, with only spaces, tabs, emphasis marks, backticks,
+// quotes, an opening bracket, an optional `to` and an optional `ever` (in either order) between. A comma, colon or dash may sit only between the negation and `ever`
+// ("Never, ever leave"). Any other word, a line break, or punctuation right before the phrase ends the negation, so "Do not merge it, leave…",
+// "Don't forget to leave…" and "If not, leave…" still ask. A refusal wins over a request (see the spawn checks in delegates.ts).
+export const LEAVE_OPEN = "leave the Kata issue open";
+const PHRASE = escapeRegExp(LEAVE_OPEN).replace(/ /g, "\\s+"), SOFT = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019\u00ab\u00bb(\\[{<]+", HARD = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019\u00ab\u00bb(\\[{<,:\\-\u2013\u2014]+";
+const NEGATION = `(?:\\b\\w*n['\u2019]t|\\bnot|\\bnever|\\bcannot)(?:(?:${HARD}ever[)\\]}>]*)?(?:${SOFT}to)?|${SOFT}to${SOFT}ever[)\\]}>]*)${SOFT}`;
+const LEAVE_OPEN_ASKED = new RegExp(`(?<!${NEGATION})${PHRASE}`, "i"), LEAVE_OPEN_REFUSED = new RegExp(`(?<=${NEGATION})${PHRASE}`, "i");
+export const asksLeaveOpen = (text: string) => LEAVE_OPEN_ASKED.test(text);
+export const refusesLeaveOpen = (text: string) => LEAVE_OPEN_REFUSED.test(text);
+// The two sentences a hand-back leaves on an issue the delegate did not close: `work.attention_msg` beside needs-human, and the `kata notify` to the lead.
+// A later close finds what the plugin wrote by matching them, so each matcher is built from its sentence.
+export const handBackAttention = (name: string, exited: string) => `Subagent ${name} ${exited} without closing its issue; review its report and verification.`;
+export const handBackNotice = (name: string, exited: string, ref: string) => `Subagent ${name} ${exited} without closing ${ref}; review it, then close or reassign it.`;
+const sentenceMatcher = (build: (name: string, exited: string, ref: string) => string) => {
+	const text = escapeRegExp(build("\u0001n", "\u0001e", "\u0001r"));
+	return new RegExp(`^${text.replace("\u0001n", ".+").replace("\u0001e", "\\w+").replace("\u0001r", "\\S+")}$`);
+};
+const HAND_BACK_ATTENTION = sentenceMatcher(handBackAttention), HAND_BACK_NOTICE = sentenceMatcher(handBackNotice);
+export const isHandBackAttention = (text: unknown) => typeof text === "string" && HAND_BACK_ATTENTION.test(text);
+export const isHandBackNotice = (text: unknown) => typeof text === "string" && HAND_BACK_NOTICE.test(text);
 export const reviewLabelArgs = (ref: string, on = true) => ["label", on ? "add" : "rm", ref, NEEDS_REVIEW];
 // The session holding an open, started or blocked plan task, when it is none of `own` (this session and the sessions it was
 // forked from). Pending and closed tasks, tasks without the key and other issues are held by no session. No `own`: unknown.

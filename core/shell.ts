@@ -50,8 +50,8 @@ export function callRefs(words: ShellWord[]): string[] {
 
 // A Kata call's facts. `folder`: the parts the folder the call runs in resolves from (the call's cwd, the directories its prefix
 // commands set, and `--workspace`), or undefined when a `cd` left it unknown. `project`: an explicit `--project`. `target`: the issue
-// a `claim`, or a `meta set work.attention ok`, names. `as`: the call passes `--as`.
-export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean };
+// a `claim`, or a `meta set work.attention ok`, names. `closes`: the issue a `close` names. `as`: the call passes `--as`.
+export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined };
 
 // Applies edits from the end, so offsets stay valid. A removed range can hold a Kata call of its own; that call's edits go with the text they would change.
 function splice(command: string, edits: readonly Edit[]): string {
@@ -100,7 +100,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 			const attention = kind === "meta" && first === "set" && third === "work.attention" && fourth === "ok";
 			return {
 				kind, refs: callRefs(invocation.words), project: parsed.value("--project"), proven: invocation.proven, as: parsed.options.has("--as"),
-				target: kind === "claim" ? first : attention ? second : undefined,
+				target: kind === "claim" ? first : attention ? second : undefined, closes: kind === "close" ? first : undefined,
 				folder: invocation.dir === null ? undefined : [invocation.dir || cwd, ...invocation.directories, parsed.value("--workspace") || "."],
 			};
 		});

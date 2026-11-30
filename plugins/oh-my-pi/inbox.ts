@@ -128,11 +128,25 @@ export type InboxFollowerDeps = {
 	debug(error: unknown): void;
 };
 
-export const slotKey = (address: string) => "notify." + base64url(encoder.encode(address));
+const SLOT_PREFIX = "notify.";
+export const slotKey = (address: string) => SLOT_PREFIX + base64url(encoder.encode(address));
+/** The address a slot key names (the inverse of `slotKey`); undefined for a key that is no slot. */
+export function slotAddress(key: string): string | undefined {
+	if (!key.startsWith(SLOT_PREFIX)) return undefined;
+	const bytes: number[] = [];
+	let bits = 0, acc = 0;
+	for (const char of key.slice(SLOT_PREFIX.length)) {
+		const value = BASE64URL.indexOf(char);
+		if (value < 0) return undefined;
+		acc = (acc << 6) | value; bits += 6;
+		if (bits >= 8) { bits -= 8; bytes.push((acc >> bits) & 0xff); acc &= (1 << bits) - 1; }
+	}
+	return new TextDecoder().decode(Uint8Array.from(bytes));
+}
 const identityOf = (slot: Slot) => JSON.stringify([slot.from, slot.message, slot.re ?? "", slot.kind ?? "", slot.broadcast ?? false]);
 const asRecord = (value: unknown): Record<string, unknown> | undefined => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
-function toSlot(value: unknown): Slot | undefined {
+export function toSlot(value: unknown): Slot | undefined {
 	const r = asRecord(value);
 	if (!r || typeof r.from !== "string" || typeof r.message !== "string") return undefined;
 	return { from: r.from, message: r.message, ...(typeof r.re === "string" && r.re ? { re: r.re } : {}), ...(typeof r.kind === "string" && r.kind ? { kind: r.kind } : {}), ...(r.broadcast === true ? { broadcast: true } : {}) };
