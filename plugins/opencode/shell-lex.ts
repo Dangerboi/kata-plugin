@@ -14,16 +14,21 @@ const FD = new RegExp(`^(?:${FD_TEXT})$`);
 const REDIRECT = new RegExp(`^(?:${FD_TEXT})?[<>][<>|&]*$`);
 const ANSI_ESCAPES: Record<string, string> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
 // The text of the `$'…'` escape at `at` (a backslash) and where it ends; an unknown or out-of-range escape keeps its backslash, as the
-// shell does (`\U110000` stays as written; the shell's bytes for it depend on the locale), and a NUL (`\0`, `\x00`, `\c@`) is returned as "\0" for the caller to cut the string at. Escapes written as UTF-16 halves
-// (`\uD83D\uDE00`) join into one character here, where the shell writes each half as its own bytes.
+// shell does (`\U110000` stays as written; the shell's bytes for it depend on the locale), and a NUL (`\0`, `\x00`, `\c@`) is returned
+// as "\0" for the caller to cut the string at. Escapes written as UTF-16 halves (`\uD83D\uDE00`) join into one character here, where
+// the shell writes each half as its own bytes.
 function ansiEscape(text: string, at: number): [string, number] {
 	const next = text[at + 1] ?? "";
 	if (next in ANSI_ESCAPES) return [ANSI_ESCAPES[next], at + 2];
 	if (next === "c") {
-		// `\c` before the closing quote, or before a lone backslash, stands for itself; `\c\\` is one escape.
-		const control = text[at + 2];
-		if (control === undefined || control === "'" || (control === "\\" && text[at + 3] !== "\\")) return ["\\c", at + 2];
-		return [String.fromCharCode(control === "?" ? 127 : control.charCodeAt(0) & 0x1f), at + (control === "\\" ? 4 : 3)];
+		// `\c` before the closing quote or at the end stands for itself. A backslash after it is the control character (0x1c) and the
+		// character after that is taken literally, a quote included; `\c\\` is one escape. A character past ASCII is masked by the first
+		// byte of its UTF-8 encoding, and the rest of its bytes follow.
+		const control = text.codePointAt(at + 2);
+		if (control === undefined || control === 39) return ["\\c", at + 2];
+		if (control === 92) { const literal = text[at + 3] ?? ""; return ["\x1c" + (literal === "\\" ? "" : literal), at + 4]; }
+		const bytes = new TextEncoder().encode(String.fromCodePoint(control)), first = control === 63 ? 127 : bytes[0] & 0x1f;
+		return [first ? String.fromCharCode(first, ...bytes.slice(1)) : "\0", at + 2 + (control > 0xffff ? 2 : 1)];
 	}
 	const coded = (pattern: RegExp) => pattern.exec(text.slice(at + 1, at + 10));
 	const hex = next === "x" ? coded(/^x([0-9a-fA-F]{1,2})/) : next === "u" ? coded(/^u([0-9a-fA-F]{1,4})/) : next === "U" ? coded(/^U([0-9a-fA-F]{1,8})/) : null;

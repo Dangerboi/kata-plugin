@@ -401,6 +401,18 @@ test("a \\c at the end of a $'…' word does not swallow the closing quote", () 
   expect(wordsOf(String.raw`echo $'\c\\'`)).toEqual(["echo", "\x1c"]);
 });
 
+test("a \\c before a backslash takes the backslash as its control character", () => {
+  expect(wordsOf(String.raw`echo $'\c\''`)).toEqual(["echo", "\x1c'"]);
+  expect(wordsOf(String.raw`echo $'\c\n'`)).toEqual(["echo", "\x1cn"]);
+  expect(wordsOf(String.raw`echo $'\c\x41'`)).toEqual(["echo", "\x1cx41"]);
+  expect(wordsOf(String.raw`echo $'\c\0fix' d`)).toEqual(["echo", "\x1c0fix", "d"]);
+});
+
+test("a \\c before a non-ASCII character masks its first UTF-8 byte", () => {
+  expect(wordsOf("echo $'\\cà fix'")).toEqual(["echo", "\x03\xa0 fix"]);
+  expect(shell.call("kata claim $'\\cअ'abcd", "/base").calls.map(c => c.target)).toEqual(["abcd"]);
+});
+
 test("a NUL escape cuts a $'…' word", () => {
   expect(wordsOf(String.raw`echo $'a\x00b' d`)).toEqual(["echo", "a", "d"]);
   expect(wordsOf(String.raw`echo $'a\c@b' d`)).toEqual(["echo", "a", "d"]);
