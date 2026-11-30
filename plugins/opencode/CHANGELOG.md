@@ -8,13 +8,18 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
-- The mission issue of an untracked `subagent` delegate closes as `done` with `external:subagent-run` as evidence, whether the delegate researched or changed code, instead of as `audit-no-change`. Its message says the mission records the delegate's run and that any change it made is the lead's to verify. An automatic parent whose children are only missions closes the same way.
+- The mission issue of an untracked `subagent` delegate closes as `done`, not `audit-no-change`.
+  - The evidence is `external:subagent-run`, and the message says the mission records the delegate's run and that any change it made is the lead's to verify, so one close is true of research and implementation runs alike.
+  - An automatic parent whose children are only missions closes the same way.
 
 ### Fixed
 
 #### Delegates
 
-- The mission issue of an untracked `subagent` delegate is titled from the first line of its task that says something: lines of only markdown markers, headings of one or two words (`# Target`), path or brief pointers (`Brief: /tmp/x.md`) and the delegate's name are skipped. A heading with content gives its text, and a long title is cut on a word boundary.
+- The mission issue of an untracked `subagent` delegate is titled from the first line of its task that says something.
+  - Lines of only markdown markers or code fences, `<tag>` lines, one- or two-word headings and labels (`# Target`, `**Context:**`), path or brief pointers (`Brief: /tmp/x.md`) and the delegate's name are skipped.
+  - A heading with content (`# Fix the crash`) gives its text; list markers and emphasis are dropped, and prose after leading pointers is the title.
+  - A long title is cut on a word boundary near the limit.
 
 ## [1.4.0] - 2026-11-29
 

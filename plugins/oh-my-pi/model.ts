@@ -114,12 +114,15 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 // (see delegates.ts). Its close is no proof of what the run did, so it adds no evidence to its parent's close.
 export const missionKey = (namespace: string) => `${namespace}.mission`;
 export const isMission = (namespace: string, issue: Pick<KataIssue, "metadata">) => issue.metadata?.[missionKey(namespace)] === "true";
+// What a mission's close and the close of a parent of only missions cite: Kata's `external` evidence, the free-text account of
+// where the work was done, here a subagent run whose report is in the comments.
+export const MISSION_EVIDENCE = "external:subagent-run";
 // The close of a mission, by its delegate's settle or, when that settle could not close it (cut off, killed, a pi child's close
 // throttled), by the automatic parent's audit. One close that is true of every run, research or implementation: it records the
-// run and leaves any change to the lead. The evidence is the `external` token `subagent-run`, which names no account. The message
-// names the mission: with Kata's close throttle on, a close that repeats a sibling's message is refused (`duplicate_message`).
+// run and leaves any change to the lead. The message names the mission: with Kata's close throttle on, a close that repeats a
+// sibling's message is refused (`duplicate_message`).
 export const missionCloseArgs = (ref: string) => ["close", ref, "--done", "--message", `${ref} records the run of a subagent that had no Kata issue of its own; its report is in the comments. Any change the run made is the lead's to verify.`,
-	"--evidence", evidenceValue("external", "subagent-run")];
+	"--evidence", MISSION_EVIDENCE];
 
 // What marks a session's automatic parent, the issue the plugin makes for a plan that serves no existing one: its metadata
 // keys (the flag, the session that owns it, the workspace it was made from) and its label.

@@ -235,43 +235,66 @@ test("an untracked scout's run is recorded as a closed mission with its agent an
   expect(await commentsOf(`v2test#${mission.short_id}`)).toEqual(["Report from subagent Survey:\n\nTop level: core, docs, plugins."]);
 });
 
-test("a mission is titled by the first task line that is not a heading or a path pointer, cut on a word boundary", async () => {
+test("a mission is titled by the first task line that says something, cut near the limit", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement gadget"]);
   const long = `${"alpha ".repeat(30)}omega`;
-  const tasks = [
+  const early = `Investigate ${"x".repeat(200)}`;
+  const emoji = `${"y".repeat(TITLE_MAX - "Subagent Emoji: ".length - 1)}\u{1F600}tail`;
+  const tasks: { name: string; task: string; description?: string; id?: string }[] = [
     { name: "Head", task: "# Target\nSurvey the core modules." },
+    { name: "NoSpace", task: "#Target\nSurvey the plugins." },
     { name: "Content", task: "# Fix the crash\nSecond line." },
     { name: "Rule", task: "---\nTrace the parser." },
+    { name: "Fence", task: "```ts\nTrace the lexer." },
+    { name: "Bold", task: "**Context**\n**Context:**\nTask:\n<task>\n1. Read the docs." },
+    { name: "Check", task: "- [ ] Fix the box." },
     { name: "Brief", task: "Brief: /tmp/x.md. Checkout: /home/me/repo\n/tmp/x.md\nTrace the settle path." },
-    { name: "Bold", task: "**Brief:** /tmp/x.md\nRead the docs." },
+    { name: "Prose", task: "Brief: /tmp/b.md. Checkout: /home/x/r. Fix the three findings." },
+    { name: "Bolded", task: "**Brief:** /tmp/x.md\nRead the guides." },
+    { name: "Tick", task: "`Brief: /tmp/y.md`\nRead the notes." },
     { name: "Bug", task: "Bug: /api/x returns 401\nSecond line." },
+    { name: "Plan", task: "Plan: /api/users returns 500, fix the handler" },
+    { name: "File", task: "File: /src/auth.ts has a null deref" },
     { name: "Plain", task: "Count the plugin hosts." },
+    { name: "Crlf", task: "# Target\r\nRead the logs.\r\n" },
+    { name: "Cjk", task: "# 修复登录崩溃问题" },
+    { name: "CjkShort", task: "# 目标\nRead the CJK docs." },
     { name: "Bare", task: "## Items" },
+    { name: "R9Fix", task: "## Items", id: "R9Fix-2" },
+    { name: "Described", task: "## Items", description: "Audit the mirror" },
     { name: "Long", task: long },
+    { name: "Early", task: early },
+    { name: "Emoji", task: emoji },
   ];
-  await app.event("tool_call", { toolName: "task", toolCallId: "batch", input: { tasks: tasks.map(t => ({ ...t, agent: "scout" })) } });
+  await app.event("tool_call", { toolName: "task", toolCallId: "batch", input: { tasks: tasks.map(t => ({ name: t.name, task: t.task, agent: "scout" })) } });
   for (const [index, t] of tasks.entries()) {
-    const sessionFile = `${scratch}/${t.name}.jsonl`;
-    app.emit("task:subagent:lifecycle", { id: t.name, agent: "scout", status: "started", sessionFile, parentToolCallId: "batch", index });
+    const id = t.id ?? t.name, sessionFile = `${scratch}/${id}.jsonl`;
+    app.emit("task:subagent:lifecycle", { id, agent: "scout", status: "started", sessionFile, parentToolCallId: "batch", index, ...(t.description ? { description: t.description } : {}) });
     await app.call({ op: "view" });
-    app.emit("task:subagent:event", { id: t.name, event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "done" }] } } });
-    app.emit("task:subagent:lifecycle", { id: t.name, agent: "scout", status: "completed", sessionFile });
+    app.emit("task:subagent:event", { id, event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "done" }] } } });
+    app.emit("task:subagent:lifecycle", { id, agent: "scout", status: "completed", sessionFile });
   }
   const titles = async () => (await show(ref)).children.filter((c: any) => c.metadata?.["omp.mission"] === "true" && c.status === "closed").map((c: any) => c.title).sort();
   await eventually(async () => (await titles()).length, tasks.length);
   const got = await titles();
-  expect(got).toContain("Subagent Head: Survey the core modules.");
-  expect(got).toContain("Subagent Content: Fix the crash");
-  expect(got).toContain("Subagent Rule: Trace the parser.");
-  expect(got).toContain("Subagent Brief: Trace the settle path.");
-  expect(got).toContain("Subagent Bold: Read the docs.");
-  expect(got).toContain("Subagent Bug: Bug: /api/x returns 401");
-  expect(got).toContain("Subagent Plain: Count the plugin hosts.");
-  expect(got).toContain("Subagent Bare");
+  for (const want of [
+    "Subagent Head: Survey the core modules.", "Subagent NoSpace: Survey the plugins.", "Subagent Content: Fix the crash", "Subagent Rule: Trace the parser.",
+    "Subagent Fence: Trace the lexer.", "Subagent Bold: Read the docs.", "Subagent Check: Fix the box.", "Subagent Brief: Trace the settle path.",
+    "Subagent Prose: Fix the three findings.", "Subagent Bolded: Read the guides.", "Subagent Tick: Read the notes.", "Subagent Bug: Bug: /api/x returns 401",
+    "Subagent Plan: Plan: /api/users returns 500, fix the handler", "Subagent File: File: /src/auth.ts has a null deref", "Subagent Plain: Count the plugin hosts.",
+    "Subagent Crlf: Read the logs.", "Subagent Cjk: 修复登录崩溃问题", "Subagent CjkShort: Read the CJK docs.", "Subagent Bare", "Subagent R9Fix-2",
+    "Subagent Described: Audit the mirror",
+  ]) expect(got).toContain(want);
   const cutTitle = got.find((t: string) => t.startsWith("Subagent Long: "))!;
   expect(cutTitle.length).toBeLessThanOrEqual(TITLE_MAX);
   expect(cutTitle.endsWith("alpha")).toBe(true);
+  const early_ = got.find((t: string) => t.startsWith("Subagent Early: "))!;
+  expect(early_.length).toBe(TITLE_MAX);
+  expect(early_).toContain("xxxxx");
+  const emoji_ = got.find((t: string) => t.startsWith("Subagent Emoji: "))!;
+  expect(emoji_).not.toMatch(/[\ud800-\udbff]$/);
+  expect(emoji_.length).toBeLessThanOrEqual(TITLE_MAX);
 });
 
 test("a cancelled subagent lifecycle ends its delegate as aborted, like a cancelled job", async () => {

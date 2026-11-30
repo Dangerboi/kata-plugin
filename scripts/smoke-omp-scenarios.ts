@@ -470,7 +470,7 @@ export const SCENARIOS: Scenario[] = [{
 			{ name: "the mission holds the scout's report under its teammate", ok: reports.length === 1 && String(reports[0].payload.body).includes("no interesting layout") && !!reports[0].payload.teammate, detail: JSON.stringify(reports.map(e => e.payload)) },
 			{ name: "no issue carries needs-review", ok: review.length === 0, detail: review.map(i => i.ref).join(", ") },
 			{ name: "the lead got no inbox request", ok: requests.length === 0, detail: requests.join(", ") },
-			{ name: "session shutdown closed the automatic parent as done, from the plan items' evidence", ok: parent?.status === "closed" && closeEvent(parent)?.reason === "done", detail: `${parent?.status} ${JSON.stringify(closeEvidence(parent))}` },
+			{ name: "session shutdown closed the automatic parent as done, from the plan items' evidence", ok: parent?.status === "closed" && closeEvent(parent)?.reason === "done" && ["bun smoke scenario first", "bun smoke scenario second"].every(c => closeEvidence(parent).some(e => e.type === "test" && e.command === c)) && !closeEvidence(parent).some(e => e.type === "external"), detail: `${parent?.status} ${JSON.stringify(closeEvidence(parent))}` },
 		];
 	},
 }, {

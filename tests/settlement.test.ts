@@ -246,10 +246,9 @@ test("an automatic parent whose children are only recorded subagent runs and ret
   expect(s.settlement.owes()).toBe(false);
 });
 
-test("a mission and a parent of only missions close as done with the neutral record message and the subagent-run token", async () => {
+test("a parent of only missions closes as done with the neutral record message and the subagent-run evidence", async () => {
   const parent = await create("Plan", { auto: true });
   const mission = await create("Subagent scout run", { parent, mission: true });
-  await closeMission(mission);
   const s = build();
   s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
   await s.settlement.drain(NO_JOB);

@@ -277,31 +277,49 @@ export const spawnText = ({ prompt, description, name }: { prompt?: string; desc
 
 const REPORT_LIMIT = 4000;
 const MARKER_ONLY = /^[#>*_=\s-]+$/;
-const POINTER_LABELLED = /^(?:brief|checkout|context|spec|plan|path|file|report|notes):\s*(?:file:\/\/)?[~.]{0,2}\/\S*/i;
-const isPointer = (line: string) => { const plain = line.replace(/[*`]/g, "").trim(); return POINTER_LABELLED.test(plain) || /^\S*\/\S*$/.test(plain); };
+const FENCE = /^(?:`{3,}|~{3,})/;
+const TAG_LINE = /^<\/?[\w-]+>$/;
+const LIST_MARKERS = /^(?:>\s*|[-*+]\s+|\d+[.)]\s+|\[[ xX]\]\s+)+/;
+const LABELS = "brief|checkout|context|spec|plan|path|file|report|notes";
+// One pointer: an optional label and a path that ends the line, a sentence, or runs into the next label.
+const POINTER = new RegExp(`^(?:(?:${LABELS}):\\s*)?(?:file:\\/\\/)?[~.]{0,2}\\/\\S*?(?:[.,;](?=\\s|$)|(?=\\s+(?:${LABELS}):)|$)\\s*`, "i");
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+// The room's last code point whole: a cut never splits a surrogate pair.
+const clip = (text: string, end: number) => /[\ud800-\udbff]/.test(text[end - 1] ?? "") ? text.slice(0, end - 1) : text.slice(0, end);
 
-/** `Subagent <name>: <first meaningful line of the task>`. Skipped: lines of only markdown markers, headings of one or two words, path or brief-pointer lines and lines that are the name (a host that names the delegate adds it to the text). A line cut to fit `TITLE_MAX` ends on a word boundary when one lies in the back half of the room. */
-function missionTitle(prefix: string, text: string, name: string): string {
-	const lines = text.split("\n").map(l => l.trim()).filter(l => l && l !== name);
+// A heading is label-only when it has one or two words, or, with no spaces in a script that writes none, at most four characters.
+const labelOnly = (text: string) => { const words = text.split(/\s+/).length; return words > 1 ? words <= 2 : !CJK.test(text) || [...text].length <= 4; };
+
+/** `Subagent <name>: <first meaningful line of the task>`. Skipped: lines of only markdown markers or code fences, `<tag>` lines, one- or two-word headings and emphasised or colon-ended labels, lines that only point at a path or brief, and lines that are the delegate's name (a host that names the delegate adds it to the text; omp's id may add a `-2` or `Parent.` to it). List markers and emphasis are stripped from the line used. After leading brief pointers the prose is the task. A line cut to fit `TITLE_MAX` ends on a word boundary when one lies in the back half of the room. */
+function missionTitle(name: string, text: string): string {
+	const prefix = `Subagent ${name}`;
+	const own = name.replace(/-\d+$/, "");
+	const names = new Set([name, own, own.slice(own.lastIndexOf(".") + 1)]);
 	let task: string | undefined;
-	for (const line of lines) {
-		if (MARKER_ONLY.test(line)) continue;
-		const heading = /^#+\s+(.*)$/.exec(line)?.[1];
-		if (heading !== undefined && heading.split(/\s+/).length <= 2) continue;
-		const body = (heading ?? line).replace(/^[>*-]+\s*/, "").trim();
-		if (!body || isPointer(body)) continue;
+	for (const raw of text.split("\n")) {
+		const line = raw.trim();
+		if (!line || names.has(line) || MARKER_ONLY.test(line) || FENCE.test(line) || TAG_LINE.test(line)) continue;
+		let body = line.replace(LIST_MARKERS, "");
+		const heading = /^#{1,6}(?=\s|[A-Za-z\p{L}])\s*(.*)$/u.exec(body)?.[1];
+		const wrapped = /^(\*\*|__).+\1:?$/.test(body);
+		body = (heading ?? body).replace(/\*\*(.+?)\*\*/g, "$1").replace(/(^|\s)__(.+?)__(?=$|[\s:.,])/g, "$1$2").trim();
+		if (!body || names.has(body)) continue;
+		const label = body.replace(/:$/, "");
+		if (heading !== undefined ? labelOnly(body) : (wrapped || label !== body) && labelOnly(label)) continue;
+		const plain = body.replace(/`/g, "");
+		let rest = plain;
+		for (let m = POINTER.exec(rest); m && m[0]; m = POINTER.exec(rest)) rest = rest.slice(m[0].length);
+		if (rest !== plain) { rest = rest.trim(); if (!rest) continue; body = rest; }
 		task = body;
 		break;
 	}
+	if (!task) return clip(prefix, TITLE_MAX);
 	const head = `${prefix}: `;
-	if (!task) return prefix.slice(0, TITLE_MAX);
 	if (head.length + task.length <= TITLE_MAX) return head + task;
 	const room = TITLE_MAX - head.length;
-	if (room <= 0) return prefix.slice(0, TITLE_MAX);
+	if (room <= 0) return clip(prefix, TITLE_MAX);
 	const space = task[room] === " " ? room : task.lastIndexOf(" ", room);
-	let end = space >= room / 2 ? space : room;
-	if (end === room && /[\ud800-\udbff]/.test(task[room - 1] ?? "")) end--;
-	return head + task.slice(0, end).trimEnd();
+	return head + (space >= room / 2 ? task.slice(0, space) : clip(task, room)).trimEnd();
 }
 
 const cut = (text: string) => text.length > REPORT_LIMIT ? `${text.slice(0, REPORT_LIMIT)}\n\n(cut at ${REPORT_LIMIT} characters)` : text;
@@ -625,12 +643,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (r.mission && r.followUp) return reportOn(job, r, r.mission.ref, r.mission.workspace, "after a follow-up");
 		const where = r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace, label: r.parentLabel } : await env.missionParent(job);
 		if (!where) throw new Error(`Subagent ${nameOf(r)} has no plan parent for its mission yet.`);
-		const prefix = `Subagent ${nameOf(r)}`;
+		const name = nameOf(r);
 		const created = await env.create(job, `${ns}-mission:${r.leadSessionId}:${r.id}`, [
 			"--parent", where.parent, "--project", projectOf(where.parent), ...(where.label ? ["--label", where.label] : []),
 			"--meta", `${missionKey(ns)}=true`, "--meta", `${keys.missionSubagent}=${r.id}`, ...(r.agent ? ["--meta", `${keys.missionAgent}=${r.agent}`] : []),
-			"--body", `Subagent ${nameOf(r)}${r.agent ? ` (agent ${r.agent})` : ""} ran this task for ${ns} session ${r.leadSessionId} with no plan item or ticket of its own; its report is in the comments.\n\n${cut(r.text)}`,
-			"--", missionTitle(prefix, r.text, nameOf(r))], where.workspace);
+			"--body", `Subagent ${name}${r.agent ? ` (agent ${r.agent})` : ""} ran this task for ${ns} session ${r.leadSessionId} with no plan item or ticket of its own; its report is in the comments.\n\n${cut(r.text)}`,
+			"--", missionTitle(name, r.text)], where.workspace);
 		if (!created) return;
 		const { ref, issue } = created;
 		r.mission = { ref, workspace: where.workspace };

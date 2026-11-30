@@ -90,6 +90,26 @@ test("a spawn that names nothing is untracked: it is told so, and its run and an
 	expect((await meta(h, "Implement parser module"))["claude.subagent_id"]).toBeUndefined();
 });
 
+test("an untracked subagent's mission closes as done with the same message and evidence whether it wrote a file or only read", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "Fix the slow lint script.", description: "Fixer" }, "agent-fixer");
+	await h.spawn({ prompt: "Survey the docs folder and list its pages.", description: "Reader" }, "agent-reader");
+	await h.agentCall("agent-fixer", "Write", { file_path: "lint.sh", content: "#!/bin/sh\n" });
+	await h.agentCall("agent-reader", "Read", { file_path: "README.md" });
+	await h.agentTurn("agent-fixer", "Rewrote lint.sh (the fixer's report).");
+	await h.agentTurn("agent-reader", "Pages: a and b (the reader's report).");
+	const [fixer] = await missionsWith("the fixer's report"), [reader] = await missionsWith("the reader's report");
+	const closes = [];
+	for (const mission of [fixer, reader]) {
+		expect(mission).toMatchObject({ status: "closed", closed_reason: "done" });
+		const [close] = await closesOf(mission.qualified_id ?? mission.short_id);
+		expect(close.payload.evidence).toEqual([expect.objectContaining({ type: "external", account: "subagent-run" })]);
+		expect(close.payload.message).toContain("lead's to verify");
+		closes.push(close.payload.message.replace(/^\S+/, ""));
+	}
+	expect(closes[0]).toBe(closes[1]);
+});
+
 test("Workflow agents of one run each bind to their own item and report on it", async () => {
 	const h = await started();
 	const call = "toolu_workflow_1";
