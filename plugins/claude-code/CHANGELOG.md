@@ -8,7 +8,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Plans
 
-- An issue the plugin worked that is closed outside the mirror (a person, a delegate, your `kata close`) and that is still yours (its owner and teammate unchanged) ends with `todo.status` set from its close reason (the next `todo` call or end of a turn finds it; Claude Code does not clear it as your `kata close` runs).
+- An issue the plugin worked that is closed outside the mirror (a person, a delegate, your `kata close`) and that is still yours (its owner and teammate unchanged) ends with `todo.status` set from its close reason (the next `todo` call or end of a turn finds it; Claude Code does not clear it as your `kata close` runs; the ticket of an item that is no longer open is read once more and then at the next session start).
 
 #### Delegates
 

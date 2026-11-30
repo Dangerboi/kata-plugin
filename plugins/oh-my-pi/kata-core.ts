@@ -10,7 +10,7 @@ import { offendingRefs } from "./ref-guard";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
 import { assignmentText, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PROOF_MIN, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
-import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, shortIdOf } from "./refs";
+import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
 import { createPiChild } from "./pi-child";
@@ -377,7 +377,7 @@ type SessionState = {
 	learnedProjects: Set<string>;
 	// This session and the sessions it was forked from: plan tasks any of them started are this session's own. Saved in the snapshot.
 	ownSessions: string[];
-	// Tickets of the plan's items seen closed and tidied this session, so an item that is no longer open is not read again.
+	// Tickets of the plan's items that need no more reads this session: seen closed and tidied, or seen open once none of their items is open. A new item for the ticket removes it.
 	tidied: Set<string>;
 	native: NativeMemory;
 };
@@ -676,12 +676,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// A closed issue the plugin worked, tidied as the role of the job's session finds it (see Delegates.tidyClosed).
 	// The lead tidies only what is its own: an issue owned by another actor, or held by another teammate, is left as it is. A delegate
-	// tidies only the issue it was assigned; the plan's other issues and tickets are the lead's.
+	// tidies the issue it was assigned and its own plan (the plan under that issue, its children and ticket items), never the lead's plan.
 	async function tidy(job: Job, ref: string, cwd: string, issue: KataIssue): Promise<number> {
 		if (!isLeadCall(job)) {
 			const own = host.delegateStore.of(job.ctx ?? currentCtx);
 			const assigned = own?.ref ?? own?.planRef;
-			return assigned && shortIdOf(assigned) === shortIdOf(ref) ? delegates.tidyClosed(job, ref, cwd, issue, { by: "delegate" }) : issue.revision;
+			const ownPlan = !!assigned && (sameRef(assigned, ref) || (!!state.plan.parent && sameRef(assigned, state.plan.parent)));
+			return ownPlan ? delegates.tidyClosed(job, ref, cwd, issue, { by: "delegate" }) : issue.revision;
 		}
 		const teammate = teammateOf(issue);
 		if (issue.status === "closed" && ((issue.owner && issue.owner !== await actor(job, cwd, ref)) || (teammate && teammate !== ownTeammate() && !delegates.heldBy(issue.metadata)))) return issue.revision;

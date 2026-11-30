@@ -245,3 +245,16 @@ test("a delegate's core restores nothing from the saved entries of the session i
   expect(own.session.owes()).toBe(false);
   expect(a.core.session.owes()).toBe(true);
 });
+
+test("a delegate's done on an item of its own plan writes the item's final status", async () => {
+  const a = lead(); const parent = await a.plan(["Build the zeta widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the zeta widget");
+  await a.delegates.apply(a.started("zeta", "Build the zeta widget"), NO_JOB);
+  const own = a.delegate("zeta");
+  expect((await own.todo("init", { items: ["Zeta sub step"] })).isError).toBeUndefined();
+  const done = await own.todo("done", { task: "Zeta sub step", message: "Wrote the zeta sub step and verified it against the fixture.", evidence: ["test:delegates fixture"] });
+  expect(done.isError, done.content[0].text).toBeUndefined();
+  const child = (await show(ref)).children.find((c: any) => c.title === "Zeta sub step");
+  expect(child.status).toBe("closed");
+  expect(child.metadata["todo.status"]).toBe("completed");
+});

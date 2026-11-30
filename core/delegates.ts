@@ -1,6 +1,6 @@
-import { asksLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, missionCloseArgs, missionKey, OPEN, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, TITLE_MAX, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
+import { asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, missionCloseArgs, missionKey, OPEN, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, TITLE_MAX, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import type { ToolWording } from "./wording";
-import { escapeRegExp, hasRef, projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
+import { escapeRegExp, hasRef, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
 import { LIMITS } from "./limits";
@@ -312,8 +312,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const HELD = [keySubagent, ...(host.alsoHeldBy ?? [])];
 	const heldBy = (metadata: Record<string, unknown> | undefined) => HELD.some(key => !!metadata?.[key]);
 	const refOf = (r: DelegateRecord) => r.ref ?? r.planRef;
-	// Two refs of one issue: a bare short id (a shell `kata close`) matches the qualified ref of a record.
-	const sameRef = (a: string, b: string) => a.includes("#") && b.includes("#") ? a === b : shortIdOf(a) === shortIdOf(b);
 	const holdsRef = (ref: string) => unfinished().some(r => { const held = refOf(r); return !!held && sameRef(held, ref); });
 	const save = (job: Job, r: DelegateRecord) => { env.store.put(r); env.persist(job); };
 	const unfinished = () => env.store.records().filter(r => !FINAL.has(r.state));
@@ -770,8 +768,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			else r = fresh(event);
 			save(job, r);
 		}
-		// Each run is told afresh: a follow-up or rejoin that adds the phrase, or drops it, changes how its exit is handed back.
-		if (leavesOpen(event) !== !!r.leaveOpen) { r.leaveOpen = leavesOpen(event) || undefined; save(job, r); }
+		// A run that says the phrase sets the flag, and one that negates it clears it; a text without the phrase (a follow-up that only asks for more) leaves the flag as it was.
+		const told = leavesOpen(event) ? true : refusesLeaveOpen(event.text) || refusesLeaveOpen(event.context ?? "") ? undefined : r.leaveOpen;
+		if (told !== r.leaveOpen) { r.leaveOpen = told; save(job, r); }
 		if (undecided(r)) await assign(job, r);
 	}
 

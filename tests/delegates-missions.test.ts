@@ -178,7 +178,7 @@ test("a delegate told to leave its issue open by the context its batch shares ha
   expect(await raised(ref)).toEqual({ flagged: false, labeled: false, requests: 0 });
 });
 
-for (const [index, [name, text]] of [["do not", "Do not leave the Kata issue open; close it once it is verified."], ["don't", "Don't leave the Kata issue open."], ["never", "Never leave the Kata issue open."], ["must not, emphasised", "You must **not** ever leave the Kata issue open."], ["don't ever", "Please don't ever leave the Kata issue open."]].entries()) test(`a delegate whose text says ${name} leave the issue open gets the full hand back`, async () => {
+for (const [index, [name, text]] of [["do not", "Do not leave the Kata issue open; close it once it is verified."], ["don't", "Don't leave the Kata issue open."], ["never", "Never leave the Kata issue open."], ["must not, emphasised", "You must **not** ever leave the Kata issue open."], ["should not", "You should not leave the Kata issue open."], ["cannot", "You cannot leave the Kata issue open."], ["don't ever", "Please don't ever leave the Kata issue open."]].entries()) test(`a delegate whose text says ${name} leave the issue open gets the full hand back`, async () => {
   const a = lead(); const parent = await a.plan([`Build the upsilon ${index} gadget`, "Lead step"]);
   const ref = await refOf(parent, `Build the upsilon ${index} gadget`);
   await exitsOpen(a, `upsilon${index}`, `Build the upsilon ${index} gadget. ${text}`);
@@ -194,21 +194,29 @@ test("a delegate told to leave its issue open that failed gets the full hand bac
   expect(await requestsFor(ref)).toBeGreaterThan(0);
 });
 
-test("a negation in an earlier sentence does not stop the phrase", async () => {
-  const a = lead(); const parent = await a.plan(["Build the rho2 gadget", "Lead step"]);
-  const ref = await refOf(parent, "Build the rho2 gadget");
-  await exitsOpen(a, "rho2", "Build the rho2 gadget. Do not touch the parser. Leave the Kata issue open.");
+for (const [index, text] of ["Do not touch the parser. Leave the Kata issue open.", "Do not merge it, leave the Kata issue open.", "Never mind the tests, leave the Kata issue open.", "Don't forget to leave the Kata issue open.", "Do not\nleave the Kata issue open."].entries()) test(`a text with a negation that is not right before the phrase still asks to leave the issue open (${index})`, async () => {
+  const a = lead(); const parent = await a.plan([`Build the rho${index} gadget`, "Lead step"]);
+  const ref = await refOf(parent, `Build the rho${index} gadget`);
+  await exitsOpen(a, `rho${index}`, `Build the rho${index} gadget. ${text}`);
   expect(await raised(ref)).toEqual({ flagged: false, labeled: false, requests: 0 });
 });
 
-test("a follow-up that adds the phrase is saved on the delegate's record", async () => {
+test("a follow-up sets the flag when it says the phrase, keeps it when it does not, and clears it when it negates the phrase", async () => {
   const a = lead(); await a.plan(["Build the kappa gadget", "Lead step"]);
-  await a.delegates.apply(a.started("kappa", "Build the kappa gadget"), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "kappa" }, NO_JOB);
-  await a.delegates.apply({ type: "exited", id: "kappa", outcome: "completed" }, NO_JOB);
-  await a.delegates.apply(a.started("kappa", "Keep going on the kappa gadget. Leave the Kata issue open."), NO_JOB);
-  await a.delegates.apply({ type: "ranTool", id: "kappa" }, NO_JOB);
-  expect(savedDelegates(a.entries)).toMatchObject([{ id: "kappa", leaveOpen: true }]);
+  const flag = () => savedDelegates(a.entries)?.[0]?.leaveOpen;
+  const run = async (text: string) => {
+    await a.delegates.apply(a.started("kappa", text), NO_JOB);
+    await a.delegates.apply({ type: "ranTool", id: "kappa" }, NO_JOB);
+    await a.delegates.apply({ type: "exited", id: "kappa", outcome: "completed" }, NO_JOB);
+  };
+  await run("Build the kappa gadget");
+  expect(flag()).toBeUndefined();
+  await run("Keep going on the kappa gadget. Leave the Kata issue open.");
+  expect(flag()).toBe(true);
+  await run("One more pass, please.");
+  expect(flag()).toBe(true);
+  await run("Now do not leave the Kata issue open.");
+  expect(flag()).toBeUndefined();
 });
 
 test("a lead resumed before a quiet settle finished still hands the delegate back quietly", async () => {

@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
-- An issue the plugin worked that is closed outside the mirror (a person, a delegate, your `kata close`) and that is still yours (its owner and teammate unchanged) ends with `todo.status` set from its close reason (the next `todowrite` call or end of a turn finds it; OpenCode does not see your `kata close` as it runs).
+- An issue the plugin worked that is closed outside the mirror (a person, a delegate, your `kata close`) and that is still yours (its owner and teammate unchanged) ends with `todo.status` set from its close reason (the next `todowrite` call or end of a turn finds it; OpenCode does not see your `kata close` as it runs; the ticket of an item that is no longer open is read once more and then at the next session start).
 
 #### Delegates
 
