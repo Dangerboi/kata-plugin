@@ -6,17 +6,22 @@ export const isShellTool = (tool: string) => /^(bash|shell)$/i.test(tool);
 export type ShellWord = { value: string; start: number; end: number };
 export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 export const assignedName = (word: string) => word.slice(0, word.indexOf("=")).replace(/\+$/, "");
-type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean; fresh?: boolean; redirects?: boolean };
-const FD = /^(\d+|\{[A-Za-z_]\w*\})$/;
-const REDIRECT = /^(\d+|\{[A-Za-z_]\w*\})?[<>][<>|&]*$/;
+type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean; fresh?: boolean; holdsRedirection?: boolean };
+// The fd a redirection starts with: digits, or a `{name}` the shell fills in.
+const FD_TEXT = String.raw`\d+|\{[A-Za-z_]\w*\}`;
+const FD = new RegExp(`^(?:${FD_TEXT})$`);
+const REDIRECT = new RegExp(`^(?:${FD_TEXT})?[<>][<>|&]*$`);
 const ANSI_ESCAPES: Record<string, string> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
-// The text of the `$'…'` escape at `at` (a backslash) and where it ends; an unknown escape keeps its backslash, as the shell does.
+// The text of the `$'…'` escape at `at` (a backslash) and where it ends; an unknown or out-of-range escape keeps its backslash, as the
+// shell does, and a NUL (`\0`, `\x00`, `\c@`) is returned as "\0" for the caller to cut the string at. Escapes written as UTF-16 halves
+// (`\uD83D\uDE00`) join into one character here, where the shell writes each half as its own bytes.
 function ansiEscape(text: string, at: number): [string, number] {
 	const next = text[at + 1] ?? "";
 	if (next in ANSI_ESCAPES) return [ANSI_ESCAPES[next], at + 2];
+	if (next === "c" && at + 2 < text.length) { const code = text.charCodeAt(at + 2); return [String.fromCharCode(code === 63 ? 127 : code & 0x1f), at + 3]; }
 	const coded = (pattern: RegExp) => pattern.exec(text.slice(at + 1, at + 10));
 	const hex = next === "x" ? coded(/^x([0-9a-fA-F]{1,2})/) : next === "u" ? coded(/^u([0-9a-fA-F]{1,4})/) : next === "U" ? coded(/^U([0-9a-fA-F]{1,8})/) : null;
-	if (hex) { const code = parseInt(hex[1], 16); return [code <= 0x10ffff ? String.fromCodePoint(code) : hex[0], at + 1 + hex[0].length]; }
+	if (hex) { const code = parseInt(hex[1], 16); return code <= 0x10ffff ? [String.fromCodePoint(code), at + 1 + hex[0].length] : ["\\" + next, at + 2]; }
 	const octal = coded(/^[0-7]{1,3}/);
 	if (octal) return [String.fromCharCode(parseInt(octal[0], 8) & 0xff), at + 1 + octal[0].length];
 	return ["\\" + next, at + 2];
@@ -95,7 +100,7 @@ const addBody = (segment: Segment, body: string) => { if (segment.bodies === NO_
 const NO_WORDS: ShellWord[] = [];
 const addWord = (segment: Segment, word: ShellWord) => { if (segment.words === NO_WORDS) segment.words = []; segment.words.push(word); };
 // Splits a command at `;`, `&`, `|`, parentheses and newlines. A segment's words leave out redirections and their targets (a segment
-// holding only a redirection has none, and is `redirects`). Quoted arguments are data, except a substitution inside double
+// with one is `holdsRedirection`, also when it holds nothing else). Quoted arguments are data, except a substitution inside double
 // quotes, and so are heredoc bodies (a body belongs to the command whose line holds its `<<`); this lexer never infers whether a
 // test/commit command proves completion. A substitution (`$( )`, backticks, `$(( ))`), quoted or not, stays inside the word it
 // sits in, which continues after it; its commands are segments at depth + 1, listed after the segment of that word. A segment
@@ -175,6 +180,8 @@ export function commandSegments(command: string): Segment[] {
 	const resumeInQuote = new Set<ShellWord>();
 	// A segment's words leave out redirections; the word after a bare redirection operator is its target and is left out too.
 	let awaitingTarget: Segment | undefined, processAt = -1;
+	// The `${` depth a word was left in when a substitution cut it, for the rest of the word.
+	const braces = new Map<ShellWord, number>();
 	const pendingHereStrings = new Set<ShellWord>();
 	const readWord = () => {
 		const arith = arithmetic.at(-1);
@@ -182,18 +189,18 @@ export function commandSegments(command: string): Segment[] {
 		joinable = undefined;
 		const start = resumed?.start ?? i;
 		const live = !arith || !!arith.substAt;
-		let value = resumed?.value ?? "", quote = resumed && resumeInQuote.delete(resumed) ? '"' : "", redirectAt = -1, dollarAt = -1, ansi = false, stopped = false, redirection = false, quoted = false, brace = 0;
+		let value = resumed?.value ?? "", quote = resumed && resumeInQuote.delete(resumed) ? '"' : "", redirectAt = -1, dollarAt = -1, ansi = false, stopped = false, redirection = false, quoted = false, brace = resumed ? braces.get(resumed) ?? 0 : 0;
 		while (i < command.length) {
 			const char = command[i];
 			if (quote !== "'" && continued(i)) { i += 2; continue; }
 			if (!quote && (char === "&" || char === "|") && redirectAt === i - 1) { value += char; i++; continue; }
-			if (!quote && (/[\s()`]/.test(char) || (char === "<" && command[i + 1] === "<" && (!arith || arith.substAt)) || (";&|".includes(char) && (!arith || arith.substAt)))) break;
+			if (!quote && (/[\s()`]/.test(char) || (char === "<" && command[i + 1] === "<" && live) || (";&|".includes(char) && live))) break;
 			if (char === "\\" && (quote !== "'" || ansi)) {
-				if (ansi) { const [text, next] = ansiEscape(command, i); value += text; i = next; } else { value += command[i + 1] || ""; i += 2; }
+				if (ansi) { const [text, next] = ansiEscape(command, i); i = next; if (text === "\0") { while (i < command.length && command[i] !== "'") i += command[i] === "\\" ? 2 : 1; } else value += text; } else { value += command[i + 1] || ""; i += 2; }
 				continue;
 			}
 			if (char === quote) { quote = ""; ansi = false; i++; continue; }
-			if (!quote && (char === "'" || char === '"')) { quote = char; quoted = true; ansi = char === "'" && dollarAt >= 0 && dollarAt === i - 1; if (ansi) value = value.slice(0, -1); i++; continue; }
+			if (!quote && (char === "'" || char === '"')) { quote = char; quoted = true; const expanded = dollarAt >= 0 && dollarAt === i - 1; ansi = char === "'" && expanded; if (expanded) value = value.slice(0, -1); i++; continue; }
 			if (!quote && char === "$" && command[i + 1] === "{") { brace++; value += "${"; i += 2; dollarAt = -1; continue; }
 			if (!quote && char === "$") {
 				if (command[i + 1] === "$" && command[i + 2] !== "(") { value += "$$"; i += 2; dollarAt = -1; continue; }
@@ -225,19 +232,21 @@ export function commandSegments(command: string): Segment[] {
 		}
 		if (resumed) { resumed.value = value; resumed.end = i; lastWord = resumed; }
 		else if (redirection || (live && value !== "" && command[i] === "<" && command[i + 1] === "<" && FD.test(command.slice(start, i)))) {
-			// A redirection operator, with its leading fd; a lone `<(…)` is an argument, and one right after an operator is that operator's target.
+			// A redirection operator, with its leading fd. A `<(…)` that starts a word is an argument, as is one after an fd (`2>(cmd)`);
+			// right after an operator it is that operator's target, and written after the target's text (`>log<(x)`) it is part of it.
 			lastWord = { value, start, end: i };
-			const target = awaitingTarget === cur, process = command[i] === "(" && /[<>]$/.test(value);
-			if (process) processAt = i;
-			if (process && !target) { caseWord(value); addWord(cur, lastWord); }
+			const waiting = awaitingTarget === cur, substituting = command[i] === "(" && /[<>]$/.test(value);
+			if (substituting) processAt = i;
+			if (substituting && !waiting && REDIRECT.test(value)) { caseWord(value); addWord(cur, lastWord); }
 			else {
-				cur.redirects = true;
-				if (target && process) awaitingTarget = undefined;
-				else if (!process && command[i] !== "`" && REDIRECT.test(value)) awaitingTarget = cur;
+				cur.holdsRedirection = true;
+				if (substituting) awaitingTarget = undefined;
+				else if (command[i] !== "`" && REDIRECT.test(value)) awaitingTarget = cur;
 			}
 		} else if (awaitingTarget === cur) { awaitingTarget = undefined; lastWord = { value, start, end: i }; }
 		else { caseWord(value); lastWord = { value, start, end: i }; addWord(cur, lastWord); }
 		if (stopped) resumeInQuote.add(lastWord);
+		if (brace) braces.set(lastWord!, brace); else if (resumed) braces.delete(resumed);
 	};
 	while (i < command.length) {
 		if (joinable && joinable.end !== i) joinable = undefined;
@@ -266,7 +275,7 @@ export function commandSegments(command: string): Segment[] {
 		if (continued(i)) { i += 2; continue; }
 		if (/\s/.test(command[i])) {
 			// A newline ends the command it follows, also after a closing parenthesis (a subshell as the last word).
-			if (command[i] === "\n" && (cur.words.length || cur.redirects || lastSplit === ")")) split("\n");
+			if (command[i] === "\n" && (cur.words.length || cur.holdsRedirection || lastSplit === ")")) split("\n");
 			i++; continue;
 		}
 		if (command[i] === "#" && joinable?.end !== i) { const end = command.indexOf("\n", i); if (end < 0) break; i = end; continue; }
@@ -330,8 +339,8 @@ export function commandSegments(command: string): Segment[] {
 			}
 			split(operator); i += operator.length; continue;
 		}
-		if ((!arith || arith.substAt) && command.slice(i, i + 3) === "<<<") { cur.unsafe = true; i += 3; hereString = true; continue; }
-		if ((!arith || arith.substAt) && command.slice(i, i + 2) === "<<") { wantDash = command[i + 2] === "-"; i += wantDash ? 3 : 2; wantDelimiter = true; continue; }
+		if ((!arith || arith.substAt) && command.slice(i, i + 3) === "<<<") { cur.unsafe = true; cur.holdsRedirection = true; i += 3; hereString = true; continue; }
+		if ((!arith || arith.substAt) && command.slice(i, i + 2) === "<<") { cur.holdsRedirection = true; wantDash = command[i + 2] === "-"; i += wantDash ? 3 : 2; wantDelimiter = true; continue; }
 		readWord();
 	}
 	return segments;

@@ -211,3 +211,10 @@ test('a .git directory is measured from the deepest workspace root holding the f
  await core.tools.refGuard(h.ctx, { tool: 'bash', input: { command: 'kata comment q7x2' } });
  expect(await core.tools.refGuard(h.ctx, { tool: 'write', input: { path: path.join(deep, 'src/x.md'), content: 'see q7x2' } })).toContain('q7x2');
 });
+
+test('a commit message is checked past a redirection and a dollar-dollar word', async () => {
+ const h = setup(); await h.call('kata comment q7x2');
+ expect(await h.call(String.raw`echo $$'\' && git commit -m 'fix q7x2'`)).toContain('q7x2');
+ expect(await h.call("git commit >log -m 'fix q7x2'")).toContain('q7x2');
+ expect(await h.call("git commit >`echo l` -m 'fix q7x2'")).toContain('q7x2');
+});

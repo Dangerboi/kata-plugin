@@ -368,11 +368,41 @@ test("a redirection target in backticks or a process substitution does not take 
   expect(commandSegments("git commit >`echo l` -m 'fix kata#abcd'")[0].words.map(word => word.value)).toEqual(["git", "commit", "-m", "fix kata#abcd"]);
 });
 
+test("a redirection before the command name leaves the call readable and its rewrite intact", () => {
+  expect(shell.call(">log kata claim abcd", "/base").calls.map(c => [c.kind, c.target])).toEqual([["claim", "abcd"]]);
+  expect(shell.delegate(">log kata claim abcd", "tm-1")).toBe(">log kata --teammate 'tm-1' claim abcd");
+  expect(() => shell.delegate("2>/dev/null kata --as bob comment abcd --body hi", "tm-1")).toThrow("--as is not permitted");
+});
+
+test("an expansion-quoted word cannot hide --as", () => {
+  for (const flag of [String.raw`$"--as"`, String.raw`$'--as'`, String.raw`$'--\x61s'`]) {
+    expect(() => shell.delegate(`kata ${flag} bob comment abcd --body hi`, "tm-1"), flag).toThrow("--as is not permitted");
+  }
+});
+
+test("a process substitution is a redirection's target only right after the operator", () => {
+  const read = (command: string) => shell.call(command, "/base").calls.map(c => [c.kind, c.target]);
+  expect(read("kata claim >log<(x) abcd")).toEqual([["claim", "abcd"]]);
+  expect(read("kata claim 2>(cat) abcd")).toEqual([["claim", "2>(cat)"]]);
+});
+
+test("$'…' escapes follow the shell for unknown, out-of-range and control escapes", () => {
+  expect(wordsOf(String.raw`echo $'\U110000'`)).toEqual(["echo", "\\U110000"]);
+  expect(wordsOf(String.raw`echo $'\cA'`)).toEqual(["echo", "\x01"]);
+  expect(wordsOf(String.raw`echo $'a\0b c' d`)).toEqual(["echo", "a", "d"]);
+});
+
+test("a ${…} word keeps its brace depth across a substitution", () => {
+  expect(commandSegments("kata claim ${x:-$(a)>b} abcd")[0].words.map(word => word.value)).toEqual(["kata", "claim", "${x:-$(a)>b}", "abcd"]);
+});
+
 test("a segment holding only a redirection still ends a Kata call's proof", () => {
   const proven = (command: string) => shell.call(command, "/base").calls[0].proven;
   expect(proven("kata claim abcd; >log")).toBe(false);
   expect(proven("kata claim abcd\n>log")).toBe(false);
   expect(proven("kata claim abcd && >log")).toBe(true);
+  expect(proven("kata claim abcd; <<<x")).toBe(false);
+  expect(proven("kata claim abcd; <<EOF\nx\nEOF")).toBe(false);
 });
 
 test("$'…' words decode their escapes", () => {

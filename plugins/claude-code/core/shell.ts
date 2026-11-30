@@ -77,7 +77,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		for (let index = segments.length - 1; index >= 0; index--) {
 			const part = segments[index];
 			if (part.depth > 0) continue;
-			if (next === undefined && !part.words.length && !part.redirects && ["", ";", "\n"].includes(part.end)) continue;
+			if (next === undefined && !part.words.length && !part.holdsRedirection && ["", ";", "\n"].includes(part.end)) continue;
 			next = part.end === "(" ? next ?? true : next === undefined ? ["", ";", "\n"].includes(part.end) : part.end === "&&" && next;
 			suffix[index] = next;
 		}

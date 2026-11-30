@@ -9,12 +9,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Plans
 
 - The shell reader reads `$$'…'` as the process id followed by an ordinary quote, so a claim, a delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
-- The shell reader leaves redirections (`>log`, `2>/dev/null`, `> log`) and their targets out of a `kata` or `git` call's words wherever they sit, so a claim, a delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
-- The shell reader decodes the escapes of `$'…'` words (`\n`, `\t`, `\xHH`, octal, `\u`), reads `<(…)` after a redirection as its target, and keeps `{fd}>file`, `0<<<word` and `''>log` as redirections and arguments, so `cd`, a claim, a delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check read what the shell runs. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
+- The shell reader leaves redirections (`>log`, `2>/dev/null`, `> log`, `{fd}>file`, `0<<<word`, `< <(cmd)`) and their targets out of a `kata` or `git` call's arguments wherever they sit, and keeps an empty argument written next to one (`''>log`), so a claim, a delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
+- The shell reader reads `$'…'` and `$"…"` words as the text the shell makes of them (`\n`, `\t`, `\xHH`), so a `cd` into such a folder, a delegate's `--as` refusal and the ref guard's `git commit` message check act on what the command runs.
 
 #### Repository content
 
-- The ref guard lets writes and edits inside a `.git/` directory through, a nested repository's included, since git never commits anything there.
+- The ref guard lets writes and edits inside a `.git/` directory below the workspace root through, a nested repository's included, since git never commits anything there.
 
 ## [4.0.0] - 2026-11-29
 
