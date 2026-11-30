@@ -854,8 +854,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	// The newest closed automatic parent of a session made after `since`: one the session made after it started on a closed one.
-	async function closedParentOf(job: Job, id: string, cwd: string, since: string): Promise<Binding | undefined> {
-		const found = (await sessionParentsAt(job, id, cwd, "closed")).find(issue => issue.created_at > since);
+	async function closedParentOf(job: Job, id: string, cwd: string, since: number): Promise<Binding | undefined> {
+		const found = (await sessionParentsAt(job, id, cwd, "closed")).find(issue => Date.parse(issue.created_at) > since);
 		if (found) return { parent: found.qualified_id, workspace: found.metadata[keys.workspace], sessionId: id, auto: true, label: candidate(cwd).label };
 	}
 
@@ -947,8 +947,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					state.endedParent = qualified;
 					settlement.dropAutoParent(qualified);
 					if (parentOwner && await probe(job, ctx.cwd)) {
-						// The session's own parent made since, open or closed (a running session reopens it for its next plan task), is bound; a fork looks under its source's id.
-						const own = await automaticParentOf(job, parentOwner, ctx.cwd) ?? await closedParentOf(job, parentOwner, ctx.cwd, issue.created_at);
+						// The session's own open parent made since is bound; a fork looks under its own id, then its source's. A rebind or an in-process fork also binds
+						// a closed one made since, which its next plan task reopens as in a running session; a new start never binds a closed parent.
+						const owners = [...new Set([id, parentOwner].filter((x): x is string => !!x))];
+						let own: Binding | undefined;
+						for (const who of owners) own ??= await automaticParentOf(job, who, ctx.cwd);
+						if (!isNew || source) for (const who of owners) own ??= await closedParentOf(job, who, ctx.cwd, Date.parse(issue.created_at));
 						if (own) { setParent(own); await load(job, own.workspace); }
 					}
 					markPlanRead();

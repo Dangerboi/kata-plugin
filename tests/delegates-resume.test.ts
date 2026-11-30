@@ -377,3 +377,30 @@ test("a /tree to before the resume reopens the closed parent the session made si
   const view = (await b.core.todo.apply(forkCtx, "view", {}, NO_JOB)).content[0].text as string;
   expect(view).toContain("After the tree move");
 });
+
+test("a resume from a branch point whose stored parent is the first one, with a closed second parent since, starts a new parent and does not reopen the second", async () => {
+  const { a, old } = await closedLead();
+  const before = a.entries.length;
+  const b = await resume(a);
+  await b.scout("omega-scout", "tests only.");
+  const [second] = (await sessionParents("omp", a.id, true)).filter((p: any) => p.qualified_id !== old);
+  const cut = await resume(b, { entries: b.entries.slice(0, before) });
+  const parent = await cut.plan(["After resuming from the earlier point"]);
+  expect(parent).not.toBe(old);
+  expect(parent).not.toBe(second.qualified_id);
+  expect(await reopenings(second.qualified_id)).toBe(0);
+});
+
+test("a fork that made its own parent keeps it after a /tree to the fork point", async () => {
+  const { a } = await closedLead();
+  const b = await resume(a);
+  const forkId = `${a.id}-fork-own`;
+  const at = b.entries.length;
+  const forkCtx = { ...b.ctx, sessionManager: { getSessionId: () => forkId, getBranch: () => b.entries, getHeader: () => ({ parentSession: a.id }) } };
+  await b.core.session.start(forkCtx);
+  const own = planParent(await b.core.todo.apply(forkCtx, "init", { items: ["Fork's own work"] }, NO_JOB));
+  const back = { ...forkCtx, sessionManager: { ...forkCtx.sessionManager, getBranch: () => b.entries.slice(0, at) } };
+  await b.core.session.start(back);
+  expect((await b.core.todo.apply(back, "view", {}, NO_JOB)).content[0].text).toContain("Fork's own work");
+  expect(own).toBeTruthy();
+});
