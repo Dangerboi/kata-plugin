@@ -282,3 +282,14 @@ test("a spawn that delegates a ticket does not reopen a closed automatic parent"
   expect((await show(old)).issue.status).toBe("closed");
   expect(await reopenings(old)).toBe(before);
 });
+
+test("a rebind after a resume on a closed automatic parent (/tree) does not bring the closed parent back", async () => {
+  const { a, old } = await closedLead();
+  const b = await resume(a);
+  await b.core.session.start(b.ctx);
+  const parent = await b.plan(["After the tree move"]);
+  expect(parent).not.toBe(old);
+  expect((await show(parent)).issue.status).toBe("open");
+  expect(await reopenings(old)).toBe(0);
+  expect((await show(old)).issue.status).toBe("closed");
+});

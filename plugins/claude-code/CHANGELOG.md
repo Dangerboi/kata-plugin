@@ -11,8 +11,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - An `append` or `init` made only of ticket items no longer reopens the plan's closed automatic parent.
   - The parent's audit no longer closes it again right after.
   - An item that creates a plan task still reopens it.
-- A session that starts on a closed automatic parent (a resume, a restart or a reload) no longer puts new work under it.
-  - The next plan task or mission starts a new automatic parent, and the closed one stays closed as you left it.
+- A session that starts on a closed automatic parent (a `/resume` or `claude --resume`) no longer puts new work under it.
+  - The next plan task, mission or spawn starts a new automatic parent, and the closed one stays closed as you left it.
   - `append` starts the new parent as `init` does, where it used to say there is no plan yet.
   - A fork still shares its source's parent, and a plan task in it reopens the parent.
 
