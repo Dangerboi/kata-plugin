@@ -53,7 +53,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const leadSession = () => seen && main(seen) ? sessionId(seen) : undefined;
 	bus.joinBus(debug);
 	const store = recordStore(
-		() => bus.records.of(leadSession()),
+		lead => bus.records.of(lead ?? leadSession()),
 		ctx => {
 			const key = sessionKeyOf(ctx);
 			const record = key ? bus.records.at(key) : undefined;

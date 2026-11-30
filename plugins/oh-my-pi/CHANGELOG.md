@@ -27,6 +27,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - A heading with content (`# Fix the crash`) gives its text; a list marker and emphasis that wraps the whole line are dropped, and the text after pointers that end a sentence or clause is the title.
   - A long title is cut on a word boundary when one is near the limit.
 
+#### Inbox and attention
+
+- A ticket the lead claimed mid-session is left as it is when the session ends or switches after someone else took it. Thanks to @salmonumbrella ([#127](https://github.com/Dangerboi/kata-plugin/issues/127)).
+  - Another actor, another teammate of the same actor, or no owner at all counts as someone else.
+  - A ticket the lead still owns, or handed to one of its own delegates, still becomes `needs-human`.
+
 #### Repository content
 
 - The ref guard lets writes and edits inside a `.git/` directory below the folder the session works in through, a nested repository's included, since git never commits anything there.

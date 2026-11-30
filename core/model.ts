@@ -47,6 +47,11 @@ export function teammateOf(issue: { metadata?: Record<string, unknown> }): strin
 	const teammate = issue.metadata?.teammate;
 	return typeof teammate === "string" ? teammate : "";
 }
+// Whether an issue is still the one an end was guarded against: its owner is the guard's and its teammate is one of the guard's. One rule for the awaited end and the
+// detached script, which embeds its source and `teammateOf`'s: it uses nothing else.
+export function ownedBy(issue: { owner?: string; metadata?: Record<string, unknown> }, guard: { owner: string; teammates: readonly string[] }): boolean {
+	return (issue.owner ?? "") === guard.owner && guard.teammates.includes(teammateOf(issue));
+}
 // Who an ownership check runs for. `teammate` absent: the session's own. `takeover`: the caller takes a plan task over from the
 // session holding it. `ticket`: the issue is a ticket item's ticket, which keeps the actor and teammate rule alone.
 export type Who = { teammate?: string; delegate?: boolean; takeover?: boolean; ticket?: boolean };
@@ -65,7 +70,7 @@ export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: Ka
 
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
-// The Kata metadata keys the plugin reads and writes on plan tasks, delegates and parents (`teammateOf` above keeps its own literal: a detached end embeds its source).
+// The Kata metadata keys the plugin reads and writes on plan tasks, delegates and parents (`teammateOf` above spells the key `teammate` itself: a detached end embeds its source, with `ownedBy`'s).
 export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", teammate: "teammate" } as const;
 // The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
 export const NEEDS_REVIEW = "needs-review";
