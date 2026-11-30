@@ -4,6 +4,13 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- An untracked subagent's mission issue is titled from the first line of its task that is not a markdown heading or a path or brief pointer (`Brief: /tmp/x.md`), and a long title is cut on a word boundary.
+- A mission closes as done when the subagent wrote, edited or committed files (`<namespace>.mission_changed` marks it), and as `audit-no-change` only when it made none of those calls.
+
 ## [4.0.0] - 2026-11-29
 
 ### Added

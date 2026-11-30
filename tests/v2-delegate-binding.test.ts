@@ -234,6 +234,65 @@ test("an untracked scout's run is recorded as a closed mission with its agent an
   expect(await commentsOf(`v2test#${mission.short_id}`)).toEqual(["Report from subagent Survey:\n\nTop level: core, docs, plugins."]);
 });
 
+const missionRun = async (calls: { toolName: string; args: unknown }[]) => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement gadget"]);
+  await app.event("tool_call", { toolName: "task", toolCallId: "run", input: { tasks: [{ name: "Runner", agent: "task", task: "Look at the repository layout and report the top-level directories." }] } });
+  const sessionFile = `${scratch}/runner.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "Runner", agent: "task", status: "started", sessionFile, parentToolCallId: "run", index: 0 });
+  await app.call({ op: "view" });
+  for (const call of calls) app.emit("task:subagent:event", { id: "Runner", event: { type: "tool_execution_start", ...call } });
+  app.emit("task:subagent:event", { id: "Runner", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Done." }] } } });
+  app.emit("task:subagent:lifecycle", { id: "Runner", agent: "task", status: "completed", sessionFile });
+  await eventually(async () => (await missionOf(ref))?.status, "closed");
+  return (await show(ref)).children.find((c: any) => c.metadata["omp.mission"] === "true");
+};
+
+test("a mission whose subagent wrote or edited a file closes as done, with the change marked on it", async () => {
+  const mission = await missionRun([{ toolName: "read", args: { path: "README.md" } }, { toolName: "write", args: { path: "a.ts", content: "export {}\n" } }]);
+  expect(mission).toMatchObject({ status: "closed", closed_reason: "done", metadata: { "omp.mission_changed": "true" } });
+});
+
+test("a mission whose subagent ran git commit closes as done", async () => {
+  const committed = await missionRun([{ toolName: "bash", args: { command: "git add -A && git commit -m 'fix it'" } }]);
+  expect(committed).toMatchObject({ status: "closed", closed_reason: "done", metadata: { "omp.mission_changed": "true" } });
+});
+
+test("a mission whose subagent only read or ran other shell commands closes as audit-no-change", async () => {
+  const read = await missionRun([{ toolName: "read", args: { path: "README.md" } }, { toolName: "bash", args: { command: "git status && git log --oneline -3" } }]);
+  expect(read).toMatchObject({ status: "closed", closed_reason: "audit-no-change" });
+  expect(read.metadata["omp.mission_changed"]).toBeUndefined();
+});
+
+test("a mission is titled by the first task line that is not a heading or a path pointer, cut on a word boundary", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement gadget"]);
+  const long = `${"alpha ".repeat(30)}omega`;
+  const tasks = [
+    { name: "Head", task: "# Target\nSurvey the core modules." },
+    { name: "Brief", task: "Brief: /tmp/x.md. Checkout: /home/me/repo\n/tmp/x.md\nTrace the settle path." },
+    { name: "Plain", task: "Count the plugin hosts." },
+    { name: "Long", task: long },
+  ];
+  await app.event("tool_call", { toolName: "task", toolCallId: "batch", input: { tasks: tasks.map(t => ({ ...t, agent: "scout" })) } });
+  for (const [index, t] of tasks.entries()) {
+    const sessionFile = `${scratch}/${t.name}.jsonl`;
+    app.emit("task:subagent:lifecycle", { id: t.name, agent: "scout", status: "started", sessionFile, parentToolCallId: "batch", index });
+    await app.call({ op: "view" });
+    app.emit("task:subagent:event", { id: t.name, event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "done" }] } } });
+    app.emit("task:subagent:lifecycle", { id: t.name, agent: "scout", status: "completed", sessionFile });
+  }
+  const titles = async () => (await show(ref)).children.filter((c: any) => c.metadata?.["omp.mission"] === "true" && c.status === "closed").map((c: any) => c.title).sort();
+  await eventually(async () => (await titles()).length, 4);
+  const got = await titles();
+  expect(got).toContain("Subagent Head: Survey the core modules.");
+  expect(got).toContain("Subagent Brief: Trace the settle path.");
+  expect(got).toContain("Subagent Plain: Count the plugin hosts.");
+  const cutTitle = got.find((t: string) => t.startsWith("Subagent Long: "))!;
+  expect(cutTitle.length).toBeLessThanOrEqual(120);
+  expect(cutTitle.endsWith("alpha")).toBe(true);
+});
+
 test("a cancelled subagent lifecycle ends its delegate as aborted, like a cancelled job", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement widget"]);

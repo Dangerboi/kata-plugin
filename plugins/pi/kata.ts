@@ -184,7 +184,7 @@ export default async function piKata(pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (childParent() && current) void core.delegates.used(current.id, NO_JOB);
+		if (childParent() && current) void core.delegates.used(current.id, NO_JOB, { tool: event.toolName, input: event.input });
 		const refused = await core.tools.refGuard(ctx, { tool: event.toolName, input: event.input });
 		if (refused) return { block: true, reason: refused };
 		const bash = event.toolName === "bash" && typeof event.input.command === "string";

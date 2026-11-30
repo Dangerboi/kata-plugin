@@ -77,7 +77,7 @@ export function install(seam: Seam): void {
 		const role = await seam.roleOf(event.sessionID);
 		if (role.kind === "delegate") {
 			// A delegate's tool call: it did something, so its assignment is no longer rolled back at exit.
-			if (role.record) await role.lead.core.delegates.used(role.record.id, NO_JOB);
+			if (role.record) await role.lead.core.delegates.used(role.record.id, NO_JOB, { tool: event.tool, input: event.input });
 			return;
 		}
 		if (role.kind !== "lead" || event.tool !== "subagent") return;

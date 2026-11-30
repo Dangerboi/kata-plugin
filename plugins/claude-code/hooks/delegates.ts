@@ -79,8 +79,8 @@ async function abandon($: EngineInterface, rt: Runtime, id: string, ms = EVENT_M
 
 // The delegate ran a tool: the core records its first, and a use after the run ended (or while its assignment failed) retries
 // the assignment, which only this host does; the wait is bounded.
-function used($: EngineInterface, rt: Runtime, id: string) {
-	return waitFor($, rt, rt.core.delegates.retryAssignment(id, NO_JOB), EVENT_MS);
+function used($: EngineInterface, rt: Runtime, id: string, call?: { tool: string; input: unknown }) {
+	return waitFor($, rt, rt.core.delegates.retryAssignment(id, NO_JOB, call), EVENT_MS);
 }
 
 export const onSpawn: Hook<"agent.spawn"> = async ($, e, next) => {
@@ -203,7 +203,7 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	let found: Found | undefined;
 	try {
 		found = await find($, e.agentId);
-		if (found?.record) await used($, found.rt, found.record.id);
+		if (found?.record) await used($, found.rt, found.record.id, { tool: e.tool, input: e });
 	} catch (error) {
 		runtime()?.debug(error);
 	}

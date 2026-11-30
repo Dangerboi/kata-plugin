@@ -4,6 +4,13 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- An untracked `Agent` subagent's mission issue is titled from the first line of its task that is not a markdown heading or a path or brief pointer (`Brief: /tmp/x.md`), and a long title is cut on a word boundary.
+- A mission closes as done when the `Agent` subagent wrote, edited or committed files (`<namespace>.mission_changed` marks it), and as `audit-no-change` only when it made none of those calls.
+
 ## [1.3.0] - 2026-11-29
 
 ### Added

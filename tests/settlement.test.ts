@@ -22,7 +22,7 @@ async function create(title: string, options: { parent?: string; auto?: boolean;
   return ref;
 }
 const closeDone = (ref: string) => kata(["close", ref, "--done", "--message", message, "--evidence", EVIDENCE[0]]);
-const closeMission = (ref: string) => kata(missionCloseArgs(ref));
+const closeMission = (ref: string) => kata(missionCloseArgs(ref, false));
 const closeWontfix = (ref: string) => kata(["close", ref, "--wontfix", "--message", `${message} The task was intentionally retired without asserting completion.`]);
 const labels = async (ref: string) => (await show(ref)).labels.map((l: any) => l.label);
 const throttled = () => new KataError("sibling-close throttle", { exit: 1, code: "sibling_throttle" });

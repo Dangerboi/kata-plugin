@@ -1,6 +1,6 @@
 // Generated from core/settlement.ts; edit there.
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
-import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, missionCloseArgs, reviewLabelArgs, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
+import { delegateKeys, EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, missionCloseArgs, reviewLabelArgs, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
 
@@ -163,7 +163,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				// one that lands after the delegate's own close (a pi child settling in its own process) changes nothing.
 				const open = (initial.children ?? []).filter(c => c.status !== "closed");
 				if (open.length && open.every(c => isMission(namespace, c))) {
-					for (const c of open) await kata.run(job, missionCloseArgs(qualifiedRef(c, parent)), workspace);
+					for (const c of open) await kata.run(job, missionCloseArgs(qualifiedRef(c, parent), c.metadata?.[delegateKeys(namespace).missionChanged] === "true"), workspace);
 					initial = await kata.show(job, parent, workspace);
 				}
 				const children = initial.children ?? [];

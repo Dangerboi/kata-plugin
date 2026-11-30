@@ -90,6 +90,21 @@ test("a spawn that names nothing is untracked: it is told so, and its run and an
 	expect((await meta(h, "Implement parser module"))["claude.subagent_id"]).toBeUndefined();
 });
 
+test("an untracked subagent that wrote a file closes its mission as done; one that only read closes it as audit-no-change", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "Fix the slow lint script.", description: "Fixer" }, "agent-fixer");
+	await h.spawn({ prompt: "Survey the docs folder and list its pages.", description: "Reader" }, "agent-reader");
+	await h.agentCall("agent-fixer", "Write", { file_path: "lint.sh", content: "#!/bin/sh\n" });
+	await h.agentCall("agent-reader", "Read", { file_path: "README.md" });
+	await h.agentCall("agent-reader", "Bash", { command: "git status && git log --oneline -3" });
+	await h.agentTurn("agent-fixer", "Rewrote lint.sh (the fixer's report).");
+	await h.agentTurn("agent-reader", "Pages: a and b (the reader's report).");
+	const [fixer] = await missionsWith("the fixer's report"), [reader] = await missionsWith("the reader's report");
+	expect(fixer).toMatchObject({ status: "closed", closed_reason: "done", metadata: { "claude.mission_changed": "true" } });
+	expect(reader).toMatchObject({ status: "closed", closed_reason: "audit-no-change" });
+	expect(reader.metadata["claude.mission_changed"]).toBeUndefined();
+});
+
 test("Workflow agents of one run each bind to their own item and report on it", async () => {
 	const h = await started();
 	const call = "toolu_workflow_1";

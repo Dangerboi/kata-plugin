@@ -115,10 +115,15 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 export const missionKey = (namespace: string) => `${namespace}.mission`;
 export const isMission = (namespace: string, issue: Pick<KataIssue, "metadata">) => issue.metadata?.[missionKey(namespace)] === "true";
 // The close of a mission, by its delegate's settle or, when that settle could not close it (cut off, killed, a pi child's close
-// throttled), by the automatic parent's audit. The message names the mission: with Kata's close throttle on, a close that
-// repeats a sibling's message is refused (`duplicate_message`).
-export const missionCloseArgs = (ref: string) => ["close", ref, "--audit-no-change", "--message", `${ref} records the run of a subagent that had no Kata issue of its own; its report is in the comments. The lead verifies any change the run made.`,
-	"--evidence", evidenceValue("no-change-audit", "Records a subagent run, not a verified change; any change the run made is the lead's to verify.")];
+// throttled), by the automatic parent's audit. A run that wrote, edited or committed (`changed`, kept on the mission as
+// `mission_changed`) closes as done with the lead's attestation of the run as evidence; one that only read closes as
+// audit-no-change. The message names the mission: with Kata's close throttle on, a close that repeats a sibling's message is
+// refused (`duplicate_message`).
+export const missionCloseArgs = (ref: string, changed: boolean) => changed
+	? ["close", ref, "--done", "--message", `${ref} records the run of a subagent that had no Kata issue of its own and changed files or committed; its report is in the comments. The lead verifies the change.`,
+		"--evidence", evidenceValue("external", "subagent-run")]
+	: ["close", ref, "--audit-no-change", "--message", `${ref} records the run of a subagent that had no Kata issue of its own and made no write, edit or commit; its report is in the comments.`,
+		"--evidence", evidenceValue("no-change-audit", "Records a subagent run that made no write, edit or commit call.")];
 
 // What marks a session's automatic parent, the issue the plugin makes for a plan that serves no existing one: its metadata
 // keys (the flag, the session that owns it, the workspace it was made from) and its label.
@@ -126,7 +131,7 @@ export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.a
 // The metadata a delegate's issue carries under the host's namespace: the subagent that holds it, the mission recording its run
 // and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
 export const delegateKeys = (namespace: string) => ({
-	subagent: `${namespace}.subagent_id`, missionSubagent: `${namespace}.mission_subagent_id`, missionAgent: `${namespace}.mission_agent`,
+	subagent: `${namespace}.subagent_id`, missionSubagent: `${namespace}.mission_subagent_id`, missionAgent: `${namespace}.mission_agent`, missionChanged: `${namespace}.mission_changed`,
 	status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
 });
 
