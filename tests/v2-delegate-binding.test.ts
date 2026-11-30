@@ -229,9 +229,30 @@ test("an untracked scout's run is recorded as a closed mission with its agent an
   app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "completed", sessionFile });
   await eventually(async () => (await missionOf(ref))?.status, "closed");
   const mission = (await show(ref)).children.find((c: any) => c.metadata["omp.mission"] === "true");
-  expect(mission).toMatchObject({ status: "closed", closed_reason: "audit-no-change", metadata: { "omp.mission_subagent_id": "Survey", "omp.mission_agent": "scout" } });
+  expect(mission).toMatchObject({ status: "closed", closed_reason: "done", metadata: { "omp.mission_subagent_id": "Survey", "omp.mission_agent": "scout" } });
   expect(mission.title).toBe("Subagent Survey: Survey the repository layout and report the top-level directories.");
   expect(await commentsOf(`v2test#${mission.short_id}`)).toEqual(["Report from subagent Survey:\n\nTop level: core, docs, plugins."]);
+});
+
+test("a mission is titled through missionTitle: the heading skipped, omp's allocated id filtered, the description as fallback", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement gadget"]);
+  const tasks: { name: string; task: string; description?: string; id?: string }[] = [
+    { name: "Head", task: "# Target\nSurvey the core modules." },
+    { name: "R9Fix", task: "## Items", id: "R9Fix-2" },
+    { name: "Described", task: "## Items", description: "Audit the mirror" },
+  ];
+  await app.event("tool_call", { toolName: "task", toolCallId: "batch", input: { tasks: tasks.map(t => ({ name: t.name, task: t.task, agent: "scout" })) } });
+  for (const [index, t] of tasks.entries()) {
+    const id = t.id ?? t.name, sessionFile = `${scratch}/${id}.jsonl`;
+    app.emit("task:subagent:lifecycle", { id, agent: "scout", status: "started", sessionFile, parentToolCallId: "batch", index, ...(t.description ? { description: t.description } : {}) });
+    await app.call({ op: "view" });
+    app.emit("task:subagent:event", { id, event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "done" }] } } });
+    app.emit("task:subagent:lifecycle", { id, agent: "scout", status: "completed", sessionFile });
+  }
+  const titles = async () => (await show(ref)).children.filter((c: any) => c.metadata?.["omp.mission"] === "true" && c.status === "closed").map((c: any) => c.title).sort();
+  await eventually(async () => (await titles()).length, tasks.length);
+  expect(await titles()).toEqual(["Subagent Described: Audit the mirror", "Subagent Head: Survey the core modules.", "Subagent R9Fix-2"]);
 });
 
 test("a cancelled subagent lifecycle ends its delegate as aborted, like a cancelled job", async () => {

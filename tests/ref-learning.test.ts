@@ -182,3 +182,52 @@ test('a qualified claim from a folder the text does not show stays in the status
  await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd "$REPO" && kata claim demo#c7x2' }, isError: false } as any);
  expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2']);
 });
+
+test('a write inside a .git directory is not repository content', async () => {
+ const h = setup(); mkdirSync(path.join(h.cwd, '.git')); mkdirSync(path.join(h.cwd, 'src')); mkdirSync(path.join(h.cwd, 'sub/.git'), { recursive: true });
+ await h.call('kata comment q7x2');
+ const write = (file: string) => h.core.tools.refGuard(h.ctx, { tool: 'write', input: { path: path.join(h.cwd, file), content: 'see q7x2' } });
+ expect(await write('.git/x.md')).toBeUndefined();
+ expect(await write('sub/.git/x.md')).toBeUndefined();
+ expect(await write('src/x.md')).toContain('q7x2');
+ expect(await h.core.tools.refGuard(h.ctx, { tool: 'edit', input: { path: path.join(h.cwd, '.git/x.md'), oldText: 'a', newText: 'see q7x2' } })).toBeUndefined();
+});
+
+test('a git message is refused when its command runs inside a .git directory', async () => {
+ const h = setup(); mkdirSync(path.join(h.cwd, '.git'));
+ await h.call('kata comment q7x2');
+ expect(await h.call('git -C .git tag -a v1 -m "fixes q7x2"')).toContain('q7x2');
+ expect(await h.call('cd .git && git commit -m "q7x2"')).toContain('q7x2');
+});
+
+test('a git message written as an ANSI-C string is checked by its decoded text', async () => {
+ const h = setup(); await h.call('kata comment q7x2');
+ expect(await h.call(String.raw`git commit -m $'Subject\n\nq7x2'`)).toContain('q7x2');
+});
+
+test('a .git directory is measured from the deepest workspace root holding the file', async () => {
+ const h = setup(), deep = path.join(h.cwd, '.git', 'work'); mkdirSync(path.join(deep, 'src'), { recursive: true });
+ const core = createKataCore({ platform: { ...nodePlatform, cwd: () => deep }, isMain: () => true, appendEntry() {}, delegateStore: memoryDelegateStore(), exec: async () => ({ code: 1, stdout: '', stderr: 'offline' }) }, { namespace: 'test', executable: 'kata', executableVars: [] });
+ await core.tools.refGuard(h.ctx, { tool: 'bash', input: { command: 'kata comment q7x2' } });
+ expect(await core.tools.refGuard(h.ctx, { tool: 'write', input: { path: path.join(deep, 'src/x.md'), content: 'see q7x2' } })).toContain('q7x2');
+});
+
+test('a commit message is checked past a redirection and a dollar-dollar word', async () => {
+ const h = setup(); await h.call('kata comment q7x2');
+ expect(await h.call(String.raw`echo $$'\' && git commit -m 'fix q7x2'`)).toContain('q7x2');
+ expect(await h.call("git commit >log -m 'fix q7x2'")).toContain('q7x2');
+ expect(await h.call("git commit >`echo l` -m 'fix q7x2'")).toContain('q7x2');
+});
+
+test('a commit message is checked after a lone backslash-c word and a dollar-quoted message', async () => {
+ const h = setup(); await h.call('kata comment q7x2');
+ expect(await h.call(String.raw`echo $'\c' && git commit -m 'fix q7x2'`)).toContain('q7x2');
+ expect(await h.call(String.raw`echo $'\c\\' && git commit -m 'fix q7x2'`)).toContain('q7x2');
+ expect(await h.call('git commit -m $"fix q7x2"')).toContain('q7x2');
+});
+
+test('a commit message is checked after a backslash-c with a backslash or a non-ASCII character', async () => {
+ const h = setup(); await h.call('kata comment q7x2');
+ expect(await h.call(String.raw`git commit -m $'\c\0fix q7x2'`)).toContain('q7x2');
+ expect(await h.call("git commit -m $'\\cà fix q7x2'")).toContain('q7x2');
+});

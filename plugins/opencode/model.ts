@@ -48,6 +48,11 @@ export function teammateOf(issue: { metadata?: Record<string, unknown> }): strin
 	const teammate = issue.metadata?.teammate;
 	return typeof teammate === "string" ? teammate : "";
 }
+// Whether an issue is still the one an end was guarded against: its owner is the guard's and its teammate is one of the guard's. One rule for the awaited end and the
+// detached script, which embeds its source and `teammateOf`'s: it uses nothing else.
+export function ownedBy(issue: { owner?: string; metadata?: Record<string, unknown> }, guard: { owner: string; teammates: readonly string[] }): boolean {
+	return (issue.owner ?? "") === guard.owner && guard.teammates.includes(teammateOf(issue));
+}
 // Who an ownership check runs for. `teammate` absent: the session's own. `takeover`: the caller takes a plan task over from the
 // session holding it. `ticket`: the issue is a ticket item's ticket, which keeps the actor and teammate rule alone.
 export type Who = { teammate?: string; delegate?: boolean; takeover?: boolean; ticket?: boolean };
@@ -66,7 +71,7 @@ export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: Ka
 
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
-// The Kata metadata keys the plugin reads and writes on plan tasks, delegates and parents (`teammateOf` above keeps its own literal: a detached end embeds its source).
+// The Kata metadata keys the plugin reads and writes on plan tasks, delegates and parents (`teammateOf` above spells the key `teammate` itself: a detached end embeds its source, with `ownedBy`'s).
 export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", teammate: "teammate" } as const;
 // The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
 export const NEEDS_REVIEW = "needs-review";
@@ -133,14 +138,15 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 }
 
 // A mission: the issue the plugin makes, under the plan parent, to record the run of a delegate that had no issue of its own
-// (see delegates.ts). It is closed without proof of a change, so it adds no evidence to its parent's close.
+// (see delegates.ts). Its close is no proof of what the run did, so it adds no evidence to its parent's close.
 export const missionKey = (namespace: string) => `${namespace}.mission`;
 export const isMission = (namespace: string, issue: Pick<KataIssue, "metadata">) => issue.metadata?.[missionKey(namespace)] === "true";
 // The close of a mission, by its delegate's settle or, when that settle could not close it (cut off, killed, a pi child's close
-// throttled), by the automatic parent's audit. The message names the mission: with Kata's close throttle on, a close that
-// repeats a sibling's message is refused (`duplicate_message`).
-export const missionCloseArgs = (ref: string) => ["close", ref, "--audit-no-change", "--message", `${ref} records the run of a subagent that had no Kata issue of its own; its report is in the comments. The lead verifies any change the run made.`,
-	"--evidence", evidenceValue("no-change-audit", "Records a subagent run, not a verified change; any change the run made is the lead's to verify.")];
+// throttled), by the automatic parent's audit. One close that is true of every run, research or implementation: it records the
+// run and leaves any change to the lead. The message names the mission: with Kata's close throttle on, a close that repeats a
+// sibling's message is refused (`duplicate_message`).
+export const missionCloseArgs = (ref: string) => ["close", ref, "--done", "--message", `${ref} records the run of a subagent that had no Kata issue of its own; its report is in the comments. Any change the run made is the lead's to verify.`,
+	"--evidence", MISSION_EVIDENCE];
 
 // What marks a session's automatic parent, the issue the plugin makes for a plan that serves no existing one: its metadata
 // keys (the flag, the session that owns it, the workspace it was made from) and its label.
@@ -166,6 +172,9 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 	{ kind: "superseded-by", field: "issue_ref" },
 ];
 export const evidenceValue = (kind: string, value: string) => `${kind}:${value}`;
+// What a mission's close and the close of a parent of only missions cite: Kata's `external` evidence, the free-text account of
+// where the work was done, here a subagent run whose report is in the comments.
+export const MISSION_EVIDENCE = evidenceValue("external", "subagent-run");
 export const evidenceArgs = (values: Iterable<string>) => [...values].flatMap(value => ["--evidence", value]);
 // What Kata's close as done takes: the revision it must still be at, the message, an optional idempotency key and comment, and the evidence.
 export const doneCloseArgs = (ref: string, revision: number, message: string, evidence: readonly string[], extra: { key?: string; comment?: string } = {}) =>

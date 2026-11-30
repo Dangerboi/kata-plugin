@@ -77,7 +77,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		for (let index = segments.length - 1; index >= 0; index--) {
 			const part = segments[index];
 			if (part.depth > 0) continue;
-			if (next === undefined && !part.words.length && ["", ";", "\n"].includes(part.end)) continue;
+			if (next === undefined && !part.words.length && !part.holdsRedirection && ["", ";", "\n"].includes(part.end)) continue;
 			next = part.end === "(" ? next ?? true : next === undefined ? ["", ";", "\n"].includes(part.end) : part.end === "&&" && next;
 			suffix[index] = next;
 		}
@@ -160,7 +160,15 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 			const own = parsed.occurrences.get("--teammate") ?? [];
 			let flags = "";
 			if (own.length !== 1 || parsed.value("--teammate") !== teammate) {
-				for (const previous of own) edits.push({ start: previous[0].start, end: previous.at(-1)!.end, value: "" });
+				// Each word of the pair goes on its own, so a redirection between them stays; words separated only by blanks go as one cut.
+				for (const previous of own) {
+					let start = previous[0].start, end = previous[0].end;
+					for (const word of previous.slice(1)) {
+						if (command.slice(end, word.start).trim()) { edits.push({ start, end, value: "" }); start = word.start; }
+						end = word.end;
+					}
+					edits.push({ start, end, value: "" });
+				}
 				flags += ` --teammate ${quote(teammate)}`;
 			}
 			if (binding) {

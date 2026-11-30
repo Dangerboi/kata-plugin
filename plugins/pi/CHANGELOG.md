@@ -4,14 +4,29 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Changed
+
+#### Delegates
+
+- The mission issue of an untracked pi delegate (child pi process) closes as `done`, not `audit-no-change`.
+  - The evidence is `external:subagent-run`, and the message says the mission records the delegate's run and that any change it made is the lead's to verify, so one close is true of research and implementation runs alike.
+  - An automatic parent whose children are only missions closes the same way.
+
 ### Fixed
 
 #### Plans
 
+- The shell reader reads `$$'…'` as the process id followed by an ordinary quote, so a claim, a delegate's (child pi process) `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
+- The shell reader leaves redirections (`>log`, `2>/dev/null`, `> log`, `{fd}>file`, `0<<<word`, `< <(cmd)`) and their targets out of a `kata` or `git` call's arguments wherever they sit, and keeps an empty argument written next to one (`''>log`), so a claim, a delegate's (child pi process) `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
+- The shell reader reads `$'…'` and `$"…"` words as the text the shell makes of them (`\n`, `\t`, `\xHH`), so a `cd` into such a folder, a delegate's (child pi process) `--as` refusal and the ref guard's `git commit` message check act on what the command runs.
 - An issue the plugin worked that is closed outside the mirror (a person, a delegate, your `kata close`) and that is still yours (its owner and teammate unchanged) ends with `todo.status` set from its close reason (pi finds your `kata close` in the lead's shell at once; the `todo` call or the end of a turn finds the rest; the ticket of an item that is no longer open is read once more and then at the next session start).
 
 #### Delegates
 
+- The mission issue of an untracked pi delegate (child pi process) is titled from the first line of its task that says something.
+  - Fenced code blocks, lines of only markdown markers, table rows written with a pipe at each end, `<tag>` lines, one- or two-word headings, emphasised or colon-ended labels of one or two words (`# Target`, `**Context:**`), lines that hold only pointers (a token with a slash or backslash, a URL or a Kata ref, or a label such as `Brief:`, `Checkout:` or `Ticket:`) and the delegate's name are skipped.
+  - A heading with content (`# Fix the crash`) gives its text; a list marker and emphasis that wraps the whole line are dropped, and the text after pointers that end a sentence or clause is the title.
+  - A long title is cut on a word boundary when one is near the limit.
 - A delegate (a child pi process) whose task text says "leave the Kata issue open" and that exits normally with its issue open is handed back quietly: its report comment stays, and the issue gets no `needs-human`, no `needs-review` label and no request to the lead.
   - The request survives a resume of the lead. A delegate that failed or was aborted still gets the full hand-back, and so does one whose text refuses the phrase, that is a negation directly before it such as "do not leave the Kata issue open" (a refusal wins over a request). A later run keeps the request unless its new text says the phrase or refuses it.
 - A closed issue a delegate left marked, with no unfinished delegate of the session holding it, is returned to the lead at the next plan read.
@@ -19,6 +34,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 #### Inbox and attention
 
 - A `needs-human` or `stuck` flag the plugin wrote on an issue that is then closed outside the mirror and is still yours (a hand-back's, or a blocked item's) is set back to `ok` without its message, and the hand-back's request to the lead is cleared.
+
+#### Repository content
+
+- The ref guard lets writes and edits inside a `.git/` directory below the folder the session works in through, a nested repository's included, since git never commits anything there.
 
 ## [2.0.0] - 2026-11-29
 

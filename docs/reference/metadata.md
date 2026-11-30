@@ -10,7 +10,7 @@ These keys describe observed execution and plan state. `work.*` belongs to the c
 | `pi.subagent_id`, `opencode.subagent_id`, `claude.subagent_id` | Child session identity and task reservation. |
 | `omp.subagent_id`, `omp.parent_agent_id`, `omp.status` | OMP delegation identity and outcome. |
 | `teammate` | The teammate that holds the issue, written on every claim and every delegate assignment. With the actor it is the ownership rule: another teammate's issue is refused, and a delegate's is handed back to the lead's teammate. |
-| `omp.mission`, `pi.mission`, `opencode.mission`, `claude.mission` | The string `"true"` on a mission, the closed issue that records an untracked delegate's run; the automatic parent's audit takes no evidence from it. |
+| `omp.mission`, `pi.mission`, `opencode.mission`, `claude.mission` | The string `"true"` on a mission, the closed issue that records an untracked delegate's run; it closes as `done` with `external:subagent-run` evidence, and the automatic parent's audit takes no evidence from it. |
 | `omp.mission_subagent_id`, `pi.mission_subagent_id`, `opencode.mission_subagent_id`, `claude.mission_subagent_id` | The id of the delegate whose run the mission records (a pi child's session id). |
 | `omp.mission_agent`, `opencode.mission_agent`, `claude.mission_agent` | The agent the host started the delegate as (`scout`, `general`), when the host says. |
 | `todo.phase`, `todo.status`, `todo.removed` | Phase and plan state: pending, in_progress, blocked, completed, or abandoned. `todo.removed` is a separate boolean. |
