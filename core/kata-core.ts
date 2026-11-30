@@ -2174,8 +2174,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					const root = workspaces.filter(dir => within(canonical, dir)).sort((a, b) => b.length - a.length)[0];
 					if (!root) return undefined;
 					// Git never tracks a `.git` path component below the workspace, so a file written inside one is not repository content; a folder a git message is placed in still counts.
-					const base = prefix(root);
-					return role !== "message" && canonical.slice(base.length).split(base.at(-1)!).includes(".git") ? undefined : canonical;
+					const base = prefix(root), separator = base.at(-1)!;
+					return role !== "message" && canonical.slice(base.length).split(separator).includes(".git") ? undefined : canonical;
 				},
 				read: file => platform.readFile(file),
 			});

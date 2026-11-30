@@ -14,12 +14,17 @@ const FD = new RegExp(`^(?:${FD_TEXT})$`);
 const REDIRECT = new RegExp(`^(?:${FD_TEXT})?[<>][<>|&]*$`);
 const ANSI_ESCAPES: Record<string, string> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
 // The text of the `$'…'` escape at `at` (a backslash) and where it ends; an unknown or out-of-range escape keeps its backslash, as the
-// shell does, and a NUL (`\0`, `\x00`, `\c@`) is returned as "\0" for the caller to cut the string at. Escapes written as UTF-16 halves
+// shell does (`\U110000` stays as written; the shell's bytes for it depend on the locale), and a NUL (`\0`, `\x00`, `\c@`) is returned as "\0" for the caller to cut the string at. Escapes written as UTF-16 halves
 // (`\uD83D\uDE00`) join into one character here, where the shell writes each half as its own bytes.
 function ansiEscape(text: string, at: number): [string, number] {
 	const next = text[at + 1] ?? "";
 	if (next in ANSI_ESCAPES) return [ANSI_ESCAPES[next], at + 2];
-	if (next === "c" && at + 2 < text.length) { const code = text.charCodeAt(at + 2); return [String.fromCharCode(code === 63 ? 127 : code & 0x1f), at + 3]; }
+	if (next === "c") {
+		// `\c` before the closing quote, or before a lone backslash, stands for itself; `\c\\` is one escape.
+		const control = text[at + 2];
+		if (control === undefined || control === "'" || (control === "\\" && text[at + 3] !== "\\")) return ["\\c", at + 2];
+		return [String.fromCharCode(control === "?" ? 127 : control.charCodeAt(0) & 0x1f), at + (control === "\\" ? 4 : 3)];
+	}
 	const coded = (pattern: RegExp) => pattern.exec(text.slice(at + 1, at + 10));
 	const hex = next === "x" ? coded(/^x([0-9a-fA-F]{1,2})/) : next === "u" ? coded(/^u([0-9a-fA-F]{1,4})/) : next === "U" ? coded(/^U([0-9a-fA-F]{1,8})/) : null;
 	if (hex) { const code = parseInt(hex[1], 16); return code <= 0x10ffff ? [String.fromCodePoint(code), at + 1 + hex[0].length] : ["\\" + next, at + 2]; }
@@ -178,11 +183,10 @@ export function commandSegments(command: string): Segment[] {
 	};
 	let i = 0, backtick = false, heredoc: string | undefined, dashed = false, owner: Segment | undefined, wantDelimiter = false, wantDash = false, hereString = false, heredocQuoted = false;
 	const continued = (at: number) => command.slice(at, at + 2) === "\\\n" ? 2 : 0;
-	const resumeInQuote = new Set<ShellWord>();
+	// What a word cut by a substitution goes on with: inside its double quote, and the `${` depth it was left in.
+	const resume = new Map<ShellWord, { inQuote: boolean; brace: number }>();
 	// A segment's words leave out redirections; the word after a bare redirection operator is its target and is left out too.
 	let awaitingTarget: Segment | undefined, processAt = -1;
-	// The `${` depth a word was left in when a substitution cut it, for the rest of the word.
-	const braces = new Map<ShellWord, number>();
 	const pendingHereStrings = new Set<ShellWord>();
 	const readWord = () => {
 		const arith = arithmetic.at(-1);
@@ -190,7 +194,9 @@ export function commandSegments(command: string): Segment[] {
 		joinable = undefined;
 		const start = resumed?.start ?? i;
 		const live = !arith || !!arith.substAt;
-		let value = resumed?.value ?? "", quote = resumed && resumeInQuote.delete(resumed) ? '"' : "", redirectAt = -1, dollarAt = -1, ansi = false, stopped = false, redirection = false, quoted = false, brace = resumed ? braces.get(resumed) ?? 0 : 0;
+		const resuming = resumed && resume.get(resumed);
+		if (resumed) resume.delete(resumed);
+		let value = resumed?.value ?? "", quote = resuming?.inQuote ? '"' : "", redirectAt = -1, dollarAt = -1, ansi = false, stopped = false, redirection = false, quoted = false, brace = resuming?.brace ?? 0;
 		while (i < command.length) {
 			const char = command[i];
 			if (quote !== "'" && continued(i)) { i += 2; continue; }
@@ -227,7 +233,7 @@ export function commandSegments(command: string): Segment[] {
 			hereString = false;
 			const word = resumed ?? { value, start, end: i };
 			if (resumed) { resumed.value = value; resumed.end = i; }
-			if (stopped) { pendingHereStrings.add(word); resumeInQuote.add(word); lastWord = word; }
+			if (stopped) { pendingHereStrings.add(word); resume.set(word, { inQuote: true, brace }); lastWord = word; }
 			else { pendingHereStrings.delete(word); addBody(cur, value); }
 			return;
 		}
@@ -246,13 +252,12 @@ export function commandSegments(command: string): Segment[] {
 			}
 		} else if (awaitingTarget === cur) { awaitingTarget = undefined; lastWord = { value, start, end: i }; }
 		else { caseWord(value); lastWord = { value, start, end: i }; addWord(cur, lastWord); }
-		if (stopped) resumeInQuote.add(lastWord);
-		if (brace) braces.set(lastWord!, brace); else if (resumed) braces.delete(resumed);
+		if (stopped || brace) resume.set(lastWord!, { inQuote: stopped, brace });
 	};
 	while (i < command.length) {
 		if (joinable && joinable.end !== i) joinable = undefined;
 		// A double-quoted word that stopped at a substitution goes on inside its quote, whatever character comes next.
-		if (joinable && resumeInQuote.has(joinable)) { readWord(); continue; }
+		if (joinable && resume.get(joinable)?.inQuote) { readWord(); continue; }
 		if (command[i] === "\n" && heredoc) {
 			// The body ends at a line that is the delimiter; `<<-` also allows leading tabs before it and strips them from the body.
 			const lines: string[] = [];
@@ -280,7 +285,7 @@ export function commandSegments(command: string): Segment[] {
 			i++; continue;
 		}
 		if (command[i] === "#" && joinable?.end !== i) { const end = command.indexOf("\n", i); if (end < 0) break; i = end; continue; }
-		const arith = arithmetic.at(-1);
+		const arith = arithmetic.at(-1), live = !arith || !!arith.substAt;
 		if (command[i] === "`") {
 			backtick = !backtick;
 			if (backtick) {
@@ -298,7 +303,7 @@ export function commandSegments(command: string): Segment[] {
 			if (arith.frame) { depth = Math.max(0, depth - 1); close(arith.frame, i); }
 			continue;
 		}
-		if ((!arith || arith.substAt) && command.slice(i, i + 2) === "((") {
+		if (live && command.slice(i, i + 2) === "((") {
 			// A double opening parenthesis can also start nested subshells. Skip only a complete arithmetic command.
 			const match = matchOf(i + 1), at = match < 0 ? command.length : match;
 			if (command.slice(at, at + 2) === "))") {
@@ -312,7 +317,7 @@ export function commandSegments(command: string): Segment[] {
 				i += 2; continue;
 			}
 		}
-		if ((!arith || arith.substAt) && command[i] === "&" && command[i + 1] === ">") { i++; continue; }
+		if (live && command[i] === "&" && command[i + 1] === ">") { i++; continue; }
 
 		if (";&|()".includes(command[i]) && (!arith || arith.substAt || "()".includes(command[i]))) {
 			const char = command[i], cases = caseStack();
@@ -340,8 +345,8 @@ export function commandSegments(command: string): Segment[] {
 			}
 			split(operator); i += operator.length; continue;
 		}
-		if ((!arith || arith.substAt) && command.slice(i, i + 3) === "<<<") { cur.unsafe = true; cur.holdsRedirection = true; i += 3; hereString = true; continue; }
-		if ((!arith || arith.substAt) && command.slice(i, i + 2) === "<<") { cur.holdsRedirection = true; wantDash = command[i + 2] === "-"; i += wantDash ? 3 : 2; wantDelimiter = true; continue; }
+		if (live && command.slice(i, i + 3) === "<<<") { cur.unsafe = true; cur.holdsRedirection = true; i += 3; hereString = true; continue; }
+		if (live && command.slice(i, i + 2) === "<<") { cur.holdsRedirection = true; wantDash = command[i + 2] === "-"; i += wantDash ? 3 : 2; wantDelimiter = true; continue; }
 		readWord();
 	}
 	return segments;

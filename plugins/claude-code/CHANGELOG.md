@@ -14,7 +14,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Repository content
 
-- The ref guard lets writes and edits inside a `.git/` directory below the workspace root through, a nested repository's included, since git never commits anything there.
+- The ref guard lets writes and edits inside a `.git/` directory below the folder the session works in through, a nested repository's included, since git never commits anything there.
 
 ## [1.3.0] - 2026-11-29
 

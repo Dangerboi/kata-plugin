@@ -218,3 +218,10 @@ test('a commit message is checked past a redirection and a dollar-dollar word', 
  expect(await h.call("git commit >log -m 'fix q7x2'")).toContain('q7x2');
  expect(await h.call("git commit >`echo l` -m 'fix q7x2'")).toContain('q7x2');
 });
+
+test('a commit message is checked after a lone backslash-c word and a dollar-quoted message', async () => {
+ const h = setup(); await h.call('kata comment q7x2');
+ expect(await h.call(String.raw`echo $'\c' && git commit -m 'fix q7x2'`)).toContain('q7x2');
+ expect(await h.call(String.raw`echo $'\c\\' && git commit -m 'fix q7x2'`)).toContain('q7x2');
+ expect(await h.call('git commit -m $"fix q7x2"')).toContain('q7x2');
+});

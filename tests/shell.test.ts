@@ -392,6 +392,25 @@ test("$'…' escapes follow the shell for unknown, out-of-range and control esca
   expect(wordsOf(String.raw`echo $'a\0b c' d`)).toEqual(["echo", "a", "d"]);
 });
 
+test("a \\c at the end of a $'…' word does not swallow the closing quote", () => {
+  for (const lone of [String.raw`echo $'\c'`, String.raw`echo $'\c\\'`]) {
+    expect(shell.call(`${lone} && kata claim abcd`, "/base").calls.map(c => [c.kind, c.target]), lone).toEqual([["claim", "abcd"]]);
+    expect(() => shell.delegate(`${lone}; kata --as bob comment abcd --body hi`, "tm-1"), lone).toThrow("--as is not permitted");
+  }
+  expect(wordsOf(String.raw`echo $'\c'`)).toEqual(["echo", "\\c"]);
+  expect(wordsOf(String.raw`echo $'\c\\'`)).toEqual(["echo", "\x1c"]);
+});
+
+test("a NUL escape cuts a $'…' word", () => {
+  expect(wordsOf(String.raw`echo $'a\x00b' d`)).toEqual(["echo", "a", "d"]);
+  expect(wordsOf(String.raw`echo $'a\c@b' d`)).toEqual(["echo", "a", "d"]);
+});
+
+test("$\"…\" words lose their dollar in a cd and a commit message", () => {
+  expect(wordsOf('cd $"sub" && git commit -m $"fix kata#abcd"')).toEqual(["cd", "sub", "git", "commit", "-m", "fix kata#abcd"]);
+  expect(shell.call('cd $"sub" && kata claim abcd', "/base").calls[0].folder?.[0]).toBe("/base/sub");
+});
+
 test("a ${…} word keeps its brace depth across a substitution", () => {
   expect(commandSegments("kata claim ${x:-$(a)>b} abcd")[0].words.map(word => word.value)).toEqual(["kata", "claim", "${x:-$(a)>b}", "abcd"]);
 });

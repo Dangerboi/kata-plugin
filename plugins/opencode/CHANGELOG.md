@@ -14,7 +14,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Repository content
 
-- The ref guard lets writes and edits inside a `.git/` directory below the workspace root through, a nested repository's included, since git never commits anything there.
+- The ref guard lets writes and edits inside a `.git/` directory below the folder the session works in through, a nested repository's included, since git never commits anything there.
 
 ## [1.4.0] - 2026-11-29
 

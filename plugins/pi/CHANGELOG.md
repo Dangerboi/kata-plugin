@@ -14,7 +14,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Repository content
 
-- The ref guard lets writes and edits inside a `.git/` directory below the workspace root through, a nested repository's included, since git never commits anything there.
+- The ref guard lets writes and edits inside a `.git/` directory below the folder the session works in through, a nested repository's included, since git never commits anything there.
 
 ## [2.0.0] - 2026-11-29
 

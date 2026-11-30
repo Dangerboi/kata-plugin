@@ -151,7 +151,7 @@ export interface RefGuardCall {
 	input: unknown;
 	// The canonical path of a file or folder as the call wrote it, when it lies in the session's workspace; undefined outside it, and for a
 	// file inside a `.git` directory, which is not repository content. `role: "message"`: the path is where a git message is placed, so a `.git` one still counts.
-	locate(file: string, role?: "file" | "message"): Promise<string | undefined>;
+	locate(file: string, role?: "message"): Promise<string | undefined>;
 	// A file's current text; rejects when it cannot be read, which counts as empty.
 	read(file: string): Promise<string>;
 	// The qualified refs the session knows; a bare short id counts when it is the id of one of these. Asked only when the call adds text, so
