@@ -2166,15 +2166,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				...call,
 				async projects() { return [...state.learnedProjects, ...(await more())?.projects ?? [], ...(await Promise.all(workspaces.map(workspaceProject))).filter((name): name is string => !!name)]; },
 				async known() { return new Set([...knownRefs(ctx), ...(await more())?.refs ?? []]); },
-				async locate(file, folder) {
+				async locate(file, role) {
 					// `~` is the home folder, as the host's own tools read it; a host that knows none cannot place the file.
 					if (!platform.home && (file === "~" || file.startsWith("~/"))) return undefined;
 					file = home(file);
 					const canonical = await canonicalNew(platform, file, cwd);
-					const root = workspaces.find(dir => within(canonical, dir));
+					const root = workspaces.filter(dir => within(canonical, dir)).sort((a, b) => b.length - a.length)[0];
 					if (!root) return undefined;
-					// Git never tracks a `.git` path component, so a file written inside one is not repository content; a folder a git message is placed in still counts.
-					return !folder && canonical.slice(prefix(root).length).split(/[\\/]/).includes(".git") ? undefined : canonical;
+					// Git never tracks a `.git` path component below the workspace, so a file written inside one is not repository content; a folder a git message is placed in still counts.
+					const windows = /^([A-Za-z]:|[\\/]{2})/.test(canonical);
+					return role !== "message" && canonical.slice(prefix(root).length).split(windows ? /[\\/]/ : "/").includes(".git") ? undefined : canonical;
 				},
 				read: file => platform.readFile(file),
 			});

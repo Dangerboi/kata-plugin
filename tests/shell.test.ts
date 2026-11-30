@@ -347,12 +347,48 @@ test("redirections and their targets are not words of a Kata call, wherever they
   expect(wordsOf("echo '2'>x")).toEqual(["echo", "2"]);
   expect(wordsOf("echo '>log' abcd")).toEqual(["echo", ">log", "abcd"]);
   expect(wordsOf("git commit >log -m 'fix kata#abcd'")).toEqual(["git", "commit", "-m", "fix kata#abcd"]);
-  expect(wordsOf("kata claim >log\nkata list").length).toBe(4);
+  expect(wordsOf("kata claim >log\nkata list")).toEqual(["kata", "claim", "kata", "list"]);
+  expect(read("kata claim abcd2>x")).toEqual([["claim", "abcd2", 1]]);
+  expect(wordsOf('kata claim "">x abcd')).toEqual(["kata", "claim", "", "abcd"]);
+  expect(wordsOf("kata claim ''>log abcd")).toEqual(["kata", "claim", "", "abcd"]);
+  for (const command of ["kata claim 0<<<x abcd", "kata claim 0<<EOF abcd\nx\nEOF", "kata claim {fd}>file abcd", "kata claim {fd}<<<x abcd"]) {
+    expect(read(command), command).toEqual([["claim", "abcd", 1]]);
+  }
+  expect(wordsOf("echo ${x:->} abcd")).toEqual(["echo", "${x:->}", "abcd"]);
+});
+
+test("a redirection target in backticks or a process substitution does not take the next word", () => {
+  const read = (command: string) => shell.call(command, "/base").calls.map(c => [c.kind, c.target]);
+  expect(read("kata claim >`mktemp` abcd")).toEqual([["claim", "abcd"]]);
+  expect(read("kata claim > `mktemp` abcd")).toEqual([["claim", "abcd"]]);
+  expect(read("kata claim < <(echo) abcd")).toEqual([["claim", "abcd"]]);
+  expect(read("kata claim <(echo) abcd")).toEqual([["claim", "<(echo)"]]);
+  expect(() => shell.delegate("kata >`echo l` --as bob comment abcd --body hi", "tm-1")).toThrow("--as is not permitted");
+  expect(() => shell.delegate("kata comment < <(printf x) abcd --body-stdin --as bob", "tm-1")).toThrow("--as is not permitted");
+  expect(commandSegments("git commit >`echo l` -m 'fix kata#abcd'")[0].words.map(word => word.value)).toEqual(["git", "commit", "-m", "fix kata#abcd"]);
+});
+
+test("a segment holding only a redirection still ends a Kata call's proof", () => {
+  const proven = (command: string) => shell.call(command, "/base").calls[0].proven;
+  expect(proven("kata claim abcd; >log")).toBe(false);
+  expect(proven("kata claim abcd\n>log")).toBe(false);
+  expect(proven("kata claim abcd && >log")).toBe(true);
+});
+
+test("$'…' words decode their escapes", () => {
+  expect(wordsOf(String.raw`cd $'sub\tdir'`)).toEqual(["cd", "sub\tdir"]);
+  expect(wordsOf(String.raw`cd $'\x61b\101\u00e9\\ \' \q'`)).toEqual(["cd", "abA\u00e9\\ ' \\q"]);
+  expect(shell.call(String.raw`cd $'sub\tdir' && kata claim abcd`, "/base").calls[0].folder?.[0]).toBe("/base/sub\tdir");
+  expect(wordsOf(String.raw`git commit -m $'Subject\n\nkata#abcd'`).at(-1)).toBe("Subject\n\nkata#abcd");
 });
 
 test("a delegate's call keeps its redirections in the command text", () => {
   expect(shell.delegate("kata claim >log abcd", "tm-1")).toBe("kata --teammate 'tm-1' claim >log abcd");
   expect(shell.delegate("kata >log claim abcd", "tm-1")).toBe("kata --teammate 'tm-1' >log claim abcd");
+  expect(shell.delegate("kata claim > log abcd", "tm-1")).toBe("kata --teammate 'tm-1' claim > log abcd");
+  expect(shell.delegate("kata claim --teammate >log bob abcd", "tm-1")).toBe("kata --teammate 'tm-1' claim  >log  abcd");
+  expect(shell.delegate("kata claim --teammate bob abcd", "tm-1")).toBe("kata --teammate 'tm-1' claim  abcd");
+  expect(() => shell.delegate("kata --as bob > log comment abcd --body hi", "tm-1")).toThrow("--as is not permitted");
   expect(() => shell.delegate("kata --as bob >log comment abcd --body hi", "tm-1")).toThrow("--as is not permitted");
   expect(() => shell.delegate("kata comment 2>/dev/null abcd --as bob", "tm-1")).toThrow("--as is not permitted");
 });

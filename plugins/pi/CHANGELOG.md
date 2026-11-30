@@ -10,6 +10,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - The shell reader reads `$$'…'` as the process id followed by an ordinary quote, so a claim, a delegate's (child pi process) `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
 - The shell reader leaves redirections (`>log`, `2>/dev/null`, `> log`) and their targets out of a `kata` or `git` call's words wherever they sit, so a claim, a delegate's (child pi process) `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
+- The shell reader decodes the escapes of `$'…'` words (`\n`, `\t`, `\xHH`, octal, `\u`), reads `<(…)` after a redirection as its target, and keeps `{fd}>file`, `0<<<word` and `''>log` as redirections and arguments, so `cd`, a claim, a delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check read what the shell runs. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
 
 #### Repository content
 

@@ -6,9 +6,9 @@ import { projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 // pure part: which refs a tool call would add, never ones the text it replaces, or the file it changes, already holds.
 
 // Text a call adds. `files` are the places it goes: undefined means anywhere, and files that lie outside the workspace make it no
-// repository content. `old` is the text it replaces; the call's refs are held by that and by what the files already say. `folder`: the
+// repository content. `old` is the text it replaces; the call's refs are held by that and by what the files already say. `message`: the
 // files are the folder a git message is placed in, not files written.
-type Added = { files?: string[]; text: string; old?: string; folder?: boolean };
+type Added = { files?: string[]; text: string; old?: string; message?: boolean };
 
 const asString = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
 const fields = (value: unknown): Record<string, unknown> => value && typeof value === "object" ? value as Record<string, unknown> : {};
@@ -110,7 +110,7 @@ function gitMessages(command: string, cwd: string | undefined): Added[] {
 			if (flag === "F" || flag === "--file") { if (value === "-" || value === "/dev/stdin") parts.push(...bodies); }
 			else parts.push(value);
 		}
-		added.push({ files: place == null ? undefined : [place], text: parts.join("\n"), folder: true });
+		added.push({ files: place == null ? undefined : [place], text: parts.join("\n"), message: true });
 	}
 	return added;
 }
@@ -151,8 +151,8 @@ export interface RefGuardCall {
 	tool: string;
 	input: unknown;
 	// The canonical path of a file or folder as the call wrote it, when it lies in the session's workspace; undefined outside it, and for a
-	// file inside a `.git` directory, which is not repository content. `folder`: the path is where a git message is placed, so a `.git` one still counts.
-	locate(file: string, folder?: boolean): Promise<string | undefined>;
+	// file inside a `.git` directory, which is not repository content. `role: "message"`: the path is where a git message is placed, so a `.git` one still counts.
+	locate(file: string, role?: "file" | "message"): Promise<string | undefined>;
 	// A file's current text; rejects when it cannot be read, which counts as empty.
 	read(file: string): Promise<string>;
 	// The qualified refs the session knows; a bare short id counts when it is the id of one of these. Asked only when the call adds text, so
@@ -185,7 +185,7 @@ export async function offendingRefs(call: RefGuardCall): Promise<string[]> {
 		if (!candidates.length) continue;
 		const located: string[] = [];
 		if (added.files) {
-			for (const file of added.files.filter(name => !INTERNAL_URL.test(name))) { const place = await call.locate(file, added.folder); if (place) located.push(place); }
+			for (const file of added.files.filter(name => !INTERNAL_URL.test(name))) { const place = await call.locate(file, added.message ? "message" : "file"); if (place) located.push(place); }
 			if (!located.length) continue;
 		}
 		// Held: what the call replaces and what the files it changes already say.

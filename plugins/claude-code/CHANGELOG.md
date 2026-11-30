@@ -8,8 +8,9 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Plans
 
-- The shell reader reads `$$'…'` as the process id followed by an ordinary quote, so a claim, an `Agent` subagent's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
-- The shell reader leaves redirections (`>log`, `2>/dev/null`, `> log`) and their targets out of a `kata` or `git` call's words wherever they sit, so a claim, an `Agent` subagent's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
+- The shell reader reads `$$'…'` as the process id followed by an ordinary quote, so a claim, an `Agent` delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
+- The shell reader leaves redirections (`>log`, `2>/dev/null`, `> log`) and their targets out of a `kata` or `git` call's words wherever they sit, so a claim, an `Agent` delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check all see the call. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
+- The shell reader decodes the escapes of `$'…'` words (`\n`, `\t`, `\xHH`, octal, `\u`), reads `<(…)` after a redirection as its target, and keeps `{fd}>file`, `0<<<word` and `''>log` as redirections and arguments, so `cd`, a claim, an `Agent` delegate's `--teammate` pin and `--as` refusal, and the ref guard's `git commit` message check read what the shell runs. Thanks to @salmonumbrella ([#128](https://github.com/Dangerboi/kata-plugin/issues/128)).
 
 #### Repository content
 
