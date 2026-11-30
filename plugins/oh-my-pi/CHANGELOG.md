@@ -17,9 +17,9 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Delegates
 
 - The mission issue of an untracked `task` delegate is titled from the first line of its task that says something.
-  - Lines of only markdown markers or code fences, `<tag>` lines, one- or two-word headings and labels (`# Target`, `**Context:**`), path or brief pointers (`Brief: /tmp/x.md`) and the delegate's name are skipped.
-  - A heading with content (`# Fix the crash`) gives its text; list markers and emphasis are dropped, and prose after leading pointers is the title.
-  - A long title is cut on a word boundary near the limit.
+  - Fenced code blocks, lines of only markdown markers, `<tag>` lines, one- or two-word headings and labels (`# Target`, `**Context:**`), lines that are only path, URL or `Label:` pointers (`Brief: /tmp/x.md`) and the delegate's name are skipped.
+  - A heading with content (`# Fix the crash`) gives its text; a list marker and emphasis that wraps the whole line are dropped, and prose after pointers that end a sentence is the title.
+  - A long title is cut on a word boundary when one is near the limit.
 
 ## [4.0.0] - 2026-11-29
 

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
+import { MISSION_EVIDENCE } from "../core/model";
 import { eventually } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
@@ -44,7 +45,7 @@ test("an explicit parent takes the mission, and no automatic parent is made besi
 
 test("a mission whose close failed is finished by the next settle, as one issue with one report", async () => {
   const a = lead(); const parent = await a.plan(["Build the upsilon widget"]);
-  fault.failing = args => args[0] === "close" && args.includes("external:subagent-run");
+  fault.failing = args => args[0] === "close" && args.includes(MISSION_EVIDENCE);
   await a.scout("upsilon-scout", "The layout is flat.");
   expect((await missionsOf(parent)).map((c: any) => c.status)).toEqual(["open"]);
   fault.failing = undefined;
@@ -56,7 +57,7 @@ test("a mission whose close failed is finished by the next settle, as one issue 
 
 test("a mission close Kata throttles is retried by the settlement timer, with no turn end needed", async () => {
   const a = lead(); const parent = await a.plan(["Build the omega widget"]);
-  fault.throttled = args => args[0] === "close" && args.includes("external:subagent-run");
+  fault.throttled = args => args[0] === "close" && args.includes(MISSION_EVIDENCE);
   await a.scout("omega-scout", "The layout is flat.");
   expect((await missionsOf(parent)).map((c: any) => c.status)).toEqual(["open"]);
   fault.throttled = undefined;
@@ -155,7 +156,7 @@ test("a delegate that closed its issue gets its report posted only when it left 
 
 test("a mission is saved with its delegate as soon as it is made, so a resumed lead still closes one whose close Kata refused", async () => {
   const a = lead(); const parent = await a.plan(["Build the xi gadget"]);
-  fault.throttled = args => args[0] === "close" && args.includes("external:subagent-run");
+  fault.throttled = args => args[0] === "close" && args.includes(MISSION_EVIDENCE);
   await a.scout("xi-scout", "The layout is flat.");
   fault.throttled = undefined;
   const [open] = await missionsOf(parent);

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { savedSnapshot } from "../core/kata-core";
+import { MISSION_EVIDENCE } from "../core/model";
 import { claudeKata, entering, pausedClock, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE } from "./kata-fixture";
 import { quote } from "../core/shell-lex";
@@ -103,7 +104,7 @@ test("an untracked subagent's mission closes as done with the same message and e
 	for (const mission of [fixer, reader]) {
 		expect(mission).toMatchObject({ status: "closed", closed_reason: "done" });
 		const [close] = await closesOf(mission.qualified_id ?? mission.short_id);
-		expect(close.payload.evidence).toEqual([expect.objectContaining({ type: "external", account: "subagent-run" })]);
+		expect(close.payload.evidence.map((e: any) => `${e.type}:${e.account}`)).toEqual([MISSION_EVIDENCE]);
 		expect(close.payload.message).toContain("lead's to verify");
 		closes.push(close.payload.message.replace(/^\S+/, ""));
 	}

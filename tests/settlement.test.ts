@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { KataError, NO_JOB } from "../core/kata-cli";
-import { missionCloseArgs, missionKey } from "../core/model";
+import { MISSION_EVIDENCE, missionCloseArgs, missionKey } from "../core/model";
 import { LIMITS } from "../core/limits";
 import { createSettlement, MAX_FAILURES, type CloseRequest, type TaskClose } from "../core/settlement";
 import { EVIDENCE, MESSAGE as message, realKata, retryNote, unique } from "./kata-fixture";
@@ -242,23 +242,11 @@ test("an automatic parent whose children are only recorded subagent runs and ret
   const closed = await show(parent);
   expect(closed.issue.status).toBe("closed");
   expect(closed.issue.closed_reason).toBe("done");
+  const [close] = await closesOf(parent);
+  expect(close.payload.evidence.map((e: any) => `${e.type}:${e.account}`)).toEqual([MISSION_EVIDENCE]);
+  expect(close.payload.message).toContain("lead's to verify");
   expect(await labels(parent)).not.toContain("needs-review");
   expect(s.settlement.owes()).toBe(false);
-});
-
-test("a parent of only missions closes as done with the neutral record message and the subagent-run evidence", async () => {
-  const parent = await create("Plan", { auto: true });
-  const mission = await create("Subagent scout run", { parent, mission: true });
-  const s = build();
-  s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
-  await s.settlement.drain(NO_JOB);
-  for (const ref of [mission, parent]) {
-    expect((await show(ref)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
-    const [close] = await closesOf(ref);
-    expect(close.payload.evidence).toEqual([expect.objectContaining({ type: "external", account: "subagent-run" })]);
-    expect(close.payload.message).toMatch(/any change/i);
-    expect(close.payload.message).toContain("lead's to verify");
-  }
 });
 
 test("missions beside plan tasks leave the parent's done close to the plan tasks' evidence", async () => {

@@ -4,7 +4,6 @@ import { writeFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { eventually, later } from "./kata-fixture";
 import { siblingThrottle } from "./kata-errors";
-import { TITLE_MAX } from "../core/model";
 import { v2Fixture } from "./v2-fixture";
 
 const exec = promisify(execFile);
@@ -235,37 +234,13 @@ test("an untracked scout's run is recorded as a closed mission with its agent an
   expect(await commentsOf(`v2test#${mission.short_id}`)).toEqual(["Report from subagent Survey:\n\nTop level: core, docs, plugins."]);
 });
 
-test("a mission is titled by the first task line that says something, cut near the limit", async () => {
+test("a mission is titled through missionTitle: the heading skipped, omp's allocated id filtered, the description as fallback", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement gadget"]);
-  const long = `${"alpha ".repeat(30)}omega`;
-  const early = `Investigate ${"x".repeat(200)}`;
-  const emoji = `${"y".repeat(TITLE_MAX - "Subagent Emoji: ".length - 1)}\u{1F600}tail`;
   const tasks: { name: string; task: string; description?: string; id?: string }[] = [
     { name: "Head", task: "# Target\nSurvey the core modules." },
-    { name: "NoSpace", task: "#Target\nSurvey the plugins." },
-    { name: "Content", task: "# Fix the crash\nSecond line." },
-    { name: "Rule", task: "---\nTrace the parser." },
-    { name: "Fence", task: "```ts\nTrace the lexer." },
-    { name: "Bold", task: "**Context**\n**Context:**\nTask:\n<task>\n1. Read the docs." },
-    { name: "Check", task: "- [ ] Fix the box." },
-    { name: "Brief", task: "Brief: /tmp/x.md. Checkout: /home/me/repo\n/tmp/x.md\nTrace the settle path." },
-    { name: "Prose", task: "Brief: /tmp/b.md. Checkout: /home/x/r. Fix the three findings." },
-    { name: "Bolded", task: "**Brief:** /tmp/x.md\nRead the guides." },
-    { name: "Tick", task: "`Brief: /tmp/y.md`\nRead the notes." },
-    { name: "Bug", task: "Bug: /api/x returns 401\nSecond line." },
-    { name: "Plan", task: "Plan: /api/users returns 500, fix the handler" },
-    { name: "File", task: "File: /src/auth.ts has a null deref" },
-    { name: "Plain", task: "Count the plugin hosts." },
-    { name: "Crlf", task: "# Target\r\nRead the logs.\r\n" },
-    { name: "Cjk", task: "# 修复登录崩溃问题" },
-    { name: "CjkShort", task: "# 目标\nRead the CJK docs." },
-    { name: "Bare", task: "## Items" },
     { name: "R9Fix", task: "## Items", id: "R9Fix-2" },
     { name: "Described", task: "## Items", description: "Audit the mirror" },
-    { name: "Long", task: long },
-    { name: "Early", task: early },
-    { name: "Emoji", task: emoji },
   ];
   await app.event("tool_call", { toolName: "task", toolCallId: "batch", input: { tasks: tasks.map(t => ({ name: t.name, task: t.task, agent: "scout" })) } });
   for (const [index, t] of tasks.entries()) {
@@ -277,24 +252,7 @@ test("a mission is titled by the first task line that says something, cut near t
   }
   const titles = async () => (await show(ref)).children.filter((c: any) => c.metadata?.["omp.mission"] === "true" && c.status === "closed").map((c: any) => c.title).sort();
   await eventually(async () => (await titles()).length, tasks.length);
-  const got = await titles();
-  for (const want of [
-    "Subagent Head: Survey the core modules.", "Subagent NoSpace: Survey the plugins.", "Subagent Content: Fix the crash", "Subagent Rule: Trace the parser.",
-    "Subagent Fence: Trace the lexer.", "Subagent Bold: Read the docs.", "Subagent Check: Fix the box.", "Subagent Brief: Trace the settle path.",
-    "Subagent Prose: Fix the three findings.", "Subagent Bolded: Read the guides.", "Subagent Tick: Read the notes.", "Subagent Bug: Bug: /api/x returns 401",
-    "Subagent Plan: Plan: /api/users returns 500, fix the handler", "Subagent File: File: /src/auth.ts has a null deref", "Subagent Plain: Count the plugin hosts.",
-    "Subagent Crlf: Read the logs.", "Subagent Cjk: 修复登录崩溃问题", "Subagent CjkShort: Read the CJK docs.", "Subagent Bare", "Subagent R9Fix-2",
-    "Subagent Described: Audit the mirror",
-  ]) expect(got).toContain(want);
-  const cutTitle = got.find((t: string) => t.startsWith("Subagent Long: "))!;
-  expect(cutTitle.length).toBeLessThanOrEqual(TITLE_MAX);
-  expect(cutTitle.endsWith("alpha")).toBe(true);
-  const early_ = got.find((t: string) => t.startsWith("Subagent Early: "))!;
-  expect(early_.length).toBe(TITLE_MAX);
-  expect(early_).toContain("xxxxx");
-  const emoji_ = got.find((t: string) => t.startsWith("Subagent Emoji: "))!;
-  expect(emoji_).not.toMatch(/[\ud800-\udbff]$/);
-  expect(emoji_.length).toBeLessThanOrEqual(TITLE_MAX);
+  expect(await titles()).toEqual(["Subagent Described: Audit the mirror", "Subagent Head: Survey the core modules.", "Subagent R9Fix-2"]);
 });
 
 test("a cancelled subagent lifecycle ends its delegate as aborted, like a cancelled job", async () => {

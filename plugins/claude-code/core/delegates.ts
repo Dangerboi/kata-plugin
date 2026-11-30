@@ -280,37 +280,61 @@ const MARKER_ONLY = /^[#>*_=\s-]+$/;
 const FENCE = /^(?:`{3,}|~{3,})/;
 const TAG_LINE = /^<\/?[\w-]+>$/;
 const LIST_MARKERS = /^(?:>\s*|[-*+]\s+|\d+[.)]\s+|\[[ xX]\]\s+)+/;
-const LABELS = "brief|checkout|context|spec|plan|path|file|report|notes";
-// One pointer: an optional label and a path that ends the line, a sentence, or runs into the next label.
-const POINTER = new RegExp(`^(?:(?:${LABELS}):\\s*)?(?:file:\\/\\/)?[~.]{0,2}\\/\\S*?(?:[.,;](?=\\s|$)|(?=\\s+(?:${LABELS}):)|$)\\s*`, "i");
+const WRAPPED = /^(\*{1,2}|_{1,2})((?:(?!\1).)+)\1$/;
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const PUNCTUATION = /^[\p{P}\p{S}]+$/u;
 // The room's last code point whole: a cut never splits a surrogate pair.
 const clip = (text: string, end: number) => /[\ud800-\udbff]/.test(text[end - 1] ?? "") ? text.slice(0, end - 1) : text.slice(0, end);
 
-// A heading is label-only when it has one or two words, or, with no spaces in a script that writes none, at most four characters.
+// A label is one or two words, or, with no spaces in a script that writes none, at most four characters.
 const labelOnly = (text: string) => { const words = text.split(/\s+/).length; return words > 1 ? words <= 2 : !CJK.test(text) || [...text].length <= 4; };
 
-/** `Subagent <name>: <first meaningful line of the task>`. Skipped: lines of only markdown markers or code fences, `<tag>` lines, one- or two-word headings and emphasised or colon-ended labels, lines that only point at a path or brief, and lines that are the delegate's name (a host that names the delegate adds it to the text; omp's id may add a `-2` or `Parent.` to it). List markers and emphasis are stripped from the line used. After leading brief pointers the prose is the task. A line cut to fit `TITLE_MAX` ends on a word boundary when one lies in the back half of the room. */
-function missionTitle(name: string, text: string): string {
+// What follows the pointers that open a line (path-like tokens, `Label:` groups of up to two words, punctuation): undefined for a
+// line with no pointer or one that has prose before its last pointer, "" for a line of only pointers, else its prose. Prose
+// counts as the task only after a pointer that ends a sentence or clause, so `Bug: /api/x returns 401` stays whole.
+function afterPointers(line: string): string | undefined {
+	const tokens = line.split(/\s+/).map(t => t.replace(/^[`*_]+|[`*_]+$/g, "")).filter(Boolean);
+	const isPath = (t: string) => /[\/\\]/.test(t);
+	let i = 0, path = false, last = "";
+	while (i < tokens.length) {
+		const t = tokens[i]!;
+		if (isPath(t)) path = true;
+		else if (!PUNCTUATION.test(t)) {
+			const label = [1, 2].find(n => tokens[i + n - 1]?.endsWith(":") && !tokens.slice(i, i + n).some(isPath));
+			if (!label) break;
+			i += label - 1;
+		}
+		last = tokens[i]!; i++;
+	}
+	if (!path) return undefined;
+	if (i === tokens.length) return "";
+	return /[.,;:]$/.test(last) || PUNCTUATION.test(last) ? tokens.slice(i).join(" ") : undefined;
+}
+
+/** `Subagent <name>: <first meaningful line of the task>`. Skipped: fenced code blocks (an unclosed one to the end), lines of only markdown markers, `<tag>` lines, setext underlines, one- or two-word headings and emphasised or colon-ended labels, lines that are only pointers (every token a path, a URL, a `Label:` or punctuation), and lines that are the delegate's name (a host that names the delegate adds it to the text; omp's id may add a `-2` or `Parent.` to it). The line used loses its list marker, the `#`s of an ATX heading (which need a space after them) and emphasis that wraps the whole line; text after leading pointers that end a sentence is the task. A line cut to fit `TITLE_MAX` ends on a word boundary when one is near the limit (in its back half). */
+export function missionTitle(name: string, text: string): string {
 	const prefix = `Subagent ${name}`;
 	const own = name.replace(/-\d+$/, "");
 	const names = new Set([name, own, own.slice(own.lastIndexOf(".") + 1)]);
-	let task: string | undefined;
-	for (const raw of text.split("\n")) {
-		const line = raw.trim();
-		if (!line || names.has(line) || MARKER_ONLY.test(line) || FENCE.test(line) || TAG_LINE.test(line)) continue;
+	const lines = text.split(/\r?\n/).map(l => l.trim());
+	let task: string | undefined, fence: string | undefined;
+	for (const [n, line] of lines.entries()) {
+		const mark = FENCE.exec(line)?.[0];
+		if (fence) { if (mark && mark[0] === fence[0] && mark.length >= fence.length) fence = undefined; continue; }
+		if (mark) { fence = mark; continue; }
+		if (!line || names.has(line) || MARKER_ONLY.test(line) || TAG_LINE.test(line)) continue;
 		let body = line.replace(LIST_MARKERS, "");
-		const heading = /^#{1,6}(?=\s|[A-Za-z\p{L}])\s*(.*)$/u.exec(body)?.[1];
-		const wrapped = /^(\*\*|__).+\1:?$/.test(body);
-		body = (heading ?? body).replace(/\*\*(.+?)\*\*/g, "$1").replace(/(^|\s)__(.+?)__(?=$|[\s:.,])/g, "$1$2").trim();
+		const atx = /^#{1,6}\s+(.*)$/.exec(body)?.[1];
+		const setext = atx === undefined && /^(?:=+|-+)$/.test(lines[n + 1] ?? "");
+		body = atx ?? body;
+		const wrapped = WRAPPED.exec(body);
+		body = (wrapped ? wrapped[2]! : body).trim();
 		if (!body || names.has(body)) continue;
 		const label = body.replace(/:$/, "");
-		if (heading !== undefined ? labelOnly(body) : (wrapped || label !== body) && labelOnly(label)) continue;
-		const plain = body.replace(/`/g, "");
-		let rest = plain;
-		for (let m = POINTER.exec(rest); m && m[0]; m = POINTER.exec(rest)) rest = rest.slice(m[0].length);
-		if (rest !== plain) { rest = rest.trim(); if (!rest) continue; body = rest; }
-		task = body;
+		if (atx !== undefined || setext ? labelOnly(label) : (wrapped || label !== body) && labelOnly(label)) continue;
+		const rest = afterPointers(body);
+		if (rest === "") continue;
+		task = rest ?? body;
 		break;
 	}
 	if (!task) return clip(prefix, TITLE_MAX);
