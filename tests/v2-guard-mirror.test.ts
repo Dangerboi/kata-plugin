@@ -971,8 +971,8 @@ test("a delegate's drop and rm end its result with the line for each closed issu
 });
 
 test("a close that landed before a later write failed is told as closed, not as failed", async () => {
-  let refusing = false;
-  const app = host({ before: (args: string[]) => refusing && args[0] === "meta" && args[3] === "todo.status" && args[4] === JSON.stringify("abandoned") ? refuse("status write refused by the test") : undefined });
+  let refusing = false, refused = 0;
+  const app = host({ before: (args: string[]) => refusing && args[0] === "meta" && args[3] === "todo.status" && args[4] === "abandoned" ? (refused++, refuse("status write refused by the test")) : undefined });
   await app.event("session_start");
   const parent = await app.init(["Write parser", "Write docs"]);
   const docs = await childRef(parent, "Write docs");
@@ -981,6 +981,7 @@ test("a close that landed before a later write failed is told as closed, not as 
   expect(dropped).toContain(`Kata: closed ${docs} ("Write docs") as wontfix`);
   expect(dropped).not.toContain("failed");
   expect((await issueOf(docs)).status).toBe("closed");
+  expect(refused).toBeGreaterThan(0);
 });
 
 test("a drop while Kata is unreachable says the close will be retried, once", async () => {
