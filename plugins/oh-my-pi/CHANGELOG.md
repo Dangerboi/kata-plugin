@@ -10,7 +10,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - A ticket the lead claimed mid-session is left as it is when the session ends or switches after someone else took it. Thanks to @salmonumbrella ([#127](https://github.com/Dangerboi/kata-plugin/issues/127)).
   - Another actor, another teammate of the same actor, or no owner at all counts as someone else.
-  - A ticket the lead still holds, or handed to one of its own delegates, still becomes `needs-human`.
+  - A ticket the lead still owns, or handed to one of its own delegates, still becomes `needs-human`.
 
 ## [4.0.0] - 2026-11-29
 

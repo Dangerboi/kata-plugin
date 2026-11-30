@@ -181,7 +181,8 @@ type DelegateStart = Omit<Extract<DelegateEvent, { type: "started" }>, "type" | 
 export type DelegateAssignment = { ref: string; workspace: string; teammate: string; binding: Binding };
 
 export interface DelegateStore {
-	// The live lead session's records, or those of the lead session `lead` (a host that keeps records per session may no longer hold the ended one's as the live ones).
+	// The records of the live lead session; with `lead`, those of that lead session, which a host that keeps records per session
+	// needs once the live session has moved on. A store may return more than `lead`'s: the caller filters by `leadSessionId`.
 	records(lead?: string): DelegateRecord[];
 	get(id: string): DelegateRecord | undefined;
 	put(record: DelegateRecord): void;
