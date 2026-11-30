@@ -740,6 +740,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// A saved binding without a parent: a resumed or forked session does not look for the deleted one again.
 		saveParent({ parent: null, ...(state.plan.sessionId ? { sessionId: state.plan.sessionId } : {}) });
 		restartPlan(withNamed([]));
+		// The plan ended with its parent: the next one is the session's first again, as at the start.
+		state.planned = false;
 		state.deletedParent = parent;
 	}
 	function restartPlan(tasks: Task[] = [], local = false) {
@@ -792,7 +794,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return done;
 	}
 	function wentDown(error: unknown) {
-		state.scope = "down"; state.outage = messageOf(retireCause.get(error as object) ?? error); debug(error);
+		state.scope = "down"; state.outage = messageOf(error); debug(error);
 	}
 
 	function candidate(cwd: string): { project?: string; label?: string; register?: boolean } {
@@ -968,11 +970,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		saveParent(binding);
 	}
 
-	const retireCause = new WeakMap<object, Error>();
 	// The session has planned: its plan has held a task (open, closed or since removed) or a ticket item, with or without a parent (`state.planned`). A claim or `/todo ref` sets the parent of the session's first plan only.
 	const hasPlanned = () => state.planned ||= state.plan.tasks.length > 0;
-	// Runs `fn`, whose failure concerns the automatic parent `old` that adopting a parent retires: the error is a fresh one of the same class, code and info
-	// (the original is its `cause`, and `retireCause` gives it back for a message that should not carry the prefix).
+	// Runs `fn`, whose failure concerns the automatic parent `old` that adopting a parent retires: the error is a fresh one with the original as its `cause`
+	// (so outage detection still finds it): a `KataError` keeps its class, code and info, any other error becomes a plain `Error`. Only a mirror pass with no parent
+	// adopts, so no error with this prefix reaches `wentDown`.
 	async function retireStep<T>(old: string, fn: () => Promise<T>): Promise<T> {
 		try { return await fn(); }
 		catch (error) {
@@ -980,7 +982,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const message = `could not retire the empty automatic parent ${old}: ${error.message}`;
 			const wrapped = error instanceof KataError ? new KataError(message, error.info) : new Error(message);
 			Object.assign(wrapped, { cause: error });
-			retireCause.set(wrapped, error);
 			throw wrapped;
 		}
 	}
@@ -1884,7 +1885,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// Whether a claim line may still depend on the mirror: while the plan has no parent, a note whose adoption is not settled, or a call that adds or holds an open plain item (the mirror makes the parent then).
 	function claimWait(phases: NativePhase[]): boolean {
 		if (state.plan.parent || state.plan.local || !state.claimNotes.size) return false;
-		return [...state.claimNotes.values()].some(n => !n.hadPlan && !n.outcome && n.proven && n.workspace) || nativeItems(phases).some(item => nativeOpen(item.status) && !itemTicket(item.content));
+		// A call that holds an open item may start the plan: a plain item makes the parent, any item (a ticket item too) makes the tasks the claim line needs.
+		return [...state.claimNotes.values()].some(n => !n.hadPlan && !n.outcome && n.proven && n.workspace) || (!state.plan.tasks.length && nativeItems(phases).some(item => nativeOpen(item.status))) || nativeItems(phases).some(item => nativeOpen(item.status) && !itemTicket(item.content));
 	}
 	async function todoNotice(ctx: HostContext, phases: NativePhase[], { applies = false }: { applies?: boolean } = {}): Promise<string | undefined> {
 		const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());

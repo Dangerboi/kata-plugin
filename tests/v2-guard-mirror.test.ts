@@ -1121,3 +1121,24 @@ test("a claim recorded on a ticket-only plan is told with the parent the next pl
   expect(line).toMatch(/The plan's parent is v2test#\w+, which the plugin made for this session/);
   expect(line).not.toContain("no parent issue");
 });
+
+test("a claim made before a first init that holds only ticket items is told on that init's result", async () => {
+  const ticket = await issue("First ticket plan"), claimed = refOf(await issue("Piped claim before tickets"));
+  const app = host(); await app.event("session_start");
+  await claimOutput(app, `kata claim ${claimed} --agent 2>&1 | head -2`);
+  const init = await app.call({ op: "init", items: [`v2test#${ticket}: first step`] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  const [line] = notices(textOf(init));
+  expect(line).toContain(`Kata: ${claimed} is not this plan's parent`);
+});
+
+test("after the plan's parent is deleted and its last task removed, /todo ref starts the next plan", async () => {
+  const named = refOf(await issue("Parent after a deleted plan"));
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  await kata(["delete", parent, "--force", "--confirm", `DELETE ${parent}`, "--json"]);
+  await app.call({ op: "rm", task: "Write parser" });
+  await app.event("input", { text: `/todo ref ${named}`, source: "interactive" });
+  await app.call({ op: "append", items: ["Write docs"] });
+  expect(await titles(named)).toContain("Write docs");
+});

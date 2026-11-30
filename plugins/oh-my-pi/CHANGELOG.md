@@ -11,7 +11,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A `kata claim` makes its issue the plan parent only of the session's first plan, so a claim made once the plan has had a task or ticket item no longer replaces the parent and strands the plan's tasks under the old one.
   - The claim is still recorded; the plan keeps its parent, whether `/todo ref`, `KATA_REF`, an earlier claim or the one the plugin made for the session.
   - A parent the plugin made for a subagent's run, with no plan under it, is still replaced by a claim made before the first plan.
-  - A plan whose tasks were all removed has still had them, so a claim does not move it.
+  - Removing every task does not reopen the plan to a claim or `/todo ref`.
 - `/todo ref` sets the plan parent only of the session's first plan, and replaces the empty automatic parent the plugin made (a subagent's run, or an `init` whose tasks Kata never created), which it retires as superseded; before, it refused any other parent.
 
 ### Fixed
