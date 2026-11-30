@@ -2534,7 +2534,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					if (note) note.outcome = "kept";
 					// The claim is still the session's work: owned first (a refusal stops here, and nothing is written), then its expiry dropped and attention started,
 					// which `recoverClaim` replaces only when the start did not apply, as in `adopt`. Attention is recorded in `attended`, so the session's end ends it
-					// under the owner guard. A failure leaves the claim as it was. Only the lead's shell reaches this (`shellInvocation`), never a delegate's.
+					// under the owner guard. A refusal by the owner check writes nothing. Only the lead's shell reaches this (`shellInvocation`), never a delegate's.
 					try {
 						const issue = await owned(job, target, workspace);
 						if (claiming) await dropExpiry(job, target, workspace, issue);
