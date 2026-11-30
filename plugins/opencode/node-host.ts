@@ -58,7 +58,7 @@ export function execKata(file: string, args: string[], options: { cwd: string; t
 	});
 }
 
-// Run by the host's own runtime when an end has a guard: the end follows only while the issue still has the owner and teammate attention began under.
+// Run by the host's own runtime when an end has a guard: the end follows only while the issue still has the owner (and teammate, when the guard names one) attention began under.
 // A failed read ends nothing, as a failed awaited end would not. A compiled Bun host (omp) runs a script only with BUN_BE_BUN.
 const GUARDED = `const { execFileSync } = require("node:child_process");
 ${teammateOf}
@@ -66,7 +66,7 @@ const [file, guard, args] = process.argv.slice(1).map((value, index) => index ? 
 delete process.env.BUN_BE_BUN;
 try {
 	const { issue } = JSON.parse(execFileSync(file, guard.show, { encoding: "utf8", timeout: 5000 }));
-	if (issue.owner === guard.owner && teammateOf(issue) === guard.teammate) execFileSync(file, args, { stdio: "ignore", timeout: 5000 });
+	if (issue.owner === guard.owner && (guard.teammate === undefined || teammateOf(issue) === guard.teammate)) execFileSync(file, args, { stdio: "ignore", timeout: 5000 });
 } catch {}`;
 
 function spawnArgs(file: string, args: string[], { cwd, env, guard }: { cwd: string; env?: Record<string, string>; guard?: OwnerGuard }): [string, string[], SpawnOptions] {

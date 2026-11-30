@@ -162,6 +162,46 @@ test("a ticket the lead claims mid-session gets attention, and shutdown leaves i
   expect(await attention(ref)).toMatchObject({ state: "needs-human", message: "session ended without hand-off" });
 });
 
+test("real detached shutdown leaves a claimed ticket assigned to someone else as it is", async () => {
+  delete process.env.KATA_REF;
+  const ref = await fresh();
+  const processHost = Bun.spawn(["/bin/sleep", "30"], { stdout: "ignore", stderr: "ignore" });
+  const pidFile = path.join(scratch, `claimed-pid-${unique()}`), wrapper = path.join(scratch, `claimed-kata-${unique()}`);
+  writeFileSync(wrapper, `#!/bin/sh\nprintf '%s' "$PPID" > '${pidFile}'\nexec '${binary}' "$@"\n`, { mode: 0o755 });
+  const entries: any[] = [];
+  const ctx = { cwd, sessionManager: { getSessionId: () => `claimed-${processHost.pid}`, getBranch: () => entries } };
+  const core = createKataCore({
+    platform: { ...nodePlatform, pid: processHost.pid },
+    exec: (_file, args, opts) => run(args, opts.cwd, opts.timeout, opts.env),
+    detached: spawnDetached,
+    appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+    delegateStore: memoryDelegateStore(),
+  }, { namespace: "omp", executable: wrapper, executableVars: [], attentionHarness: "pi" });
+  try {
+    await core.session.start(ctx);
+    await text(["claim", ref]);
+    await core.tools.result(ctx, { toolName: "bash", input: { command: `kata claim ${ref}`, cwd }, isError: false });
+    await eventually(async () => (await attention(ref)).state, "ok");
+    await text(["assign", ref, "other-actor"]);
+    processHost.kill(); await processHost.exited;
+    await core.session.shutdown(ctx);
+    await eventually(async () => existsSync(pidFile), true);
+    const guardedPid = Number(readFileSync(pidFile, "utf8"));
+    await eventually(async () => { try { process.kill(guardedPid, 0); return false; } catch (error: any) { return error.code === "ESRCH"; } }, true);
+    expect((await meta(ref)).owner).toBe("other-actor");
+    expect(await attention(ref)).toMatchObject({ state: "ok", message: undefined });
+  } finally { processHost.kill(); }
+});
+
+test("a session switch leaves a claimed ticket assigned to someone else as it is, and ends an unchanged one", async () => {
+  const handed = await fresh(), kept = await fresh(); const app = host(); await app.event("session_start");
+  await claimed(app, handed); await claimed(app, kept);
+  await text(["assign", handed, "other-actor"]);
+  await app.event("session_switch", {}, switched(app, "attention-owner-switched"));
+  expect(await attention(handed)).toMatchObject({ state: "ok", message: undefined });
+  expect((await attention(kept)).state).toBe("needs-human");
+});
+
 test("/todo ref starts attention for the issue it pins", async () => {
   const ref = await fresh(); await text(["claim", ref]);
   const app = host(); await app.event("session_start");

@@ -30,7 +30,7 @@ interface AttentionDeps {
 // sessions to end them under: this session's, and every earlier one that may still hold the ref because a start for a restored
 // parent may not have applied. Each stays until the session ends or switches: Kata's end flags a ticket still on `ok`, and does
 // nothing to a closed one.
-type Attended = Map<string, { cwd: string; sessions: Set<string> }>;
+type Attended = Map<string, { cwd: string; sessions: Set<string>; guard?: OwnerGuard }>;
 type Session = { id: string; cwd: string; ref?: string; hostCwd: string; hostRef?: string; marker?: string; guard?: OwnerGuard; attended: Attended; starting: Map<string, number> };
 
 const HOST_MARKER = "KATA_ATTENTION_HOST";
@@ -44,7 +44,14 @@ export function createAttention(deps: AttentionDeps) {
 	const env = () => ({ KATA_SESSION_ID: launcher });
 	const args = (mode: "start" | "end", id: string, ref: string) =>
 		["agent-hook", "attention-native", harness!, mode, "--session", id, "--host-pid", String(platform.pid), "--ref", ref];
-	const guardOf = (ref: string, cwd: string, issue: KataIssue): OwnerGuard => ({ show: kata.argv(["show", ref], cwd), owner: issue.owner ?? "", teammate: teammateOf(issue) });
+	// The session's own ref keeps its teammate too; a claimed ticket keeps the owner alone, so the lead handing it to its own delegate still ends it.
+	const guardOf = (ref: string, cwd: string, issue: KataIssue, withTeammate = true): OwnerGuard =>
+		({ show: kata.argv(["show", ref], cwd), owner: issue.owner ?? "", ...(withTeammate && { teammate: teammateOf(issue) }) });
+	// The awaited counterpart of the detached script's check: a failed read ends nothing.
+	const stillHeld = async (job: Job, ref: string, cwd: string, guard?: OwnerGuard) => {
+		if (!guard) return true;
+		try { return JSON.parse(await kata.run(job, ["show", ref], cwd)).issue.owner === guard.owner; } catch (err) { deps.log(err); return false; }
+	};
 	const hook = (job: Job, mode: "start" | "end", sessionId: string, ref: string, cwd: string) =>
 		kata.run(job, args(mode, sessionId, ref), cwd, { timeout: mode === "start" ? LIMITS.attentionStartHookMs : LIMITS.attentionEndHookMs, env: env() });
 	// A ref's attention start that has not finished: a shutdown leaves its end to the queue, behind that start, and ends every other ref at once.
@@ -79,9 +86,12 @@ export function createAttention(deps: AttentionDeps) {
 		}
 	}
 
-	// Kata ends only what the given attention session holds, so no ownership check is needed here. Together, not one by one: omp gives a shutdown handler 2 s.
+	// Kata's end compares only the attention session stored on the issue, so a ticket handed to another owner is checked first. Together, not one by one: omp gives a shutdown handler 2 s.
 	async function endAttended(job: Job, session: Session) {
-		await Promise.all([...session.attended].flatMap(([ref, { cwd, sessions }]) => [...sessions].map(id => hook(job, "end", id, ref, cwd).catch(deps.log))));
+		await Promise.all([...session.attended].map(async ([ref, { cwd, sessions, guard }]) => {
+			if (!(await stillHeld(job, ref, cwd, guard))) return;
+			await Promise.all([...sessions].map(id => hook(job, "end", id, ref, cwd).catch(deps.log)));
+		}));
 		session.attended.clear();
 	}
 
@@ -92,7 +102,7 @@ export function createAttention(deps: AttentionDeps) {
 		if (session.ref && session.guard && !ownStarting) { end(session.id, session.ref, session.cwd, session.guard); session.guard = undefined; }
 		for (const [ref, held] of session.attended) {
 			if (session.starting.has(ref)) continue;
-			for (const id of held.sessions) end(id, ref, held.cwd);
+			for (const id of held.sessions) end(id, ref, held.cwd, held.guard);
 			session.attended.delete(ref);
 		}
 		if (!ownStarting) withdrawMarker(session);
@@ -115,7 +125,7 @@ export function createAttention(deps: AttentionDeps) {
 			// Refs the previous session holds under this session's own attention session (a switch back after a failed fork start) are this session's again.
 			if (previous) for (const [ref, held] of previous.attended) {
 				if (!held.sessions.delete(next.id)) continue;
-				session.attended.set(ref, { cwd: held.cwd, sessions: new Set([next.id]) });
+				session.attended.set(ref, { cwd: held.cwd, sessions: new Set([next.id]), guard: held.guard });
 				if (!held.sessions.size) previous.attended.delete(ref);
 			}
 			// A parent this session restored (a fork, or a resume of a ticket still `ok`) starts under the new attention session before the previous session's end runs: Kata keeps
@@ -147,6 +157,7 @@ export function createAttention(deps: AttentionDeps) {
 				if (flag === "stuck" || (flag === "needs-human" && !sweepMarked(issue))) return "skipped";
 				// Recorded first: a start that times out after Kata wrote ok must still be ended.
 				const held = session.attended.get(parent) ?? { cwd, sessions: new Set<string>() };
+				held.guard = guardOf(parent, cwd, issue, false);
 				held.sessions.add(session.id); session.attended.set(parent, held);
 				await hook(job, "start", session.id, parent, cwd);
 				return "started";
