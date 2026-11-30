@@ -2161,17 +2161,22 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			await learnCall(ctx, call);
 			const workspaces = await Promise.all([...new Set([cwd, state.plan.workspace])].map(root => canonicalPath(platform, ".", root)));
 			const prefix = (root: string) => path.join(root, "x").slice(0, -1);
+			const within = (file: string, root: string) => file === root || file.startsWith(prefix(root));
 			let asked: Promise<Known | undefined> | undefined; const more = () => asked ??= Promise.resolve(also());
 			const found = await offendingRefs({
 				...call,
 				async projects() { return [...state.learnedProjects, ...(await more())?.projects ?? [], ...(await Promise.all(workspaces.map(workspaceProject))).filter((name): name is string => !!name)]; },
 				async known() { return new Set([...knownRefs(ctx), ...(await more())?.refs ?? []]); },
-				async locate(file) {
+				async locate(file, role) {
 					// `~` is the home folder, as the host's own tools read it; a host that knows none cannot place the file.
 					if (!platform.home && (file === "~" || file.startsWith("~/"))) return undefined;
 					file = home(file);
 					const canonical = await canonicalNew(platform, file, cwd);
-					return workspaces.some(root => canonical === root || canonical.startsWith(prefix(root))) ? canonical : undefined;
+					const root = workspaces.filter(dir => within(canonical, dir)).sort((a, b) => b.length - a.length)[0];
+					if (!root) return undefined;
+					// Git never tracks a `.git` path component below the workspace, so a file written inside one is not repository content; a folder a git message is placed in still counts.
+					const base = prefix(root), separator = base.at(-1)!;
+					return role !== "message" && canonical.slice(base.length).split(separator).includes(".git") ? undefined : canonical;
 				},
 				read: file => platform.readFile(file),
 			});
