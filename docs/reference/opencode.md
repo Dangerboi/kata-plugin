@@ -51,7 +51,7 @@ A started item stays with the session that started it until that session ends, a
 
 Content is not normalised: Kata stores an issue title exactly as sent, so leading and trailing spaces, inner newlines and tabs, and 600-character titles come back unchanged, and the same list resent is a no-op. When a plan made elsewhere (the omp or pi `todo` tool, or Kata directly) has one content in two phases, the list shows it once, as the copy that is furthest along (`in_progress`, then paused, then `pending`; a closed copy only when no copy is open). Changes to that item apply to every open copy, and a call that agrees with the shown status changes nothing. Copies that name the same ticket cannot be told apart, so a call that needs a change to them is refused with advice to ask the user to remove the duplicate item. When every copy is closed and they are closed both ways (completed and cancelled), the item may be sent as either status.
 
-An item whose text starts with a qualified ref and a colon (`<project>#<short_id>: <action>`) works that existing ticket instead of creating an issue: starting it claims the ticket, completing it comments on it, and the last completed item of a ticket closes it with that item's evidence. An unresolved ref or a closed ticket is an error.
+An item whose text starts with a qualified ref and a colon (`<project>#<short_id>: <action>`) works that existing ticket instead of creating an issue: starting it claims the ticket, completing it comments on it, and the last completed item of a ticket closes it with that item's evidence. An unresolved ref or a closed ticket is an error. A list made only of ticket items leaves an automatic parent that is already closed closed; an item that creates a Plan task reopens it.
 
 A delegate's `todowrite` works only when the delegate is bound to an issue ([Delegates](#delegates)): it plans under that issue, through its own plan, and never touches the lead's. A delegate with no assigned issue gets the core's error saying so; a child session the lead does not track gets an error telling it to report in its reply; a session OpenCode cannot read gets an error saying so, and nothing is changed. A successful call returns the core's plan text and the list as metadata. The plan section added to the lead's system prompt describes the plan; it does not stop a stale call, the refusal does.
 
@@ -82,7 +82,7 @@ A `subagent` call with `sessionID` is a follow-up: it stays on the delegate's re
 
 A bound delegate's `todowrite` plans under its assigned issue: new items become children of that issue, and its closes follow [closing rules](closing-rules.md). It cannot take over the lead's plan.
 
-After a restart, the delegates of a lead come back with the lead's saved state: the unfinished ones resume, and the ones that ended with an issue, a mission included, are kept too, so a follow-up still reaches its issue. An untracked delegate that left no mission is not saved: a follow-up to it after a restart is not tracked.
+After a restart, the delegates of a lead come back with the lead's saved state: the unfinished ones resume, and the ones that ended with an issue, a mission included, are kept too, so a follow-up still reaches its issue. An untracked delegate that left no mission is not saved: a follow-up to it after a restart is not tracked. A lead resumed on an automatic parent that is already closed leaves it closed: its next Plan task or mission starts a new automatic parent.
 
 ## Shell
 

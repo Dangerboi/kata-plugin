@@ -15,7 +15,7 @@ const PROJECT = "delegates-test";
 
 export function delegatesFixture() {
   const LEAD = "lead-mate";
-  const { binary, cwd, run, kata, show, events, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf } = realKata({ prefix: "delegates", author: "lead-actor", project: PROJECT, process: { KATA_TEAMMATE: LEAD } });
+  const { binary, cwd, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf } = realKata({ prefix: "delegates", author: "lead-actor", project: PROJECT, process: { KATA_TEAMMATE: LEAD } });
   const labels = (view: any) => (view.labels ?? []).map((l: any) => l.label);
   // Faults a test sets for its own duration: `failing`, `throttled` and `unreachable` pick the Kata calls to refuse, `holding` pauses one, and `skew` moves the core's clock ahead (Kata keeps the real one).
   const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown>, skew?: number } = {};
@@ -106,7 +106,7 @@ export function delegatesFixture() {
   const reportsOf = async (ref: string): Promise<{ body: string; teammate?: string }[]> => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));
 
   return {
-    binary, cwd, run, kata, show, events, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf, labels, fault, lead, LEAD,
+    binary, cwd, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf, labels, fault, lead, LEAD,
     taskOf, PROJECT, qref, refOf, ticketRef, resume, closeByDelegate, heldByAnotherDelegate, expectRolledBack,
     missionsOf, latestSnapshot, savedDelegates, requestsFor, withSnapshot, reportsOf,
   };

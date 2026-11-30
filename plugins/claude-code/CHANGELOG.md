@@ -4,6 +4,16 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+#### Plans
+
+- An `append` or `init` made only of ticket items no longer reopens the plan's closed automatic parent, so the parent's audit no longer closes it again. An item that creates a Plan task still reopens it.
+
+#### Delegates
+
+- A session resumed on an automatic parent that is already closed leaves it closed, as you left it: the next Plan task or Mission starts a new automatic parent.
+
 ## [1.3.0] - 2026-11-29
 
 ### Added
