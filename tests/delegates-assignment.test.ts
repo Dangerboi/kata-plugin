@@ -273,7 +273,7 @@ test("a delegate's ticket item that names a sibling another live delegate holds 
   expect(metadata["omp.subagent_id"]).toBe("other");
 });
 
-test("a delegate's ticket item whose ticket still carries another delegate's keys is not tidied even when its owner and teammate are the delegate's", async () => {
+test("a delegate's ticket item whose ticket still carries another delegate's keys is not tidied, whatever its owner and teammate (it has neither)", async () => {
   const a = lead(); await a.plan(["Build the eta3 widget", "Lead step"]);
   const sibling = await ticketRef("Sibling ticket");
   await a.delegates.apply(a.started("eta3", "Build the eta3 widget"), NO_JOB);
