@@ -8,7 +8,9 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
-- A delegate's first prompt waits up to 25 s (was 15 s) for its Kata issue. A pi child binds its own issue, one Kata call after another in its own process, so a large batch matters less than on omp; pi puts no time budget on the hook, so 25 s is this plugin's own bound, shared with omp. A child whose binding takes longer starts without its issue and runs untracked.
+- A delegate's first prompt waits up to 24 s (was 15 s) for its Kata issue.
+  - A pi child makes its own assignment, one Kata call after another in its own process, so a large batch matters less than on omp. pi puts no time budget on the hook, so 24 s is this plugin's own bound, shared with omp.
+  - A child whose assignment takes longer starts without its issue and runs untracked.
 - A delegate whose task text says "leave the Kata issues open" (plural) is handed back quietly, as with "leave the Kata issue open", instead of getting the full hand-back with `needs-human` and `needs-review`. A refusal such as "do not leave the Kata issues open" still wins.
 
 ## [2.1.0] - 2026-12-01

@@ -47,7 +47,7 @@ interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   sendUserMessage?: (...args: any[]) => void;
   /** Runs after each `event`, e.g. to undo process-level side effects of the handler. */
   afterEvent?: () => void;
-  /** omp's queue never makes a tool result wait for `replace`; lists collapse newest-wins while one runs. By default the harness's `call`, `batch`, `edit` and `backend` return once the queue is drained, so a test reads Kata right after; with `queuedReplace` they return at once and `settled()` awaits the queue. `holdReplace()` pauses the queue either way. */
+  /** omp's queue never makes a tool result wait for `replace`; lists collapse newest-wins while one runs. By default the harness's `call`, `batch`, `edit` and `backend` return once the queue is drained, so a test reads Kata right after; with `queuedReplace` they return at once and `settled()` awaits the queue, except that `init` still waits for the queue (it returns the plan parent, which the backend's `replace` makes) unless it is held. `holdReplace()` pauses the queue either way. */
   queuedReplace?: boolean;
   /** omp's limit on an `apply` answer: `min(10 s, extension handler timeout)`. Default 10 s. */
   applyTimeoutMs?: number;

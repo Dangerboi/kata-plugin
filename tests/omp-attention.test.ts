@@ -395,7 +395,9 @@ test("a needs-human a person sets on the attended ticket survives a fork", async
   await text(["meta", "set", ref, "work.attention", "needs-human"]);
   const starts = () => app.calls.filter(a => a[1] === "attention-native" && a[3] === "start").length;
   const before = starts();
-  await app.event("session_switch", { reason: "fork" }, switched(app, "attention-person-fork", app.sid));
+  const forked = switched(app, "attention-person-fork", app.sid);
+  await app.event("session_switch", { reason: "fork" }, forked);
+  await app.bound(forked); // Queues behind the fork's handoff, which a switch without `KATA_REF` waits for only 250 ms.
   expect(starts()).toBe(before);
   expect((await attention(ref)).state).toBe("needs-human");
 });
@@ -408,7 +410,9 @@ test("a fork whose start fails leaves the ticket ok, and the next claim takes it
   await claimed(app, ref);
   const first = (await attention(ref)).session;
   failing = true;
-  await app.event("session_switch", { reason: "fork" }, switched(app, "attention-fail-fork", app.sid));
+  const forked = switched(app, "attention-fail-fork", app.sid);
+  await app.event("session_switch", { reason: "fork" }, forked);
+  await app.bound(forked); // Queues behind the fork's failed start before it is checked to have changed nothing.
   expect(await attention(ref)).toMatchObject({ state: "ok", session: first });
   failing = false;
   await claimed(app, ref);
@@ -440,7 +444,7 @@ test("a ticket Kata flagged when its session ended stays needs-human when the le
   await claimed(first, ref); await first.event("session_shutdown");
   const second = host(); await second.event("session_start");
   await second.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref.split("#")[1]}`, cwd }, isError: false });
-  await second.event("session_switch"); // Flush the claim adoption before checking it made no start.
+  await second.bound(); // Queues behind the claim adoption, so the check that it made no start does not pass before it ran.
   expect(second.calls.some(a => a[1] === "attention-native")).toBe(false);
   expect(await attention(ref)).toMatchObject({ state: "needs-human", message: "session ended without hand-off" });
 });
@@ -449,7 +453,7 @@ test("kata meta set work.attention ok clears a needs-human flag and starts atten
   const ref = await fresh(); await text(["claim", ref]); await text(["meta", "set", ref, "work.attention", "needs-human"]);
   const app = host(); await app.event("session_start");
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim ${ref}`, cwd }, isError: false });
-  await app.event("session_switch"); // Flush the claim adoption before checking the flag.
+  await app.bound(); // Queues behind the claim adoption, so the flag is checked after it ran.
   expect((await attention(ref)).state).toBe("needs-human");
   await text(["meta", "set", ref, "work.attention", "ok"]);
   await app.event("tool_result", { toolName: "bash", input: { command: `kata meta set ${ref} work.attention ok`, cwd }, isError: false });
@@ -477,7 +481,7 @@ test("a start that failed is retried by the next claim", async () => {
   await app.event("session_start");
   await claimed(app, ref, false);
   await eventually(async () => failed, true);
-  await app.event("session_switch"); // Wait for the failed adoption to leave the queue.
+  await app.bound(); // Queues behind the failed adoption, so the unchanged flag is checked after it ran.
   expect((await attention(ref)).state).toBeUndefined();
   await claimed(app, ref);
 });
@@ -489,7 +493,9 @@ for (const [how, make] of [["start fails", () => (args: string[]) => args[1] ===
     await app.event("session_start"); await claimed(app, ref);
     const first = (await attention(ref)).session;
     failing = true;
-    await app.event("session_switch", { reason: "fork" }, switched(app, "attention-fork-never", app.sid));
+    const forked = switched(app, "attention-fork-never", app.sid);
+    await app.event("session_switch", { reason: "fork" }, forked);
+    await app.bound(forked); // Queues behind the fork's failed handoff.
     expect(await attention(ref)).toMatchObject({ state: "ok", session: first });
     await app.event("session_shutdown");
     expect((await attention(ref)).state).toBe("needs-human");
@@ -504,7 +510,9 @@ test("switching back after a fork whose start failed keeps the ticket ok", async
   failing = true;
   await app.event("session_switch", { reason: "fork" }, switched(app, "attention-fork-back", app.sid));
   failing = false;
-  await app.event("session_switch", {}, switched(app, app.sid!));
+  const back = switched(app, app.sid!);
+  await app.event("session_switch", {}, back);
+  await app.bound(back); // Queues behind the switch's handoff.
   expect(await attention(ref)).toMatchObject({ state: "ok", session: first });
   await app.event("session_shutdown");
   expect((await attention(ref)).state).toBe("needs-human");
@@ -515,8 +523,11 @@ test("two failed fork starts in a row still leave the ticket flagged when the la
   const app = host(args => failing && args[1] === "attention-native" && args[3] === "start" ? { code: 1, stdout: "", stderr: "fixture failure" } : undefined);
   await app.event("session_start"); await claimed(app, ref);
   failing = true;
-  await app.event("session_switch", { reason: "fork" }, switched(app, "attention-fork-one", app.sid!));
-  await app.event("session_switch", { reason: "fork" }, switched(app, "attention-fork-two", "attention-fork-one"));
+  const one = switched(app, "attention-fork-one", app.sid!);
+  await app.event("session_switch", { reason: "fork" }, one);
+  const two = switched(app, "attention-fork-two", "attention-fork-one");
+  await app.event("session_switch", { reason: "fork" }, two);
+  await app.bound(two); // Queues behind both failed handoffs.
   expect((await attention(ref)).state).toBe("ok");
   await app.event("session_shutdown");
   expect((await attention(ref)).state).toBe("needs-human");

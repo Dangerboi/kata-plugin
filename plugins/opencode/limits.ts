@@ -1,5 +1,9 @@
 // Generated from core/limits.ts; edit there.
 // Every wait, timeout and cap of the core. docs/explanation/limits.md says what each bound means for a host.
+// omp 19.4.0's fixed time budget for a `before_agent_start` handler, and the share of it a delegate's prompt spends reading the contract and inbox.
+const OMP_HANDLER_BUDGET_MS = 30_000;
+const DELEGATE_PROMPT_MS = 3000;
+
 export const LIMITS = {
 	// What `bounded` waits when its caller names no budget: a bind, a tool-result hook, a prompt's plan read.
 	boundMs: 250,
@@ -10,15 +14,17 @@ export const LIMITS = {
 	// How long a delegate's shutdown waits for Kata, and how long its prompt waits to read the contract and inbox: a delegate
 	// has no plan to close, so both are short.
 	delegateShutdownMs: 3000,
-	delegatePromptMs: 3000,
+	delegatePromptMs: DELEGATE_PROMPT_MS,
 	// How long a prompt waits for the contract; the fetch itself goes on for up to `contractFetchMs`.
 	contractReadMs: 1000,
 	contractFetchMs: 10_000,
 	// How long a delegate's first prompt waits for its assignment, which it cannot learn later. The lead assigns delegates
 	// one at a time, about ten Kata calls each, so with many at once the last one waits for all the others: fourteen take
-	// about 10 s on an idle machine and about twice that on a busy one. Under omp's fixed 30 s budget for a `before_agent_start`
-	// handler (past it omp drops the handler's result and reports an extension error), with margin for the handler's own work before this wait.
-	delegateBindMs: 25_000,
+	// about 10 s on an idle machine and about twice that on a busy one. The prompt then reads the contract and inbox for up
+	// to `delegatePromptMs` (unprefetched when the wait ran long), so the wait is the handler budget minus that read minus
+	// 3 s for the rest of the handler (the prompt's own start, building the section and returning it): past `OMP_HANDLER_BUDGET_MS`
+	// omp drops the handler's result and reports an extension error.
+	delegateBindMs: OMP_HANDLER_BUDGET_MS - DELEGATE_PROMPT_MS - 3000,
 	// How long the end of a lead turn waits for exited delegates to be handed back or rolled back. omp gives the stop hook
 	// 30 s; the cleanups queue behind each other, about ten Kata calls each, so a burst of exits needs a good part of it.
 	turnSettleMs: 15_000,
