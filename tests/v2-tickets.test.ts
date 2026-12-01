@@ -8,7 +8,7 @@ import { nativeTodoRules } from "../core/wording";
 import { revisionConflict } from "./kata-errors";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in pi-tickets.test.ts.
-const { scratch, cwd, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf, reopenings, ran } = v2Fixture();
+const { scratch, cwd, kata, show, issue, host, down, message, total, commentsOf, sessionParents, closesOf, reopenings, ran } = v2Fixture();
 const namingPlan = (a: string, b: string) => [
   { phase: "Smoke test", items: [`v2test#${a}: write the script`, `v2test#${a}: bump the version`] },
   { phase: "Inbox", items: [`v2test#${b}: fetch the inbox`] },
@@ -826,6 +826,29 @@ test("a delegate's close-first rule covers the ticket it was assigned, not anoth
   expect(done.isError, resultText(done)).toBeUndefined();
 });
 
+test("a delegate's done on a ticket it was not assigned tells the delegate to leave the close to the lead, and tells the lead the ticket is still open", async () => {
+  const app = await begin();
+  const [a, b] = [await issue("Ticket A"), await issue("Ticket B")];
+  await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
+  await app.event("tool_call", { toolName: "task", toolCallId: "foreign-done", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+  const sessionFile = `${scratch}/foreign-done.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "foreign-done", status: "started", sessionFile, parentToolCallId: "foreign-done", index: 0 });
+  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "foreign-done");
+  const worker = host({ sessionFile, agent: { kind: "sub", id: "foreign-done", parentId: app.ctx.agent.id } });
+  await worker.event("session_start");
+  const other = `v2test#${b}: parse the extras`;
+  expect((await worker.call({ op: "init", items: [other] })).isError).toBeUndefined();
+  const done = await worker.call({ op: "done", task: other });
+  expect(done.isError, resultText(done)).toBeUndefined();
+  expect(resultText(done)).toContain(`Kata: ticket v2test#${b} ("${other}") stays open: your done does not close it. Leave closing it to the lead, and say so in your report.`);
+  expect(nativeTodoRules(false)).toContain("leave closing it to the lead, and say so in your report");
+  const again = await worker.call({ op: "view" });
+  expect(resultText(again)).not.toContain("Leave closing it to the lead");
+  const lead = await app.call({ op: "start", task: `v2test#${a}: write the widget parser` });
+  expect(resultText(lead)).toContain(`Kata: subagent Parser marked ticket v2test#${b} ("${other}") done, and it stays open; close it with kata close v2test#${b}`);
+  expect((await show(b)).issue.status).toBe("open");
+});
+
 const closeChild = (ticket: string) => childRef(`v2test#${ticket}`, "Add the ignore file").then(ref => closeRef(ref, "child done"));
 
 test("a plan-parent ticket whose item was done is marked completed when its last plain child closes in a fork", async () => {
@@ -1247,4 +1270,23 @@ test("finished ticket items whose tickets the lead closed in the shell leave the
   expect(view).toContain("bump the version");
   expect(view).not.toContain("write the script");
   expect(view).not.toContain("ship it");
+});
+
+test("a ticket's last item saved as completed while Kata stops answering after its done comment landed warns about the status write alone", async () => {
+  let unreachable = false;
+  const app = host({ before: (args: string[]) => unreachable && args.includes("todo.status") ? down() : undefined });
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  await app.call({ op: "init", items: [`v2test#${a}: write the script`] });
+  const phases = app.list();
+  phases[0].tasks[0].status = "completed";
+  unreachable = true;
+  await app.edit(phases);
+  expect(await commentsOf(a)).toHaveLength(1);
+  expect(await todoStatusOf(a)).not.toBe("completed");
+  const warnings = app.mirrorFailures().map(args => String(args[0]));
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain("todo.status");
+  expect(warnings[0]).not.toContain("did not take the latest change");
+  unreachable = false;
 });

@@ -1160,3 +1160,47 @@ test("after the plan's parent is deleted and its last task removed, /todo ref st
   await app.call({ op: "append", items: ["Write docs"] });
   expect(await titles(named)).toContain("Write docs");
 });
+
+test("a task marked completed in omp's list while Kata stops answering after the flag comment landed warns about the review label alone, and the next change adds it", async () => {
+  let unreachable = false;
+  const app = host({ before: (args: string[]) => unreachable && args[0] === "label" ? down() : undefined });
+  await app.event("session_start");
+  const parent = await app.init(["Write parser", "Write docs"]);
+  const child = await childRef(parent, "Write parser");
+  const list = app.list();
+  list[0]!.tasks[0]!.status = "completed";
+  unreachable = true;
+  await app.edit(list);
+  expect(await commentsOf(child)).toHaveLength(1);
+  expect(await labelsOf(child)).not.toContain("needs-review");
+  const warnings = app.mirrorFailures().map(args => String(args[0]));
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain("needs-review");
+  expect(warnings[0]).not.toContain("did not take the latest change");
+  unreachable = false;
+  list[0]!.tasks[1]!.status = "in_progress";
+  await app.edit(list);
+  expect(await labelsOf(child)).toContain("needs-review");
+  expect(await commentsOf(child)).toHaveLength(1);
+});
+
+test("an item appended and started in omp's list while Kata stops answering after the append warns that it was added but not started, and the next change starts it", async () => {
+  let unreachable = false;
+  const app = host({ before: (args: string[]) => unreachable && args.includes("todo.status") && args.some(a => a.includes("in_progress")) ? down() : undefined });
+  await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  const list = app.list();
+  list[0]!.tasks.push({ content: "Write docs", status: "in_progress" });
+  unreachable = true;
+  await app.edit(list);
+  expect(await childRef(parent, "Write docs")).toBeDefined();
+  const warnings = app.mirrorFailures().map(args => String(args[0]));
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain("added");
+  expect(warnings[0]).toContain("did not start it");
+  expect(warnings[0]).not.toContain("did not take the latest change");
+  unreachable = false;
+  list[0]!.tasks[0]!.status = "pending";
+  await app.edit(list);
+  expect((await issueOf(await childRef(parent, "Write docs"))).metadata?.["todo.status"]).toBe("in_progress");
+});

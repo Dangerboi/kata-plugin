@@ -36,7 +36,7 @@ const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "complet
 // reserved (see Delegates.check): until the call is over, which is its result for a call that ran its spawns inside it, and
 // the end of its background jobs for an async one (`jobs` holds their ids), whose spawns may start after the result.
 // `context`: the text a batch shares among its tasks, read only for a request to leave the issue open (it names no plan item the tasks bind to).
-type TaskCall = { texts: string[]; context?: string; jobs?: Set<string> };
+type TaskCall = { texts: string[]; names: (string | undefined)[]; context?: string; jobs?: Set<string> };
 
 type Kind = "main" | "sub" | "none";
 const kindOf = (ctx: any): Kind => ctx?.agent?.kind === "main" ? "main" : ctx?.agent?.kind === "sub" ? "sub" : "none";
@@ -291,7 +291,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			const index = event.index ?? 0;
 			void lead.delegates.start({
 				id: event.id, sessionId: event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : `${lead.id}:${event.id}`, leadSessionId: lead.id,
-				text: spawnText({ prompt: taskCalls.get(event.parentToolCallId)?.texts[index], description: event.description }), context: taskCalls.get(event.parentToolCallId)?.context,
+				text: spawnText({ prompt: taskCalls.get(event.parentToolCallId)?.texts[index], description: event.description }), context: taskCalls.get(event.parentToolCallId)?.context, name: taskCalls.get(event.parentToolCallId)?.names[index],
 				agent: typeof event.agent === "string" && event.agent ? event.agent : undefined, parentAgentId: ctx.agent?.id, call: event.parentToolCallId, index,
 			}, NO_JOB);
 		} else if (OUTCOME[event.status]) {
@@ -346,7 +346,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const items: any[] = Array.isArray(event.input?.tasks) ? event.input.tasks : [event.input];
 		const texts = items.map(item => spawnText({ prompt: item?.task, description: item?.description, name: item?.name }));
 		forLead(leadSession());
-		taskCalls.set(event.toolCallId, { texts, context: typeof event.input?.context === "string" ? event.input.context : undefined });
+		taskCalls.set(event.toolCallId, { texts, names: items.map(item => typeof item?.name === "string" && item.name ? item.name : undefined), context: typeof event.input?.context === "string" ? event.input.context : undefined });
 		// A spawn Kata could not be asked about runs unreserved: its delegate decides from its text when it starts.
 		const reason = await core.delegates.reserve(texts, event.toolCallId, NO_JOB);
 		if (!reason) return;

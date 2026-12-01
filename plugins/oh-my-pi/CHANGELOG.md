@@ -8,6 +8,9 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
+- A subagent that marks done a todo item naming a ticket it was not assigned is told in its todo result that the ticket stays open and the close is the lead's to make, and to say so in its report (its prompt says the same). The lead's next todo result names the subagent and the ticket, with the `kata close` command, unless the ticket has been closed since.
+- When Kata stops answering after a ticket's last item was marked done, with the done comment already on the ticket, the warning says the ticket's `todo.status` was not written and the next change tries again; it no longer says Kata did not take the change.
+- The same holds for an item appended and started in omp's list whose start failed (the warning says it was added but not started) and a task marked completed whose review label failed after the flag comment landed (the warning names the label). The next change tries both again.
 - A ticket item that is completed or dropped, that omp's list no longer holds and whose ticket is closed leaves the plan, so a finished plan no longer shows (and counts as done) in the view or in the plans that follow it.
 - A todo item that names a ticket this session's own delegate holds or has closed joins the plan instead of being refused with "belongs to a delegate".
   - While the delegate holds the ticket, the lead writes nothing to it and does not start it, and `todo done` stays refused; after the hand-back the item stays as it is, with the hand-back's `needs-human` flag, for the lead to review.
