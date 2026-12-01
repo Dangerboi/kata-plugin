@@ -17,15 +17,15 @@
     },
     "plugins/oh-my-pi": {
       "name": "@dangerboi/kata-omp",
-      "version": "4.1.0",
+      "version": "4.1.1",
     },
     "plugins/opencode": {
       "name": "@dangerboi/kata-opencode",
-      "version": "1.5.0",
+      "version": "1.5.1",
     },
     "plugins/pi": {
       "name": "@dangerboi/kata-pi",
-      "version": "2.1.0",
+      "version": "2.1.1",
       "peerDependencies": {
         "@earendil-works/pi-coding-agent": ">=1.2.0",
         "typebox": "*",

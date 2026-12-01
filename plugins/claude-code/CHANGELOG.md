@@ -4,6 +4,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-01
+
 ### Fixed
 
 #### Plans
@@ -266,7 +268,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - `bun run validate:claude` and `bun run test:claude` run `claude plugin validate` and `claude plugin test`, and `bun run smoke:claude` runs a real headless `claude -p` on haiku against a throwaway Kata store. The smoke run needs a Claude Code login and is paid; none of them runs in CI.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v1.4.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v1.4.1...HEAD
+[1.4.1]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v1.4.0...claude-code-v1.4.1
 [1.4.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v1.3.0...claude-code-v1.4.0
 [1.3.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v1.2.0...claude-code-v1.3.0
 [1.2.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v1.1.0...claude-code-v1.2.0
