@@ -206,16 +206,28 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// omp 19.4.0 and later ask a transcript presenter how to draw its stop-time todo reminder card (when the user turned
 	// `extensionRenderers.transcriptPresenters` on). With Kata as the backend, the card names the plan parent and each open item's
 	// Kata ref; any other block, and a reminder with no Kata ref in it, is left to omp. An older omp has no such registration.
+	// omp asks again for every block whenever its presentation refreshes, so a card keeps the answer it was first drawn with (an
+	// `undefined` too), by block id, until the session changes.
+	const cards = new Map<string, OmpTranscriptPresentation>();
 	if (typeof pi.registerTranscriptPresenter === "function") {
 		pi.registerTranscriptPresenter((block: OmpTranscriptBlock): OmpTranscriptPresentation => {
-			if (block?.type !== "event" || block.event?.type !== "todo_reminder" || !block.event.todos || backendNow !== BACKEND_ID || !seen || !main(seen)) return undefined;
-			const plan = core.todo.reminder(seen);
-			if (!plan) return undefined;
-			const open = block.event.todos.filter(todo => todo.status === "pending" || todo.status === "in_progress");
-			if (!open.some(todo => plan.refs.get(todo.content))) return undefined;
-			// A ticket item's text already starts with its ticket's ref, so its row shows that ref once, then the action.
-			const rows = open.map(todo => [plan.refs.get(todo.content), itemTicket(todo.content)?.action ?? todo.content, `(${todo.status.replace("_", " ")})`].filter(Boolean).join(" "));
-			return { compact: { label: plan.parent ? `Kata plan ${plan.parent}` : "Kata", rows } };
+			if (block?.type !== "event" || block.event?.type !== "todo_reminder" || !block.event.todos) return undefined;
+			if (cards.has(block.id)) return cards.get(block.id);
+			if (backendNow !== BACKEND_ID || !seen || !main(seen)) return undefined;
+			const answer = ((): OmpTranscriptPresentation => {
+				const plan = core.todo.reminder(seen);
+				if (!plan) return undefined;
+				const open = block.event.todos.filter(todo => todo.status === "pending" || todo.status === "in_progress");
+				if (!open.some(todo => plan.refs.get(todo.content))) return undefined;
+				// A ticket item's text already starts with its ticket's ref, so a row that prints a ref shows the action after it; a row with no ref shows the text as written.
+				const rows = open.map(todo => {
+					const ref = plan.refs.get(todo.content);
+					return [ref, ref ? itemTicket(todo.content)?.action ?? todo.content : todo.content, `(${todo.status.replace("_", " ")})`].filter(Boolean).join(" ");
+				});
+				return { compact: { label: plan.parent ? `Kata plan ${plan.parent}` : "Kata", rows } };
+			})();
+			cards.set(block.id, answer);
+			return answer;
 		});
 	}
 
@@ -434,6 +446,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}, { skip: event => event.reason === "revive" });
 
 	async function begin(ctx: any) {
+		if (main(ctx)) cards.clear();
 		await reload(ctx);
 		if (!main(ctx)) { await core.session.start(ctx, { after: nextUseOf(ctx) }); return; }
 		const id = sessionId(ctx);

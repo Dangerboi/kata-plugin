@@ -18,16 +18,31 @@ export type NativeStep =
 
 export const nativeOpen = (status: NativeStatus | undefined) => status === "pending" || status === "in_progress";
 
+// Whether `task`, an item naming a ticket, is that ticket's last open item once `listed` is omp's list: no other open plan task keeps it open.
+// Another open item of the ticket counts as closed once the list has it completed or abandoned, or has just removed it (its removal closes it
+// in Kata the same mirror); one omp never listed, or one this session does not lead, is still open. A ticket that is also the plan parent
+// (`isParent`) is kept open by every open plan task without a ticket as well: they are its children.
+export function lastOfTicket(tasks: readonly Task[], prev: ReadonlyMap<string, NativeStatus>, listed: ReadonlyMap<string, NativeStatus>, led: (task: Task) => boolean, task: Task, isParent: (ticket: string) => boolean = () => false): boolean {
+	const ticket = task.ticket;
+	if (!ticket) return false;
+	const keeps = (other: Task) => OPEN.has(other.status) && other.content !== task.content
+		&& (nativeOpen(listed.get(other.content)) || (!listed.has(other.content) && (!prev.has(other.content) || !led(other))));
+	return !tasks.some(other => (other.ticket === ticket || (!other.ticket && isParent(ticket))) && keeps(other));
+}
+
 // The plan follows what CHANGED in omp's list, not every difference from Kata: a Kata-side change (an agent's `kata close`, a delegate's close,
 // a hand-back) stands while omp's status for that task is the one it had at the last mirror.
 // `prev`: content -> status of the last list mirrored for the session. `led`: the plan task is this session's to change (not delegated, not
 // held by another session); the others are left alone. Tasks are keyed by content: omp keeps one task per content across all phases, so a
 // phase change of a known task is ignored.
-export function diffNativeList(tasks: readonly Task[], prev: ReadonlyMap<string, NativeStatus>, next: readonly NativeItem[], led: (task: Task) => boolean): NativeStep[] {
+export function diffNativeList(tasks: readonly Task[], prev: ReadonlyMap<string, NativeStatus>, next: readonly NativeItem[], led: (task: Task) => boolean, isParent?: (ticket: string) => boolean): NativeStep[] {
 	const listed = new Map<string, NativeItem>();
 	for (const item of next) if (!listed.has(item.content)) listed.set(item.content, item);
 	const copies = groupsOf(tasks);
+	const statuses = new Map([...listed].map(([content, item]) => [content, item.status] as const));
 	const removals: NativeStep[] = [], settles: NativeStep[] = [], adds: NativeStep[] = [], starts: NativeStep[] = [];
+	// The flag step that is the last one of its ticket: one ticket gets one such step per mirror, the later item of a call that completes several.
+	const lastFlag = new Map<string, Extract<NativeStep, { step: "flag" }>>();
 	for (const task of tasks) if (OPEN.has(task.status) && !listed.has(task.content) && prev.has(task.content) && led(task)) removals.push({ step: "rm", task });
 	for (const [content, item] of listed) {
 		const wanted = item.status;
@@ -43,12 +58,12 @@ export function diffNativeList(tasks: readonly Task[], prev: ReadonlyMap<string,
 		const open = OPEN.has(task.status);
 		if (wanted === "abandoned") { for (const c of mine) settles.push({ step: "drop", task: c }); }
 		else if (wanted === "completed") {
-			// Another open item of the ticket counts as closed once omp's list has it completed or abandoned, or has just removed it (its
-			// removal closes it in Kata this same mirror). One omp never listed, or one this session does not lead, is still open.
-			const stillOpen = (other: Task) => OPEN.has(other.status) && other.content !== content
-				&& (nativeOpen(listed.get(other.content)?.status) || (!listed.has(other.content) && (!prev.has(other.content) || !led(other))));
 			// Already closed in Kata (the agent closed it before marking it done): only the completed bookkeeping is left, e.g. a stale needs-review.
-			if (open) for (const c of mine) settles.push({ step: "flag", task: c, lastOfTicket: !!c.ticket && !tasks.some(o => o.ticket === c.ticket && stillOpen(o)) });
+			if (open) for (const c of mine) {
+				const step: Extract<NativeStep, { step: "flag" }> = { step: "flag", task: c, lastOfTicket: lastOfTicket(tasks, prev, statuses, led, c, isParent) };
+				if (step.lastOfTicket) { const earlier = lastFlag.get(c.ticket!); if (earlier) earlier.lastOfTicket = false; lastFlag.set(c.ticket!, step); }
+				settles.push(step);
+			}
 			else if (!task.ticket) settles.push({ step: "cleared", task });
 		}
 		// A task closed in Kata that omp's list wants open: reopened only when omp had it finished (or never listed it). One omp had open

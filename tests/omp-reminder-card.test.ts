@@ -3,7 +3,10 @@ import { v2Fixture } from "./v2-fixture";
 
 const { host, issue, kata } = v2Fixture();
 
-const reminder = (...todos: [string, string][]) => ({ type: "event", id: "reminder-1", event: { type: "todo_reminder", todos: todos.map(([content, status]) => ({ content, status })), attempt: 1, maxAttempts: 3 } });
+const reminderAs = (id: string, ...todos: [string, string][]) => ({ type: "event", id, event: { type: "todo_reminder", todos: todos.map(([content, status]) => ({ content, status })), attempt: 1, maxAttempts: 3 } });
+// Each call is a block omp has not drawn before: a card keeps the answer it was first drawn with.
+let blocks = 0;
+const reminder = (...todos: [string, string][]) => reminderAs(`reminder-${++blocks}`, ...todos);
 const childRef = async (parent: string, title: string) => {
   const child = (await kata(["show", parent, "--json"])).children.find((c: any) => c.title === title);
   return `${parent.split("#")[0]}#${child.short_id}`;
@@ -57,4 +60,30 @@ test("omp draws its own card when no open item maps to a Kata ref, for other blo
 test("an omp without transcript presenters gets none registered", async () => {
   const app = host({ noTranscriptPresenters: true }); await app.event("session_start");
   try { expect(app.presenters).toHaveLength(0); } finally { await app.event("session_shutdown"); }
+});
+
+test("a ticket item with no Kata ref is shown as written", async () => {
+  const app = host(); await app.event("session_start");
+  try {
+    const parent = await app.init(["Patch parser"]);
+    const patch = await childRef(parent, "Patch parser");
+    expect(app.present(reminder(["Patch parser", "pending"], ["v2test#zz99: Fix X", "pending"]))).toEqual({
+      compact: { label: `Kata plan ${parent}`, rows: [`${patch} Patch parser (pending)`, "v2test#zz99: Fix X (pending)"] },
+    });
+  } finally { await app.event("session_shutdown"); }
+});
+
+test("a block id keeps the answer it was first given, until the session changes", async () => {
+  const app = host(); await app.event("session_start");
+  try {
+    const parent = await app.init(["Patch parser"]);
+    const patch = await childRef(parent, "Patch parser");
+    const card = { compact: { label: `Kata plan ${parent}`, rows: [`${patch} Patch parser (pending)`] } };
+    expect(app.present(reminderAs("same", ["Patch parser", "pending"]))).toEqual(card);
+    await app.backend("native");
+    expect(app.present(reminderAs("same", ["Patch parser", "pending"]))).toEqual(card);
+    expect(app.present(reminderAs("other", ["Patch parser", "pending"]))).toBeUndefined();
+    await app.switchSession("next-session");
+    expect(app.present(reminderAs("same", ["Patch parser", "pending"]))).toBeUndefined();
+  } finally { await app.backend("kata"); await app.event("session_shutdown"); }
 });

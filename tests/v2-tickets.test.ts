@@ -4,6 +4,7 @@ import { v2Fixture } from "./v2-fixture";
 import { kataViews } from "./omp-host";
 import { isRead } from "../core/kata-cli";
 import { execKata } from "../core/node-host";
+import { nativeTodoRules } from "../core/wording";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in pi-tickets.test.ts.
 const { scratch, cwd, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf, reopenings } = v2Fixture();
@@ -319,7 +320,7 @@ test("done on the last item of a ticket with open children is accepted and leave
   expect(await closesOf(umbrella)).toHaveLength(0);
 });
 
-test("a claimed ticket named by an item: its last item is done while the ticket stays open and claimed", async () => {
+test("a claimed ticket that is the plan parent: its item is done without marking it completed while a plain child is open; the ticket stays open and claimed", async () => {
   const app = await begin();
   const ticket = await issue("Claimed ticket"); await kata(["claim", ticket, "--json"]);
   await app.event("tool_result", { toolName: "bash", input: { command: `kata claim v2test#${ticket}` }, isError: false, details: { exitCode: 0 } });
@@ -329,10 +330,12 @@ test("a claimed ticket named by an item: its last item is done while the ticket 
   expect(titles(await show(ticket))).toEqual(["Add the ignore file"]);
   const last = await app.call({ op: "done", task: item });
   expect(last.isError, resultText(last)).toBeUndefined();
+  expect(stays(resultText(last))).toHaveLength(0);
   const shown = (await show(ticket)).issue;
   expect(shown.status).toBe("open");
   expect(shown.owner).toBeTruthy();
-  expect(shown.metadata?.["todo.status"]).toBe("completed");
+  expect(shown.metadata?.["todo.status"]).not.toBe("completed");
+  expect(await commentsOf(ticket)).toHaveLength(1);
   expect(await closesOf(ticket)).toHaveLength(0);
   const plain = await app.call({ op: "done", task: "Add the ignore file" });
   expect(plain.isError).toBe(true);
@@ -572,4 +575,161 @@ test("a ticket item the agent dropped, whose ticket a person closes later, is cl
   const metadata = (await show(a)).issue.metadata;
   expect(metadata).toMatchObject({ "todo.status": "completed", "work.attention": "ok" });
   expect(metadata["work.attention_msg"]).toBeUndefined();
+});
+
+const stays = (text: string) => text.split("\n").filter(line => line.includes("stays open; close it"));
+const statusWrites = (app: { calls: string[][] }, ref: string, value: string) => app.calls.filter(c => c[0] === "meta" && c[1] === "set" && c[2].endsWith(ref) && c[3] === "todo.status" && c[4].includes(value));
+
+test("done on a ticket's last item leaves the attention an agent or a person set on the ticket as it was", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: write the script`;
+  await app.call({ op: "init", items: [item] });
+  await kata(["meta", "set", a, "work.attention", "needs-human", "--json"]);
+  await kata(["meta", "set", a, "work.attention_msg", "PR awaiting review", "--json"]);
+  const done = await app.call({ op: "done", task: item });
+  expect(done.isError, resultText(done)).toBeUndefined();
+  const metadata = (await show(a)).issue.metadata;
+  expect(metadata["todo.status"]).toBe("completed");
+  expect(metadata["work.attention"]).toBe("needs-human");
+  expect(metadata["work.attention_msg"]).toBe("PR awaiting review");
+});
+
+test("done on an item whose ticket another actor holds is refused, and a /todo completion of it comments nothing", async () => {
+  const app = await begin();
+  const [a, b] = [await issue("Ticket A"), await issue("Ticket B")];
+  const [first, second] = [`v2test#${a}: write the script`, `v2test#${b}: bump the version`];
+  await app.call({ op: "init", items: [first, second] });
+  await kata(["claim", b, "--as", "someone-else", "--json"]);
+  const refused = await app.call({ op: "done", task: second });
+  expect(refused.isError).toBe(true);
+  expect(resultText(refused)).toContain(`v2test#${b}`);
+  expect(app.list()[0].tasks[1].status).toBe("pending");
+  const phases = app.list();
+  phases[0].tasks[1].status = "completed";
+  await app.edit(phases);
+  expect(await commentsOf(b)).toHaveLength(0);
+  expect(await todoStatusOf(b)).not.toBe("completed");
+});
+
+test("a ticket the agent closed before done is no error: the item is simply completed", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: write the script`;
+  await app.call({ op: "init", items: [item] });
+  await closeRef(`v2test#${a}`, "closed before done");
+  const done = await app.call({ op: "done", task: item });
+  expect(done.isError, resultText(done)).toBeUndefined();
+  expect(app.list()[0].tasks[0].status).toBe("completed");
+  expect(stays(resultText(done))).toHaveLength(0);
+  expect((await show(a)).issue.status).toBe("closed");
+});
+
+test("a write conflict on the ticket's todo.status is read again once and the mark lands", async () => {
+  let conflicts = 0;
+  const app = host({ before: (args: string[]) => args[0] === "meta" && args[3] === "todo.status" && args[4]?.includes("completed") && conflicts++ === 0 ? { code: 1, stdout: "", stderr: "revision conflict" } : undefined });
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: write the script`;
+  await app.call({ op: "init", items: [item] });
+  const done = await app.call({ op: "done", task: item });
+  expect(done.isError, resultText(done)).toBeUndefined();
+  expect(conflicts).toBe(2);
+  expect(await todoStatusOf(a)).toBe("completed");
+});
+
+test("an item done, started again and done again takes the full path the second time", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: write the script`;
+  await app.call({ op: "init", items: [item] });
+  const first = await app.call({ op: "done", task: item });
+  expect(stays(resultText(first))).toHaveLength(1);
+  expect(await todoStatusOf(a)).toBe("completed");
+  const restart = await app.call({ op: "start", task: item });
+  expect(restart.isError, resultText(restart)).toBeUndefined();
+  expect(await todoStatusOf(a)).toBe("in_progress");
+  const second = await app.call({ op: "done", task: item });
+  expect(second.isError, resultText(second)).toBeUndefined();
+  expect(stays(resultText(second))).toHaveLength(1);
+  expect(await todoStatusOf(a)).toBe("completed");
+  expect(app.list()[0].tasks[0].status).toBe("completed");
+  expect(await commentsOf(a)).toHaveLength(1);
+});
+
+test("the ticket-done line is in the result of the call that completed the item even while the mirror has not run, and never on a later result", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: write the script`;
+  await app.call({ op: "init", items: [item] });
+  const release = app.holdReplace();
+  const done = await app.call({ op: "done", task: item });
+  expect(done.isError, resultText(done)).toBeUndefined();
+  expect(stays(resultText(done))).toEqual([expect.stringContaining(`Kata: ticket v2test#${a} ("${item}") stays open; close it with kata close v2test#${a}`)]);
+  expect(await commentsOf(a)).toHaveLength(0);
+  release(); await app.settled();
+  expect(await todoStatusOf(a)).toBe("completed");
+  const later = await app.call({ op: "append", items: ["Another step"] });
+  expect(stays(resultText(later))).toHaveLength(0);
+});
+
+test("a /todo completion of the last item gives no line to a later model call's result", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: write the script`;
+  await app.call({ op: "init", items: [item] });
+  const phases = app.list();
+  phases[0].tasks[0].status = "completed";
+  await app.edit(phases);
+  expect(await todoStatusOf(a)).toBe("completed");
+  const later = await app.call({ op: "append", items: ["Another step"] });
+  expect(stays(resultText(later))).toHaveLength(0);
+});
+
+test("done on two items of one ticket in one call gives one line and one todo.status write", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const [first, second] = [`v2test#${a}: write the script`, `v2test#${a}: bump the version`];
+  await app.call({ op: "init", items: [first, second] });
+  const done = await app.call({ op: "done", task: [first, second] });
+  expect(done.isError, resultText(done)).toBeUndefined();
+  expect(stays(resultText(done))).toHaveLength(1);
+  expect(statusWrites(app, a, "completed")).toHaveLength(1);
+  expect(await todoStatusOf(a)).toBe("completed");
+});
+
+test("an item set back to pending after its ticket was marked completed resets the ticket's todo.status", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: write the script`;
+  await app.call({ op: "init", items: [item] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  expect(await todoStatusOf(a)).toBe("completed");
+  const phases = app.list();
+  phases[0].tasks[0].status = "pending";
+  await app.edit(phases);
+  expect(await todoStatusOf(a)).toBe("pending");
+  expect((await show(a)).issue.status).toBe("open");
+});
+
+test("a delegate's done on the last item of the ticket it was assigned is refused until it closes the ticket; its prompt rule says so", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: write the widget parser`;
+  await app.call({ op: "init", items: [item] });
+  await app.event("tool_call", { toolName: "task", toolCallId: "own-ticket", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+  const sessionFile = `${scratch}/own-ticket.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "own-ticket", status: "started", sessionFile, parentToolCallId: "own-ticket", index: 0 });
+  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "own-ticket");
+  const worker = host({ sessionFile, agent: { kind: "sub", id: "own-ticket", parentId: app.ctx.agent.id } });
+  await worker.event("session_start");
+  const init = await worker.call({ op: "init", items: [`v2test#${a}: parse the widgets`] });
+  expect(init.isError, resultText(init)).toBeUndefined();
+  const refused = await worker.call({ op: "done", task: `v2test#${a}: parse the widgets` });
+  expect(refused.isError).toBe(true);
+  expect(resultText(refused)).toContain("Close the ticket first");
+  expect(await todoStatusOf(a)).not.toBe("completed");
+  expect(nativeTodoRules(false)).toContain("needs the ticket closed first");
+  expect(nativeTodoRules(false)).not.toContain("stays open");
+  expect(nativeTodoRules(true)).toContain("the ticket stays open");
 });
