@@ -7,7 +7,7 @@ import { assertIsolated } from "./isolation";
 import { REF_AFTER, VALUE_OPTIONS, callRefs, kataShell, shellOptions } from "../core/shell";
 import { commandSegments, loneCommand } from "../core/shell-lex";
 import { nodePlatform } from "../core/node-host";
-import { growth, LINEAR_MAX } from "./scaling";
+import { growth, LINEAR_EXPONENT_MAX } from "./scaling";
 
 assertIsolated();
 
@@ -582,8 +582,8 @@ test("an adversarial command lexes in linear time", async () => {
     ["[ -d", n => "[ -d a ] && cd a; ".repeat(n), 3_000],
   ];
   for (const [name, make, size] of shapes) {
-    expect(await growth(n => commandSegments(make(n)), size), `${name} segments`).toBeLessThan(LINEAR_MAX);
-    expect(await growth(n => shell.commands(`${make(n)}\nkata claim x`), size), `${name} commands`).toBeLessThan(LINEAR_MAX);
+    expect(await growth(n => commandSegments(make(n)), size), `${name} segments`).toBeLessThan(LINEAR_EXPONENT_MAX);
+    expect(await growth(n => shell.commands(`${make(n)}\nkata claim x`), size), `${name} commands`).toBeLessThan(LINEAR_EXPONENT_MAX);
   }
 }, 60_000);
 

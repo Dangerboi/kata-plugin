@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { posix } from "node:path";
 import { offendingRefs } from "../core/ref-guard";
 import { assertIsolated } from "./isolation";
-import { growth, LINEAR_MAX } from "./scaling";
+import { growth, LINEAR_EXPONENT_MAX } from "./scaling";
 assertIsolated();
 
 // Which known refs a tool call would put into files under /work; `files` holds what those files contain.
@@ -355,6 +355,6 @@ test("a deeply nested command checks in linear time", async () => {
     ["groups", n => "(git commit -m x; ".repeat(n) + ")".repeat(n), 5_000],
   ];
   for (const [name, make, size] of shapes) {
-    expect(await growth(n => check("bash", { command: make(n) }), size), name).toBeLessThan(LINEAR_MAX);
+    expect(await growth(n => check("bash", { command: make(n) }), size), name).toBeLessThan(LINEAR_EXPONENT_MAX);
   }
 }, 60_000);
