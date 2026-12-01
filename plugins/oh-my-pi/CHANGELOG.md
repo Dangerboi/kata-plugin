@@ -16,7 +16,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - `todo done` on an item that names a ticket goes through whether or not the ticket is closed, so the plan shows progress while the ticket waits for review or a merge, and it never closes the ticket.
   - On the ticket's last open item, while the ticket is open, the plugin sets `todo.status=completed` on it and comments once; the ticket's attention and the claim the session has stay as they are, and no `needs-review` label is set.
-  - The todo result of the call that completed the item ends with a line saying the ticket stays open and which `kata close` to run once its work is reviewed and on the base branch; the line comes from omp's list, so the result never waits for the mirror, and no later result repeats it.
+  - The todo result of the call that completed the item ends with a line saying the ticket stays open and which `kata close` to run once its work is reviewed and on the base branch; the line comes from omp's list, so it is told even when the result's bounded wait for the mirror runs out, and no later result repeats it.
   - A ticket item the user completes through `/todo` takes the same path, without the line.
   - An item that starts or is set back to pending again takes the whole path at its next `done`, and sets the ticket's `todo.status` back.
   - A ticket that is also the plan parent is not marked completed while a plain plan task under it is open, and two items of one ticket done in one call give one line and one write.

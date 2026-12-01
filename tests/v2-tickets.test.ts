@@ -657,7 +657,7 @@ test("an item done, started again and done again takes the full path the second 
   expect(await commentsOf(a)).toHaveLength(1);
 });
 
-test("the ticket-done line is in the result of the call that completed the item even while the mirror has not run, and never on a later result", async () => {
+test("when the result of the done on a ticket's last item returns, Kata already shows the ticket completed, with the line; a later result has no line", async () => {
   const app = await begin();
   const a = await issue("Ticket A");
   const item = `v2test#${a}: write the script`;
@@ -666,9 +666,9 @@ test("the ticket-done line is in the result of the call that completed the item 
   const done = await app.call({ op: "done", task: item });
   expect(done.isError, resultText(done)).toBeUndefined();
   expect(stays(resultText(done))).toEqual([expect.stringContaining(`Kata: ticket v2test#${a} ("${item}") stays open; close it with kata close v2test#${a}`)]);
-  expect(await commentsOf(a)).toHaveLength(0);
-  release(); await app.settled();
   expect(await todoStatusOf(a)).toBe("completed");
+  expect(await commentsOf(a)).toHaveLength(1);
+  release(); await app.settled();
   const later = await app.call({ op: "append", items: ["Another step"] });
   expect(stays(resultText(later))).toHaveLength(0);
 });

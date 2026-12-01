@@ -2024,8 +2024,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return state.plan.tasks.filter(t => OPEN.has(t.status) && !state.toldWaiting.has(t.ticket ?? t.ref) && nativeOpen(state.native.prev.get(t.content)) && !nativeOpen(now.get(t.content)) && now.get(t.content) !== "completed" && leads(t));
 	}
 
-	// The `ticket-done` lines of a todo result, one per ticket, from the call's list and the plan as last read, so the result never waits on the mirror and
-	// never reads what a mirror pass pushed. An item gives one when the list has it completed, it is the last open item of its ticket (a ticket that is
+	// Whether the list completes the last open item of a ticket the plugin last read as open, which this session leads: the mirror's write for it is what the result waits for.
+	function completesTicket(ctx: HostContext, phases: NativePhase[]): boolean {
+		if (!main(ctx) || sid(ctx) !== currentId || state.plan.local) return false;
+		const listed = statusMap(nativeItems(phases));
+		const parent = state.plan.parent, isParent = (ticket: string) => parent !== undefined && sameRef(ticket, parent);
+		return state.plan.tasks.some(t => t.ticket && OPEN.has(t.status) && listed.get(t.content) === "completed" && nativeOpen(state.native.prev.get(t.content)) && ticketClosed.get(t.ticket) !== true && leads(t)
+			&& lastOfTicket(state.plan.tasks, state.native.prev, listed, leads, t, isParent));
+	}
+
+	// The `ticket-done` lines of a todo result, one per ticket, from the call's list and the plan as last read, so they never read what a mirror pass pushed. An item gives one when the list has it completed, it is the last open item of its ticket (a ticket that is
 	// the plan parent is also kept open by its plain children), and the ticket was not found closed. It is told once, and only for the call that completed it:
 	// the mirror had not seen the list completed yet, or a pass of this call marked the ticket (`justDone`, cleared when the next call begins). The lead's
 	// result only: a delegate closes its ticket before its last item is done, and a /todo completion has no result to carry it.
@@ -2060,7 +2068,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// or removes tasks waits (at most `LIMITS.todoApplyMs` in all) for the mirror to apply it, since omp's own mirror does not hold the result; a task
 	// whose Kata step has not finished by then is reported as still running. So does a call while a claim waits to be told and the plan has no
 	// parent yet (the mirror makes it), and one for a list nothing else mirrors (`applies`: a delegate's). Anything else the mirror recorded since the last result is told too.
-	// A call that completes a ticket's last item waits for nothing: its `ticket-done` line comes from the list and the plan as last read (see `ticketDoneNotices`).
+	// A call that completes the last open item of an open ticket waits the same way, so that the agent's next read of the ticket shows `todo.status` completed; its
+	// `ticket-done` line comes from the list and the plan as last read (see `ticketDoneNotices`), so it is told whether or not the wait ran out. Other ticket-item dones do not wait.
 	// Whether a claim line may still depend on the mirror, while the plan has no parent: a note whose adoption is not settled, or a call that holds an open
 	// item the mirror turns into what the line needs (a plain item makes the parent; while the plan has no tasks, a ticket item makes the first one).
 	function claimWait(phases: NativePhase[]): boolean {
@@ -2074,7 +2083,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const dropped = droppedBy(phases).map(t => ({ ref: t.ticket ?? t.ref, content: t.content, ticket: !!t.ticket }));
 		let applied = true;
 		// The pass for `phases` ran, or a newer list's, and every job queued before it is done.
-		if (applies || dropped.length || claimWait(phases)) applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
+		if (applies || dropped.length || completesTicket(ctx, phases) || claimWait(phases)) applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
 		const notices = state.todoNotices.splice(0);
 		if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local) for (const [key, note] of state.claimNotes) {
 			state.claimNotes.delete(key);
