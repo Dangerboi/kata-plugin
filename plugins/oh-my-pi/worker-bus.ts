@@ -30,7 +30,8 @@ type Wire =
 	| { kind: "record"; req: string; record?: DelegateRecord }
 	| { kind: "refsAsk"; req: string; key: string }
 	| { kind: "refsAnswer"; req: string; known?: Known }
-	| { kind: "ranTool"; key: string; id: string };
+	| { kind: "ranTool"; key: string; id: string }
+	| { kind: "doneTickets"; key: string; id: string; doneTickets: NonNullable<DelegateRecord["doneTickets"]> };
 const channel = new BroadcastChannel("kata-plugin:omp-delegates:1");
 channel.unref();
 
@@ -48,6 +49,8 @@ export const records = {
 		recordsBySession.set(record.sessionId, record);
 		for (const arrived of arrivals.get(record.sessionId) ?? []) arrived();
 		arrivals.delete(record.sessionId);
+		// The lead's copy of the record is the one it reads: a worker sends the tickets its delegate marked done there.
+		if (!isMainThread && record.doneTickets?.length) channel.postMessage({ kind: "doneTickets", key: record.sessionId, id: record.id, doneTickets: record.doneTickets } satisfies Wire);
 	},
 };
 
@@ -104,6 +107,14 @@ async function answerWorker(message: Wire) {
 	if (message.kind === "refsAsk") return channel.postMessage({ kind: "refsAnswer", req: message.req, known: record ? leadRefs.get(record.leadSessionId)?.() : undefined } satisfies Wire);
 	if (record?.id !== message.id) return message.kind === "nextUse" ? channel.postMessage({ kind: "record", req: message.req } satisfies Wire) : undefined;
 	const lead = leads.get(record.leadSessionId);
+	if (message.kind === "doneTickets") {
+		for (const entry of message.doneTickets) {
+			const held = record.doneTickets?.find(d => d.ref === entry.ref);
+			if (!held) record.doneTickets = [...(record.doneTickets ?? []), { ...entry, leadTold: undefined }];
+			else if (entry.delegateTold) held.delegateTold = true;
+		}
+		return;
+	}
 	if (message.kind === "ranTool") await lead?.used(message.id, NO_JOB);
 	else await lead?.apply({ type: "nextUse", id: message.id }, NO_JOB);
 	if (message.kind === "nextUse") channel.postMessage({ kind: "record", req: message.req, record: recordsBySession.get(message.key) } satisfies Wire);

@@ -1204,3 +1204,28 @@ test("an item appended and started in omp's list while Kata stops answering afte
   await app.edit(list);
   expect((await issueOf(await childRef(parent, "Write docs"))).metadata?.["todo.status"]).toBe("in_progress");
 });
+
+test("an outage behind a landed start warns once across passes that stay down, and the pass after recovery starts the item without a new warning", async () => {
+  let stage: "up" | "write" | "blackout" = "up";
+  const app = host({ before: (args: string[]) => stage === "blackout" || (stage === "write" && args.includes("todo.status") && args.some(a => a.includes("in_progress"))) ? down() : undefined });
+  await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  const list = app.list();
+  list[0]!.tasks.push({ content: "Write docs", status: "in_progress" });
+  stage = "write";
+  await app.edit(list);
+  const shown = () => app.mirrorFailures().map(args => String(args[0]));
+  expect(shown()).toHaveLength(1);
+  expect(shown()[0]).toContain("did not start it");
+  stage = "blackout";
+  list[0]!.tasks[0]!.status = "in_progress";
+  await app.edit(list);
+  list[0]!.tasks[0]!.status = "pending";
+  await app.edit(list);
+  expect(shown()).toHaveLength(1);
+  stage = "up";
+  list[0]!.tasks[0]!.status = "in_progress";
+  await app.edit(list);
+  expect(shown()).toHaveLength(1);
+  expect((await issueOf(await childRef(parent, "Write docs"))).metadata?.["todo.status"]).toBe("in_progress");
+});

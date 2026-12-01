@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Worker } from "node:worker_threads";
 import { eventually } from "./kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 import { kataViews } from "./omp-host";
@@ -8,7 +9,7 @@ import { nativeTodoRules } from "../core/wording";
 import { revisionConflict } from "./kata-errors";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in pi-tickets.test.ts.
-const { scratch, cwd, kata, show, issue, host, down, message, total, commentsOf, sessionParents, closesOf, reopenings, ran } = v2Fixture();
+const { binary, env, scratch, cwd, kata, show, issue, host, down, message, total, commentsOf, sessionParents, closesOf, reopenings, ran } = v2Fixture();
 const namingPlan = (a: string, b: string) => [
   { phase: "Smoke test", items: [`v2test#${a}: write the script`, `v2test#${a}: bump the version`] },
   { phase: "Inbox", items: [`v2test#${b}: fetch the inbox`] },
@@ -832,9 +833,9 @@ test("a delegate's done on a ticket it was not assigned tells the delegate to le
   await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
   await app.event("tool_call", { toolName: "task", toolCallId: "foreign-done", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
   const sessionFile = `${scratch}/foreign-done.jsonl`;
-  app.emit("task:subagent:lifecycle", { id: "foreign-done", status: "started", sessionFile, parentToolCallId: "foreign-done", index: 0 });
-  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "foreign-done");
-  const worker = host({ sessionFile, agent: { kind: "sub", id: "foreign-done", parentId: app.ctx.agent.id } });
+  void app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: "foreign-done", index: 0 });
+  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "Parser");
+  const worker = host({ sessionFile, agent: { kind: "sub", id: "Parser", parentId: app.ctx.agent.id } });
   await worker.event("session_start");
   const other = `v2test#${b}: parse the extras`;
   expect((await worker.call({ op: "init", items: [other] })).isError).toBeUndefined();
@@ -848,6 +849,23 @@ test("a delegate's done on a ticket it was not assigned tells the delegate to le
   expect(resultText(lead)).toContain(`Kata: subagent Parser marked ticket v2test#${b} ("${other}") done, and it stays open; close it with kata close v2test#${b}`);
   expect((await show(b)).issue.status).toBe("open");
 });
+
+test("a delegate on a worker thread that marks a foreign ticket done has the lead told about it", async () => {
+  const app = await begin();
+  const [a, b] = [await issue("Ticket A"), await issue("Ticket B")];
+  await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
+  await app.event("tool_call", { toolName: "task", toolCallId: "worker-done", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+  const sessionFile = `${scratch}/worker-done.jsonl`, other = `v2test#${b}: parse the extras`;
+  void app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: "worker-done", index: 0 });
+  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "Parser");
+  await eventually(async () => (await show(a)).issue.metadata?.["work.attention"], "ok");
+  const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id: "Parser", parentId: app.ctx.agent.id, doneItem: other } } as any);
+  const { promise: finished, resolve } = Promise.withResolvers<any>();
+  worker.once("message", resolve);
+  try { expect((await finished).done).toContain("Leave closing it to the lead"); } finally { void worker.terminate(); }
+  await eventually(async () => resultText(await app.call({ op: "start", task: `v2test#${a}: write the widget parser` })).includes(`subagent Parser marked ticket v2test#${b}`), true);
+  expect((await show(b)).issue.status).toBe("open");
+}, 30_000);
 
 const closeChild = (ticket: string) => childRef(`v2test#${ticket}`, "Add the ignore file").then(ref => closeRef(ref, "child done"));
 

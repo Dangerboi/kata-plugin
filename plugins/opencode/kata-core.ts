@@ -1883,20 +1883,29 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const setupKey = (message: string) => JSON.stringify([message, "setup"]);
 	const shownKey = (f: Pick<MirrorFailure, "error" | "task" | "removed">) => f.task === undefined ? setupKey(messageOf(f.error)) : JSON.stringify([messageOf(f.error), kindOf(f), f.task.content]);
 
+	// A failure of a step's later write that Kata did not answer is the same outage as any other: shown once, until a pass has none, and it takes Kata down.
+	const downAfterLanded = (f: MirrorFailure) => (f.status || f.landed) && outageOf(f.error);
+	const landedKey = (f: MirrorFailure) => JSON.stringify([messageOf(f.error), f.status ? "status" : f.landed, f.task?.content]);
+
 	function report(ctx: HostContext, all: MirrorFailure[]) {
-		for (const f of all) if (f.status) { debug(f.error); uiOf(ctx)?.notify?.(`Kata did not write the ticket's todo.status (${messageOf(f.error)}). The status was not written, and ${f.again ? `the next change tries again` : `nothing tries again`}.`, "warning"); }
-		for (const f of all) if (f.landed) {
-			debug(f.error);
-			const retry = f.again ? "the next change tries again" : "nothing tries again";
-			uiOf(ctx)?.notify?.(f.landed === "start"
-				? `Kata added "${f.task!.content}" but did not start it (${messageOf(f.error)}). The item is added, and ${retry}.`
-				: `Kata did not add the ${NEEDS_REVIEW} label to "${f.task!.content}" (${messageOf(f.error)}). The flag comment is on the task, and ${retry}.`, "warning");
-		}
-		const failures = all.filter(f => !f.status && !f.landed);
-		if (!failures.length) { state.notices.clear(); return; }
-		const down = failures.find(f => f.outage);
+		if (!all.length) { state.notices.clear(); return; }
+		const down = all.find(f => f.outage || downAfterLanded(f));
 		if (!down) state.notices.delete(OUTAGE);
 		else if (outageOf(down.error)) wentDown(down.error);
+		for (const f of all) {
+			if (!f.status && !f.landed) continue;
+			const key = downAfterLanded(f) ? OUTAGE : landedKey(f);
+			if (state.notices.has(key)) continue;
+			state.notices.add(key);
+			debug(f.error);
+			const retry = f.again ? "the next change tries again" : "nothing tries again";
+			uiOf(ctx)?.notify?.(f.status
+				? `Kata did not write the ticket's todo.status (${messageOf(f.error)}). The status was not written, and ${f.again ? `the next change tries again` : `nothing tries again`}.`
+				: f.landed === "start"
+					? `Kata added "${f.task!.content}" but did not start it (${messageOf(f.error)}). The item is added, and ${retry}.`
+					: `Kata did not add the ${NEEDS_REVIEW} label to "${f.task!.content}" (${messageOf(f.error)}). The flag comment is on the task, and ${retry}.`, "warning");
+		}
+		const failures = all.filter(f => !f.status && !f.landed);
 		const groups = new Map<string, MirrorFailure[]>();
 		for (const f of failures) {
 			if (f.outage ? state.notices.has(OUTAGE) : state.notices.has(shownKey(f)) || (f.task !== undefined && state.notices.has(setupKey(messageOf(f.error))))) continue;
@@ -2123,21 +2132,26 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	// The `ticket-leave` line of a delegate's todo result and the `ticket-done` lines of its lead's, one per ticket a delegate marked done without being assigned
-	// it (see `doneTicket`), each told once. A ticket the lead's read finds closed is not told.
+	// it (see `doneTicket`), each told once. The lead's line does not wait for the delegate's: a delegate may never make another todo call. A ticket the lead's
+	// read finds closed is not told. A line the lead's closed-ticket read has no time left for (or that did not finish in time) is held for its next todo result,
+	// with no read queued; `leadTold` goes into the lead's snapshot, so a resumed lead does not tell it again.
 	async function handoffNotices(ctx: HostContext, left: () => number): Promise<TodoNotice[]> {
 		if (!main(ctx)) {
 			const own = host.delegateStore.of(ctx), out: TodoNotice[] = [];
 			for (const d of own?.doneTickets ?? []) if (!d.delegateTold) { d.delegateTold = true; out.push({ kind: "ticket-leave", ref: d.ref, content: d.content }); }
+			if (own && out.length) host.delegateStore.put(own);
 			return out;
 		}
 		if (sid(ctx) !== currentId || state.plan.local) return [];
 		const out: TodoNotice[] = [];
 		for (const r of host.delegateStore.records().filter(r => r.leadSessionId === currentId)) {
 			for (const d of r.doneTickets ?? []) {
-				if (d.leadTold) continue;
+				if (d.leadTold || left() <= 0) continue;
 				d.leadTold = true;
 				const closed = await bounded(serial(async job => (await kata.show(kata.fresh(job), d.ref, state.plan.workspace)).issue.status !== "open"), left()).catch(() => false);
+				if (closed === undefined) { d.leadTold = false; continue; }
 				if (closed !== true) out.push({ kind: "ticket-done", ref: d.ref, content: d.content, by: nameOf(r) });
+				void serial(async job => { persist(job); }).catch(debug);
 			}
 		}
 		return out;
