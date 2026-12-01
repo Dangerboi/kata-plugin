@@ -26,22 +26,27 @@ export async function growth(fn: (n: number) => unknown, n: number, reps = 3): P
 }
 
 /**
- * The exponent a measurement must stay under for work to count as linear. Linear shapes read 0.96 to 1.16 idle and medians
+ * The exponent a measurement must stay under for work to count as linear. Linear shapes read 0.96 to 1.18 idle and medians
  * up to 1.24 with a busy loop on every CPU. With 4 processes streaming 64 MB arrays, `if commands` and `$( ) commands`
  * medians read 1.21 to 1.27 (single reps up to 1.32); the other shapes were not measured under that load. Quadratic
  * rescans that slow the 8n run 3.4x read 1.35 to 1.43 and 4.5x read 1.47 to 1.54.
  */
-export const LINEAR_EXPONENT_MAX = 1.3;
+const LINEAR_EXPONENT_MAX = 1.3;
 
 /**
  * The measurements that read at or above LINEAR_EXPONENT_MAX, as "name reading" lines; empty when all are linear. Every
- * case is measured once, then those at or above the bound are measured again after the last case, so the second reading
- * comes at a different moment from the first, and the lower reading counts. A load heavier than the bound allows that
+ * case is measured once, then those at or above the bound are measured again after the last case and a 1 s pause, so the second reading
+ * comes at a different moment from the first, and the lower reading counts. When more than half the cases read at or above
+ * the bound the re-measure is skipped: a regression that wide needs the time to name its shapes. A load heavier than the bound allows that
  * disturbs both readings still fails a linear shape.
  */
 export async function nonLinear(cases: [name: string, measure: () => Promise<number>][]): Promise<string[]> {
   const readings: number[] = [];
   for (const [, measure] of cases) readings.push(await measure());
-  for (let i = 0; i < cases.length; i++) if (readings[i] >= LINEAR_EXPONENT_MAX) readings[i] = Math.min(readings[i], await cases[i][1]());
+  const high = readings.filter(r => r >= LINEAR_EXPONENT_MAX).length;
+  if (high && high * 2 <= cases.length) {
+    await Bun.sleep(1000);
+    for (let i = 0; i < cases.length; i++) if (readings[i] >= LINEAR_EXPONENT_MAX) readings[i] = Math.min(readings[i], await cases[i][1]());
+  }
   return cases.flatMap(([name], i) => readings[i] >= LINEAR_EXPONENT_MAX ? [`${name} ${readings[i].toFixed(3)}`] : []);
 }
