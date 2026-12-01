@@ -1,6 +1,6 @@
 {
   "name": "@dangerboi/kata-opencode",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "type": "module",
   "description": "Kata-backed plans and evidence-checked completion for OpenCode",
   "license": "MIT",
