@@ -845,3 +845,106 @@ test("a delegate's close-first rule covers the ticket it was assigned, not anoth
   const done = await worker.call({ op: "done", task: other });
   expect(done.isError, resultText(done)).toBeUndefined();
 });
+
+const closeChild = (ticket: string) => childRef(`v2test#${ticket}`, "Add the ignore file").then(ref => closeRef(ref, "child done"));
+
+test("a plan-parent ticket whose item was done is marked completed when its last plain child closes after a restart", async () => {
+  const { app, ticket, item } = await claimedParent();
+  await app.call({ op: "init", items: [item, "Add the ignore file"] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  const resumed = host({ sid: app.sid, entries: structuredClone(app.entries) });
+  await resumed.event("session_start");
+  await resumed.edit(app.list());
+  await closeChild(ticket);
+  const last = await resumed.call({ op: "done", task: "Add the ignore file" });
+  expect(last.isError, resultText(last)).toBeUndefined();
+  expect(await todoStatusOf(ticket)).toBe("completed");
+});
+
+test("a plan-parent ticket whose item was done is marked completed when its last plain child closes in a fork", async () => {
+  const { app, ticket, item } = await claimedParent();
+  await app.call({ op: "init", items: [item, "Add the ignore file"] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  await app.switchSession(`${app.sid}-fork`, { listFirst: true, fork: true });
+  await closeChild(ticket);
+  const last = await app.call({ op: "done", task: "Add the ignore file" });
+  expect(last.isError, resultText(last)).toBeUndefined();
+  expect(await todoStatusOf(ticket)).toBe("completed");
+});
+
+test("a plain child that opens again after the plan-parent ticket was marked completed sets it back to pending", async () => {
+  const { app, ticket, item } = await claimedParent();
+  await app.call({ op: "init", items: [item, "Add the ignore file"] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  await closeChild(ticket);
+  expect((await app.call({ op: "done", task: "Add the ignore file" })).isError).toBeUndefined();
+  expect(await todoStatusOf(ticket)).toBe("completed");
+  const more = await app.call({ op: "append", items: ["Another plain task"] });
+  expect(more.isError, resultText(more)).toBeUndefined();
+  expect(await todoStatusOf(ticket)).not.toBe("completed");
+});
+
+test("the mark of a plan-parent ticket that conflicts with another write is read again once and lands", async () => {
+  let conflicts = 0, armed = false, claimed = "";
+  const app = host({ before: (args: string[]) => armed && args[0] === "meta" && claimed !== "" && args[2].endsWith(claimed) && args[3] === "todo.status" && args[4]?.includes("completed") && conflicts++ === 0 ? { code: 1, stdout: "", stderr: "revision conflict" } : undefined });
+  await app.event("session_start");
+  const ticket = await issue("Claimed ticket"); await kata(["claim", ticket, "--json"]);
+  claimed = ticket;
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim v2test#${ticket}` }, isError: false, details: { exitCode: 0 } });
+  const item = `v2test#${ticket}: write the greeting`;
+  await app.call({ op: "init", items: [item, "Add the ignore file"] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  await closeChild(ticket);
+  armed = true;
+  expect((await app.call({ op: "done", task: "Add the ignore file" })).isError).toBeUndefined();
+  expect(conflicts).toBe(2);
+  expect(await todoStatusOf(ticket)).toBe("completed");
+});
+
+test("a reset of the ticket's todo.status that failed is made after a restart and after a session switch", async () => {
+  for (const how of ["restart", "switch"] as const) {
+    let failing = false;
+    const app = host({ before: (args: string[]) => failing && args[0] === "meta" && args[3] === "todo.status" && args[4]?.includes("pending") ? daemonUnavailable() : undefined });
+    await app.event("session_start");
+    const a = await issue("Ticket A");
+    const item = `v2test#${a}: write the script`;
+    await app.call({ op: "init", items: [item] });
+    expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+    failing = true;
+    const phases = app.list();
+    phases[0].tasks[0].status = "pending";
+    await app.edit(phases);
+    expect(await todoStatusOf(a)).toBe("completed");
+    failing = false;
+    const next = app.list();
+    next[0].tasks.push({ content: `Another step ${how}`, status: "pending" });
+    if (how === "restart") {
+      const resumed = host({ sid: app.sid, entries: structuredClone(app.entries) });
+      await resumed.event("session_start");
+      await resumed.edit(next);
+    } else {
+      const sid = app.sid;
+      await app.switchSession(`${sid}-other`);
+      await app.switchSession(sid!);
+      await app.edit(next);
+    }
+    expect(await todoStatusOf(a), how).toBe("pending");
+  }
+});
+
+test("a delegate whose plan parent is its assigned ticket still closes it first: plain tasks under it do not make its item an earlier one", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
+  await app.event("tool_call", { toolName: "task", toolCallId: "parent-ticket", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+  const sessionFile = `${scratch}/parent-ticket.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "parent-ticket", status: "started", sessionFile, parentToolCallId: "parent-ticket", index: 0 });
+  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "parent-ticket");
+  const worker = host({ sessionFile, agent: { kind: "sub", id: "parent-ticket", parentId: app.ctx.agent.id } });
+  await worker.event("session_start");
+  const own = `v2test#${a}: parse the widgets`;
+  expect((await worker.call({ op: "init", items: [own, "Plain step"] })).isError).toBeUndefined();
+  const refused = await worker.call({ op: "done", task: own });
+  expect(refused.isError).toBe(true);
+  expect(resultText(refused)).toContain("Close the ticket first");
+});
