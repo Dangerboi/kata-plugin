@@ -1307,8 +1307,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				catch (error) { throw new Error(`Todo item "${item.content}" names ${ref}, which Kata cannot resolve: ${messageOf(error)}. Nothing was created.`, { cause: error }); }
 				if (shown.status !== "open") throw new Error(`Todo item "${item.content}" names ${ref}, which is already closed; the plugin never reopens a ticket. Nothing was created.`);
 				ticket = await kata.qualify(job, shown, cwd, ref);
-				try { await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET }); }
-				catch (error) { throw new Error(`Todo item "${item.content}" cannot work ${ticket}: ${messageOf(error)} Nothing was created.`, { cause: error }); }
+				// A ticket this session's own delegate holds joins the plan as it would have had the plan held it first: the delegate keeps it.
+				if (!delegates.holds(ticket)) {
+					try { await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET }); }
+					catch (error) { throw new Error(`Todo item "${item.content}" cannot work ${ticket}: ${messageOf(error)} Nothing was created.`, { cause: error }); }
+				}
 				checked.set(ref, ticket);
 			}
 			tickets.set(itemKey(item), ticket);
@@ -2234,7 +2237,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						const closedItem = !step.start && state.plan.tasks.some(t => t.ticket && t.content === step.content && !OPEN.has(t.status));
 						await apply(job, { op: "append", items: [step.content], phase: step.phase }, ctx);
 						const added = step.start && state.plan.tasks.find(t => t.content === step.content && OPEN.has(t.status));
-						if (added && added.status === "pending") await apply(job, { op: "start", task: added.ref }, ctx);
+						if (added && added.status === "pending" && leads(added)) await apply(job, { op: "start", task: added.ref }, ctx);
 						const reopened = closedItem && state.plan.tasks.find(t => t.ticket && t.content === step.content && OPEN.has(t.status));
 						if (reopened) await setTicketStatus(job, reopened.ticket!, cwd, "pending").catch(error => { debug(error); failures.push(statusFailure(error)); });
 						break;
@@ -2272,6 +2275,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		plainSeen = { session: currentId, refs: plainNow };
 		if (!state.plan.local && plainBefore && (plainNow.size !== plainBefore.size || [...plainNow].some(ref => !plainBefore.has(ref)))) {
 			await settleParentTicket(job, state.plan.workspace, delegates.assignment(ctx)?.ref, [...plainNow].some(ref => !plainBefore.has(ref))).catch(error => { debug(error); failures.push(statusFailure(error)); });
+		}
+		// A ticket item that is no longer open and that omp's list no longer holds has left the plan: a finished plan stops showing in later ones.
+		// A failed step keeps its task, and an item a delegate holds is not the lead's to drop.
+		const listed = new Set(items.map(item => item.content));
+		const gone = state.named.filter(t => !OPEN.has(t.status) && !listed.has(t.content) && !failed.has(t.content) && leads(t));
+		if (gone.length) {
+			state.named = state.named.filter(t => !gone.includes(t));
+			state.plan.tasks = state.plan.tasks.filter(t => !gone.includes(t));
 		}
 		remember(items, failed);
 		return failures;

@@ -995,3 +995,69 @@ test("a conflict on the ticket's todo.status that another writer changed meanwhi
   expect(writes).toBe(1);
   expect(await todoStatusOf(ticket)).toBe("in_progress");
 });
+
+const delegateTicket = async (app: Awaited<ReturnType<typeof begin>>, a: string, id: string) => {
+  await app.event("tool_call", { toolName: "task", toolCallId: id, input: { name: "Worker", task: `Work v2test#${a}: make the change.` } });
+  app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile: `${scratch}/${id}.jsonl`, parentToolCallId: id, index: 0 });
+  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], id);
+};
+
+test("an item naming a ticket this session's delegate already holds joins the plan as a delegated item", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  await delegateTicket(app, a, "held-first");
+  await eventually(async () => (await show(a)).issue.metadata?.["todo.status"], "in_progress");
+  const before = await show(a);
+  const item = `v2test#${a}: make the change`;
+  const result = await app.call({ op: "init", list: [{ phase: "P", items: [item, "Plain step"] }] });
+  await app.settled();
+  expect(result.isError, resultText(result)).toBeUndefined();
+  expect(notified(app, /delegate/i)).toBe(false);
+  expect(app.list()[0].tasks.map(task => task.content)).toEqual([item, "Plain step"]);
+  const after = await show(a);
+  expect(after.issue.owner).toBe(before.issue.owner);
+  expect(after.issue.metadata?.["todo.status"]).toBe(before.issue.metadata?.["todo.status"]);
+  const refused = await app.call({ op: "done", task: item });
+  expect(refused.isError).toBe(true);
+  expect(resultText(refused)).toMatch(/delegated/i);
+  await closeRef(`v2test#${a}`, "delegate-closed-it");
+  expect(await app.event("session_stop", { messages: [] })).toBeUndefined();
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  expect(app.list()[0].tasks.map(task => task.status)).toEqual(["completed", "in_progress"]);
+  expect(await commentsOf(a)).toHaveLength(0);
+});
+
+test("an item naming a ticket another session's delegate holds is still refused", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  await kata(["meta", "set", a, "omp.subagent_id", "other-agent", "--json"]);
+  await kata(["meta", "set", a, "omp.session_id", "other-session", "--json"]);
+  await app.call({ op: "init", list: [{ phase: "P", items: [`v2test#${a}: make the change`] }] });
+  await app.settled();
+  expect(notified(app, /belongs to a delegate/i)).toBe(true);
+  expect((await show(a)).issue.metadata?.["todo.status"]).toBeUndefined();
+});
+
+test("a finished plan of ticket items leaves the plan, the view and the saved snapshot once a new plan replaces it, also after a restart", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const b = await issue("Ticket B");
+  const first = `v2test#${a}: write the script`;
+  const second = `v2test#${b}: bump the version`;
+  await app.call({ op: "init", items: [first] });
+  expect((await app.call({ op: "done", task: first })).isError).toBeUndefined();
+  await closeRef(`v2test#${a}`, "first plan check");
+  const replaced = await app.call({ op: "init", items: [second] });
+  expect(replaced.isError, resultText(replaced)).toBeUndefined();
+  const view = resultText(await app.call({ op: "view" }));
+  expect(view).toContain("bump the version");
+  expect(view).not.toContain("write the script");
+  const named = (entries: any[]) => [...entries].reverse().find((entry: any) => entry.data?.named)?.data.named.map((task: any) => task.content);
+  expect(named(app.entries)).toEqual([second]);
+  const resumed = host({ sid: app.sid, entries: structuredClone(app.entries) });
+  await resumed.event("session_start");
+  await resumed.edit(app.list());
+  const after = resultText(await resumed.call({ op: "view" }));
+  expect(after).toContain("bump the version");
+  expect(after).not.toContain("write the script");
+});
