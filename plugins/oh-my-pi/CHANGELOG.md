@@ -12,6 +12,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Changed
 
+#### Requirements
+
+- Tested with oh-my-pi 19.4.0. The minimum stays 19.3.0; the reminder card needs 19.4.0.
+
 #### Plans
 
 - `todo done` on an item that names a ticket goes through whether or not the ticket is closed, so the plan shows progress while the ticket waits for review or a merge, and it never closes the ticket.
