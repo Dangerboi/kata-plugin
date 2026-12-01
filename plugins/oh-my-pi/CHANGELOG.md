@@ -4,6 +4,20 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+#### Plans
+
+- A ticket item that is completed or dropped, that omp's list no longer holds and whose ticket is closed leaves the plan, so a finished plan no longer shows (and counts as done) in the view or in the plans that follow it.
+- A todo item that names a ticket this session's own delegate holds or has closed joins the plan instead of being refused with "belongs to a delegate".
+  - While the delegate holds the ticket, the lead writes nothing to it and does not start it, and `todo done` stays refused; after the hand-back the item stays as it is, with the hand-back's `needs-human` flag, for the lead to review.
+  - The item ends completed once the delegate closes the ticket, also when the delegate closed it before the item was listed.
+  - A ticket another session's delegate holds is still refused.
+
+#### Delegates
+
+- A delegate whose task text says "leave the Kata issues open" (plural) is handed back quietly, as with "leave the Kata issue open", instead of getting the full hand-back with `needs-human` and `needs-review`. A refusal such as "do not leave the Kata issues open" still wins.
+
 ## [4.1.0] - 2026-12-01
 
 ### Added

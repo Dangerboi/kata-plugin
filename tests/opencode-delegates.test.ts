@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { assignmentOf, EVIDENCE as evidence, MESSAGE as message, until } from "./kata-fixture";
+import { assignmentOf, EVIDENCE as evidence, eventually, MESSAGE as message, until } from "./kata-fixture";
 import { userMessage, type FakeSession, type OpenCodeInstance } from "./opencode-host";
 import { openCodeKata, qref, statusOf, todos, write } from "./opencode-fixture";
 import opencode from "../plugins/opencode/kata";
@@ -498,6 +498,34 @@ test("a lead archived with a call still pending and work owed gets its reservati
 	release();
 	await pending.catch(() => {});
 	await finish(host, running.child, async () => "Nothing done.", "session.execution.interrupted");
+});
+
+test("a todowrite that sends an item in progress while its ticket's delegate holds it leaves the item pending; after the hand-back a resent in_progress starts nothing and keeps needs-human, and pending then in_progress starts it", async () => {
+	const ticket = await ticketRef("Ticket held when listed", "Held by a delegate before its item is listed.");
+	const { host, id } = await startLead();
+	const running = await spawn(host, id, { prompt: `Work on ${ticket}.`, background: true });
+	await host.context(running.child.id);
+	const held = await show(ticket);
+	expect(held.issue.metadata["opencode.subagent_id"]).toBe(running.child.id);
+	const list = todos([`${ticket}: make the change`, "in_progress"]);
+	const listed = await write(host, id, list);
+	expect(listed.status, listed.text).not.toBe("error");
+	expect(listed.text).not.toContain("delegated");
+	expect(listed.text).toContain(`"${ticket}: make the change" stays pending: its ticket ${ticket} is held by your delegate`);
+	expect(statusOf((await show(ticket)).issue)).toBe(held.issue.metadata["todo.status"]);
+	await useTool(host, running.child);
+	await finish(host, running.child, async () => "Left it open.");
+	await eventually(async () => (await show(ticket)).issue.metadata["opencode.subagent_id"], undefined);
+	expect(statusOf((await show(ticket)).issue)).toBe("pending");
+	const again = await write(host, id, list);
+	expect(again.status, again.text).not.toBe("error");
+	expect(again.text).toContain("send the item pending, then in_progress".replace("send", "Send"));
+	expect(statusOf((await show(ticket)).issue)).toBe("pending");
+	expect((await show(ticket)).issue.metadata["work.attention"]).toBe("needs-human");
+	expect((await write(host, id, todos([`${ticket}: make the change`, "pending"]))).status).not.toBe("error");
+	const started = await write(host, id, list);
+	expect(started.status, started.text).not.toBe("error");
+	expect(statusOf((await show(ticket)).issue)).toBe("in_progress");
 });
 
 test("a spawn that would delegate a ticket other open items name is told the way out in todowrite's words", async () => {

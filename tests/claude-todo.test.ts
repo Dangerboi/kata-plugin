@@ -532,3 +532,16 @@ test("a Bash kata claim --ttl of a held ticket loses the TTL, by its qualified r
 		expect(await expiry(ref)).toBeNull();
 	}
 });
+
+test("an item naming a ticket the session's own subagent already holds joins the plan, and the lead may not finish it", async () => {
+	const h = host(); await h.start();
+	const ticket = `${PROJECT}#${await issue("Delegated ticket")}`;
+	await h.spawn({ prompt: `Work ${ticket} and report back.`, description: "Ticket work" }, "agent-held");
+	expect((await show(ticket)).issue.metadata["claude.subagent_id"]).toBeDefined();
+	const item = `${ticket}: make the change`;
+	const init = await h.todo({ op: "init", items: [item] });
+	expect(init.isError, String(init.result)).toBeFalsy();
+	const done = await h.todo({ op: "done", task: item, message: MESSAGE, evidence: EVIDENCE });
+	expect(done.isError).toBe(true);
+	expect(String(done.result)).toMatch(/delegated/i);
+});

@@ -4,6 +4,19 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+#### Plans
+
+- A todo item that names a ticket this session's own `Agent` delegate holds or has closed joins the plan instead of being refused with "belongs to a delegate".
+  - While the delegate holds the ticket, the lead writes nothing to it and does not start it, and `todo done` stays refused.
+  - The item ends completed once the delegate closes the ticket, also when the delegate closed it before the item was listed.
+  - A ticket another session's delegate holds is still refused.
+
+#### Delegates
+
+- An `Agent` delegate whose task text says "leave the Kata issues open" (plural) is handed back quietly, as with "leave the Kata issue open", instead of getting the full hand-back with `needs-human` and `needs-review`. A refusal such as "do not leave the Kata issues open" still wins.
+
 ## [1.4.0] - 2026-12-01
 
 ### Changed

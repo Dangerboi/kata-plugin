@@ -79,9 +79,9 @@ export const NEEDS_REVIEW = "needs-review";
 // The phrase is refused by a negation (`not`, `never`, `cannot`, a word ending in `n't`) directly before it, with only spaces, tabs, emphasis marks, backticks,
 // quotes, an opening bracket, an optional `to` and an optional `ever` (in either order) between. A comma, colon or dash may sit only between the negation and `ever`
 // ("Never, ever leave"). Any other word, a line break, or punctuation right before the phrase ends the negation, so "Do not merge it, leave…",
-// "Don't forget to leave…" and "If not, leave…" still ask. A refusal wins over a request (see the spawn checks in delegates.ts).
+// "Don't forget to leave…" and "If not, leave…" still ask. The plural "leave the Kata issues open" counts the same as the singular. A refusal wins over a request (see the spawn checks in delegates.ts).
 export const LEAVE_OPEN = "leave the Kata issue open";
-const PHRASE = escapeRegExp(LEAVE_OPEN).replace(/ /g, "\\s+"), SOFT = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019\u00ab\u00bb(\\[{<]+", HARD = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019\u00ab\u00bb(\\[{<,:\\-\u2013\u2014]+";
+const PHRASE = escapeRegExp(LEAVE_OPEN).replace("issue", "issues?").replace(/ /g, "\\s+"), SOFT = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019\u00ab\u00bb(\\[{<]+", HARD = "[ \\t*_~`\"'\u201c\u201d\u2018\u2019\u00ab\u00bb(\\[{<,:\\-\u2013\u2014]+";
 const NEGATION = `(?:\\b\\w*n['\u2019]t|\\bnot|\\bnever|\\bcannot)(?:(?:${HARD}ever[)\\]}>]*)?(?:${SOFT}to)?|${SOFT}to${SOFT}ever[)\\]}>]*)${SOFT}`;
 const LEAVE_OPEN_ASKED = new RegExp(`(?<!${NEGATION})${PHRASE}`, "i"), LEAVE_OPEN_REFUSED = new RegExp(`(?<=${NEGATION})${PHRASE}`, "i");
 export const asksLeaveOpen = (text: string) => LEAVE_OPEN_ASKED.test(text);

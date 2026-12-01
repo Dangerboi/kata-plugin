@@ -197,6 +197,21 @@ test("a delegate told to leave its issue open by the context its batch shares ha
   expect(await raised(ref)).toEqual({ flagged: false, labeled: false, requests: 0 });
 });
 
+test("a delegate whose task text says the plural 'leave the Kata issues open' in any case and spacing is handed back quietly", async () => {
+  const a = lead(); const parent = await a.plan(["Build the phi gadget", "Lead step"]);
+  const ref = await refOf(parent, "Build the phi gadget");
+  await exitsOpen(a, "phi", "Build the phi gadget. LEAVE  the\tKata   ISSUES open.");
+  expect(await raised(ref)).toEqual({ flagged: false, labeled: false, requests: 0 });
+});
+
+test("a plural 'leave the Kata issues open' behind a negation is a refusal", async () => {
+  const a = lead(); const parent = await a.plan(["Build the chi gadget", "Lead step"]);
+  const ref = await refOf(parent, "Build the chi gadget");
+  await exitsOpen(a, "chi", "Build the chi gadget. Do not leave the Kata issues open.");
+  expect(await raised(ref)).toMatchObject({ flagged: true, labeled: true });
+  expect(await requestsFor(ref)).toBeGreaterThan(0);
+});
+
 for (const [index, [name, text]] of [["do not", "Do not leave the Kata issue open; close it once it is verified."], ["don't", "Don't leave the Kata issue open."], ["never", "Never leave the Kata issue open."], ["must not, emphasised", "You must **not** ever leave the Kata issue open."], ["should not", "You should not leave the Kata issue open."], ["quoted", 'Do not "leave the Kata issue open".'], ["never, ever", "Never, ever leave the Kata issue open."], ["bracketed ever", "Do not (ever) leave the Kata issue open."], ["not to", "Be careful not to leave the Kata issue open."], ["not to ever", "Be careful not to ever leave the Kata issue open."], ["not ever to", "Be careful not ever to leave the Kata issue open."], ["cannot", "You cannot leave the Kata issue open."], ["don't ever", "Please don't ever leave the Kata issue open."]].entries()) test(`a delegate whose text says ${name} leave the issue open gets the full hand back`, async () => {
   const a = lead(); const parent = await a.plan([`Build the upsilon ${index} gadget`, "Lead step"]);
   const ref = await refOf(parent, `Build the upsilon ${index} gadget`);

@@ -90,7 +90,7 @@ export type ShutdownReason = { kind: "end" | "reload" | "fork" } | { kind: "dele
 // The plan as todo results (`details.kata`) and the widget hand it to the host. `ref` is the task's issue or named ticket.
 export type PlanView = {
 	parent?: string; workspace?: string; label?: string; local?: true;
-	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string }[] }[];
+	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; held?: string }[] }[];
 };
 // What a prompt gets from the core, as text: the host formats each section for its prompt.
 // inbox is omitted when unknown or not requested, empty when known empty or disabled, otherwise rendered trusted inbox text.
@@ -1304,10 +1304,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				let shown: KataIssue;
 				try { shown = (await kata.show(job, ref, cwd)).issue; }
 				catch (error) { throw new Error(`Todo item "${item.content}" names ${ref}, which Kata cannot resolve: ${messageOf(error)}. Nothing was created.`, { cause: error }); }
-				if (shown.status !== "open") throw new Error(`Todo item "${item.content}" names ${ref}, which is already closed; the plugin never reopens a ticket. Nothing was created.`);
 				ticket = await kata.qualify(job, shown, cwd, ref);
-				try { await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET }); }
-				catch (error) { throw new Error(`Todo item "${item.content}" cannot work ${ticket}: ${messageOf(error)} Nothing was created.`, { cause: error }); }
+				// A ticket this session's own delegate was assigned and has closed joins the plan as completed: the next read of the ticket completes the item.
+				if (shown.status !== "open" && !delegates.tookRef(ticket)) throw new Error(`Todo item "${item.content}" names ${ref}, which is already closed; the plugin never reopens a ticket. Nothing was created.`);
+				// A ticket this session's own delegate holds joins the plan as it would have had the plan held it first: the delegate keeps it.
+				if (shown.status === "open" && !delegates.liveHolder(ticket)) {
+					try { await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET }); }
+					catch (error) { throw new Error(`Todo item "${item.content}" cannot work ${ticket}: ${messageOf(error)} Nothing was created.`, { cause: error }); }
+				}
 				checked.set(ref, ticket);
 			}
 			tickets.set(itemKey(item), ticket);
@@ -1339,6 +1343,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	async function closeWith(job: Job, ticket: string, decision: KataIssue, request: PendingClose) {
 		await kata.run(job, doneCloseArgs(ticket, decision.revision, request.message, request.evidence, { key: request.key }), request.cwd);
+		ticketClosed.set(ticket, true);
 		await tidy(job, ticket, request.cwd, afterClose(decision, "done")).then(() => { state.tidied.add(ticket); }, debug);
 	}
 
@@ -1799,7 +1804,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label, ...(state.plan.local ? { local: true as const } : {}),
 			phases: phasesOf(state.plan.error ? [] : state.plan.tasks).map(p => ({
 				name: p.name,
-				tasks: p.tasks.map(t => ({ content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.blocker ? { blocker: t.blocker } : {}) })),
+				tasks: p.tasks.map(t => { const held = t.ticket ? delegates.liveHolder(t.ticket) : undefined; return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.blocker ? { blocker: t.blocker } : {}), ...(held ? { held } : {}) }; }),
 			})),
 		};
 	}
@@ -2227,13 +2232,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				switch (step.step) {
 					case "rm": await apply(job, { op: "rm", task: step.task.ref, message: `removed from ${listName}` }, ctx); noteDropped(ctx, step.task, wasOpen); break;
 					case "drop": await apply(job, { op: "drop", task: step.task.ref, message: `dropped in ${listName}` }, ctx); noteDropped(ctx, step.task, wasOpen); break;
-					case "start": await apply(job, { op: "start", task: step.task.ref }, ctx); break;
+					// A ticket this session's delegate closed completes its item: omp listing it in progress is no reopening to refuse.
+					case "start": if (!OPEN.has(step.task.status) && step.task.ticket && delegates.tookRef(step.task.ticket)) break; await apply(job, { op: "start", task: step.task.ref }, ctx); break;
 					case "append": {
 						// A ticket item the plan had done and omp's list wants open again: its ticket's status, which the done marked completed, goes back with it.
 						const closedItem = !step.start && state.plan.tasks.some(t => t.ticket && t.content === step.content && !OPEN.has(t.status));
 						await apply(job, { op: "append", items: [step.content], phase: step.phase }, ctx);
 						const added = step.start && state.plan.tasks.find(t => t.content === step.content && OPEN.has(t.status));
-						if (added && added.status === "pending") await apply(job, { op: "start", task: added.ref }, ctx);
+						if (added && added.status === "pending" && leads(added)) await apply(job, { op: "start", task: added.ref }, ctx);
 						const reopened = closedItem && state.plan.tasks.find(t => t.ticket && t.content === step.content && OPEN.has(t.status));
 						if (reopened) await setTicketStatus(job, reopened.ticket!, cwd, "pending").catch(error => { debug(error); failures.push(statusFailure(error)); });
 						break;
@@ -2271,6 +2277,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		plainSeen = { session: currentId, refs: plainNow };
 		if (!state.plan.local && plainBefore && (plainNow.size !== plainBefore.size || [...plainNow].some(ref => !plainBefore.has(ref)))) {
 			await settleParentTicket(job, state.plan.workspace, delegates.assignment(ctx)?.ref, [...plainNow].some(ref => !plainBefore.has(ref))).catch(error => { debug(error); failures.push(statusFailure(error)); });
+		}
+		// A ticket item that is no longer open, that omp's list no longer holds and whose ticket was read closed has left the plan: a finished plan stops showing in later ones.
+		// An item whose ticket is still open stays, so its follow-up reads (and the plan parent's settle) still see it. A failed step keeps its task, and an item a delegate holds is not the lead's to drop.
+		const listed = new Set(items.map(item => item.content));
+		const gone = state.named.filter(t => !OPEN.has(t.status) && !listed.has(t.content) && !failed.has(t.content) && leads(t) && ticketClosed.get(t.ticket!) === true);
+		if (gone.length) {
+			state.named = state.named.filter(t => !gone.includes(t));
+			state.plan.tasks = state.plan.tasks.filter(t => !gone.includes(t));
 		}
 		remember(items, failed);
 		return failures;
@@ -2643,7 +2657,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (found.kind === "close" && found.closes && found.proven && !found.as) {
 				const workspace = callFolder(found), ref = qualify(found.closes, found.project);
 				if (workspace && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) {
-					await bounded(serial(async job => { const closed = (await kata.show(job, ref, workspace)).issue; await tidy(job, closed.qualified_id || ref, workspace, closed); }).catch(debug));
+					await bounded(serial(async job => {
+						const closed = (await kata.show(job, ref, workspace)).issue;
+						const qualified = closed.qualified_id || ref;
+						ticketClosed.set(qualified, closed.status !== "open");
+						await tidy(job, qualified, workspace, closed);
+					}).catch(debug));
 				}
 				continue;
 			}
