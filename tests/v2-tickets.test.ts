@@ -1000,6 +1000,9 @@ const delegateTicket = async (app: Awaited<ReturnType<typeof begin>>, a: string,
   await app.event("tool_call", { toolName: "task", toolCallId: id, input: { name: "Worker", task: `Work v2test#${a}: make the change.` } });
   app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile: `${scratch}/${id}.jsonl`, parentToolCallId: id, index: 0 });
   await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], id);
+  // The assignment goes on writing after its subagent id lands: a close before it ends would make its last write conflict.
+  let revision = -1;
+  await eventually(async () => { const now = (await show(a)).issue.revision; const quiet = now === revision; revision = now; return quiet; }, true);
 };
 
 test("an item naming a ticket this session's delegate already holds joins the plan as a delegated item", async () => {
@@ -1038,25 +1041,26 @@ test("an item naming a ticket another session's delegate holds is still refused"
   expect((await show(a)).issue.metadata?.["todo.status"]).toBeUndefined();
 });
 
-test("an item omp lists in progress while its ticket's delegate holds it starts for the lead once the delegate hands the open ticket back", async () => {
+test("an item omp lists in progress while its ticket's delegate holds it stays as the hand-back left it: no start, the needs-human flag kept, and the lead's done still works", async () => {
   const app = await begin();
   const a = await issue("Ticket A");
   await delegateTicket(app, a, "held-then-back");
   const item = `v2test#${a}: make the change`;
   expect((await app.call({ op: "init", list: [{ phase: "P", items: [item, "Plain step"] }] })).isError).toBeUndefined();
   await app.settled();
-  expect(app.list()[0].tasks[0].status).toBe("in_progress");
   expect((await show(a)).issue.metadata?.["omp.subagent_id"]).toBe("held-then-back");
   const sessionFile = `${scratch}/held-then-back.jsonl`;
   await ran(app, "held-then-back", sessionFile);
   app.emit("task:subagent:lifecycle", { id: "held-then-back", status: "completed", sessionFile });
   await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], undefined);
   expect((await show(a)).issue.status).toBe("open");
+  expect((await show(a)).issue.metadata?.["work.attention"]).toBe("needs-human");
   expect(await todoStatusOf(a)).toBe("pending");
   await app.edit([{ ...app.list()[0], tasks: [...app.list()[0].tasks, { content: "Another step", status: "pending" as const }] }]);
   await app.settled();
-  expect(await todoStatusOf(a)).toBe("in_progress");
-  expect((await show(a)).issue.owner).toBe("v2-builder");
+  expect(await todoStatusOf(a)).toBe("pending");
+  expect((await show(a)).issue.metadata?.["work.attention"]).toBe("needs-human");
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
 });
 
 test("an item naming a ticket this session's delegate closed joins the plan as completed", async () => {
@@ -1107,6 +1111,20 @@ test("an item naming a ticket someone else closed after this session's delegate 
   await app.call({ op: "view" });
   app.emit("task:subagent:lifecycle", { id: "failed-closed", status: "completed", sessionFile });
   await app.call({ op: "view" });
+  await closeRef(`v2test#${a}`, "closed by a person");
+  await app.call({ op: "init", list: [{ phase: "P", items: [`v2test#${a}: make the change`] }] });
+  await app.settled();
+  expect(notified(app, /already closed/i)).toBe(true);
+});
+
+test("an item naming a ticket someone else closed after this session's delegate handed it back is refused as closed", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  await delegateTicket(app, a, "back-then-closed");
+  const sessionFile = `${scratch}/back-then-closed.jsonl`;
+  await ran(app, "back-then-closed", sessionFile);
+  app.emit("task:subagent:lifecycle", { id: "back-then-closed", status: "completed", sessionFile });
+  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], undefined);
   await closeRef(`v2test#${a}`, "closed by a person");
   await app.call({ op: "init", list: [{ phase: "P", items: [`v2test#${a}: make the change`] }] });
   await app.settled();
@@ -1185,4 +1203,28 @@ test("a done item whose ticket is still open stays in the plan after omp's list 
   await resumed.event("session_start");
   await resumed.edit(rest);
   expect(named(resumed.entries)).not.toContain(item);
+});
+
+test("finished ticket items whose tickets the lead closed in the shell leave the plan once a new plan replaces it, within one session", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const b = await issue("Ticket B");
+  const c = await issue("Ticket C");
+  const first = `v2test#${a}: write the script`, third = `v2test#${c}: ship it`, second = `v2test#${b}: bump the version`;
+  await app.call({ op: "init", items: [first, third] });
+  expect((await app.call({ op: "done", task: first })).isError).toBeUndefined();
+  await app.edit([{ name: "Tasks", tasks: [{ content: third, status: "in_progress" as const }] }]);
+  await closeRef(`v2test#${a}`, "closed in the shell");
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata close v2test#${a} --done --message m --test t`, cwd }, content: [], isError: false });
+  expect((await app.call({ op: "done", task: third })).isError).toBeUndefined();
+  await closeRef(`v2test#${c}`, "closed in the shell");
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata close v2test#${c} --done --message m --test t`, cwd }, content: [], isError: false });
+  const replaced = await app.call({ op: "init", items: [second] });
+  expect(replaced.isError, resultText(replaced)).toBeUndefined();
+  const named = [...app.entries].reverse().find((entry: any) => entry.data?.named)?.data.named.map((task: any) => task.content);
+  expect(named).toEqual([second]);
+  const view = resultText(await app.call({ op: "view" }));
+  expect(view).toContain("bump the version");
+  expect(view).not.toContain("write the script");
+  expect(view).not.toContain("ship it");
 });

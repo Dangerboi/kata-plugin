@@ -37,7 +37,7 @@ const SCHEMA: Schema = {
 };
 
 const DESCRIPTION = `${RULES.summary} Send the WHOLE list on every call: todos [{content, status}] with status pending, in_progress, completed or cancelled. Items are identified by exact content: keep the wording of an item stable between calls. Create the list before work for 3+ steps or several user requests, one item per request; mark an item in_progress when you start it and completed right after it is verified. Nothing starts on its own, and several items may be in progress.
-Every call is compared with the Kata plan. A call that disagrees with it is refused and changes nothing; the error carries the current list: send it again with your changes on top.
+Every call is compared with the Kata plan. A call that disagrees with it is refused and changes nothing; the error carries the current list: send it again with your changes on top. The exception is an item you send in_progress whose ticket one of your delegates holds: it stays pending, the result says so, and send it in_progress again once the delegate lets go.
 - completed needs \`message\` (${PROOF_MIN}+ characters: what changed and how it was verified) and \`evidence\` (an array: ${RULES.evidence}). Unverified work: do not complete it; pause it instead. ${OPEN_PR_HOLD}
 - cancelled needs \`reason\`. A new item cannot be cancelled: leave it out.
 - To pause an item (waiting on the user, an agent or a service), keep it in_progress and set \`blocker\` to the reason; remove the blocker to resume. A started item cannot go back to pending.
@@ -74,8 +74,8 @@ function parseInput(input: unknown): { todos: ListItem[]; ref?: string; takeover
 }
 
 const planOf = (result: TodoResult): PlanItem[] => (result.kata.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref }) => ({ content, status, blocker, ref })));
-// The contents and refs of the items whose ticket one of this session's delegates holds: no start while it does, it starts once the delegate lets go.
-const heldOf = (result: TodoResult): Set<string> => new Set((result.kata.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).flatMap(t => [t.content, t.ref])));
+// The items whose ticket one of this session's delegates holds, by content and by ref, with the ticket and the delegate: no start while it does, it starts once the delegate lets go.
+const heldOf = (result: TodoResult): Map<string, { ref: string; delegate: string }> => new Map((result.kata.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).flatMap(t => [[t.content, { ref: t.ref, delegate: t.held! }], [t.ref, { ref: t.ref, delegate: t.held! }]] as const)));
 
 function coreOp(op: ListOp, init: { ref?: string } | undefined, takeover: boolean): [string, Record<string, unknown>] {
 	const taken = takeover ? { takeover: true } : {};
@@ -100,8 +100,10 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 		if ("refusal" in diff) throw new Error(diff.refusal);
 
 		let init = hasPlan ? undefined : { ref };
+		const stayed: string[] = [];
 		for (const op of diff.ops) {
-			if (op.op === "start" && heldOf(result).has(op.task)) continue;
+			const held = op.op === "start" ? heldOf(result).get(op.task) : undefined;
+			if (op.op === "start" && held) { stayed.push(`"${op.task}" stays pending: its ticket ${held.ref} is held by your delegate ${held.delegate}; it starts once the delegate lets go.`); continue; }
 			const [name, params] = coreOp(op, init, takeover);
 			init = undefined;
 			result = await planner.todo(name, params, job);
@@ -112,7 +114,7 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 			}
 		}
 		await seam.storage.accept(planner.id, todos.map(item => item.content));
-		return { content: result.text, metadata: { todos: listOf(planOf(result)), ...(result.kata.parent ? { parent: result.kata.parent } : {}) } };
+		return { content: [result.text, ...stayed].join("\n"), metadata: { todos: listOf(planOf(result)), ...(result.kata.parent ? { parent: result.kata.parent } : {}) } };
 	});
 }
 

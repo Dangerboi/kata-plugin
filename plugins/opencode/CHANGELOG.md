@@ -9,7 +9,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Plans
 
 - A todo item that names a ticket this session's own `subagent` delegate holds or has closed joins the plan instead of being refused with "belongs to a delegate".
-  - While the delegate holds the ticket, the lead writes nothing to it and does not start it, and a `todowrite` that sends the item as `in_progress` leaves it pending instead of failing; the next call that sends it `in_progress` after the delegate hands the open ticket back starts it.
+  - While the delegate holds the ticket, the lead writes nothing to it and does not start it, and a `todowrite` that sends the item as `in_progress` leaves it pending instead of failing, and the result says why; the next call that sends it `in_progress` after the delegate hands the open ticket back starts it.
   - The item ends completed once the delegate closes the ticket, also when the delegate closed it before the item was listed.
   - A ticket another session's delegate holds is still refused.
 

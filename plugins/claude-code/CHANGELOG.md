@@ -9,7 +9,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Plans
 
 - A todo item that names a ticket this session's own `Agent` delegate holds or has closed joins the plan instead of being refused with "belongs to a delegate".
-  - While the delegate holds the ticket, the lead writes nothing to it and does not start it, and `todo done` stays refused; once the delegate hands the open ticket back, an item the list shows as in progress starts for the lead.
+  - While the delegate holds the ticket, the lead writes nothing to it and does not start it, and `todo done` stays refused.
   - The item ends completed once the delegate closes the ticket, also when the delegate closed it before the item was listed.
   - A ticket another session's delegate holds is still refused.
 

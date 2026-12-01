@@ -91,7 +91,7 @@ export type ShutdownReason = { kind: "end" | "reload" | "fork" } | { kind: "dele
 // The plan as todo results (`details.kata`) and the widget hand it to the host. `ref` is the task's issue or named ticket.
 export type PlanView = {
 	parent?: string; workspace?: string; label?: string; local?: true;
-	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; held?: true }[] }[];
+	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; held?: string }[] }[];
 };
 // What a prompt gets from the core, as text: the host formats each section for its prompt.
 // inbox is omitted when unknown or not requested, empty when known empty or disabled, otherwise rendered trusted inbox text.
@@ -1309,7 +1309,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// A ticket this session's own delegate was assigned and has closed joins the plan as completed: the next read of the ticket completes the item.
 				if (shown.status !== "open" && !delegates.tookRef(ticket)) throw new Error(`Todo item "${item.content}" names ${ref}, which is already closed; the plugin never reopens a ticket. Nothing was created.`);
 				// A ticket this session's own delegate holds joins the plan as it would have had the plan held it first: the delegate keeps it.
-				if (shown.status === "open" && !delegates.holdsLive(ticket)) {
+				if (shown.status === "open" && !delegates.liveHolder(ticket)) {
 					try { await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET }); }
 					catch (error) { throw new Error(`Todo item "${item.content}" cannot work ${ticket}: ${messageOf(error)} Nothing was created.`, { cause: error }); }
 				}
@@ -1344,6 +1344,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	async function closeWith(job: Job, ticket: string, decision: KataIssue, request: PendingClose) {
 		await kata.run(job, doneCloseArgs(ticket, decision.revision, request.message, request.evidence, { key: request.key }), request.cwd);
+		ticketClosed.set(ticket, true);
 		await tidy(job, ticket, request.cwd, afterClose(decision, "done")).then(() => { state.tidied.add(ticket); }, debug);
 	}
 
@@ -1804,7 +1805,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label, ...(state.plan.local ? { local: true as const } : {}),
 			phases: phasesOf(state.plan.error ? [] : state.plan.tasks).map(p => ({
 				name: p.name,
-				tasks: p.tasks.map(t => ({ content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.blocker ? { blocker: t.blocker } : {}), ...(t.ticket && delegates.holds(t.ticket) ? { held: true as const } : {}) })),
+				tasks: p.tasks.map(t => ({ content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.blocker ? { blocker: t.blocker } : {}), ...(t.ticket && delegates.liveHolder(t.ticket) ? { held: delegates.liveHolder(t.ticket)! } : {}) })),
 			})),
 		};
 	}
@@ -2163,9 +2164,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// The list just mirrored becomes `prev`, with each task's phase; a task whose step failed keeps its old entries, so the next mirror sees the change again.
 		const remember = (items: NativeItem[], failed: ReadonlySet<string> = new Set()) => {
 			const next = new Map<string, NativeStatus>(), phaseOf = new Map<string, string>();
-			// An item listed in_progress whose ticket a delegate holds had its start skipped: it is remembered as pending, so the first pass after the delegate lets go starts it.
-			const unstarted = (content: string) => state.plan.tasks.some(t => t.content === content && t.ticket && OPEN.has(t.status) && delegates.holds(t.ticket));
-			for (const item of items) if (!next.has(item.content)) { next.set(item.content, item.status === "in_progress" && unstarted(item.content) ? "pending" : item.status); phaseOf.set(item.content, item.phase); }
+			for (const item of items) if (!next.has(item.content)) { next.set(item.content, item.status); phaseOf.set(item.content, item.phase); }
 			for (const content of failed) {
 				const old = state.native.prev.get(content), oldPhase = state.native.phase.get(content);
 				if (old === undefined) next.delete(content); else next.set(content, old);
@@ -2659,7 +2658,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (found.kind === "close" && found.closes && found.proven && !found.as) {
 				const workspace = callFolder(found), ref = qualify(found.closes, found.project);
 				if (workspace && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref))) {
-					await bounded(serial(async job => { const closed = (await kata.show(job, ref, workspace)).issue; await tidy(job, closed.qualified_id || ref, workspace, closed); }).catch(debug));
+					await bounded(serial(async job => {
+						const closed = (await kata.show(job, ref, workspace)).issue;
+						const qualified = closed.qualified_id || ref;
+						ticketClosed.set(qualified, closed.status !== "open");
+						await tidy(job, qualified, workspace, closed);
+					}).catch(debug));
 				}
 				continue;
 			}

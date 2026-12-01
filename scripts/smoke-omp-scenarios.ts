@@ -334,9 +334,15 @@ export const SCENARIOS: Scenario[] = [{
 		await session.prompt(`${MAIN} plan the work`);
 		await session.fork();
 		await session.prompt("extend the plan");
-		const issues: any[] = JSON.parse(session.kata(["list", "--status", "all", "--json"])).issues;
-		const parents = issues.filter(i => i.metadata?.[OMP.auto] === true);
-		const children: any[] = parents.length === 1 ? JSON.parse(session.kata(["show", parents[0].short_id, "--json"])).children : [];
+		// A plain append is mirrored after omp saves the list, and the turn's result does not wait for it.
+		let parents: any[] = [];
+		let children: any[] = [];
+		await waitFor(() => {
+			const issues: any[] = JSON.parse(session.kata(["list", "--status", "all", "--json"])).issues;
+			parents = issues.filter(i => i.metadata?.[OMP.auto] === true);
+			children = parents.length === 1 ? JSON.parse(session.kata(["show", parents[0].short_id, "--json"])).children : [];
+			return children.length >= 3;
+		}, 10_000, 200);
 		return [
 			{ name: "a forked session creates no second automatic parent", ok: parents.length === 1, detail: `${parents.length} parents` },
 			{ name: "the fork's new item joins the source plan", ok: children.map(c => c.title).sort().join("|") === "Added after the fork|Shared plan item one|Shared plan item two", detail: children.map(c => c.title).join(", ") },

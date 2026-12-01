@@ -136,8 +136,6 @@ export interface DelegateRecord {
 	planRef?: string;
 	ticket?: boolean;
 	ref?: string;
-	// Its assignment wrote the issue at some point, so it held the issue even if a later retry failed (the issue closed meanwhile).
-	held?: boolean;
 	binding?: Binding;
 	error?: string;
 	restore?: Restore;
@@ -268,9 +266,9 @@ export interface Delegates {
 	assignment(ctx: any): DelegateAssignment | undefined;
 	unassigned(ctx: any): string;
 	holds(ref: string): boolean;
-	// This session's delegate that started and did not fail holds `ref`: a failed assignment holds nothing.
-	holdsLive(ref: string): boolean;
-	// This session's delegate held `ref` (its assignment was written; it may have closed or handed it back since). A failed assignment held nothing.
+	// The name of this session's delegate that started and did not fail and holds `ref`: a failed assignment holds nothing.
+	liveHolder(ref: string): string | undefined;
+	// This session's delegate was assigned `ref` and exited normally, or still runs: it did not fail, abort, hand the issue back or roll back, so a closed `ref` is its close.
 	tookRef(ref: string): boolean;
 	heldBy(metadata: Record<string, unknown> | undefined): boolean;
 	// The lead renewed its claim on `ref` (named as the agent named it, a bare short id included) and the plugin dropped the TTL: an
@@ -398,8 +396,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const refOf = (r: DelegateRecord) => r.ref ?? r.planRef;
 	const holdsRef = (ref: string) => unfinished().some(r => { const held = refOf(r); return !!held && sameRef(held, ref); });
 	const LIVE: ReadonlySet<DelegateState> = new Set(["started", "assigned"]);
-	const holdsLive = (ref: string) => env.store.records().some(r => { const held = refOf(r); return LIVE.has(r.state) && !!held && sameRef(held, ref); });
-	const tookRef = (ref: string) => env.store.records().some(r => { const held = refOf(r); return !!r.held && !!held && sameRef(held, ref); });
+	const liveHolder = (ref: string) => { const r = env.store.records().find(r => { const held = refOf(r); return LIVE.has(r.state) && !!held && sameRef(held, ref); }); return r && nameOf(r); };
+	const tookRef = (ref: string) => env.store.records().some(r => !!r.ref && sameRef(r.ref, ref) && r.state !== "failed" && r.state !== "handed-back" && r.exited !== "failed" && r.exited !== "aborted" && !(r.state === "settled" && !r.ranTool));
 	const save = (job: Job, r: DelegateRecord) => { env.store.put(r); env.persist(job); };
 	const unfinished = () => env.store.records().filter(r => !FINAL.has(r.state));
 	const undecided = (r: DelegateRecord) => !r.exited && (r.state === "started" || r.state === "failed");
@@ -545,7 +543,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (retake) await env.kata.run(job, ["meta", "set", ref, META.teammate, r.teammate, "--if-match", String(issue.revision)], cwd);
 		if (issue.status !== "open") throw new Error(`Delegated task ${ref} is already closed.`);
 		for (const [key, value] of MARKS) await env.kata.run(job, ["meta", "set", ref, key, value(r)], cwd);
-		r.held = true;
 		issue = await env.owned(job, ref, cwd, { who: { teammate: r.teammate, delegate: true } });
 		await env.clearExpiryFlag(job, ref, cwd, issue);
 		r.ref = ref;
@@ -961,7 +958,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			return `Kata assignment failed: ${r.error || (r.state === "handed-back" || r.state === "settled" ? "its issue was handed back" : "no issue was assigned")}`;
 		},
 		holds: holdsRef,
-		holdsLive,
+		liveHolder,
 		tookRef,
 		renewed(job, ref, expires) {
 			for (const r of unfinished()) {

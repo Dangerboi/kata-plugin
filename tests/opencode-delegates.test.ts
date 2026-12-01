@@ -511,6 +511,7 @@ test("a todowrite that sends an item in progress while its ticket's delegate hol
 	const listed = await write(host, id, list);
 	expect(listed.status, listed.text).not.toBe("error");
 	expect(listed.text).not.toContain("delegated");
+	expect(listed.text).toContain(`"${ticket}: make the change" stays pending: its ticket ${ticket} is held by your delegate`);
 	expect(statusOf((await show(ticket)).issue)).toBe(held.issue.metadata["todo.status"]);
 	await useTool(host, running.child);
 	await finish(host, running.child, async () => "Left it open.");
