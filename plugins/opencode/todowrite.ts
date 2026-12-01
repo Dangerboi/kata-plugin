@@ -74,6 +74,8 @@ function parseInput(input: unknown): { todos: ListItem[]; ref?: string; takeover
 }
 
 const planOf = (result: TodoResult): PlanItem[] => (result.kata.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref }) => ({ content, status, blocker, ref })));
+// The contents and refs of the items whose ticket one of this session's delegates holds: no start while it does, it starts once the delegate lets go.
+const heldOf = (result: TodoResult): Set<string> => new Set((result.kata.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).flatMap(t => [t.content, t.ref])));
 
 function coreOp(op: ListOp, init: { ref?: string } | undefined, takeover: boolean): [string, Record<string, unknown>] {
 	const taken = takeover ? { takeover: true } : {};
@@ -99,6 +101,7 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 
 		let init = hasPlan ? undefined : { ref };
 		for (const op of diff.ops) {
+			if (op.op === "start" && heldOf(result).has(op.task)) continue;
 			const [name, params] = coreOp(op, init, takeover);
 			init = undefined;
 			result = await planner.todo(name, params, job);

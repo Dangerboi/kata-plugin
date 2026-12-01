@@ -8,8 +8,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
-- A delegate (child pi process) whose task text says "leave the Kata issues open" (plural) is handed back quietly, as with "leave the Kata issue open", instead of getting the full hand-back with `needs-human` and `needs-review`. A refusal such as "do not leave the Kata issues open" still wins.
-- A todo item that names a ticket this session's own delegate (child pi process) already holds (the delegate started before the item was listed) joins the plan as a delegated item instead of being refused with "belongs to a delegate": the lead writes nothing to the ticket, `todo done` stays refused while the delegate holds it, and the item ends completed once the delegate closes the ticket. A ticket another session's delegate holds is still refused.
+- A delegate whose task text says "leave the Kata issues open" (plural) is handed back quietly, as with "leave the Kata issue open", instead of getting the full hand-back with `needs-human` and `needs-review`. A refusal such as "do not leave the Kata issues open" still wins.
 
 ## [2.1.0] - 2026-12-01
 

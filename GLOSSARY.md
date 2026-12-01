@@ -24,7 +24,7 @@ The issue the plugin makes under the plan parent to record an untracked delegate
 _Avoid_: subagent issue, run record
 
 **Hand back**:
-Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`), unless the lead's task text said "leave the Kata issue open" and the delegate exited normally: then only its comment stays.
+Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`), unless the lead's task text said "leave the Kata issue open" or "leave the Kata issues open" and the delegate exited normally: then only its comment stays.
 _Avoid_: settle-back; release (a lead session giving up its own tasks)
 
 **Return**:

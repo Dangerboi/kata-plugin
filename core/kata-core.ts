@@ -90,7 +90,7 @@ export type ShutdownReason = { kind: "end" | "reload" | "fork" } | { kind: "dele
 // The plan as todo results (`details.kata`) and the widget hand it to the host. `ref` is the task's issue or named ticket.
 export type PlanView = {
 	parent?: string; workspace?: string; label?: string; local?: true;
-	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string }[] }[];
+	phases: { name: string; tasks: { content: string; status: Status; ref: string; blocker?: string; held?: true }[] }[];
 };
 // What a prompt gets from the core, as text: the host formats each section for its prompt.
 // inbox is omitted when unknown or not requested, empty when known empty or disabled, otherwise rendered trusted inbox text.
@@ -1304,10 +1304,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				let shown: KataIssue;
 				try { shown = (await kata.show(job, ref, cwd)).issue; }
 				catch (error) { throw new Error(`Todo item "${item.content}" names ${ref}, which Kata cannot resolve: ${messageOf(error)}. Nothing was created.`, { cause: error }); }
-				if (shown.status !== "open") throw new Error(`Todo item "${item.content}" names ${ref}, which is already closed; the plugin never reopens a ticket. Nothing was created.`);
 				ticket = await kata.qualify(job, shown, cwd, ref);
+				// A ticket this session's own delegate was assigned and has closed joins the plan as completed: the next read of the ticket completes the item.
+				if (shown.status !== "open" && !delegates.tookRef(ticket)) throw new Error(`Todo item "${item.content}" names ${ref}, which is already closed; the plugin never reopens a ticket. Nothing was created.`);
 				// A ticket this session's own delegate holds joins the plan as it would have had the plan held it first: the delegate keeps it.
-				if (!delegates.holds(ticket)) {
+				if (shown.status === "open" && !delegates.holdsLive(ticket)) {
 					try { await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET }); }
 					catch (error) { throw new Error(`Todo item "${item.content}" cannot work ${ticket}: ${messageOf(error)} Nothing was created.`, { cause: error }); }
 				}
@@ -1802,7 +1803,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label, ...(state.plan.local ? { local: true as const } : {}),
 			phases: phasesOf(state.plan.error ? [] : state.plan.tasks).map(p => ({
 				name: p.name,
-				tasks: p.tasks.map(t => ({ content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.blocker ? { blocker: t.blocker } : {}) })),
+				tasks: p.tasks.map(t => ({ content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.blocker ? { blocker: t.blocker } : {}), ...(t.ticket && delegates.holds(t.ticket) ? { held: true as const } : {}) })),
 			})),
 		};
 	}
@@ -2161,7 +2162,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// The list just mirrored becomes `prev`, with each task's phase; a task whose step failed keeps its old entries, so the next mirror sees the change again.
 		const remember = (items: NativeItem[], failed: ReadonlySet<string> = new Set()) => {
 			const next = new Map<string, NativeStatus>(), phaseOf = new Map<string, string>();
-			for (const item of items) if (!next.has(item.content)) { next.set(item.content, item.status); phaseOf.set(item.content, item.phase); }
+			// An item listed in_progress whose ticket a delegate holds had its start skipped: it is remembered as pending, so the first pass after the delegate lets go starts it.
+			const unstarted = (content: string) => state.plan.tasks.some(t => t.content === content && t.ticket && OPEN.has(t.status) && delegates.holds(t.ticket));
+			for (const item of items) if (!next.has(item.content)) { next.set(item.content, item.status === "in_progress" && unstarted(item.content) ? "pending" : item.status); phaseOf.set(item.content, item.phase); }
 			for (const content of failed) {
 				const old = state.native.prev.get(content), oldPhase = state.native.phase.get(content);
 				if (old === undefined) next.delete(content); else next.set(content, old);
@@ -2230,7 +2233,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				switch (step.step) {
 					case "rm": await apply(job, { op: "rm", task: step.task.ref, message: `removed from ${listName}` }, ctx); noteDropped(ctx, step.task, wasOpen); break;
 					case "drop": await apply(job, { op: "drop", task: step.task.ref, message: `dropped in ${listName}` }, ctx); noteDropped(ctx, step.task, wasOpen); break;
-					case "start": await apply(job, { op: "start", task: step.task.ref }, ctx); break;
+					// A ticket this session's delegate closed completes its item: omp listing it in progress is no reopening to refuse.
+					case "start": if (!OPEN.has(step.task.status) && step.task.ticket && delegates.tookRef(step.task.ticket)) break; await apply(job, { op: "start", task: step.task.ref }, ctx); break;
 					case "append": {
 						// A ticket item the plan had done and omp's list wants open again: its ticket's status, which the done marked completed, goes back with it.
 						const closedItem = !step.start && state.plan.tasks.some(t => t.ticket && t.content === step.content && !OPEN.has(t.status));
@@ -2275,10 +2279,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (!state.plan.local && plainBefore && (plainNow.size !== plainBefore.size || [...plainNow].some(ref => !plainBefore.has(ref)))) {
 			await settleParentTicket(job, state.plan.workspace, delegates.assignment(ctx)?.ref, [...plainNow].some(ref => !plainBefore.has(ref))).catch(error => { debug(error); failures.push(statusFailure(error)); });
 		}
-		// A ticket item that is no longer open and that omp's list no longer holds has left the plan: a finished plan stops showing in later ones.
-		// A failed step keeps its task, and an item a delegate holds is not the lead's to drop.
+		// A ticket item that is no longer open, that omp's list no longer holds and whose ticket was read closed has left the plan: a finished plan stops showing in later ones.
+		// An item whose ticket is still open stays, so its follow-up reads (and the plan parent's settle) still see it. A failed step keeps its task, and an item a delegate holds is not the lead's to drop.
 		const listed = new Set(items.map(item => item.content));
-		const gone = state.named.filter(t => !OPEN.has(t.status) && !listed.has(t.content) && !failed.has(t.content) && leads(t));
+		const gone = state.named.filter(t => !OPEN.has(t.status) && !listed.has(t.content) && !failed.has(t.content) && leads(t) && ticketClosed.get(t.ticket!) === true);
 		if (gone.length) {
 			state.named = state.named.filter(t => !gone.includes(t));
 			state.plan.tasks = state.plan.tasks.filter(t => !gone.includes(t));

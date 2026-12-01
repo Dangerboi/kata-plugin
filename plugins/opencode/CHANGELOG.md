@@ -6,10 +6,16 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ### Fixed
 
+#### Plans
+
+- A todo item that names a ticket this session's own `subagent` delegate holds or has closed joins the plan instead of being refused with "belongs to a delegate".
+  - While the delegate holds the ticket, the lead writes nothing to it and does not start it, and a `todowrite` that sends the item as `in_progress` leaves it pending instead of failing; the next call that sends it `in_progress` after the delegate hands the open ticket back starts it.
+  - The item ends completed once the delegate closes the ticket, also when the delegate closed it before the item was listed.
+  - A ticket another session's delegate holds is still refused.
+
 #### Delegates
 
 - A delegate whose `subagent` prompt says "leave the Kata issues open" (plural) is handed back quietly, as with "leave the Kata issue open", instead of getting the full hand-back with `needs-human` and `needs-review`. A refusal such as "do not leave the Kata issues open" still wins.
-- A todo item that names a ticket this session's own `subagent` delegate already holds (the delegate started before the item was listed) joins the plan as a delegated item instead of being refused with "belongs to a delegate": the lead writes nothing to the ticket, `todo done` stays refused while the delegate holds it, and the item ends completed once the delegate closes the ticket. A ticket another session's delegate holds is still refused.
 
 ## [1.5.0] - 2026-12-01
 

@@ -8,7 +8,7 @@ import { nativeTodoRules } from "../core/wording";
 import { revisionConflict } from "./kata-errors";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in pi-tickets.test.ts.
-const { scratch, cwd, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf, reopenings } = v2Fixture();
+const { scratch, cwd, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf, reopenings, ran } = v2Fixture();
 const namingPlan = (a: string, b: string) => [
   { phase: "Smoke test", items: [`v2test#${a}: write the script`, `v2test#${a}: bump the version`] },
   { phase: "Inbox", items: [`v2test#${b}: fetch the inbox`] },
@@ -1038,6 +1038,96 @@ test("an item naming a ticket another session's delegate holds is still refused"
   expect((await show(a)).issue.metadata?.["todo.status"]).toBeUndefined();
 });
 
+test("an item omp lists in progress while its ticket's delegate holds it starts for the lead once the delegate hands the open ticket back", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  await delegateTicket(app, a, "held-then-back");
+  const item = `v2test#${a}: make the change`;
+  expect((await app.call({ op: "init", list: [{ phase: "P", items: [item, "Plain step"] }] })).isError).toBeUndefined();
+  await app.settled();
+  expect(app.list()[0].tasks[0].status).toBe("in_progress");
+  expect((await show(a)).issue.metadata?.["omp.subagent_id"]).toBe("held-then-back");
+  const sessionFile = `${scratch}/held-then-back.jsonl`;
+  await ran(app, "held-then-back", sessionFile);
+  app.emit("task:subagent:lifecycle", { id: "held-then-back", status: "completed", sessionFile });
+  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], undefined);
+  expect((await show(a)).issue.status).toBe("open");
+  expect(await todoStatusOf(a)).toBe("pending");
+  await app.edit([{ ...app.list()[0], tasks: [...app.list()[0].tasks, { content: "Another step", status: "pending" as const }] }]);
+  await app.settled();
+  expect(await todoStatusOf(a)).toBe("in_progress");
+  expect((await show(a)).issue.owner).toBe("v2-builder");
+});
+
+test("an item naming a ticket this session's delegate closed joins the plan as completed", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  await delegateTicket(app, a, "closed-first");
+  await eventually(async () => (await show(a)).issue.metadata?.["todo.status"], "in_progress");
+  const sessionFile = `${scratch}/closed-first.jsonl`;
+  await ran(app, "closed-first", sessionFile);
+  await closeRef(`v2test#${a}`, "delegate-closed-it");
+  app.emit("task:subagent:lifecycle", { id: "closed-first", status: "completed", sessionFile });
+  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], undefined);
+  const item = `v2test#${a}: make the change`;
+  const result = await app.call({ op: "init", list: [{ phase: "P", items: [item] }] });
+  await app.settled();
+  expect(result.isError, resultText(result)).toBeUndefined();
+  expect(notified(app, /already closed/i)).toBe(false);
+  const named = [...app.entries].reverse().find((entry: any) => entry.data?.named)?.data.named;
+  expect(named.map((task: any) => task.status)).toEqual(["completed"]);
+});
+
+test("an item added later that names a ticket this session's delegate closed joins the plan as completed and is not started", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  await delegateTicket(app, a, "closed-later");
+  await eventually(async () => (await show(a)).issue.metadata?.["todo.status"], "in_progress");
+  const sessionFile = `${scratch}/closed-later.jsonl`;
+  await ran(app, "closed-later", sessionFile);
+  await closeRef(`v2test#${a}`, "delegate-closed-it");
+  app.emit("task:subagent:lifecycle", { id: "closed-later", status: "completed", sessionFile });
+  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], undefined);
+  await app.call({ op: "init", list: [{ phase: "P", items: ["Plain step"] }] });
+  const item = `v2test#${a}: make the change`;
+  await app.edit([{ name: "P", tasks: [{ content: "Plain step", status: "pending" }, { content: item, status: "in_progress" }] }]);
+  await app.settled();
+  expect(notified(app, /already closed/i)).toBe(false);
+  const named = [...app.entries].reverse().find((entry: any) => entry.data?.named)?.data.named;
+  expect(named.map((task: any) => task.status)).toEqual(["completed"]);
+});
+
+test("an item naming a ticket someone else closed after this session's delegate failed its assignment is refused as closed", async () => {
+  const app = host({ before: (args: string[]) => args[0] === "meta" && args[3] === "omp.subagent_id" ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : undefined });
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  const sessionFile = `${scratch}/failed-closed.jsonl`;
+  await app.event("tool_call", { toolName: "task", toolCallId: "failed-closed", input: { name: "Worker", task: `Work v2test#${a}: make the change.` } });
+  app.emit("task:subagent:lifecycle", { id: "failed-closed", status: "started", sessionFile, parentToolCallId: "failed-closed", index: 0 });
+  await app.call({ op: "view" });
+  app.emit("task:subagent:lifecycle", { id: "failed-closed", status: "completed", sessionFile });
+  await app.call({ op: "view" });
+  await closeRef(`v2test#${a}`, "closed by a person");
+  await app.call({ op: "init", list: [{ phase: "P", items: [`v2test#${a}: make the change`] }] });
+  await app.settled();
+  expect(notified(app, /already closed/i)).toBe(true);
+});
+
+test("an item naming a ticket another session's delegate took after this session's delegate failed its assignment is refused", async () => {
+  const app = host({ before: (args: string[]) => args[0] === "meta" && args[3] === "omp.subagent_id" ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : undefined });
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  await app.event("tool_call", { toolName: "task", toolCallId: "failed-first", input: { name: "Worker", task: `Work v2test#${a}: make the change.` } });
+  app.emit("task:subagent:lifecycle", { id: "failed-first", status: "started", sessionFile: `${scratch}/failed-first.jsonl`, parentToolCallId: "failed-first", index: 0 });
+  await app.call({ op: "view" });
+  await kata(["meta", "set", a, "omp.subagent_id", "other-agent", "--json"]);
+  await kata(["meta", "set", a, "omp.session_id", "other-session", "--json"]);
+  await app.call({ op: "init", list: [{ phase: "P", items: [`v2test#${a}: make the change`] }] });
+  await app.settled();
+  expect(notified(app, /belongs to a delegate/i)).toBe(true);
+  expect((await show(a)).issue.metadata?.["todo.status"]).toBeUndefined();
+});
+
 test("a finished plan of ticket items leaves the plan, the view and the saved snapshot once a new plan replaces it, also after a restart", async () => {
   const app = await begin();
   const a = await issue("Ticket A");
@@ -1047,17 +1137,52 @@ test("a finished plan of ticket items leaves the plan, the view and the saved sn
   await app.call({ op: "init", items: [first] });
   expect((await app.call({ op: "done", task: first })).isError).toBeUndefined();
   await closeRef(`v2test#${a}`, "first plan check");
-  const replaced = await app.call({ op: "init", items: [second] });
+  // The plugin knows the ticket closed once a session start reads it.
+  const live = host({ sid: app.sid, entries: structuredClone(app.entries) });
+  await live.event("session_start");
+  await live.edit(app.list());
+  const replaced = await live.call({ op: "init", items: [second] });
   expect(replaced.isError, resultText(replaced)).toBeUndefined();
-  const view = resultText(await app.call({ op: "view" }));
+  const view = resultText(await live.call({ op: "view" }));
   expect(view).toContain("bump the version");
   expect(view).not.toContain("write the script");
   const named = (entries: any[]) => [...entries].reverse().find((entry: any) => entry.data?.named)?.data.named.map((task: any) => task.content);
-  expect(named(app.entries)).toEqual([second]);
-  const resumed = host({ sid: app.sid, entries: structuredClone(app.entries) });
+  expect(named(live.entries)).toEqual([second]);
+  const resumed = host({ sid: live.sid, entries: structuredClone(live.entries) });
   await resumed.event("session_start");
-  await resumed.edit(app.list());
+  await resumed.edit(live.list());
   const after = resultText(await resumed.call({ op: "view" }));
   expect(after).toContain("bump the version");
   expect(after).not.toContain("write the script");
+});
+
+test("a done item of the plan parent's ticket that omp's list left out keeps the item, so the parent is marked completed when the plain task completes", async () => {
+  const { app, ticket, item } = await claimedParent();
+  await app.call({ op: "init", items: [item, "Add the ignore file"] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  expect(await todoStatusOf(ticket)).not.toBe("completed");
+  await app.edit([{ name: "Tasks", tasks: [{ content: "Add the ignore file", status: "in_progress" }] }]);
+  await closeChild(ticket);
+  expect((await app.call({ op: "done", task: "Add the ignore file" })).isError).toBeUndefined();
+  expect(await todoStatusOf(ticket)).toBe("completed");
+});
+
+test("a done item whose ticket is still open stays in the plan after omp's list leaves it out, until a person's close of the ticket is read", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: write the script`;
+  await app.call({ op: "init", items: [item, "update the docs"] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  const rest = [{ name: "Tasks", tasks: [{ content: "update the docs", status: "in_progress" as const }] }];
+  await app.edit(rest);
+  const named = (entries: any[]) => [...entries].reverse().find((entry: any) => entry.data?.plan)?.data.named?.map((task: any) => task.content) ?? [];
+  expect(named(app.entries)).toContain(item);
+  await closeRef(`v2test#${a}`, "closed by a person");
+  await app.edit([{ name: "Tasks", tasks: [{ content: "update the docs", status: "pending" as const }] }]);
+  await app.edit(rest);
+  expect(named(app.entries)).toContain(item);
+  const resumed = host({ sid: app.sid, entries: structuredClone(app.entries) });
+  await resumed.event("session_start");
+  await resumed.edit(rest);
+  expect(named(resumed.entries)).not.toContain(item);
 });
