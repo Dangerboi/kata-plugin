@@ -4,10 +4,23 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Display
+
+- With Kata as the todo backend and `extensionRenderers.transcriptPresenters` on, omp 19.4.0 or later draws the stop-time todo reminder card with the plan parent and each open item's Kata ref; an older omp, and a reminder with no Kata ref in it, keep omp's own card.
+
 ### Changed
 
 #### Plans
 
+- `todo done` on an item that names a ticket goes through whether or not the ticket is closed, so the plan shows progress while the ticket waits for review or a merge, and it never closes the ticket.
+  - On the ticket's last open item, while the ticket is open, the plugin sets `todo.status=completed` on it and comments once; the ticket's attention and the claim the session has stay as they are, and no `needs-review` label is set.
+  - The todo result of the call that completed the item ends with a line saying the ticket stays open and which `kata close` to run once its work is reviewed and merged into the base branch; the line comes from omp's list, so it is told even when the result's bounded wait for the mirror runs out, and no later result repeats it.
+  - A ticket item the user completes through `/todo` takes the same path, without the line.
+  - An item that starts or is set back to pending again takes the whole path at its next `done`, and sets the ticket's `todo.status` back.
+  - A ticket that is also the plan parent is not marked completed while a plain plan task under it is open, and two items of one ticket done in one call give one line and one `todo.status` write, which leaves the ticket's attention as it is; the pass that finds no plain task under it open any more marks it, and a pass in which a plain task is open again sets it back to pending.
+  - `done` is refused on a plan task whose issue is open, on an item of a delegated ticket, and on the last item of a ticket another actor or teammate claimed or a delegate holds, before anything is written; a delegate's `done` on the last item of the ticket it was assigned is refused until it closes the ticket.
 - A `kata claim` makes its issue the plan parent only of the session's first plan, so a claim made once the plan has had a task or ticket item no longer replaces the parent and strands the plan's tasks under the old one.
   - The plan keeps its parent, whether `/todo ref`, `KATA_REF`, an earlier claim or the one the plugin made for the session, and the claimed issue is still kept for the session: its claim expiry is dropped.
   - A parent the plugin made for a subagent's run, with no plan under it, is still replaced by a claim made before the first plan.

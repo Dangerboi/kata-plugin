@@ -53,6 +53,8 @@ interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   applyTimeoutMs?: number;
   /** The version `pi.pi.VERSION` reports. Default: the first omp that asks `apply`. */
   ompVersion?: string;
+  /** The host has no `registerTranscriptPresenter`, as omp before 19.4.0. */
+  noTranscriptPresenters?: boolean;
 }
 
 /**
@@ -94,6 +96,7 @@ function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => 
   ctx.getAsyncJobSnapshot = () => options.snapshot?.() || { running: [], recent: [] };
   void setBackend("kata");
   const detached: Promise<any>[] = [];
+  const presenters: ((block: any) => unknown)[] = [];
   const runtime = {
     execKata: options.execKata ?? ((file: string, args: string[], opts: any) => host.api.exec(file, args, opts)),
     spawnDetached: (file: string, args: string[], opts: any) => {
@@ -102,10 +105,10 @@ function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => 
   };
   // omp's pi.exec ignores the env option; the separate runtime port is the path that can carry it.
   const exec = (file: string, args: string[], { env: _env, ...opts }: any) => host.api.exec(file, args, opts);
-  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage } }, runtime);
+  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), ...!options.noTranscriptPresenters && { registerTranscriptPresenter: (presenter: (block: any) => unknown) => { presenters.push(presenter); return () => { presenters.splice(presenters.indexOf(presenter), 1); }; } }, ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage } }, runtime);
   const event = host.event;
   host.event = async (...args: Parameters<typeof event>) => { const result = await event(...args); await Promise.all(detached.splice(0)); return result; };
-  return { host, bus, commands };
+  return { host, bus, commands, presenters };
 }
 
 /**
@@ -164,7 +167,7 @@ export function kataViews(show: (ref: string) => Promise<any>) {
  * `contractReady` settles once the adapter's contract read has answered.
  */
 export function ompHost(options: OmpHostOptions) {
-  const { host, bus, commands } = loadAdapter(options);
+  const { host, bus, commands, presenters } = loadAdapter(options);
   const { ctx } = host;
   const manager = ctx.sessionManager as FakeSessionManager;
 
@@ -323,6 +326,10 @@ export function ompHost(options: OmpHostOptions) {
 
   const app = { beforeCommit: undefined as (() => unknown) | undefined, ctx, get sid() { return manager.getSessionId(); }, entries: host.entries, calls: host.calls, notices: host.notices, widgets: host.widgets,
     commands,
+    /** The transcript presenters the adapter registered, in order. */
+    presenters,
+    /** omp's answer for a transcript block: the first presenter that returns something other than `undefined`. */
+    present: (block: unknown) => { for (const presenter of presenters) { const answer = presenter(block); if (answer !== undefined) return answer; } return undefined; },
     contractReady: host.answered("agent-contract-hook"),
     /** Every warning the adapter showed except the backend-off one: a failing or refused mirror shows only here, because the adapter catches a failing `replace` and tells the user. */
     mirrorFailures: () => mirrorFailures(host.notices),

@@ -6,7 +6,7 @@ import { execKata, exportedTranscript, exportTranscriptSession, nodePlatform, se
 import { NO_JOB } from "./kata-cli";
 import { closeEnv, debugTo } from "./platform";
 import { isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
-import { delegateKeys, textOf } from "./model";
+import { delegateKeys, itemTicket, textOf } from "./model";
 import { sessionIdOf as sessionId } from "./host-types";
 import { loadPluginSettings, resolveSettings } from "./settings";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
@@ -178,7 +178,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	});
 
 	let noticeFor: string | undefined;
-	const kataBackend = () => selectedBackend(pi.pi.settings, debug);
+	// The last backend omp reported: a transcript presenter must answer at once, so it reads this instead of asking.
+	let backendNow: string | undefined;
+	const kataBackend = async () => backendNow = await selectedBackend(pi.pi.settings, debug);
 	function offNotice(ctx: any, backend: string | undefined) {
 		if (!main(ctx) || backend === undefined || backend === BACKEND_ID) return;
 		const id = sessionId(ctx);
@@ -197,9 +199,37 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		oldFor = id;
 		ctx.ui?.notify?.(`Kata cannot refuse your todo calls: omp ${version} does not ask the todo backend before it commits a call, and the plugin needs omp ${OMP_MINIMUM} or later. The list is still mirrored into Kata. Update omp.`, "warning");
 	}
-	function offWatcher(next: string) { if (seen) offNotice(seen, next); }
+	function offWatcher(next: string) { backendNow = next; if (seen) offNotice(seen, next); }
 	// Only a main session shows the off-notice; sub-agent instances never watch.
 	let unwatch: (() => void) | undefined;
+
+	// omp 19.4.0 and later ask a transcript presenter how to draw its stop-time todo reminder card (when the user turned
+	// `extensionRenderers.transcriptPresenters` on). With Kata as the backend, the card names the plan parent and each open item's
+	// Kata ref; any other block, and a reminder with no Kata ref in it, is left to omp. An older omp has no such registration.
+	// omp asks again for every block whenever its presentation refreshes, so a card keeps the answer it was first drawn with (an
+	// `undefined` too), by block id, until the session changes.
+	const cards = new Map<string, OmpTranscriptPresentation>();
+	if (typeof pi.registerTranscriptPresenter === "function") {
+		pi.registerTranscriptPresenter((block: OmpTranscriptBlock): OmpTranscriptPresentation => {
+			if (block?.type !== "event" || block.event?.type !== "todo_reminder" || !block.event.todos) return undefined;
+			if (cards.has(block.id)) return cards.get(block.id);
+			const answer = ((): OmpTranscriptPresentation => {
+				if (backendNow !== BACKEND_ID || !seen || !main(seen)) return undefined;
+				const plan = core.todo.reminder(seen);
+				if (!plan) return undefined;
+				const open = block.event.todos.filter(todo => todo.status === "pending" || todo.status === "in_progress");
+				if (!open.some(todo => plan.refs.get(todo.content))) return undefined;
+				// A ticket item's text already starts with its ticket's ref, so a row that prints a ref shows the action after it; a row with no ref shows the text as written.
+				const rows = open.map(todo => {
+					const ref = plan.refs.get(todo.content);
+					return [ref, ref ? itemTicket(todo.content)?.action ?? todo.content : todo.content, `(${todo.status.replace("_", " ")})`].filter(Boolean).join(" ");
+				});
+				return { compact: { label: plan.parent ? `Kata plan ${plan.parent}` : "Kata", rows } };
+			})();
+			cards.set(block.id, answer);
+			return answer;
+		});
+	}
 
 	// /todo is built in and omp reserves its name; intercept the Kata subcommands before its dispatcher. Every other /todo is omp's.
 	on("input", async (event, ctx) => {
@@ -416,6 +446,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}, { skip: event => event.reason === "revive" });
 
 	async function begin(ctx: any) {
+		if (main(ctx)) cards.clear();
 		await reload(ctx);
 		if (!main(ctx)) { await core.session.start(ctx, { after: nextUseOf(ctx) }); return; }
 		const id = sessionId(ctx);

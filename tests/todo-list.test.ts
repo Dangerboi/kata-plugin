@@ -302,11 +302,18 @@ describe("diffNativeList", () => {
 		expect(out).toEqual([{ step: "flag", task: ticketPair[0], lastOfTicket: false }]);
 	});
 
-	test("a ticket sibling omp has completed or abandoned counts as closed", () => {
-		for (const done of ["completed", "abandoned"] as const) {
-			const out = diffNativeList(ticketPair, prevOf({ x: "pending", y: "pending" }), [item("x", "completed"), item("y", done)], led);
-			expect(out.find(s => s.step === "flag")).toMatchObject({ task: ticketPair[0], lastOfTicket: true });
-		}
+	test("a ticket sibling omp has completed or abandoned counts as closed; when both complete in one list only the later flag is last", () => {
+		const completed = diffNativeList(ticketPair, prevOf({ x: "pending", y: "pending" }), [item("x", "completed"), item("y", "completed")], led);
+		expect(completed.filter(s => s.step === "flag")).toMatchObject([{ task: ticketPair[0], lastOfTicket: false }, { task: ticketPair[1], lastOfTicket: true }]);
+		const abandoned = diffNativeList(ticketPair, prevOf({ x: "pending", y: "pending" }), [item("x", "completed"), item("y", "abandoned")], led);
+		expect(abandoned.find(s => s.step === "flag")).toMatchObject({ task: ticketPair[0], lastOfTicket: true });
+	});
+
+	test("a ticket that is the plan parent is kept open by its plain children", () => {
+		const parentItem = task("t#1", "x", "pending", { ticket: "k#1" });
+		const child = task("t#2", "y", "pending");
+		expect(diffNativeList([parentItem, child], prevOf({ x: "pending", y: "pending" }), [item("x", "completed"), item("y", "pending")], led, ticket => ticket === "k#1")).toEqual([{ step: "flag", task: parentItem, lastOfTicket: false }]);
+		expect(diffNativeList([parentItem, child], prevOf({ x: "pending", y: "pending" }), [item("x", "completed"), item("y", "completed")], led, ticket => ticket === "k#1")[0]).toMatchObject({ step: "flag", task: parentItem, lastOfTicket: true });
 	});
 
 	test("an item without a ticket is never the last of a ticket", () => {

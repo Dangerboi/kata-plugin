@@ -141,6 +141,8 @@ const onChild = (title: string, run: string) => pollScript(150, 200,
 	`	const hit = issues.find(i => i.title === ${JSON.stringify(title)} && i.metadata?.[${JSON.stringify(META.phase)}]);\n	if (hit) { const ref = "${PROJECT}#" + hit.short_id; ${run} process.exit(0); }`,
 	"process.exit(1);");
 const closeChild = (title: string, test: string) => onChild(title, `kata("close", ref, "--done", "--message", ${JSON.stringify(message)}, "--test", ${JSON.stringify(test)}); console.log("closed " + ref);`);
+// Prints a ticket's status, todo.status and labels at that moment, for a check on what `todo done` left behind.
+const ticketState = (ref: string) => `bun -e 'const { execFileSync: x } = require("node:child_process"); const s = JSON.parse(x("kata", ["show", "${ref}", "--json"], { encoding: "utf8" })); console.log("ticket-state ${ref} " + s.issue.status + " todo.status=" + (s.issue.metadata?.["${META.status}"] ?? "none") + " labels=" + s.labels.map(l => l.label).join(","));'`;
 const showChild = (title: string) => onChild(title, `console.log("child-state " + ref + " " + JSON.parse(kata("show", ref, "--json")).issue.status);`);
 // Waits in omp's bash tool (not in the provider) until the resumed lead has settled both cut delegates.
 const waitSettled = (handBack: string, rollBack: string) => pollScript(160, 250,
@@ -344,9 +346,9 @@ export const SCENARIOS: Scenario[] = [{
 	name: "tickets",
 	prompt: `${MAIN} Work the existing tickets through the todo plan, then stop.`,
 	livePrompt: ({ a, b, c }) => [
-		`Kata tickets ${qual(a)}, ${qual(b)} and ${qual(c)} already exist. Change no files; use the todo tool and one task subagent, in this order. The todo tool refuses 'done' on the last open plan item of a ticket until the ticket itself is closed (kata close <ref> --done --message '<40+ characters>' --test '<command>'); close it, then call done again.`,
+		`Kata tickets ${qual(a)}, ${qual(b)} and ${qual(c)} already exist. Change no files; use the todo tool and one task subagent, in this order. The todo tool lets you mark a ticket's last open item done while the ticket is still open; it leaves the ticket open, so close it afterwards yourself (kata close <ref> --done --message '<40+ characters>' --test '<command>').`,
 		`1. init a plan with phase Alpha items '${qual(a)}: write the parser' and '${qual(a)}: bump the docs', and phase Beta item '${qual(b)}: fetch the inbox data'.`,
-		`2. Mark '${qual(a)}: write the parser' done. Then close ${qual(a)} with --test 'bun smoke scenario second' and mark '${qual(a)}: bump the docs' done.`,
+		`2. Mark '${qual(a)}: write the parser' done. Then mark '${qual(a)}: bump the docs' done, which goes through with the ticket still open. Read ${qual(a)}'s state with kata show ${qual(a)} --json (its status, metadata and labels), and only then close ${qual(a)} with --test 'bun smoke scenario second'.`,
 		`3. Append '${qual("zzzz")}: ghost work' to phase Beta. It names no ticket, so nothing is created for it; do not retry it.`,
 		`4. Drop '${qual(b)}: fetch the inbox data'.`,
 		`5. Append '${qual(c)}: write the widget parser' to phase Gamma and delegate exactly that item to a task subagent named WidgetParser, telling it to close its Kata issue with evidence ${evidence} and a 40+ character message.`,
@@ -364,10 +366,10 @@ export const SCENARIOS: Scenario[] = [{
 			},
 			// Not the ticket's last open plan item, so it goes through; the mirror comments on the open ticket.
 			() => [{ tool: "todo", args: { op: "done", task: `${qual(vars().a)}: write the parser` } }],
-			// The last open plan item of an open ticket: refused until the ticket is closed.
+			// The last open item of an open ticket goes through; the ticket stays open and is marked todo.status completed.
 			() => [{ tool: "todo", args: { op: "done", task: `${qual(vars().a)}: bump the docs` } }],
+			() => [{ tool: "bash", args: { command: ticketState(qual(vars().a)) } }],
 			() => [{ tool: "bash", args: { command: closeCommand(qual(vars().a), "--test 'bun smoke scenario second'") } }],
-			() => [{ tool: "todo", args: { op: "done", task: `${qual(vars().a)}: bump the docs` } }],
 			// omp's native list accepts the ghost; the mirror finds no ticket for it and creates nothing.
 			() => [{ tool: "todo", args: { op: "append", items: [`${qual("zzzz")}: ghost work`], phase: "Beta" } }],
 			() => [{ tool: "todo", args: { op: "drop", task: `${qual(vars().b)}: fetch the inbox data` } }],
@@ -392,11 +394,15 @@ export const SCENARIOS: Scenario[] = [{
 		const parents = issues.filter(i => i.metadata[OMP.auto] === true);
 		const changelog = issues.find(i => i.title === "update CHANGELOG");
 		const results = store.requests().filter(r => r.agent === MAIN).flatMap(r => r.results);
+		const stayed = results.filter(t => t.includes("stays open") && t.includes(a));
+		const state = results.find(t => t.includes(`ticket-state ${qual(a)} `));
 		return [
 			{ name: "items naming tickets create no issue; only the plain item and its parent are new", ok: issues.length === 5 && parents.length === 1 && !!changelog, detail: issues.map(i => i.title).join(", ") },
 			{ name: "the plain item is a child of the automatic parent", ok: !!changelog?.metadata[META.phase] && parents.length === 1, detail: JSON.stringify(changelog?.metadata) },
 			{ name: "named tickets never join a plan (no todo.phase)", ok: [alpha, beta, gamma].every(i => !i?.metadata[META.phase]), detail: JSON.stringify([alpha, beta, gamma].map(i => i?.metadata)) },
-			{ name: "todo done on the ticket's last open plan item was refused until the ticket was closed", ok: results.some(t => t.includes(a) && t.includes("kata close")), detail: results.filter(t => t.includes(a)).join(" | ") || `${results.length} tool results, none naming the ticket` },
+			{ name: "todo done on the ticket's last open item was not refused", ok: stayed.length > 0 && !results.some(t => t.includes("is open in Kata as") && t.includes(a)), detail: results.filter(t => t.includes(a)).join(" | ") || `${results.length} tool results, none naming the ticket` },
+			{ name: "that todo result says the ticket stays open and names it", ok: stayed.some(t => t.includes("kata close") && t.includes("bump the docs")), detail: stayed.join(" | ") || "no result said the ticket stays open" },
+			{ name: "before its close the ticket was open, todo.status completed, with no needs-review label", ok: !!state && state.includes(`ticket-state ${qual(a)} open todo.status=completed`) && !/labels=.*needs-review/.test(state), detail: state ?? "no ticket-state output" },
 			{ name: "the ticket's own kata close is its only close, with that evidence", ok: alpha?.status === "closed" && closed.length === 1 && JSON.stringify(closed[0].payload.evidence) === JSON.stringify([{ type: "test", command: "bun smoke scenario second" }]), detail: JSON.stringify(closed) },
 			{ name: "completing the first item left a comment on the ticket", ok: comments(alpha).length >= 1, detail: `${comments(alpha).length} comments` },
 			// Dropping a ticket item is not specified by the mirror's rules beyond "not closed", so its comment count is not asserted.
