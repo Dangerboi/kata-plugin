@@ -850,6 +850,28 @@ test("a delegate's done on a ticket it was not assigned tells the delegate to le
   expect((await show(b)).issue.status).toBe("open");
 });
 
+test("the lead's line about a delegate's done waits for a slow closed-ticket read twice and is sent unchecked on the third result", async () => {
+  let slow = "";
+  const app = host({ before: async (args: string[]) => { if (slow && args[0] === "show" && args.some(arg => arg.includes(slow))) await Bun.sleep(10_000); } });
+  await app.event("session_start");
+  const [a, b] = [await issue("Ticket A"), await issue("Ticket B")];
+  await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
+  await app.event("tool_call", { toolName: "task", toolCallId: "slow-done", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+  const sessionFile = `${scratch}/slow-done.jsonl`;
+  void app.emit("task:subagent:lifecycle", { id: "Parser", status: "started", sessionFile, parentToolCallId: "slow-done", index: 0 });
+  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "Parser");
+  const worker = host({ sessionFile, agent: { kind: "sub", id: "Parser", parentId: app.ctx.agent.id } });
+  await worker.event("session_start");
+  const other = `v2test#${b}: parse the extras`;
+  await worker.call({ op: "init", items: [other] });
+  expect((await worker.call({ op: "done", task: other })).isError).toBeUndefined();
+  slow = b;
+  const line = `subagent Parser marked ticket v2test#${b}`;
+  const results: string[] = [];
+  for (let i = 0; i < 3; i++) results.push(resultText(await app.call({ op: "start", task: `v2test#${a}: write the widget parser` })));
+  expect(results.map(text => text.includes(line))).toEqual([false, false, true]);
+}, 60_000);
+
 test("a delegate on a worker thread that marks a foreign ticket done has the lead told about it", async () => {
   const app = await begin();
   const [a, b] = [await issue("Ticket A"), await issue("Ticket B")];

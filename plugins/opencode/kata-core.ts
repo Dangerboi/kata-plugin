@@ -1883,19 +1883,28 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const setupKey = (message: string) => JSON.stringify([message, "setup"]);
 	const shownKey = (f: Pick<MirrorFailure, "error" | "task" | "removed">) => f.task === undefined ? setupKey(messageOf(f.error)) : JSON.stringify([messageOf(f.error), kindOf(f), f.task.content]);
 
-	// A failure of a step's later write that Kata did not answer is the same outage as any other: shown once, until a pass has none, and it takes Kata down.
-	const downAfterLanded = (f: MirrorFailure) => (f.status || f.landed) && outageOf(f.error);
+	// A failure of a step's later write that Kata did not answer, and that the next change sends again, is an outage like any other: it takes Kata down and is shown once,
+	// until a pass has none. A write nothing sends again always warns. Its line and the line of a plain outage have their own keys, so a pass with both shows both; a
+	// pass that meets an outage an earlier pass showed, of either kind, shows neither again.
+	const LANDED_OUTAGE = "outage-landed";
+	const downAfterLanded = (f: MirrorFailure) => f.again && (f.status || f.landed) && outageOf(f.error);
 	const landedKey = (f: MirrorFailure) => JSON.stringify([messageOf(f.error), f.status ? "status" : f.landed, f.task?.content]);
 
 	function report(ctx: HostContext, all: MirrorFailure[]) {
 		if (!all.length) { state.notices.clear(); return; }
-		const down = all.find(f => f.outage || downAfterLanded(f));
-		if (!down) state.notices.delete(OUTAGE);
-		else if (outageOf(down.error)) wentDown(down.error);
+		const wasDown = state.notices.has(OUTAGE) || state.notices.has(LANDED_OUTAGE);
+		const plainDown = all.find(f => f.outage), landedDown = all.find(downAfterLanded);
+		if (!plainDown) state.notices.delete(OUTAGE);
+		if (!landedDown) state.notices.delete(LANDED_OUTAGE);
+		const down = [plainDown, landedDown].find(f => f && outageOf(f.error));
+		if (down) wentDown(down.error);
+		// A pass that meets an outage already shown keeps it shown, whichever kind showed it.
+		if (wasDown) { if (plainDown) state.notices.add(OUTAGE); if (landedDown) state.notices.add(LANDED_OUTAGE); }
 		for (const f of all) {
 			if (!f.status && !f.landed) continue;
-			const key = downAfterLanded(f) ? OUTAGE : landedKey(f);
-			if (state.notices.has(key)) continue;
+			const outage = downAfterLanded(f);
+			const key = outage ? LANDED_OUTAGE : landedKey(f);
+			if (outage ? wasDown : state.notices.has(key)) continue;
 			state.notices.add(key);
 			debug(f.error);
 			const retry = f.again ? "the next change tries again" : "nothing tries again";
@@ -1908,7 +1917,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const failures = all.filter(f => !f.status && !f.landed);
 		const groups = new Map<string, MirrorFailure[]>();
 		for (const f of failures) {
-			if (f.outage ? state.notices.has(OUTAGE) : state.notices.has(shownKey(f)) || (f.task !== undefined && state.notices.has(setupKey(messageOf(f.error))))) continue;
+			if (f.outage ? wasDown : state.notices.has(shownKey(f)) || (f.task !== undefined && state.notices.has(setupKey(messageOf(f.error))))) continue;
 			const group = f.outage ? OUTAGE : JSON.stringify([messageOf(f.error), kindOf(f)]);
 			groups.set(group, [...(groups.get(group) ?? []), f]);
 		}
@@ -2134,7 +2143,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// The `ticket-leave` line of a delegate's todo result and the `ticket-done` lines of its lead's, one per ticket a delegate marked done without being assigned
 	// it (see `doneTicket`), each told once. The lead's line does not wait for the delegate's: a delegate may never make another todo call. A ticket the lead's
 	// read finds closed is not told. A line the lead's closed-ticket read has no time left for (or that did not finish in time) is held for its next todo result,
-	// with no read queued; `leadTold` goes into the lead's snapshot, so a resumed lead does not tell it again.
+	// with no read queued; the third result sends it unchecked, with no read, so it may name a ticket closed moments earlier. The tries are counted in memory only.
+	// `leadTold` goes into the lead's snapshot, so a resumed lead does not tell it again.
+	const heldTries = new WeakMap<object, number>();
 	async function handoffNotices(ctx: HostContext, left: () => number): Promise<TodoNotice[]> {
 		if (!main(ctx)) {
 			const own = host.delegateStore.of(ctx), out: TodoNotice[] = [];
@@ -2146,10 +2157,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const out: TodoNotice[] = [];
 		for (const r of host.delegateStore.records().filter(r => r.leadSessionId === currentId)) {
 			for (const d of r.doneTickets ?? []) {
-				if (d.leadTold || left() <= 0) continue;
+				if (d.leadTold) continue;
+				const held = heldTries.get(d) ?? 0, unchecked = held >= 2;
+				if (!unchecked && left() <= 0) { heldTries.set(d, held + 1); continue; }
 				d.leadTold = true;
-				const closed = await bounded(serial(async job => (await kata.show(kata.fresh(job), d.ref, state.plan.workspace)).issue.status !== "open"), left()).catch(() => false);
-				if (closed === undefined) { d.leadTold = false; continue; }
+				const closed = unchecked ? false : await bounded(serial(async job => (await kata.show(kata.fresh(job), d.ref, state.plan.workspace)).issue.status !== "open"), left()).catch(() => false);
+				if (closed === undefined) { d.leadTold = false; heldTries.set(d, held + 1); continue; }
 				if (closed !== true) out.push({ kind: "ticket-done", ref: d.ref, content: d.content, by: nameOf(r) });
 				void serial(async job => { persist(job); }).catch(debug);
 			}

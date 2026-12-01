@@ -1229,3 +1229,43 @@ test("an outage behind a landed start warns once across passes that stay down, a
   expect(shown()).toHaveLength(1);
   expect((await issueOf(await childRef(parent, "Write docs"))).metadata?.["todo.status"]).toBe("in_progress");
 });
+
+test("a ticket's status reset that meets an outage already shown still warns that nothing tries it again", async () => {
+  let unreachable = false;
+  const app = host({ before: (args: string[]) => unreachable && args[0] === "meta" && args.includes("todo.status") && !args.includes("completed") ? down() : undefined });
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: write the script`;
+  await app.call({ op: "init", items: [item, "Plain task"] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  const list = app.list();
+  const plain = list[0]!.tasks.find(t => t.content === "Plain task")!;
+  plain.status = plain.status === "pending" ? "in_progress" : "pending";
+  unreachable = true;
+  await app.edit(list);
+  const shown = () => app.mirrorFailures().map(args => String(args[0]));
+  expect(shown().filter(w => w.includes("did not take the latest change"))).toHaveLength(1);
+  list[0]!.tasks.find(t => t.content === item)!.status = "pending";
+  await app.edit(list);
+  expect(shown().filter(w => w.includes("did not write the ticket's todo.status") && w.includes("nothing tries again"))).toHaveLength(1);
+  expect(shown().filter(w => w.includes("did not take the latest change"))).toHaveLength(1);
+  unreachable = false;
+});
+
+test("a pass with an outage behind a landed start and an outage of another step shows both lines, and a retry that stays down shows neither", async () => {
+  let unreachable = false;
+  const app = host({ before: (args: string[]) => unreachable && args.includes("todo.status") && !args.includes("completed") ? down() : undefined });
+  await app.event("session_start");
+  await app.init(["Write parser"]);
+  const list = app.list();
+  list[0]!.tasks[0]!.status = "pending";
+  list[0]!.tasks.push({ content: "Write docs", status: "in_progress" });
+  unreachable = true;
+  await app.edit(list);
+  const shown = () => app.mirrorFailures().map(args => String(args[0]));
+  expect(shown().filter(w => w.includes("did not start it"))).toHaveLength(1);
+  expect(shown().filter(w => w.includes("did not take the latest change"))).toHaveLength(1);
+  await app.edit(list);
+  expect(shown()).toHaveLength(2);
+  unreachable = false;
+});
