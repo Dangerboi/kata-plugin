@@ -569,3 +569,23 @@ test("a /tree back to an entry where a ticket item was in progress does not leav
   expect(mirrorFailures(app.notices)).toEqual([]);
   expect((await show(a)).issue.metadata?.["todo.status"]).toBe("in_progress");
 });
+
+test("a fork made at an earlier entry, where a ticket item was in progress, does not leave the ticket completed once the item is open again in a pass", async () => {
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: write the script`;
+  const plain = `Plain ${unique()}`;
+  const source = `v2-fork-reset-${unique()}`;
+  const { app, event, replace, switchTo, moveToEntry } = rawOmpHost(source, () => undefined);
+  await event("session_start");
+  await replace(listOf([item, "in_progress"], [plain, "pending"]));
+  const leaf = app.entries[app.entries.length - 1].id;
+  await replace(listOf([item, "completed"], [plain, "pending"]));
+  expect((await show(a)).issue.metadata?.["todo.status"]).toBe("completed");
+  moveToEntry(leaf);
+  switchTo(`${source}-fork`);
+  app.ctx.sessionManager.getHeader = () => ({ parentSession: source });
+  await event("session_switch");
+  await replace(listOf([item, "in_progress"], [plain, "pending"], [`Extra ${unique()}`, "pending"]));
+  expect(mirrorFailures(app.notices)).toEqual([]);
+  expect((await show(a)).issue.metadata?.["todo.status"]).toBe("in_progress");
+});

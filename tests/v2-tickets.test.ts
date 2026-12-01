@@ -936,3 +936,62 @@ test("a delegate's pass never marks the ticket it was assigned completed", async
   expect(await todoStatusOf(a)).not.toBe("completed");
   expect((await show(a)).issue.status).toBe("open");
 });
+
+test("a plain child that opens again after the plan-parent ticket was marked completed sets it back to pending", async () => {
+  const { app, ticket, item } = await claimedParent();
+  await app.call({ op: "init", items: [item, "Add the ignore file"] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  await closeChild(ticket);
+  expect((await app.call({ op: "done", task: "Add the ignore file" })).isError).toBeUndefined();
+  expect(await todoStatusOf(ticket)).toBe("completed");
+  const more = await app.call({ op: "append", items: ["Another plain task"] });
+  expect(more.isError, resultText(more)).toBeUndefined();
+  expect(await todoStatusOf(ticket)).toBe("pending");
+});
+
+test("a plain child completed through /todo and closed by kata close later marks the plan-parent ticket once the close is seen", async () => {
+  const { app, ticket, item } = await claimedParent();
+  await app.call({ op: "init", items: [item, "Add the ignore file"] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  const phases = app.list();
+  phases[0].tasks[1].status = "completed";
+  await app.edit(phases);
+  expect(await todoStatusOf(ticket)).not.toBe("completed");
+  await closeChild(ticket);
+  const renamed = app.list();
+  renamed[0].name = "Renamed phase";
+  await app.edit(renamed);
+  expect(await todoStatusOf(ticket)).toBe("completed");
+});
+
+test("a dropped item of the plan-parent ticket does not keep the ticket from being marked completed", async () => {
+  const { app, ticket, item } = await claimedParent();
+  const dropped = `v2test#${ticket}: second step`;
+  await app.call({ op: "init", items: [item, dropped, "Add the ignore file"] });
+  expect((await app.call({ op: "drop", task: dropped })).isError).toBeUndefined();
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  await closeChild(ticket);
+  expect((await app.call({ op: "done", task: "Add the ignore file" })).isError).toBeUndefined();
+  expect(await todoStatusOf(ticket)).toBe("completed");
+});
+
+test("a conflict on the ticket's todo.status that another writer changed meanwhile is not written over", async () => {
+  let armed = false, writes = 0, claimed = "";
+  const app = host({ before: async (args: string[]) => {
+    if (!armed || args[0] !== "meta" || !args[2]?.endsWith(claimed) || args[3] !== "todo.status" || !args[4]?.includes("completed")) return undefined;
+    if (writes++ === 0) await kata(["meta", "set", claimed, "todo.status", "in_progress", "--json"]);
+    return revisionConflict();
+  } });
+  await app.event("session_start");
+  const ticket = await issue("Claimed ticket"); await kata(["claim", ticket, "--json"]);
+  claimed = ticket;
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim v2test#${ticket}` }, isError: false, details: { exitCode: 0 } });
+  const item = `v2test#${ticket}: write the greeting`;
+  await app.call({ op: "init", items: [item, "Add the ignore file"] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  await closeChild(ticket);
+  armed = true;
+  await app.call({ op: "done", task: "Add the ignore file" });
+  expect(writes).toBe(1);
+  expect(await todoStatusOf(ticket)).toBe("in_progress");
+});
