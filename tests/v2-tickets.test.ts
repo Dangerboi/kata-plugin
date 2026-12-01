@@ -5,7 +5,7 @@ import { kataViews } from "./omp-host";
 import { isRead } from "../core/kata-cli";
 import { execKata } from "../core/node-host";
 import { nativeTodoRules } from "../core/wording";
-import { daemonUnavailable } from "./kata-errors";
+import { daemonUnavailable, revisionConflict } from "./kata-errors";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in pi-tickets.test.ts.
 const { scratch, cwd, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf, reopenings } = v2Fixture();
@@ -628,7 +628,7 @@ test("a ticket the agent closed before done is no error: the item is simply comp
 
 test("a write conflict on the ticket's todo.status is read again once and the mark lands", async () => {
   let conflicts = 0;
-  const app = host({ before: (args: string[]) => args[0] === "meta" && args[3] === "todo.status" && args[4]?.includes("completed") && conflicts++ === 0 ? { code: 1, stdout: "", stderr: "revision conflict" } : undefined });
+  const app = host({ before: (args: string[]) => args[0] === "meta" && args[3] === "todo.status" && args[4]?.includes("completed") && conflicts++ === 0 ? revisionConflict() : undefined });
   await app.event("session_start");
   const a = await issue("Ticket A");
   const item = `v2test#${a}: write the script`;
@@ -886,7 +886,7 @@ test("a plain child that opens again after the plan-parent ticket was marked com
 
 test("the mark of a plan-parent ticket that conflicts with another write is read again once and lands", async () => {
   let conflicts = 0, armed = false, claimed = "";
-  const app = host({ before: (args: string[]) => armed && args[0] === "meta" && claimed !== "" && args[2].endsWith(claimed) && args[3] === "todo.status" && args[4]?.includes("completed") && conflicts++ === 0 ? { code: 1, stdout: "", stderr: "revision conflict" } : undefined });
+  const app = host({ before: (args: string[]) => armed && args[0] === "meta" && claimed !== "" && args[2].endsWith(claimed) && args[3] === "todo.status" && args[4]?.includes("completed") && conflicts++ === 0 ? revisionConflict() : undefined });
   await app.event("session_start");
   const ticket = await issue("Claimed ticket"); await kata(["claim", ticket, "--json"]);
   claimed = ticket;
@@ -947,4 +947,95 @@ test("a delegate whose plan parent is its assigned ticket still closes it first:
   const refused = await worker.call({ op: "done", task: own });
   expect(refused.isError).toBe(true);
   expect(resultText(refused)).toContain("Close the ticket first");
+});
+
+test("a todo.status somebody else set completed on a ticket whose item is in progress is left as it is", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  await app.call({ op: "init", items: [`v2test#${a}: write the script`, "Plain item"] });
+  await kata(["meta", "set", a, "todo.status", "completed", "--json"]);
+  expect((await app.call({ op: "append", items: ["More"] })).isError).toBeUndefined();
+  expect(await todoStatusOf(a)).toBe("completed");
+});
+
+test("a finished plan parent is not marked completed again after a restart over a status somebody set later", async () => {
+  const { app, ticket, item } = await claimedParent();
+  await app.call({ op: "init", items: [item, "Add the ignore file"] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  await closeChild(ticket);
+  expect((await app.call({ op: "done", task: "Add the ignore file" })).isError).toBeUndefined();
+  expect(await todoStatusOf(ticket)).toBe("completed");
+  await kata(["meta", "set", ticket, "todo.status", "in_progress", "--json"]);
+  const resumed = host({ sid: app.sid, entries: structuredClone(app.entries) });
+  await resumed.event("session_start");
+  await resumed.edit(app.list());
+  expect((await resumed.call({ op: "append", items: ["Another plain task"] })).isError).toBeUndefined();
+  await resumed.edit(resumed.list());
+  expect(await todoStatusOf(ticket)).toBe("in_progress");
+});
+
+test("a ticket another actor holds that reads completed while its item is open costs no Kata call on later passes", async () => {
+  let failing = false;
+  const app = host({ before: (args: string[]) => failing && args[0] === "meta" && args[3] === "todo.status" && args[4]?.includes("pending") ? daemonUnavailable() : undefined });
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: write the script`;
+  await app.call({ op: "init", items: [item] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  failing = true;
+  const phases = app.list();
+  phases[0].tasks[0].status = "pending";
+  await app.edit(phases);
+  failing = false;
+  expect(await todoStatusOf(a)).toBe("completed");
+  await kata(["claim", a, "--as", "someone-else", "--force", "--json"]);
+  const counts: number[] = [];
+  for (const step of ["one", "two", "three"]) {
+    const from = app.calls.length;
+    const next = app.list();
+    next[0].tasks.push({ content: `Extra ${step}`, status: "pending" });
+    await app.edit(next);
+    counts.push(app.calls.slice(from).filter(c => c.some(x => x.includes(a))).length);
+  }
+  expect(counts[2]).toBe(counts[1]);
+  expect(counts[1]).toBeLessThanOrEqual(2);
+});
+
+test("a failed mark that is no conflict is not tried again", async () => {
+  let writes = 0, armed = false, held = "";
+  const app = host({ before: (args: string[]) => armed && args[0] === "meta" && args[2].endsWith(held) && args[3] === "todo.status" && args[4]?.includes("completed") && ++writes ? { code: 1, stdout: "", stderr: "permission denied" } : undefined });
+  await app.event("session_start");
+  const ticket = await issue("Claimed ticket"); await kata(["claim", ticket, "--json"]);
+  held = ticket;
+  await app.event("tool_result", { toolName: "bash", input: { command: `kata claim v2test#${ticket}` }, isError: false, details: { exitCode: 0 } });
+  const item = `v2test#${ticket}: write the greeting`;
+  await app.call({ op: "init", items: [item, "Add the ignore file"] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  await closeChild(ticket);
+  armed = true;
+  await app.call({ op: "done", task: "Add the ignore file" });
+  expect(writes).toBe(1);
+  expect(await todoStatusOf(ticket)).not.toBe("completed");
+});
+
+test("a delegate's pass never marks the ticket it was assigned completed", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
+  await app.event("tool_call", { toolName: "task", toolCallId: "assigned-mark", input: { name: "Parser", task: `Work v2test#${a} and report back.` } });
+  const sessionFile = `${scratch}/assigned-mark.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "assigned-mark", status: "started", sessionFile, parentToolCallId: "assigned-mark", index: 0 });
+  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], "assigned-mark");
+  const worker = host({ sessionFile, agent: { kind: "sub", id: "assigned-mark", parentId: app.ctx.agent.id } });
+  await worker.event("session_start");
+  const own = `v2test#${a}: parse the widgets`;
+  expect((await worker.call({ op: "init", items: [own, "Add the ignore file"] })).isError).toBeUndefined();
+  const phases = worker.list();
+  phases[0].tasks[0].status = "completed";
+  await worker.edit(phases);
+  await closeChild(a);
+  phases[0].tasks[1].status = "completed";
+  await worker.edit(phases);
+  expect(await todoStatusOf(a)).not.toBe("completed");
+  expect((await show(a)).issue.status).toBe("open");
 });
