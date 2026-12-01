@@ -47,7 +47,7 @@ interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   sendUserMessage?: (...args: any[]) => void;
   /** Runs after each `event`, e.g. to undo process-level side effects of the handler. */
   afterEvent?: () => void;
-  /** omp's queue never makes a tool result wait for `replace`; lists collapse newest-wins while one runs. By default the harness's `call`, `batch`, `edit` and `backend` return once the queue is drained, so a test reads Kata right after; with `queuedReplace` they return at once and `settled()` awaits the queue. `holdReplace()` pauses the queue either way. */
+  /** omp's queue never makes a tool result wait for `replace`; lists collapse newest-wins while one runs. By default the harness's `call`, `batch`, `edit` and `backend` return once the queue is drained, so a test reads Kata right after; with `queuedReplace` they return at once and `settled()` awaits the queue, except that `init` still waits for the queue (it returns the plan parent, which the backend's `replace` makes) unless it is held. `holdReplace()` pauses the queue either way. */
   queuedReplace?: boolean;
   /** omp's limit on an `apply` answer: `min(10 s, extension handler timeout)`. Default 10 s. */
   applyTimeoutMs?: number;
@@ -399,6 +399,8 @@ export function ompHost(options: OmpHostOptions) {
       const result = await call({ op: "init", items });
       if (result.isError) throw new Error(`The init was refused: ${result.content[0].text}`);
       if (items.every(item => /^[\w.-]+#[a-z0-9]+:/i.test(item))) return "";
+      // With `queuedReplace` the call returns before the backend's `replace` has made the parent: wait for the queue, unless it is held.
+      while (draining && !gate) await draining;
       return (await planParent(items[0])).qualified_id as string;
     },
     /** Closes the child Kata holds for task `content`, with a valid message and `test:` evidence unless given; returns the child's qualified ref. The native list is untouched. */

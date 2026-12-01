@@ -15,6 +15,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
+- A later prompt of a delegate whose assignment failed waits up to 24 s (was 15 s) for its retry.
+  - The wait ends as soon as the assignment lands, and a delegate whose retry takes longer goes on without its issue.
 - A delegate whose `subagent` prompt says "leave the Kata issues open" (plural) is handed back quietly, as with "leave the Kata issue open", instead of getting the full hand-back with `needs-human` and `needs-review`. A refusal such as "do not leave the Kata issues open" still wins.
 
 ## [1.5.0] - 2026-12-01

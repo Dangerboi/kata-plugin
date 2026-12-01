@@ -439,7 +439,10 @@ test("a snapshot another caller saved from the bind's memory after the captured 
   app.entries.push(base);
   moveTo(app.entries, base.id);
   await event("session_start");
-  const bound = app.entries.find((e: any) => e.customType === snapshotEntry("omp")).data;
+  // `session_start` waits for the bind only 250 ms; the bind's snapshot is saved once it finishes, and a view waits for it.
+  await app.todoBackend.apply({ op: "view", previous: [], next: [] }, app.ctx);
+  const bound = app.entries.find((e: any) => e.customType === snapshotEntry("omp"))?.data;
+  expect(bound).toBeDefined();
   // The pass captures a branch that goes on past the bind's leaf with no snapshot of the session on it.
   const branch = [base, message];
   moveTo(branch, message.id);
