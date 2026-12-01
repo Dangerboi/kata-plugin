@@ -7,7 +7,7 @@ import { assertIsolated } from "./isolation";
 import { REF_AFTER, VALUE_OPTIONS, callRefs, kataShell, shellOptions } from "../core/shell";
 import { commandSegments, loneCommand } from "../core/shell-lex";
 import { nodePlatform } from "../core/node-host";
-import { growth } from "./scaling";
+import { growth, nonLinear } from "./scaling";
 
 assertIsolated();
 
@@ -581,10 +581,11 @@ test("an adversarial command lexes in linear time", async () => {
     ["|| {", n => "cd a || { ".repeat(n) + "exit 1; }".repeat(n), 5_000],
     ["[ -d", n => "[ -d a ] && cd a; ".repeat(n), 3_000],
   ];
-  for (const [name, make, size] of shapes) {
-    expect(await growth(n => commandSegments(make(n)), size), `${name} segments`).toBeLessThan(1.5);
-    expect(await growth(n => shell.commands(`${make(n)}\nkata claim x`), size), `${name} commands`).toBeLessThan(1.5);
-  }
+  const cases = shapes.flatMap(([name, make, size]): [string, () => Promise<number>][] => [
+    [`${name} segments`, () => growth(n => commandSegments(make(n)), size)],
+    [`${name} commands`, () => growth(n => shell.commands(`${make(n)}\nkata claim x`), size)],
+  ]);
+  expect(await nonLinear(cases)).toEqual([]);
 }, 60_000);
 
 test("a substitution in a case pattern is a command, and esac in pattern position closes the case", () => {
