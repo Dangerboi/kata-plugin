@@ -254,7 +254,7 @@ test("a session switch ends a claimed ticket the lead handed to its own delegate
   await text(["meta", "set", ref, "teammate", mate]);
   expect((await meta(ref)).metadata.teammate).toBe(mate);
   await app.event("session_switch", {}, switched(app, `attention-delegate-switched-${unique()}`));
-  expect((await attention(ref)).state).toBe("needs-human");
+  await eventually(async () => (await attention(ref)).state, "needs-human");
 });
 
 test("a session switch ends nothing when the owner read fails", async () => {
@@ -299,8 +299,8 @@ test("a session switch leaves a claimed ticket assigned to someone else as it is
   await claimed(app, handed); await claimed(app, kept);
   await text(["assign", handed, "other-actor"]);
   await app.event("session_switch", {}, switched(app, "attention-owner-switched"));
+  await eventually(async () => (await attention(kept)).state, "needs-human");
   expect(await attention(handed)).toMatchObject({ state: "ok", message: undefined });
-  expect((await attention(kept)).state).toBe("needs-human");
 });
 
 test("/todo ref starts attention for the issue it pins", async () => {
@@ -422,7 +422,7 @@ test("a session switch ends the refs the old session started attention for", asy
   await claimed(app, ref);
   expect((await attention(ref)).state).toBe("ok");
   await app.event("session_switch", {}, switched(app, "attention-late-switched"));
-  expect((await attention(ref)).state).toBe("needs-human");
+  await eventually(async () => (await attention(ref)).state, "needs-human");
 });
 
 test("a fork whose plan parent is the claimed ticket keeps it ok under the new session", async () => {

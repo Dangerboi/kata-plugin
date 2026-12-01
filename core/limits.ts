@@ -14,8 +14,10 @@ export const LIMITS = {
 	contractReadMs: 1000,
 	contractFetchMs: 10_000,
 	// How long a delegate's first prompt waits for its assignment, which it cannot learn later. The lead assigns delegates
-	// one at a time, about fifteen Kata calls each, so with many at once the last one waits for all the others.
-	delegateBindMs: 15_000,
+	// one at a time, about ten Kata calls each, so with many at once the last one waits for all the others: fourteen take
+	// about 10 s on an idle machine and about twice that on a busy one. Under omp's fixed 30 s budget for a `before_agent_start`
+	// handler (past it omp drops the handler's result and reports an extension error), with margin for the handler's own work before this wait.
+	delegateBindMs: 25_000,
 	// How long the end of a lead turn waits for exited delegates to be handed back or rolled back. omp gives the stop hook
 	// 30 s; the cleanups queue behind each other, about ten Kata calls each, so a burst of exits needs a good part of it.
 	turnSettleMs: 15_000,

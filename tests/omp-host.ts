@@ -399,6 +399,8 @@ export function ompHost(options: OmpHostOptions) {
       const result = await call({ op: "init", items });
       if (result.isError) throw new Error(`The init was refused: ${result.content[0].text}`);
       if (items.every(item => /^[\w.-]+#[a-z0-9]+:/i.test(item))) return "";
+      // With `queuedReplace` the call returns before the backend's `replace` has made the parent: wait for the queue, unless it is held.
+      while (draining && !gate) await draining;
       return (await planParent(items[0])).qualified_id as string;
     },
     /** Closes the child Kata holds for task `content`, with a valid message and `test:` evidence unless given; returns the child's qualified ref. The native list is untouched. */
