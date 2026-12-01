@@ -15,11 +15,12 @@ omp plugin install kata@kata-plugin
 
 A marketplace install from before the npm package is still named `kata-omp`, and omp loads it beside the npm package. Upgrade it first (`omp plugin marketplace update kata-plugin`, then `omp plugin upgrade kata@kata-plugin`) or uninstall it; if both are already installed, uninstall one.
 
-Restart omp, then pick Kata under `/settings` → Tools → Todos → Todo Backend (`todo.backend: kata`); until then omp's todo list stays out of Kata. Requires oh-my-pi 19.3.0 or later, Kata 0.23.0 or later and a running Kata daemon. Tested with oh-my-pi 19.3.0 and Kata 0.24.0. For stock pi, install [`@dangerboi/kata-pi`](https://www.npmjs.com/package/@dangerboi/kata-pi) instead.
+Restart omp, then pick Kata under `/settings` → Tools → Todos → Todo Backend (`todo.backend: kata`); until then omp's todo list stays out of Kata. Requires oh-my-pi 19.3.0 or later, Kata 0.23.0 or later and a running Kata daemon. Tested with oh-my-pi 19.4.0 and Kata 0.24.0. For stock pi, install [`@dangerboi/kata-pi`](https://www.npmjs.com/package/@dangerboi/kata-pi) instead.
 
 - omp's own `todo`, `/todo` and HUD keep running; the plugin mirrors each change to the list into Kata, with every task a child issue. A repo with no Kata project plans in the project named by `KATA_DEFAULT_PROJECT` (labeled with the repo), or else in its inferred project.
 - `todo done` on a task whose Kata issue is still open is refused, before omp commits it, with the `kata close` command to run first, so every close carries evidence Kata accepted.
-- An item named `<project>#<short_id>: <action>` works and logs on that existing ticket.
+- An item named `<project>#<short_id>: <action>` works and logs on that existing ticket. It can be marked done while the ticket stays open: the ticket's last open item sets `todo.status=completed` on it, and the agent closes the ticket once its work is reviewed and merged. `done` is still refused on an item of a delegated ticket and on the last item of a ticket someone else holds.
+- With Kata as the todo backend, omp 19.4.0 or later and `extensionRenderers.transcriptPresenters` on, omp's stop-time todo reminder card is labeled with the plan parent (just `Kata` without one) and gives each open item's Kata ref; a reminder with no Kata ref in it keeps omp's own card.
 - Typing `#` and part of a ticket id or title in the prompt offers matching open Kata issues.
 - A `task` subagent whose task names a plan item or a ticket works that issue. Any other subagent that exits with a report leaves a closed mission issue under the plan.
 - Kata inbox requests for `KATA_INBOX_USER` (`<actor>/<name>`) reach the main session live, even while it is idle. Each delegate reads its own inbox, `<actor>/<teammate>`, when `KATA_INBOX_USER` is a session address, before each prompt and again on its tool results while it works, and its assignment note names that address.

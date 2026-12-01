@@ -12,6 +12,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Changed
 
+#### Requirements
+
+- Tested with oh-my-pi 19.4.0. The minimum stays 19.3.0; the reminder card needs 19.4.0.
+
 #### Plans
 
 - `todo done` on an item that names a ticket goes through whether or not the ticket is closed, so the plan shows progress while the ticket waits for review or a merge, and it never closes the ticket.
@@ -31,8 +35,6 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Delegates
 
 - The mission issue of an untracked `task` delegate closes as `done`, not `audit-no-change`.
-  - The evidence is `external:subagent-run`, and the message says the mission records the delegate's run and that any change it made is the lead's to verify, so one close is true of research and implementation runs alike.
-  - An automatic parent whose children are only missions closes the same way.
   - The evidence is `external:subagent-run`, and the message says the mission records the delegate's run and that any change it made is the lead's to verify, so one close is true of research and implementation runs alike.
   - An automatic parent whose children are only missions closes the same way.
 
@@ -72,10 +74,6 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A delegate started with the `task` tool whose task text (the task, its description and name, and the batch's shared `context`) says "leave the Kata issue open" and that exits normally with its issue open is handed back quietly: its report comment stays, and the issue gets no `needs-human`, no `needs-review` label and no request to the lead.
   - The request survives a resume of the lead. A delegate that failed or was aborted still gets the full hand-back, and so does one whose text refuses the phrase, that is a negation directly before it such as "do not leave the Kata issue open" (a refusal wins over a request, also between the task and the batch `context`). A later run keeps the request unless its new text says the phrase or refuses it.
 - A closed issue a delegate left marked, with no unfinished delegate of the session holding it, is returned to the lead at the next plan read.
-  - Fenced code blocks, lines of only markdown markers, table rows written with a pipe at each end, `<tag>` lines, one- or two-word headings, emphasised or colon-ended labels of one or two words (`# Target`, `**Context:**`), lines that hold only pointers (a token with a slash or backslash, a URL or a Kata ref, or a label such as `Brief:`, `Checkout:` or `Ticket:`) and the delegate's name are skipped.
-  - A heading with content (`# Fix the crash`) gives its text; a list marker and emphasis that wraps the whole line are dropped, and the text after pointers that end a sentence or clause is the title.
-  - A long title is cut on a word boundary when one is near the limit.
-  - The request survives a resume of the lead. A delegate that failed or was aborted still gets the full hand-back, and so does one whose text refuses the phrase, that is a negation directly before it such as "do not leave the Kata issue open" (a refusal wins over a request, also between the task and the batch `context`). A later run keeps the request unless its new text says the phrase or refuses it.
 
 #### Inbox and attention
 
@@ -83,8 +81,6 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - Another actor, another teammate of the same actor, or no owner at all counts as someone else.
   - A ticket the lead still owns, or handed to one of its own delegates, still becomes `needs-human`.
 - A `needs-human` or `stuck` flag the plugin wrote on an issue that is then closed outside the mirror and is still yours (a hand-back's, or a blocked item's) is set back to `ok` without its message, and the hand-back's request to the lead is cleared.
-  - Another actor, another teammate of the same actor, or no owner at all counts as someone else.
-  - A ticket the lead still owns, or handed to one of its own delegates, still becomes `needs-human`.
 
 #### Repository content
 
