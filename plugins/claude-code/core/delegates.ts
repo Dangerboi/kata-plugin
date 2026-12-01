@@ -144,6 +144,8 @@ export interface DelegateRecord {
 	exited?: DelegateOutcome;
 	// Its latest report (its last assistant text, or what it yielded), posted for a delegate that left no comment of its own.
 	report?: string;
+	// Tickets it marked done in its todo list that it was not assigned, so they stay open for the lead to close; `delegateTold` and `leadTold`: the todo result that told each side.
+	doneTickets?: { ref: string; content: string; delegateTold?: boolean; leadTold?: boolean }[];
 	// It ran again after an earlier run ended: its report is posted even when it commented before, and a closed issue is no error.
 	followUp?: boolean;
 	// The mission that records its run, from its create on (an untracked delegate only); a later run's report goes on it.

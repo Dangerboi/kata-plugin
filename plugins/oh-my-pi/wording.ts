@@ -132,7 +132,8 @@ export type ClaimWhy = "fixed" | "unread" | "folder" | "kept" | "refused" | "pen
 export type TodoNotice =
 	| { kind: "closed"; ref: string; content: string }
 	| { kind: "ticket-open"; ref: string; content: string }
-	| { kind: "ticket-done"; ref: string; content: string }
+	| { kind: "ticket-done"; ref: string; content: string; by?: string }
+	| { kind: "ticket-leave"; ref: string; content: string }
 	| { kind: "closing"; ref: string; content: string; ticket: boolean }
 	| { kind: "waiting"; ref: string; content: string; ticket: boolean }
 	| { kind: "delayed"; ref: string; content: string }
@@ -164,7 +165,8 @@ export function todoNoticeLine(n: TodoNotice): string {
 	switch (n.kind) {
 		case "closed": return `Kata: closed ${named} as wontfix (reopen with ${reopen}).`;
 		case "ticket-open": return `Kata: ticket ${named} stays open; dropping its item only left a comment on it.`;
-		case "ticket-done": return `Kata: ticket ${named} stays open; close it with ${closeCommand(n.ref)} ${RULES.ticketClose}.`;
+		case "ticket-done": return `Kata: ${n.by ? `subagent ${n.by} marked ticket ${named} done, and it stays open` : `ticket ${named} stays open`}; close it with ${closeCommand(n.ref)} ${RULES.ticketClose}.`;
+		case "ticket-leave": return `Kata: ticket ${named} stays open: your done does not close it. Leave closing it to the lead, and say so in your report.`;
 		case "closing": return n.ticket
 			? `Kata: commenting on ticket ${named} is still running; the ticket stays open.`
 			: `Kata: closing ${named} as wontfix is still running; once it is closed, reopen it with ${reopen}.`;
@@ -182,7 +184,7 @@ export function todoNoticeLine(n: TodoNotice): string {
 // A delegate closes the ticket it was assigned itself, so only the lead is told that a ticket item is done with its ticket left open.
 export const nativeTodoRules = (lead: boolean) => [
 	"Your todo list is mirrored into Kata: each task is a Kata issue under one parent issue, and the plugin keeps them in step with your list.",
-	`- Close before done: close a task's issue yourself, with its evidence, then mark it done. Run ${closeCommand("<ref>")}, then call todo done. todo done on a task still open in Kata is refused, except a task delegated to a subagent: its subagent closes it. An item that names a ticket (\`<project>#<id>: <action>\`) ${lead ? `is different: mark it done once its work is done here; the ticket stays open, so close it with ${closeCommand("<ref>")} ${RULES.ticketClose}.` : "works the same for the ticket you were assigned: its last open item needs the ticket closed first. An item that names another ticket is marked done once its work is done here, and the done does not close that ticket."}`,
+	`- Close before done: close a task's issue yourself, with its evidence, then mark it done. Run ${closeCommand("<ref>")}, then call todo done. todo done on a task still open in Kata is refused, except a task delegated to a subagent: its subagent closes it. An item that names a ticket (\`<project>#<id>: <action>\`) ${lead ? `is different: mark it done once its work is done here; the ticket stays open, so close it with ${closeCommand("<ref>")} ${RULES.ticketClose}.` : "works the same for the ticket you were assigned: its last open item needs the ticket closed first. An item that names another ticket is marked done once its work is done here, and the done does not close that ticket: leave closing it to the lead, and say so in your report."}`,
 	`- ${RULES.openPr("leave the task and its issue open")}`,
 	"- todo drop and rm close the task's Kata issue as wontfix; an item that names a ticket only comments on it. The todo result ends with a `Kata:` line for each issue closed, with the command to reopen it: it is not left open.",
 	"- Leave no open task out of an init. A task your list holds: todo drop it first, in an earlier call, then init. A task your list never held (it came from Kata): keep it in the list, or todo append it and then todo drop it, in earlier calls. An init that leaves open Kata tasks out is refused.",

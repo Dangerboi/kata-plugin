@@ -1160,3 +1160,112 @@ test("after the plan's parent is deleted and its last task removed, /todo ref st
   await app.call({ op: "append", items: ["Write docs"] });
   expect(await titles(named)).toContain("Write docs");
 });
+
+test("a task marked completed in omp's list while Kata stops answering after the flag comment landed warns about the review label alone, and the next change adds it", async () => {
+  let unreachable = false;
+  const app = host({ before: (args: string[]) => unreachable && args[0] === "label" ? down() : undefined });
+  await app.event("session_start");
+  const parent = await app.init(["Write parser", "Write docs"]);
+  const child = await childRef(parent, "Write parser");
+  const list = app.list();
+  list[0]!.tasks[0]!.status = "completed";
+  unreachable = true;
+  await app.edit(list);
+  expect(await commentsOf(child)).toHaveLength(1);
+  expect(await labelsOf(child)).not.toContain("needs-review");
+  const warnings = app.mirrorFailures().map(args => String(args[0]));
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain("needs-review");
+  expect(warnings[0]).not.toContain("did not take the latest change");
+  unreachable = false;
+  list[0]!.tasks[1]!.status = "in_progress";
+  await app.edit(list);
+  expect(await labelsOf(child)).toContain("needs-review");
+  expect(await commentsOf(child)).toHaveLength(1);
+});
+
+test("an item appended and started in omp's list while Kata stops answering after the append warns that it was added but not started, and the next change starts it", async () => {
+  let unreachable = false;
+  const app = host({ before: (args: string[]) => unreachable && args.includes("todo.status") && args.some(a => a.includes("in_progress")) ? down() : undefined });
+  await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  const list = app.list();
+  list[0]!.tasks.push({ content: "Write docs", status: "in_progress" });
+  unreachable = true;
+  await app.edit(list);
+  expect(await childRef(parent, "Write docs")).toBeDefined();
+  const warnings = app.mirrorFailures().map(args => String(args[0]));
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain("added");
+  expect(warnings[0]).toContain("did not start it");
+  expect(warnings[0]).not.toContain("did not take the latest change");
+  unreachable = false;
+  list[0]!.tasks[0]!.status = "pending";
+  await app.edit(list);
+  expect((await issueOf(await childRef(parent, "Write docs"))).metadata?.["todo.status"]).toBe("in_progress");
+});
+
+test("an outage behind a landed start warns once across passes that stay down, and the pass after recovery starts the item without a new warning", async () => {
+  let stage: "up" | "write" | "blackout" = "up";
+  const app = host({ before: (args: string[]) => stage === "blackout" || (stage === "write" && args.includes("todo.status") && args.some(a => a.includes("in_progress"))) ? down() : undefined });
+  await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  const list = app.list();
+  list[0]!.tasks.push({ content: "Write docs", status: "in_progress" });
+  stage = "write";
+  await app.edit(list);
+  const shown = () => app.mirrorFailures().map(args => String(args[0]));
+  expect(shown()).toHaveLength(1);
+  expect(shown()[0]).toContain("did not start it");
+  stage = "blackout";
+  list[0]!.tasks[0]!.status = "in_progress";
+  await app.edit(list);
+  list[0]!.tasks[0]!.status = "pending";
+  await app.edit(list);
+  expect(shown()).toHaveLength(1);
+  stage = "up";
+  list[0]!.tasks[0]!.status = "in_progress";
+  await app.edit(list);
+  expect(shown()).toHaveLength(1);
+  expect((await issueOf(await childRef(parent, "Write docs"))).metadata?.["todo.status"]).toBe("in_progress");
+});
+
+test("a ticket's status reset that meets an outage already shown still warns that nothing tries it again", async () => {
+  let unreachable = false;
+  const app = host({ before: (args: string[]) => unreachable && args[0] === "meta" && args.includes("todo.status") && !args.includes("completed") ? down() : undefined });
+  await app.event("session_start");
+  const a = await issue("Ticket A");
+  const item = `v2test#${a}: write the script`;
+  await app.call({ op: "init", items: [item, "Plain task"] });
+  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
+  const list = app.list();
+  const plain = list[0]!.tasks.find(t => t.content === "Plain task")!;
+  plain.status = plain.status === "pending" ? "in_progress" : "pending";
+  unreachable = true;
+  await app.edit(list);
+  const shown = () => app.mirrorFailures().map(args => String(args[0]));
+  expect(shown().filter(w => w.includes("did not take the latest change"))).toHaveLength(1);
+  list[0]!.tasks.find(t => t.content === item)!.status = "pending";
+  await app.edit(list);
+  expect(shown().filter(w => w.includes("did not write the ticket's todo.status") && w.includes("nothing tries again"))).toHaveLength(1);
+  expect(shown().filter(w => w.includes("did not take the latest change"))).toHaveLength(1);
+  unreachable = false;
+});
+
+test("a pass with an outage behind a landed start and an outage of another step shows both lines, and a retry that stays down shows neither", async () => {
+  let unreachable = false;
+  const app = host({ before: (args: string[]) => unreachable && args.includes("todo.status") && !args.includes("completed") ? down() : undefined });
+  await app.event("session_start");
+  await app.init(["Write parser"]);
+  const list = app.list();
+  list[0]!.tasks[0]!.status = "pending";
+  list[0]!.tasks.push({ content: "Write docs", status: "in_progress" });
+  unreachable = true;
+  await app.edit(list);
+  const shown = () => app.mirrorFailures().map(args => String(args[0]));
+  expect(shown().filter(w => w.includes("did not start it"))).toHaveLength(1);
+  expect(shown().filter(w => w.includes("did not take the latest change"))).toHaveLength(1);
+  await app.edit(list);
+  expect(shown()).toHaveLength(2);
+  unreachable = false;
+});

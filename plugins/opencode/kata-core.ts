@@ -328,7 +328,7 @@ const STATUS_OPS: ReadonlyMap<string, NativeStatus> = new Map([["start", "in_pro
 // A failure of a mirror pass: `outage` is Kata being out of reach (the next change tries again), anything else a refusal.
 // `task` is the task whose step Kata refused (none: a refused setup, init or parent mark); `removed` marks a refused removal (of a plain
 // task, or of a ticket item), whose item has left omp's list, so it is worded apart from the other steps.
-type MirrorFailure = { error: unknown; outage: boolean; task?: { content: string; ref?: string }; removed?: "task" | "ticket"; status?: true };
+type MirrorFailure = { error: unknown; outage: boolean; task?: { content: string; ref?: string }; removed?: "task" | "ticket"; status?: true; landed?: "start" | "label"; again?: true };
 const outageOf = (error: unknown): boolean => isUnusable(error) || (error instanceof Error && error.cause !== undefined && outageOf(error.cause));
 const mapOf = <T>(value: unknown) => new Map<string, T>(Object.entries(typeof value === "object" && value ? value as Record<string, T> : {}));
 type NativeMemory = {
@@ -1883,16 +1883,41 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const setupKey = (message: string) => JSON.stringify([message, "setup"]);
 	const shownKey = (f: Pick<MirrorFailure, "error" | "task" | "removed">) => f.task === undefined ? setupKey(messageOf(f.error)) : JSON.stringify([messageOf(f.error), kindOf(f), f.task.content]);
 
+	// A failure of a step's later write that Kata did not answer, and that the next change sends again, is an outage like any other: it takes Kata down and is shown once,
+	// until a pass has none. A write nothing sends again always warns. Its line and the line of a plain outage have their own keys, so a pass with both shows both; a
+	// pass that meets an outage an earlier pass showed, of either kind, shows neither again.
+	const LANDED_OUTAGE = "outage-landed";
+	const downAfterLanded = (f: MirrorFailure) => f.again && (f.status || f.landed) && outageOf(f.error);
+	const landedKey = (f: MirrorFailure) => JSON.stringify([messageOf(f.error), f.status ? "status" : f.landed, f.task?.content]);
+
 	function report(ctx: HostContext, all: MirrorFailure[]) {
-		for (const f of all) if (f.status) { debug(f.error); uiOf(ctx)?.notify?.(`Kata did not write the ticket's todo.status (${messageOf(f.error)}). The status was not written, and nothing tries again.`, "warning"); }
-		const failures = all.filter(f => !f.status);
-		if (!failures.length) { state.notices.clear(); return; }
-		const down = failures.find(f => f.outage);
-		if (!down) state.notices.delete(OUTAGE);
-		else if (outageOf(down.error)) wentDown(down.error);
+		if (!all.length) { state.notices.clear(); return; }
+		const wasDown = state.notices.has(OUTAGE) || state.notices.has(LANDED_OUTAGE);
+		const plainDown = all.find(f => f.outage), landedDown = all.find(downAfterLanded);
+		if (!plainDown) state.notices.delete(OUTAGE);
+		if (!landedDown) state.notices.delete(LANDED_OUTAGE);
+		const down = [plainDown, landedDown].find(f => f && outageOf(f.error));
+		if (down) wentDown(down.error);
+		// A pass that meets an outage already shown keeps it shown, whichever kind showed it.
+		if (wasDown) { if (plainDown) state.notices.add(OUTAGE); if (landedDown) state.notices.add(LANDED_OUTAGE); }
+		for (const f of all) {
+			if (!f.status && !f.landed) continue;
+			const outage = downAfterLanded(f);
+			const key = outage ? LANDED_OUTAGE : landedKey(f);
+			if (outage ? wasDown : state.notices.has(key)) continue;
+			state.notices.add(key);
+			debug(f.error);
+			const retry = f.again ? "the next change tries again" : "nothing tries again";
+			uiOf(ctx)?.notify?.(f.status
+				? `Kata did not write the ticket's todo.status (${messageOf(f.error)}). The status was not written, and ${f.again ? `the next change tries again` : `nothing tries again`}.`
+				: f.landed === "start"
+					? `Kata added "${f.task!.content}" but did not start it (${messageOf(f.error)}). The item is added, and ${retry}.`
+					: `Kata did not add the ${NEEDS_REVIEW} label to "${f.task!.content}" (${messageOf(f.error)}). The flag comment is on the task, and ${retry}.`, "warning");
+		}
+		const failures = all.filter(f => !f.status && !f.landed);
 		const groups = new Map<string, MirrorFailure[]>();
 		for (const f of failures) {
-			if (f.outage ? state.notices.has(OUTAGE) : state.notices.has(shownKey(f)) || (f.task !== undefined && state.notices.has(setupKey(messageOf(f.error))))) continue;
+			if (f.outage ? wasDown : state.notices.has(shownKey(f)) || (f.task !== undefined && state.notices.has(setupKey(messageOf(f.error))))) continue;
 			const group = f.outage ? OUTAGE : JSON.stringify([messageOf(f.error), kindOf(f)]);
 			groups.set(group, [...(groups.get(group) ?? []), f]);
 		}
@@ -1922,7 +1947,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// A failed write of a ticket's `todo.status` that nothing sends again.
 	const statusFailure = (error: unknown): MirrorFailure => ({ error, outage: false, status: true });
 
+	// A step's change landed in Kata and only a later write of the same step failed (`status`: the ticket's todo.status; `start`: starting an item just
+	// added; `label`: the review label after the flag comment): the warning names that write, not the whole change. An outage is retried by the next mirror.
+	class AfterLanded extends Error {
+		constructor(readonly step: "status" | "start" | "label", cause: unknown) { super(messageOf(cause), { cause }); }
+	}
+	const afterLanded = (step: "status" | "start" | "label") => (error: unknown): never => { throw new AfterLanded(step, error); };
+
 	function failureOf(error: unknown, task?: MirrorFailure["task"], removed?: MirrorFailure["removed"]): MirrorFailure {
+		if (error instanceof AfterLanded) {
+			const again = outageOf(error) || state.plan.local;
+			return { error: error.cause, outage: false, task, removed, ...error.step === "status" ? { status: true as const } : { landed: error.step }, ...(again ? { again: true as const } : {}) };
+		}
 		return outageOf(error) || state.plan.local ? { error, outage: true } : { error, outage: false, task, removed };
 	}
 
@@ -1938,9 +1974,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// the review label, with one comment saying why. A ticket item is done in the plan and comments on its ticket, which stays open; the
 	// ticket's last open item also marks the ticket's own `todo.status` completed (see `doneTicket`).
 	// The comment's key makes it once-only; the label or mark comes after it, so a retry never marks without the comment.
-	async function flagForReview(job: Job, task: Reviewed, key: string, body: string, cwd: string): Promise<void> {
+	async function flagForReview(job: Job, task: Reviewed, key: string, body: string, cwd: string, mirrored = false): Promise<void> {
 		await kata.run(job, ["comment", task.ref, "--idempotency-key", key, "--body", body], cwd);
-		await markReview(job, task, true, cwd);
+		const labelled = markReview(job, task, true, cwd);
+		await (mirrored ? labelled.catch(afterLanded("label")) : labelled);
 	}
 
 	// A ticket's last open item is done. The ticket is read and checked as the actor's own before anything is written, so a ticket another actor or
@@ -1958,7 +1995,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		await note(job, task, "native-done", `Todo item done: "${task.content}"\nMarked completed in ${listName}: its work is done here. The ticket stays open${delegated ? "." : `; close it ${RULES.ticketClose}.`}`, cwd);
 		if (!decision) return;
-		await writeTicketStatus(job, ticket, cwd, "completed", decision);
+		// A delegate's done on a ticket it was not assigned leaves that ticket for the lead to close: the record carries it to both todo results.
+		const own = isLeadCall(job) ? undefined : host.delegateStore.of(job.ctx ?? currentCtx);
+		if (own && !(own.ref && sameRef(own.ref, ticket)) && !own.doneTickets?.some(d => sameRef(d.ref, ticket))) {
+			own.doneTickets = [...(own.doneTickets ?? []), { ref: ticket, content: task.content }];
+			host.delegateStore.put(own);
+		}
+		await writeTicketStatus(job, ticket, cwd, "completed", decision).catch(afterLanded("status"));
 	}
 
 	// `superseded`: a later item of the same ticket completes in the same pass and writes the ticket's status, so this one writes none.
@@ -1967,7 +2010,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const flag = `${key}:${lastOfTicket}`;
 		if (flagged.has(flag) || (!task.ticket && task.review)) return;
 		if (!task.ticket) {
-			await flagForReview(job, task, key, `"${task.content}" was marked completed in ${listName} without a Kata close, so it stays open. Close it with its evidence, or set it back to pending in ${listName}.`, cwd);
+			await flagForReview(job, task, key, `"${task.content}" was marked completed in ${listName} without a Kata close, so it stays open. Close it with its evidence, or set it back to pending in ${listName}.`, cwd, true);
 		} else {
 			if (lastOfTicket) await doneTicket(job, task, cwd);
 			else {
@@ -2097,6 +2140,36 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return [...told.values()];
 	}
 
+	// The `ticket-leave` line of a delegate's todo result and the `ticket-done` lines of its lead's, one per ticket a delegate marked done without being assigned
+	// it (see `doneTicket`), each told once. The lead's line does not wait for the delegate's: a delegate may never make another todo call. A ticket the lead's
+	// read finds closed is not told. A line the lead's closed-ticket read has no time left for (or that did not finish in time) is held for its next todo result,
+	// with no read queued; the third result sends it unchecked, with no read, so it may name a ticket closed moments earlier. The tries are counted in memory only.
+	// `leadTold` goes into the lead's snapshot, so a resumed lead does not tell it again.
+	const heldTries = new WeakMap<object, number>();
+	async function handoffNotices(ctx: HostContext, left: () => number): Promise<TodoNotice[]> {
+		if (!main(ctx)) {
+			const own = host.delegateStore.of(ctx), out: TodoNotice[] = [];
+			for (const d of own?.doneTickets ?? []) if (!d.delegateTold) { d.delegateTold = true; out.push({ kind: "ticket-leave", ref: d.ref, content: d.content }); }
+			if (own && out.length) host.delegateStore.put(own);
+			return out;
+		}
+		if (sid(ctx) !== currentId || state.plan.local) return [];
+		const out: TodoNotice[] = [];
+		for (const r of host.delegateStore.records().filter(r => r.leadSessionId === currentId)) {
+			for (const d of r.doneTickets ?? []) {
+				if (d.leadTold) continue;
+				const held = heldTries.get(d) ?? 0, unchecked = held >= 2;
+				if (!unchecked && left() <= 0) { heldTries.set(d, held + 1); continue; }
+				d.leadTold = true;
+				const closed = unchecked ? false : await bounded(serial(async job => (await kata.show(kata.fresh(job), d.ref, state.plan.workspace)).issue.status !== "open"), left()).catch(() => false);
+				if (closed === undefined) { d.leadTold = false; heldTries.set(d, held + 1); continue; }
+				if (closed !== true) out.push({ kind: "ticket-done", ref: d.ref, content: d.content, by: nameOf(r) });
+				void serial(async job => { persist(job); }).catch(debug);
+			}
+		}
+		return out;
+	}
+
 	// Why a proven or unproven claim did not become the plan parent.
 	function claimWhy(note: ClaimNote): ClaimWhy {
 		if (configuredRef()) return "fixed";
@@ -2152,7 +2225,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (closes) { state.autoParentTold = true; notices.push({ kind: "auto-parent", ref: parent, closed: closes === "closed" }); }
 		}
 		// Last, so that it ends the result.
-		notices.push(...ticketDoneNotices(ctx, phases));
+		notices.push(...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
 		const lines = [...new Set(notices.map(todoNoticeLine))];
 		return lines.length ? lines.join("\n") : undefined;
 	}
@@ -2240,7 +2313,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						const closedItem = !step.start && state.plan.tasks.some(t => t.ticket && t.content === step.content && !OPEN.has(t.status));
 						await apply(job, { op: "append", items: [step.content], phase: step.phase }, ctx);
 						const added = step.start && state.plan.tasks.find(t => t.content === step.content && OPEN.has(t.status));
-						if (added && added.status === "pending" && leads(added)) await apply(job, { op: "start", task: added.ref }, ctx);
+						if (added && added.status === "pending" && leads(added)) await apply(job, { op: "start", task: added.ref }, ctx).catch(afterLanded("start"));
 						const reopened = closedItem && state.plan.tasks.find(t => t.ticket && t.content === step.content && OPEN.has(t.status));
 						if (reopened) await setTicketStatus(job, reopened.ticket!, cwd, "pending").catch(error => { debug(error); failures.push(statusFailure(error)); });
 						break;
@@ -2268,7 +2341,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if ((step.step === "rm" || step.step === "drop") && OPEN.has(step.task.status)) await noteDropFailure(job, ctx, step.task, error, next.outage);
 				// An outage is what the next mirror repeats, so the step stays unmirrored. A refusal fails the same way next time: it counts as applied
 				// (the list is remembered with it, and the diff asks for it again only when its status changes).
-				if (next.outage) failed.add(task.content);
+				if (next.outage || next.again) failed.add(task.content);
 				failures.push(next);
 			}
 		}
