@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertIsolated, assertUnchanged, ROOT_MARKER, ROOT_PREFIX, snapshot } from "./isolation";
@@ -22,10 +22,20 @@ const bin = path.join(root, "bin");
 mkdirSync(bin);
 symlinkSync(binary, path.join(bin, "kata"));
 env.PATH = `${bin}${path.delimiter}${env.PATH ?? ""}`;
-// Parallel workers each get their own home beside this one, so no two processes share a store.
-// The default never runs more workers than the machine has CPUs (CI runners have 2 to 4). Past 8, workers slow each
-// other down: on 12 CPUs the suite took 67 s with 8 workers and 70 s with 12.
-const DEFAULT_JOBS = Math.min(8, os.availableParallelism());
+// The tests' own user home. A Kata daemon turns on search by meaning when the user home records that choice
+// (~/.kenn/embeddings/search-by-meaning), and then embeds every issue a test writes through the shared embeddings
+// server: on a developer machine that took about two CPUs per test file. The developer's other user settings in HOME
+// stay out too. A `kata` that lost KATA_HOME writes under this home's `.kata`, which the end of the run refuses.
+env.HOME = path.join(root, "user-home");
+mkdirSync(env.HOME);
+// Go runs a program on as many CPUs as the machine has, and a short `kata` call then spends much of its CPU in the
+// runtime's own threads. With one, the suite took 85 s instead of 108 s on 12 CPUs (2026-12-01). The test daemons the
+// calls start inherit it as well. A value already set is kept.
+env.GOMAXPROCS ??= "1";
+// Parallel workers each get their own Kata home beside the run's KATA_HOME, so no two processes share a store.
+// The default never runs more workers than the machine has CPUs (CI runners have 2 to 4). On 12 CPUs, with the file
+// order of 2026-11-30, the suite took 136 s with 8 workers and 122 s with 12; with the order below, 85 s with 12.
+const DEFAULT_JOBS = Math.min(12, os.availableParallelism());
 const JOBS = Math.max(1, Math.floor(Number(process.env.KATA_TEST_JOBS ?? DEFAULT_JOBS)) || DEFAULT_JOBS);
 for (const key of SCRUBBED_ENV) delete env[key];
 assertIsolated(env);
@@ -90,10 +100,11 @@ async function runOne(command: string[]): Promise<number> {
   return code;
 }
 
-// Every file that takes over about 15 s, slowest first (measured with 8 workers), so the pool's last jobs are short;
+// Every file that takes over about 15 s, slowest first (measured with 12 workers), so the pool's last jobs are short;
 // the rest follow alphabetically. A slow file left out lands at the end and stretches the run by its own length.
-const SLOW_FIRST = ["reliability", "delegates-claims", "delegates-settle", "opencode", "v2-delegate-binding", "pi-children", "v2-sessions", "v2-turn-end", "v2-tickets",
-  "v2-forks-projects", "opencode-delegates", "pi-host", "pi-sessions", "v2-hosted"].map(name => `./tests/${name}.test.ts`);
+const SLOW_FIRST = ["reliability", "v2-guard-mirror", "opencode-delegates", "delegates-missions", "v2-sessions", "v2-delegate-binding", "delegates-resume",
+  "pi-children", "delegates-claims", "opencode", "delegates-settle", "claude-todo", "v2-turn-end", "claude-delegates", "v2-tickets", "omp-attention",
+  "delegates-assignment", "v2-forks-projects", "pi-host", "pi-sessions", "v2-mirror-sessions", "claude-ui", "pi-live-inbox", "opencode-shell"].map(name => `./tests/${name}.test.ts`);
 const slowFirst = (files: string[]) => [...SLOW_FIRST.filter(file => files.includes(file)), ...files.filter(file => !SLOW_FIRST.includes(file))];
 
 // KATA_TEST_SHARD=<i>/<n> keeps slice i of n of every test file. Files are dealt in pool order, reversing direction each
@@ -163,6 +174,11 @@ try {
   // Once the test process exits, stop any remaining daemon in this runner's root.
   await stopDaemons(root);
   if (signalled) process.exitCode = signalled;
+  // The canary reads the runner's own home; a `kata` that lost KATA_HOME wrote to the tests' one instead.
+  if (existsSync(path.join(env.HOME, ".kata"))) {
+    console.error(`A kata call ran without KATA_HOME: it wrote a store at ${path.join(env.HOME, ".kata")}.`);
+    process.exitCode ||= 1;
+  }
   assertUnchanged(before);
   if (!process.exitCode) rmSync(root, { recursive: true, force: true });
   console.log(`Default Kata home canary unchanged. ${process.exitCode ? `Isolated test root kept for inspection: ${root}` : "Isolated test root removed."}`);
