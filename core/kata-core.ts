@@ -1804,7 +1804,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label, ...(state.plan.local ? { local: true as const } : {}),
 			phases: phasesOf(state.plan.error ? [] : state.plan.tasks).map(p => ({
 				name: p.name,
-				tasks: p.tasks.map(t => ({ content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.blocker ? { blocker: t.blocker } : {}), ...(t.ticket && delegates.liveHolder(t.ticket) ? { held: delegates.liveHolder(t.ticket)! } : {}) })),
+				tasks: p.tasks.map(t => { const held = t.ticket ? delegates.liveHolder(t.ticket) : undefined; return { content: t.content, status: t.status, ref: t.ticket ?? t.ref, ...(t.blocker ? { blocker: t.blocker } : {}), ...(held ? { held } : {}) }; }),
 			})),
 		};
 	}

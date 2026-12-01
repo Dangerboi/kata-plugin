@@ -398,7 +398,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const holdsRef = (ref: string) => unfinished().some(r => { const held = refOf(r); return !!held && sameRef(held, ref); });
 	const LIVE: ReadonlySet<DelegateState> = new Set(["started", "assigned"]);
 	const liveHolder = (ref: string) => { const r = env.store.records().find(r => { const held = refOf(r); return LIVE.has(r.state) && !!held && sameRef(held, ref); }); return r && nameOf(r); };
-	const tookRef = (ref: string) => env.store.records().some(r => !!r.ref && sameRef(r.ref, ref) && r.state !== "failed" && r.state !== "handed-back" && r.exited !== "failed" && r.exited !== "aborted" && !(r.state === "settled" && !r.ranTool));
+	const tookRef = (ref: string) => env.store.records().some(r => !!r.ref && sameRef(r.ref, ref) && r.state !== "failed" && r.state !== "handed-back" && r.exited !== "failed" && r.exited !== "aborted" && !(r.state === "settled" && !r.ranTool && !r.followUp));
 	const save = (job: Job, r: DelegateRecord) => { env.store.put(r); env.persist(job); };
 	const unfinished = () => env.store.records().filter(r => !FINAL.has(r.state));
 	const undecided = (r: DelegateRecord) => !r.exited && (r.state === "started" || r.state === "failed");

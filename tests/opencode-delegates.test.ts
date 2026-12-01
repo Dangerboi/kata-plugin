@@ -500,7 +500,7 @@ test("a lead archived with a call still pending and work owed gets its reservati
 	await finish(host, running.child, async () => "Nothing done.", "session.execution.interrupted");
 });
 
-test("a todowrite that sends an item in progress while its ticket's delegate holds it leaves the item pending, and starts it once the delegate hands the ticket back", async () => {
+test("a todowrite that sends an item in progress while its ticket's delegate holds it leaves the item pending; after the hand-back a resent in_progress starts nothing and keeps needs-human, and pending then in_progress starts it", async () => {
 	const ticket = await ticketRef("Ticket held when listed", "Held by a delegate before its item is listed.");
 	const { host, id } = await startLead();
 	const running = await spawn(host, id, { prompt: `Work on ${ticket}.`, background: true });
@@ -519,6 +519,12 @@ test("a todowrite that sends an item in progress while its ticket's delegate hol
 	expect(statusOf((await show(ticket)).issue)).toBe("pending");
 	const again = await write(host, id, list);
 	expect(again.status, again.text).not.toBe("error");
+	expect(again.text).toContain("send the item pending, then in_progress".replace("send", "Send"));
+	expect(statusOf((await show(ticket)).issue)).toBe("pending");
+	expect((await show(ticket)).issue.metadata["work.attention"]).toBe("needs-human");
+	expect((await write(host, id, todos([`${ticket}: make the change`, "pending"]))).status).not.toBe("error");
+	const started = await write(host, id, list);
+	expect(started.status, started.text).not.toBe("error");
 	expect(statusOf((await show(ticket)).issue)).toBe("in_progress");
 });
 

@@ -1000,9 +1000,8 @@ const delegateTicket = async (app: Awaited<ReturnType<typeof begin>>, a: string,
   await app.event("tool_call", { toolName: "task", toolCallId: id, input: { name: "Worker", task: `Work v2test#${a}: make the change.` } });
   app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile: `${scratch}/${id}.jsonl`, parentToolCallId: id, index: 0 });
   await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], id);
-  // The assignment goes on writing after its subagent id lands: a close before it ends would make its last write conflict.
-  let revision = -1;
-  await eventually(async () => { const now = (await show(a)).issue.revision; const quiet = now === revision; revision = now; return quiet; }, true);
+  // The assignment's last write: a close before it would fail the assignment.
+  await eventually(async () => (await show(a)).issue.metadata?.["work.attention"], "ok");
 };
 
 test("an item naming a ticket this session's delegate already holds joins the plan as a delegated item", async () => {
@@ -1075,6 +1074,27 @@ test("an item naming a ticket this session's delegate closed joins the plan as c
   await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], undefined);
   const item = `v2test#${a}: make the change`;
   const result = await app.call({ op: "init", list: [{ phase: "P", items: [item] }] });
+  await app.settled();
+  expect(result.isError, resultText(result)).toBeUndefined();
+  expect(notified(app, /already closed/i)).toBe(false);
+  const named = [...app.entries].reverse().find((entry: any) => entry.data?.named)?.data.named;
+  expect(named.map((task: any) => task.status)).toEqual(["completed"]);
+});
+
+test("an item naming a ticket this session's delegate closed joins the plan as completed after the delegate ran again without a tool", async () => {
+  const app = await begin();
+  const a = await issue("Ticket A");
+  await delegateTicket(app, a, "closed-twice");
+  const sessionFile = `${scratch}/closed-twice.jsonl`;
+  await ran(app, "closed-twice", sessionFile);
+  await closeRef(`v2test#${a}`, "delegate-closed-it");
+  app.emit("task:subagent:lifecycle", { id: "closed-twice", status: "completed", sessionFile });
+  await eventually(async () => (await show(a)).issue.metadata?.["omp.subagent_id"], undefined);
+  app.emit("task:subagent:lifecycle", { id: "closed-twice", status: "started", sessionFile, parentToolCallId: "closed-twice", index: 0 });
+  await app.call({ op: "view" });
+  app.emit("task:subagent:lifecycle", { id: "closed-twice", status: "completed", sessionFile });
+  await app.call({ op: "view" });
+  const result = await app.call({ op: "init", list: [{ phase: "P", items: [`v2test#${a}: make the change`] }] });
   await app.settled();
   expect(result.isError, resultText(result)).toBeUndefined();
   expect(notified(app, /already closed/i)).toBe(false);
