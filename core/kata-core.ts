@@ -105,14 +105,14 @@ export const tagged = (name: keyof typeof PROMPT_TAGS, text: string) => `<${PROM
 export const entryName = (namespace: string, kind: string) => `io.kata.${namespace}.${kind}`;
 // The session entry the core saves its state in: appended after each change, and the session's latest is read at the next bind.
 export const snapshotEntry = (namespace: string) => entryName(namespace, "state");
-export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; marked?: string[]; deletedParent?: string; planned?: true; native?: { prev: Record<string, NativeStatus>; phase: Record<string, string>; listed?: true; leaf?: string } };
+export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; deletedParent?: string; planned?: true; native?: { prev: Record<string, NativeStatus>; phase: Record<string, string>; listed?: true; leaf?: string } };
 const SNAPSHOT_VERSION = 1;
-type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; marked: ReadonlySet<string>; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; native?: Snapshot["native"] };
-function writeSnapshot({ sessionId, ownSessions, plan, named, marked, deletedParent, planned, settlement, delegates, native }: SnapshotParts): Snapshot {
+type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; native?: Snapshot["native"] };
+function writeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, native }: SnapshotParts): Snapshot {
 	return { version: SNAPSHOT_VERSION, sessionId, ...(ownSessions.length ? { ownSessions: [...ownSessions] } : {}),
 		plan: structuredClone({ ...plan, tasks: plan.tasks.filter(t => !t.ticket) }), ...settlement,
 		...(delegates.length ? { delegates: structuredClone(delegates) as SavedDelegate[] } : {}),
-		...(named.length ? { named: structuredClone(named) as Task[] } : {}), ...(marked.size ? { marked: [...marked] } : {}), ...(deletedParent ? { deletedParent } : {}), ...(planned ? { planned: true as const } : {}),
+		...(named.length ? { named: structuredClone(named) as Task[] } : {}), ...(deletedParent ? { deletedParent } : {}), ...(planned ? { planned: true as const } : {}),
 		...(native ? { native } : {}) };
 }
 function readSnapshot(snapshot: Snapshot | undefined) {
@@ -120,7 +120,6 @@ function readSnapshot(snapshot: Snapshot | undefined) {
 		lineage: Array.isArray(snapshot?.ownSessions) ? snapshot.ownSessions.filter((o: unknown): o is string => typeof o === "string" && !!o) : [],
 		delegates: Array.isArray(snapshot?.delegates) ? snapshot.delegates : [],
 		named: structuredClone(snapshot?.named ?? []),
-		marked: new Set<string>(Array.isArray(snapshot?.marked) ? snapshot.marked.filter((t: unknown): t is string => typeof t === "string") : []),
 		deletedParent: typeof snapshot?.deletedParent === "string" ? snapshot.deletedParent : undefined,
 		planned: snapshot?.planned === true,
 		localPlan: snapshot?.plan?.local ? structuredClone(snapshot.plan) : undefined,
@@ -364,8 +363,6 @@ type SessionState = {
 	// Items that name an existing ticket. They live in the session's snapshot, not in Kata: the ticket can sit under any parent or
 	// project, and several items may name one ticket.
 	named: Task[];
-	// The tickets whose `todo.status` this plugin set to completed (a done of their last item, or the plan parent's mark): only these are set back. Saved in the snapshot.
-	marked: Set<string>;
 	stamp: number;
 	// Refs the plan's parent was rehomed from: they still name it.
 	aliases: Set<string>;
@@ -402,7 +399,7 @@ type SessionState = {
 	planned: boolean;
 };
 const newSessionState = (workspace: string): SessionState => ({
-	bound: false, planRead: false, plan: { tasks: [], workspace }, named: [], marked: new Set(), stamp: 0, aliases: new Set(), scope: "unknown", outage: "", notices: new Set(),
+	bound: false, planRead: false, plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), scope: "unknown", outage: "", notices: new Set(),
 	claimed: new Set(), learned: new Set(), learnedProjects: new Set(), ownSessions: [], tidied: new Set(), native: nativeMemory(undefined),
 	todoNotices: [], toldWaiting: new Set(), autoParentTold: false, claimNotes: new Map(), toldClaims: new Set(), planned: false,
 });
@@ -444,10 +441,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const seenIds = new Set<unknown>();
 	const flagged = new Set<string>();
 	// What the todo result's `ticket-done` line reads (see `ticketDoneNotices`): `callDone` the contents the model's current `todo done` call completes (set by
-	// `applyRefusal`, taken by the result), `toldDone` the item keys already told. `ticketClosed`, `ticketTodoStatus`: what the plugin last read of a ticket's
-	// status and `todo.status` ("" when unset; see `reconcileTickets`). `ticketRefused`: the plan's shape for a ticket `reconcileTickets` found nothing to do for, or could not write to, until it changes.
+	// `applyRefusal`, taken by the result), `toldDone` the item keys already told. `ticketClosed`: whether the plugin last read a ticket as closed.
 	let callDone = new Set<string>();
-	const toldDone = new Set<string>(), ticketClosed = new Map<string, boolean>(), ticketTodoStatus = new Map<string, string>(), ticketRefused = new Map<string, string>();
+	const toldDone = new Set<string>(), ticketClosed = new Map<string, boolean>();
 	const ownTeammate = () => state.sessionTeammate ?? setting("KATA_TEAMMATE") ?? "";
 	// A ticket item's ticket keeps the actor and teammate rule alone: it is not this plan's task, whoever's plan holds it.
 	const TICKET: Who = { ticket: true };
@@ -500,7 +496,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		debug,
 		clock: now,
 	});
-	const snapshotNow = (): Snapshot => writeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.plan, named: state.named, marked: state.marked, deletedParent: state.deletedParent, planned: state.planned,
+	const snapshotNow = (): Snapshot => writeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.plan, named: state.named, deletedParent: state.deletedParent, planned: state.planned,
 		settlement: settlement.snapshot(), delegates: delegates.saved(), native: savedNative(state.native) });
 	function persist(job: Job): boolean {
 		state.planned ||= state.plan.tasks.length > 0;
@@ -742,7 +738,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			try {
 				const shown: KataIssue = (await kata.show(job, ticket, cwd)).issue;
 				ticketClosed.set(ticket, shown.status === "closed");
-				ticketTodoStatus.set(ticket, String(shown.metadata?.[META.status] ?? ""));
 				if (shown.status !== "closed") {
 					if (!state.named.some(t => t.ticket === ticket && OPEN.has(t.status))) state.tidied.add(ticket);
 					continue;
@@ -1007,7 +1002,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (isNew && !source && main(ctx)) delegates.restore(saved.delegates, job);
 		if (!source && saved.localPlan && !requested) state.plan = { ...saved.localPlan, workspace: state.plan.workspace };
 		state.named = saved.named;
-		state.marked = saved.marked;
 		state.stamp = Math.max(0, ...state.named.map(t => t.at || 0));
 		state.plan.tasks = withNamed(state.plan.tasks);
 		// A deletion noticed without a todo result (shutdown, a drain, a pi launch) is still reported after a resume.
@@ -1950,16 +1944,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		await note(job, task, "native-done", `Todo item done: "${task.content}"\nMarked completed in ${listName}: its work is done here. The ticket stays open${delegated ? "." : `; close it ${RULES.ticketClose}.`}`, cwd);
 		if (!decision) return;
-		try { await work(job, ticket, META.status, "completed", cwd, decision); ticketTodoStatus.set(ticket, "completed"); state.marked.add(ticket); }
-		catch (error) {
-			debug(error);
-			const again: KataIssue = (await kata.show(kata.fresh(job), ticket, cwd)).issue;
-			ticketClosed.set(ticket, again.status !== "open");
-			if (again.status !== "open") return;
-			await work(job, ticket, META.status, "completed", cwd, await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }));
-			ticketTodoStatus.set(ticket, "completed");
-			state.marked.add(ticket);
-		}
+		await writeTicketStatus(job, ticket, cwd, "completed", decision);
 	}
 
 	// `superseded`: a later item of the same ticket completes in the same pass and writes the ticket's status, so this one writes none.
@@ -1978,7 +1963,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			}
 			task.status = "completed";
 			task.blocker = undefined;
-			task.doneHere = true;
 		}
 		flagged.add(flag);
 	}
@@ -1989,69 +1973,40 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const key = noteKey(task, "native-done");
 		flagged.delete(`${key}:true`); flagged.delete(`${key}:false`);
 		toldDone.delete(key);
-		delete task.doneHere;
 	}
 
-	// Sets an open ticket's `todo.status` to `completed`, or back from completed to `pending` or `in_progress`, as the ticket stands now: read fresh, checked as
-	// the actor's own (a refusal throws, and is not tried again), written under its revision. A write another change made conflict reads the ticket once more;
-	// any other failure throws. A ticket closed meanwhile is left; so is one not set completed by this plugin (`state.marked`) when it is set back, and one that
-	// no longer reads completed. Only a ticket this plugin set completed is set back.
+	// Writes a ticket's `todo.status` under the revision `decision` was read at. A write that conflicts with another change (Kata's revision_conflict)
+	// reads the ticket once more and tries again, unless it was closed meanwhile; any other failure throws.
+	async function writeTicketStatus(job: Job, ticket: string, cwd: string, value: "completed" | "pending" | "in_progress", decision: KataIssue): Promise<void> {
+		try { await work(job, ticket, META.status, value, cwd, decision); }
+		catch (error) {
+			if (!isKataCode(error, "revision_conflict")) throw error;
+			debug(error);
+			const again: KataIssue = (await kata.show(kata.fresh(job), ticket, cwd)).issue;
+			ticketClosed.set(ticket, again.status !== "open");
+			if (again.status !== "open") return;
+			await work(job, ticket, META.status, value, cwd, await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }));
+		}
+	}
+
+	// Sets an open ticket's `todo.status` to `completed`, or back from completed to `value`: read fresh and checked as the actor's own first (a refusal
+	// throws). A ticket closed meanwhile is left, so is one already as wanted, and one that does not read completed when it is set back.
 	async function setTicketStatus(job: Job, ticket: string, cwd: string, value: "completed" | "pending" | "in_progress"): Promise<void> {
-		if (value !== "completed" && !state.marked.has(ticket)) return;
-		for (let attempt = 0; ; attempt++) {
-			const shown: KataIssue = (await kata.show(kata.fresh(job), ticket, cwd)).issue;
-			const current = String(shown.metadata?.[META.status] ?? "");
-			ticketClosed.set(ticket, shown.status !== "open");
-			ticketTodoStatus.set(ticket, current);
-			if (shown.status !== "open") return;
-			if (value !== "completed" && current !== "completed") { state.marked.delete(ticket); return; }
-			if (value === "completed" && current === "completed") return;
-			const decision = await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET });
-			try { await work(job, ticket, META.status, value, cwd, decision); }
-			catch (error) {
-				if (attempt > 0 || outageOf(error) || !isKataCode(error, "revision_conflict")) throw error;
-				debug(error);
-				continue;
-			}
-			ticketTodoStatus.set(ticket, value);
-			if (value === "completed") state.marked.add(ticket); else state.marked.delete(ticket);
-			return;
-		}
+		const shown: KataIssue = (await kata.show(kata.fresh(job), ticket, cwd)).issue;
+		const completed = shown.metadata?.[META.status] === "completed";
+		ticketClosed.set(ticket, shown.status !== "open");
+		if (shown.status !== "open" || completed === (value === "completed")) return;
+		await writeTicketStatus(job, ticket, cwd, value, await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }));
 	}
 
-	// The status a ticket this plugin marked completed goes back to when an item of it is open again: in_progress while an item is in progress, else pending.
-	const resetValue = (ticket: string) => state.plan.tasks.some(t => t.ticket === ticket && t.status === "in_progress") ? "in_progress" : "pending";
-
-	// An item named a ticket whose `todo.status` this plugin marked completed is open again: the status goes back, as a pause or a start sets it. A ticket this
-	// session may not write to is left; an outage throws, and `reconcileTickets` tries again at the next pass, from what the plan and the ticket say.
-	async function reopenTicketStatus(job: Job, ticket: string, cwd: string): Promise<void> {
-		try { await setTicketStatus(job, ticket, cwd, resetValue(ticket)); }
-		catch (error) { if (outageOf(error)) throw error; debug(error); }
-	}
-
-	// Brings each ticket's `todo.status` in line with the plan as saved, so it holds across a switch and a restart; only a status this plugin set completed
-	// (`state.marked`, saved) is ever set back, and a status someone else set is left. A ticket with an open item that reads completed is set back (see `resetValue`).
-	// The plan-parent ticket, whose items were done here and which no plain task keeps open, is marked completed once (a done of its last item left it, as a plain
-	// task was open); one a plain task keeps open again is set back to pending. `assigned`: the ticket a delegate was assigned, which its delegate closes and is never marked.
-	// What a ticket read last (`ticketTodoStatus`) gates the reads. A ticket found as it should be, or one that cannot be written to, is not looked at again until its items
-	// or the plain tasks change (`ticketRefused`).
-	async function reconcileTickets(job: Job, cwd: string, assigned?: string): Promise<void> {
+	// The plan-parent ticket, once the last open plain task under it closed in this pass and every item naming it is completed in the plan: its `todo.status` is set
+	// completed, as the done of a lone item sets it. `assigned`: the ticket a delegate was assigned, which its delegate closes and is never marked here.
+	async function markParentTicket(job: Job, cwd: string, assigned?: string): Promise<void> {
 		const parent = state.plan.parent;
-		const childOpen = state.plan.tasks.some(t => !t.ticket && OPEN.has(t.status));
-		for (const ticket of new Set(state.plan.tasks.filter(t => t.ticket).map(t => t.ticket!))) {
-			const items = state.plan.tasks.filter(t => t.ticket === ticket);
-			const shape = `${items.map(t => `${t.content}:${t.status}:${t.doneHere ?? ""}`).join("|")}#${childOpen}`;
-			if (ticketRefused.get(ticket) === shape) continue;
-			try {
-				if (items.some(t => OPEN.has(t.status))) {
-					if (state.marked.has(ticket) && ticketTodoStatus.get(ticket) === "completed" && ticketClosed.get(ticket) !== true) await setTicketStatus(job, ticket, cwd, resetValue(ticket));
-				} else if (parent && sameRef(ticket, parent) && !(assigned && sameRef(ticket, assigned)) && items.some(t => t.doneHere)) {
-					if (childOpen) await setTicketStatus(job, ticket, cwd, "pending");
-					else if (!state.marked.has(ticket)) await setTicketStatus(job, ticket, cwd, "completed");
-				} else continue;
-				if (!state.marked.has(ticket) || !items.some(t => OPEN.has(t.status))) ticketRefused.set(ticket, shape);
-			} catch (error) { debug(error); if (outageOf(error)) throw error; ticketRefused.set(ticket, shape); }
-		}
+		if (!parent) return;
+		const items = state.plan.tasks.filter(t => t.ticket && sameRef(t.ticket, parent));
+		if (!items.length || !items.every(t => t.status === "completed") || state.plan.tasks.some(t => !t.ticket && OPEN.has(t.status)) || (assigned && sameRef(parent, assigned))) return;
+		await setTicketStatus(job, items[0].ticket!, cwd, "completed");
 	}
 
 	const inPlan = (ref: string) => state.plan.tasks.some(t => hasRef(t.ref, ref) || (t.ticket !== undefined && hasRef(t.ticket, ref)));
@@ -2238,6 +2193,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			} catch (error) { debug(error); failures.push(failureOf(error)); }
 		}
 		const failed = new Set<string>();
+		// A ticket item this session completed that the plan has open again with no step to say so (a /tree or a fork back to a branch that had it open) is done afresh,
+		// and its ticket, which reads completed, goes back to the item's status.
+		for (const task of state.plan.tasks) {
+			const key = task.ticket && noteKey(task, "native-done");
+			if (!key || !OPEN.has(task.status) || (!flagged.has(`${key}:true`) && !flagged.has(`${key}:false`))) continue;
+			unflag(task);
+			await setTicketStatus(job, task.ticket!, state.plan.workspace, task.status === "in_progress" ? "in_progress" : "pending").catch(error => { debug(error); failures.push(failureOf(error)); });
+		}
 		const steps = diffNativeList(state.plan.tasks, state.native.prev, items, leads, ticket => !!state.plan.parent && sameRef(ticket, state.plan.parent));
 		for (const step of steps) {
 			try {
@@ -2256,7 +2219,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						const added = step.start && state.plan.tasks.find(t => t.content === step.content && OPEN.has(t.status));
 						if (added && added.status === "pending") await apply(job, { op: "start", task: added.ref }, ctx);
 						const reopened = closedItem && state.plan.tasks.find(t => t.ticket && t.content === step.content && OPEN.has(t.status));
-						if (reopened) await reopenTicketStatus(job, reopened.ticket!, cwd).catch(error => { debug(error); failures.push(failureOf(error)); });
+						if (reopened) await setTicketStatus(job, reopened.ticket!, cwd, "pending");
 						break;
 					}
 					case "cleared": {
@@ -2286,7 +2249,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				failures.push(next);
 			}
 		}
-		if (!state.plan.local) await reconcileTickets(job, state.plan.workspace, delegates.assignment(ctx)?.ref).catch(error => { debug(error); failures.push(failureOf(error)); });
+		// A plain task of this pass closed (closed in Kata before omp's list said done, dropped, or removed): the plan parent's ticket may be done with it.
+		if (!state.plan.local && steps.some(step => (step.step === "cleared" || step.step === "drop" || step.step === "rm") && !step.task.ticket)) {
+			await markParentTicket(job, state.plan.workspace, delegates.assignment(ctx)?.ref).catch(error => { debug(error); failures.push(failureOf(error)); });
+		}
 		remember(items, failed);
 		return failures;
 	}

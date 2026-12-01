@@ -5,7 +5,7 @@ import { kataViews } from "./omp-host";
 import { isRead } from "../core/kata-cli";
 import { execKata } from "../core/node-host";
 import { nativeTodoRules } from "../core/wording";
-import { daemonUnavailable, revisionConflict } from "./kata-errors";
+import { revisionConflict } from "./kata-errors";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in pi-tickets.test.ts.
 const { scratch, cwd, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf, reopenings } = v2Fixture();
@@ -797,26 +797,6 @@ test("a /todo completion gives no line to the model's next call, even when that 
   expect(await todoStatusOf(a)).toBe("completed");
 });
 
-test("a failed reset of the ticket's todo.status is retried by the next mirror pass", async () => {
-  let failing = false;
-  const app = host({ before: (args: string[]) => failing && args[0] === "meta" && args[3] === "todo.status" && args[4]?.includes("pending") ? daemonUnavailable() : undefined });
-  await app.event("session_start");
-  const a = await issue("Ticket A");
-  const item = `v2test#${a}: write the script`;
-  await app.call({ op: "init", items: [item] });
-  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
-  failing = true;
-  const phases = app.list();
-  phases[0].tasks[0].status = "pending";
-  await app.edit(phases);
-  expect(await todoStatusOf(a)).toBe("completed");
-  failing = false;
-  const next = app.list();
-  next[0].tasks.push({ content: "Another step", status: "pending" });
-  await app.edit(next);
-  expect(await todoStatusOf(a)).toBe("pending");
-});
-
 test("done on a ticket's earlier item is not checked against the ticket's holder; its last item is refused with what to do", async () => {
   const app = await begin();
   const a = await issue("Ticket A");
@@ -848,19 +828,6 @@ test("a delegate's close-first rule covers the ticket it was assigned, not anoth
 
 const closeChild = (ticket: string) => childRef(`v2test#${ticket}`, "Add the ignore file").then(ref => closeRef(ref, "child done"));
 
-test("a plan-parent ticket whose item was done is marked completed when its last plain child closes after a restart", async () => {
-  const { app, ticket, item } = await claimedParent();
-  await app.call({ op: "init", items: [item, "Add the ignore file"] });
-  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
-  const resumed = host({ sid: app.sid, entries: structuredClone(app.entries) });
-  await resumed.event("session_start");
-  await resumed.edit(app.list());
-  await closeChild(ticket);
-  const last = await resumed.call({ op: "done", task: "Add the ignore file" });
-  expect(last.isError, resultText(last)).toBeUndefined();
-  expect(await todoStatusOf(ticket)).toBe("completed");
-});
-
 test("a plan-parent ticket whose item was done is marked completed when its last plain child closes in a fork", async () => {
   const { app, ticket, item } = await claimedParent();
   await app.call({ op: "init", items: [item, "Add the ignore file"] });
@@ -870,18 +837,6 @@ test("a plan-parent ticket whose item was done is marked completed when its last
   const last = await app.call({ op: "done", task: "Add the ignore file" });
   expect(last.isError, resultText(last)).toBeUndefined();
   expect(await todoStatusOf(ticket)).toBe("completed");
-});
-
-test("a plain child that opens again after the plan-parent ticket was marked completed sets it back to pending", async () => {
-  const { app, ticket, item } = await claimedParent();
-  await app.call({ op: "init", items: [item, "Add the ignore file"] });
-  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
-  await closeChild(ticket);
-  expect((await app.call({ op: "done", task: "Add the ignore file" })).isError).toBeUndefined();
-  expect(await todoStatusOf(ticket)).toBe("completed");
-  const more = await app.call({ op: "append", items: ["Another plain task"] });
-  expect(more.isError, resultText(more)).toBeUndefined();
-  expect(await todoStatusOf(ticket)).not.toBe("completed");
 });
 
 test("the mark of a plan-parent ticket that conflicts with another write is read again once and lands", async () => {
@@ -899,37 +854,6 @@ test("the mark of a plan-parent ticket that conflicts with another write is read
   expect((await app.call({ op: "done", task: "Add the ignore file" })).isError).toBeUndefined();
   expect(conflicts).toBe(2);
   expect(await todoStatusOf(ticket)).toBe("completed");
-});
-
-test("a reset of the ticket's todo.status that failed is made after a restart and after a session switch", async () => {
-  for (const how of ["restart", "switch"] as const) {
-    let failing = false;
-    const app = host({ before: (args: string[]) => failing && args[0] === "meta" && args[3] === "todo.status" && args[4]?.includes("pending") ? daemonUnavailable() : undefined });
-    await app.event("session_start");
-    const a = await issue("Ticket A");
-    const item = `v2test#${a}: write the script`;
-    await app.call({ op: "init", items: [item] });
-    expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
-    failing = true;
-    const phases = app.list();
-    phases[0].tasks[0].status = "pending";
-    await app.edit(phases);
-    expect(await todoStatusOf(a)).toBe("completed");
-    failing = false;
-    const next = app.list();
-    next[0].tasks.push({ content: `Another step ${how}`, status: "pending" });
-    if (how === "restart") {
-      const resumed = host({ sid: app.sid, entries: structuredClone(app.entries) });
-      await resumed.event("session_start");
-      await resumed.edit(next);
-    } else {
-      const sid = app.sid;
-      await app.switchSession(`${sid}-other`);
-      await app.switchSession(sid!);
-      await app.edit(next);
-    }
-    expect(await todoStatusOf(a), how).toBe("pending");
-  }
 });
 
 test("a delegate whose plan parent is its assigned ticket still closes it first: plain tasks under it do not make its item an earlier one", async () => {
@@ -972,33 +896,6 @@ test("a finished plan parent is not marked completed again after a restart over 
   expect((await resumed.call({ op: "append", items: ["Another plain task"] })).isError).toBeUndefined();
   await resumed.edit(resumed.list());
   expect(await todoStatusOf(ticket)).toBe("in_progress");
-});
-
-test("a ticket another actor holds that reads completed while its item is open costs no Kata call on later passes", async () => {
-  let failing = false;
-  const app = host({ before: (args: string[]) => failing && args[0] === "meta" && args[3] === "todo.status" && args[4]?.includes("pending") ? daemonUnavailable() : undefined });
-  await app.event("session_start");
-  const a = await issue("Ticket A");
-  const item = `v2test#${a}: write the script`;
-  await app.call({ op: "init", items: [item] });
-  expect((await app.call({ op: "done", task: item })).isError).toBeUndefined();
-  failing = true;
-  const phases = app.list();
-  phases[0].tasks[0].status = "pending";
-  await app.edit(phases);
-  failing = false;
-  expect(await todoStatusOf(a)).toBe("completed");
-  await kata(["claim", a, "--as", "someone-else", "--force", "--json"]);
-  const counts: number[] = [];
-  for (const step of ["one", "two", "three"]) {
-    const from = app.calls.length;
-    const next = app.list();
-    next[0].tasks.push({ content: `Extra ${step}`, status: "pending" });
-    await app.edit(next);
-    counts.push(app.calls.slice(from).filter(c => c.some(x => x.includes(a))).length);
-  }
-  expect(counts[2]).toBe(counts[1]);
-  expect(counts[1]).toBeLessThanOrEqual(2);
 });
 
 test("a failed mark that is no conflict is not tried again", async () => {
