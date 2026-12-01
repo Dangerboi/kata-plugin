@@ -80,7 +80,7 @@ export const RULES = {
 	// `how` follows the clause: a host whose tool has no `takeover` parameter gives "" and names the user's command in `repeat`.
 	takeover: (repeat: string, how = " with `takeover: true`") => `If that session crashed or was killed (or the user says so), ${repeat}${how}; never take over work another session may still be doing.`,
 	// When a ticket item's ticket is closed: the prompt rule, the todo result's line and the ticket comment all say it this way.
-	ticketClose: "once its work is reviewed and on the base branch",
+	ticketClose: "once its work is reviewed and merged into the base branch",
 };
 
 const OPEN_PR_BLOCK = RULES.openPr("block the task instead of marking it done");

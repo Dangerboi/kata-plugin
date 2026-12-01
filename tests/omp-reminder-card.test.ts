@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 
-const { host, issue, kata } = v2Fixture();
+const { host, issue, kata, down } = v2Fixture();
 
 const reminderAs = (id: string, ...todos: [string, string][]) => ({ type: "event", id, event: { type: "todo_reminder", todos: todos.map(([content, status]) => ({ content, status })), attempt: 1, maxAttempts: 3 } });
 // Each call is a block omp has not drawn before: a card keeps the answer it was first drawn with.
@@ -86,4 +86,27 @@ test("a block id keeps the answer it was first given, until the session changes"
     await app.switchSession("next-session");
     expect(app.present(reminderAs("same", ["Patch parser", "pending"]))).toBeUndefined();
   } finally { await app.backend("kata"); await app.event("session_shutdown"); }
+});
+
+test("a reminder first drawn while Kata was not the backend stays omp's after the backend changes", async () => {
+  const app = host(); await app.event("session_start");
+  try {
+    const parent = await app.init(["Patch parser"]);
+    await app.backend("native");
+    expect(app.present(reminderAs("early", ["Patch parser", "pending"]))).toBeUndefined();
+    await app.backend("kata");
+    expect(app.present(reminderAs("early", ["Patch parser", "pending"]))).toBeUndefined();
+    expect(app.present(reminderAs("late", ["Patch parser", "pending"]))).toEqual({ compact: { label: `Kata plan ${parent}`, rows: [expect.stringContaining("Patch parser (pending)")] } });
+  } finally { await app.backend("kata"); await app.event("session_shutdown"); }
+});
+
+test("a local plan, drawn while Kata is unreachable, leaves the reminder to omp", async () => {
+  let unreachable = false;
+  const app = host({ before: () => unreachable ? down() : undefined }); await app.event("session_start");
+  try {
+    unreachable = true;
+    const result = await app.call({ op: "init", items: ["Offline step"] });
+    expect(result.isError).toBeUndefined();
+    expect(app.present(reminder(["Offline step", "pending"]))).toBeUndefined();
+  } finally { unreachable = false; await app.event("session_shutdown"); }
 });

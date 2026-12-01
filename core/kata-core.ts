@@ -440,9 +440,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// The ids of the entries this core has read: the branch at a bind, a reload or a mirror pass, and every `getEntries` id at a bind or a reload.
 	const seenIds = new Set<unknown>();
 	const flagged = new Set<string>();
-	// What the todo result's `ticket-done` line reads (see `ticketDoneNotices`), by the item's `native-done` key: `toldDone` the lines already given, `justDone` the
-	// items a mirror pass marked their ticket completed for since the last call began. `ticketClosed`: whether the plugin's last read of a ticket found it closed.
-	const toldDone = new Set<string>(), justDone = new Set<string>(), ticketClosed = new Map<string, boolean>();
+	// What the todo result's `ticket-done` line reads (see `ticketDoneNotices`): `callDone` the contents the model's current `todo done` call completes (set by
+	// `applyRefusal`, taken by the result), `toldDone` the item keys already told. `ticketClosed`: whether the plugin's last read of a ticket found it closed.
+	// `resetPending`: ticket items open again whose ticket still reads completed. `parentMarked`: plan-parent tickets already settled by `markParentTicket`.
+	let callDone = new Set<string>();
+	const toldDone = new Set<string>(), ticketClosed = new Map<string, boolean>(), resetPending = new Set<string>(), parentMarked = new Set<string>();
 	const ownTeammate = () => state.sessionTeammate ?? setting("KATA_TEAMMATE") ?? "";
 	// A ticket item's ticket keeps the actor and teammate rule alone: it is not this plan's task, whoever's plan holds it.
 	const TICKET: Who = { ticket: true };
@@ -1245,13 +1247,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// A ticket whose last working item left in_progress/blocked goes back to pending and ok.
 	// An unowned-by-us or closed ticket is left alone.
-	async function settleTicket(job: Job, task: Task, cwd: string): Promise<void> {
+	// `keepAttention`: a done leaves the ticket's attention as it is; a start or pause clears it.
+	async function settleTicket(job: Job, task: Task, cwd: string, keepAttention = false): Promise<void> {
 		const ticket = task.ticket!;
 		if (state.named.some(other => other !== task && other.ticket === ticket && WORKING.has(other.status))) return;
 		let decision: KataIssue;
 		try { decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET }); }
 		catch (error) { debug(error); return; }
-		await work(job, ticket, META.status, "pending", cwd, await clearAttention(job, ticket, cwd, decision));
+		await work(job, ticket, META.status, "pending", cwd, keepAttention ? decision : await clearAttention(job, ticket, cwd, decision));
 	}
 
 	// An item works its ticket: start claims it, done comments and the last done item closes it,
@@ -1927,11 +1930,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		await markReview(job, task, true, cwd);
 	}
 
-	// A ticket's last open item is done. The ticket is read and checked as the actor's own before anything is written, so a ticket another session's
-	// delegate or another actor holds gets no comment. An open ticket gets the comment and then `todo.status=completed`, and stays open, with
-	// its attention and claim as they were. A ticket a delegate of this session holds only gets the comment: its delegate closes it, so the
-	// comment does not say when to close it. A ticket closed since (the agent's own close) is no error: the item is simply completed. A write
-	// that conflicts with another change reads the ticket once more.
+	// A ticket's last open item is done. The ticket is read and checked as the actor's own before anything is written, so a ticket another actor or
+	// teammate claimed, or a delegate holds, gets no comment. An open ticket gets the comment and then `todo.status=completed`, and stays open, with
+	// its attention and claim as they were. A ticket closed since (the agent's own close) is no error: the item is simply completed. A write that
+	// conflicts with another change reads the ticket once more. `delegates.holds` is true here only when a delegate started for the ticket after the
+	// item was planned as led (a led item is never one a delegate holds): the item is commented on without the close advice, since its delegate closes it.
 	async function doneTicket(job: Job, task: Task, cwd: string): Promise<void> {
 		const ticket = task.ticket!, delegated = delegates.holds(ticket);
 		let decision: KataIssue | undefined;
@@ -1950,10 +1953,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (again.status !== "open") return;
 			await work(job, ticket, META.status, "completed", cwd, await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }));
 		}
-		justDone.add(noteKey(task, "native-done"));
 	}
 
-	async function flagCompleted(job: Job, task: Task, lastOfTicket: boolean, cwd: string): Promise<void> {
+	// `superseded`: a later item of the same ticket completes in the same pass and writes the ticket's status, so this one writes none.
+	async function flagCompleted(job: Job, task: Task, lastOfTicket: boolean, cwd: string, superseded = false): Promise<void> {
 		const key = task.ticket ? noteKey(task, "native-done") : `${namespace}-native-done:${digest(task.ref)}`;
 		const flag = `${key}:${lastOfTicket}`;
 		if (flagged.has(flag) || (!task.ticket && task.review)) return;
@@ -1964,7 +1967,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			else {
 				// An earlier item of a ticket that still has open items: a plain done comment, and the plan has it done, so the last one is seen as last.
 				await note(job, task, "native-done", `Todo item done: "${task.content}"\nMarked completed in ${listName}; the ticket stays open while other items of it are open.`, cwd);
-				if (WORKING.has(task.status)) await settleTicket(job, task, cwd);
+				if (WORKING.has(task.status) && !superseded) await settleTicket(job, task, cwd, true);
 			}
 			task.status = "completed";
 			task.blocker = undefined;
@@ -1977,19 +1980,51 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	function unflag(task: Task): void {
 		const key = noteKey(task, "native-done");
 		flagged.delete(`${key}:true`); flagged.delete(`${key}:false`);
-		toldDone.delete(key); justDone.delete(key);
+		toldDone.delete(key);
+		parentMarked.delete(task.ticket!);
 	}
 
 	// An item named a ticket whose `todo.status` this plugin set completed and is open again: the status is set back to pending, as a pause sets it.
+	// A failure stays retryable: the item's content is kept in `resetPending`, which each mirror pass works through.
 	async function reopenTicketStatus(job: Job, task: Task, cwd: string): Promise<void> {
 		const ticket = task.ticket!;
+		resetPending.add(task.content);
 		const shown: KataIssue = (await kata.show(kata.fresh(job), ticket, cwd)).issue;
-		if (shown.status !== "open" || shown.metadata?.[META.status] !== "completed") return;
-		ticketClosed.set(ticket, false);
-		let decision: KataIssue;
-		try { decision = await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }); }
-		catch (error) { debug(error); return; }
-		await work(job, ticket, META.status, "pending", cwd, decision);
+		if (shown.status === "open" && shown.metadata?.[META.status] === "completed") {
+			ticketClosed.set(ticket, false);
+			let decision: KataIssue | undefined;
+			try { decision = await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }); }
+			catch (error) { if (outageOf(error)) throw error; debug(error); }
+			if (decision) await work(job, ticket, META.status, "pending", cwd, decision);
+		}
+		resetPending.delete(task.content);
+	}
+
+	// The statuses a failed `reopenTicketStatus` left completed: tried again while their items are open.
+	async function retryResets(job: Job, cwd: string): Promise<void> {
+		for (const content of [...resetPending]) {
+			const task = state.plan.tasks.find(t => t.ticket && t.content === content && OPEN.has(t.status));
+			if (!task) { resetPending.delete(content); continue; }
+			try { await reopenTicketStatus(job, task, cwd); } catch (error) { debug(error); }
+		}
+	}
+
+	// A ticket that is also the plan parent, with every item of it done and none of its plain children open any more: the pass that sees this marks it
+	// completed, as the done of a lone item does. Only for items done through `flagCompleted`; a ticket closed or left as it is stays so.
+	async function markParentTicket(job: Job, cwd: string): Promise<void> {
+		const parent = state.plan.parent;
+		if (!parent || state.plan.local) return;
+		const items = state.plan.tasks.filter(t => t.ticket && sameRef(t.ticket, parent));
+		if (!items.length || parentMarked.has(items[0].ticket!)) return;
+		const doneHere = (t: Task) => !OPEN.has(t.status) && [true, false].some(last => flagged.has(`${noteKey(t, "native-done")}:${last}`));
+		if (!items.every(doneHere) || state.plan.tasks.some(t => !t.ticket && OPEN.has(t.status))) return;
+		const ticket = items[0].ticket!;
+		try {
+			const shown: KataIssue = (await kata.show(kata.fresh(job), ticket, cwd)).issue;
+			ticketClosed.set(ticket, shown.status !== "open");
+			if (shown.status === "open" && shown.metadata?.[META.status] !== "completed") await work(job, ticket, META.status, "completed", cwd, await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }));
+			parentMarked.add(ticket);
+		} catch (error) { debug(error); if (!outageOf(error)) parentMarked.add(ticket); }
 	}
 
 	const inPlan = (ref: string) => state.plan.tasks.some(t => hasRef(t.ref, ref) || (t.ticket !== undefined && hasRef(t.ticket, ref)));
@@ -2024,32 +2059,31 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return state.plan.tasks.filter(t => OPEN.has(t.status) && !state.toldWaiting.has(t.ticket ?? t.ref) && nativeOpen(state.native.prev.get(t.content)) && !nativeOpen(now.get(t.content)) && now.get(t.content) !== "completed" && leads(t));
 	}
 
-	// Whether the list completes the last open item of a ticket the plugin last read as open, which this session leads: the mirror's write for it is what the result waits for.
-	function completesTicket(ctx: HostContext, phases: NativePhase[]): boolean {
-		if (!main(ctx) || sid(ctx) !== currentId || state.plan.local) return false;
+	// The ticket items this model call's `todo done` completes (`callDone`, set by `applyRefusal` before the call commits) that are the last open item of an
+	// open ticket, from the call's list and the plan as last read. `open`: the mirror has not marked them yet. A ticket the plugin read as closed, and an item whose
+	// plan status is completed without a done of ours (the ticket was closed outside the mirror), give none. A /todo completion is never in `callDone`.
+	function doneTicketItems(ctx: HostContext, phases: NativePhase[], open: boolean): Task[] {
+		if (!main(ctx) || sid(ctx) !== currentId || state.plan.local || !callDone.size) return [];
 		const listed = statusMap(nativeItems(phases));
 		const parent = state.plan.parent, isParent = (ticket: string) => parent !== undefined && sameRef(ticket, parent);
-		return state.plan.tasks.some(t => t.ticket && OPEN.has(t.status) && listed.get(t.content) === "completed" && nativeOpen(state.native.prev.get(t.content)) && ticketClosed.get(t.ticket) !== true && leads(t)
-			&& lastOfTicket(state.plan.tasks, state.native.prev, listed, leads, t, isParent));
+		return state.plan.tasks.filter(t => {
+			if (!t.ticket || !callDone.has(t.content) || listed.get(t.content) !== "completed" || ticketClosed.get(t.ticket) === true || !leads(t)) return false;
+			const key = noteKey(t, "native-done");
+			if (open ? !OPEN.has(t.status) : toldDone.has(key) || !(OPEN.has(t.status) || flagged.has(`${key}:true`))) return false;
+			return lastOfTicket(state.plan.tasks, state.native.prev, listed, leads, t, isParent);
+		});
 	}
 
-	// The `ticket-done` lines of a todo result, one per ticket, from the call's list and the plan as last read, so they never read what a mirror pass pushed. An item gives one when the list has it completed, it is the last open item of its ticket (a ticket that is
-	// the plan parent is also kept open by its plain children), and the ticket was not found closed. It is told once, and only for the call that completed it:
-	// the mirror had not seen the list completed yet, or a pass of this call marked the ticket (`justDone`, cleared when the next call begins). The lead's
-	// result only: a delegate closes its ticket before its last item is done, and a /todo completion has no result to carry it.
+	// The `ticket-done` lines of a todo result, one per ticket, built from the list and what the plugin last read, so a result never waits on Kata for them:
+	// when Kata is too slow for the call's own read, the line is told from that (a ticket the plugin has not seen closed is told as open), and the mirror's own
+	// ownership check then runs when it catches up. The lead's result only: a delegate closes its ticket before its last item is done.
 	function ticketDoneNotices(ctx: HostContext, phases: NativePhase[]): TodoNotice[] {
-		if (!main(ctx) || sid(ctx) !== currentId || state.plan.local) return [];
-		const listed = statusMap(nativeItems(phases));
-		const parent = state.plan.parent, isParent = (ticket: string) => parent !== undefined && sameRef(ticket, parent);
 		const told = new Map<string, TodoNotice>();
-		for (const task of state.plan.tasks) {
-			if (!task.ticket || listed.get(task.content) !== "completed" || ticketClosed.get(task.ticket) === true || !leads(task)) continue;
-			const key = noteKey(task, "native-done");
-			if (toldDone.has(key) || !(nativeOpen(state.native.prev.get(task.content)) || justDone.has(key))) continue;
-			if (!lastOfTicket(state.plan.tasks, state.native.prev, listed, leads, task, isParent)) continue;
-			toldDone.add(key);
-			told.set(task.ticket, { kind: "ticket-done", ref: task.ticket, content: task.content });
+		for (const task of doneTicketItems(ctx, phases, false)) {
+			toldDone.add(noteKey(task, "native-done"));
+			told.set(task.ticket!, { kind: "ticket-done", ref: task.ticket!, content: task.content });
 		}
+		if (main(ctx) && sid(ctx) === currentId) callDone = new Set();
 		return [...told.values()];
 	}
 
@@ -2083,7 +2117,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const dropped = droppedBy(phases).map(t => ({ ref: t.ticket ?? t.ref, content: t.content, ticket: !!t.ticket }));
 		let applied = true;
 		// The pass for `phases` ran, or a newer list's, and every job queued before it is done.
-		if (applies || dropped.length || completesTicket(ctx, phases) || claimWait(phases)) applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
+		if (applies || dropped.length || doneTicketItems(ctx, phases, true).length || claimWait(phases)) applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
 		const notices = state.todoNotices.splice(0);
 		if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local) for (const [key, note] of state.claimNotes) {
 			state.claimNotes.delete(key);
@@ -2177,6 +2211,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			} catch (error) { debug(error); failures.push(failureOf(error)); }
 		}
 		const failed = new Set<string>();
+		if (!state.plan.local) await retryResets(job, state.plan.workspace);
 		const steps = diffNativeList(state.plan.tasks, state.native.prev, items, leads, ticket => !!state.plan.parent && sameRef(ticket, state.plan.parent));
 		for (const step of steps) {
 			try {
@@ -2195,7 +2230,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						const added = step.start && state.plan.tasks.find(t => t.content === step.content && OPEN.has(t.status));
 						if (added && added.status === "pending") await apply(job, { op: "start", task: added.ref }, ctx);
 						const reopened = closedItem && state.plan.tasks.find(t => t.ticket && t.content === step.content && OPEN.has(t.status));
-						if (reopened) await reopenTicketStatus(job, reopened, cwd);
+						if (reopened) await reopenTicketStatus(job, reopened, cwd).catch(error => { debug(error); failures.push(failureOf(error)); });
 						break;
 					}
 					case "cleared": {
@@ -2210,7 +2245,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						if (!task) break;
 						// A local plan has no issue to label: it keeps the completion, and the replay flags the task for want of evidence.
 						if (state.plan.local) await transition(job, task, "completed", {}, cwd);
-						else await flagCompleted(job, task, step.lastOfTicket, cwd);
+						else await flagCompleted(job, task, step.lastOfTicket, cwd, step.superseded);
 						break;
 					}
 				}
@@ -2225,6 +2260,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				failures.push(next);
 			}
 		}
+		if (!state.plan.local) await markParentTicket(job, state.plan.workspace);
 		remember(items, failed);
 		return failures;
 	}
@@ -2322,7 +2358,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// The text that refuses a todo call Kata's rules forbid, or undefined, read from the plan `loadFresh` loaded. The lead's `applyRefusal` and a
 	// delegate's `guard` share it, so the wording cannot drift.
-	async function todoRefusal(job: Job, op: string, aim: Aim, asDelegate = false): Promise<string | undefined> {
+	// `assigned`: the ticket a delegate was assigned (the caller is a delegate's guard), whose last item needs the ticket closed first.
+	async function todoRefusal(job: Job, op: string, aim: Aim, assigned?: string): Promise<string | undefined> {
 		const cwd = state.plan.workspace;
 		const held = (t: Task) => `"${t.content}": ${heldMessage(t.ref, t.holder!)}. Do not work around it. ${RULES.takeover(wording.takeOverFirst, "")}`;
 		const delegated = (t: Task) => t.delegated || delegates.holds(t.ticket ?? t.ref);
@@ -2353,19 +2390,22 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			for (const ticket of new Set(own.filter(t => t.ticket).map(t => t.ticket!))) {
 				const item = own.find(t => t.ticket === ticket)!;
 				if (delegated(item)) { lines.push(`"${item.content}" works ticket ${ticket}, which is delegated: its subagent closes it. Leave it, or wait for the subagent to finish.`); continue; }
+				// Only the ticket's last open item is checked against Kata (a plan-parent ticket is also kept open by its plain children); an earlier one just comments.
+				const parentTicket = !!state.plan.parent && sameRef(ticket, state.plan.parent);
+				if (open.some(t => !own.includes(t) && (t.ticket === ticket || (!t.ticket && parentTicket)))) continue;
 				let shown: KataIssue;
 				try { shown = (await kata.show(kata.fresh(job), ticket, cwd)).issue; } catch (error) { debug(error); continue; }
 				if (shown.status !== "open") continue;
-				if (asDelegate) {
-					// A delegate closes the ticket it was assigned: its last open item needs the ticket closed first; an earlier one just comments.
-					if (!open.some(t => t.ticket === ticket && !own.includes(t))) closes.push(`"${item.content}" is the last open item of ticket ${ticket}, which is open in Kata. Close the ticket first: ${closeCommand(ticket)}.`);
+				if (assigned && sameRef(ticket, assigned)) {
+					// A delegate closes the ticket it was assigned: its last open item needs the ticket closed first.
+					closes.push(`"${item.content}" is the last open item of ticket ${ticket}, which is open in Kata. Close the ticket first: ${closeCommand(ticket)}.`);
 					continue;
 				}
-				// The lead's item is done with its ticket left open, but only on a ticket it may write to: one another actor, session or delegate holds is refused.
+				// The item is done with its ticket left open, but only on a ticket it may write to: one another actor or teammate claimed, or a delegate holds, is refused.
 				try { await owned(kata.fresh(job), ticket, cwd, { mayClaim: "check", who: TICKET }); }
 				catch (error) {
 					if (outageOf(error)) { debug(error); continue; }
-					lines.push(`"${item.content}": ${messageOf(error).replace(/; no work metadata was written\..*$/s, "")}. Do not work around it.`);
+					lines.push(`"${item.content}": ${messageOf(error).replace(/; no work metadata was written\..*$/s, "")}. Leave the item open or drop it from your list, or ask the user to free the ticket; do not work around it.`);
 				}
 			}
 			if (closes.length) lines.push(...closes, "Then call todo done again.");
@@ -2406,7 +2446,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const op = inferNativeOp(call, state.native.listed);
 				if (!op || !GUARDED_OPS.includes(op) || !await loadFresh(job)) return undefined;
 				const aim = delegateAim(call, op);
-				return aim && await todoRefusal(job, op, aim, true);
+				return aim && await todoRefusal(job, op, aim, delegates.assignment(ctx)?.ref);
 			}, { ctx });
 		})(), LIMITS.todoGuardMs);
 	}
@@ -2417,7 +2457,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// it is mirrored first. That pass is not stamped: a newer list reaching the plugin meanwhile wins.
 	function applyRefusal(ctx: HostContext, change: NativeChange): Promise<string | undefined> {
 		if (!main(ctx)) return Promise.resolve(undefined);
-		justDone.clear();
+		callDone = change.op === "done" ? new Set(targetsOf(change)) : new Set();
 		let answered = false;
 		return bounded(serial(async job => {
 			// Every op, append too, enters the plan here, while omp still waits: otherwise a fork's handoff runs in the `replace` omp does not

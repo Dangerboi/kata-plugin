@@ -11,7 +11,8 @@ export type NativeStep =
 	// `cleared`: Kata already has the task closed (the agent closed it before marking it done): drops a stale `needs-review` label.
 	| { step: "rm" | "drop" | "pause" | "start" | "cleared"; task: Task }
 	// `lastOfTicket`: the task is an item naming a ticket, and no other item of that ticket is still open (omp lists it open, never listed it, or is not led).
-	| { step: "flag"; task: Task; lastOfTicket: boolean }
+	// `superseded`: a later item of the same ticket completes in the same list and is the one that marks the ticket.
+	| { step: "flag"; task: Task; lastOfTicket: boolean; superseded?: boolean }
 	// A task omp's list has and the plan lacks, or a closed one omp's list wants open again (named by the plan's phase).
 	// `start`: omp's list has it in progress, so it is started once appended.
 	| { step: "append"; phase: string; content: string; start?: boolean };
@@ -61,7 +62,7 @@ export function diffNativeList(tasks: readonly Task[], prev: ReadonlyMap<string,
 			// Already closed in Kata (the agent closed it before marking it done): only the completed bookkeeping is left, e.g. a stale needs-review.
 			if (open) for (const c of mine) {
 				const step: Extract<NativeStep, { step: "flag" }> = { step: "flag", task: c, lastOfTicket: lastOfTicket(tasks, prev, statuses, led, c, isParent) };
-				if (step.lastOfTicket) { const earlier = lastFlag.get(c.ticket!); if (earlier) earlier.lastOfTicket = false; lastFlag.set(c.ticket!, step); }
+				if (step.lastOfTicket) { const earlier = lastFlag.get(c.ticket!); if (earlier) { earlier.lastOfTicket = false; earlier.superseded = true; } lastFlag.set(c.ticket!, step); }
 				settles.push(step);
 			}
 			else if (!task.ticket) settles.push({ step: "cleared", task });

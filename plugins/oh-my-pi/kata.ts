@@ -213,8 +213,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		pi.registerTranscriptPresenter((block: OmpTranscriptBlock): OmpTranscriptPresentation => {
 			if (block?.type !== "event" || block.event?.type !== "todo_reminder" || !block.event.todos) return undefined;
 			if (cards.has(block.id)) return cards.get(block.id);
-			if (backendNow !== BACKEND_ID || !seen || !main(seen)) return undefined;
 			const answer = ((): OmpTranscriptPresentation => {
+				if (backendNow !== BACKEND_ID || !seen || !main(seen)) return undefined;
 				const plan = core.todo.reminder(seen);
 				if (!plan) return undefined;
 				const open = block.event.todos.filter(todo => todo.status === "pending" || todo.status === "in_progress");
