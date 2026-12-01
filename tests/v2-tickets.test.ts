@@ -5,6 +5,7 @@ import { kataViews } from "./omp-host";
 import { isRead } from "../core/kata-cli";
 import { execKata } from "../core/node-host";
 import { nativeTodoRules } from "../core/wording";
+import { daemonUnavailable } from "./kata-errors";
 
 // Behaviour that only the other hosts' todo tool still has (done with evidence, block, replace, held ticket closes) is in pi-tickets.test.ts.
 const { scratch, cwd, kata, show, issue, host, message, total, commentsOf, sessionParents, closesOf, reopenings } = v2Fixture();
@@ -798,7 +799,7 @@ test("a /todo completion gives no line to the model's next call, even when that 
 
 test("a failed reset of the ticket's todo.status is retried by the next mirror pass", async () => {
   let failing = false;
-  const app = host({ before: (args: string[]) => failing && args[0] === "meta" && args[3] === "todo.status" && args[4]?.includes("pending") ? down() : undefined });
+  const app = host({ before: (args: string[]) => failing && args[0] === "meta" && args[3] === "todo.status" && args[4]?.includes("pending") ? daemonUnavailable() : undefined });
   await app.event("session_start");
   const a = await issue("Ticket A");
   const item = `v2test#${a}: write the script`;
@@ -810,8 +811,10 @@ test("a failed reset of the ticket's todo.status is retried by the next mirror p
   await app.edit(phases);
   expect(await todoStatusOf(a)).toBe("completed");
   failing = false;
-  await app.call({ op: "append", items: ["Another step"] });
-  expect(await todoStatusOf(a)).not.toBe("completed");
+  const next = app.list();
+  next[0].tasks.push({ content: "Another step", status: "pending" });
+  await app.edit(next);
+  expect(await todoStatusOf(a)).toBe("pending");
 });
 
 test("done on a ticket's earlier item is not checked against the ticket's holder; its last item is refused with what to do", async () => {
