@@ -72,7 +72,7 @@ export function trustedInbox(requests: unknown, mine: string, recipient: string,
 		const attention = r.broadcast ? `broadcast from ${from}${re ? ` re ${re}` : ""}: ${r.message}`
 			: !re ? r.message
 			: !r.kind ? `re ${re}: ${r.message}`
-			: target ? replyFactsLines({ replier: String(from), kind: String(r.kind), ...target }, s => s).join(" ")
+			: target ? [...r.message.trim() && !r.message.startsWith("latest: ") ? [r.message] : [], ...replyFactsLines({ replier: String(from), kind: String(r.kind), ...target }, s => s)].join(" ")
 			: `${r.message.startsWith("latest: ") ? r.message : `latest: ${r.kind} c:${replySuffix(re)} by ${from}: ${r.message}`} ${replyReadLine(r.ref, re, s => s)}`;
 		const text = `- issue=${cut(r.ref, INBOX_LIMITS.ref)}${r.teammate ? ` teammate=${cut(r.teammate, INBOX_LIMITS.teammate)}` : ""} title=${cut(r.title, INBOX_LIMITS.title)} from=${cut(r.from, INBOX_LIMITS.from)} message=${cut(attention, INBOX_LIMITS.message)}\n`;
 		return { text, truncated: cuts.some(c => c.truncated) };
@@ -166,9 +166,9 @@ export function createReplyStore(): ReplyStore {
 		},
 	};
 }
-/** The trusted requests of an inbox read that answer a comment: the ones a notice lookup is for, at most `limit`. */
-export const replyLookups = (requests: unknown, mine: string, limit: number) => requestsOf(requests)
-	.filter(r => isTrusted(r, mine) && !r.broadcast && r.kind && typeof r.re === "string" && r.re)
+/** The trusted requests of an inbox read that answer a comment: the ones a notice lookup is for (`known` says which already have an answer), at most `limit`. */
+export const replyLookups = (requests: unknown, mine: string, limit: number, known?: ReplyStore["get"]) => requestsOf(requests)
+	.filter(r => isTrusted(r, mine) && !r.broadcast && r.kind && typeof r.re === "string" && r.re && known?.(r.ref, r.re) === undefined)
 	.slice(0, limit).map(r => ({ ref: r.ref, re: r.re as string }));
 
 // A request as Kata stores it in the slot `notify.<base64url(address)>` of one issue.
@@ -317,6 +317,15 @@ export async function projectHead(run: (args: string[]) => Promise<string>, from
 // first page (no extra Kata call) and then shares the project's head with every other workspace of it.
 const projectHeads = new Map<string, number>();
 const workspaceProjects = new Map<string, string>();
+
+const allHeads = new Map<string, number>();
+/** The id of the newest event of the store (`kata events --all`), remembered for the process: a later call pages on from the last head, which only ever grows. */
+export async function knownAllHead(run: (args: string[]) => Promise<string>, kataHome: string | undefined): Promise<number> {
+	const home = kataHome ?? "";
+	const head = await projectHead(args => run([...args, "--all"]), allHeads.get(home) ?? 0);
+	allHeads.set(home, head);
+	return head;
+}
 
 /** `projectHead` for a workspace, remembered per project for the process so a later session start does not page the whole log again. */
 export async function knownProjectHead(workspace: string, run: (args: string[]) => Promise<string>, kataHome: string | undefined): Promise<number> {

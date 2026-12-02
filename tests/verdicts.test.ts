@@ -10,26 +10,28 @@ function replyEvent(id: number, target: number, o: { kind?: string; teammate?: s
 	return { event_id: id, type: "issue.commented", project_name: "proj", issue_short_id: "vrfy", related_issue_short_id: o.issue ?? `t${String(target).padStart(3, "0")}x`, actor: o.actor ?? "lead-actor",
 		payload: { reply_to_uid: uid(target), reply_kind: o.kind ?? "refute", comment_uid: uid(id), teammate: o.teammate ?? "verifier", body: o.body ?? "no" } };
 }
-function harness(o: { events?: any[]; authors?: Record<string, string>; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number } = {}) {
+function harness(o: { session?: () => string | undefined; headGate?: Promise<void>; afterFetch?: (read: number) => Promise<void> | undefined; events?: any[]; authors?: Record<string, string>; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; issues?: string[]; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number } = {}) {
 	const delivered: { verdict: Verdict; live: boolean }[] = [], shows: string[] = [], reads: number[] = [], debugged: unknown[] = [];
 	let cursor: number | undefined, clock = 0;
 	const events = o.events ?? [];
 	const deps: VerdictDeps = {
-		now: () => clock, intervalMs: () => LIMITS.inboxPollMs, session: () => "s1", head: async () => o.head ?? 0, cursor: { get: () => cursor, set: id => { cursor = id; } },
+		now: () => clock, intervalMs: () => LIMITS.inboxPollMs, session: o.session ?? (() => "s1"), head: async () => { await o.headGate; return o.head ?? 0; }, cursor: { get: () => cursor, set: id => { cursor = id; } },
 		events: async (after, limit) => {
 			reads.push(after);
+			// The page is fetched when the call starts; `afterFetch` holds the answer back, as a slow Kata does.
+			const page = events.filter(e => e.event_id > after).slice(0, limit), next = page.at(-1)?.event_id ?? Math.max(after, events.at(-1)?.event_id ?? 0);
+			await o.afterFetch?.(reads.length);
 			if (o.pageFails?.()) throw new Error("kata is down");
 			if (o.purgedBefore !== undefined && after < o.purgedBefore) return JSON.stringify({ events: [], reset_required: true, next_after_id: o.purgedBefore });
-			const page = events.filter(e => e.event_id > after).slice(0, limit);
-			return JSON.stringify({ events: page, next_after_id: page.at(-1)?.event_id ?? Math.max(after, events.at(-1)?.event_id ?? 0) });
+			return JSON.stringify({ events: page, next_after_id: next });
 		},
 		show: async ref => {
 			shows.push(ref);
 			if (o.showFails?.()) throw new Error("show failed");
-			const teammate = o.authors?.[ref.slice(0, 4)];
-			return JSON.stringify({ comments: teammate ? [{ uid: uid(Number(ref.slice(1, 4))), author: "lead-actor", teammate }] : [] });
+			const short = ref.slice(ref.indexOf("#") + 1), teammate = o.authors?.[short.slice(0, 4)];
+			return JSON.stringify({ comments: teammate ? [{ uid: uid(Number(short.slice(1, 4))), author: "lead-actor", teammate }] : [] });
 		},
-		actor: async () => "lead-actor", finding: found => o.findings?.[found], delegates: () => new Map(o.delegates ?? [["builder", "Builder"]]), leadTeammate: () => LEAD,
+		actor: async () => "lead-actor", issues: () => o.issues ?? Array.from({ length: 99 }, (_, i) => `proj#t${String(i + 1).padStart(3, "0")}x`), finding: found => o.findings?.[found], delegates: () => new Map(o.delegates ?? [["builder", "Builder"]]), leadTeammate: () => LEAD,
 		deliver: (verdict, live) => delivered.push({ verdict, live }), debug: e => debugged.push(e),
 	};
 	return { v: createVerdicts(deps), delivered, shows, reads, debugged, cursor: () => cursor, tick: (ms: number) => { clock += ms; } };
@@ -107,7 +109,7 @@ test("a Kata that fails keeps the cursor and the next read goes on from it", asy
 });
 
 test("a target that cannot be read holds the later verdicts for two reads and is let go on the third", async () => {
-	const t = harness({ events: [replyEvent(5, 1), replyEvent(6, 2)], authors, showFails: () => t.shows.length <= 3 && t.shows.at(-1)?.startsWith("t001") === true });
+	const t = harness({ events: [replyEvent(5, 1), replyEvent(6, 2)], authors, showFails: () => t.shows.length <= 3 && t.shows.at(-1)?.includes("t001") === true });
 	t.v.arm();
 	for (let i = 0; i < 2; i++) { await t.v.poll({ force: true }); expect(t.delivered).toEqual([]); expect(t.cursor()).toBe(0); }
 	await t.v.poll({ force: true });
@@ -128,4 +130,54 @@ test("a reply to a saved finding needs no lookup, and costs none of the lookup c
 	t.v.arm(); await t.v.poll({ force: true });
 	expect(t.delivered.map(d => d.verdict.id)).toEqual([5, 6]);
 	expect(t.shows).toHaveLength(1);
+});
+
+test("a reply to a comment on an issue that is no delegate's, and no saved finding, is not looked up", async () => {
+	const t = harness({ events: [replyEvent(5, 1), replyEvent(6, 2, { issue: "zzzz" })], authors, issues: ["proj#t001x"] });
+	t.v.arm(); await t.v.poll({ force: true });
+	expect(t.delivered.map(d => d.verdict.id)).toEqual([5]);
+	expect(t.shows).toEqual(["proj#t001x"]);
+	expect(t.cursor()).toBe(6);
+});
+
+test("a forced read asked for while one runs waits for it and reads again, live, so an event that landed after the first page is delivered at once", async () => {
+	const events: any[] = [];
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => { release = resolve; });
+	const t = harness({ events, authors, afterFetch: read => read === 1 ? gate : undefined });
+	t.v.arm();
+	const running = t.v.poll();
+	await new Promise(resolve => setTimeout(resolve, 0));
+	events.push(replyEvent(5, 1));
+	const forced = t.v.poll({ live: true, force: true });
+	release();
+	await Promise.all([running, forced]);
+	expect(t.delivered.map(d => [d.verdict.id, d.live])).toEqual([[5, true]]);
+	expect(t.cursor()).toBe(5);
+});
+
+test("a read that outlives its session neither delivers into the next session nor moves its cursor", async () => {
+	let session = "s1", release!: () => void;
+	const gate = new Promise<void>(resolve => { release = resolve; });
+	const t = harness({ events: [replyEvent(5, 1)], authors, session: () => session, afterFetch: () => gate });
+	t.v.arm();
+	const running = t.v.poll({ force: true });
+	await new Promise(resolve => setTimeout(resolve, 0));
+	session = "s2";
+	release();
+	await running;
+	expect(t.delivered).toEqual([]);
+	expect(t.cursor()).toBe(0);
+});
+
+test("a head that resolved while another session was current is asked for again when the first comes back", async () => {
+	let session = "s1", open!: () => void;
+	const headGate = new Promise<void>(resolve => { open = resolve; });
+	const t = harness({ events: [replyEvent(5, 1)], authors, session: () => session, headGate, head: 3 });
+	t.v.arm();
+	session = "s2"; open(); await new Promise(resolve => setTimeout(resolve, 0));
+	expect(t.cursor()).toBeUndefined();
+	session = "s1";
+	t.v.arm(); await new Promise(resolve => setTimeout(resolve, 0));
+	expect(t.cursor()).toBe(3);
 });

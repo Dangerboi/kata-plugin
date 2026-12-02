@@ -193,16 +193,16 @@ test("pi hands the plan section on only when the plan changed outside the model'
   const app = await host(); await app.event("session_start", { reason: "startup" });
   const prompt = async () => { const event: any = { systemPromptOptions: { sections: {} } }; await app.event("before_agent_start", event); return event.systemPromptOptions.sections.kata_todo as string | undefined; };
   expect(await prompt()).toBeUndefined();
-  await app.init(["Hold the plan"]);
+  const ref = await app.init(["Hold the plan"]);
   expect(await prompt()).toBeUndefined();
   await app.call({ op: "append", items: ["Second item"] });
   expect(await prompt()).toBeUndefined();
-  await app.command("append Added by the person");
-  expect(await prompt()).toContain("Added by the person");
-  await app.command("rm Added by the person");
+  const child = (await show(ref)).children.find((c: any) => c.title === "Hold the plan");
+  await kata(["close", child.short_id, "--done", "--message", message, "--test", "external verifier", "--json"]);
+  await app.event("session_tree");
   const back = await prompt();
   expect(back).toContain("Second item");
-  expect(back).not.toContain("Added by the person");
+  expect(back).toContain("[x] Hold the plan");
   await app.event("session_compact", {});
   expect(await prompt()).toContain("Second item");
 });
@@ -340,13 +340,49 @@ test("pi resumes matching session state and reconciles after tree navigation", a
   expect((await show(ref)).issue.status).toBe("closed");
 });
 
-test("pi /todo is a registered command and remains observable without UI", async () => {
+test("pi /todo is a registered command: a view goes to the person through notify, a change keeps the custom message", async () => {
   const app = await host({ hasUI: false, mode: "print" }); const ref = await app.init(["Command task"]);
   await app.command("");
-  expect(app.messages.at(-1)[0]).toMatchObject({ customType: "kata.todo.command", display: true });
-  expect(app.messages.at(-1)[0].content).toContain(ref);
+  expect(app.messages).toEqual([]);
+  expect(String(app.notices.at(-1)[0])).toContain(ref);
   await app.command("done Command task"); expect((await show(ref)).issue.status).toBe("closed");
-  expect(app.notices).toEqual([]); expect(app.widgets).toEqual([]);
+  expect(app.messages).toHaveLength(1);
+  expect(app.messages[0][0]).toMatchObject({ customType: "kata.todo.command", display: true });
+  expect(app.widgets).toEqual([]);
+});
+
+test("a /todo that changes the plan counts as delivery: the next prompt repeats nothing until the plan changes again", async () => {
+  process.env.KATA_PI_LIVE_INBOX = "0";
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const prompt = async () => { const event: any = { systemPromptOptions: { sections: {} } }; await app.event("before_agent_start", event); return event.systemPromptOptions.sections.kata_todo as string | undefined; };
+  expect(await prompt()).toBeUndefined();
+  const ref = await app.init(["First step"]);
+  expect(await prompt()).toBeUndefined();
+  await app.command("append Added by the person");
+  expect(app.messages).toHaveLength(1);
+  expect(await prompt()).toBeUndefined();
+  await app.command("");
+  expect(app.messages).toHaveLength(1);
+  expect(await prompt()).toBeUndefined();
+  const child = (await show(ref)).children.find((c: any) => c.title === "First step");
+  await kata(["close", child.short_id, "--done", "--message", message, "--test", "external verifier", "--json"]);
+  await app.event("session_tree");
+  expect(await prompt()).toContain("Added by the person");
+});
+
+test("a refused /todo op marks nothing held and hides no later change", async () => {
+  process.env.KATA_PI_LIVE_INBOX = "0";
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const prompt = async () => { const event: any = { systemPromptOptions: { sections: {} } }; await app.event("before_agent_start", event); return event.systemPromptOptions.sections.kata_todo as string | undefined; };
+  expect(await prompt()).toBeUndefined();
+  const ref = await app.init(["First step", "Second step"]);
+  expect(await prompt()).toBeUndefined();
+  const child = (await show(ref)).children.find((c: any) => c.title === "First step");
+  await kata(["close", child.short_id, "--done", "--message", message, "--test", "external verifier", "--json"]);
+  await app.event("session_tree");
+  await app.command("done No such task");
+  expect(app.messages).toEqual([]);
+  expect(await prompt()).toContain("Second step");
 });
 
 test("pi stop reminder appends a hidden message, preserves entries, and has a finite progress budget", async () => {
