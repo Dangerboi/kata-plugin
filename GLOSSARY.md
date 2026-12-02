@@ -121,5 +121,9 @@ An inbox addressed to `<actor>/<name>`; its requests steer the session that read
 An inbox addressed to a bare `<actor>`, holding requests for a person; no session reads it.
 _Avoid_: person's inbox, user inbox
 
+**Verdict**:
+A reply (confirm, refute, supersede, or a plain reply from someone other than the comment's author and the lead) to a comment one of the lead's delegates left. The lead is told of it by a lead notice, read from Kata's event stream rather than the delegate's inbox slot, which Kata hides once the verifier closes its issue.
+_Avoid_: review result, refutation notice
+
 **Trusted request**:
 An inbox request whose sender is the session's own actor; only these reach the agent.

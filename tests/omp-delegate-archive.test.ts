@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
-import { eventually, realKata, unique } from "./kata-fixture";
+import { eventually, fakeAgentsview, realKata, unique } from "./kata-fixture";
 import { ompHost } from "./omp-host";
 
 // An omp delegate's issue carries the id its session has in AgentsView: the id in its session file's header, once that is readable.
@@ -46,4 +46,25 @@ test("a delegate whose session header is not readable at its start has the key w
   await app.emit("task:subagent:event", { id, event: { type: "tool_execution_start", toolName: "read", args: {} } });
   await eventually(async () => (await task()).metadata["omp.delegate_session_id"], "omp:delegate-header-2");
   expect((await task()).metadata["omp.session_id"]).toBe(app.sid);
+});
+
+test("an omp lead's session carries its plan parent and a delegate's session its issue, both as omp:<id>, the delegate's from its first tool use", async () => {
+  const av = fakeAgentsview();
+  const file = `${scratch}/header-label-${unique()}.jsonl`;
+  header(file, "delegate-header-3");
+  const app = ompHost({ cwd, sid: `label-${unique()}`, snapshot: () => ({ running: [], recent: [] }), run: kataRun, agentsview: av });
+  apps.push(app);
+  await app.event("session_start");
+  const parent = await app.init(["Implement the label widget", "Lead step"]);
+  await eventually(async () => av.labels, [`omp:${app.sid} kata=${parent}`]);
+  const id = `child-${unique()}`;
+  await app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile: file, description: "Implement the label widget" });
+  await app.call({ op: "view" });
+  const task = (await show(parent)).children.find((c: any) => c.title === "Implement the label widget");
+  await new Promise(resolve => setTimeout(resolve, 150));
+  expect(av.labels).toHaveLength(1);
+  const child = ompHost({ cwd, sid: `sub-${unique()}`, sessionFile: file, agent: { kind: "sub", id, parentId: app.ctx.agent.id }, run: kataRun, agentsview: av });
+  apps.push(child);
+  await child.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+  await eventually(async () => av.labels.slice(1), [`omp:delegate-header-3 kata=omparchive#${task.short_id}`]);
 });

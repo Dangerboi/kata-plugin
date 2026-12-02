@@ -33,7 +33,7 @@ function slotLine(id: number, issue: string, to: object | null, o: { from?: obje
 const summary = (text: string) => text.split("\n").filter(l => l.startsWith("- ")).map(l => `${/issue="([^"]*)"/.exec(l)![1]}:${JSON.parse(/ message=(".*")$/.exec(l)![1])}`).join("|");
 const slot = (message: string, extra: object = {}) => ({ from: "lead", message, ...extra });
 
-function follower(options: { requests?: () => unknown[]; read?: () => Promise<unknown>; head?: () => Promise<number>; actor?: () => Promise<string>; spawn?: (cursor?: number) => any; replies?: InboxFollowerDeps["replies"] } = {}) {
+function follower(options: { requests?: () => unknown[]; read?: () => Promise<unknown>; head?: () => Promise<number>; actor?: () => Promise<string>; spawn?: (cursor?: number) => any; replies?: InboxFollowerDeps["replies"]; replied?: () => void } = {}) {
 	const streams: ReturnType<typeof fakeStream>[] = [], cursors: (number | undefined)[] = [];
 	const delivered: string[] = [], published: string[] = [], timers: (() => void)[] = [], delays: number[] = [], debugged: unknown[] = [];
 	let reads = 0;
@@ -57,9 +57,25 @@ function follower(options: { requests?: () => unknown[]; read?: () => Promise<un
 		clearTimer: () => { timers.length = 0; },
 		debug: error => debugged.push(error),
 		replies: options.replies,
+		replied: options.replied,
 	};
 	return { follow: createInboxFollower(deps), streams, cursors, delivered, published, timers, delays, clock, debugged, reads: () => reads };
 }
+
+test("a stream line that is a reply to a comment asks for a verdict read; other comments and slot writes do not", async () => {
+	let asked = 0;
+	const t = follower({ replied: () => { asked++; } });
+	t.follow.start(); await tick();
+	const comment = (id: number, payload: object) => JSON.stringify({ event_id: id, type: "issue.commented", project_name: "proj", issue_short_id: "abcd", actor: "lead", payload: { comment_uid: "c1", body: "x", ...payload } });
+	t.streams[0].push(comment(5, {}));
+	t.streams[0].push(slotLine(6, "abcd", slot("hi")));
+	await tick();
+	expect(asked).toBe(0);
+	t.streams[0].push(comment(7, { reply_to_uid: "c0", reply_kind: "refute" }));
+	await tick();
+	expect(asked).toBe(1);
+	t.follow.stop();
+});
 
 test("parseStreamLine reads a slot write, a clear and a reset frame, and ignores other keys", () => {
 	expect(parseStreamLine(slotLine(5, "abcd", slot("hi", { re: "c:1", kind: "reply" })), KEY)).toMatchObject({ type: "slot", key: "abcd", ref: "proj#abcd", eventId: 5, to: { from: "lead", message: "hi", re: "c:1", kind: "reply" } });

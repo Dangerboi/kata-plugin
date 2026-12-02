@@ -251,6 +251,8 @@ interface DelegatesEnv {
 	// Arms the settlement timer: a settle Kata throttled runs again on the next drain, turn end or not.
 	retryLater(): void;
 	debug(error: unknown): void;
+	// Asks that AgentsView session `archiveId` be labelled with issue `ref`, in the background (see core/agentsview.ts).
+	label(archiveId: string, ref: string, cwd: string): void;
 }
 
 // `leadSession`: the lead's session id; a plan task another session started is not the lead's to delegate.
@@ -506,6 +508,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		catch (error) { r.state = "failed"; r.error = messageOf(error); env.debug(error); }
 		save(job, r);
 		await writeArchive(job, r);
+		labelSession(r);
+	}
+
+	// Labels the delegate's own AgentsView session with the issue it holds, at its first tool use: a delegate that never ran a tool
+	// (a rolled-back assignment, an untracked one) is never labelled. Called whenever the id, the first tool use or the assignment
+	// arrives, whichever is last; the core's label queue ignores a repeat.
+	function labelSession(r: DelegateRecord) {
+		const ref = refOf(r);
+		if (r.ranTool && r.archiveId && ref && r.binding && r.state === "assigned") env.label(r.archiveId, ref, r.binding.workspace);
 	}
 
 	// Writes the id the delegate's own session has in AgentsView on the issue it holds, once it is known and not already there. It
@@ -917,10 +928,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const r = env.store.get(event.id);
 		switch (event.type) {
 			case "archived":
-				if (r && r.archiveId !== event.archiveId) { r.archiveId = event.archiveId; save(job, r); }
+				if (r && r.archiveId !== event.archiveId) { r.archiveId = event.archiveId; save(job, r); labelSession(r); }
 				return r;
 			case "ranTool":
-				if (r && !r.ranTool) { r.ranTool = true; save(job, r); }
+				if (r && !r.ranTool) { r.ranTool = true; save(job, r); labelSession(r); }
 				return r;
 			case "exited":
 				if (r && !r.exited) {
