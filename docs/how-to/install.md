@@ -154,6 +154,8 @@ claude plugin marketplace add Dangerboi/kata-plugin
 claude plugin install kata-cc@kata-plugin
 ```
 
+`kata-cc` runs in Claude Code only. Codex reads this repository's Claude Code marketplace too, so `codex plugin add kata-cc@kata-plugin` installs it and reports it enabled, but Codex cannot load it and it tracks nothing there.
+
 The plugin is active in the session you install it in and in every later one; there is no restart. It replaces Claude Code's task tools with Kata's `todo` in every folder, with no configuration. It has no npm package: the marketplace installs from the repository's Git. A marketplace added from a local folder reads the plugin from that folder in place:
 
 ```sh

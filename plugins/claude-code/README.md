@@ -18,6 +18,8 @@ It is a Claude Code mod (a hooks module, `hooks/register.ts`), so it runs inside
 
 Or `claude plugin marketplace add Dangerboi/kata-plugin` and `claude plugin install kata-cc@kata-plugin` from a shell.
 
+`kata-cc` runs in Claude Code only. Codex lists it from the same marketplace and will install it, but cannot run it.
+
 ## What it does
 
 - Replaces `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate` and `TodoWrite` with one Kata-backed `todo` tool (`init`, `start`, `done`, `drop`, `block`, `append`, `view` and the rest). A plan item can name an existing ticket as `<project>#<id>: <action>`.
