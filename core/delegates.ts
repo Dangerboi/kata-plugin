@@ -123,6 +123,7 @@ export function teammateFor(id: string, salt?: string): string {
 	return `${base.slice(0, TEAMMATE_LENGTH - 1 - SALT_LENGTH)}-${digest(salt ? `${salt}:${id}` : id).slice(0, SALT_LENGTH)}`;
 }
 
+type Posted = { uid: string | undefined; key: string; after: string | undefined };
 export type DelegateOutcome = "completed" | "failed" | "aborted" | "ended";
 // untracked: no assignment (it named nothing, or the rules refused it), the lead tracks its work. recorded: a delegate that
 // exited with no issue (untracked, or never decided) and was settled: its report went on the plan parent or its targets, or it
@@ -181,7 +182,8 @@ export interface DelegateRecord {
 	held?: string;
 	// The comment that holds its latest finding (see `findingHandle`), named to the lead once: `told` is set by the todo result that did. `ref`: the issue it is on,
 	// `outcome`: how the run that left it ended. A later report replaces it, and so is told again.
-	finding?: { uid: string; handle: string; ref: string; outcome: DelegateOutcome; told?: boolean };
+	// `key` and `after`: the idempotency key of the report that posted it and the handle that report replied to, so a retry of that post replies to the same one.
+	finding?: { uid: string; handle: string; ref: string; outcome: DelegateOutcome; told?: boolean; key?: string; after?: string };
 	// Tickets it marked done in its todo list that it was not assigned, so they stay open for the lead to close; `delegateTold` and `leadTold`: the todo result that told each side.
 	doneTickets?: { ref: string; content: string; delegateTold?: boolean; leadTold?: boolean }[];
 	// It ran again after an earlier run ended: its report is posted even when it commented before, and a closed issue is no error.
@@ -752,48 +754,65 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		await clearMarks(job, ref, cwd, issue, { revision: await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: r.leadTeammate || undefined }), outcome: r.exited, release: true });
 	}
 
+	// A comment as a reply to `target` when there is one. Kata refusing the reply (the comment is gone, a reply of this kind is already
+	// there, the issue is closed) leaves the key unused, so the same comment goes again plain; an outage is not a refusal and is thrown
+	// for the settle's retry. `replied` is the target a reply landed on.
+	const REPLY_REFUSED = ["comment_not_found", "duplicate_reply", "issue_closed"];
+	async function commentOrReply(job: Job, ref: string, cwd: string, args: string[], target: string | undefined): Promise<{ out: string; replied?: string }> {
+		if (target) {
+			try { return { out: await env.kata.run(job, ["comment", ref, ...args, "--reply", target], cwd), replied: target }; }
+			catch (error) { if (!REPLY_REFUSED.some(code => isKataCode(error, code))) throw error; }
+		}
+		return { out: await env.kata.run(job, ["comment", ref, ...args], cwd) };
+	}
+	// The comment a new one on `ref` answers: the delegate's finding there.
+	const replyTarget = (r: DelegateRecord, ref: string) => r.finding && sameRef(r.finding.ref, ref) ? r.finding.handle : undefined;
+
 	// Posts the delegate's report on `ref` under its teammate; `note` says why it stands in for the delegate's own comment. Kata
-	// fingerprints the whole comment, so the key covers the note too: a follow-up may repeat its first report word for word.
-	async function commentReport(job: Job, r: DelegateRecord, ref: string, cwd: string, note?: string): Promise<string | undefined> {
-		const out = await env.kata.run(job, ["comment", ref, "--teammate", r.teammate, "--idempotency-key", `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", r.report!)}`,
-			"--body", `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:\n\n${r.report}`], cwd);
-		try { return JSON.parse(out).comment?.uid; } catch { return undefined; }
+	// fingerprints the whole comment, reply target included, so the key covers the note too (a follow-up may repeat its first report
+	// word for word) and a retry of a report that landed replies to the target the landed one did, not to the comment it made.
+	async function commentReport(job: Job, r: DelegateRecord, ref: string, cwd: string, note?: string, replying = false): Promise<Posted> {
+		const key = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", r.report!)}`;
+		const target = !replying ? undefined : r.finding?.key === key ? r.finding.after : replyTarget(r, ref);
+		const { out, replied } = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key,
+			"--body", `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:\n\n${r.report}`], target);
+		try { return { uid: JSON.parse(out).comment?.uid, key, after: replied }; } catch { return { uid: undefined, key, after: replied }; }
 	}
 
 	// Keeps the comment that now holds the delegate's finding. A handle needs a read of the issue; one that fails, is cut short or lacks the comment
 	// leaves no finding (and no line), and the settle goes on.
-	function noteFinding(job: Job, r: DelegateRecord, ref: string, outcome: DelegateOutcome, comment: { uid?: string; handle?: string } | undefined) {
+	function noteFinding(job: Job, r: DelegateRecord, ref: string, outcome: DelegateOutcome, comment: { uid?: string; handle?: string } | undefined, posted?: Posted) {
 		if (!comment?.uid || !comment.handle) return;
-		if (r.finding?.uid !== comment.uid) r.finding = { uid: comment.uid, handle: findingHandle(ref, comment.handle), ref, outcome };
+		if (r.finding?.uid !== comment.uid) r.finding = { uid: comment.uid, handle: findingHandle(ref, comment.handle), ref, outcome, ...(posted ? { key: posted.key, after: posted.after } : {}) };
 		save(job, r);
 	}
-	async function readFinding(job: Job, r: DelegateRecord, ref: string, cwd: string, outcome: DelegateOutcome, uid: string | undefined) {
-		if (!uid) return;
+	async function readFinding(job: Job, r: DelegateRecord, ref: string, cwd: string, outcome: DelegateOutcome, posted: Posted | undefined) {
+		if (!posted?.uid) return;
 		try {
 			const shown = await env.kata.show(job, ref, cwd);
-			if (!shown.comments_truncated) noteFinding(job, r, ref, outcome, (shown.comments ?? []).find(c => c.uid === uid));
+			if (!shown.comments_truncated) noteFinding(job, r, ref, outcome, (shown.comments ?? []).find(c => c.uid === posted.uid), posted);
 		} catch (error) { env.debug(error); }
 	}
 
 	async function postReport(job: Job, r: DelegateRecord, ref: string, cwd: string, shown: KataShow, outcome: DelegateOutcome) {
 		const mine = (shown.comments ?? []).filter(c => c.teammate === r.teammate && !!r.teammate);
-		if (r.report && (r.followUp || !mine.some(c => ownComment(c, r.teammate)))) return readFinding(job, r, ref, cwd, outcome, await commentReport(job, r, ref, cwd, r.followUp ? "after a follow-up" : "it left no comment of its own"));
+		if (r.report && (r.followUp || !mine.some(c => ownComment(c, r.teammate)))) return readFinding(job, r, ref, cwd, outcome, await commentReport(job, r, ref, cwd, r.followUp ? "after a follow-up" : "it left no comment of its own", r.followUp));
 		// Its own comment stands as its record: the newest of its comments, read from what is in hand.
 		if (!r.followUp && !shown.comments_truncated) noteFinding(job, r, ref, outcome, mine.at(-1));
 	}
 
-	async function reportOn(job: Job, r: DelegateRecord, ref: string, cwd: string, note: string | undefined, finding?: DelegateOutcome) {
-		let uid: string | undefined;
-		try { uid = await commentReport(job, r, ref, cwd, note); }
+	async function reportOn(job: Job, r: DelegateRecord, ref: string, cwd: string, note: string | undefined, finding?: DelegateOutcome, replying = false) {
+		let posted: Posted | undefined;
+		try { posted = await commentReport(job, r, ref, cwd, note, replying); }
 		catch (error) { if (!isKataCode(error, "issue_not_found")) throw error; }
-		if (finding) await readFinding(job, r, ref, cwd, finding, uid);
+		if (finding) await readFinding(job, r, ref, cwd, finding, posted);
 	}
 
 	// An untracked delegate's run is recorded as its report, a comment on the plan parent under its teammate: a run the plugin cannot
 	// vouch for makes no issue and no close. The record keeps where it went from the first post on, so a later run's report goes on the
 	// same parent, also after a restart. A retry after a failed post sends the same comment, which Kata takes once.
 	async function recordRun(job: Job, r: DelegateRecord, exited: DelegateOutcome) {
-		if (r.reportedOn && r.followUp) return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited);
+		if (r.reportedOn && r.followUp) return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
 		const where = r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : await env.recordParent(job);
 		if (!where) throw new Error(`Subagent ${nameOf(r)} has no plan parent for its report yet.`);
 		r.reportedOn = { ref: where.parent, workspace: where.workspace };
@@ -876,8 +895,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		await postReport(job, r, ref, cwd, shown, exited);
 		// A lead that told the delegate to leave the issue open asked for this state: the report stays, nothing else is raised.
 		const quiet = !!r.leaveOpen && r.exited !== "failed" && r.exited !== "aborted";
-		if (!quiet) await env.kata.run(job, ["comment", ref, "--idempotency-key", `${ns}-settle:${r.leadSessionId}:${r.id}:${r.exited}`,
-			"--body", `Subagent ${nameOf(r)} ${r.exited} without closing its Kata issue. Review the work and supply evidence before closing.`], cwd);
+		// The note's key repeats for an exit of the same kind after a follow-up: Kata has that note, which answered the report before, so it stays the one.
+		if (!quiet) await exitNote(job, r, ref, cwd);
 		const decision = quiet ? undefined : await claimForSettle(job, ref, cwd, issue, r.teammate);
 		if (decision) {
 			const flagged = await env.work(job, ref, META.attention, "needs-human", cwd, decision);
@@ -885,6 +904,23 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		}
 		await handBack(job, r, ref, cwd, quiet);
 		r.state = "handed-back"; save(job, r);
+	}
+
+	// The "exited without closing" note, a reply to the delegate's report. Kata tells the author of a reply's target, here the delegate
+	// that just exited, and the note is no news to it: the slot that tells it of this note is cleared.
+	async function exitNote(job: Job, r: DelegateRecord, ref: string, cwd: string) {
+		let posted: { out: string; replied?: string };
+		try {
+			posted = await commentOrReply(job, ref, cwd, ["--idempotency-key", `${ns}-settle:${r.leadSessionId}:${r.id}:${r.exited}`,
+				"--body", `Subagent ${nameOf(r)} ${r.exited} without closing its Kata issue. Review the work and supply evidence before closing.`], replyTarget(r, ref));
+		} catch (error) { if (isKataCode(error, "idempotency_mismatch")) return; throw error; }
+		if (!posted.replied) return;
+		let out: any;
+		try { out = JSON.parse(posted.out); } catch { return; }
+		for (const [key, value] of Object.entries<unknown>(out?.issue?.metadata ?? {})) {
+			const to = slotAddress(key), slot = toSlot(typeof value === "string" ? (() => { try { return JSON.parse(value); } catch { return undefined; } })() : value);
+			if (to && slot?.kind === "reply" && slot.re === out.comment?.uid) await env.kata.run(job, ["notify", ref, "--to", to, "--clear"], cwd);
+		}
 	}
 
 	async function settle(job: Job) {
