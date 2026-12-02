@@ -237,7 +237,7 @@ export type DelegateEvent =
 	| { type: "exited"; id: string; outcome: DelegateOutcome };
 type DelegateStart = Omit<Extract<DelegateEvent, { type: "started" }>, "type" | "leadTeammate" | "teammate">;
 
-export type DelegateAssignment = { ref: string; workspace: string; teammate: string; binding: Binding };
+export type DelegateAssignment = { ref: string; workspace: string; teammate: string; binding: Binding; leaveOpen?: boolean };
 
 export interface DelegateStore {
 	// The records of the live lead session; with `lead`, those of that lead session, which a host that keeps records per session
@@ -1101,7 +1101,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		heldBy,
 		assignment(ctx) {
 			const r = env.store.of(ctx);
-			if (r?.state === "assigned" && r.ref && r.binding) return { ref: r.ref, workspace: r.binding.workspace, teammate: r.teammate, binding: r.binding };
+			if (r?.state === "assigned" && r.ref && r.binding) return { ref: r.ref, workspace: r.binding.workspace, teammate: r.teammate, binding: r.binding, leaveOpen: r.leaveOpen };
 		},
 		unassigned(ctx) {
 			const r = env.store.of(ctx);
