@@ -120,6 +120,9 @@ export interface DelegateRecord {
 	sessionId: string;
 	// The host session identity used by external indexes such as AgentsView; sessionId may be an internal correlation key.
 	archiveSessionId?: string;
+	// A host session file may not have written its header when the delegate starts. Keep the file marker so callers do not
+	// mistake the internal correlation key for an external archive id while the header is still unavailable.
+	archiveSessionFile?: string;
 	leadSessionId: string;
 	leadTeammate: string;
 	teammate: string;
@@ -189,7 +192,7 @@ export type DelegateEvent =
 	// A later one (a follow-up, a revival, a resumed child) goes on with the record there is: its issue when that is still open
 	// (a closed one is never reopened and only takes the run's report as a comment), or the plan parent its report went on.
 	| { type: "started"; id: string; sessionId: string; leadSessionId: string; leadTeammate: string; teammate: string; text: string; context?: string; agent?: string;
-		name?: string; archiveSessionId?: string; parentAgentId?: string; isTeammate?: boolean; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
+		name?: string; archiveSessionId?: string; archiveSessionFile?: string; parentAgentId?: string; isTeammate?: boolean; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
 	// The delegate ran a tool: blocks rollback at exit.
 	| { type: "ranTool"; id: string }
 	// Its next prompt or todo call: retries a failed assignment.
@@ -324,8 +327,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const keys = delegateKeys(ns), keySubagent = keys.subagent, keySession = sessionParentKeys(ns).session, keyDelegateSession = keys.delegateSession;
 	const host = env.host;
 	// The metadata an assignment writes on its issue, in write order, with each value. `capture` and `rollback` read the same list.
-	const MARKS: (readonly [string, (r: DelegateRecord) => string])[] = [
-		[keySubagent, r => r.id], [keySession, r => r.leadSessionId], [keyDelegateSession, r => r.archiveSessionId ?? r.sessionId],
+	const MARKS: (readonly [string, (r: DelegateRecord) => string | undefined])[] = [
+		[keySubagent, r => r.id], [keySession, r => r.leadSessionId], [keyDelegateSession, r => r.archiveSessionId ?? (r.archiveSessionFile ? undefined : r.sessionId)],
 		...(host.parentAgent ? [[host.parentAgent, (r: DelegateRecord) => r.parentAgentId || "main"] as const] : []),
 		...(host.status ? [[host.status, () => "running"] as const] : []),
 		[META.status, () => "in_progress"],
@@ -484,13 +487,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		save(job, r);
 		if (retake) await env.kata.run(job, ["meta", "set", ref, META.teammate, r.teammate, "--if-match", String(issue.revision)], cwd);
 		if (issue.status !== "open") throw new Error(`Delegated task ${ref} is already closed.`);
-		for (const [key, value] of MARKS) await env.kata.run(job, ["meta", "set", ref, key, value(r)], cwd);
+		for (const [key, value] of MARKS) {
+			const marked = value(r);
+			if (marked !== undefined) await env.kata.run(job, ["meta", "set", ref, key, marked], cwd);
+		}
 		issue = await env.owned(job, ref, cwd, { who: { teammate: r.teammate, delegate: true } });
 		issue = await env.clearExpiryFlag(job, ref, cwd, issue);
 		if (r.followUp) await clearHandBack(job, ref, cwd, issue).catch(env.debug);
 		r.ref = ref;
 		r.state = "assigned";
-		env.labelSession?.(r.archiveSessionId ?? r.sessionId, ref);
+		const archive = r.archiveSessionId ?? (r.archiveSessionFile ? undefined : r.sessionId);
+		if (archive) env.labelSession?.(archive, ref);
 	}
 
 	async function assign(job: Job, r: DelegateRecord) {
