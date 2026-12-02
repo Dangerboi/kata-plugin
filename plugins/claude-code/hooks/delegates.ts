@@ -212,6 +212,14 @@ async function shellRoute(rt: Runtime, session: Session, command: string, teamma
 	return rt.core.shell.delegate(command, teammate, binding, { env: rt.platform.env, agent: NAMESPACE, id: session.id }, {}, where);
 }
 
+// The name of a variable that holds a kata command and is run as a command word (`K="kata --teammate t"; $K comment ...`), if any.
+function kataThroughVariable(command: string): string | undefined {
+	for (const [, name] of command.matchAll(/(?:^|[;&|\n]\s*)(?:cd\s+\S+\s*&&\s*)?([A-Za-z_]\w*)=(["']?)\s*(?:\S*\/)?kata\s[^\n;]*\2\s*(?:[;&\n]|$)/g)) {
+		if (new RegExp(`(?:^|[;&|(\\n]\\s*)\\$\\{?${name}\\}?(?:\\s|$)`, "m").test(command)) return name;
+	}
+	return undefined;
+}
+
 // A subagent's tool calls: the first one tells the core the delegate did something, and its kata commands carry its teammate
 // (see `runRewritten` for auto mode). Its `todo` calls are answered by `delegateTodo`, which does the same bookkeeping: this
 // hook leaves them alone, so the order the two are registered in does not matter.
@@ -236,6 +244,8 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 		const exact = `Kata subagents create and comment under their own teammate. Call ${tool} again exactly like this: ${JSON.stringify(input)}`;
 		return runChanged(next, { ...e, teammate }, exact, record !== undefined && session.autoMode.has(record.id));
 	}
+	const indirect = kataThroughVariable(e.command);
+	if (indirect) return { deny: `Write each kata call out in full, starting with kata: a variable that holds the command ($${indirect}) is not a kata call the plugin or a \`Bash(kata *)\` allow rule can recognise. Run Kata as: ${record?.binding ? "the command your Kata assignment gives" : "kata"} <command>.` };
 	let routed: string;
 	try {
 		routed = await shellRoute(rt, session, e.command, teammate, record?.binding);

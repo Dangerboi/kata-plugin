@@ -290,6 +290,22 @@ test("a subagent's kata commands run under its teammate; --as is refused; a comm
 	expect((await h.fire("tool.call", { tool: "Bash", tool_use_id: "t", command: `kata show ${ref}` })).command).toBe(`kata show ${ref}`);
 });
 
+// Claude Code's allow rule `Bash(kata *)` does not match `K="kata ..."; $K comment ...`, so the engine denied it with a bare "permission denied" and the subagent gave up.
+test("a subagent's kata call through a variable is refused with the way to write it, and a plain call is untouched", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-var");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	for (const command of [
+		`K="kata --workspace /w --project p --teammate ${teammate}"; $K comment ${ref} --body-stdin <<'EOF'\nx\nEOF`,
+		`cd /w && K='kata --teammate ${teammate}'\n$K close ${ref} --done`
+	]) {
+		const refused = await h.agentCall("agent-var", "Bash", { command });
+		expect(refused.deny).toContain("Write each kata call out in full");
+	}
+	expect((await h.agentCall("agent-var", "Bash", { command: `K=value; echo $K` })).deny).toBeUndefined();
+	expect((await h.agentCall("agent-var", "Bash", { command: `kata comment ${ref} --body 'x'` })).deny).toBeUndefined();
+});
+
 test("under auto mode the engine refuses a changed call: the subagent is told the exact command to run, and the repeat passes", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", permissionMode: "auto" }, "agent-auto");
