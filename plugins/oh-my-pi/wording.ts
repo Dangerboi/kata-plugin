@@ -130,6 +130,7 @@ export type TodoNotice =
 	// A parent the plugin did not make. `claim`: whether the host's agent is told to claim it (`feedsClaims`).
 	| { kind: "parent-unowned"; ref: string; claim: boolean }
 	| { kind: "parent-open"; ref: string }
+	| { kind: "lookalike"; refs: string[] }
 	// `itemRef`: the qualified ref a list item can name, when the claimed id is known well enough to qualify it.
 	| { kind: "claim"; ref: string; itemRef?: string; parent?: string; auto: boolean; why: ClaimWhy; reason?: string };
 
@@ -153,6 +154,7 @@ export function todoNoticeLine(n: TodoNotice): string {
 		case "claim": return claimLine(n);
 		case "parent-unowned": return `Kata: parent ${n.ref} has no owner, and the plugin claims only the issues it makes${n.claim ? `: run \`kata claim ${n.ref}\` to own it` : ""}.`;
 		case "parent-open": return `Kata: the plan has no open task left. Parent ${n.ref} is not the plugin's, so it stays open: close it yourself once its own work is done and verified.`;
+		case "lookalike": return `Kata: similar open issue${n.refs.length === 1 ? "" : "s"} ${n.refs.join(", ")}; name it as a ticket item if it is the same work.`;
 	}
 	const named = `${n.ref} ("${n.content.replace(/\s+/g, " ").trim()}")`, reopen = `kata reopen ${n.ref}`;
 	switch (n.kind) {

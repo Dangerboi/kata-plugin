@@ -245,14 +245,14 @@ async function withDefaultPriority(fn: () => Promise<void>): Promise<void> {
   try { await fn(); } finally { writeFileSync(config, ""); }
 }
 
-test("plan tasks and automatic parents take no default priority", () => withDefaultPriority(async () => {
+test("plan tasks inherit the configured default while automatic parents stay unprioritized", () => withDefaultPriority(async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Fresh priority child"]);
-  // Kata leaves `priority` out of the issue when it has none.
+	// Automatic parents keep the explicit `none` priority used for session records.
   expect((await show(parent)).issue.priority).toBeUndefined();
   const child = (await show(parent)).children.find((c: any) => c.title === "Fresh priority child");
-  expect((await show(`v2test#${child.short_id}`)).issue.priority).toBeUndefined();
-  // The same config gives an issue made by plain `kata create` its default, so the two checks above mean the plugin passes no priority.
+	expect((await show(`v2test#${child.short_id}`)).issue.priority).toBe(2);
+	// A plain issue and a plan task now use the same configured default.
   expect((await show(`v2test#${await issue("Plain created")}`)).issue.priority).toBe(2);
 }));
 

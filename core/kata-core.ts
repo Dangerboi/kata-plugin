@@ -403,11 +403,13 @@ type SessionState = {
 	toldClaims: Set<string>;
 	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
 	planned: boolean;
+	// Effective default priority observed for plan tasks during this session.
+	planPriority?: number | null;
 };
 const newSessionState = (workspace: string): SessionState => ({
 	bound: false, planRead: false, plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), scope: "unknown", outage: "", notices: new Set(),
 	claimed: new Set(), learned: new Set(), learnedProjects: new Set(), ownSessions: [], tidied: new Set(), native: nativeMemory(undefined),
-	todoNotices: [], toldWaiting: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), planned: false,
+	todoNotices: [], toldWaiting: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), planned: false, planPriority: undefined,
 });
 
 // `newSession` runs after the host's `switched`, when a bind makes a different session the core's.
@@ -901,7 +903,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			await ensureParent(job, { list: phases }, ctx);
 			if (state.plan.local) { restartPlan(withNamed(local), true); return; }
 			const cwd = state.plan.workspace;
-			for (const t of local) await create(job, t.phase, t.content, cwd);
+			const planRefs = new Set<string>();
+			for (const t of local) await create(job, t.phase, t.content, cwd, planRefs);
 			await load(job, cwd);
 			for (const t of local) {
 				const task = state.plan.tasks.find(x => itemKey(x) === itemKey(t));
@@ -920,6 +923,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					else await transition(job, task, "blocked", { reason }, cwd).catch(debug);
 				}
 			}
+			await syncOrderLinks(job, cwd).catch(debug);
 			await advance(job, cwd).catch(debug);
 		} catch (error) {
 			// Whatever Kata took stays; the unreplayed plan is retried (creates are idempotent).
@@ -1121,16 +1125,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	type CreateOutput = { issue?: KataIssue; event?: { project_name?: string } | null; original_event?: { project_name?: string } };
 
 	// Creates an issue under a key only this plugin uses, so a replay returns the issue the first create made. Kata
-	// fingerprints the whole first create: `--priority none` keeps a changed [create].default_priority out of it, but a plan
-	// task's session mark and the teammate of a parent a pi child made are in it, so a replay by another session (an item
-	// appended again after a drop) or by the lead (the parent its child made) is refused with `idempotency_mismatch`. The
+	// fingerprints the whole first create, including the effective default priority, so a replay after that default changes
+	// is refused with `idempotency_mismatch` and adopted below. A plan task's session mark and the teammate of a parent a
+	// pi child made are in the fingerprint too, so a replay by another session (an item appended again after a drop) or by
+	// the lead (the parent its child made) is refused with the same mismatch. The
 	// issue that names is still this key's, so it is adopted as it is now. A deleted issue comes back as `deleted`: Kata
 	// refuses its key with `idempotency_deleted`, or with `idempotency_mismatch` naming an issue `show` no longer finds.
-	// `--force-new`: keyed issues are deliberate, e.g. sibling tasks that read alike ("write x" / "verify x"), so skip
-	// Kata's look-alike soft-block.
-	async function keyedCreate(job: Job, key: string, args: string[], cwd: string): Promise<Created | { deleted: string; error: unknown }> {
+	// `forceNew` is reserved for deliberate siblings and recovery records. Plan tasks try Kata's look-alike check first so
+	// an existing issue is visible to the lead, then retry with this flag after recording any match outside the plan.
+	async function keyedCreate(job: Job, key: string, args: string[], cwd: string, forceNew = true, priority = "none"): Promise<Created | { deleted: string; error: unknown }> {
 		let out: CreateOutput;
-		try { out = JSON.parse(await kata.run(job, ["create", "--idempotency-key", key, "--priority", "none", "--force-new", ...args], cwd)); }
+		try { out = JSON.parse(await kata.run(job, ["create", "--idempotency-key", key, ...(priority ? ["--priority", priority] : []), ...(forceNew ? ["--force-new"] : []), ...args], cwd)); }
 		catch (error) {
 			const { uid, qualified_id: qualified } = (error as KataError).info?.data ?? {};
 			if (typeof uid !== "string") throw error;
@@ -1151,19 +1156,72 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return owned(job, ref, cwd, { mayClaim, revision: nextRevision(closed), who: { takeover: true } });
 	}
 
-	async function create(job: Job, phase: string, content: string, cwd: string): Promise<void> {
-		const created = await keyedCreate(job, `${namespace}-kata:${digest(state.plan.parent!, phase, content)}`, [
-			"--parent", state.plan.parent!, "--project", projectOf(state.plan.parent!), "--body", `Todo task in phase "${phase}".`,
+	async function create(job: Job, phase: string, content: string, cwd: string, planRefs = new Set(state.plan.tasks.map(task => task.ref))): Promise<void> {
+		const key = `${namespace}-kata:${digest(state.plan.parent!, phase, content)}`;
+		const owner = await actor(job, cwd, state.plan.parent);
+		const args = [
+			"--parent", state.plan.parent!, "--project", projectOf(state.plan.parent!), "--owner", owner,
+			"--body", `Todo task in phase "${phase}".`,
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
 			...(state.plan.label ? ["--label", state.plan.label] : []), "--", content,
-		], cwd);
+		];
+		const priority = state.planPriority === undefined ? "" : state.planPriority === null ? "none" : String(state.planPriority);
+		let created: Created | { deleted: string; error: unknown };
+		try {
+			created = await keyedCreate(job, key, args, cwd, false, priority);
+		} catch (error) {
+			if (!isKataCode(error, "duplicate_candidates")) throw error;
+			const candidates = (error as KataError).info.data?.candidates;
+			const refs = Array.isArray(candidates)
+				? candidates.map(candidate => {
+					if (typeof candidate !== "object" || !candidate) return undefined;
+					const value = candidate as { qualified_id?: unknown; short_id?: unknown };
+					if (typeof value.qualified_id === "string") return value.qualified_id;
+					return typeof value.short_id === "string" ? qualify(value.short_id, projectOf(state.plan.parent!)) : undefined;
+				}).filter((ref): ref is string => !!ref)
+				: [];
+			const outside = refs.filter(ref => ![...planRefs].some(existing => sameRef(existing, ref)));
+			if (outside.length) state.todoNotices.push({ kind: "lookalike", refs: [...new Set(outside)] });
+			created = await keyedCreate(job, key, args, cwd, true, priority);
+		}
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
+		if (state.planPriority === undefined && Object.hasOwn(issue, "priority")) state.planPriority = issue.priority ?? null;
+		planRefs.add(ref);
 		// Replays may restore removed work, but never another writer's task.
 		if (issue.status === "closed" || issue.metadata?.[META.removed] === true) {
 			let decision = await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: issue.revision });
 			if (decision.status === "closed") decision = await work(job, ref, META.status, "pending", cwd, await reopen(job, ref, cwd, decision, "check"));
 			await work(job, ref, META.removed, undefined, cwd, decision);
+		}
+	}
+
+	function linkRef(peer: { qualified_id?: string; short_id?: string }, parent: string): string | undefined {
+		return peer.qualified_id || (peer.short_id ? qualify(peer.short_id, projectOf(parent)) : undefined);
+	}
+
+	// Keep Kata's readiness graph aligned with the todo phases. Only links to this plan's children are managed, so an
+	// explicit dependency a user added remains intact. A task in the first phase has no managed blockers.
+	async function syncOrderLinks(job: Job, cwd: string): Promise<void> {
+		if (state.plan.local || !state.plan.parent) return;
+		const shown = await showParent(job, state.plan.parent, cwd);
+		const tasks = planTasks(shown.children ?? [], state.plan.parent);
+		const phases = phasesOf(tasks);
+		const planRefs = new Set(tasks.map(task => task.ref));
+		for (const phaseIndex of phases.keys()) {
+			const phase = phases[phaseIndex];
+			const previous = phaseIndex === 0 ? [] : phases[phaseIndex - 1].tasks.filter(task => OPEN.has(task.status));
+			const desired = previous.map(task => task.ref);
+			for (const task of phase.tasks) {
+				const child = (shown.children ?? []).find(issue => qualifiedRef(issue, state.plan.parent!) === task.ref);
+				if (!child) continue;
+				const current = (shown.links ?? []).filter(link => link.type === "blocks" && link.to?.uid === child.uid)
+					.map(link => linkRef(link.from ?? {}, state.plan.parent!)).filter((ref): ref is string => !!ref);
+				const add = desired.filter(ref => !current.some(existing => sameRef(existing, ref)));
+				const remove = current.filter(ref => planRefs.has(ref) && !desired.some(wanted => sameRef(wanted, ref)));
+				if (!add.length && !remove.length) continue;
+				await kata.run(job, ["edit", task.ref, ...add.flatMap(ref => ["--blocked-by", ref]), ...remove.flatMap(ref => ["--remove-blocked-by", ref])], cwd);
+			}
 		}
 	}
 
@@ -1708,14 +1766,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (!wanted.has(itemKey(task))) await remove(job, task, { message: "replaced by a new todo plan" }, cwd);
 			}
 			const have = new Set(state.plan.tasks.map(itemKey));
+			const planRefs = new Set(state.plan.tasks.map(task => task.ref));
 			for (const d of desired) if (!have.has(itemKey(d))) {
 				const ticket = resolved.get(itemKey(d));
 				if (ticket) addNamed(d.phase, d.content, ticket);
 				else if (state.plan.local) state.plan.tasks.push(localTask(d.phase, d.content));
-				else await create(job, d.phase, d.content, state.plan.workspace);
+				else await create(job, d.phase, d.content, state.plan.workspace, planRefs);
 				have.add(itemKey(d));
 			}
 			await load(job, cwd);
+			await syncOrderLinks(job, cwd);
 			await advance(job, cwd);
 			return render(state.plan, wording, delegation);
 		}
@@ -1750,6 +1810,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					}
 				}
 				if (creates) await reopenForChild(job);
+				const planRefs = new Set(state.plan.tasks.map(task => task.ref));
 				for (const content of items) {
 					const key = itemKey({ phase, content }), ticket = resolved.get(key);
 					if (!ticket && itemTicket(content)) continue;
@@ -1761,7 +1822,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						if (existing.length > 1) throw new Error(`Ambiguous local task "${content}"; no task was appended.`);
 						if (!existing.length) state.plan.tasks.push(localTask(phase, content));
 					} else {
-						await create(job, phase, content, cwd);
+						await create(job, phase, content, cwd, planRefs);
 						for (const task of state.plan.tasks.filter(t => itemKey(t) === key)) settlement.cancelRemoval(task.ref);
 					}
 				}
@@ -1806,6 +1867,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				throw new Error(`Unknown op ${unknown}.`);
 			}
 		}
+		await syncOrderLinks(job, cwd);
 		await advance(job, cwd);
 		await drain(job);
 		return render(state.plan, wording, delegation);
@@ -1884,6 +1946,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const planText = await apply(job, params, ctx);
 				// A view is also what a host reads the plan with, so a view and a /todo command neither say the parent's lines nor use them up.
 				const notices = params.op === "view" || command ? [] : await namedParentNotices(job, ctx);
+				if (params.op !== "view") notices.push(...state.todoNotices.splice(0));
 				return withNotice(deletionNotice(params.op === "init"), [planText, ...notices.map(todoNoticeLine)].join("\n"));
 			} catch (err) {
 				// A failed initial binding has no authoritative plan to render yet; a deleted parent's notice is one.
@@ -2267,7 +2330,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, auto: !!state.plan.auto, why: claimWhy(note), reason: note.reason });
 		}
 		for (const d of dropped) {
-			if (notices.some(n => n.ref === d.ref)) continue;
+			if (notices.some(n => n.kind !== "lookalike" && n.ref === d.ref)) continue;
 			if (!applied) notices.push({ kind: "closing", ...d });
 			// A pass that failed before any step ran left the task unmirrored, with nothing said.
 			else if (!state.plan.local && nativeOpen(state.native.prev.get(d.content))) { state.toldWaiting.add(d.ref); notices.push({ kind: "waiting", ...d }); }

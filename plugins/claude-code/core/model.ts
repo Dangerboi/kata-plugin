@@ -40,9 +40,11 @@ export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"
 // `qualified_id` is printed on children, not on the shown issue itself. Labels are strings (Kata 0.21); the object form is older output.
 export type KataIssue = {
 	uid: string; short_id: string; qualified_id?: string; project_id: number; title: string;
-	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
+	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string; priority?: number | null;
 	revision: number; owner?: string; assignment_expires_on?: string | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
 };
+export type KataLinkPeer = { uid?: string; short_id?: string; qualified_id?: string };
+export type KataLink = { type: string; from?: KataLinkPeer; to?: KataLinkPeer };
 // The teammate an issue carries in its metadata: a string, "" when it has none or holds anything else. Self-contained: a detached end's script embeds its source.
 export function teammateOf(issue: { metadata?: Record<string, unknown> }): string {
 	const teammate = issue.metadata?.teammate;
@@ -67,7 +69,7 @@ export const nextRevision = (read: Pick<KataIssue, "revision">) => read.revision
 export const ownWriteLanded = (after: KataIssue, owner: string, read: KataIssue) => after.owner === owner && after.revision === nextRevision(read);
 
 type KataComment = { body: string; teammate?: string };
-export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: KataComment[] };
+export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: KataComment[]; links?: KataLink[] };
 
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
