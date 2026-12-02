@@ -62,8 +62,10 @@ export const LIMITS = {
 	kataCallMs: 120_000,
 	versionProbeMs: 3000,
 	projectCreateMs: 20_000,
-	// How long a throttled task close waits before it is tried again; a close that failed for another reason waits the same.
+	// How long a throttled close waits before it is tried again (a close that failed for another reason waits the same), doubled after
+	// each refusal up to retryMaxMs.
 	retryMs: 60_000,
+	retryMaxMs: 15 * 60_000,
 	// The live inbox's stream restart backoff, from the first to the longest wait, and how long a stream must stay up to count as healthy.
 	streamBackoffMinMs: 1000,
 	streamBackoffMaxMs: 30_000,
