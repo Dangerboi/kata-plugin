@@ -215,7 +215,7 @@ test("a child that never runs a tool leaves no issue and restores its plan task"
   expect(task.metadata.teammate).toBeUndefined();
   expect(task.metadata["todo.status"]).toBe("pending");
   expect(task.metadata["work.attention"]).toBeUndefined();
-  expect((await show(`pitest#${task.short_id}`)).labels ?? []).toEqual(["kata-plan"]);
+  expect(((await show(`pitest#${task.short_id}`)).labels ?? []).map((l: { label: string }) => l.label)).toEqual(["kata-plan"]);
   leaveChild();
 });
 

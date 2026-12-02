@@ -7,7 +7,7 @@ import { replyFactsLines, verdictText } from "../core/inbox";
 const LEAD = "lead-mate";
 const uid = (n: number) => `01M8VF5GSHGYQC4AABXF3R${String(n).padStart(4, "0")}`;
 function replyEvent(id: number, target: number, o: { kind?: string; teammate?: string; actor?: string; body?: string; issue?: string } = {}) {
-	return { event_id: id, type: "issue.commented", project_name: "proj", issue_short_id: "vrfy", related_issue_short_id: o.issue ?? `t${String(target).padStart(3, "0")}x`, actor: o.actor ?? "lead",
+	return { event_id: id, type: "issue.commented", project_name: "proj", issue_short_id: "vrfy", related_issue_short_id: o.issue ?? `t${String(target).padStart(3, "0")}x`, actor: o.actor ?? "lead-actor",
 		payload: { reply_to_uid: uid(target), reply_kind: o.kind ?? "refute", comment_uid: uid(id), teammate: o.teammate ?? "verifier", body: o.body ?? "no" } };
 }
 function harness(o: { events?: any[]; authors?: Record<string, string>; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number } = {}) {
@@ -27,9 +27,9 @@ function harness(o: { events?: any[]; authors?: Record<string, string>; delegate
 			shows.push(ref);
 			if (o.showFails?.()) throw new Error("show failed");
 			const teammate = o.authors?.[ref.slice(0, 4)];
-			return JSON.stringify({ comments: teammate ? [{ uid: uid(Number(ref.slice(1, 4))), author: "lead", teammate }] : [] });
+			return JSON.stringify({ comments: teammate ? [{ uid: uid(Number(ref.slice(1, 4))), author: "lead-actor", teammate }] : [] });
 		},
-		actor: async () => "lead", finding: found => o.findings?.[found], delegates: () => new Map(o.delegates ?? [["builder", "Builder"]]), leadTeammate: () => LEAD,
+		actor: async () => "lead-actor", finding: found => o.findings?.[found], delegates: () => new Map(o.delegates ?? [["builder", "Builder"]]), leadTeammate: () => LEAD,
 		deliver: (verdict, live) => delivered.push({ verdict, live }), debug: e => debugged.push(e),
 	};
 	return { v: createVerdicts(deps), delivered, shows, reads, debugged, cursor: () => cursor, tick: (ms: number) => { clock += ms; } };
