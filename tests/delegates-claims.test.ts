@@ -5,7 +5,7 @@ import { delegatesFixture } from "./delegates-fixture";
 // Delegate claims: expired and swept claims, unassigns by a person, owner changes during a rollback, and the lead's TTL.
 const { kata, show, sweptClaim, labels, fault, lead, LEAD, refOf, resume, savedDelegates, withSnapshot } = delegatesFixture();
 
-const DELEGATE_KEYS = ["omp.subagent_id", "omp.session_id", "omp.status", "omp.parent_agent_id"];
+const DELEGATE_KEYS = ["omp.subagent_id", "omp.session_id", "omp.delegate_session_id", "omp.status", "omp.parent_agent_id"];
 const expectNoDelegateKeys = (metadata: Record<string, unknown>) => { for (const key of DELEGATE_KEYS) expect(metadata[key]).toBeUndefined(); };
 const sameDeadline = (a: number, b: number) => Math.abs(a - b) < 10_000;
 

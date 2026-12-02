@@ -27,7 +27,7 @@ const OMP_MINIMUM = "19.3.0";
 const PLUGIN_VERSION = "4.1.1";
 const labelSession = (agent: string, id: string | undefined, ref: string, cwd: string) => {
 	if (!id || !shouldLabel(name => process.env[name])) return;
-	spawnDetached("agentsview", labelArgs(archiveIdFor(agent, id), `kata=${ref}`), { cwd });
+	spawnDetached("agentsview", labelArgs(archiveIdFor(agent, id), `kata=${ref}`), { cwd: cwd || process.cwd() });
 };
 const ompOlder = (version: string): boolean => {
 	const found = (text: string) => /^\D*(\d+)\.(\d+)\.(\d+)/.exec(text)?.slice(1).map(Number);

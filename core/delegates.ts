@@ -318,11 +318,11 @@ export const ownComment = (c: { teammate?: string; body?: string }, teammate: st
 
 export function createDelegates(env: DelegatesEnv): Delegates {
 	const ns = env.namespace;
-	const keys = delegateKeys(ns), keySubagent = keys.subagent, keySession = sessionParentKeys(ns).session;
+	const keys = delegateKeys(ns), keySubagent = keys.subagent, keySession = sessionParentKeys(ns).session, keyDelegateSession = keys.delegateSession;
 	const host = env.host;
 	// The metadata an assignment writes on its issue, in write order, with each value. `capture` and `rollback` read the same list.
 	const MARKS: (readonly [string, (r: DelegateRecord) => string])[] = [
-		[keySubagent, r => r.id], [keySession, r => r.leadSessionId],
+		[keySubagent, r => r.id], [keySession, r => r.leadSessionId], [keyDelegateSession, r => r.sessionId],
 		...(host.parentAgent ? [[host.parentAgent, (r: DelegateRecord) => r.parentAgentId || "main"] as const] : []),
 		...(host.status ? [[host.status, () => "running"] as const] : []),
 		[META.status, () => "in_progress"],

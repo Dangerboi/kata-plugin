@@ -15,7 +15,7 @@ test("a started delegate matching a plan task is assigned it: claim, teammate, d
   await a.delegates.apply(a.started("alpha", "Build the alpha widget"), NO_JOB);
   const meta = (await show(qref(task))).issue;
   expect(meta.owner).toBe("lead-actor");
-  expect(meta.metadata).toMatchObject({ teammate: "mate-alpha", "omp.subagent_id": "alpha", "omp.session_id": a.id, "omp.parent_agent_id": "main", "omp.status": "running", "todo.status": "in_progress", "work.attention": "ok" });
+  expect(meta.metadata).toMatchObject({ teammate: "mate-alpha", "omp.subagent_id": "alpha", "omp.session_id": a.id, "omp.delegate_session_id": "alpha", "omp.parent_agent_id": "main", "omp.status": "running", "todo.status": "in_progress", "work.attention": "ok" });
   const assignment = await delegate.assignment();
   expect(assignment).toContain(qref(task));
   expect(assignment).toContain("mate-alpha");

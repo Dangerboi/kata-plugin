@@ -20,9 +20,9 @@ const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
 // pi also reads omp's names for the executable and the debug file; KATA_PI_LIVE_INBOX has no omp fallback.
 const ENV = { executable: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], debug: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], liveInbox: "KATA_PI_LIVE_INBOX" } as const;
 const firstSet = (names: readonly string[]) => names.map(name => process.env[name]).find(Boolean);
-const labelSession = (agent: string, id: string | undefined, ref: string, cwd: string) => {
+	const labelSession = (agent: string, id: string | undefined, ref: string, cwd: string) => {
 	if (!id || !shouldLabel(name => process.env[name])) return;
-	spawnDetached("agentsview", labelArgs(archiveIdFor(agent, id), `kata=${ref}`), { cwd });
+	spawnDetached("agentsview", labelArgs(archiveIdFor(agent, id), `kata=${ref}`), { cwd: cwd || process.cwd() });
 };
 
 // Match the native adapter's capability/scope selection, including a project

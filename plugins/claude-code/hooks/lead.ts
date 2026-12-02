@@ -32,7 +32,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 	const platform = platformOf($, env, state);
 	const labelSession = (id: string | undefined, ref: string, cwd: string) => {
 		if (!id || !shouldLabel(name => env.get(name))) return;
-		void $.process.run(["agentsview", ...labelArgs(archiveIdFor(NAMESPACE, id), `kata=${ref}`)], { cwd }).catch(rt.debug);
+		void $.process.run(["agentsview", ...labelArgs(archiveIdFor(NAMESPACE, id), `kata=${ref}`)], { cwd: cwd || "." }).catch(rt.debug);
 	};
 	const exec = execOf($, env, () => rt.latest);
 	// The core only calls back into `rt` once an event runs, after this literal is built.

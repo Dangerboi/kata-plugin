@@ -64,3 +64,7 @@ kata events --project <project> --limit 100 --json \
 ```
 
 A recorded close shows `{"agent": "omp", "session_id": "<id>"}`, plus a `url` ending in `/sessions/omp/<id>` when `agentsview_url` is set.
+
+## Find work by session
+
+The plugins also label sessions in AgentsView as `kata=<project>#<short_id>` when they bind, claim, or assign work. Labels are best effort and can be disabled with `KATA_AGENTSVIEW_LABELS=0` (or `KATA_AGENTSVIEW=0`). A delegated issue records both the lead's `<namespace>.session_id` and the delegate's `<namespace>.delegate_session_id`, so `kata list --meta <namespace>.delegate_session_id=<session-id>` finds the delegate's issue. Use AgentsView's session list filter for `kata=<project>#<short_id>` to go from a session to every issue it worked.

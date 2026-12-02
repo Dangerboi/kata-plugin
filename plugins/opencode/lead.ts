@@ -132,7 +132,7 @@ export function createLead(deps: LeadDeps): Lead {
 		delegateStore: delegates,
 		labelSession: (ctx, ref) => {
 			const sessionId = sessionIdOf(ctx);
-			if (sessionId && shouldLabel(name => process.env[name])) spawnDetached("agentsview", labelArgs(archiveIdFor(NAMESPACE, sessionId), `kata=${ref}`), { cwd: ctx?.cwd ?? directory });
+			if (sessionId && shouldLabel(name => process.env[name])) spawnDetached("agentsview", labelArgs(archiveIdFor(NAMESPACE, sessionId), `kata=${ref}`), { cwd: ctx?.cwd || directory || process.cwd() });
 		},
 	}, {
 		namespace: NAMESPACE,

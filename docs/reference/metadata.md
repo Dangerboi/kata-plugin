@@ -8,6 +8,7 @@ These keys describe observed execution and plan state. `work.*` belongs to the c
 | `omp.session_id`, `pi.session_id`, `opencode.session_id`, `claude.session_id` | Session identity for recovery and idempotency. On a delegated issue it holds the lead session, not the delegate's. |
 | `omp.workspace`, `pi.workspace`, `opencode.workspace`, `claude.workspace` | Pinned original workspace. |
 | `pi.subagent_id`, `opencode.subagent_id`, `claude.subagent_id` | Child session identity and task reservation. |
+| `omp.delegate_session_id`, `pi.delegate_session_id`, `opencode.delegate_session_id`, `claude.delegate_session_id` | Delegate's own session identity, so issue lookups can find work performed by that delegate. |
 | `omp.subagent_id`, `omp.parent_agent_id`, `omp.status` | OMP delegation identity and outcome. |
 | `teammate` | The teammate that holds the issue, written on every claim and every delegate assignment. With the actor it is the ownership rule: another teammate's issue is refused, and a delegate's is handed back to the lead's teammate. |
 | `omp.mission`, `pi.mission`, `opencode.mission`, `claude.mission` | The string `"true"` on a legacy mission issue: a closed issue an earlier version made to record an untracked delegate's run. The plugin reads it (the automatic parent's audit takes no evidence from it) and no longer writes it; new runs are comments on the plan parent. Such an issue also carries `<namespace>.mission_subagent_id` and, when the host said, `<namespace>.mission_agent`. |
