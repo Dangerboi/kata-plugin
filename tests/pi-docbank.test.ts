@@ -222,3 +222,57 @@ test("docbank evidence on a drop is ignored", async () => {
   expect(dropped.isError, dropped.content[0].text).toBeUndefined();
   expect(link.links).toEqual([]);
 });
+
+test("Kata unreachable during the link fails the done with nothing saved; once it answers, the same done links and closes", async () => {
+  const link = docbankLink({ kata });
+  let offline = false;
+  const app = await started({ before: (args: string[]) => offline && args[0] === "docbank" ? down() : link.before(args) });
+  const parent = await app.init(["Link during an outage"]);
+  const child = await childOf(parent, "Link during an outage");
+  offline = true;
+  const failed = await app.call({ op: "done", task: "Link during an outage", message, evidence: ["docbank:/r.pdf"] });
+  expect(failed.isError).toBe(true);
+  expect(closeCalls(app, child)).toEqual([]);
+  expect((await show(child.short_id)).issue.status).toBe("open");
+  expect((await commentsOf(child.short_id)).some(c => c.includes("Done:"))).toBe(false);
+  offline = false;
+  const done = await app.call({ op: "done", task: "Link during an outage", message, evidence: ["docbank:/r.pdf"] });
+  expect(done.isError, done.content[0].text).toBeUndefined();
+  expect((await show(child.short_id)).issue.status).toBe("closed");
+  expect((await cited(child)).some(e => e.attachment_id === attachmentIdOf("/r.pdf"))).toBe(true);
+});
+
+test("a no-change audit beside docbank evidence links the file and sends the audit close with the attachment; Kata refuses that mix, the task stays open and the reply names the attachment", async () => {
+  const link = docbankLink({ kata });
+  const app = await started({ before: link.before });
+  const parent = await app.init(["Audit with a file"]);
+  const child = await childOf(parent, "Audit with a file");
+  const done = await app.call({ op: "done", task: "Audit with a file", message, evidence: ["no-change-audit:the config already had the value", "docbank:/audit.pdf"] });
+  expect(done.isError).toBe(true);
+  expect(link.links.map(l => l[4])).toEqual(["/audit.pdf"]);
+  const [close] = closeCalls(app, child);
+  expect(close).toContain("--audit-no-change");
+  expect(close).toContain(`attachment:${attachmentIdOf("/audit.pdf")}`);
+  expect(done.content[0].text).toContain("not allowed for reason=audit-no-change");
+  expect(done.content[0].text).toContain(`attachment:${attachmentIdOf("/audit.pdf")}`);
+  expect((await show(child.short_id)).issue.status).toBe("open");
+});
+
+test("the same docbank file cited for two tasks is linked once to each task's issue; a failing second link leaves the first task closed", async () => {
+  let links = 0;
+  const link = docbankLink({ kata });
+  const app = await started({ before: (args: string[]) => {
+    const answer = link.before(args);
+    if (args[0] !== "docbank") return answer;
+    return ++links === 2 ? { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "internal", code: "docbank_unavailable", message: "Docbank did not answer", exit_code: 1 } }) + "\n" } : answer;
+  } });
+  const parent = await app.init(["First report", "Second report"]);
+  const [first, second] = [await childOf(parent, "First report"), await childOf(parent, "Second report")];
+  expect((await app.call({ op: "done", task: "First report", message, evidence: ["docbank:/shared.pdf"] })).isError).toBeUndefined();
+  const refused = await app.call({ op: "done", task: "Second report", message, evidence: ["docbank:/shared.pdf"] });
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("docbank_unavailable");
+  expect(link.links.map(l => l[3].split("#").pop())).toEqual([first.short_id, second.short_id]);
+  expect((await show(first.short_id)).issue.status).toBe("closed");
+  expect((await show(second.short_id)).issue.status).toBe("open");
+});

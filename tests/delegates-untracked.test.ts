@@ -364,6 +364,18 @@ test("an item a live delegate holds is never the match", async () => {
   expect(lines[0]).toEndWith(`named no plan item or ticket. ${GENERIC}`);
 });
 
+test("an item another session started is never the match", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma widget docs page", "Lead step", "Lead step two"]);
+  const ref = await refOf(parent, "Build the sigma widget docs page");
+  await kata(["meta", "set", ref, "todo.status", JSON.stringify("in_progress"), "--json-value", "--json"]);
+  await kata(["meta", "set", ref, "todo.session", JSON.stringify("another-lead-session"), "--json-value", "--json"]);
+  await a.view();
+  await runs(a, "other", "Write sigma widget docs page text");
+  const lines = await untrackedLines(a, "Lead step");
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toEndWith(`named no plan item or ticket. ${GENERIC}`);
+});
+
 test("an item closed before the line is built is not named", async () => {
   const a = lead(); const parent = await a.plan(["Build the sigma widget docs page", "Lead step", "Lead step two"]);
   const ref = await refOf(parent, "Build the sigma widget docs page");

@@ -1271,3 +1271,20 @@ test("a pass with an outage behind a landed start and an outage of another step 
   expect(shown()).toHaveLength(2);
   unreachable = false;
 });
+
+test("omp records nothing the shell ran and advertises no docbank form: a done refused for an open child lists no run, and the lead's own close reaches Kata as written", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  const child = await childRef(parent, "Write parser");
+  await app.event("tool_result", { toolName: "bash", input: { command: "bun test" }, isError: false, details: { exitCode: 0 } });
+  const refused = await app.call({ op: "done", task: "Write parser" });
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).not.toContain("seen since");
+  expect(refused.content[0].text).not.toContain("docbank");
+  const short = "Fixed the parser and ran the tests";
+  await app.close("Write parser", { message: `${short} again, end to end.`, evidence: ["test:bun test"] });
+  expect((await app.call({ op: "done", task: "Write parser" })).isError).toBeUndefined();
+  const closes = await closesOf(child);
+  expect(closes).toHaveLength(1);
+  expect(closes[0].payload.message).toBe(`${short} again, end to end.`);
+});

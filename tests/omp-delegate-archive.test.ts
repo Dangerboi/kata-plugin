@@ -5,7 +5,7 @@ import { ompHost } from "./omp-host";
 
 // An omp delegate's issue carries the id its session has in AgentsView: the id in its session file's header, once that is readable.
 const store = realKata({ prefix: "omp-delegate-archive", author: "v2-builder", project: "omparchive", adopt: true });
-const { scratch, cwd, run, show } = store;
+const { scratch, cwd, run, show, binary, env } = store;
 const kataRun = (args: string[], opts: Parameters<NonNullable<Parameters<typeof ompHost>[0]["run"]>>[1]) => run(args, opts.cwd, opts.timeout, opts.env);
 const apps: ReturnType<typeof ompHost>[] = [];
 afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); });
@@ -69,3 +69,21 @@ test("an omp lead's session carries its plan parent and a delegate's session its
   await child.event("tool_call", { toolName: "read", input: { path: "README.md" } });
   await eventually(async () => av.labels.slice(1), [`omp:delegate-header-3 kata=omparchive#${task.short_id}`]);
 });
+
+test("a delegate on a worker thread has its archive id written by the lead's core: the worker reads nothing of Kata", async () => {
+  const sessionFile = `${scratch}/header-worker-${unique()}.jsonl`, id = `worker-${unique()}`;
+  header(sessionFile, "delegate-header-worker");
+  const app = ompHost({ cwd, sid: `archive-${unique()}`, snapshot: () => ({ running: [], recent: [] }), run: kataRun });
+  apps.push(app);
+  await app.event("session_start");
+  const parent = await app.init(["Implement the worker widget", "Lead step"]);
+  await app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile, description: "Implement the worker widget" });
+  await app.call({ op: "view" });
+  const worker = new Worker(new URL("./omp-worker-delegate.ts", import.meta.url), { workerData: { binary, env, cwd, sessionFile, id, parentId: app.ctx.agent.id } } as any);
+  try {
+    await new Promise<unknown>((resolve, reject) => { worker.addEventListener("message", resolve, { once: true }); worker.addEventListener("error", reject, { once: true }); });
+    const task = async () => (await show(parent)).children.find((c: any) => c.title === "Implement the worker widget");
+    await eventually(async () => (await task())?.metadata?.["omp.delegate_session_id"], "omp:delegate-header-worker");
+    expect((await task()).metadata["omp.session_id"]).toBe(app.sid);
+  } finally { await worker.terminate(); }
+}, 20_000);

@@ -500,6 +500,26 @@ test("a read that fails after the report was posted still settles the delegate, 
   expect(findingLines(await todoText(a, "Lead step"))).toEqual([]);
 });
 
+// A read after the report's post that Kata cut short, or that lacks the posted comment, gives no handle: the settle completes, nothing is named or saved.
+for (const [what, change] of [
+  ["comments_truncated", (shown: any) => ({ ...shown, comments_truncated: true })],
+  ["a comment list without the posted one", (shown: any) => ({ ...shown, comments: [] })],
+] as const) test(`a read with ${what} after the report's post names nothing and saves no finding`, async () => {
+  const a = await withParent([`Build the fd1 ${what.length} widget`]);
+  const title = `Build the fd1 ${what.length} widget`, ref = await refOf(a.parent, title), name = `fd1${what.length}`;
+  let posted = false;
+  fault.rewrite = (args, out) => {
+    if (args[0] === "comment") posted = true;
+    if (!posted || args[0] !== "show" || args[1] !== ref || out.code) return out;
+    return { ...out, stdout: JSON.stringify(change(JSON.parse(out.stdout))) };
+  };
+  await runs(a, name, title, { report: "Built it." });
+  fault.rewrite = undefined;
+  expect(await reportsBy(ref, `mate-${name}`)).toHaveLength(1);
+  expect(savedDelegates(a.entries)[0].finding).toBeUndefined();
+  expect(findingLines(await todoText(a, "Lead step"))).toEqual([]);
+});
+
 test("a delegate that left no comment and no report is not named", async () => {
   const a = await withParent(["Build the fb3 widget"]);
   const ref = await refOf(a.parent, "Build the fb3 widget");
@@ -598,6 +618,23 @@ test("a follow-up's report is a reply to the delegate's earlier report, the firs
   expect(findingLines(await todoText(a, "Lead step two"))).toEqual([`Kata: fg1 finished ${ref}; its finding is ${handleIn(ref, second)}`]);
 });
 
+test("a follow-up run in which the delegate also wrote a comment is named by the newest comment under its teammate, which is the report the settle posted after it", async () => {
+  const a = await withParent(["Build the fg1b widget"]);
+  const ref = await refOf(a.parent, "Build the fg1b widget");
+  await runs(a, "fg1b", "Build the fg1b widget", { report: "First pass." });
+  await todoText(a, "Lead step");
+  await a.delegates.apply(a.started("fg1b", "Build the fg1b widget"), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "fg1b" }, NO_JOB);
+  await kata(["comment", ref, "--teammate", "mate-fg1b", "--body", "Second pass, in my own words.", "--json"]);
+  await a.delegates.apply({ type: "reported", id: "fg1b", text: "Second pass." }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "fg1b", outcome: "completed" }, NO_JOB);
+  const [first, own, newest] = (await commentsBy(ref, "mate-fg1b")).filter((c: any) => !c.body.includes("without closing its Kata issue"));
+  expect(first.body).toStartWith("Report from subagent");
+  expect(own.body).toBe("Second pass, in my own words.");
+  expect(newest.body).toContain("Second pass.");
+  expect(findingLines(await todoText(a, "Lead step two"))).toEqual([`Kata: fg1b finished ${ref}; its finding is ${handleIn(ref, newest)}`]);
+});
+
 test("a follow-up after a delegate's own comment replies to that comment", async () => {
   const a = await withParent(["Build the fg2 widget"]);
   const ref = await refOf(a.parent, "Build the fg2 widget");
@@ -648,6 +685,25 @@ test("a follow-up whose earlier comment Kata cannot find posts its report plain 
   expect(reports).toHaveLength(2);
   expect(reports[1].body).toContain("Second.");
   expect(reports[1].reply_to_uid).toBeUndefined();
+});
+
+test("a follow-up whose earlier report sits on an issue that was closed since posts its report plain", async () => {
+  const a = await withParent(["Build the fg6b widget"]);
+  const ref = await refOf(a.parent, "Build the fg6b widget");
+  await runs(a, "fg6b", "Build the fg6b widget", { report: "First." });
+  await a.view();
+  await kata(["close", ref, "--done", "--message", MESSAGE, ...EVIDENCE.flatMap(e => ["--evidence", e]), "--json"]);
+  const attempts: string[][] = [];
+  fault.holding = async args => { if (args[0] === "comment" && args.some(x => x.includes("Second, after the close."))) attempts.push(args); };
+  await followUp(a, "fg6b", "Build the fg6b widget", "Second, after the close.");
+  fault.holding = undefined;
+  expect(attempts.map(args => args.includes("--reply"))).toEqual([true, false]);
+  const key = (args: string[]) => args[args.indexOf("--idempotency-key") + 1];
+  expect(key(attempts[1])).toBe(key(attempts[0]));
+  const posted = (await reportsBy(ref, "mate-fg6b")).filter((c: any) => c.body.includes("Second, after the close."));
+  expect(posted).toHaveLength(1);
+  expect(posted[0].reply_to_uid).toBeUndefined();
+  expect(findingLines(await todoText(a, "Lead step"))).toContain(`Kata: fg6b finished ${ref}; its finding is ${handleIn(ref, posted[0])}`);
 });
 
 test("a follow-up that repeats a reply already made to its target posts plain instead of being dropped", async () => {
