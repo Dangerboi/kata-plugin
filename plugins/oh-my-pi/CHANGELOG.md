@@ -29,14 +29,14 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
-- The lead's next `todo` result says when a delegate that exited ran untracked and names the open plan item its task text most resembles. It is told once and only advises: nothing is bound to the item.
+- The lead's next `todo` result, a `view` included, says when a delegate that exited ran untracked and names the open plan item its task text most resembles. It is told once and only advises: nothing is bound to the item.
   - The line reads `Kata: subagent <name> ran untracked: its task text named no plan item or ticket. It looks like "<title>" (<ref>); name a plan item by its exact title or ref to track it.`
   - Without one clear best match (at least two shared title words, at least half the title, strictly more than any other item) it says to name an item by its exact title or ref.
-- The lead's next `todo` result names each delegate that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`.
+- The lead's next `todo` result, a `view` included, names each delegate that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`.
   - The handle is the delegate's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
   - A delegate that failed or was aborted reads `<name> failed <issue>` or `<name> was aborted on <issue>`; a qualified ref gives `<project>#<issue>:<suffix>`.
   - An untracked delegate's line names the plan parent its report went on.
-  - Each distinct handle is told once, also after a resume; a follow-up's new report is told again. A `view` or `/todo` result neither carries nor uses up the line, and a lead that never calls `todo` again sees nothing else.
+  - Each distinct handle is told once, also after a resume; a follow-up's new report is told again. A `view` carries the line without waiting for the plan's mirror pass and uses it up; the user's `/todo` does not. A lead that never calls `todo` again sees nothing else. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
   - Settling reads the issue once more after posting a report; when that read fails there is no line.
 - A delegate's issue carries `omp.delegate_session_id`, the id AgentsView lists the delegate's own session under (`omp:` and the id in its session file's header), written as soon as the header is readable and at the latest when the delegate settles.
   - `omp.session_id` stays the lead's. `kata list --meta omp.delegate_session_id=<id>` finds the issue the delegate worked.

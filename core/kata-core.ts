@@ -2207,8 +2207,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const unassigned = (ctx: HostContext) => !main(ctx) && !delegates.assignment(ctx);
 	const entryRefusal = (ctx: HostContext): "identity" | "unassigned" | undefined =>
 		state.boundAgent && state.boundAgent !== agentKey(ctx) ? "identity" : unassigned(ctx) ? "unassigned" : undefined;
-	// `command`: a /todo of the user, or a call whose result no one reads: it neither says the lead's owed lines nor uses them up.
-	function todoCall(params: any, ctx: HostContext, within: Job, { command = false }: { command?: boolean } = {}): Promise<TodoOutcome> {
+	// `quiet`: a /todo of the user, or a call whose result no one reads: it neither says the lead's owed lines nor uses them up.
+	function todoCall(params: any, ctx: HostContext, within: Job, { quiet = false }: { quiet?: boolean } = {}): Promise<TodoOutcome> {
 		return serial(async (job): Promise<TodoOutcome> => {
 			const refusal = entryRefusal(ctx);
 			if (refusal === "identity") {
@@ -2219,14 +2219,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (refusal === "unassigned") throw new Error(delegates.unassigned(ctx));
 				wontfixClosed = wontfixDeferred = 0;
 				const planText = await apply(job, params, ctx);
-				// A view carries the owed one-time lines like any result (a lead that only views its plan still hears of a delegate); a /todo command is the user's, and neither says nor uses them up.
+				// A view carries the owed one-time lines like any result (a lead that only views its plan still hears of a delegate); a quiet call (the user's /todo) is not shown, and neither says nor uses them up.
 				// The parent's own lines (`namedParentNotices`) stay with the results that change the plan.
-				const notices = params.op === "view" || command ? [] : await namedParentNotices(job, ctx);
+				const notices = params.op === "view" || quiet ? [] : await namedParentNotices(job, ctx);
 				// Taken last, with nothing after it that can fail: a call that fails leaves the queue for the next result.
-				if (!command && main(ctx)) await bounded(verdicts.poll());
-				const owed = command ? [] : [...findingNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine);
-				const queued = command ? [] : leadLines(ctx);
-				const option = !command && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
+				if (!quiet && main(ctx)) await bounded(verdicts.poll());
+				const owed = quiet ? [] : [...findingNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine);
+				const queued = quiet ? [] : leadLines(ctx);
+				const option = !quiet && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
 				return withNotice(deletionNotice(params.op === "init"), [planText, ...owed, ...notices.map(todoNoticeLine), ...queued, ...option].join("\n"));
 			} catch (err) {
 				// A failed initial binding has no authoritative plan to render yet; a deleted parent's notice is one.
@@ -2236,7 +2236,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (state.plan.parent || state.named.length) await load(job, state.plan.workspace).catch(debug);
 				const planText = render(state.plan, wording, delegation);
 				// A drop or rm that closed or deferred a task as wontfix before it failed says what else a close can cite.
-				const option = command || (params.op !== "drop" && params.op !== "rm") ? "" : wontfixClosed > 0 ? WONTFIX_OPTION : wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
+				const option = quiet || (params.op !== "drop" && params.op !== "rm") ? "" : wontfixClosed > 0 ? WONTFIX_OPTION : wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
 				const notice = [deletionNotice(), messageOf(err), option].filter(Boolean).join("\n\n");
 				return { ...withNotice(notice, planText), failed: err instanceof ClosePending ? "pending" : "error" };
 			} finally {
@@ -2268,7 +2268,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const text = `${shape} Nothing changed; send it as the tool schema describes.`;
 			return { content: [{ type: "text" as const, text }], details: { op: params.op as string, kata: { notice: text } }, isError: true as const };
 		}
-		const { text, notice, failed } = await todoCall(params, ctx, within, { command: quiet });
+		const { text, notice, failed } = await todoCall(params, ctx, within, { quiet });
 		return {
 			content: [{ type: "text" as const, text }],
 			details: failed === "identity" ? { op: params.op as string, kata: { notice } } : details(params.op, notice),
@@ -2701,6 +2701,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const section = took ? nativePlanSection(ctx) || undefined : undefined;
 		return { notice, ...section !== undefined && section !== read && { plan: section } };
 	}
+	// The owed one-time lines a main session's `view` of its plan carries (omp's native `todo` view): the finding, untracked and queued lead lines, with no mirror pass or plan wait.
+	// Taken like any result's, so they are told once; "" when none is owed or the session is a delegate's.
+	const viewNotice = (ctx: HostContext): Promise<string> => serial(async () => {
+		if (!main(ctx)) return "";
+		await bounded(verdicts.poll());
+		const lines = [...findingNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine).concat(leadLines(ctx));
+		return lines.join("\n");
+	}, { ...NO_JOB, ctx });
 	const todoNotice = async (ctx: HostContext, phases: NativePhase[], options: { applies?: boolean } = {}) => (await todoResult(ctx, phases, options)).notice;
 
 	// One mirror pass: starts the plan from omp's list when there is none, then brings each plan task in line with it (see diffNativeList). One
@@ -3247,7 +3255,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		};
 		if (sub !== "" && !(TODO_COMMANDS as readonly string[]).includes(sub)) return { text: `/todo ${sub} is not available with Kata. Use /todo [${TODO_COMMANDS.join("|")}], or kata tui.`, changed: false };
 		const params = supported[sub as keyof typeof supported];
-		const { text, notice, failed } = await todoCall(params, ctx, NO_JOB, { command: true });
+		const { text, notice, failed } = await todoCall(params, ctx, NO_JOB, { quiet: true });
 		return { text: failed ? notice : text, changed: !failed && sub !== "" };
 	}
 
@@ -3879,6 +3887,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			mirrorFailed,
 			notice: todoNotice,
 			result: todoResult,
+			view: viewNotice,
 			applyRefusal,
 			guard,
 			// What a host needs to draw its own todo reminder with Kata refs, from the plan as last read, without waiting on Kata: the plan parent and each item's ref by content. Only the main session's current plan has one; an item with no Kata ref (a local plan's) maps to undefined.
