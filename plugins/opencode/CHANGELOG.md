@@ -31,7 +31,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - Users who never configured transcripts stop getting them: set `enabled = "auto"` under `[close.transcript]` in Kata's config to keep them ([Record agent sessions on closes](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/record-session-transcripts.md)).
 #### Compatibility
 
-- The minimum Kata is 0.24.0, the release every plugin was tested with. An older Kata now gets the upgrade message (`unsupported_version`). The install guide holds one table of the host and Kata versions.
+- **Breaking:** the minimum Kata is 0.24.0, the release every plugin was tested with. Upgrade Kata to 0.24.0 or later; an older Kata now gets the upgrade message (`unsupported_version`). The install guide holds one table of the host and Kata versions.
 
 #### Plans
 

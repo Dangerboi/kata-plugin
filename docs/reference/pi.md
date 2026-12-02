@@ -1,5 +1,7 @@
 # Pi reference
 
+Terms are defined in the [glossary](../../GLOSSARY.md).
+
 Package: `@dangerboi/kata-pi` on npm; portable entry: `plugins/pi/kata.ts`. The repository root has a `pi.extensions` shim for Git installation. Pi supplies TypeBox and its extension API through declared peers. The entry exits under OMP before loading TypeBox. Needs pi and Kata at the versions in [compatibility](../how-to/install.md#compatibility) (the pi version is the declared peer range; nothing checks it at run time); Kata is checked before CLI use. See [runtime compatibility](../how-to/install.md#runtime-compatibility) for errors, source builds and background hook behavior.
 
 | Event/surface | Behavior |

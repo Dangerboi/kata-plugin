@@ -1,5 +1,7 @@
 # OpenCode reference
 
+Terms are defined in the [glossary](../../GLOSSARY.md).
+
 Package: `@dangerboi/kata-opencode` on npm; entry: `plugins/opencode/kata.ts`. Needs OpenCode and Kata at the versions in [compatibility](../how-to/install.md#compatibility), Kata checked before CLI use; see [runtime compatibility](../how-to/install.md#runtime-compatibility) for errors, source builds and background hook behavior. The plugin is the default export of `kata.ts` (plugin id `kata`). OpenCode loads it from the `plugins` list of `opencode.json` (global or per project) as an npm package or as a local directory; a bare file path is refused. The `plugins/opencode` directory loads as it is, because its `package.json` `exports` points at `kata.ts`. See [install](../how-to/install.md#opencode) for both forms. Keep the plugin directory intact: every `.ts` file next to `kata.ts` is a required module.
 
 The plugin replaces OpenCode's `todowrite` tool, adds a plan section to the lead's system prompt when its context holds no plan ([The plan section](#the-plan-section)), binds the lead's `subagent` calls to Kata issues ([Delegates](#delegates)) and rewrites Kata commands in the `shell` tool ([Shell](#shell)). It does not inject the Kata contract, the inbox or session attention: the core runs with `context: false`, and `kata agent-hook install opencode` supplies them (see [Use with Kata agent hooks](../how-to/use-with-kata-agent-hooks.md#opencode)).

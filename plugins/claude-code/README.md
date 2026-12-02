@@ -56,7 +56,7 @@ Set with `/plugin configure kata-cc@kata-plugin` or `--config KEY=VALUE` at inst
 | --- | --- | --- | --- |
 | `liveInbox` | `KATA_CLAUDE_LIVE_INBOX` | on | Deliver inbox requests as they arrive. Either one set off turns it off. |
 | `refGuard` | `KATA_REF_GUARD` | on | Refuse writes and Git messages that name a Kata ref. Either one set off turns it off. |
-| `contract` | | off | Add the Kata contract and inbox to each prompt. Leave off when `kata agent-hook install claude` is set up. |
+| `contract` | | off | Add the Kata contract and inbox to each prompt. Leave off when `kata agent setup claude` is set up. |
 | `contractSource` | `KATA_CONTRACT_SOURCE` | built-in | A file whose text replaces the Kata contract; applies only with `contract` on. A relative path is read from the session folder and must stay inside it, and a path starting with `~/` from the home folder; use an absolute path otherwise. Blank: `KATA_CONTRACT_SOURCE`, else Kata's built-in contract. A file that does not exist gets one warning per session, and the built-in contract is used; in a folder with a `.kata.toml`, a file Kata refuses (a folder, an unreadable or non-UTF-8 file) gets one warning with Kata's reason; without one it adds none. The session folder decides this, whatever plan the session has. The session keeps the contract it first gets, the built-in one included: start a new session after editing the file or correcting its path. A folder without `.kata.toml` still gets no contract. |
 | `kataExecutable` | `KATA_CLAUDE_EXECUTABLE` | `kata` | The Kata executable the plugin runs. |
 | `debugFile` | `KATA_CLAUDE_DEBUG` | none | Path of the diagnostic log. |

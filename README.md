@@ -20,7 +20,7 @@ Install the plugin for your host, run the Kata hook step if the table asks for i
 | OpenCode | add `{ "plugins": [{ "package": "@dangerboi/kata-opencode", "options": {} }] }` to `opencode.json` | Required: `kata agent-hook install opencode` | `/kata status` |
 | Claude Code | `/plugin install kata-cc --marketplace Dangerboi/kata-plugin` | Required unless the plugin's `contract` option is on: `kata agent setup claude` | `/kata status` |
 
-Minimum host and Kata versions are in the [compatibility table](docs/how-to/install.md#compatibility). Kata starts its daemon on first use. The [install guide](docs/how-to/install.md) has the other install routes (npm for oh-my-pi, a local checkout), updates and plugin options; [Use with Kata agent hooks](docs/how-to/use-with-kata-agent-hooks.md) says what each hook adds. Then follow the [first session tutorial](docs/tutorials/first-session.md).
+Kata starts its daemon on first use. The [install guide](docs/how-to/install.md) has the other install routes (npm for oh-my-pi, a local checkout), updates and plugin options; [Use with Kata agent hooks](docs/how-to/use-with-kata-agent-hooks.md) says what each hook adds. Then follow the [first session tutorial](docs/tutorials/first-session.md).
 
 Videos:
 
@@ -44,6 +44,6 @@ Host behavior, inbox delivery, the ref guard and per-host settings are in the re
 
 Needs Kata and the selected harness at the versions in the [compatibility table](docs/how-to/install.md#compatibility). Plan tools report incompatible installations; see [runtime compatibility](docs/how-to/install.md#runtime-compatibility). The omp plugin delegates session attention to `kata agent-hook attention-native`. Bun and Node are needed for development.
 
-Start with the [first session tutorial](docs/tutorials/first-session.md), [installation guide](docs/how-to/install.md), [ready-queue guide](docs/how-to/work-a-ready-queue.md), or [development guide](docs/development.md). See [completion rules](docs/reference/closing-rules.md) and [limits](docs/explanation/limits.md) before adopting automatic closure.
+Start with the [first session tutorial](docs/tutorials/first-session.md), [installation guide](docs/how-to/install.md), [binding work to an issue](docs/how-to/bind-work-to-an-issue.md), [glossary](GLOSSARY.md), [ready-queue guide](docs/how-to/work-a-ready-queue.md), or [development guide](docs/development.md). See [completion rules](docs/reference/closing-rules.md) and [limits](docs/explanation/limits.md) before adopting automatic closure.
 
 Originally created by [salmonumbrella](https://github.com/salmonumbrella).

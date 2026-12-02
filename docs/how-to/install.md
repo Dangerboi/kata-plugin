@@ -21,7 +21,7 @@ Every plugin checks `kata version --json` before using the CLI. It must report J
 
 No Kata hook step: the plugin supplies the contract and attention itself. Check the install with `/kata status`.
 
-Needs oh-my-pi 19.3.0 or later (see [Compatibility](#compatibility)): the plugin registers a todo backend whose `apply` omp asks before a `todo` call commits, and 19.3.0 also fixes omp crashing when it resumes a session that holds a refused `task` delegation. On an older omp the plugin shows a notice once per session, and only the main session's `todo` calls go unchecked; the delegate guard, the ref guard and the `task` reservation still refuse.
+Needs the oh-my-pi version in [Compatibility](#compatibility): the plugin registers a todo backend whose `apply` omp asks before a `todo` call commits, and that release also fixes omp crashing when it resumes a session that holds a refused `task` delegation. On an older omp the plugin shows a notice once per session, and only the main session's `todo` calls go unchecked; the delegate guard, the ref guard and the `task` reservation still refuse.
 
 ```sh
 omp plugin marketplace add /path/to/kata-plugin
@@ -75,7 +75,7 @@ To check another omp release, run `bun run smoke:omp` from a checkout (see [deve
 
 ## Pi
 
-Needs pi 1.2.0 or later (see [Compatibility](#compatibility)). Kata's hook is optional: `kata agent-hook install pi` adds Kata's native contract and attention ([Use with Kata agent hooks](use-with-kata-agent-hooks.md#pi)). Check the install with `/kata status`.
+Needs the pi version in [Compatibility](#compatibility). Kata's hook is optional: `kata agent-hook install pi` adds Kata's native contract and attention ([Use with Kata agent hooks](use-with-kata-agent-hooks.md#pi)). Check the install with `/kata status`.
 
 ```sh
 pi install npm:@dangerboi/kata-pi
@@ -91,7 +91,7 @@ The omp marketplace identifies the plugin as `kata@kata-plugin`. The same catalo
 
 ## OpenCode
 
-Needs OpenCode 2.2.7 or later (see [Compatibility](#compatibility)). Add the package to the `plugins` list of `opencode.json` (global, or in the project folder):
+Needs the OpenCode version in [Compatibility](#compatibility). Add the package to the `plugins` list of `opencode.json` (global, or in the project folder):
 
 ```json
 {

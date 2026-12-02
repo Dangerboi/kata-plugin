@@ -9,7 +9,7 @@ Kata's hooks add the contract, the inbox and session attention. This plugin adds
 | OpenCode | Required | `kata agent-hook install opencode` |
 | Claude Code | Required unless the plugin's `contract` option is on | `kata agent setup claude` |
 
-On every host `/kata status` reports whether Kata's hook is installed (`kata hook (user)`, `kata hook (project)`, or `none - run <command>`), the Kata and host versions, and ends with `More: kata doctor`. Run it after the install to check it worked.
+On every host `/kata status` reports whether Kata's hook is installed (`kata hook (user)`, `kata hook (project)`, or `none — run <command>`), the Kata and host versions, and ends with `More: kata doctor`. Run it after the install to check it worked.
 
 `kata agent setup` installs hooks and ends with a readiness report; `kata doctor` checks them too. It supports only `claude` and `codex`: for any other name, such as `opencode` or `pi`, it installs nothing, reports the hooks as unknown and exits 1. Use `kata agent-hook install` for those hosts. `kata agent setup --check` reports readiness without installing.
 

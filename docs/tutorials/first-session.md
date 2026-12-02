@@ -31,10 +31,10 @@ Inspect the closed children and automatic parent with `kata list --status all`. 
 Add the plugin to `opencode.json` as the [installation guide](../how-to/install.md#opencode) shows, then install Kata's hook, which OpenCode needs for the contract and inbox:
 
 ```sh
-kata agent-hook install opencode
+kata agent-hook install opencode --local
 ```
 
-Start OpenCode in the exercise folder and run `/kata status`: it shows the Kata and OpenCode versions and `kata hook (user)`; `none - run <command>` means the hook step did not take. Ask: “Use todowrite to plan two tasks: implement a small function, then test it. Mark each task completed with a substantive message and passing test or commit evidence. Let the plugin close the automatic parent.” The whole list goes in on every call; Kata validates each `completed` item against its closing rules and refuses one without that message and evidence.
+`--local` installs into the exercise folder; without it the hook goes into your own user configuration. Start OpenCode in the exercise folder and run `/kata status`: it shows the Kata and OpenCode versions and `kata hook (project)` after a `--local` install (`kata hook (user)` otherwise); `none — run <command>` means the hook step did not take. Ask: “Use todowrite to plan two tasks: implement a small function, then test it. Mark each task completed with a substantive message and passing test or commit evidence. Let the plugin close the automatic parent.” Send the prompt with `opencode run --standalone "<prompt>"`: the exported `KATA_HOME` reaches the plugin only in standalone mode, and the default background service would plan into your real Kata store. The whole list goes in on every call; Kata validates each `completed` item against its closing rules and refuses one without that message and evidence.
 
 Once both tasks are completed, inspect the closed children and automatic parent with `kata list --status all`.
 
@@ -43,10 +43,10 @@ Once both tasks are completed, inspect the closed children and automatic parent 
 Install `kata-cc` as the [installation guide](../how-to/install.md#claude-code) shows, then install Kata's hook, which Claude Code needs for the contract and inbox unless the plugin's `contract` option is on:
 
 ```sh
-kata agent setup claude
+kata agent-hook install claude --local
 ```
 
-Start Claude Code in the exercise folder and run `/kata status`: it shows the Kata and Claude Code versions and `kata hook (user)`; `none - run <command>` means the hook step did not take. Ask: “Use todo to plan two tasks: implement a small function, then test it. Complete each task with a substantive message and passing test or commit evidence. Let the plugin close the automatic parent.” The plugin's `todo` replaces Claude Code's task tools.
+`--local` installs into the exercise folder; `kata agent setup claude`, the command for everyday use, installs at user scope, into your own Claude Code configuration. Start Claude Code in the exercise folder and run `/kata status`: it shows the Kata and Claude Code versions and `kata hook (project)` after a `--local` install (`kata hook (user)` otherwise); `none — run <command>` means the hook step did not take. Ask: “Use todo to plan two tasks: implement a small function, then test it. Complete each task with a substantive message and passing test or commit evidence. Let the plugin close the automatic parent.” The plugin's `todo` replaces Claude Code's task tools.
 
 Inspect the closed children and automatic parent with `kata list --status all`.
 

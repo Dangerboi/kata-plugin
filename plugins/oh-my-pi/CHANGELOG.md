@@ -31,7 +31,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - Subagents no longer get the contract in their system prompt: a subagent bound to an issue gets its issue, the comment command and the close command in its `<kata_binding>`, one bound to none gets a note that the lead tracks the work, and Kata's own hook gives a subagent no contract. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
 #### Compatibility
 
-- The minimum Kata is 0.24.0, the release every plugin was tested with. An older Kata now gets the upgrade message (`unsupported_version`). The install guide holds one table of the host and Kata versions.
+- **Breaking:** the minimum Kata is 0.24.0, the release every plugin was tested with. Upgrade Kata to 0.24.0 or later; an older Kata now gets the upgrade message (`unsupported_version`). The install guide holds one table of the host and Kata versions.
 
 #### Plans
 
