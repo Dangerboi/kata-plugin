@@ -1248,6 +1248,19 @@ test("a block that parks a task on its PR leaves a pending ticket item pending a
 	expect(plain.result).toContain('Started "Plain follow-up" next.');
 });
 
+test("while a task is parked on its PR, a later plan change does not claim a pending ticket item", async () => {
+	const h = host();
+	await h.start();
+	const ref = `${PROJECT}#${await issue("Ticket after a parked block and an append")}`;
+	await h.todo({ op: "init", items: ["Ship it", `${ref}: next step`] });
+	await h.todo({ op: "block", task: "Ship it", reason: "review", evidence: [`pr:${PR}`] });
+	const appended = await h.todo({ op: "append", items: ["Write notes"] });
+	expect(appended.isError, appended.result).toBeUndefined();
+	expect(appended.result).toMatch(/\[ \] .*next step/);
+	expect(appended.result).toMatch(/\[\/\] Write notes/);
+	expect((await metaOf(ref))["todo.status"]).not.toBe("in_progress");
+});
+
 test("block without pr: is unchanged; a block whose pr: is not one https URL is refused and changes nothing; other kinds on a block are ignored", async () => {
 	const h = host();
 	await h.start();

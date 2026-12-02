@@ -160,6 +160,11 @@ function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 	}
 }
 
+// The line after a `block` result naming the task auto-start began.
+export function startedLine(task: { content: string }): string {
+	return `Started "${task.content}" next.`;
+}
+
 // How many look-alikes one line names, and how long each quoted title runs.
 export const LOOKALIKES_NAMED = 3;
 const LOOKALIKE_TITLE_MAX = 80;

@@ -826,7 +826,7 @@ test("a blocker with evidence pr:<url> parks the item on the PR; a blocker alone
 	expect((await childrenOf(ref))[0].revision).toBe(parked.revision);
 });
 
-test("parking an item on its PR starts no pending item: the list says what is in progress", async () => {
+test("OpenCode never auto-starts: parking an item on its PR leaves the pending item pending", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Ship it", "in_progress"], ["Follow-up", "pending"]));
 	const result = await write(host, id, todos({ content: "Ship it", status: "in_progress", blocker: "review", evidence: [`pr:${PR}`] }, ["Follow-up", "pending"]));

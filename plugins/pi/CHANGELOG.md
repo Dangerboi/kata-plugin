@@ -24,7 +24,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - A `pr:` that is not one `https` URL, or two of them, refuses the `block` and changes nothing; a `block` without `pr:` is as before.
   - A `done` on a blocked task now also clears its attention.
   - A ticket item parked on a PR writes the PR on its ticket, and its sweep close can close the ticket when it was the last open item. The plugin still adds no `needs-review` label.
-- After a `todo` `block`, the result says which task auto-start began (`Started "<task>" next.`). A `block` that parks a task on its PR no longer auto-starts a pending ticket item; a plain pending task still starts.
+  - While any task is parked on a PR, auto-start never claims a pending ticket item, whichever `todo` op reaches it; a pending plain task still starts. Thanks to @salmonumbrella ([#197](https://github.com/Dangerboi/kata-plugin/issues/197)).
 - A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work. Thanks to @salmonumbrella ([#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
   - The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked.
   - Kata's look-alike check used to be switched off for plan tasks.
@@ -81,6 +81,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Plans
 
+- After a `todo` `block`, the result says which task auto-start began (`Started "<task>" next.`). Thanks to @salmonumbrella ([#197](https://github.com/Dangerboi/kata-plugin/issues/197)).
 - `todo` `done` with a message under 40 characters keeps the message and gains the evidence (`; verified by <evidence>`) and the task title, instead of being refused.
   - The text Kata receives must still reach 40 characters; a blank message or missing evidence is still refused.
   - This applies to a ticket item's note and close, a retried close and a local plan replayed after an outage.
