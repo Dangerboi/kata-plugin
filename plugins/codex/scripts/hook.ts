@@ -198,7 +198,7 @@ async function run() {
     return;
   }
 
-  if (name === "UserPromptSubmit" || name === "SessionStart" || name === "SubagentStart") {
+  if (name === "UserPromptSubmit" || name === "SessionStart") {
     await withCore(event, async (core, ctx) => { context(name, await promptContext(core, ctx)); });
     return;
   }
