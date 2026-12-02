@@ -34,9 +34,13 @@ export function install(seam: Seam): void {
 
 	seam.before(async event => {
 		// A child's Kata MCP create or comment, direct or nested in Code Mode, carries its teammate; the input is replaced, as for `shell`.
+		// The lead's carries the `teammate` setting when it sets one and the call names none: Kata's MCP server takes the teammate of a call
+		// that names none from its own environment, which may not hold the setting.
 		if (mcpCarriesTeammate(event.tool, event.input)) {
 			const role = await seam.roleOf(event.sessionID);
-			const input = role.kind === "delegate" ? mcpDelegateInput(event.tool, event.input, role.teammate) : undefined;
+			const lead = seam.settings.kataEnv.KATA_TEAMMATE;
+			const input = role.kind === "delegate" ? mcpDelegateInput(event.tool, event.input, role.teammate)
+				: role.kind === "lead" && lead && !event.input.teammate ? { ...event.input, teammate: lead } : undefined;
 			if (input) event.input = input;
 			return;
 		}

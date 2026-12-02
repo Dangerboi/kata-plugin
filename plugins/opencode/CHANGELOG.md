@@ -12,7 +12,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
-- A child's `kata_create` and `kata_comment` MCP calls, direct or in Code Mode, carry its teammate (the input's `teammate` is set, overwriting another). `kata_claim` and `kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
+- A child's `kata_create` and `kata_comment` MCP calls, direct or in Code Mode, carry its teammate (the input's `teammate` is set, overwriting another); the lead's carry the `teammate` setting. `kata_claim` and `kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
 - A `todowrite` item that is `in_progress` with a `blocker` and `evidence: ["pr:<url>"]` is parked on an open PR: the plugin writes `work.pr_url`, sets `work.attention=needs-human` and the message `Waiting on review of <url>` (then the blocker), and no longer leaves the `kata meta set` to the agent.
   - When OpenCode starts the session again the plugin asks `gh pr view <url> --json state` about each parked item's PR, at most 10 different PRs, in the background without holding the prompt. A new session does not sweep.
   - It closes an item whose PR `gh` reports merged, citing `pr:<url>`, and the lead's next `todowrite` result says so. A `gh` that is missing, not logged in, offline or slow leaves the item parked, and the next start asks again.

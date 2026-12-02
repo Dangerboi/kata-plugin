@@ -3112,7 +3112,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (outcome) found.push({ outcome, proven: true });
 		} else if (isShellTool(event.toolName) && typeof command === "string") {
 			const text = textOf(event.content), used = new Set<McpOutcome>();
-			// omp 19.4+ lists the builtin calls it ran: those are proven, and name their issue; older omp has the command text read for them.
+			// A result that lists the builtin calls omp ran has them proven, each naming its issue; one without the list has the command text read for them.
 			const ran = mcpToolCommands(event.details);
 			for (const named of ran ? ran.map(call => ({ verb: call.verb, words: call.ref ? [call.ref] : [], proven: true })) : shell.mcpCommands(command)) {
 				// The builtin prints one block per successful call, so a call that failed names no block: its operands must fit the block it takes.

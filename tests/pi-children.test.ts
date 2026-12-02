@@ -705,7 +705,7 @@ test("a pi child's Kata MCP create and comment run under its teammate, also nest
   leaveChild();
 });
 
-test("a pi child's create or comment is left as written when the tool pi lists for it lacks Kata's schema, another server's look-alike", async () => {
+test("a pi child's create or comment is left as written when the tool pi lists for it lacks Kata's schema, another server's look-alike; an unlisted tool is judged by name and input, and the list is read only for a candidate", async () => {
   const schema = (required: string[], extra: string[]) => ({ type: "object", required, properties: Object.fromEntries([...required, ...extra].map(key => [key, {}])) });
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Delegated schema work"]);
@@ -718,11 +718,28 @@ test("a pi child's create or comment is left as written when the tool pi lists f
   const kata: any = { title: "Found a bug", idempotency_key: "k1" };
   await child.event("tool_call", { toolName: "mcp__kata__kata_create", input: kata });
   expect(kata).toEqual({ title: "Found a bug", idempotency_key: "k1", teammate });
-  for (const toolName of ["mcp__other__kata_create", "mcp__unlisted__kata_create"]) {
-    const input: any = { title: "Widget", idempotency_key: "k2" };
-    await child.event("tool_call", { toolName, input });
-    expect(input, toolName).toEqual({ title: "Widget", idempotency_key: "k2" });
-  }
+  const widget: any = { title: "Widget", idempotency_key: "k2" };
+  await child.event("tool_call", { toolName: "mcp__other__kata_create", input: widget });
+  expect(widget).toEqual({ title: "Widget", idempotency_key: "k2" });
+  const unlisted: any = { title: "Widget", idempotency_key: "k3" };
+  await child.event("tool_call", { toolName: "mcp__unlisted__kata_create", input: unlisted });
+  expect(unlisted).toEqual({ title: "Widget", idempotency_key: "k3", teammate });
+  leaveChild();
+});
+
+test("pi's tool list is read only for a child's call that looks like a Kata create or comment", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Delegated list work"]);
+  const tools: any[] = [];
+  let reads = 0;
+  tools.find = (() => { reads++; return undefined; }) as any;
+  const child = await childOf({ tools });
+  await child.event("before_agent_start", { prompt: "Complete Delegated list work", systemPromptOptions: { sections: {} } });
+  await child.event("tool_call", { toolName: "mcp__kata__kata_claim", input: { ref: "ab12" } });
+  await child.event("tool_call", { toolName: "mcp__kata__kata_create", input: { name: "widget" } });
+  expect(reads).toBe(0);
+  await child.event("tool_call", { toolName: "mcp__kata__kata_create", input: { title: "t", idempotency_key: "k" } });
+  expect(reads).toBe(1);
   leaveChild();
 });
 
