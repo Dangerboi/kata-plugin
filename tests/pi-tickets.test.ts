@@ -367,6 +367,18 @@ test("a block that parks a task on its PR leaves a pending ticket item pending; 
   expect(plain.content[0].text).toContain("Started");
 });
 
+test("while a task is parked on its PR, a later plan change does not claim a pending ticket item either", async () => {
+  const app = await start();
+  const t = await issue("Ticket after a parked block and an append");
+  await app.call({ op: "init", items: ["Ship it", `pitest#${t}: next step`] });
+  await app.call({ op: "block", task: "Ship it", reason: "review", evidence: [`pr:${PR}`] });
+  const appended = await app.call({ op: "append", items: ["Write notes"] });
+  expect(appended.isError, appended.content?.[0]?.text).toBeUndefined();
+  expect(appended.content[0].text).toMatch(/\[ \] .*next step/);
+  expect(appended.content[0].text).toMatch(/\[\/\] Write notes/);
+  expect((await show(t)).issue.metadata["todo.status"]).not.toBe("in_progress");
+});
+
 test("a block that parks a task on its PR starts the next plain task and the result names it", async () => {
   const app = await start();
   await app.call({ op: "init", items: ["Ship it", "Plain follow-up"] });

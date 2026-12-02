@@ -22,7 +22,7 @@ import { createPiChild } from "./pi-child";
 import { createLabels } from "./agentsview";
 import { LIMITS } from "./limits";
 import { expandHome, projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
+import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, startedLine, LOOKALIKES_NAMED, todoNoticeLine, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHook, type AgentHook } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
@@ -1695,14 +1695,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 	}
 
-	// `plainOnly`: a ticket item is never the one started (a block that parked a task on its PR).
-	function nextTask(tasks: Task[], plainOnly = false): Task | undefined {
+	// While any task is parked on its PR a ticket item is never the one started: claiming a ticket is the model's call.
+	function nextTask(tasks: Task[]): Task | undefined {
 		if (!autoStart || tasks.some(t => t.status === "in_progress" && leads(t))) return;
-		return phasesOf(tasks).flatMap(p => p.tasks).find(t => t.status === "pending" && leads(t) && !(plainOnly && t.ticket));
+		const parked = tasks.some(t => t.status === "blocked" && t.pr);
+		return phasesOf(tasks).flatMap(p => p.tasks).find(t => t.status === "pending" && leads(t) && !(parked && t.ticket));
 	}
 
-	async function advance(job: Job, cwd: string, plainOnly = false): Promise<Task | undefined> {
-		const next = nextTask(state.plan.tasks, plainOnly);
+	async function advance(job: Job, cwd: string): Promise<Task | undefined> {
+		const next = nextTask(state.plan.tasks);
 		if (next) await transition(job, next, "in_progress", {}, cwd);
 		return next;
 	}
@@ -2129,10 +2130,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				throw new Error(`Unknown op ${unknown}.`);
 			}
 		}
-		const started = await advance(job, cwd, op === "block" && change.pr !== undefined);
+		const started = await advance(job, cwd);
 		await drain(job);
 		const text = render(state.plan, wording, delegation);
-		return op === "block" && started ? `${text}\nStarted "${started.content}" next.` : text;
+		return op === "block" && started ? `${text}\n${startedLine(started)}` : text;
 	}
 
 	function view(): PlanView {
