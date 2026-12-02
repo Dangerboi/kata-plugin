@@ -162,7 +162,7 @@ test("a reply notice whose lookup fails keeps its plain row and the command that
     return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, requests: [{ ref: "v2test#cq8s", title: "t", from: "v2-builder", message: "latest: refute c:52q392 by v2-builder", re, kind: "refute" }] }), stderr: "" };
   } });
   await lead.event("session_start");
-  expect(JSON.stringify(await lead.event("before_agent_start", { systemPrompt: ["base"] }))).toContain("latest: refute c:52q392 by v2-builder Read it: kata show v2test#cq8s --thread c:52q392");
+  expect(JSON.stringify(await lead.event("before_agent_start", { systemPrompt: ["base"] }))).toContain(`latest: refute c:52q392 by v2-builder Read it: kata show v2test#cq8s --thread ${re}`);
   await lead.event("before_agent_start", { systemPrompt: ["base"] });
   expect(lead.calls.filter((a: string[]) => a[0] === "show" && a[1] === "v2test#cq8s")).toHaveLength(1);
 });
