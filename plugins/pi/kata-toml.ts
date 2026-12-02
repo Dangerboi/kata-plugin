@@ -38,5 +38,6 @@ export async function delegateWhere(host: Pick<Platform, "path" | "readFile" | "
 	};
 	for (const parts of shell.folders(command, cwd)) await read(dirOf(parts));
 	if (workspace) await read(dirOf([workspace]));
-	return { cwd, resolve: dirOf, projectAt: parts => found.get(dirOf(parts)), ...(workspace ? { workspaceProject: found.get(dirOf([workspace])) } : {}) };
+	const within = (dir: string, base: string) => { const rel = host.path.relative(base, dir); return rel === "" || !(rel === ".." || /^\.\.[\\/]/.test(rel) || /^([a-zA-Z]:)?[\\/]/.test(rel)); };
+	return { cwd, resolve: dirOf, within, projectAt: parts => found.get(dirOf(parts)), ...(workspace ? { workspaceProject: found.get(dirOf([workspace])) } : {}) };
 }

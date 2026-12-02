@@ -400,6 +400,22 @@ test("matching qualified init resolves a short explicit binding in its pinned wo
   expect(result.isError, result.content[0].text).toBeUndefined();
   expect(planParent(result)).toBe(parent);
 });
+test("a drop whose wontfix close Kata deferred points at the other close reasons without saying it closed", async () => {
+  const a = app({ before: (args: string[]) => args[0] === "close" ? siblingThrottle() : undefined });
+  await init(a, ["First"]);
+  const text = (await a.call({ op: "drop", task: "First", message: "Not needed any more." })).content[0].text;
+  expect(text).toContain(retryNote);
+  expect(text).toContain("superseded-by:<ref> or duplicate-of:<ref>");
+  expect(text).not.toContain("Kata: closed as wontfix");
+});
+test("a phase drop that closed one task as wontfix and was then refused on the next still points at the other close reasons", async () => {
+  const a = app(); const p = await init(a, ["First", "Second"]);
+  await kata(["meta", "set", await child(p, "Second"), "teammate", "someone-else", "--json"]);
+  const result = await a.call({ op: "drop", phase: "Tasks", message: "Dropping the phase." });
+  expect(result.isError).toBe(true);
+  expect((await issueOf(await child(p, "First"))).closed_reason).toBe("wontfix");
+  expect(result.content[0].text).toContain("superseded-by:<ref> or duplicate-of:<ref>");
+});
 for (const outcome of ["interrupted", "unrelated", "reassigned"]) test(`deferred removal handles an ${outcome} close without hiding newer work`, async () => {
   let throttle = true;
   const a = app({ before: (args: string[]) => args[0] === "close" && throttle

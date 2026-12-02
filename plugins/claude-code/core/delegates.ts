@@ -721,8 +721,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const ref = refOf(r);
 		// The report of an earlier turn whose post failed goes ahead of this exit's, whoever set the exit; the newer one is kept whole.
 		if (r.held) {
-			const newer = r.report ?? "", room = Math.max(0, REPORT_LIMIT - newer.length - 2);
-			r.report = newer ? `${r.held.slice(0, room)}${room ? "\n\n" : ""}${newer}` : r.held;
+			const newer = r.report ?? "", marker = `\n\n(cut at ${REPORT_LIMIT} characters)`, room = Math.max(0, REPORT_LIMIT - newer.length - 2 - marker.length);
+			r.report = newer ? `${r.held.length > room ? `${r.held.slice(0, room)}${marker}` : r.held}\n\n${newer}` : r.held;
 			r.held = undefined;
 		}
 		// What exit this settle is for: a wake that lands while it waits on Kata clears the record's, which is the next run's.

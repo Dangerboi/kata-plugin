@@ -2,6 +2,7 @@
 // and drive letters; a host without Node passes `posixPath` (core/posix-path.ts).
 export interface PathOps {
 	resolve(...segments: string[]): string;
+	relative(from: string, to: string): string;
 	join(...segments: string[]): string;
 	basename(path: string): string;
 	dirname(path: string): string;

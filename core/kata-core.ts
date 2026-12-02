@@ -15,7 +15,7 @@ import { createAttention, type ParentStart } from "./attention";
 import { createPiChild } from "./pi-child";
 import { LIMITS } from "./limits";
 import { expandHome, projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, todoNoticeLine, wontfixCommand, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
+import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, todoNoticeLine, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHook, type AgentHook } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
@@ -1232,7 +1232,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// A plan item's text names its issue as a ref does.
 				const by = cited && (state.plan.tasks.find(t => t.content === cited.ref)?.ref ?? cited.ref);
 				try { await closeTask(job, ["close", ref, ...(cited ? [cited.flag, by!] : ["--wontfix"]), "--if-match", String(decision.revision), "--message", wontfix("Dropped", task, change)], task, to, change, cwd); }
-				catch (error) { if (!cited && error instanceof ClosePending) wontfixClosed++; throw error; }
+				catch (error) { if (!cited && error instanceof ClosePending) wontfixDeferred++; throw error; }
 				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, cited?.reason ?? "wontfix"));
 				if (!cited) wontfixClosed++;
 				break;
@@ -1375,14 +1375,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		throw new Error(`A ticket item's drop or rm only comments on its ticket, so it cannot close ${task.ticket} as ${cited.reason}. Close the ticket yourself with \`kata close ${task.ticket} ${cited.flag} ${quoteIfNeeded(by, /^[\w.#:-]+$/)} --message '<reason>'\`; nothing changed.`);
 	}
 
-	// What a drop, rm or done refuses without asking Kata, checked on every resolved task before the first changes: a delegated or held task, a ticket
-	// item's cited reason, a done without proof. What only Kata's own state decides (ownership, a ticket closed meanwhile) can still refuse part way.
+	// What a drop, rm or done refuses without asking Kata, checked on every resolved task before the first changes: a task a delegate holds or another
+	// session started, a ticket item's cited reason, a done without proof. What only Kata's own state decides (ownership of the issue, a ticket closed
+	// meanwhile) can still refuse part way.
 	function refuseBeforeChanging(tasks: Task[], to: Status, change: Change, removing = false): void {
 		for (const task of tasks) {
 			const ref = task.ticket ?? task.ref;
 			if (to !== "completed") { if (task.ticket) refuseTicketClose(task, change); else citedClose(change.evidence); }
 			// A removed ticket item is only dropped from the plan; every other change of a task checks who holds it.
-			if (removing && (task.ticket || !OPEN.has(task.status))) continue;
+			if (removing && (task.ticket || !OPEN.has(task.status) || state.plan.local)) continue;
+			if (task.holder && !task.ticket) throw new Error(`${heldMessage(task.ref, task.holder)}; no work metadata was written. If that session crashed or was killed, ${wording.retryTakeover}; the takeover is recorded on the issue.`);
 			if (task.ticket ? delegates.holds(ref) : task.delegated || delegates.holds(ref)) throw new Error(delegatedMessage(task.ticket ? "ticket" : "task", ref, wording));
 			// A local plan asks for no proof.
 			if (to === "completed" && (task.ticket || !state.plan.local)) requireProof(task, ref, change);
@@ -1551,7 +1553,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	// How many plan tasks the call being applied closed as wontfix, for the result of a drop or rm.
-	let wontfixClosed = 0;
+	let wontfixClosed = 0, wontfixDeferred = 0;
 	class ClosePending extends Error {}
 	async function closeTask(job: Job, args: string[], task: Task, to: Status, change: Change, cwd: string) {
 		try { await settlement.close(job, args, cwd); }
@@ -1914,7 +1916,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			}
 			try {
 				if (refusal === "unassigned") throw new Error(delegates.unassigned(ctx));
-				wontfixClosed = 0;
+				wontfixClosed = wontfixDeferred = 0;
 				const planText = await apply(job, params, ctx);
 				// A view is also what a host reads the plan with, so a view and a /todo command neither say the parent's lines nor use them up.
 				const notices = params.op === "view" || command ? [] : await namedParentNotices(job, ctx);
@@ -1927,7 +1929,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// cached tasks unavailable instead of presenting them as current.
 				if (state.plan.parent || state.named.length) await load(job, state.plan.workspace).catch(debug);
 				const planText = render(state.plan, wording, delegation);
-				const option = !command && err instanceof ClosePending && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? WONTFIX_OPTION : "";
+				// A drop or rm that closed or deferred a task as wontfix before it failed says what else a close can cite.
+				const option = command || (params.op !== "drop" && params.op !== "rm") ? "" : wontfixClosed > 0 ? WONTFIX_OPTION : wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
 				const notice = [deletionNotice(), messageOf(err), option].filter(Boolean).join("\n\n");
 				return { ...withNotice(notice, planText), failed: err instanceof ClosePending ? "pending" : "error" };
 			} finally {
