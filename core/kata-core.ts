@@ -470,6 +470,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// Docbank evidence cannot be passed to a conditional or idempotent close. Link each
 	// requested node first, then cite the returned attachment reference on the close.
 	const docbankLinks = new Map<string, string>();
+	const docbankReuse = () => {
+		const version = kata.release()?.version;
+		const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version ?? "");
+		if (!match) return false;
+		const have = match.slice(1, 4).map(Number);
+		return have[0]! > 0 || have[1]! > 39 || (have[1] === 39 && have[2]! >= 0);
+	};
 	async function resolveDocbankEvidence(job: Job, ref: string, evidence: readonly string[], cwd: string, revision?: number): Promise<string[]> {
 		const resolved: string[] = [];
 		for (const value of evidence) {
@@ -479,7 +486,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const key = `${ref}\u0000${selector}\u0000${revision ?? ""}`;
 			let attachmentId = docbankLinks.get(key);
 			if (!attachmentId) {
-				const output = await kata.run(job, ["docbank", "attachments", "link", ref, selector], cwd);
+				const args = ["docbank", "attachments", "link", ref, selector, ...(docbankReuse() ? ["--reuse-existing"] : [])];
+				let output: string;
+				try { output = await kata.run(job, args, cwd); }
+				catch (error) {
+					if (resolved.some(item => item.startsWith("attachment:"))) throw new Error(`${messageOf(error)} (attachments already linked: ${resolved.filter(item => item.startsWith("attachment:")).join(", ")})`, { cause: error });
+					throw error;
+				}
 				let parsed: any;
 				try { parsed = JSON.parse(output); } catch { throw new Error("Kata docbank link returned invalid JSON"); }
 				attachmentId = parsed?.attachment_id ?? parsed?.attachment?.attachment_id ?? parsed?.attachment?.id;
@@ -1987,7 +2000,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// ------------------------------------------------------ omp's native todo list
 
-	const nativeItems = (phases: NativePhase[]): NativeItem[] => phases.flatMap(p => p.tasks.map(t => ({ phase: p.name || "Tasks", content: t.content, status: t.status })));
+	const nativeItems = (phases: NativePhase[]): NativeItem[] => phases.flatMap(p => p.tasks.map(t => ({ phase: p.name || "Tasks", content: t.content, status: t.status, ...(t.message !== undefined ? { message: t.message } : {}), ...(t.evidence !== undefined ? { evidence: t.evidence } : {}) })));
 	// Content → status of a list: the first copy of a text wins, as in omp's findTaskByContent and diffNativeList; blank contents are skipped.
 	const statusMap = (items: NativeItem[]) => {
 		const map = new Map<string, NativeStatus>();
@@ -2126,12 +2139,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	// `superseded`: a later item of the same ticket completes in the same pass and writes the ticket's status, so this one writes none.
-	async function flagCompleted(job: Job, task: Task, lastOfTicket: boolean, cwd: string, superseded = false): Promise<void> {
+	async function flagCompleted(job: Job, task: Task, lastOfTicket: boolean, cwd: string, superseded = false, proof?: { message?: string; evidence?: string[] }): Promise<void> {
 		const key = task.ticket ? flagKey(task) : `${namespace}-native-done:${digest(task.ref)}`;
 		const flag = `${key}:${lastOfTicket}`;
 		if (flagged.has(flag) || (!task.ticket && task.review)) return;
 		if (!task.ticket) {
-			await flagForReview(job, task, key, `"${task.content}" was marked completed in ${listName} without a Kata close, so it stays open. Close it with its evidence, or set it back to pending in ${listName}.`, cwd, true);
+			if (proof?.message && proof.evidence?.length) await transition(job, task, "completed", proof, cwd);
+			else await flagForReview(job, task, key, `"${task.content}" was marked completed in ${listName} without a Kata close, so it stays open. Close it with its evidence, or set it back to pending in ${listName}.`, cwd, true);
 		} else {
 			if (lastOfTicket) await doneTicket(job, task, cwd);
 			else {
@@ -2457,7 +2471,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						if (!task) break;
 						// A local plan has no issue to label: it keeps the completion, and the replay flags the task for want of evidence.
 						if (state.plan.local) await transition(job, task, "completed", {}, cwd);
-						else await flagCompleted(job, task, step.lastOfTicket, cwd, step.superseded);
+						else await flagCompleted(job, task, step.lastOfTicket, cwd, step.superseded, step.proof);
 						break;
 					}
 				}

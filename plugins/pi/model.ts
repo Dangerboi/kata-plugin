@@ -167,6 +167,7 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 	{ kind: "test", field: "command", flag: "--test", hint: "<cmd>" },
 	{ kind: "pr", field: "url", flag: "--pr", hint: "<url>", note: "a merged PR only" },
 	{ kind: "reviewed-paths", field: "paths", flag: "--reviewed", hint: "<path>" },
+	{ kind: "docbank", field: "selector", hint: "<node-id|/absolute/path>", note: "linked before close" },
 	{ kind: "external", field: "account", hint: "<where the work was done>" },
 	{ kind: "no-change-audit", field: "rationale" },
 	{ kind: "duplicate-of", field: "issue_ref" },
