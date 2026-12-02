@@ -82,7 +82,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
-- The lead's `todo` result carries the plan section, with each task's Kata ref, once Kata has applied that result's list or a newer one, and the next prompt does not send the plan again unless it changed, the conversation was compacted or reset, the branch moved away from that result, or the session changed. Thanks to @salmonumbrella ([#151](https://github.com/Dangerboi/kata-plugin/issues/151)).
+- The lead's `todo` result carries the plan section, with each task's Kata ref, once Kata has applied that list or a newer one, and the next prompt does not send it again unless the plan changed. Thanks to @salmonumbrella ([#151](https://github.com/Dangerboi/kata-plugin/issues/151)).
+  - A compaction, a reset, a branch move away from that result or a session change sends the plan again on the next prompt.
   - The result waits for the mirror at most the 9 seconds a drop already waited, and not at all when a mirror pass already covers its list (a call that leaves the list unchanged sends omp's backend nothing); past the limit, or when Kata fails or refuses the list, it carries no plan and the next prompt sends it.
   - The section is left out when it is the text the model last read, in an earlier result or the last plan prompt.
   - A result that waited and ran out spares the next result its own wait; a result that did not wait never extends it.
