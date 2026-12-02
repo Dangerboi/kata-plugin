@@ -137,13 +137,14 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 
 	// The variable a command runs as its command word (`$K`, `"$K"`, `${K}`, `"${K[@]}"`, `${K:-kata}`) after the command itself set it to a Kata
 	// command (`K="kata ..."`, also behind `export`, `declare` and the like, or on an earlier line; `K=$(command -v kata)`, `K=\`which kata\``;
-	// an array `K=(kata ...)`), or where the word's own default is Kata. A host's allow rule for `kata *` does not match any of these.
+	// an array `K=(kata ...)`), or where the word's own default (`:-`, `-`, `:=`, `=`) is Kata. A host's allow rule for `kata *` does not match any of these.
 	function variableCommand(command: string): string | undefined {
 		const set = new Map<string, boolean>(), segments = commandSegments(command);
-		// The element that names the program: `kata`, or `$(command -v kata)` / `$(which kata)` / `$(type -p kata)` (quotes are gone from a word's value).
+		// The element that names the program: `kata`, `$(command -v kata)` / `$(which kata)` / `$(type -p kata)` / `$(type -P kata)`, each with
+		// redirections after it (`2>/dev/null`), or a default that names one (quotes are gone from a word's value).
 		const namesKata = (word: string | undefined): boolean => {
 			if (word === undefined) return false;
-			const found = /^(?:\$\(|`)\s*(?:command\s+-v|which|type\s+-[pP])\s+(\S+?)\s*(?:\d*[<>][^)`]*\s*)*(?:\)|`)$/.exec(word);
+			const found = /^(?:\$\(|`)\s*(?:command\s+-v|which|type\s+-[pP])\s+(\S+?)(?:\s+\d*[<>]&?\s*[^\s)`]+)*\s*(?:\)|`)$/.exec(word);
 			// A variable's own default: `${KATA:-kata}`, `${K:=$(which kata)}`.
 			const defaulted = /^\$\{\w+:?[-=](.*)\}$/.exec(word);
 			if (defaulted) return namesKata(defaulted[1]);

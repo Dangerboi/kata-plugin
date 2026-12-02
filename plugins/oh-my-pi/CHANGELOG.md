@@ -26,6 +26,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - The first result under a parent nobody owns says it has no owner and that `kata claim <ref>` owns it: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
   - A `/todo` command's result does not say them: the model's next result does.
+- omp's native `todo` `view` is a result like any other for the one-time `Kata:` lines the lead is owed (a settled delegate's finding, an untracked delegate, a verdict, a look-alike): it carries them without waiting for the plan's mirror pass and counts them as told, so a lead that only views its plan hears them and the next result does not repeat them. The user's `/todo` shows and uses up none. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
 
 #### Delegates
 
@@ -38,7 +39,6 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - An untracked delegate's line names the plan parent its report went on.
   - Each distinct handle is told once, also after a resume; a follow-up's new report is told again. A lead that never calls `todo` again sees nothing else.
   - Settling reads the issue once more after posting a report; when that read fails there is no line.
-- omp's native `todo` `view` is a result like any other for the one-time `Kata:` lines the lead is owed (a settled delegate's finding, an untracked delegate, a verdict, a look-alike): it carries them without waiting for the plan's mirror pass and counts them as told, so a lead that only views its plan hears them and the next result does not repeat them. The user's `/todo` shows and uses up none. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
 - A delegate's issue carries `omp.delegate_session_id`, the id AgentsView lists the delegate's own session under (`omp:` and the id in its session file's header), written as soon as the header is readable and at the latest when the delegate settles.
   - `omp.session_id` stays the lead's. `kata list --meta omp.delegate_session_id=<id>` finds the issue the delegate worked.
   - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
@@ -115,7 +115,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A reply notice says who confirmed, refuted or superseded which of the session's comments, or replied to it, in the aside and in the `<kata_inbox>` row. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
   - It reads `fleet/verifier-1 refuted your comment c:qnb1mp on demo#xvfk (reply cq8s:52q392 on demo#cq8s)`, then `Read it: kata show demo#xvfk --thread c:qnb1mp`.
   - The plugin reads the notice's issue once to find the comment; a failed read keeps the old text and adds `Read it: kata show <issue> --thread <reply uid>`.
-  - Handles are Kata's own, six characters or longer: Kata lengthens a comment's suffix until it is unique in the project. The notice prints the handle `kata show` gives the comment it reads; a verdict prints that handle for the comment it answers, and its own reply by the last six characters of the uid.
+  - Handles are Kata's own, six characters or longer: Kata lengthens a comment's suffix until it is unique in the project. The notice prints the handle `kata show` gives the comment it reads; a verdict prints that handle for the comment it answers, and its own reply by the handle that lookup read, else by the last six characters of the uid.
   - The sender's teammate shows in the notice's header.
 
 ### Removed
