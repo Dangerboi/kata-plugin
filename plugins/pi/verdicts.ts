@@ -56,8 +56,8 @@ function replyOf(value: unknown): Reply | undefined {
 export function isVerdict(reply: Pick<Reply, "kind" | "teammate" | "body">, target: { teammate: string }, lead: string): boolean {
 	if (reply.body.startsWith(REPORT_HEADING)) return false;
 	if (reply.kind !== "reply") return true;
-	// A plain reply is a verdict only from a third party: not the author answering itself, not the lead's own words or the plugin's notes.
-	return !!reply.teammate && reply.teammate !== target.teammate && reply.teammate !== lead;
+	// A plain reply is a verdict only from a third party: not the author answering itself, not the lead's own words or the plugin's notes; a reply with no teammate is a user's own, from a shell.
+	return reply.teammate !== target.teammate && reply.teammate !== lead;
 }
 
 // Kata's handle of a comment is `<issue>:<suffix of its uid>`, 6 characters or more (lengthened until unique in the project): `kata show` carries it, an event does not, so a comment whose issue was not read gets the last 6 characters of its uid.
