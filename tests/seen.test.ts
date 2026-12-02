@@ -67,7 +67,7 @@ test("commands that only build or list tests are not recorded as passing tests",
 });
 
 test("list and help forms of test commands are not recorded as passing tests", () => {
-  for (const command of ["go test -list .", "go test -list=Test ./...", "cargo nextest list", "vitest list", "pytest --help", "jest --help", "cargo test -- --list"])
+  for (const command of ["go test -list .", "go test -list=Test ./...", "cargo nextest list", "vitest list", "pytest --help", "jest --help", "cargo test -- --list", "cargo nextest self update", "vitest bench", "go test -bench . -run ^$", "go test -bench=. -run=^$ ./..."])
     expect(passingRuns(command, "")).toEqual([]);
   expect(passingRuns("cargo nextest run", "")).toEqual([{ kind: "test", value: "cargo nextest run" }]);
 });
@@ -87,4 +87,19 @@ test("an amend in a later command drops the newest recorded commit it replaced",
   const line = seen.line("task")!;
   expect(line).toContain("commit:ccccccc, commit:aaaaaaa");
   expect(line).not.toContain("bbbbbbb");
+});
+
+test("an amend that the output cannot be paired with leaves the record alone and keeps every printed sha", () => {
+  // A quiet commit prints nothing: the one line is not the amend's, so the earlier command's commit must survive.
+  const seen = createSeen();
+  seen.start("task");
+  seen.record(passingRuns("git commit -m a", "[main aaaaaaa] a\n"));
+  seen.record(passingRuns("git commit -q -m b && git commit --amend --no-edit", "[main ccccccc] b\n"));
+  expect(seen.line("task")).toContain("commit:ccccccc, commit:aaaaaaa");
+  // An amend whose success is not proven may still have printed a line.
+  expect(passingRuns("git commit --amend --no-edit; git commit -m b", "[main aaaaaaa] a\n[main bbbbbbb] b\n").map(run => run.value)).toEqual(["aaaaaaa", "bbbbbbb"]);
+  // A cherry-pick range prints several lines: no pairing, nothing dropped.
+  const out = "[main aaaaaaa] x\n[main bbbbbbb] y\n[main ccccccc] y\n";
+  expect(passingRuns("git cherry-pick a..b && git commit --amend --no-edit", out).every(run => !("amends" in run))).toBe(true);
+  expect(passingRuns("git cherry-pick a..b && git commit --amend --no-edit", out)).toHaveLength(3);
 });
