@@ -107,6 +107,8 @@ async function attach($: EngineInterface, hint: { fork?: boolean }): Promise<Ent
 	rt.state.cwd = cwd;
 	const before = rt.latest?.held;
 	if (before?.id === id) {
+		// Claude Code's classic hook of a /branch still reports the source's id: the fork's own id shows at a later hook.
+		if (hint.fork) rt.forking = before.id;
 		const ctx = (rt.latest = contextOf($, rt, before));
 		return { rt, ctx };
 	}
@@ -114,7 +116,9 @@ async function attach($: EngineInterface, hint: { fork?: boolean }): Promise<Ent
 	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot
 	// through the header). In a running process the source is the session the process held. A new process (`--fork-session`)
 	// finds it in the value its transcript kept, when it has no record of its own and the named session's record is still saved.
-	let source: { id: string; entries?: readonly SavedEntry[] } | undefined = hint.fork && before ? { id: before.id, entries: before.writer.entries } : undefined;
+	const forked = before && (hint.fork || rt.forking === before.id);
+	rt.forking = undefined;
+	let source: { id: string; entries?: readonly SavedEntry[] } | undefined = forked ? { id: before.id, entries: before.writer.entries } : undefined;
 	if (!before && !own) {
 		const named = await originOf($).catch(rt.debug);
 		const saved = named && named !== id ? await loadSession($, named) : undefined;
