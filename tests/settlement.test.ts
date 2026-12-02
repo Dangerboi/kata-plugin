@@ -325,6 +325,7 @@ test("the timer is armed 100 ms after the earliest pending close is due", async 
   expect(s.delays).toEqual([LIMITS.retryMs + 100]);
 });
 
+test("an automatic parent whose children are only legacy mission issues and tasks closed without proof stays open mid-session and closes as wontfix, with no evidence or done claim, at the session end", async () => {
   const parent = await create("Plan", { auto: true });
   await closeMission(await create("Subagent scout run", { parent, mission: true }));
   await closeMission(await create("Subagent reviewer run", { parent, mission: true }));

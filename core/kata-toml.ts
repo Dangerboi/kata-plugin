@@ -29,6 +29,7 @@ export const expandHome = (host: Pick<Platform, "path" | "home">, dir: string) =
 // binding's `workspace`, read ahead so `shell.delegate` can look one up synchronously.
 export async function delegateWhere(host: Pick<Platform, "path" | "readFile" | "realpath" | "home">, shell: { folders(command: string, cwd: string): string[][] }, command: string, cwd: string, workspace?: string): Promise<Where> {
 	const found = new Map<string, string | undefined>();
+	const dirOf = (parts: string[]) => host.path.resolve(...parts.map(part => expandHome(host, part)));
 	const read = async (dir: string) => {
 		if (found.has(dir)) return;
 		const text = await readKataToml(host, dir);
