@@ -3131,6 +3131,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const endAttention = attention.release();
 				await load(job, state.plan.workspace).catch(debug);
 				const ends = main(ctx) && (reason.kind === "end" || reason.kind === "delegate");
+				if (main(ctx) && reason.kind === "end") delegates.endTeammates(job);
 				// A pi child that started before this lead had a plan made the session's automatic parent itself (see `join` in pi-child.ts),
 				// and may have left reports on it: an ending lead with no plan binds that parent, so its close is audited.
 				if (ends && !state.plan.parent && !state.plan.local) {
@@ -3139,7 +3140,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				}
 				await sweep(job, options.closeParent !== "shutdown" || ends, ends);
 				const ending = ends ? leaving() : undefined;
-				if (main(ctx) && reason.kind === "end") delegates.endTeammates(job);
 				await endAttention(job);
 				await moveMarks(job, ending, undefined);
 			});
