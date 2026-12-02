@@ -3,6 +3,7 @@ import { v2Fixture } from "./v2-fixture";
 import { eventually, holdKata } from "./kata-fixture";
 import { daemonUnavailable } from "./kata-errors";
 import { PR_URL } from "./open-pr";
+import { nativeTodoRules } from "../core/wording";
 
 const { host, issue, kata, run } = v2Fixture();
 const prompt = (app: ReturnType<typeof host>) => app.event("before_agent_start", { systemPrompt: ["base"] });
@@ -251,12 +252,13 @@ test("a per-prompt inbox read in a schema this plugin cannot read changes nothin
   } finally { await app.event("session_shutdown"); }
 });
 
-test("omp's system prompt carries the merged-only rule, the work.pr_url instruction and the claims the plugin holds", async () => {
+test("omp's system prompt carries the merged-only rule and the work.pr_url instruction, and leaves create and claim to the plugin and the rest of Kata to the contract", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Open a PR"]);
   const text = (await prompt(app)).systemPrompt.join("\n");
   expect(text).toContain("A PR that is not merged yet is not evidence");
   expect(text).toContain(PR_URL);
-  expect(text).toContain("drops the TTL of a ticket when its item starts and of the plan parent when it adopts it");
-  expect(text).toContain("A parent named through `/todo ref` or KATA_REF that nobody owns stays unowned until you run `kata claim <ref>`");
+  expect(text).toContain("never run `kata create` or `kata claim` for a task");
+  expect(text).toContain("Everything else in Kata follows the contract.");
+  expect(nativeTodoRules(true).trim().split(/\s+/).length).toBeLessThan(400);
 });

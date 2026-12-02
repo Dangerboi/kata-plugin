@@ -173,6 +173,25 @@ test("the agent's kata claim of a planned ticket whose claim lapsed recovers it"
   }, ["ok", undefined, null]);
 });
 
+test("a list under a named parent nobody owns says so once, and the done that leaves no open task says the parent is the agent's to close", async () => {
+  const parent = `v2test#${await issue("Named parent the lines are about")}`;
+  const app = await begin();
+  await adopt(app, parent);
+  const textOf = (result: any): string => result.content.map((c: any) => c.text ?? "").join("\n");
+  const started = textOf(await app.call({ op: "init", items: ["Write parser", "Write docs"] }));
+  const unowned = `Kata: parent ${parent} has no owner, and the plugin claims only the issues it makes: run \`kata claim ${parent}\` to own it.`;
+  expect(started).toContain(unowned);
+  await app.close("Write parser");
+  const first = textOf(await app.call({ op: "done", task: "Write parser" }));
+  expect(first).not.toContain(unowned);
+  expect(first).not.toContain("no open task left");
+  await app.close("Write docs");
+  const last = textOf(await app.call({ op: "done", task: "Write docs" }));
+  expect(last).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open: close it yourself once its own work is done and verified.`);
+  expect(textOf(await app.call({ op: "view" }))).not.toContain("no open task left");
+  expect((await show(parent)).issue.status).toBe("open");
+});
+
 test("a KATA_REF parent the actor claimed with a TTL loses it when the session binds to it", async () => {
   const parent = `v2test#${await issue("Bound parent")}`;
   await kata(["claim", parent, "--ttl", "1m", "--json"]);

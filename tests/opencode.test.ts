@@ -591,18 +591,32 @@ test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close as '
 	expect(close.payload.transcript).toBeUndefined();
 });
 
-test("OpenCode's todowrite description and evidence field carry the merged-only rule and the work.pr_url instruction", async () => {
+test("OpenCode's todowrite description carries the merged-only rule and holds an open PR; its evidence field says to record it in work.pr_url", async () => {
 	const host = await startHost();
 	const tool = host.tool("todowrite");
 	expect(tool.description).toContain("pr:<url> (a merged PR only)");
-	expect(tool.description).toContain(PR_URL);
+	expect(tool.description).toContain("an open PR, or a wait on the user, an agent or a service: keep the item in_progress and set `blocker`");
 	expect(tool.input.properties.todos.items.properties.evidence.description).toContain(PR_URL);
 });
 
-test("OpenCode's todowrite description says which claims the plugin holds", async () => {
+test("OpenCode's todowrite description stays short, leaves manual create/claim/close to the tool and the rest of Kata to the contract", async () => {
 	const host = await startHost();
 	const text = host.tool("todowrite").description;
-	expect(text).toContain("drops the TTL of a ticket when its item starts and of the plan parent when it adopts it, if this session holds it");
-	expect(text).toContain("A parent named through the first call's `ref` or KATA_REF that nobody owns stays unowned.");
-	expect(text).not.toContain("kata claim <ref>");
+	expect(text.trim().split(/\s+/).length).toBeLessThan(340);
+	expect(text).toContain("never run `kata create`, `kata claim` or `kata close` for an item");
+	expect(text).toContain("Everything else in Kata follows the contract");
+	expect(text).toContain('unless the `subagent` prompt says "leave the Kata issue open"');
+});
+
+test("a first list under a named parent nobody owns says so without telling OpenCode's agent to claim it, and the list that completes the last item says the parent is the agent's to close", async () => {
+	const parent = await ticketRef("Named parent nobody owns", "A ticket a session plans under.");
+	const { host, id } = await startLead();
+	// Two ops in one call (the append and the start): the line of the first one still reaches the result.
+	const started = await write(host, id, { ...todos(["Only step", "in_progress"]), ref: parent });
+	expect(started.text).toContain(`Kata: parent ${parent} has no owner, and the plugin claims only the issues it makes.`);
+	expect(started.text).not.toContain("kata claim");
+	const done = await write(host, id, todos({ content: "Only step", status: "completed", message, evidence }));
+	expect(done.status, done.text).toBe("completed");
+	expect(done.text).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open`);
+	expect(done.text).not.toContain("has no owner");
 });

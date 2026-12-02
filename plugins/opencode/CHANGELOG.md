@@ -4,6 +4,22 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Added
+
+#### Plans
+
+- A `todowrite` result says what to do with a plan parent the plugin did not make, in a `Kata:` line after the list. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
+  - The first result under a parent nobody owns says it has no owner: the plugin claims only the issues it makes.
+  - The result of the call that leaves the plan with no open item says the parent stays open for the agent to close.
+
+### Changed
+
+#### Plans
+
+- The `todowrite` tool's description is about 320 words, down from about 875: it is sent with every request, so it keeps the list shape, evidence, pausing with `blocker`, ticket items and delegate binding. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
+  - The rarer rules (an item left out or sent back to pending, a new item cancelled, `takeover: true`, duplicate contents, the claims the plugin holds, hand-backs) are said by the refusal or result line a call meets, and are in the reference.
+  - For an item the description rules out the manual `kata create`, `kata claim` and `kata close` of the Kata contract, and points at the contract for the rest of Kata.
+
 ## [1.5.1] - 2026-12-01
 
 ### Fixed

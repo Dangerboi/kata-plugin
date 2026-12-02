@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Value } from "typebox/value";
-import { DESCRIPTION, RULES, TODO_PARAMS } from "../core/wording";
+import { DESCRIPTION, TODO_PARAMS } from "../core/wording";
 import { finishes, holdKata } from "./kata-fixture";
 import { PR_URL } from "./open-pr";
 import { piFixture } from "./pi-fixture";
@@ -43,17 +43,47 @@ test("pi's tool schema accepts valid todo calls and rejects malformed ones", asy
 
 const MERGED = "pr:<url> (a merged PR only)";
 
-test("a host with a todo tool says pr: is for a merged PR and tells the agent to record an open one in work.pr_url", () => {
+test("a host with a todo tool says pr: is for a merged PR and blocks an open one; the evidence parameter says to record it in work.pr_url", () => {
   expect(DESCRIPTION).toContain(MERGED);
-  expect(DESCRIPTION).toContain(PR_URL);
+  expect(DESCRIPTION).toContain("an open PR, or a wait on the user, an agent or a service: block with a reason");
   expect(TODO_PARAMS.evidence).toContain(MERGED);
   expect(TODO_PARAMS.evidence).toContain(PR_URL);
-  expect(RULES.bookkeeping("a plan item")).toContain(PR_URL);
 });
 
-test("the todo description says which claims the plugin holds and that an unowned named parent stays unowned", () => {
-  expect(DESCRIPTION).toContain("drops the TTL of a ticket when its item starts and of the plan parent when it adopts it");
-  expect(DESCRIPTION).toContain("stays unowned until you run `kata claim <ref>`");
+// The description is in every request, so it holds only what no refusal or result line says when it matters; Kata's general rules are the contract's.
+test("the todo description stays short, leaves manual create/claim/close to the tool and the rest of Kata to the contract", () => {
+  expect(DESCRIPTION.trim().split(/\s+/).length).toBeLessThan(300);
+  expect(DESCRIPTION).toContain("never run `kata create`, `kata claim` or `kata close` for a plan item");
+  expect(DESCRIPTION).toContain("Everything else in Kata follows the contract");
+  expect(DESCRIPTION).toContain("A bare id is plain text");
+  expect(DESCRIPTION).toContain("otherwise the delegate is untracked");
+  expect(DESCRIPTION).toContain('unless the delegate\'s task text says "leave the Kata issue open"');
+});
+
+test("an init under a named parent nobody owns says so once, and the done that closes the last task says the parent is the agent's to close", async () => {
+  const parent = `pitest#${await issue("Named parent nobody owns")}`;
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const unowned = `Kata: parent ${parent} has no owner, and the plugin claims only the issues it makes: run \`kata claim ${parent}\` to own it.`;
+  const started = (await app.call({ op: "init", ref: parent, items: ["First step", "Second step"] })).content[0].text;
+  expect(started).toContain(unowned);
+  expect(started).not.toContain("no open task left");
+  const first = (await app.call({ op: "done", task: "First step", message, evidence })).content[0].text;
+  expect(first).not.toContain("Kata: ");
+  const last = (await app.call({ op: "done", task: "Second step", message, evidence })).content[0].text;
+  expect(last).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open: close it yourself once its own work is done and verified.`);
+  expect(last).not.toContain(unowned);
+  expect((await app.call({ op: "view" })).content[0].text).not.toContain("Kata: ");
+  expect((await show(parent)).issue.status).toBe("open");
+});
+
+test("an init under a named parent the actor owns, and one under an automatic parent, add no parent line", async () => {
+  const parent = `pitest#${await issue("Named parent the actor owns")}`;
+  await kata(["claim", parent, "--json"]);
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  expect((await app.call({ op: "init", ref: parent, items: ["Owned step"] })).content[0].text).not.toContain("has no owner");
+  const auto = await host(); await auto.event("session_start", { reason: "startup" });
+  await auto.init(["Automatic step"]);
+  expect((await auto.call({ op: "done", task: "Automatic step", message, evidence })).content[0].text).not.toContain("Kata: ");
 });
 
 test("a done without proof is refused with the open-PR wording: block it and record the PR in work.pr_url", async () => {
