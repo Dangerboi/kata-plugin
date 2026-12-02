@@ -344,3 +344,76 @@ test("the turn-end reminder lists a task whose delegate handed it back while the
   fault.failing = undefined;
   expect(await a.core.session.stop(a.ctx, [])).toContain("Build the zeta widget");
 });
+
+test("a delegate's archive id stays on its issue through the hand back and a close, and kata list finds the issue by it", async () => {
+  const a = lead(); const parent = await a.plan(["Build the chi widget", "Build the psi widget", "Lead step"]);
+  const chi = await refOf(parent, "Build the chi widget"), psi = await refOf(parent, "Build the psi widget");
+  await a.delegates.apply(a.started("chi", "Build the chi widget", { archiveId: "omp:chi-header" }), NO_JOB);
+  await a.delegates.apply(a.started("psi", "Build the psi widget", { archiveId: "omp:psi-header" }), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "chi" }, NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "psi" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "chi", outcome: "completed" }, NO_JOB);
+  await closeByDelegate(psi, "mate-psi");
+  await a.delegates.apply({ type: "exited", id: "psi", outcome: "completed" }, NO_JOB);
+  const handedBack = (await show(chi)).issue, closed = (await show(psi)).issue;
+  expect(handedBack.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(handedBack.metadata["omp.delegate_session_id"]).toBe("omp:chi-header");
+  expect(closed.status).toBe("closed");
+  expect(closed.metadata["omp.delegate_session_id"]).toBe("omp:psi-header");
+  const found = (await kata(["list", "--status", "all", "--meta", "omp.delegate_session_id=omp:psi-header", "--json"])).issues;
+  expect(found.map((i: any) => i.short_id)).toEqual([closed.short_id]);
+});
+
+test("a rolled back assignment unsets the archive key it wrote, or restores the value it found", async () => {
+  const a = lead(); const parent = await a.plan(["Build the omega widget", "Build the alef widget", "Lead step"]);
+  const omega = await refOf(parent, "Build the omega widget"), alef = await refOf(parent, "Build the alef widget");
+  await kata(["meta", "set", alef, "omp.delegate_session_id", "omp:earlier", "--json"]);
+  const before = await show(omega);
+  await a.delegates.apply(a.started("omega", "Build the omega widget", { archiveId: "omp:omega-header" }), NO_JOB);
+  await a.delegates.apply(a.started("alef", "Build the alef widget", { archiveId: "omp:alef-header" }), NO_JOB);
+  expect((await show(omega)).issue.metadata["omp.delegate_session_id"]).toBe("omp:omega-header");
+  await a.delegates.apply({ type: "exited", id: "omega", outcome: "ended" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "alef", outcome: "ended" }, NO_JOB);
+  expectRolledBack(await show(omega), before);
+  expect((await show(alef)).issue.metadata["omp.delegate_session_id"]).toBe("omp:earlier");
+  expect((await show(alef)).issue.metadata["omp.subagent_id"]).toBeUndefined();
+});
+
+test("an archive id that arrives after the delegate closed its issue is written to the closed issue", async () => {
+  const a = lead(); const parent = await a.plan(["Build the beth widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the beth widget");
+  await a.delegates.apply(a.started("beth", "Build the beth widget"), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "beth" }, NO_JOB);
+  await closeByDelegate(ref, "mate-beth");
+  await a.delegates.apply({ type: "archived", id: "beth", archiveId: "omp:beth-header" }, NO_JOB);
+  expect((await show(ref)).issue).toMatchObject({ status: "closed", metadata: { "omp.delegate_session_id": "omp:beth-header" } });
+});
+
+test("a failed archive write never blocks the assignment or the settle", async () => {
+  const a = lead(); const parent = await a.plan(["Build the gimel widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the gimel widget");
+  fault.failing = args => args[0] === "meta" && args[1] === "set" && args[3] === "omp.delegate_session_id";
+  await a.delegates.apply(a.started("gimel", "Build the gimel widget", { archiveId: "omp:gimel-header" }), NO_JOB);
+  expect((await show(ref)).issue.metadata).toMatchObject({ "omp.subagent_id": "gimel", "todo.status": "in_progress" });
+  await a.delegates.apply({ type: "ranTool", id: "gimel" }, NO_JOB);
+  await closeByDelegate(ref, "mate-gimel");
+  await a.delegates.apply({ type: "exited", id: "gimel", outcome: "completed" }, NO_JOB);
+  const view = await show(ref);
+  expect(labels(view)).not.toContain("needs-review");
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(view.issue.metadata["omp.delegate_session_id"]).toBeUndefined();
+});
+
+test("an archive id whose write failed at the assignment is written at the settle", async () => {
+  const a = lead(); const parent = await a.plan(["Build the daleth widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the daleth widget");
+  fault.failing = args => args[0] === "meta" && args[1] === "set" && args[3] === "omp.delegate_session_id";
+  await a.delegates.apply(a.started("daleth", "Build the daleth widget", { archiveId: "omp:daleth-header" }), NO_JOB);
+  expect((await show(ref)).issue.metadata["omp.delegate_session_id"]).toBeUndefined();
+  fault.failing = undefined;
+  await a.delegates.apply({ type: "ranTool", id: "daleth" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "daleth", outcome: "completed" }, NO_JOB);
+  const view = await show(ref);
+  expect(view.issue.metadata["omp.delegate_session_id"]).toBe("omp:daleth-header");
+  expect(view.issue.metadata["omp.status"]).toBe("completed");
+});

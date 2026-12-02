@@ -19,6 +19,10 @@ _Avoid_: binding, worker binding (`Binding` is the stored plan parent and worksp
 **Untracked delegate**:
 A delegate with no assignment, because its task named no plan task it could take and no ticket, or (a pi child) the plugin refused its assignment; the lead tracks its work. When it exits with a report, the plugin posts the report as a comment on the plan parent, with no issue and no close of its own; a refused pi child's report is not posted there, and goes on the tickets or plan items it named only when it named several.
 
+**Lead notice**:
+A one-time `Kata:` line the plugin queues for the lead's next todo result, on every host, keyed so each is told once per session. A todo `view` and the user's `/todo` do not use it up, and a delegate never sees one. Lines a host builds itself from the plan stay that host's.
+_Avoid_: lead message, alert
+
 **Hand back**:
 Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`), unless the lead's task text said "leave the Kata issue open" or "leave the Kata issues open" and the delegate exited normally: then only its comment stays.
 _Avoid_: settle-back; release (a lead session giving up its own tasks)

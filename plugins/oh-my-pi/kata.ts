@@ -7,7 +7,7 @@ import { execKata, exportedTranscript, exportTranscriptSession, nodePlatform, se
 import { NO_JOB } from "./kata-cli";
 import { closeEnv, debugTo } from "./platform";
 import { isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
-import { delegateKeys, itemTicket, textOf } from "./model";
+import { archiveId, delegateKeys, itemTicket, textOf } from "./model";
 import { sessionIdOf as sessionId } from "./host-types";
 import { loadPluginSettings, resolveSettings } from "./settings";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
@@ -292,12 +292,14 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			forLead(lead.id);
 			bus.releaseOthers(lead.id);
 			const index = event.index ?? 0;
+			const sessionId = event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : `${lead.id}:${event.id}`;
 			void lead.delegates.start({
-				id: event.id, sessionId: event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : `${lead.id}:${event.id}`, leadSessionId: lead.id,
+				id: event.id, sessionId, archiveId: archiveOf(sessionId), leadSessionId: lead.id,
 				text: spawnText({ prompt: taskCalls.get(event.parentToolCallId)?.texts[index], description: event.description }), context: taskCalls.get(event.parentToolCallId)?.context,
 				agent: typeof event.agent === "string" && event.agent ? event.agent : undefined, parentAgentId: ctx.agent?.id, call: event.parentToolCallId, index,
 			}, NO_JOB);
 		} else if (OUTCOME[event.status]) {
+			noteArchive(lead, event.id);
 			void lead.delegates.apply({ type: "exited", id: event.id, outcome: OUTCOME[event.status]! }, NO_JOB);
 		}
 	});
@@ -307,6 +309,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	pi.events?.on("task:subagent:event", (payload: any) => {
 		const event = payload?.event, type = event?.type;
 		if (type !== "message_end" && type !== "tool_execution_start") return;
+		if (seen && typeof payload.id === "string") { const lead = leadOf(seen); if (lead) noteArchive(lead, payload.id); }
 		let text: string | undefined;
 		if (type === "message_end" && event.message?.role === "assistant") text = textOf(event.message.content);
 		// A yield whose `type` is a non-empty list is one section of an incremental result, not the whole report; a string
@@ -401,6 +404,16 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			childSessions.set(file, id);
 		}
 		return { agent: NAMESPACE, id: childSessions.get(file)! };
+	}
+
+	// The id AgentsView lists a delegate's session under: its header's id, known once the session file has one.
+	const archiveOf = (file?: string) => { const id = childSession(file)?.id; return id ? archiveId(NAMESPACE, id) : undefined; };
+	// A delegate whose session header was not readable at its start tells its lead's core the id once it is.
+	function noteArchive(lead: { id: string; delegates?: bus.DelegateEvents }, id: string) {
+		const record = store.records(lead.id).find(r => r.id === id);
+		if (!record || record.archiveId || !lead.delegates) return;
+		const archive = archiveOf(record.sessionId);
+		if (archive) void lead.delegates.apply({ type: "archived", id, archiveId: archive }, NO_JOB);
 	}
 
 	on("tool_result", async (event, ctx) => {

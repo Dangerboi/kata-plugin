@@ -90,7 +90,7 @@ export function delegatesFixture() {
   const expectRolledBack = (view: any, before: any) => {
     expect(labels(view)).not.toContain("needs-review");
     expect(view.issue.owner).toBe(before.issue.owner);
-    for (const key of ["omp.subagent_id", "omp.session_id", "omp.status", "omp.parent_agent_id"]) expect(view.issue.metadata[key]).toBeUndefined();
+    for (const key of ["omp.subagent_id", "omp.session_id", "omp.status", "omp.parent_agent_id", "omp.delegate_session_id"]) expect(view.issue.metadata[key]).toBeUndefined();
     for (const key of ["teammate", "work.attention", "todo.status"]) expect(view.issue.metadata[key]).toEqual(before.issue.metadata[key]);
   };
 

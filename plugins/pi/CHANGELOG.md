@@ -18,6 +18,11 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
   - A `/todo` command's result does not say them: the model's next result does.
 
+#### Delegates
+
+- A pi child's issue carries `pi.delegate_session_id`, the id AgentsView lists the child's own session under (`pi:` and its session id). `pi.session_id` stays the lead's. `kata list --meta pi.delegate_session_id=<id>` finds the issue the child worked.
+  - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
+
 #### Status
 
 - `/kata status` has a `versions` row with the plugin's, Kata's (as `<version> (below <minimum>)` or `unproven` when its check fails) and pi's versions, and the reply ends with `More: kata doctor`. Under Kata's native adapter the contract and inbox lines read `kata agent-hook status pi --json` and show `kata hook (user)` or `kata hook (project)` (a project-scope install) as Kata reports it, else `kata adapter (loaded)`. Where Kata's adapter does not cover the folder, the plugin supplies the contract and inbox and shows no hook line. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
@@ -41,6 +46,9 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Plans
 
+- `todo` `done` with a message under 40 characters keeps the message and gains the evidence (`; verified by <evidence>`) and the task title, instead of being refused. The text Kata receives must still reach 40 characters; a blank message or missing evidence is still refused. Applies to a ticket item's note and close, a retried close and a local plan replayed after an outage.
+- Plan tasks and the automatic plan parent take Kata's default priority (`[create].default_priority`) instead of none, so `kata next` ranks them with the user's other tickets. A `[create]` section Kata rejects now fails the create and `todo` reports Kata's message, where it used to pass unnoticed.
+  - Plan tasks made by an earlier version stay unprioritized; replaying them still finds the same issue.
 - A `todo` plan marks a task delegated to a subagent with its name (`— delegated to <name>`), a ticket item its subagent holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
 - The end-of-turn reminder lists only tasks the lead can act on, and is not sent when every open task is delegated or held by another session. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
 - The `kata_todo` section is not handed to pi again for a plan the model's own `todo` call just returned, so pi adds no plan message for it. A plan changed some other way (a delegate, `/todo`, Kata) and the plan after a compaction are handed over as before. Thanks to @salmonumbrella ([#151](https://github.com/Dangerboi/kata-plugin/issues/151)).
@@ -75,6 +83,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Plans
 
+- A `/fork` into a new pi instance, from a session whose automatic parent is already closed, leaves that parent closed and starts a new automatic parent, as a resume does, instead of binding the closed one.
 - An automatic parent whose children include one closed as duplicate or superseded, or as an audit that found nothing to change, closes. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
   - Duplicate and superseded children count as closed without proof, like wontfix ones, and the parent no longer carries their evidence kinds, which Kata rejects under `done`.
   - A parent whose children are all audits closes as an audit, with their reviewed paths.

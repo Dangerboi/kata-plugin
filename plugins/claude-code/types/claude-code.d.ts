@@ -1,5 +1,5 @@
 // The part of Claude Code's plugin API ('claude-code' and 'claude-code/testing') that this plugin and its tests use, as
-// declared by Claude Code 2.1.332. The names and shapes are the engine's own, trimmed; nothing here is invented, but it is
+// declared by Claude Code 2.1.334. The names and shapes are the engine's own, trimmed; nothing here is invented, but it is
 // no more than a subset, so `bun run typecheck` can run without the `claude` binary.
 //
 // The engine's full declaration is early-access, about 26,500 lines, and rewritten into .claude-plugin/types/ (gitignored)
@@ -162,10 +162,12 @@ declare module "claude-code" {
 		state: {
 			get<P extends keyof PluginState, K extends keyof PluginState[P]>(address: StateAddress<P, K>): Promise<{ value: StateValue<P, K>; version: number }>;
 			// `ifVersion`: write only while the value stands at that version; `isSet` is false when another write beat it.
+			// `lasts: "transcript"` (2.1.333 and later; 2.1.332 refuses it): a resume or a fork brings the value back, a rewind puts back
+			// what stood, compaction carries it and `/clear` starts without it. The last write decides: one without `lasts` stops it.
 			set<P extends keyof PluginState, K extends keyof PluginState[P]>(
 				address: StateAddress<P, K>,
 				value: StateValue<P, K>,
-				options?: { ifVersion?: number }
+				options?: { ifVersion?: number; lasts?: "transcript" }
 			): Promise<{ isSet: boolean; version: number }>;
 		};
 		store: {

@@ -53,7 +53,7 @@ test("a host with a todo tool says pr: is for a merged PR and blocks an open one
 
 // The description is in every request, so it holds only what no refusal or result line says when it matters; Kata's general rules are the contract's.
 test("the todo description stays short, leaves manual create/claim/close to the tool and the rest of Kata to the contract", () => {
-  expect(DESCRIPTION.trim().split(/\s+/).length).toBeLessThan(300);
+  expect(DESCRIPTION.trim().split(/\s+/).length).toBeLessThan(310);
   expect(DESCRIPTION).toContain("never run `kata create`, `kata claim` or `kata close` for a plan item");
   expect(DESCRIPTION).toContain("Everything else in Kata follows the contract");
   expect(DESCRIPTION).toContain("A bare id is plain text");
@@ -142,7 +142,7 @@ test("a /todo done that leaves no open task does not use up the parent's line: t
 test("a done without proof is refused with the open-PR wording: block it and record the PR in work.pr_url", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
   await app.init(["Open a PR"]);
-  const refused = await app.call({ op: "done", task: "Open a PR", message: "short", evidence });
+  const refused = await app.call({ op: "done", task: "Open a PR", message: " ", evidence });
   expect(refused.isError).toBe(true);
   const text = refused.content[0].text;
   expect(text).toContain("A PR that is not merged yet is not evidence: block it, and run");
@@ -157,7 +157,7 @@ test("pi plans close from real Kata evidence with a typed pi parent exactly once
   expect(parent.metadata["pi.session_id"]).toBe(app.sid);
   expect(parent.metadata["pi.workspace"]).toBe(cwd);
   expect(parent.metadata["omp.auto_parent"]).toBeUndefined();
-  expect((await app.call({ op: "done", task: "Implement pi fixture", message: "short", evidence })).isError).toBe(true);
+  expect((await app.call({ op: "done", task: "Implement pi fixture", message: " ", evidence })).isError).toBe(true);
   for (const task of ["Implement pi fixture", "Verify pi fixture"]) expect((await app.call({ op: "done", task, message, evidence })).isError).toBeUndefined();
   await app.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } });
   await app.event("session_shutdown", { reason: "quit" });
@@ -367,6 +367,31 @@ test("pi keeps an unreachable Kata local and failures quiet with bounded hooks",
     expect(held.held).toBeGreaterThan(0);
     expect(slow.notices).toEqual([]);
   } finally { held.release(); }
+});
+
+test("a task completed in a local plan with a short message and evidence is replayed as a close with the extended text", async () => {
+  const dir = path.join(scratch, "pi-short-replay"); mkdirSync(dir); execFileSync("git", ["init", "-q"], { cwd: dir }); execFileSync("git", ["remote", "add", "origin", "https://github.com/someone/pi-short-replay.git"], { cwd: dir });
+  let offline = true;
+  const app = await host({ cwd: dir, before: () => offline ? down() : undefined }); await app.event("session_start", { reason: "startup" });
+  await app.init(["Written offline", "Also offline"]);
+  expect((await app.call({ op: "done", task: "Written offline", message: "Fixed it", evidence: ["test:bun test"] })).isError).toBeUndefined();
+  offline = false;
+  await app.call({ op: "append", items: ["Online again"] });
+  const parent = (await kata(["list", "--project", "pi-short-replay", "--status", "all", "--json"])).issues.find((i: any) => i.title !== "Written offline" && i.title !== "Also offline" && i.title !== "Online again");
+  const child = (await show(`pi-short-replay#${parent.short_id}`)).children.find((c: any) => c.title === "Written offline");
+  expect(child.status).toBe("closed");
+  expect((await kata(["events", "--project", "pi-short-replay", "--json"])).events.find((e: any) => e.type === "issue.closed" && e.issue_short_id === child.short_id).payload.message).toBe(`Fixed it; verified by test:bun test (task: Written offline; pi-short-replay#${child.short_id})`);
+});
+
+test("a done with a short message in pi records the message, evidence and title once, and 40 characters or more is sent as written", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const parent = await app.init(["Update README link", "Long message"]);
+  const kids = (await show(parent)).children;
+  const id = (title: string) => kids.find((c: any) => c.title === title).short_id;
+  expect((await app.call({ op: "done", task: "Update README link", message: "Fixed link", evidence: ["test:bun test"] })).isError).toBeUndefined();
+  expect((await app.call({ op: "done", task: "Long message", message, evidence })).isError).toBeUndefined();
+  expect((await closesOf(id("Update README link")))[0].payload.message).toBe(`Fixed link; verified by test:bun test (task: Update README link; ${parent.split("#")[0]}#${id("Update README link")})`);
+  expect((await closesOf(id("Long message")))[0].payload.message).toStartWith(`${message} (task: Long message;`);
 });
 
 for (const order of ["plugin-first", "native-first"]) test(`real native adapter preserves parent attention with ${order}`, async () => {

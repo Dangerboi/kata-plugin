@@ -17,16 +17,27 @@ export type Binding = { parent: string; workspace: string; sessionId?: string; a
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
 export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean };
 // What Kata's close as done needs: evidence, and a message of PROOF_MIN characters (whitespace runs count as one).
+// A short message is not refused for its length alone: the plugin appends the evidence (proofMessage), and the length is checked on what Kata receives.
 export const PROOF_MIN = 40;
 // What Kata's close as wontfix needs: a message of WONTFIX_MIN characters.
 export const WONTFIX_MIN = 60;
+const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
+// The agent's message as recorded: as written from PROOF_MIN characters, else its words followed by the evidence it cites.
+export function proofMessage(change: { message?: string; evidence?: string[] }): string {
+	const said = squeeze(change.message || "");
+	if (said.length >= PROOF_MIN) return change.message!;
+	const cited = (change.evidence ?? []).filter(e => e.trim()).map(squeeze);
+	return cited.length ? `${said}; verified by ${cited.join(", ")}` : said;
+}
 // What `change` lacks of that, as the clause that finishes "cannot be completed without"; undefined when it has proof.
-export function proofProblem(change: { message?: string; evidence?: string[] }): string | undefined {
-	const message = (change.message || "").replace(/\s+/g, " ").trim().length < PROOF_MIN;
+// `tail`: the text the plugin sends after the message (the task wrapper); given, the message as sent must reach PROOF_MIN. Kata counts bytes, this counts UTF-16 units, so the plugin is never looser.
+export function proofProblem(change: { message?: string; evidence?: string[] }, tail?: string): string | undefined {
+	const blank = !squeeze(change.message || "");
 	const evidence = !change.evidence?.some(e => e.trim());
-	if (message && evidence) return `a message (${PROOF_MIN}+ characters saying what changed and how it was verified) and evidence`;
-	if (message) return `a message of ${PROOF_MIN}+ characters saying what changed and how it was verified`;
+	if (blank && evidence) return `a message (saying what changed and how it was verified) and evidence`;
+	if (blank) return "a message saying what changed and how it was verified";
 	if (evidence) return "evidence";
+	if (tail !== undefined && squeeze(`${proofMessage(change)} ${tail}`).length < PROOF_MIN) return `a message that, with the evidence and task the plugin adds, reaches ${PROOF_MIN} characters`;
 }
 // The message Kata's claim-expiry sweep writes to `work.attention_msg` beside `work.attention: needs-human`.
 export const CLAIM_EXPIRED = "claim expired without hand-off";
@@ -152,11 +163,14 @@ export const missionCloseArgs = (ref: string) => ["close", ref, "--wontfix", "--
 // What marks a session's automatic parent, the issue the plugin makes for a plan that serves no existing one: its metadata
 // keys (the flag, the session that owns it, the workspace it was made from) and its label.
 export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, workspace: `${namespace}.workspace`, label: `${namespace}-session` });
-// The metadata a delegate's issue carries under the host's namespace: the subagent that holds it and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
+// The metadata a delegate's issue carries under the host's namespace: the subagent that holds it, the id its own session has in AgentsView and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
 export const delegateKeys = (namespace: string) => ({
-	subagent: `${namespace}.subagent_id`,
+	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,
 	status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
 });
+// The id AgentsView lists a delegate's session under: the host's own session id behind the prefix AgentsView gives that host's sessions.
+const ARCHIVE_PREFIX: Record<string, string> = { claude: "agent-", omp: "omp:", pi: "pi:", opencode: "opencode:" };
+export const archiveId = (namespace: string, sessionId: string): string | undefined => namespace in ARCHIVE_PREFIX ? `${ARCHIVE_PREFIX[namespace]}${sessionId}` : undefined;
 
 // Every evidence type Kata's `close` takes. `field`: where the type's value sits on a recorded evidence item (a list for paths).
 // `flag`, `hint`, `note`: the types the model is told to supply, by close flag, by `<kind>:<value>` form and by what limits them.
