@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { later } from "./kata-fixture";
+import { eventually, fakeAgentsview, later } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
 import { launchesPi } from "../plugins/pi/kata";
 import { piFixture } from "./pi-fixture";
@@ -595,5 +595,19 @@ test("a pi child is refused an identity assignment, with the identity reason", a
   const refused = await child.event("tool_call", { toolName: "bash", input: { command: `KATA_AUTHOR=boss kata close ${record.ref} --done` } });
   expect(refused.block).toBe(true);
   expect(refused.reason).toContain("Do not assign KATA_AUTHOR");
+  leaveChild();
+});
+
+test("AgentsView labels: a pi lead carries its plan parent as pi:<id> and its child the task it works, from the child's first tool use", async () => {
+  const av = fakeAgentsview();
+  const parent = await host({ agentsview: av }); await parent.event("session_start", { reason: "startup" });
+  const ref = await parent.init(["Label the pi parent", "Label the pi child task"]);
+  await eventually(async () => av.labels, [`pi:${parent.sid} kata=${ref}`]);
+  asChild();
+  const child = await host({ agentsview: av }); await child.event("session_start", { reason: "startup" });
+  await child.event("before_agent_start", { prompt: "Label the pi child task", systemPromptOptions: { sections: {} } });
+  await child.event("tool_call", { toolName: "bash", input: { command: "ls" } });
+  const task = (await show(ref)).children.find((c: any) => c.title === "Label the pi child task");
+  await eventually(async () => av.labels.filter(l => l.startsWith(`pi:${child.sid} `)), [`pi:${child.sid} kata=pitest#${task.short_id}`]);
   leaveChild();
 });

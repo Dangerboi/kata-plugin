@@ -55,6 +55,10 @@ export const LIMITS = {
 	agentHookMs: 3000,
 	// The per-turn inbox read's default interval (KATA_INBOX_POLL_SECONDS overrides it).
 	inboxPollMs: 15_000,
+	// How many reply notices of one inbox read get their target looked up (one `kata show` each, once per notice); the rest keep the plain text.
+	replyLookups: 8,
+	// How many replies to a delegate's comments one read of the event stream looks up (one `kata show` each, once per comment); the rest wait for the next read.
+	verdictLookups: 8,
 	// Stop reminders a turn end may add before the model has made progress.
 	maxReminders: 3,
 	// What a Kata call is given when its caller names no budget, the version probe, and `projects create`.
@@ -75,6 +79,9 @@ export const LIMITS = {
 	ticketStaleMs: 30_000,
 	ticketRetryMs: 5000,
 	ticketListMs: 5000,
+	// How long an `agentsview session label` run may take before it is killed: it runs in the background, so this bounds only the
+	// process (a daemon that is still starting makes it wait up to 30 s).
+	agentsviewLabelMs: 5000,
 	// A delegate's claim that is given back is re-timed to what is left of its deadline, between these two bounds, in seconds.
 	retimeMinS: 60,
 	retimeMaxS: 24 * 60 * 60,

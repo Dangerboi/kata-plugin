@@ -4,7 +4,7 @@ import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { type DelegateEvent } from "../core/delegates";
 import { type ToolWording } from "../core/wording";
-import { EVIDENCE, MESSAGE, memoryDelegateStore, planParent, realKata, unique } from "./kata-fixture";
+import { EVIDENCE, fakeAgentsview, MESSAGE, memoryDelegateStore, planParent, realKata, unique } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
 
 /**
@@ -16,6 +16,7 @@ const PROJECT = "delegates-test";
 export function delegatesFixture() {
   const LEAD = "lead-mate";
   const { binary, cwd, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf } = realKata({ prefix: "delegates", author: "lead-actor", project: PROJECT, process: { KATA_TEAMMATE: LEAD } });
+  const agentsview = fakeAgentsview();
   const labels = (view: any) => (view.labels ?? []).map((l: any) => l.label);
   // Faults a test sets for its own duration: `failing`, `throttled` and `unreachable` pick the Kata calls to refuse, `holding` pauses one, and `skew` moves the core's clock ahead (Kata keeps the real one).
   const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown>, skew?: number } = {};
@@ -30,7 +31,7 @@ export function delegatesFixture() {
       platform: nodePlatform,
       contextTimers: ctx => ctx.setTimeout ? { setTimer: ctx.setTimeout, clearTimer: ctx.clearTimer } : undefined,
       appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-      exec: async (_file, args, opts) => { await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : run(args, opts.cwd); },
+      exec: async (file, args, opts) => { if (agentsview.claims(file)) return agentsview.run(args, opts); await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : run(args, opts.cwd); },
       isMain: ctx => ctx.agent?.kind === "main",
       delegateStore: store,
     }, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], wording, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" }, clock: () => Date.now() + (fault.skew ?? 0) });
@@ -69,7 +70,7 @@ export function delegatesFixture() {
     return { core, ctx, id, entries, store, plan, view, delegate, started, delegated, scout, timers, delegates: core.delegates };
   }
 
-  beforeEach(() => { fault.failing = fault.throttled = fault.unreachable = fault.holding = fault.skew = undefined; });
+  beforeEach(() => { agentsview.runs.length = 0; agentsview.behavior = "ok"; fault.failing = fault.throttled = fault.unreachable = fault.holding = fault.skew = undefined; });
 
   const taskOf = async (parent: string, title: string) => (await show(parent)).children.find((c: any) => c.title === title);
   const qref = (issue: { short_id: string }) => `${PROJECT}#${issue.short_id}`;
@@ -103,10 +104,10 @@ export function delegatesFixture() {
     change(data.delegates[0]);
     return [...structuredClone(entries), { type: "custom", customType: snapshotEntry("omp"), data }];
   };
-  const reportsOf = async (ref: string): Promise<{ body: string; teammate?: string }[]> => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));
+  const reportsOf = async (ref: string): Promise<{ body: string; teammate?: string; handle?: string }[]> => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));
 
   return {
-    binary, cwd, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf, labels, fault, lead, LEAD,
+    binary, cwd, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf, labels, fault, agentsview, lead, LEAD,
     taskOf, PROJECT, qref, refOf, ticketRef, resume, closeByDelegate, heldByAnotherDelegate, expectRolledBack,
     latestSnapshot, savedDelegates, requestsFor, withSnapshot, reportsOf,
   };

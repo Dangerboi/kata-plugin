@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { assignmentOf, EVIDENCE as evidence, eventually, MESSAGE as message, until } from "./kata-fixture";
 import { userMessage, type FakeSession, type OpenCodeInstance } from "./opencode-host";
 import { openCodeKata, qref, statusOf, todos, write } from "./opencode-fixture";
@@ -122,6 +124,25 @@ test("a background spawn binds at the child's first context hook, and its last a
 	const comments = (await commentsOf(assignmentOf(system).ref)).join("\n");
 	expect(comments).toContain("Half done: the parser module compiles");
 	expect(comments).toContain("completed without closing its Kata issue");
+});
+
+test("the lead's next todowrite result names the finding of a subagent that settled: its ref and the handle of the comment holding its report", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	const { child } = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	let system = "";
+	await finish(host, child, async (_child, text) => {
+		system = text;
+		await useTool(host, child);
+		return "Half done: the parser module compiles.";
+	});
+	const ref = assignmentOf(system).ref;
+	const report = ((await show(ref)).comments as any[]).find(c => c.body.startsWith("Report from subagent"));
+	const next = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "in_progress"]));
+	const lines = next.text.split("\n").filter((line: string) => line.includes("its finding is"));
+	expect(lines).toEqual([expect.stringMatching(new RegExp(`^Kata: .+ finished ${ref}; its finding is ${ref}:${report.handle.replace("c:", "")}$`))]);
+	const again = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	expect(again.text).not.toContain("its finding is");
 });
 
 test("two parallel spawns work distinct items", async () => {
@@ -744,4 +765,28 @@ test("one session's events do not wait for another session whose handler is stil
 	expect((await show(parent)).issue.status).toBe("closed");
 	releaseCalls();
 	await Promise.all([exit, deleted]);
+});
+
+test("AgentsView labels: an OpenCode lead carries its plan parent and a child its plan item as opencode:<id>, the child's from its first tool use", async () => {
+	// A real `agentsview` stand-in on PATH: the adapter spawns it as OpenCode's exec would.
+	const bin = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "agentsview-"));
+	const log = path.join(bin, "calls.log");
+	writeFileSync(path.join(bin, "agentsview"), `#!/bin/bash\necho "$@" >> "${log}"\n`);
+	chmodSync(path.join(bin, "agentsview"), 0o755);
+	const saved = process.env.PATH;
+	process.env.PATH = `${bin}${path.delimiter}${saved}`;
+	try {
+		const { host, id } = await startLead();
+		await write(host, id, todos(["Implement parser module", "in_progress"], ["Document the parser output", "pending"]));
+		const read = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+		const parent = qref(await parentOf(id));
+		await eventually(async () => read(), [`session label opencode:${id} kata=${parent}`]);
+		const seen: { ref?: string } = {};
+		const { child } = await spawn(host, id, { prompt: "Please implement parser module, then verify it.", description: "Parser work" }, async (_child, system) => {
+			seen.ref = assignmentOf(system).ref;
+			await useTool(host, _child);
+			return "Done.";
+		});
+		await eventually(async () => read().slice(1), [`session label opencode:${child.id} kata=${seen.ref}`]);
+	} finally { process.env.PATH = saved; }
 });

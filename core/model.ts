@@ -53,7 +53,7 @@ export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"
 export type KataIssue = {
 	uid: string; short_id: string; qualified_id?: string; project_id: number; title: string;
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
-	revision: number; owner?: string; assignment_expires_on?: string | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
+	revision: number; owner?: string; assignment_expires_on?: string | null; blocked_by?: { qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
 };
 // The teammate an issue carries in its metadata: a string, "" when it has none or holds anything else. Self-contained: a detached end's script embeds its source.
 export function teammateOf(issue: { metadata?: Record<string, unknown> }): string {
@@ -78,15 +78,18 @@ export const nextRevision = (read: Pick<KataIssue, "revision">) => read.revision
 // Whether `after`, a write's output, shows that write alone changed the issue read as `read`: still `owner`'s, revision one higher.
 export const ownWriteLanded = (after: KataIssue, owner: string, read: KataIssue) => after.owner === owner && after.revision === nextRevision(read);
 
-type KataComment = { body: string; teammate?: string };
+// `uid` and `handle` (`c:<suffix>`, valid only on the comment's own issue) are what Kata answers for a comment read back with `show`.
+type KataComment = { body: string; teammate?: string; uid?: string; handle?: string };
 // What a delegate's report comment starts with, whether on its own issue or, for an untracked run, on the plan parent.
 export const REPORT_HEADING = "Report from subagent";
-export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: KataComment[] };
+export type KataShow = { issue: KataIssue; labels?: { label: string }[]; children?: KataIssue[]; comments?: KataComment[]; comments_truncated?: boolean };
 
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
 // The Kata metadata keys the plugin reads and writes on plan tasks, delegates and parents (`teammateOf` above spells the key `teammate` itself: a detached end embeds its source, with `ownedBy`'s).
 export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", teammate: "teammate" } as const;
+// The label every plan task carries, so a ready queue read with `--no-label kata-plan` leaves a lead's plan tasks out.
+export const PLAN_LABEL = "kata-plan";
 // The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
 export const NEEDS_REVIEW = "needs-review";
 // What a lead writes in a delegate's task text to close the issue itself: the delegate then exits with it open and hands it back quietly.
@@ -171,6 +174,8 @@ export const delegateKeys = (namespace: string) => ({
 // The id AgentsView lists a delegate's session under: the host's own session id behind the prefix AgentsView gives that host's sessions.
 const ARCHIVE_PREFIX: Record<string, string> = { claude: "agent-", omp: "omp:", pi: "pi:", opencode: "opencode:" };
 export const archiveId = (namespace: string, sessionId: string): string | undefined => namespace in ARCHIVE_PREFIX ? `${ARCHIVE_PREFIX[namespace]}${sessionId}` : undefined;
+// The id AgentsView lists a lead's session under: Claude Code's own session id as it is, the other hosts' behind their prefix.
+export const leadArchiveId = (namespace: string, sessionId: string): string | undefined => namespace === "claude" ? sessionId : archiveId(namespace, sessionId);
 
 // Every evidence type Kata's `close` takes. `field`: where the type's value sits on a recorded evidence item (a list for paths).
 // `flag`, `hint`, `note`: the types the model is told to supply, by close flag, by `<kind>:<value>` form and by what limits them.

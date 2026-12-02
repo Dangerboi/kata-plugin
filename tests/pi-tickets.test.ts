@@ -194,6 +194,19 @@ test("init with a bare short id that resolves in the session project refuses to 
   expect((await show(beta)).children.map((c: any) => c.status)).toEqual(["open"]);
 });
 
+test("plan tasks carry the plan label, a ticket item's ticket does not, and the ready queue without the label leaves the tasks out", async () => {
+  const app = await start();
+  const t = await issue("Ticket beside plan label");
+  await app.call({ op: "init", items: ["Pi labelled task", "Pi second task", `pitest#${t}: ticket step`] });
+  const labelsOf = async (ref: string) => ((await show(ref)).labels ?? []).map((l: any) => l.label);
+  const all = (await kata(["list", "--status", "all", "--limit", "0", "--json"])).issues;
+  for (const title of ["Pi labelled task", "Pi second task"]) expect(await labelsOf(`pitest#${all.find((i: any) => i.title === title).short_id}`)).toContain("kata-plan");
+  expect(await labelsOf(`pitest#${t}`)).not.toContain("kata-plan");
+  const queue = (await kata(["ready", "--unowned", "--no-label", "kata-plan", "--json"])).issues.map((i: any) => i.title);
+  expect(queue.some((title: string) => title.startsWith("Ticket beside plan label"))).toBe(true);
+  expect(queue).not.toContain("Pi second task");
+});
+
 test("a ticket item done with a short message extends the note, and the item that closes the ticket sends the extended text to the close", async () => {
   const app = await start();
   const ticket = await claimed(app, "Short message ticket");
@@ -212,4 +225,15 @@ test("a ticket item done with a short message extends the note, and the item tha
   expect(closed.isError, closed.content[0].text).toBeUndefined();
   expect((await show(ticketTwo)).issue.status).toBe("closed");
   expect((await closesOf(ticketTwo))[0].payload.message).toBe(`Did it; verified by test:bun test (item: pitest#${ticketTwo}: only step; pitest#${ticketTwo})`);
+});
+
+test("a ticket item's done refused for evidence lists what the shell ran since the item started", async () => {
+  const app = await start();
+  const t = await issue("Ticket for suggestion");
+  await app.call({ op: "init", items: [`pitest#${t}: only step`] });
+  await app.call({ op: "start", task: `pitest#${t}: only step` });
+  await app.event("tool_result", { toolName: "bash", input: { command: "bun test" }, isError: false, content: [{ type: "text", text: "ok" }] });
+  const refused = await app.call({ op: "done", task: `pitest#${t}: only step`, message, evidence: [] });
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("Kata: seen since this task started: test:bun test (exit 0). Pass one as evidence if it proves the work.");
 });

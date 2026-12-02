@@ -74,14 +74,15 @@ export function platformOf($: EngineInterface, env: Map<string, string>, state: 
 
 // Kata through `$.process.run`: no shell, the transcript pair of a close in that call's own environment. Like pi.exec a
 // non-zero exit is a result. A rejection is a timeout (the run kills the child) when it came after the limit, else the
-// executable could not start (ENOENT, which the core reads as "Kata is missing").
-export function execOf($: EngineInterface, env: Map<string, string>, latest: () => RunContext | undefined) {
+// executable could not start (ENOENT, which the core reads as "Kata is missing"). `bound`: a call with a context runs through that
+// event's own `run`, which ends with the event; the AgentsView labels run unbound so that a hook ending does not cancel them.
+export function execOf($: EngineInterface, env: Map<string, string>, latest: () => RunContext | undefined, bound = true) {
 	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext }): Promise<ExecResult> => {
 		const ctx = options.ctx ?? latest();
 		const pair = closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(ctx));
 		const begun = await $.clock.now();
 		try {
-			const run = ctx?.run ?? ((argv, init) => $.process.run(argv, init));
+			const run = (bound ? ctx?.run : undefined) ?? ((argv, init) => $.process.run(argv, init));
 			const out = await run([file, ...args], { cwd: options.cwd, timeoutMs: options.timeout, ...(pair ? { env: pair } : {}) });
 			return { code: out.exitCode, stdout: out.stdout, stderr: out.stderr, killed: false };
 		} catch (error) {
