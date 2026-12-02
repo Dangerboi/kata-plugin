@@ -84,7 +84,7 @@ test("a lead that never had a delegate reads no verdict, and a verdict on an ear
 	expect(text(await step(a, "Lead step"))).not.toContain("refuted");
 });
 
-test("a verdict prints the handles Kata gives the comments, longer than six characters where Kata lengthened them", async () => {
+test("a verdict prints the handle Kata gives the target comment from the issue it read, longer than six characters where Kata lengthened it", async () => {
 	const { a, ref, finding, handle } = await started("builder-long", "Build the long handle widget");
 	const { reply, verifier } = await answer("refute", handle, "mate-verifier");
 	// Kata lengthens a handle when its 6-character suffix collides in the project: `show` carries the longer one.
@@ -97,7 +97,8 @@ test("a verdict prints the handles Kata gives the comments, longer than six char
 	};
 	const shown = text(await step(a, "Lead step"));
 	expect(shown).toContain(`comment c:${longer(finding.uid)} on ${ref}`);
-	expect(shown).toContain(`(reply ${verifier.split("#")[1]}:${longer(reply.uid)} on ${verifier})`);
+	// The reply's issue is not read, so its handle is the uid's last six characters.
+	expect(shown).toContain(`(reply ${verifier.split("#")[1]}:${reply.uid.toLowerCase().slice(-6)} on ${verifier})`);
 	expect(shown).toContain(`--thread c:${longer(finding.uid)}`);
 });
 

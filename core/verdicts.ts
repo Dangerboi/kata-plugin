@@ -59,7 +59,7 @@ export function isVerdict(reply: Pick<Reply, "kind" | "teammate" | "body">, targ
 	return !!reply.teammate && reply.teammate !== target.teammate && reply.teammate !== lead;
 }
 
-// Kata's handle of a comment is `<issue>:<suffix of its uid>`, 6 characters or more (lengthened until unique in the project): `kata show` carries it, an event does not.
+// Kata's handle of a comment is `<issue>:<suffix of its uid>`, 6 characters or more (lengthened until unique in the project): `kata show` carries it, an event does not, so a comment whose issue was not read gets the last 6 characters of its uid.
 const handleOf = (issue: string, uid: string, handle: string | undefined) => `${shortIdOf(issue)}:${handle?.slice(handle.lastIndexOf(":") + 1) || uid.toLowerCase().slice(-6)}`;
 
 export function createVerdicts(deps: VerdictDeps) {
@@ -79,13 +79,7 @@ export function createVerdicts(deps: VerdictDeps) {
 		head = { session, ready };
 	}
 
-	// Kata's handle of the comment `uid` on `issue`, from one `kata show` of the issue (every comment of it is kept); undefined when Kata cannot tell.
-	async function handleFor(issue: string, uid: string): Promise<string | undefined> {
-		if (!handles.has(uid)) {
-			try { keepHandles(asRecord(JSON.parse(await deps.show(issue)))); } catch (error) { deps.debug(error); }
-		}
-		return handles.get(uid);
-	}
+	// Kata's handle of a comment, from a `kata show` this reader already made for its author lookup (no read of its own: a lookup costs one show, a saved finding none); undefined when none was read.
 	function keepHandles(shown: Record<string, unknown> | undefined) {
 		for (const comment of Array.isArray(shown?.comments) ? shown.comments : []) {
 			const c = asRecord(comment);
@@ -151,7 +145,7 @@ export function createVerdicts(deps: VerdictDeps) {
 					if (deps.session() !== session) return;
 					const delegate = target && target.author === mine ? names.get(target.teammate) : undefined;
 					if (delegate && isVerdict(reply, target!, deps.leadTeammate())) {
-						const targetHandle = handleOf(reply.targetIssue, reply.targetUid, await handleFor(reply.targetIssue, reply.targetUid)), replyHandle = handleOf(reply.replyIssue, reply.replyUid, await handleFor(reply.replyIssue, reply.replyUid));
+						const targetHandle = handleOf(reply.targetIssue, reply.targetUid, handles.get(reply.targetUid)), replyHandle = handleOf(reply.replyIssue, reply.replyUid, handles.get(reply.replyUid));
 						if (deps.session() !== session) return;
 						const text = verdictText({ of: delegate, replier: reply.teammate ? `${reply.actor}/${reply.teammate}` : reply.actor, kind: reply.kind,
 							targetHandle, targetIssue: reply.targetIssue, replyHandle, replyIssue: reply.replyIssue }, reply.body);
