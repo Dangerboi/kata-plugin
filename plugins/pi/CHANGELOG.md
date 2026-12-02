@@ -23,6 +23,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - A bound delegate's assignment is about half as long (#164): it states the `kata` command prefix and the teammate once, then the comment, close and leave-open rules.
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
+
 #### Contract
 
 - A child pi process no longer gets the contract section: its `kata_binding` section has the issue, the comment command and the close command, and Kata's own hook gives a subagent no contract. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).

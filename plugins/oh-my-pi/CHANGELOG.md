@@ -23,13 +23,13 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - A bound delegate's assignment is about half as long (#164): it states the `kata` command prefix and the teammate once, then the comment, close and leave-open rules.
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
+
 #### Contract
 
 - Subagents no longer get the contract in their system prompt, bound to an issue or not: their `<kata_binding>` has the issue, the comment command and the close command, and Kata's own hook gives a subagent no contract. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
 
 #### Plans
 
-- The todo rules in the system prompt are about 375 words, down from about 845: they keep close before done, the open-PR rule, the plan parent, ticket items, subagent assignments and how to record a wait. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
 - A `todo` plan marks a task delegated to a subagent (`— delegated: its subagent closes it`). Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
 - The end-of-turn reminder lists only tasks the lead can act on, and is not sent when every open task is delegated or held by another session.
 - The todo rules in the system prompt are about 365 words, down from about 845: they keep close before done, the open-PR rule, the plan parent, ticket items, delegate binding and how to record a wait. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
