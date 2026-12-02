@@ -36,6 +36,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
+- `todowrite` `completed` item with a message under 40 characters keeps the message and gains the evidence (`; verified by <evidence>`) and the task title, instead of being refused. The text Kata receives must still reach 40 characters; a blank message or missing evidence is still refused. Applies to a ticket item's note and close, a retried close and a local plan replayed after an outage.
 - A `todowrite` plan marks a task delegated to a subagent with its name (`— delegated to <name>`), a ticket item its subagent holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
 - The lead's system prompt no longer carries the plan section on a request whose history holds a completed `todowrite` result since the last compaction. The section changed with almost every plan change and broke the provider's prompt cache for the whole history after it; the model already holds the plan in its own call and the result. The section still comes on the first request after a compaction. A resumed session's history still holds its `todowrite` results, so a resume shows the plan with its next `todowrite` result. Thanks to @salmonumbrella ([#159](https://github.com/Dangerboi/kata-plugin/issues/159)).
   - A change made outside the lead's `todowrite` calls (a delegate closing its item, another tool, another session) reaches the model with its next `todowrite` result or after the next compaction.
