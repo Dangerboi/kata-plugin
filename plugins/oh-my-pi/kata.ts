@@ -381,7 +381,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// look-alike; a tool omp does not list, or an omp without `getAllTools`, gives none, and the name and input decide.
 	function delegateMcp(event: any, ctx: any, record: DelegateRecord | undefined) {
 		if (kindOf(ctx) !== "sub" || !mcpCarriesTeammate(event.toolName, event.input)) return;
-		const listed: { name: string; parameters?: unknown } | undefined = typeof pi.getAllTools === "function" ? pi.getAllTools().find(tool => tool.name === event.toolName) : undefined;
+		const listed: { name: string; parameters?: unknown } | undefined = typeof pi.getAllTools === "function" ? pi.getAllTools().find((tool: { name: string }) => tool.name === event.toolName) : undefined;
 		const schema = listed && (listed.parameters ?? null);
 		const input = mcpDelegateInput(event.toolName, event.input, record?.teammate || teammateFor(ctx.agent.id, leadSession()), schema);
 		return input && { input };
