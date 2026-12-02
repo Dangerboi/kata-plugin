@@ -6,6 +6,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Added
 
+#### Kata MCP tools
+
+- A claim, close, create or lookup the agent makes through Kata's MCP tools (`mcp__<server>__kata_claim`, `kata_close`, `kata_create`, `kata_show`, `kata_search`, `kata_list`, `kata_next`, `kata_comment`, on any server name, also inside Code Mode) counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository. A failed call, a delegate's call and a tool whose result is not Kata's change nothing. Kata's `kata mcp serve` is the only server this was run against; a claim by a lead with `KATA_TEAMMATE` set stays unadopted, as in the shell.
+
 #### Plans
 
 - Every plan task `todo` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work. A task an earlier version made gets the label the next time the plugin creates it again. The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.

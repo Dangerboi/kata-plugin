@@ -8,6 +8,7 @@ import { createKata, isKataCode, isUnusable, KataError, NO_JOB, type Job } from 
 import { debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
+import { mcpBlocks, mcpOutcome, mcpVerb, type McpOutcome } from "./mcp";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
 import { assignmentText, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
@@ -2791,6 +2792,35 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// Whether a tool result reports a failure: an error, or a nonzero exit code.
 	// `exitCode: null` is a shell call with no exit code yet (running, backgrounded); it is no failure, but it proved nothing either.
 	const failedResult = (event: { isError?: boolean; details?: { exitCode?: number | null } }) => !!event.isError || (typeof event.details?.exitCode === "number" && event.details.exitCode !== 0);
+	// A tool result as a host hands it over. A Kata MCP result carries its structure where the host puts it: `structuredContent`, `result`, `details` or JSON in `content`.
+	type ToolResult = { toolName: string; input?: unknown; content?: unknown; isError?: boolean; details?: { exitCode?: number | null }; structuredContent?: unknown; result?: unknown };
+	// The lead's Kata calls a result reports through Kata's MCP tools (see `./mcp`): a tool of that name whose result has the shape of its verb, or omp's bash
+	// form of one. Never a delegate's, and never a failed result (the caller checks). The folder of an MCP call is the session's, and its refs are qualified by the result.
+	function mcpCalls(ctx: HostContext, event: ToolResult): { call: KataCall; outcome: McpOutcome }[] {
+		if (!main(ctx)) return [];
+		const found: { outcome: McpOutcome; proven: boolean }[] = [];
+		const verb = mcpVerb(event.toolName), command = (event.input as { command?: unknown } | undefined)?.command;
+		if (verb) {
+			const outcome = mcpOutcome(verb, event);
+			if (outcome) found.push({ outcome, proven: true });
+		} else if (isShellTool(event.toolName) && typeof command === "string") {
+			const text = textOf(event.content), used = new Set<McpOutcome>();
+			for (const named of shell.mcpCommands(command)) {
+				// The builtin prints one block per successful call, so a call that failed names no block: its operands must fit the block it takes.
+				const outcome = mcpBlocks(named.verb, text).find(block => !used.has(block) && (!named.words.length || !block.issue || named.words.some(word => sameRef(word, block.issue!))));
+				if (outcome) { used.add(outcome); found.push({ outcome, proven: named.proven }); }
+			}
+		}
+		return found.map(({ outcome, proven }) => ({
+			outcome,
+			call: {
+				kind: outcome.verb, refs: outcome.issues, project: outcome.projects[0], folder: [ctx.cwd], proven, as: false,
+				target: outcome.verb === "claim" ? outcome.issue : undefined,
+				// A repeated close changed nothing: there is nothing to tidy a second time.
+				closes: outcome.verb === "close" && outcome.changed ? outcome.issue : undefined,
+			},
+		}));
+	}
 	// A successful shell result of the lead's: the passing tests and commits it proves, for the suggestion a refused done carries. Off for omp, whose `todo` takes no evidence.
 	// A host that reports an exit code (`details.exitCode`) proves success only by 0; the others by no error and no background run, which has no exit code at call time.
 	function recordRuns(event: { content?: unknown; input?: unknown; details?: { exitCode?: number | null } }, command: string): void {
@@ -2808,8 +2838,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			for (const ref of found.refs) state.learned.add(qualify(ref, project));
 		}
 	}
-	async function learn(ctx: HostContext, event: { toolName: string; input?: unknown; content?: unknown; isError?: boolean; details?: { exitCode?: number | null } }): Promise<void> {
-		const invocation = failedResult(event) ? undefined : shellInvocation(ctx, event.toolName, event.input);
+	async function learn(ctx: HostContext, event: ToolResult): Promise<void> {
+		if (failedResult(event)) return;
+		for (const { outcome } of mcpCalls(ctx, event)) {
+			for (const ref of outcome.issues) state.learnedProjects.add(projectOf(ref));
+			for (const project of outcome.projects) state.learnedProjects.add(project);
+			// A list or a search only teaches its projects; the issue a call names is this session's work, as the one a shell call prints.
+			if (outcome.issue) state.learned.add(outcome.issue);
+		}
+		const invocation = shellInvocation(ctx, event.toolName, event.input);
 		if (!invocation) return;
 		recordRuns(event, invocation.command);
 		const { calls, lone } = shell.call(invocation.command, invocation.cwd);
@@ -2914,11 +2951,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return failed ? notice : text;
 	}
 
-	async function observeToolResult(event: any, ctx: HostContext) {
+	async function observeToolResult(event: ToolResult, ctx: HostContext) {
 		progressed = true;
-		const invocation = failedResult(event) ? undefined : shellInvocation(ctx, event.toolName, event.input);
-		if (!invocation) return;
-		for (const found of shell.call(invocation.command, invocation.cwd).calls) {
+		if (failedResult(event)) return;
+		const invocation = shellInvocation(ctx, event.toolName, event.input);
+		const calls = [...invocation ? shell.call(invocation.command, invocation.cwd).calls : [], ...mcpCalls(ctx, event).map(({ call }) => call)];
+		for (const found of calls) {
 			// A close the command's success proves: what the plugin wrote on that issue while it was open no longer holds.
 			if (found.kind === "close" && found.closes && found.proven && !found.as) {
 				const workspace = callFolder(found), ref = qualify(found.closes, found.project);
@@ -3469,7 +3507,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (call.startsChild && main(ctx)) await serial(async job => { await ensureParent(job, {}, ctx); });
 				return lead();
 			},
-			async result(ctx: HostContext, event: { toolName: string; isError?: boolean; input?: any; details?: any; content?: unknown }): Promise<Lead> {
+			async result(ctx: HostContext, event: ToolResult): Promise<Lead> {
 				see(ctx);
 				await observeToolResult(event, ctx);
 				await learn(ctx, event);

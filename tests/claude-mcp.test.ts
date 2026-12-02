@@ -1,0 +1,57 @@
+import { expect, test } from "bun:test";
+import { claudeKata, PROJECT } from "./claude-fixture";
+import { eventually, settle } from "./kata-fixture";
+import { kataMcp } from "./mcp-fixture";
+
+// Kata's MCP tools seen by the Claude Code mod, with a real `kata mcp serve` supplying the results.
+const fixture = claudeKata("claude-mcp");
+const { host, show, issue, expiry } = fixture;
+const mcp = kataMcp(fixture);
+const call = (h: any, tool: string, input: object, result: unknown, extra: object = {}) => h.fire("tool.call", { tool, tool_use_id: crypto.randomUUID(), ...input, ...extra }, () => result);
+const childTitles = async (ref: string) => ((await show(ref)).children ?? []).map((child: any) => child.title);
+
+test("an MCP claim, whichever way its result reaches the hook, becomes the plan's parent", async () => {
+  const forms: [string, (structured: unknown) => unknown][] = [
+    ["a result object", structured => ({ result: structured })],
+    ["structured content beside text", structured => ({ result: { content: [{ type: "text", text: "" }], structuredContent: structured } })],
+    ["JSON text", structured => ({ result: JSON.stringify(structured) })],
+  ];
+  for (const [name, form] of forms) {
+    const h = host();
+    await h.start();
+    const ref = await issue(`MCP parent ${name}`);
+    const claimed = await mcp.call("claim", { ref, ttl_seconds: 120 });
+    expect(claimed.isError, JSON.stringify(claimed)).toBeFalsy();
+    await call(h, "mcp__kata__kata_claim", { ref }, form(claimed.structuredContent));
+    await h.todo({ op: "init", items: ["MCP child"] });
+    expect(await childTitles(ref), name).toContain("MCP child");
+    expect(await expiry(ref), name).toBeNull();
+  }
+});
+
+test("an MCP claim of a planned ticket loses its TTL, nested in Code Mode or under another server's name", async () => {
+  for (const tool of ["mcp__kata__kata_claim", "mcp__tracker__kata_claim"]) {
+    const h = host();
+    await h.start();
+    const ticket = await issue(`MCP ticket ${tool}`);
+    const init = await h.todo({ op: "init", items: [`${PROJECT}#${ticket}: write the greeting`, "Other step"] });
+    expect(init.isError, String(init.result)).toBeFalsy();
+    const claimed = await mcp.call("claim", { ref: ticket, ttl_seconds: 120 });
+    expect(await expiry(ticket)).not.toBeNull();
+    await call(h, tool, { ref: ticket }, { result: claimed.structuredContent });
+    await eventually(() => expiry(ticket), null);
+  }
+});
+
+test("a failed MCP claim, a delegate's and a look-alike's change nothing", async () => {
+  const h = host();
+  await h.start();
+  const ticket = await issue("MCP untouched");
+  await h.todo({ op: "init", items: [`${PROJECT}#${ticket}: write the greeting`, "Other step"] });
+  const claimed = await mcp.call("claim", { ref: ticket, ttl_seconds: 120 });
+  await call(h, "mcp__kata__kata_claim", { ref: ticket }, { isError: true, result: "404 issue_not_found: issue not found" });
+  await call(h, "mcp__kata__kata_claim", { ref: ticket }, { result: claimed.structuredContent }, { agentId: "agent-sub" });
+  await call(h, "mcp__other__kata_claim", { ref: ticket }, { result: { ok: true } });
+  await settle(400);
+  expect(await expiry(ticket)).not.toBeNull();
+});

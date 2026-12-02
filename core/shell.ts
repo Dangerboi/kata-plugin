@@ -1,5 +1,6 @@
 import { closeEnv, type Platform } from "./platform";
 import type { Binding } from "./model";
+import { mcpVerb, type McpVerb } from "./mcp";
 import { projectOf, QUALIFIED_REF_ONLY, SHORT_ID_ONLY } from "./refs";
 import { ASSIGNMENT, assignedName, commandContext, commandSegments, loneCommand, quote, RESERVED, segmentFolders, type ShellWord } from "./shell-lex";
 
@@ -129,6 +130,21 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return { calls, lone: loneCommand(command) };
 	}
 
+	// omp's bash form of a Kata MCP tool: `mcp__kata_<verb> <ref> --flag v` or `-j '{...}'`/`@FILE`, as the command itself, with no prefix
+	// word or assignment (the builtin is no program, so `FOO=1 mcp__kata_claim` is no call of it). `words`: every word the command could
+	// name the issue by (operands, `--ref`, `ref` of `-j` JSON); empty behind `@FILE`, whose content is not read.
+	function mcpCommands(command: string): { verb: McpVerb; words: string[]; proven: boolean }[] {
+		const found: { verb: McpVerb; words: string[]; proven: boolean }[] = [];
+		for (const { words, context, proven } of provenSegments(command)) {
+			const verb = context.index === 0 && !context.assignments.length ? mcpVerb(words[0].value) : undefined;
+			if (!verb || !/^mcp__/.test(words[0].value)) continue;
+			const rest = words.slice(1), parsed = shellOptions(rest), named = [...parsed.args.filter(arg => !arg.startsWith("@")), parsed.value("--ref") ?? ""];
+			for (const word of rest) { try { const input = JSON.parse(word.value); if (typeof input?.ref === "string") named.push(input.ref); } catch { /* not JSON */ } }
+			found.push({ verb, words: named.filter(Boolean), proven });
+		}
+		return found;
+	}
+
 	function prefixEdit(invocation: Invocation, vars: Record<string, string>): Edit[] {
 		const assignments = Object.entries(vars).map(([name, value]) => `${name}=${quote(value)}`).join(" ");
 		if (!assignments) return [];
@@ -224,7 +240,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	}
 
 	return {
-		commands, call, folders, withTranscript,
+		commands, call, folders, withTranscript, mcpCommands,
 		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}, where?: Where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where)),
 		// Each bare `kata` word that runs Kata, as the configured executable.
 		useExecutable: (command: string) => executable === "kata" ? command : splice(command, commands(command).filter(invocation => invocation.executable.value === "kata").map(invocation => ({ start: invocation.executable.start, end: invocation.executable.end, value: quote(executable) }))),
