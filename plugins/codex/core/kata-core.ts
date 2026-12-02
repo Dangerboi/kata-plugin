@@ -9,16 +9,17 @@ import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { assignmentText, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PROOF_MIN, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { assignmentText, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PROOF_MIN, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
 import { createPiChild } from "./pi-child";
 import { LIMITS } from "./limits";
-import { projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, todoNoticeLine, wontfixCommand, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
+import { expandHome, projectOfToml, readKataToml } from "./kata-toml";
+import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, todoNoticeLine, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
-import type { InboxView, SessionView } from "./session-status";
+import { hookText, readAgentHook, type AgentHook } from "./agent-hook";
+import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
 
 // Canonical shared source. scripts/vendor-core.ts copies it, and the core modules it imports, into each self-contained
 // plugin; host adapters own their event/schema/identity APIs.
@@ -235,7 +236,7 @@ export const TODO_SCHEMA = {
 
 function delegateContext(executable: string, name: string, ref: string, teammate: string, binding: Binding, inbox?: string): string {
 	const command = `${quote(executable)} --workspace ${quote(binding.workspace)} --project ${quote(projectOf(binding.parent))} --teammate ${quote(teammate)}`;
-	return `You are subagent ${name}. ${assignmentText(ref, teammate)} Keep the existing actor and use this issue instead of inherited KATA_REF. Track attention on your own issue. Before you finish, whatever the outcome, YOU must comment on your issue what you did, since other subagents may work it before or after you: ${command} comment ${quote(ref)} --body-stdin <<'EOF'\n<what you changed, how you verified it, and what remains, in a few sentences>\nEOF\nWhen verified, YOU must then run: ${command} close ${quote(ref)} --done --message '<describe this task and its verification in at least ${PROOF_MIN} characters>' --evidence '<typed evidence for your actual verification>'. Exception: if your task text says "${LEAVE_OPEN}", do not close it; the lead closes it after its own checks. If unfinished, leave it open; your comment says what remains. ${RULES.openPr("leave your issue open and say so in your comment")}${inboxLine(inbox)}`;
+	return `You are subagent ${name}. ${assignmentText(ref, teammate)} Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>\nBefore you finish, whatever the outcome, comment what changed, how verified, what remains (others may continue): comment ${quote(ref)} --body-stdin <<'EOF'\n<report>\nEOF\nWhen verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). Set work.attention (meta set ${quote(ref)} work.attention <value>) to needs-human or stuck when you need someone, ok when you don't. Leave it open if unfinished, waits on an unmerged PR (record it: meta set ${quote(ref)} work.pr_url <url>) or your task says "${LEAVE_OPEN}".${inboxLine(inbox)}`;
 }
 
 const inboxLine = (address?: string) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
@@ -264,7 +265,8 @@ function phasesOf(tasks: Task[]): { name: string; tasks: Task[] }[] {
 	return phases;
 }
 
-function render(plan: Plan, wording: ToolWording = TODO_WORDING): string {
+// `delegation` returns the mark for a task its subagent holds (empty for any other).
+function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string): string {
 	if (plan.error) return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
 	if (!plan.parent && !plan.local && plan.tasks.length === 0) return `No todo plan. ${wording.plan}`;
 	if (plan.tasks.length === 0) return `Kata parent ${plan.parent}: no tasks.`;
@@ -272,7 +274,7 @@ function render(plan: Plan, wording: ToolWording = TODO_WORDING): string {
 	const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${done}/${plan.tasks.length} done`];
 	for (const phase of phasesOf(plan.tasks)) {
 		lines.push(`${phase.name}:`);
-		for (const t of phase.tasks) lines.push(`  ${MARK[t.status]} ${listedName(t)}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}`);
+		for (const t of phase.tasks) lines.push(`  ${MARK[t.status]} ${listedName(t)}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t)}`);
 	}
 	return lines.join("\n");
 }
@@ -415,7 +417,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const wording = options.wording ?? (options.native ? NATIVE_WORDING : TODO_WORDING);
 	const listName = wording.list ?? "the todo list";
 	const platform = host.platform, path = platform.path;
-	const home = (dir: string) => platform.home && (dir === "~" || dir.startsWith("~/")) ? path.join(platform.home, dir.slice(1)) : dir;
+	const home = (dir: string) => expandHome(platform, dir);
 	const debug = debugTo(options.debugFile, platform.appendFile);
 	const logFailure = (prefix: string) => (error: unknown) => debug(`${prefix}: ${messageOf(error)}`);
 	const bounded = <T>(promise: Promise<T>, ms: number = LIMITS.boundMs) => waitAtMost(promise, ms, debug, platform);
@@ -487,15 +489,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		namespace, host: options.delegateHost ?? {}, wording, store: host.delegateStore, persist, kata,
 		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
 		load, drain, cwd: () => path.resolve(currentCtx?.cwd ?? platform.cwd()), teammate: ownTeammate,
-		async missionParent(job) {
+		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
 			if (!state.plan.parent) await ensureParent(job, {}, currentCtx);
-			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label } : undefined;
-		},
-		async create(job, key, args, cwd) {
-			const created = await keyedCreate(job, key, args, cwd);
-			return "deleted" in created ? undefined : created;
+			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 		},
 		retryLater: () => settlement.schedule(),
 		debug,
@@ -833,7 +831,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (options.native) return;
 		const ui = uiOf(ctx);
 		if (!ui?.setWidget) return;
-		if (state.plan.error) { ui.setWidget(WIDGET, [render(state.plan, wording)]); return; }
+		if (state.plan.error) { ui.setWidget(WIDGET, [render(state.plan, wording, delegation)]); return; }
 		if ((!state.plan.parent && !state.named.length) || state.plan.tasks.length === 0) {
 			ui.setWidget(WIDGET, undefined);
 			return;
@@ -1229,11 +1227,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (task.review) await markReview(job, task, false, cwd, decision.revision);
 				break;
 			}
-			case "abandoned":
+			case "abandoned": {
 				task.revision = decision.revision;
-				await closeTask(job, ["close", ref, "--wontfix", "--if-match", String(decision.revision), "--message", wontfix("Dropped", task, change)], task, to, change, cwd);
-				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "wontfix"));
+				const cited = citedClose(change.evidence);
+				// A plan item's text names its issue as a ref does.
+				const by = cited && (state.plan.tasks.find(t => t.content === cited.ref)?.ref ?? cited.ref);
+				try { await closeTask(job, ["close", ref, ...(cited ? [cited.flag, by!] : ["--wontfix"]), "--if-match", String(decision.revision), "--message", wontfix("Dropped", task, change)], task, to, change, cwd); }
+				catch (error) { if (!cited && error instanceof ClosePending) wontfixDeferred++; throw error; }
+				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, cited?.reason ?? "wontfix"));
+				if (!cited) wontfixClosed++;
 				break;
+			}
 		}
 		task.revision = decision.revision;
 		task.status = to;
@@ -1274,6 +1278,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (delegates.holds(ticket)) throw new Error(delegatedMessage("ticket", ticket, wording));
 		if (to === "completed") requireProof(task, ticket, change);
 		if (to === "abandoned") {
+			refuseTicketClose(task, change);
 			await note(job, task, "drop", leftPlan("Dropped", task, change), cwd);
 			if (WORKING.has(from)) await settleTicket(job, task, cwd);
 		} else {
@@ -1350,7 +1355,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	async function closeWith(job: Job, ticket: string, decision: KataIssue, request: PendingClose) {
-		await kata.run(job, doneCloseArgs(ticket, decision.revision, request.message, request.evidence, { key: request.key }), request.cwd);
+		await settlement.close(job, doneCloseArgs(ticket, decision.revision, request.message, request.evidence, { key: request.key }), request.cwd);
 		ticketClosed.set(ticket, true);
 		await tidy(job, ticket, request.cwd, afterClose(decision, "done")).then(() => { state.tidied.add(ticket); }, debug);
 	}
@@ -1362,11 +1367,40 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return `${verb} from the todo plan under ${state.plan.parent}: "${task.content}" (${task.ref}). Reason: ${whyDropped(change)}. This task was intentionally retired from the plan without asserting completion.`;
 	}
 
-	const leads = (t: Task) => !t.delegated && !t.holder && !delegates.holds(t.ticket ?? t.ref);
+	// A ticket item's drop or rm only comments on its ticket, so a close reason it cites cannot take effect: refused, nothing changed.
+	function refuseTicketClose(task: Task, change: Change): void {
+		const cited = citedClose(change.evidence);
+		if (!cited) return;
+		// A plan item's text names its issue as a ref does.
+		const by = state.plan.tasks.find(t => t.content === cited.ref)?.ref ?? cited.ref;
+		throw new Error(`A ticket item's drop or rm only comments on its ticket, so it cannot close ${task.ticket} as ${cited.reason}. Close the ticket yourself with \`kata close ${task.ticket} ${cited.flag} ${quoteIfNeeded(by, /^[\w.#:-]+$/)} --message '<reason>'\`; nothing changed.`);
+	}
+
+	// What a drop, rm or done refuses without asking Kata, checked on every resolved task before the first changes: a task a delegate holds or another
+	// session started, a ticket item's cited reason, a done without proof. What only Kata's own state decides (ownership of the issue, a ticket closed
+	// meanwhile) can still refuse part way.
+	function refuseBeforeChanging(tasks: Task[], to: Status, change: Change, removing = false): void {
+		for (const task of tasks) {
+			const ref = task.ticket ?? task.ref;
+			if (to !== "completed") { if (task.ticket) refuseTicketClose(task, change); else citedClose(change.evidence); }
+			// A removed ticket item is only dropped from the plan; every other change of a task checks who holds it.
+			if (removing && (task.ticket || !OPEN.has(task.status) || state.plan.local)) continue;
+			if (task.holder && !task.ticket) throw new Error(`${heldMessage(task.ref, task.holder)}; no work metadata was written. If that session crashed or was killed, ${wording.retryTakeover}; the takeover is recorded on the issue.`);
+			if (task.ticket ? delegates.holds(ref) : task.delegated || delegates.holds(ref)) throw new Error(delegatedMessage(task.ticket ? "ticket" : "task", ref, wording));
+			// A local plan asks for no proof.
+			if (to === "completed" && (task.ticket || !state.plan.local)) requireProof(task, ref, change);
+		}
+	}
+
+	const delegatedTask = (t: Task) => t.delegated || delegates.holds(t.ticket ?? t.ref);
+	const leads = (t: Task) => !delegatedTask(t) && !t.holder;
+	// A task the lead leaves to a delegate says so, naming the delegate where this session has one that runs.
+	const delegation = (t: Task) => { if (!delegatedTask(t)) return ""; const name = delegates.liveHolder(t.ticket ?? t.ref); return name ? ` — delegated to ${name}` : " — delegated"; };
 
 	async function remove(job: Job, task: Task, change: Change, cwd: string): Promise<void> {
 		if (task.ticket) {
 			const working = WORKING.has(task.status);
+			refuseTicketClose(task, change);
 			if (OPEN.has(task.status)) await note(job, task, "rm", leftPlan("Removed", task, change), cwd);
 			state.named = state.named.filter(t => t !== task);
 			state.plan.tasks = state.plan.tasks.filter(t => t !== task);
@@ -1467,7 +1501,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	async function ensureParent(job: Job, params: any, ctx: HostContext): Promise<string | undefined> {
 		const choice = await decidePlanParent({
 			...parentSources(ctx, params.ref),
-			// A Pi child may establish the session parent before the lead uses todo.
+			// A Pi child may establish the automatic parent before the lead uses todo.
 			session: () => probedSession(job, ctx),
 		});
 		if (choice.parent && isExplicitParent(choice) && (choice.provenance === "init" || !namesPlanParent(state.plan.parent, state.aliases, choice.parent))) {
@@ -1519,9 +1553,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return decision.status === "closed" ? reopen(job, state.plan.parent, state.plan.workspace, decision) : decision;
 	}
 
+	// How many plan tasks the call being applied closed as wontfix, for the result of a drop or rm.
+	let wontfixClosed = 0, wontfixDeferred = 0;
 	class ClosePending extends Error {}
 	async function closeTask(job: Job, args: string[], task: Task, to: Status, change: Change, cwd: string) {
-		try { await kata.run(job, args, cwd); }
+		try { await settlement.close(job, args, cwd); }
 		catch (error) {
 			if (!isKataCode(error, "sibling_throttle")) throw error;
 			const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent);
@@ -1544,12 +1580,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	async function drain(job: Job) { return sweep(job, options.closeParent !== "shutdown"); }
-	async function sweep(job: Job, closeParents: boolean) {
+	async function sweep(job: Job, closeParents: boolean, ending = false) {
 		// A deleted automatic parent takes its plan tasks' pending closes with it: the load forgets it before they run.
 		if (state.plan.parent && state.plan.auto && settlement.hasPlanCloses(state.plan.parent)) await load(job, state.plan.workspace).catch(debug);
 		await delegates.settle(job);
 		if (state.plan.local && currentCtx) await replayLocal(job, currentCtx).catch(debug);
-		await settlement.drain(job, { parents: closeParents });
+		await settlement.drain(job, { parents: closeParents, ending });
 		if (state.plan.local) settlement.schedule();
 		persist(job);
 	}
@@ -1661,7 +1697,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (op === "view") {
 			await load(job, cwd);
 			await drain(job);
-			return render(state.plan, wording);
+			return render(state.plan, wording, delegation);
 		}
 		if (op === "init") {
 			if (params.takeover === true) throw new Error(`init does not take tasks over, so nothing changed. Take them over first (${wording.takeOverFirst}), then init.`);
@@ -1713,7 +1749,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			}
 			await load(job, cwd);
 			await advance(job, cwd);
-			return render(state.plan, wording);
+			return render(state.plan, wording, delegation);
 		}
 		let children = await load(job, cwd);
 		if (!state.plan.parent && !state.plan.local && !state.named.length && !(op === "append" && state.endedParent)) throw new Error(`No todo plan yet. ${wording.planFirst}`);
@@ -1784,13 +1820,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			case "done":
 			case "drop": {
 				const tasks = (await resolve(job, params.task, params.phase, "active")).filter(t => OPEN.has(t.status));
+				refuseBeforeChanging(tasks, op === "done" ? "completed" : "abandoned", change);
 				for (const task of tasks) await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd);
 				break;
 			}
-			case "rm":
-				for (const task of await resolve(job, params.task, params.phase, "none")) await remove(job, task, change, cwd);
+			case "rm": {
+				const tasks = await resolve(job, params.task, params.phase, "none");
+				refuseBeforeChanging(tasks, "abandoned", change, true);
+				for (const task of tasks) await remove(job, task, change, cwd);
 				await load(job, cwd);
 				break;
+			}
 			case "block":
 				for (const task of await resolve(job, params.task, undefined, "active")) await transition(job, task, "blocked", change, cwd);
 				break;
@@ -1804,7 +1844,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		await advance(job, cwd);
 		await drain(job);
-		return render(state.plan, wording);
+		return render(state.plan, wording, delegation);
 	}
 
 	function view(): PlanView {
@@ -1877,18 +1917,22 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			}
 			try {
 				if (refusal === "unassigned") throw new Error(delegates.unassigned(ctx));
+				wontfixClosed = wontfixDeferred = 0;
 				const planText = await apply(job, params, ctx);
 				// A view is also what a host reads the plan with, so a view and a /todo command neither say the parent's lines nor use them up.
 				const notices = params.op === "view" || command ? [] : await namedParentNotices(job, ctx);
-				return withNotice(deletionNotice(params.op === "init"), [planText, ...notices.map(todoNoticeLine)].join("\n"));
+				const option = !command && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
+				return withNotice(deletionNotice(params.op === "init"), [planText, ...notices.map(todoNoticeLine), ...option].join("\n"));
 			} catch (err) {
 				// A failed initial binding has no authoritative plan to render yet; a deleted parent's notice is one.
 				if (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent) state.plan.error = messageOf(err);
 				// Kata may have applied part of a batch. A failed reload marks the
 				// cached tasks unavailable instead of presenting them as current.
 				if (state.plan.parent || state.named.length) await load(job, state.plan.workspace).catch(debug);
-				const planText = render(state.plan, wording);
-				const notice = [deletionNotice(), messageOf(err)].filter(Boolean).join("\n\n");
+				const planText = render(state.plan, wording, delegation);
+				// A drop or rm that closed or deferred a task as wontfix before it failed says what else a close can cite.
+				const option = command || (params.op !== "drop" && params.op !== "rm") ? "" : wontfixClosed > 0 ? WONTFIX_OPTION : wontfixDeferred > 0 ? WONTFIX_DEFERRED_OPTION : "";
+				const notice = [deletionNotice(), messageOf(err), option].filter(Boolean).join("\n\n");
 				return { ...withNotice(notice, planText), failed: err instanceof ClosePending ? "pending" : "error" };
 			} finally {
 				persist(job);
@@ -1896,6 +1940,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			}
 		}, { ...within, ctx });
 	}
+
+	// The plan section of a prompt (a host with its own todo tracker has `sections.plan` instead): "" when there is no plan. A
+	// `todo` call's result carries the same plan, so a host that records this text as sent after such a call does not send the plan again.
+	const todoSection = () => state.plan.parent || state.plan.tasks.some(t => t.ticket) ? `The ${wording.tool} tool is backed by Kata. Current plan:\n${render(state.plan, wording, delegation)}` : "";
 
 	async function execute(params: any, ctx: HostContext, within: Job) {
 		if (!(TODO_OPS as readonly string[]).includes(params.op)) {
@@ -2513,11 +2561,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	async function todoRefusal(job: Job, op: string, aim: Aim, assigned?: string): Promise<string | undefined> {
 		const cwd = state.plan.workspace;
 		const held = (t: Task) => `"${t.content}": ${heldMessage(t.ref, t.holder!)}. Do not work around it. ${RULES.takeover(wording.takeOverFirst, "")}`;
-		const delegated = (t: Task) => t.delegated || delegates.holds(t.ticket ?? t.ref);
 		const open = state.plan.tasks.filter(t => OPEN.has(t.status));
 		if ("init" in aim) {
 			const { kept, was } = aim.init;
-			const left = open.filter(t => !t.ticket && !kept.has(t.content) && !delegated(t));
+			const left = open.filter(t => !t.ticket && !kept.has(t.content) && !delegatedTask(t));
 			const lines = left.filter(t => t.holder).map(held);
 			const free = left.filter(t => !t.holder);
 			// A task omp's list held can be dropped there; one it never held (it came from Kata) must be appended first, or omp's drop finds nothing.
@@ -2535,12 +2582,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const own = targets.filter(t => !t.holder);
 			const closes: string[] = [];
 			for (const t of own.filter(t => !t.ticket)) {
-				if (delegated(t)) lines.push(`"${t.content}" is delegated as ${t.ref}: its subagent closes it. Leave it, or wait for the subagent to finish.`);
+				if (delegatedTask(t)) lines.push(`"${t.content}" is delegated as ${t.ref}: its subagent holds it. Leave it, or wait for the subagent to finish.`);
 				else closes.push(`"${t.content}" is open in Kata as ${t.ref}. Close it first: ${closeCommand(t.ref)}.`);
 			}
 			for (const ticket of new Set(own.filter(t => t.ticket).map(t => t.ticket!))) {
 				const item = own.find(t => t.ticket === ticket)!;
-				if (delegated(item)) { lines.push(`"${item.content}" works ticket ${ticket}, which is delegated: its subagent closes it. Leave it, or wait for the subagent to finish.`); continue; }
+				if (delegatedTask(item)) { lines.push(`"${item.content}" works ticket ${ticket}, which is delegated: its subagent holds it. Leave it, or wait for the subagent to finish.`); continue; }
 				// Only the ticket's last open item is checked against Kata (a plan-parent ticket is also kept open by its plain children); an earlier one just comments.
 				// A delegate's assigned ticket is kept open by its other ticket items only: the plain tasks under it are the delegate's own work.
 				const isAssigned = !!assigned && sameRef(ticket, assigned);
@@ -2635,7 +2682,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		add(state.plan.parent, state.assignedRef, configuredRef(), state.requestedRef, ...state.aliases, ...state.claimed, ...state.learned);
 		if (!state.plan.local) for (const t of state.plan.tasks) add(t.ref, t.ticket);
 		for (const t of state.named) add(t.ref, t.ticket);
-		for (const r of [...host.delegateStore.records(), host.delegateStore.of(ctx)]) add(r?.ref, r?.planRef, r?.mission?.ref, r?.binding?.parent, r?.parent);
+		for (const r of [...host.delegateStore.records(), host.delegateStore.of(ctx)]) add(r?.ref, r?.planRef, r?.reportedOn?.ref, r?.binding?.parent, r?.parent);
 		add(delegates.assignment(ctx)?.ref);
 		return refs;
 	}
@@ -2861,7 +2908,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			signal?.addEventListener("abort", onAbort, { once: true });
 		});
 		const until = <T>(promise: Promise<T | undefined>) => Promise.race([promise, aborted]);
-		const reload = serial(async job => { await load(job, state.plan.workspace); await drain(job); return true; });
+		// A drain that finished a cleanup may have handed a task back: the plan is read again then, so the reminder sees it.
+		const drained = async (job: Job) => {
+			const before = delegates.pendingIds().join();
+			await drain(job);
+			if (delegates.pendingIds().join() !== before) await load(job, state.plan.workspace);
+			return true;
+		};
+		const reload = serial(async job => { await load(job, state.plan.workspace); return drained(job); });
 		let refreshed: boolean | undefined;
 		try {
 			// Checked after the short bound, not before queuing: a delegate that exited while the queue was busy still counts.
@@ -2873,26 +2927,30 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// leaves the same cleanups pending (Kata unreachable, a step failing), so an outage does not hold every turn end.
 			while (refreshed && !signal?.aborted && delegates.cleanupPending() && now() < deadline) {
 				const seen = delegates.pendingIds().join();
-				await until(bounded(serial(async job => { await drain(job); return true; }), deadline - now()));
+				await until(bounded(serial(drained), deadline - now()));
 				if (delegates.pendingIds().join() === seen) break;
 			}
 		} finally { if (onAbort) signal?.removeEventListener("abort", onAbort); }
 		return !!refreshed && !signal?.aborted;
 	}
 
-	async function remind(messages: any[], ctx: HostContext, signal?: AbortSignal): Promise<string | undefined> {
+	async function remind(messages: any[], ctx: HostContext, signal?: AbortSignal, plain = false): Promise<string | undefined> {
 		if (!await settleTurn(ctx, signal) || state.plan.error) return;
-		const open = state.plan.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && !t.holder);
+		const open = state.plan.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && leads(t));
 		if (open.length === 0 || reminders >= LIMITS.maxReminders || !progressed) return;
 		// Do not push past a question the assistant just asked the user.
 		const last = [...(messages)].reverse().find((m: any) => m?.role === "assistant");
 		if (textOf(last?.content).trim().endsWith("?")) return;
 		reminders++;
 		progressed = false;
+		const head = `Open Kata todo tasks${state.plan.parent ? ` under ${state.plan.parent}` : ""} (reminder ${reminders}/${LIMITS.maxReminders}):`;
+		const list = open.map(t => `- ${listedName(t)} — ${t.status}`);
+		// A host that escapes markup in the text it shows the model gets plain text and one instruction line.
+		if (plain) return [head, ...list, "Continue, or update the plan: done with evidence, block or drop with a reason. If the user asked you to stop, block them with that reason."].join("\n");
 		return [
 				"<system-reminder>",
-				`Open Kata todo tasks${state.plan.parent ? ` under ${state.plan.parent}` : ""} (reminder ${reminders}/${LIMITS.maxReminders}):`,
-				...open.map(t => `- ${listedName(t)} — ${t.status}`),
+				head,
+				...list,
 				"Continue the work, or update the plan: done with evidence, block with a reason when waiting on someone, or drop with a reason.",
 				"If the user asked you to stop or pause, do not continue: block the remaining tasks with that reason and stop.",
 				"</system-reminder>",
@@ -2920,7 +2978,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	type Reads = { cwd: string; entry: PromptReads; record: DelegateRecord | undefined };
 	// Which reads this context gets: the lead's, a delegate's own, or (a non-main context with no record, such as omp's
-	// advisor, which shares the lead's session id) the lead's contract and no inbox.
+	// advisor, which shares the lead's session id) the lead's entry, whose contract only the main session is given.
 	function readsOf(ctx: HostContext): Reads {
 		const cwd = delegates.assignment(ctx)?.workspace || ctx.cwd;
 		const record = !main(ctx) ? host.delegateStore.of(ctx) : undefined;
@@ -2930,13 +2988,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		let entry = reads.get(key);
 		// A delegate's entry follows its folder: the assignment may name another than the one its first call used.
 		if (!entry || (record && entry.cwd !== folder)) {
-			const leadEntry = leadReads.get(leadKey(currentId));
-			reads.set(key, entry = { cwd: folder, contract: record && leadEntry?.cwd === folder ? leadEntry.contract : undefined });
+			reads.set(key, entry = { cwd: folder });
 		}
 		return { cwd, entry, record };
 	}
 
-	// The contract is fetched until one arrives non-empty: Kata 0.23.0 sends an empty one outside a `.kata.toml`
+	// The contract is fetched until one arrives non-empty: Kata sends an empty one outside a `.kata.toml`
 	// folder, so a mid-session `kata init` takes effect on the next turn. The inbox is read on every call, and a call
 	// waits for a read that began after it was made, so a request sent before a turn reaches that turn. A read slower
 	// than the caller's budget keeps running and lands in the cache for the next turn. `inbox: false` leaves the
@@ -3082,7 +3139,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (main(ctx)) await bounded(serial(job => enter(job, ctx)));
 		return lead();
 	};
-	const warmFor = (ctx: HostContext, inbox = true) => warm(ctx, readsOf(ctx), { inbox: inbox && !(main(ctx) && !!follower) });
+	// Kata's own hook gives a subagent no contract, and a delegate's assignment already says what to comment and close, so only the main session reads one.
+	const warmFor = (ctx: HostContext, inbox = true) => warm(ctx, readsOf(ctx), { inbox: inbox && !(main(ctx) && !!follower), contract: main(ctx) });
 	const prefetch = (ctx: HostContext) => { if (options.prefetch) void warmFor(ctx); };
 
 	const piChild = createPiChild({ namespace, platform, delegateStore: host.delegateStore, delegates, kata, setting, sessionName: () => host.getSessionName?.(), sid, currentId: () => currentId,
@@ -3105,13 +3163,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const endAttention = attention.release();
 				await load(job, state.plan.workspace).catch(debug);
 				const ends = main(ctx) && (reason.kind === "end" || reason.kind === "delegate");
+				if (main(ctx) && reason.kind === "end") delegates.endTeammates(job);
 				// A pi child that started before this lead had a plan made the session's automatic parent itself (see `join` in pi-child.ts),
-				// and may have left missions under it: an ending lead with no plan binds that parent, so its close is audited.
+				// and may have left reports on it: an ending lead with no plan binds that parent, so its close is audited.
 				if (ends && !state.plan.parent && !state.plan.local) {
 					const found = await probedSession(job, ctx).catch(error => { debug(error); return undefined; });
 					if (found && found !== "down") { setParent(found); await load(job, found.workspace).catch(debug); }
 				}
-				await sweep(job, options.closeParent !== "shutdown" || ends);
+				await sweep(job, options.closeParent !== "shutdown" || ends, ends);
 				const ending = ends ? leaving() : undefined;
 				await endAttention(job);
 				await moveMarks(job, ending, undefined);
@@ -3133,10 +3192,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			else await kata.run(NO_JOB, ["list", "--limit", "1"], cwd, { timeout: LIMITS.probeMs });
 		} catch (error) { if (isUnusable(error)) wentDown(error); else debug(error); }
 	}
-	async function sessionInbox(ctx: HostContext, opts: { nativeInbox?: boolean } = {}): Promise<InboxView> {
+	async function sessionInbox(ctx: HostContext, opts: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean } = {}): Promise<InboxView> {
 		const inbox = inboxAddress();
-		const native = opts.nativeInbox ? { native: true as const } : {};
-		if (!inbox.address) return { none: inbox.none, ...native };
+		if (opts.nativeInbox && !inbox.address) return { none: inbox.none, native: true };
+		const hook = opts.nativeInbox && opts.harness ? await suppliedBy(ctx, opts.harness, opts.adapterLoaded) : undefined;
+		const native = opts.nativeInbox ? { native: true as const, ...supplies(hook) ? {} : { unsupplied: { kind: hook!.kind as "none" | "unknown", text: hookText(hook!, opts.harness!).replace(/^(none|unknown) — /, "") } } } : {};
+		if (!inbox.address) return { none: inbox.none };
 		// A live follower's snapshot is what the next prompt carries (its order, its fields); without one, a fresh read is.
 		if (main(ctx) && follower && liveRequests) return { address: inbox.address, text: trustedInbox(liveRequests.requests, liveRequests.mine, inbox.address, ""), counts: countInbox(liveRequests.requests, liveRequests.mine), ...native };
 		try {
@@ -3144,17 +3205,30 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			return { address: inbox.address, text: trustedInbox(requests, mine, inbox.address, ""), counts: countInbox(requests, mine), ...native };
 		} catch (error) { return { address: inbox.address, failed: messageOf(error), ...native }; }
 	}
-	async function sessionView(ctx: HostContext, opts: { context?: boolean; nativeInbox?: boolean } = {}): Promise<SessionView> {
+	const agentHook = (ctx: HostContext, harness: string) => readAgentHook(args => kata.run(NO_JOB, args, ctx.cwd, { timeout: LIMITS.agentHookMs }), harness);
+
+	// What Kata's hook supplies for `harness`; a loaded adapter the host knows of settles a `none` or `unknown` read.
+	async function suppliedBy(ctx: HostContext, harness: string, adapterLoaded?: boolean): Promise<AgentHook> {
+		const hook = await agentHook(ctx, harness);
+		return adapterLoaded && hook.kind !== "hook" ? { kind: "loaded" } : hook;
+	}
+
+	async function sessionView(ctx: HostContext, opts: ViewOptions = {}): Promise<SessionView> {
 		await pingKata(ctx.cwd);
-		const down = state.scope === "down";
+		// Read once, before the awaits: the actor and the project describe the same plan.
+		const parent = state.plan.parent, down = state.scope === "down";
 		const identity: { who?: string; error?: string } = down ? { error: state.outage } : await actor(NO_JOB, ctx.cwd).then(who => ({ who, error: undefined }), error => ({ who: undefined, error: messageOf(error) }));
 		const read = down || opts.nativeInbox ? undefined : await sessionInbox(ctx);
 		const inbox = inboxAddress();
 		if (inbox.address && opts.nativeInbox) inbox.delivery = "kata";
 		if (read?.failed !== undefined) inbox.delivery = "failed";
 		const reads = leadReads.get(leadKey(sid(ctx))), contract = reads?.contract, contractSource = contractSourceSetting();
-		return { workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, project: state.plan.parent ? projectOf(state.plan.parent) : candidate(ctx.cwd).project,
-			actor: identity.who, actorError: identity.error, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
+		// Kata's hook is only asked about what the plugin leaves to it: the contract, and with the live inbox off, the inbox.
+		const hook = opts.harness && (opts.context === false || opts.nativeInbox) ? await suppliedBy(ctx, opts.harness, opts.adapterLoaded) : undefined;
+		const release = kata.release();
+		return { hook, hookHarness: opts.harness, versions: { plugin: opts.plugin, kata: release, host: opts.host },
+			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, project: parent ? projectOf(parent) : candidate(ctx.cwd).project,
+			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && !parent, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
 			contractError: opts.context === false || contract ? undefined : reads?.contractError, contractSource: opts.context === false ? undefined : contractSource,
 			settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!options.debugFile, contractSource } };
@@ -3167,6 +3241,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		session: {
 			view: sessionView,
 			inbox: sessionInbox,
+			// Whether Kata's own hook supplies the contract for `harness` in this session's folder; a failed read is `unknown`.
+			agentHook,
 			// The session began or switched: bind the plan, follow the inbox live when the host can, start attention.
 			// `after` is host work (a delegate's assignment retry) the first context read waits for.
 			// `child`: the workspace of a pi child still to join its parent; when Kata does not answer there, nothing starts and the result is undefined: the host runs the session as a main session and starts it again.
@@ -3205,9 +3281,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				see(ctx);
 				await settleTurn(ctx, signal);
 			},
-			stop(ctx: HostContext, messages: any[], signal?: AbortSignal): Promise<string | undefined> {
+			stop(ctx: HostContext, messages: any[], signal?: AbortSignal, plain = false): Promise<string | undefined> {
 				see(ctx);
-				return remind(messages, ctx, signal);
+				return remind(messages, ctx, signal, plain);
 			},
 			// The session ended for good on a host that keeps sessions (deleted, archived): the shutdown of an ending lead. True while
 			// the host must keep what the session saved (see `holdsWork`): it ends again once the owed closes can be made.
@@ -3232,13 +3308,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const sections: PromptSections = {};
 				if (turnReads) {
 					const { entry } = turnReads;
-					if (entry.contract) sections.contract = entry.contract;
-					else if (entry.contractError) {
-						const how = entry.contractSource
-							? `read the configured contract source \`${escapeMarkup(entry.contractSource)}\``
-							: `run: ${quoteIfNeeded(options.executable, /^[\w./-]+$/)} quickstart --format contract`;
-						sections.contract = `Kata contract is unavailable (${escapeMarkup(entry.contractError)}). Before using kata, ${how}`;
-						sections.contractStub = true;
+					// Only the main session is given the contract; a non-main entry may be the lead's.
+					if (main(ctx)) {
+						if (entry.contract) sections.contract = entry.contract;
+						else if (entry.contractError) {
+							const how = entry.contractSource
+								? `read the configured contract source \`${escapeMarkup(entry.contractSource)}\``
+								: `run: ${quoteIfNeeded(options.executable, /^[\w./-]+$/)} quickstart --format contract`;
+							sections.contract = `Kata contract is unavailable (${escapeMarkup(entry.contractError)}). Before using kata, ${how}`;
+							sections.contractStub = true;
+						}
 					}
 					warnContract(ctx, entry);
 					const inbox = main(ctx) && liveInbox !== undefined ? liveInbox : entry.inbox;
@@ -3255,10 +3334,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					sections.todoRules = nativeTodoRules(main(ctx));
 					// Known only once this session's plan was read: a rebind still running, or a Kata that is down, leaves it out.
 					const known = !main(ctx) || (currentId === sid(ctx) && (state.plan.local || state.planRead));
-					if (known && (state.plan.parent || state.plan.local || state.plan.tasks.some(t => t.ticket))) sections.plan = `Current plan (refs in parentheses):\n${render(state.plan, wording)}`;
+					if (known && (state.plan.parent || state.plan.local || state.plan.tasks.some(t => t.ticket))) sections.plan = `Current plan (refs in parentheses):\n${render(state.plan, wording, delegation)}`;
 					else if (known) sections.plan = "";
 				}
-				else if (state.plan.parent || state.plan.tasks.some(t => t.ticket)) sections.todo = `The ${wording.tool} tool is backed by Kata. Current plan:\n${render(state.plan, wording)}`;
+				else { const todo = todoSection(); if (todo) sections.todo = todo; }
 				return { sections, lead: lead() };
 			},
 		},
@@ -3305,6 +3384,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		},
 		todo: {
 			apply: (ctx: HostContext, op: string, params: any, within: Job) => execute({ ...params, op }, ctx, within),
+			section: todoSection,
 			// Runs `fn` as one job of this session: the todo calls and delegate checks `fn` makes run in it one after another, share
 			// its Kata reads until a write, and no delegate event, timer or other call runs between them. For a host whose one tool
 			// call is several todo calls (OpenCode's todowrite).
@@ -3335,6 +3415,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			reserve: delegates.reserve,
 			used: delegates.used,
 			retryAssignment: delegates.retryAssignment,
+			woken: delegates.woken,
 			join: piChild.join,
 		},
 		offerTickets: completion.offer,
