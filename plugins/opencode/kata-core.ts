@@ -2150,11 +2150,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// in which the plan has no open task (`open`: whether the plan has one; a task gained resets the stretch in `persist`). `namedParentDue` decides from the
 	// session alone which lines a result owes, so that a caller waits for the read only when there is one.
 	function namedParentDue(ctx: HostContext, open: boolean, session = state) {
-		if (!main(ctx)) return undefined;
+		// A delegate is told only that the issue it planned under, its own assignment, stays open: it owns that one, and the lead's parent is not its to judge.
+		const delegate = !main(ctx);
+		if (delegate && (!session.assignedRef || session.plan.parent !== session.assignedRef)) return undefined;
 		if (open) session.namedParentTold = false;
 		const parent = session.plan.parent;
 		if (!parent || session.plan.auto || session.plan.local || session.plan.error) return undefined;
-		const ownerDue = session.ownerChecked !== parent, closeDue = !open && !session.namedParentTold && hasPlanned();
+		const ownerDue = !delegate && session.ownerChecked !== parent, closeDue = !open && !session.namedParentTold && hasPlanned();
 		return ownerDue || closeDue ? { parent, ownerDue, closeDue } : undefined;
 	}
 	const planOpen = (session = state) => session.plan.tasks.some(t => OPEN.has(t.status));

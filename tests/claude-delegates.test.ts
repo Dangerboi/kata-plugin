@@ -406,6 +406,19 @@ test("a subagent works its own issue through todo, and one without an issue is t
 	expect((await h.todo({ op: "view" }, "agent-never-spawned")).isError).toBe(true);
 });
 
+// A subagent that plans under its own issue and finishes the plan has not closed that issue, and the todo tool never does: it must be told.
+test("a subagent whose own plan is done is told its issue stays open and that it closes it itself, once", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-own");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.todo({ op: "init", ref, items: ["Write the parser"] }, "agent-own");
+	const done = await h.todo({ op: "done", task: "Write the parser", message: MESSAGE, evidence: EVIDENCE }, "agent-own");
+	expect(done.isError, done.result).toBeUndefined();
+	expect(done.result).toContain(`Parent ${ref} is not the plugin's, so it stays open`);
+	expect((await show(ref)).issue.status).toBe("open");
+	expect((await h.todo({ op: "view" }, "agent-own")).result).not.toContain("stays open");
+});
+
 test("an agent still running when the session ends is picked up by the resumed session, which finds it by its agent id", async () => {
 	const store = new Map<string, unknown>();
 	const first = host({ store });
