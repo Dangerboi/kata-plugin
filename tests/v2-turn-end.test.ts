@@ -234,39 +234,64 @@ test("Kata rejects incompatible parent evidence without dropping it from the uni
   expect(view.labels.some((l: any) => l.label === "needs-review")).toBe(true);
 });
 
-// Kata 0.21 records attachment close evidence as {type:"attachment",attachment_id}; Docbank is not
-// configurable in the isolated store, so the real close event is rewritten on its way to the plugin.
-function withAttachment(keepOthers: boolean) {
-  return async (args: string[], opts: any) => {
-    if (args[0] !== "events") return;
-    const out = await run(args, opts.cwd, opts.timeout);
-    const page = JSON.parse(out.stdout);
-    for (const event of page.events ?? []) if (event.type === "issue.closed") {
-      const attachment = { type: "attachment", attachment_id: "0123456789abcdef0123456789abcdef" };
-      event.payload.evidence = keepOthers ? [attachment, ...event.payload.evidence] : [attachment];
-    }
-    return { ...out, stdout: JSON.stringify(page) };
-  };
+// Docbank is not configurable in the isolated store, but Kata checks an attachment reference against the issue's own
+// attachment.<id> metadata, so a child closes with real attachment evidence once that metadata is set.
+const ATTACHMENT_ID = "0123456789abcdef0123456789abcdef";
+const DESCRIPTOR = { name: "report.pdf", media_type: "application/pdf", size: 1234, docbank_version: "01234567-89ab-cdef-0123-456789abcdef" };
+async function closeWithAttachment(ref: string, extra: string[] = [], workspace?: string, id = ATTACHMENT_ID) {
+	await kata(["meta", "set", ref, `attachment.${id}`, JSON.stringify(DESCRIPTOR), "--json-value", "--json"], workspace);
+	await kata(["close", ref, "--done", "--message", "Delivered the report; its attachment is the evidence for this work.", "--evidence", `attachment:${id}`, ...extra, "--json"], workspace);
 }
 
-test("auto-parent close skips children's attachment evidence and carries the rest", async () => {
-  const app = host({ before: withAttachment(true) }); await app.event("session_start"); const parent = await app.init(["Attachment and test evidence"]);
+test("auto-parent close carries a child's attachment to the parent with its descriptor and the rest of the evidence", async () => {
+  const app = host(); await app.event("session_start"); const parent = await app.init(["Attachment and test evidence"]);
+  const extra = await issue("Report child", { parent });
+  await closeWithAttachment(extra);
   expect((await app.done("Attachment and test evidence")).isError).toBeUndefined();
   await app.event("session_stop", { messages: [] });
   await eventually(async () => (await show(parent)).issue.status, "closed");
   const [close] = await closesOf(parent);
-  expect(close.payload.evidence).toEqual([{ type: "test", command: "bun test fixture" }]);
+  expect(close.payload.evidence).toContainEqual({ type: "test", command: "bun test fixture" });
+  expect(close.payload.evidence).toContainEqual({ type: "attachment", attachment_id: ATTACHMENT_ID, attachment: DESCRIPTOR });
+  expect((await show(parent)).issue.metadata[`attachment.${ATTACHMENT_ID}`]).toEqual(DESCRIPTOR);
 });
 
-test("auto parent whose children carry only attachment evidence stays open for review", async () => {
-  const app = host({ before: withAttachment(false) }); await app.event("session_start"); const parent = await app.init(["Attachment only evidence"]);
-  await app.done("Attachment only evidence");
+test("auto parent changed by someone else while its children's attachments are linked is not closed", async () => {
+  let touched = false;
+  const app = host({ before: async (args: string[]) => {
+    if (args[0] !== "meta" || !String(args[3]).startsWith("attachment.") || touched) return undefined;
+    touched = true;
+    await kata(["meta", "set", args[2], "someone.else", "edited", "--json"]);
+    return undefined;
+  } });
+  await app.event("session_start"); const parent = await app.init(["Raced attachment parent"]);
+  await closeWithAttachment((await show(parent)).children[0].short_id);
   await app.event("session_stop", { messages: [] });
-  await eventually(async () => (await show(parent)).labels.some((l: any) => l.label === "needs-review"), true);
+  await app.call({ op: "view" });
+  expect(touched).toBe(true);
   expect(app.calls.some(a => a[0] === "close" && a[1] === parent)).toBe(false);
-  const view = await show(parent);
-  expect(view.issue.status).toBe("open");
-  expect(view.labels.some((l: any) => l.label === "needs-review")).toBe(true);
+  expect((await show(parent)).issue.status).toBe("open");
+});
+
+test("auto parent whose children carry only attachment evidence closes citing the attachment", async () => {
+  const app = host(); await app.event("session_start"); const parent = await app.init(["Attachment only evidence"]);
+  await closeWithAttachment((await show(parent)).children[0].short_id);
+  await app.event("session_stop", { messages: [] });
+  await eventually(async () => (await show(parent)).issue.status, "closed");
+});
+
+test("auto parent cites a cross-project child's attachment by name instead of linking it", async () => {
+  const other = path.join(scratch, `attach-${unique()}`); mkdirSync(other);
+  await kata(["init", "--project", "v2attach", "--json"], other);
+  const app = host(); await app.event("session_start"); const parent = await app.init(["Local attachment task"]);
+  const extra = await issue("Cross-project report", { parent, workspace: other });
+  await closeWithAttachment(`v2attach#${extra}`, [], other);
+  await app.done("Local attachment task");
+  await app.event("session_stop", { messages: [] });
+  await eventually(async () => (await show(parent)).issue.status, "closed");
+  const [close] = await closesOf(parent);
+  expect(close.payload.evidence).toContainEqual({ type: "external", account: `attachment v2attach#${extra}/${ATTACHMENT_ID} (report.pdf)` });
+  expect((await show(parent)).issue.metadata[`attachment.${ATTACHMENT_ID}`]).toBeUndefined();
 });
 
 test("advisor tool calls cannot steal the main session's spawn coordinator", async () => {

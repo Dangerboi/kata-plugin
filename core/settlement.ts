@@ -95,7 +95,12 @@ export function autoParentCloses(namespace: string, view: KataShow, binding: Pic
 function proofArgs(items: any[]): string[] {
 	const values = new Set<string>();
 	for (const item of items) {
-		if (item.type === "attachment" || OWN_REASON_EVIDENCE.has(item.type)) continue; // Kata only accepts attachments linked on the closed issue itself, so a child's never carries over.
+		if (item.type === "attachment") {
+			if (typeof item.attachment_id !== "string" || !item.attachment_id.trim()) throw new Error("Malformed Kata evidence");
+			values.add(evidenceValue("attachment", item.attachment_id));
+			continue;
+		}
+		if (OWN_REASON_EVIDENCE.has(item.type)) continue;
 		const value = item[EVIDENCE.find(spec => spec.kind === item.type)?.field ?? ""];
 		if (typeof value === "string" && value.trim()) values.add(evidenceValue(item.type, value));
 		else if (item.type === "reviewed-paths" && Array.isArray(item.paths) && item.paths.length) for (const file of item.paths) { if (typeof file !== "string" || !file.trim()) throw new Error("Malformed Kata evidence"); values.add(evidenceValue("reviewed-paths", file)); }
@@ -200,6 +205,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				const since = closedTimes.length ? new Date(Math.min(...closedTimes)).toISOString() : undefined;
 				const evidence: any[] = [];
 				const audits = new Map<string, any[]>();
+				let revision = initial.issue.revision, changed = false;
 				for (const child of proven) {
 					let project = child.qualified_id ? projectOf(child.qualified_id) : undefined;
 					if (!project && child.project_id === initial.issue.project_id) project = projectOf(parent);
@@ -212,8 +218,25 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 					const page = JSON.parse(await kata.run(job, ["events", "--project", project, "--after", String(row.event_id - 1), "--limit", "1"], workspace));
 					const event = page.events?.[0];
 					if (page.reset_required || event?.event_id !== row.event_id || event.type !== "issue.closed" || event.issue_uid !== child.uid || Date.parse(event.payload?.closed_at) !== Date.parse(child.closed_at ?? "") || !Array.isArray(event.payload?.evidence) || !event.payload.evidence.length) throw new Error("Kata current child evidence unavailable");
-					evidence.push(...event.payload.evidence);
+					// Kata accepts attachment:<id> only when the closed issue carries attachment.<id>: copy the child's frozen descriptor
+					// (origin included) to the parent; across projects, or with no descriptor, cite the document by name instead.
+					for (const item of event.payload.evidence) {
+						if (item.type !== "attachment" || typeof item.attachment_id !== "string") { evidence.push(item); continue; }
+						const descriptor = item.attachment;
+						if (child.project_id === initial.issue.project_id && descriptor && typeof descriptor === "object") {
+							try { revision = JSON.parse(await kata.run(job, ["meta", "set", parent, `attachment.${item.attachment_id}`, JSON.stringify(descriptor), "--json-value", "--if-absent", "--if-match", String(revision)], workspace)).issue.revision; }
+							catch (error) {
+								if (isKataCode(error, "revision_conflict")) { changed = true; break; }
+								if (!isKataCode(error, "metadata_guard_failed")) throw error;
+							}
+							evidence.push(item);
+						} else {
+							const name = typeof descriptor?.name === "string" && descriptor.name.trim() ? ` (${descriptor.name.trim()})` : "";
+							evidence.push({ type: "external", account: `attachment ${qualifiedRef(child, parent)}/${item.attachment_id}${name}` });
+						}
+					}
 				}
+				if (changed) continue; // Someone else changed the parent since the audit read it.
 				// A plan of only missions (and retired tasks) had no work of its own to prove.
 				const runsPhrase = `${missionCount} recorded subagent run${missionCount === 1 ? "" : "s"}`;
 				let verdict: string[], basis: string;
@@ -234,7 +257,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				const finalChildren = final.children ?? [];
 				if (final.issue.status === "closed") { parentDone.add(parent); continue; }
 				if (deps.delegatesRunning()) continue;
-				if (final.issue.revision !== initial.issue.revision || finalChildren.length !== children.length || finalChildren.some(c => c.status !== "closed" || !children.some(old => old.uid === c.uid && old.revision === c.revision))) continue;
+				if (final.issue.revision !== revision || finalChildren.length !== children.length || finalChildren.some(c => c.status !== "closed" || !children.some(old => old.uid === c.uid && old.revision === c.revision))) continue;
 				await kata.run(job, ["close", parent, "--if-match", String(final.issue.revision), "--idempotency-key", `${namespace}-parent-close:${parent}:${final.issue.revision}`, "--message", `${namespace.toUpperCase()} session ${binding.sessionId}: all ${finalChildren.length} child issues are closed in Kata and delegated work has settled. ${basis}`, ...verdict], workspace);
 				parentDone.add(parent);
 			} catch (error) {
