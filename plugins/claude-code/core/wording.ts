@@ -68,10 +68,10 @@ export const RULES = {
 	// Who does not get a done: `hold` is what the host's agent does with the item instead.
 	hold: (hold: string) => `Unverified work, an open PR, or a wait on the user, an agent or a service: ${hold}.`,
 	// `named`: how the host's agent names the issue its plan serves.
-	parent: (named: string) => `${named} the Kata issue the plan serves (search for it first); without one it uses KATA_REF, the session's parent or a new one.`,
-	// The one rule that settles the tool against the contract, which tells an agent to create, claim and close by hand. `host.by` says what does it for `item`,
-	// `host.never` which commands the agent leaves alone; `host.quickstart`: whether the agent may need to be told how to read the contract (its prompt may hold none).
-	contract: (item: string, host: { by?: string; never?: string; quickstart?: boolean } = {}) => `${host.by ?? "The tool creates, claims and closes its issues"}: never run ${host.never ?? "`kata create`, `kata claim` or `kata close`"} for ${item}, whatever the Kata contract says about doing them by hand. Everything else in Kata follows the contract${host.quickstart === false ? "." : "; with none in your prompt, read it with `kata quickstart --format contract`."}`,
+	parent: (named: string) => `${named} the Kata issue the plan serves (search for it first). KATA_REF, if set, wins; with neither the plan uses the session's parent or a new one.`,
+	// The one rule that settles the tool against the contract, which tells an agent to create, claim and close by hand. `by` says what does it for `item`,
+	// `never` which commands the agent leaves alone.
+	contract: (item: string, by = "The tool creates, claims and closes its issues", never = "`kata create`, `kata claim` or `kata close`") => `${by}: never run ${never} for ${item}, whatever the Kata contract says about doing them by hand. Everything else in Kata follows the contract; with none in your prompt, read it with \`kata quickstart --format contract\`.`,
 	// `last`: how the host's agent finishes an item.
 	ticketItem: (last: string) => `Existing ticket: start the item with its qualified ref, \`<project>#<short_id>: <action>\`. A bare id is plain text. ${last} on a ticket's last open item closes the ticket.`,
 	// `list` is what the host calls its plan, `where` the text a delegate gets, `title` what names an item, `agent` what the host calls its delegates.
@@ -181,7 +181,7 @@ export const nativeTodoRules = (lead: boolean) => [
 	`- Close before done: close a task's issue yourself, with its evidence, then mark it done. Run ${closeCommand("<ref>")}, then call todo done, which is refused on a task still open in Kata. A task delegated to a subagent is closed by its subagent. An item that names a ticket (\`<project>#<id>: <action>\`; a bare id is plain text) ${lead ? `is different: mark it done once its work is done here; the ticket stays open, so close it the same way ${RULES.ticketClose}.` : "works the same for the ticket you were assigned: its last open item needs the ticket closed first. An item that names another ticket is marked done once its work is done here, and the done does not close that ticket: leave closing it to the lead, and say so in your report."}`,
 	`- ${RULES.openPr("leave the task and its issue open")}`,
 	"- todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
-	`- ${RULES.contract("a task", { by: "The plugin creates and claims the issues of your list", never: "`kata create` or `kata claim`", quickstart: false })}`,
+	`- ${RULES.contract("a task", "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`")}`,
 	`- Plan parent: ${RULES.parent("before the first init, run `kata claim <ref>` (alone or last in its command) or ask the user to run `/todo ref <ref>` for")}`,
 	`- ${RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" })}`,
 	"- There is no blocked status. Record a wait by running `kata comment <ref> --body-stdin <<'EOF'` with what you wait for on the next line and a line holding only `EOF` after it, and leave the task as it is.",

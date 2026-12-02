@@ -259,6 +259,6 @@ test("omp's system prompt carries the merged-only rule and the work.pr_url instr
   expect(text).toContain("A PR that is not merged yet is not evidence");
   expect(text).toContain(PR_URL);
   expect(text).toContain("never run `kata create` or `kata claim` for a task");
-  expect(text).toContain("Everything else in Kata follows the contract.");
+  expect(text).toContain("Everything else in Kata follows the contract");
   expect(nativeTodoRules(true).trim().split(/\s+/).length).toBeLessThan(400);
 });

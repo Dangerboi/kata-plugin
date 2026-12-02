@@ -17,7 +17,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Plans
 
-- The `todo` tool's description is about 290 words, down from about 870: it is sent with every request, so it keeps task identity, evidence, blocking, ticket items and delegate assignments. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
+- The `todo` tool's description is about 295 words, down from about 870: it is sent with every request, so it keeps task identity, evidence, blocking, ticket items and delegate assignments. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The rarer rules (`replace: true`, `takeover: true`, the claims the plugin holds, hand-backs, the local plan) are said by the refusal or result line a call meets, and are in the reference.
   - For a plan item the description rules out the manual `kata create`, `kata claim` and `kata close` of the Kata contract, and points at the contract for the rest of Kata.
 

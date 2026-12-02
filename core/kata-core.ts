@@ -504,6 +504,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		settlement: settlement.snapshot(), delegates: delegates.saved(), native: savedNative(state.native) });
 	function persist(job: Job): boolean {
 		state.planned ||= state.plan.tasks.length > 0;
+		// A task gained ends the stretch the parent's "stays open" line was said for, whoever gained it (a /todo command included).
+		if (planOpen()) state.namedParentTold = false;
 		if (!currentId || !isLeadCall(job)) return false;
 		const data = snapshotNow();
 		const encoded = JSON.stringify(data);
@@ -1822,29 +1824,30 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// The Kata lines on a plan parent the plugin did not make (an init `ref`, KATA_REF, a claim, `/todo ref`), for the lead's result. The plugin
 	// claims no such parent, so one nobody owns is said once per parent; and it never closes one, so that is said once per stretch
-	// in which the plan has no open task (`open`: whether the list the result shows has one). `namedParentDue` decides from the session alone which
-	// lines a result owes, so that a caller waits for the read only when there is one.
-	function namedParentDue(ctx: HostContext, open: boolean) {
+	// in which the plan has no open task (`open`: whether the plan has one; a task gained resets the stretch in `persist`). `namedParentDue` decides from the
+	// session alone which lines a result owes, so that a caller waits for the read only when there is one.
+	function namedParentDue(ctx: HostContext, open: boolean, session = state) {
 		if (!main(ctx)) return undefined;
-		if (open) state.namedParentTold = false;
-		const parent = state.plan.parent;
-		if (!parent || state.plan.auto || state.plan.local || state.plan.error) return undefined;
-		const ownerDue = state.ownerChecked !== parent, closeDue = !open && !state.namedParentTold && hasPlanned();
-		return ownerDue || closeDue ? { parent, ownerDue, closeDue, session: state } : undefined;
+		if (open) session.namedParentTold = false;
+		const parent = session.plan.parent;
+		if (!parent || session.plan.auto || session.plan.local || session.plan.error) return undefined;
+		const ownerDue = session.ownerChecked !== parent, closeDue = !open && !session.namedParentTold && hasPlanned();
+		return ownerDue || closeDue ? { parent, ownerDue, closeDue } : undefined;
 	}
-	// The due lines, marked as said once the read answers, in the session the call started in. A read that fails or outlasts `LIMITS.parentReadMs` leaves them
-	// unsaid, for the next result.
-	async function namedParentNotices(job: Job, ctx: HostContext, open: boolean): Promise<TodoNotice[]> {
-		const due = namedParentDue(ctx, open);
+	const planOpen = (session = state) => session.plan.tasks.some(t => OPEN.has(t.status));
+	// The due lines, marked as said once the read answers, in `session`, the one the call started in; `open` is read from its plan when the job runs. A read that
+	// fails other than by `issue_not_found`, or outlasts `LIMITS.parentReadMs`, leaves them unsaid, for the next result.
+	async function namedParentNotices(job: Job, ctx: HostContext, session = state): Promise<TodoNotice[]> {
+		const due = namedParentDue(ctx, planOpen(session), session);
 		if (!due) return [];
-		const { parent, ownerDue, closeDue, session } = due;
+		const { parent, ownerDue, closeDue } = due;
 		let issue: KataIssue | undefined;
 		try { ({ issue } = await kata.show(job, parent, session.plan.workspace, { timeout: LIMITS.parentReadMs })); }
 		catch (error) {
 			debug(error);
-			if (outageOf(error)) return [];
+			if (!isKataCode(error, "issue_not_found")) return [];
 		}
-		// A parent that is not open, or that Kata refuses to show (a moved one under its old ref), has nothing to say, and no later result needs to read it again.
+		// A parent that is not open, or that is gone, has nothing to say, and no later result needs to read it again.
 		const notices: TodoNotice[] = [];
 		if (issue?.status === "open") {
 			if (ownerDue && !issue.owner) notices.push({ kind: "parent-unowned", ref: parent, claim: wording.feedsClaims });
@@ -1863,8 +1866,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const unassigned = (ctx: HostContext) => !main(ctx) && !delegates.assignment(ctx);
 	const entryRefusal = (ctx: HostContext): "identity" | "unassigned" | undefined =>
 		state.boundAgent && state.boundAgent !== agentKey(ctx) ? "identity" : unassigned(ctx) ? "unassigned" : undefined;
-	// `command`: a /todo of the user, whose result only the user reads.
-	function todoCall(params: any, ctx: HostContext, within: Job, command = false): Promise<TodoOutcome> {
+	// `command`: a /todo of the user: its result neither says the parent's lines nor uses them up.
+	function todoCall(params: any, ctx: HostContext, within: Job, { command = false }: { command?: boolean } = {}): Promise<TodoOutcome> {
 		return serial(async (job): Promise<TodoOutcome> => {
 			const refusal = entryRefusal(ctx);
 			if (refusal === "identity") {
@@ -1874,8 +1877,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			try {
 				if (refusal === "unassigned") throw new Error(delegates.unassigned(ctx));
 				const planText = await apply(job, params, ctx);
-				// A view is also what a host reads the plan with, and a /todo command's result is for the user alone, so neither says the parent's lines.
-				const notices = params.op === "view" || command ? [] : await namedParentNotices(job, ctx, state.plan.tasks.some(t => OPEN.has(t.status)));
+				// A view is also what a host reads the plan with, so a view and a /todo command neither say the parent's lines nor use them up.
+				const notices = params.op === "view" || command ? [] : await namedParentNotices(job, ctx);
 				return withNotice(deletionNotice(params.op === "init"), [planText, ...notices.map(todoNoticeLine)].join("\n"));
 			} catch (err) {
 				// A failed initial binding has no authoritative plan to render yet; a deleted parent's notice is one.
@@ -2269,8 +2272,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// Only a result that owes a line waits for the read; one that outlasts the wait leaves its lines owed to the next result.
 		if (namedParentDue(ctx, open)) {
 			const session = state;
-			await bounded(serial(async job => { session.todoNotices.push(...await namedParentNotices(job, ctx, open)); }), left());
-			notices.push(...state.todoNotices.splice(0));
+			await bounded(serial(async job => { session.todoNotices.push(...await namedParentNotices(job, ctx, session)); }), left());
+			notices.push(...session.todoNotices.splice(0));
 		}
 		// Last, so that it ends the result.
 		notices.push(...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
@@ -2766,7 +2769,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		};
 		if (sub !== "" && !(TODO_COMMANDS as readonly string[]).includes(sub)) return `/todo ${sub} is not available with Kata. Use /todo [${TODO_COMMANDS.join("|")}], or kata tui.`;
 		const params = supported[sub as keyof typeof supported];
-		const { text, notice, failed } = await todoCall(params, ctx, NO_JOB, true);
+		const { text, notice, failed } = await todoCall(params, ctx, NO_JOB, { command: true });
 		return failed ? notice : text;
 	}
 

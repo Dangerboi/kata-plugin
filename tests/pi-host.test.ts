@@ -5,6 +5,7 @@ import { mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Value } from "typebox/value";
 import { DESCRIPTION, TODO_PARAMS } from "../core/wording";
+import { LIMITS } from "../core/limits";
 import { finishes, holdKata } from "./kata-fixture";
 import { PR_URL } from "./open-pr";
 import { piFixture } from "./pi-fixture";
@@ -104,6 +105,28 @@ test("a plan emptied by rm under a named parent says the parent stays open", asy
   await app.call({ op: "init", ref: parent, items: ["Only step"] });
   const removed = (await app.call({ op: "rm", task: "Only step", message: REMOVED })).content[0].text;
   expect(removed).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open`);
+});
+
+test("a task the user appends with /todo starts a new stretch: the model's done of it says the parent stays open again", async () => {
+  const parent = `pitest#${await issue("Named parent and an appended task")}`;
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const stays = `Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open`;
+  await app.call({ op: "init", ref: parent, items: ["First step"] });
+  expect((await app.call({ op: "done", task: "First step", message, evidence })).content[0].text).toContain(stays);
+  await app.command("append Second step");
+  expect((await app.call({ op: "done", task: "Second step", message, evidence })).content[0].text).toContain(stays);
+});
+
+test("a read of the named parent that fails for another reason than an outage leaves its line unsaid for the next result", async () => {
+  const parent = `pitest#${await issue("Named parent whose read fails once")}`;
+  let failing = true;
+  const app = await host({ before: (args: string[], opts: any) => failing && args[0] === "show" && opts.timeout === LIMITS.parentReadMs
+    ? { code: 1, stdout: "", stderr: '{"error":{"kind":"internal","code":"internal_error","message":"boom","exit_code":1}}\n' } : undefined });
+  await app.event("session_start", { reason: "startup" });
+  const unowned = `Kata: parent ${parent} has no owner`;
+  expect((await app.call({ op: "init", ref: parent, items: ["First step"] })).content[0].text).not.toContain(unowned);
+  failing = false;
+  expect((await app.call({ op: "append", items: ["Second step"] })).content[0].text).toContain(unowned);
 });
 
 test("a /todo done that leaves no open task does not use up the parent's line: the model's next result says it", async () => {
