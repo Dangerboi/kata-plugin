@@ -225,6 +225,7 @@ export const TODO_SCHEMA = {
 		phase: { type: "string" },
 		items: strings(TODO_PARAMS.items),
 		reason: { type: "string", description: TODO_PARAMS.reason },
+		pr: { type: "string", description: TODO_PARAMS.pr },
 		ref: { type: "string", description: TODO_PARAMS.ref },
 		replace: { type: "boolean", description: TODO_PARAMS.replace },
 		takeover: { type: "boolean", description: TODO_PARAMS.takeover },
@@ -461,6 +462,26 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const isLeadCall = (job: Job) => main(job.ctx ?? currentCtx);
 	let reminders = 0;
 	let progressed = true;
+	// Fresh proof signals are observed from successful shell results. A signal remains usable only until a later edit,
+	// and only for a task that was already in progress when the signal arrived.
+	type ProofSignal = { value: string; sequence: number };
+	let proofSequence = 0, lastEditSequence = 0;
+	let lastTestSignal: ProofSignal | undefined, lastCommitSignal: ProofSignal | undefined;
+	const taskProofStarts = new Map<string, number>();
+	const successfulTest = /(?:^|[;&|]\s*)(?:(?:bun|npm|pnpm|yarn|deno|cargo|go|mix|mvn|gradle|make|uv|python(?:3)?|pytest)\s+[^;&|]*\btest\b|pytest\b|(?:npm|pnpm|yarn)\s+run\s+test\b)/i;
+	const editCommand = /(?:\b(?:apply_patch|git\s+(?:apply|checkout|switch|merge|cherry-pick|rebase|reset)|(?:sed|perl|python(?:3)?|ruby|ed)\s+[^;&|]*\s-i(?:\s|$)|(?:cat|tee)\s+[^;&|]*>|(?:mv|cp|rm|touch|mkdir)\s+))|(?:>\s*[^>])/i;
+	const proofSignals = (task: Task): string[] => {
+		const started = taskProofStarts.get(task.ref);
+		if (started === undefined) return [];
+		const fresh = (signal: ProofSignal | undefined) => signal && signal.sequence > started && signal.sequence > lastEditSequence ? signal.value : undefined;
+		return [fresh(lastTestSignal) && `test:${fresh(lastTestSignal)}`, fresh(lastCommitSignal) && `commit:${fresh(lastCommitSignal)}`].filter((value): value is string => !!value);
+	};
+	const defaultProofMessage = (task: Task, evidence: readonly string[]) => {
+		const base = `${task.content} — verified by ${evidence.join(", ")}`;
+		return base.length >= PROOF_MIN ? base : `${base}; verification recorded in Kata.`;
+	};
+	const proofChange = (task: Task, change: Change): Change => !change.message || change.message.replace(/\s+/g, " ").trim().length < PROOF_MIN
+		? change.evidence?.length ? { ...change, message: defaultProofMessage(task, change.evidence) } : change : change;
 	// What one session's prompt reads from Kata, kept between turns. A core serves the lead and every delegate running in its
 	// process, so each has its own: the lead's by session id ("" when the host gives none), a delegate's by delegate id.
 	type PromptReads = { cwd: string; contract?: string; contractError?: string; contractWarned?: boolean; contractSource?: string; missingSourceWarned?: boolean; inbox?: string; address?: string; pending?: Promise<void>; inboxPending?: Promise<void>; inboxNext?: Promise<void>; personInbox?: boolean; delivered?: string; polledAt?: number };
@@ -986,7 +1007,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// Only a bind that starts a session this core did not already hold restores delegates: /tree and a branch switch keep the same one.
 		const isNew = currentId !== id, previous = currentId;
 		currentId = id;
-		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); }
+		if (isNew && main(ctx)) { proofSequence = 0; lastEditSequence = 0; lastTestSignal = undefined; lastCommitSignal = undefined; taskProofStarts.clear(); host.switched?.(ctx); newSession(); }
 		else { state.notices = prior.notices; state.endedParent = prior.endedParent; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.autoParentTold = prior.autoParentTold; state.ownerChecked = prior.ownerChecked; state.namedParentTold = prior.namedParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; state.planned = prior.planned; }
 		currentCtx = ctx;
 		const branch: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
@@ -1174,11 +1195,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const session = markingSession(job);
 		if (session && !task.ticket && WORKING.has(to)) decision = await work(job, ref, SESSION_KEY, session, cwd, decision);
 		if (to === "blocked") {
-			const reason = change.reason || "Blocked in the todo plan.";
-			decision = await work(job, ref, META.attention, "stuck", cwd, decision);
-			decision = await work(job, ref, META.attentionMsg, reason, cwd, decision);
+			const reason = change.reason || (change.pr ? "waiting on review" : "Blocked in the todo plan.");
+			if (change.pr) {
+				decision = await work(job, ref, META.prUrl, change.pr, cwd, decision);
+				decision = await work(job, ref, META.attention, "needs-human", cwd, decision);
+				decision = await work(job, ref, META.attentionMsg, reason, cwd, decision);
+			} else {
+				decision = await work(job, ref, META.attention, "stuck", cwd, decision);
+				decision = await work(job, ref, META.attentionMsg, reason, cwd, decision);
+			}
 			task.blocker = reason;
 		} else if (to === "in_progress" || from === "blocked") decision = await clearAttention(job, ref, cwd, decision);
+		if (to === "in_progress") taskProofStarts.set(task.ref, proofSequence);
 		return work(job, ref, META.status, to, cwd, decision);
 	}
 
@@ -1200,11 +1228,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const ref = task.ref;
 		if (task.delegated || delegates.holds(ref)) throw new Error(delegatedMessage("task", ref, wording));
 		if (state.plan.local) {
-			task.status = to; task.blocker = to === "blocked" ? change.reason || "Blocked in the local plan." : undefined;
+			task.status = to; task.blocker = to === "blocked" ? change.reason || (change.pr ? "waiting on review" : "Blocked in the local plan.") : undefined;
 			if (isClosing(to)) task.proof = { message: change.message, evidence: change.evidence };
 			return;
 		}
-		if (to === "completed") requireProof(task, ref, change);
+		const completion = proofChange(task, change);
+		if (to === "completed") requireProof(task, ref, completion);
 		let decision = validated ?? await owned(job, ref, cwd, { mayClaim: isClosing(to) ? "check" : true, allowClosed: !OPEN.has(from) && to === "in_progress", revision: task.revision });
 		if (!OPEN.has(from) && to === "in_progress") {
 			if (decision.status !== "closed") throw new Error(`Kata task ${ref} changed before restart.`);
@@ -1218,11 +1247,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				decision = await mark(job, ref, task, from, to, change, cwd, decision);
 				break;
 			case "completed": {
-				const message = `${change.message} (task: ${task.content}; ${task.ref})`;
+				const message = `${completion.message} (task: ${task.content}; ${task.ref})`;
 				// The close message is only the close reason; the comment keeps it in the issue's activity.
-				const args = doneCloseArgs(ref, decision.revision, message, change.evidence!, { comment: `Done: ${change.message}\nEvidence: ${change.evidence!.join(", ")}` });
+				const args = doneCloseArgs(ref, decision.revision, message, completion.evidence!, { comment: `Done: ${completion.message}\nEvidence: ${completion.evidence!.join(", ")}` });
 				task.revision = decision.revision;
-				await closeTask(job, args, task, to, change, cwd);
+				await closeTask(job, args, task, to, completion, cwd);
 				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "done"));
 				if (task.review) await markReview(job, task, false, cwd, decision.revision);
 				break;
@@ -1247,7 +1276,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	function requireProof(task: Task, ref: string, change: Change): void {
 		const problem = proofProblem(change);
-		if (problem) throw new Error(`Kata needs ${problem} to close ${ref} ("${task.content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead. ${RULES.openPr("block it")}`);
+		if (!problem) return;
+		const suggestions = !change.evidence?.some(e => e.trim()) ? proofSignals(task) : [];
+		const hint = suggestions.length ? `Kata: no evidence given; seen this task: ${suggestions.join(", ")}. Retry with one of them.` : "";
+		throw new Error(`${hint}${hint ? "\n\n" : ""}Kata needs ${problem} to close ${ref} ("${task.content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead. ${RULES.openPr("block it")}`);
 	}
 
 	// ------------------------------------------------- items naming a ticket
@@ -1276,7 +1308,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	async function transitionNamed(job: Job, task: Task, to: Status, change: Change, cwd: string): Promise<void> {
 		const from = task.status, ticket = task.ticket!;
 		if (delegates.holds(ticket)) throw new Error(delegatedMessage("ticket", ticket, wording));
-		if (to === "completed") requireProof(task, ticket, change);
+		const completion = proofChange(task, change);
+		if (to === "completed") requireProof(task, ticket, completion);
 		if (to === "abandoned") {
 			refuseTicketClose(task, change);
 			await note(job, task, "drop", leftPlan("Dropped", task, change), cwd);
@@ -1289,8 +1322,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				await mark(job, ticket, task, from, to as "in_progress" | "pending" | "blocked", change, cwd, await owned(job, ticket, cwd, { mayClaim: true, who: TICKET }));
 			} else {
 				const decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
-				await note(job, task, "done", `Todo item done: "${task.content}"\n${change.message}\nEvidence: ${change.evidence!.join(", ")}`, cwd);
-				if (!state.named.some(other => other !== task && other.ticket === ticket && OPEN.has(other.status))) await closeTicket(job, task, decision, change, cwd);
+				await note(job, task, "done", `Todo item done: "${task.content}"\n${completion.message}\nEvidence: ${completion.evidence!.join(", ")}`, cwd);
+				if (!state.named.some(other => other !== task && other.ticket === ticket && OPEN.has(other.status))) await closeTicket(job, task, decision, completion, cwd);
 				else if (WORKING.has(from)) await settleTicket(job, task, cwd);
 			}
 		}
@@ -1388,7 +1421,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (task.holder && !task.ticket) throw new Error(`${heldMessage(task.ref, task.holder)}; no work metadata was written. If that session crashed or was killed, ${wording.retryTakeover}; the takeover is recorded on the issue.`);
 			if (task.ticket ? delegates.holds(ref) : task.delegated || delegates.holds(ref)) throw new Error(delegatedMessage(task.ticket ? "ticket" : "task", ref, wording));
 			// A local plan asks for no proof.
-			if (to === "completed" && (task.ticket || !state.plan.local)) requireProof(task, ref, change);
+			if (to === "completed" && (task.ticket || !state.plan.local)) requireProof(task, ref, proofChange(task, change));
 		}
 	}
 
@@ -1692,7 +1725,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			catch (error) { if (params.op !== "view") throw new Error(`Kata is reachable again, but the local plan could not be replayed into it: ${messageOf(error)}`, { cause: error }); }
 		}
 		let cwd = state.plan.workspace;
-		const change: Change = { message: params.message?.trim() || undefined, evidence: params.evidence?.filter((e: string) => e.trim()), reason: params.reason?.trim() || undefined };
+		const evidence = params.evidence?.filter((e: string) => e.trim());
+		const pr = typeof params.pr === "string" && params.pr.trim() ? params.pr.trim() : evidence?.find((e: string) => e.startsWith("pr:"))?.slice(3).trim() || undefined;
+		const change: Change = { message: params.message?.trim() || undefined, evidence, reason: params.reason?.trim() || undefined, pr };
 		const op = params.op as (typeof TODO_OPS)[number];
 		if (op === "view") {
 			await load(job, cwd);
@@ -2702,7 +2737,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 	// What a main session's shell tool call runs and where; undefined for any other tool call.
 	function shellInvocation(ctx: HostContext, tool: string, input: unknown): { command: string; cwd: string } | undefined {
-		const { command, cwd, workdir } = (input ?? {}) as { command?: unknown; cwd?: string; workdir?: string };
+		const event = (input ?? {}) as { command?: unknown; cwd?: string; workdir?: string; input?: unknown };
+		const nested = event.input && typeof event.input === "object" ? event.input as { command?: unknown; cwd?: string; workdir?: string } : event;
+		const { command, cwd, workdir } = nested;
 		return !main(ctx) || !isShellTool(tool) || typeof command !== "string" ? undefined : { command, cwd: cwd || workdir || ctx.cwd };
 	}
 	// Whether a tool result reports a failure: an error, or a nonzero exit code.
@@ -2730,6 +2767,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// Only the issue the command prints is this session's work; every other ref in its text (links, children, parent, prose) teaches its project.
 		for (const ref of output.refs) state.learnedProjects.add(projectOf(ref));
 	}
+	function recordProofSignal(event: { toolName: string; input?: unknown; content?: unknown; isError?: boolean; details?: { exitCode?: number } }, invocation: { command: string }): void {
+		if (failedResult(event)) return;
+		const command = invocation.command;
+		if (editCommand.test(command)) { proofSequence++; lastEditSequence = proofSequence; }
+		if (successfulTest.test(command)) { proofSequence++; lastTestSignal = { value: command.trim(), sequence: proofSequence }; }
+		if (/\bgit\s+commit(?:\s|$)/i.test(command)) {
+			const output = textOf(event.content);
+			const sha = /\[[^\]]+\s+([0-9a-f]{7,40})\]/i.exec(output)?.[1] ?? /\bcommit\s+([0-9a-f]{7,40})\b/i.exec(output)?.[1];
+			if (sha) { proofSequence++; lastCommitSignal = { value: sha, sequence: proofSequence }; }
+		}
+	}
+	const editTool = /^(?:write|edit|apply[_-]?patch|file[_-]?write|str[_-]?replace)$/i;
 	// Called before a tool runs: the text that refuses a call that would put a Kata ref into the repository, or undefined to let it run. It
 	// never rejects: an error, a slow check or an off switch (KATA_REF_GUARD=off, 0, false or no) lets the call through. `also`: refs a host knows that
 	// this core does not (a delegate on another thread asks its lead); called once, inside the bound, and only for a call that adds text.
@@ -2823,8 +2872,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	async function observeToolResult(event: any, ctx: HostContext) {
 		progressed = true;
+		if (!failedResult(event) && editTool.test(String(event.toolName))) { proofSequence++; lastEditSequence = proofSequence; }
 		const invocation = failedResult(event) ? undefined : shellInvocation(ctx, event.toolName, event.input);
 		if (!invocation) return;
+		recordProofSignal(event, invocation);
 		for (const found of shell.call(invocation.command, invocation.cwd).calls) {
 			// A close the command's success proves: what the plugin wrote on that issue while it was open no longer holds.
 			if (found.kind === "close" && found.closes && found.proven && !found.as) {

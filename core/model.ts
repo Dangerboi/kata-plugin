@@ -15,7 +15,7 @@ export const closedTaskStatus = (closedReason?: string): "completed" | "abandone
 export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; revision?: number; proof?: { message?: string; evidence?: string[] } };
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
-export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean };
+export type Change = { message?: string; evidence?: string[]; reason?: string; pr?: string; remove?: boolean };
 // What Kata's close as done needs: evidence, and a message of PROOF_MIN characters (whitespace runs count as one).
 export const PROOF_MIN = 40;
 // What Kata's close as wontfix needs: a message of WONTFIX_MIN characters.
@@ -75,7 +75,7 @@ export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: Ka
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
 // The Kata metadata keys the plugin reads and writes on plan tasks, delegates and parents (`teammateOf` above spells the key `teammate` itself: a detached end embeds its source, with `ownedBy`'s).
-export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", teammate: "teammate" } as const;
+export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", teammate: "teammate" } as const;
 // The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
 export const NEEDS_REVIEW = "needs-review";
 // What a lead writes in a delegate's task text to close the issue itself: the delegate then exits with it open and hands it back quietly.

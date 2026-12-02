@@ -349,7 +349,7 @@ for (const invalid of ["missing proof", "short message"]) test(`rejected done wi
   const promised = await a.call({ ...done, task: "First" });
   expect(promised.isError).toBeUndefined();
   expect(promised.content[0].text).toContain(retryNote);
-  const refused = await a.call({ ...done, task: "First", ...(invalid === "missing proof" ? { evidence: [] } : { message: "short" }) });
+	const refused = await a.call({ ...done, task: "First", ...(invalid === "missing proof" ? { evidence: [] } : { message: "short", evidence: [] }) });
   expect(refused.isError).toBe(true);
   throttle = false;
   await later(async () => { await app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId() }).call({ op: "view" }); });

@@ -129,7 +129,7 @@ test("a failed call is an error result carrying the plan, and a bad op is refuse
 	const h = host();
 	await h.start();
 	await h.todo({ op: "init", items: ["Only task"] });
-	const refused = await h.todo({ op: "done", task: "Only task", message: "short", evidence: EVIDENCE });
+	const refused = await h.todo({ op: "done", task: "Only task", message: "short", evidence: [] });
 	expect(refused.isError).toBe(true);
 	expect(refused.result).toContain("Only task");
 	const before = h.calls.length;
