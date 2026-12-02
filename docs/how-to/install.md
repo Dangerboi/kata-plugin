@@ -1,20 +1,27 @@
 # Install
 
-Install Kata 0.23.0 or later. Oh-my-pi, pi, OpenCode and Claude Code need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
+Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode and Claude Code need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
+
+## Compatibility
+
+| Host | Minimum host | Tested host | Minimum Kata | Tested Kata | Notes |
+| --- | --- | --- | --- | --- | --- |
+| oh-my-pi | 19.3.0 | 19.4.0 | 0.24.0 | 0.24.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
+| pi | 1.2.0 (the declared peer range; not checked at run time) | 1.6.1 | 0.24.0 | 0.24.0 | |
+| OpenCode | 2.2.7 | 2.4.2 | 0.24.0 | 0.24.0 | |
+| Claude Code | 2.1.332 | 2.1.332 | 0.24.0 | 0.24.0 | The mod API is early access: a later Claude Code release can need a plugin update. |
+
+To check another host release, see the smoke tests in [development](../development.md).
 
 ## Runtime compatibility
 
-Every plugin checks `kata version --json` before using the CLI. They require JSON schema 1 (`kata_api_version: 1`) and a version that proves Kata 0.23.0 or later. For older or unprovable versions, plan tools fail with an upgrade or installation message (Kata error code `unsupported_version`); missing executables, unreachable Kata and timed-out probes still use the local plan fallback.
-
-Background contract injection and plugin-managed attention hooks quietly skip incompatible Kata; they do not show the upgrade error. Use a plan tool to see the error and installation guidance.
-
-Release versions such as `v0.23.0` are accepted. Source builds made with `make install` from a tagged clone are accepted when their base release is at least 0.23.0, including git-describe versions such as `v0.23.0-4-g4aea65239`, `v0.23.0-4-g4aea65239-dirty` and `v0.23.0-dirty`. The 0.23.0 prerelease is below the minimum; prereleases of later versions are accepted.
-
-Plain `go build`, `go install` at a commit or a branch, `go install …@v0.23.0` and tagless clones can report `dev` or a bare commit hash, which cannot establish the minimum. From Kata 0.24.0, `go install go.kenn.io/kata/cmd/kata@v0.24.0` (and `@latest`, now 0.24.0) reports the release tag, which proves the version. Install a versioned release at or above 0.23.0 using Homebrew, a release archive, `kata update` or `go install` at a 0.24.0 or later tag, or build with `make install` from a clone with release tags. Retry the plugin operation after installing or upgrading Kata.
+Every plugin checks `kata version --json` before using the CLI. It must report JSON schema 1 (`kata_api_version: 1`) and a release, or a build from a tag, at or above the minimum Kata; `dev` builds and bare commit hashes are refused. A refused Kata makes plan tools fail with an upgrade or installation message (Kata error code `unsupported_version`); missing executables, unreachable Kata and timed-out probes still use the local plan fallback. Background contract injection and plugin-managed attention hooks skip a refused Kata quietly, so use a plan tool to see the error. Install a release with Homebrew, a release archive, `kata update`, `go install go.kenn.io/kata/cmd/kata@latest`, or `make install` from a clone with release tags, then retry.
 
 ## Oh-my-pi
 
-Requires oh-my-pi 19.3.0 or later: the plugin registers a todo backend whose `apply` omp asks before a `todo` call commits, and 19.3.0 also fixes omp crashing when it resumes a session that holds a refused `task` delegation. On an older omp the plugin shows a notice once per session, and only the main session's `todo` calls go unchecked; the delegate guard, the ref guard and the `task` reservation still refuse.
+No Kata hook step: the plugin supplies the contract and attention itself. Check the install with `/kata status`.
+
+Needs the oh-my-pi version in [Compatibility](#compatibility): the plugin registers a todo backend whose `apply` omp asks before a `todo` call commits, and that release also fixes omp crashing when it resumes a session that holds a refused `task` delegation. On an older omp the plugin shows a notice once per session, and only the main session's `todo` calls go unchecked; the delegate guard, the ref guard and the `task` reservation still refuse.
 
 ```sh
 omp plugin marketplace add /path/to/kata-plugin
@@ -64,11 +71,11 @@ To try it without installing:
 omp --no-extensions -e /path/to/kata-plugin/plugins/oh-my-pi/kata.ts
 ```
 
-Tested with oh-my-pi 19.4.0. To check another omp release, run `bun run smoke:omp` from a checkout (see [development](../development.md#smoke-test-against-a-real-omp)).
+To check another omp release, run `bun run smoke:omp` from a checkout (see [development](../development.md#smoke-test-against-a-real-omp)).
 
 ## Pi
 
-Requires pi 1.2.0 or later.
+Needs the pi version in [Compatibility](#compatibility). Kata's hook is optional: `kata agent-hook install pi` adds Kata's native contract and attention ([Use with Kata agent hooks](use-with-kata-agent-hooks.md#pi)). Check the install with `/kata status`.
 
 ```sh
 pi install npm:@dangerboi/kata-pi
@@ -76,15 +83,15 @@ pi install npm:@dangerboi/kata-pi
 pi install /path/to/kata-plugin/plugins/pi
 ```
 
-The root manifest supports `pi install git:github.com/Dangerboi/kata-plugin`. Pi 1.6.1 still cannot select a repository subdirectory through a Git URL; appending `/plugins/pi` changes the clone URL. Use the root shim or a local plugin directory.
+The root manifest supports `pi install git:github.com/Dangerboi/kata-plugin`. Pi still cannot select a repository subdirectory through a Git URL; appending `/plugins/pi` changes the clone URL. Use the root shim or a local plugin directory.
 
-For one run: `pi --no-extensions -e /path/to/kata-plugin/plugins/pi/kata.ts`. Remove any other todo extension first. Keep each plugin directory intact: every `.ts` file next to its `kata.ts` is a required core module. Do not overwrite the native adapter at the user extension path `kata.ts`.
+For one run: `pi --no-extensions -e /path/to/kata-plugin/plugins/pi/kata.ts`. Remove any other todo extension first. Keep each plugin directory intact: every `.ts` file next to its `kata.ts` is a required core module. Do not overwrite the native adapter at the user extension path `kata agent-hook install pi` writes (`~/.pi/agent/extensions/kata.js`).
 
 The omp marketplace identifies the plugin as `kata@kata-plugin`. The same catalog lists `kata-pi` (source `plugins/pi`) so tools that read the catalog, such as Skillshare, can install the pi build from the Git URL; it is for pi, and under omp its entry exits without loading. On npm the pi build is `@dangerboi/kata-pi` and the omp build is `@dangerboi/kata-omp`. omp packages lists the pi build too, as untested on omp; installed into omp it registers nothing, so install `@dangerboi/kata-omp` there. The root pi shim does not make the OMP package a pi extension.
 
 ## OpenCode
 
-Needs OpenCode 2.2.7 or later and Kata 0.23.0 or later. Add the package to the `plugins` list of `opencode.json` (global, or in the project folder):
+Needs the OpenCode version in [Compatibility](#compatibility). Add the package to the `plugins` list of `opencode.json` (global, or in the project folder):
 
 ```json
 {
@@ -110,21 +117,21 @@ Plugin options (all optional) go in the `options` object: `executable`, `ref`, `
 
 Variables you export in the shell that starts a client reach the plugin only with `opencode run --standalone`. The default background service does not see them, and a second client on the same server does not change them. Use plugin options, or set the variable in the service's environment.
 
-The plugin does not inject Kata's contract, inbox or attention. Install them with Kata's own hook:
+The plugin does not inject Kata's contract, inbox or attention, so Kata's hook is required. Install it:
 
 ```sh
 kata agent-hook install opencode
 ```
 
-See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#opencode). Optional: record the agent session on each close; the plugin sets agent `opencode` and the session id ([Record agent sessions on closes](record-session-transcripts.md)).
+Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#opencode). Optional: record the agent session on each close; the plugin sets agent `opencode` and the session id ([Record agent sessions on closes](record-session-transcripts.md)).
 
-Tested with OpenCode 2.4.2. To check another release, run `bun run smoke:opencode` from a checkout (see [development](../development.md#smoke-test-against-a-real-opencode)).
+To check another release, run `bun run smoke:opencode` from a checkout (see [development](../development.md#smoke-test-against-a-real-opencode)).
 
 The TUI sidebar shows the plan with no extra setting. Set `experimental.todo: true` in `opencode.json` only if you want the plan in the desktop composer pill too.
 
 ## Claude Code
 
-Tested with Claude Code 2.1.332 (the mod API is early access; see the [limits](../explanation/limits.md#claude-code)) and needs Kata 0.23.0 or later.
+The mod API is early access; see the [limits](../explanation/limits.md#claude-code) and [Compatibility](#compatibility).
 
 If Claude Code still has the earlier adapter, `kata@kata-plugin` 0.2.0 (removed in kata-plugin 1.3.0), replace it from a shell instead of the install below. The adapter also files delegates as Kata issues, so with both installed a delegate's work is recorded twice; and its marketplace copy predates `kata-cc` (and may have been added from `salmonumbrella/kata-plugin`), so it needs an update before the install:
 
@@ -147,6 +154,8 @@ claude plugin marketplace add Dangerboi/kata-plugin
 claude plugin install kata-cc@kata-plugin
 ```
 
+`kata-cc` runs in Claude Code only. Codex reads this repository's Claude Code marketplace too, so `codex plugin add kata-cc@kata-plugin` installs it and reports it enabled, but Codex cannot load it and it tracks nothing there.
+
 The plugin is active in the session you install it in and in every later one; there is no restart. It replaces Claude Code's task tools with Kata's `todo` in every folder, with no configuration. It has no npm package: the marketplace installs from the repository's Git. A marketplace added from a local folder reads the plugin from that folder in place:
 
 ```sh
@@ -165,6 +174,6 @@ Then run `/reload-plugins` in a running session. A change reaches an installed c
 
 For one run without installing, load the folder: `claude --plugin-dir /path/to/kata-plugin/plugins/claude-code`.
 
-Run `kata agent-hook install claude --attention` for Kata's contract, inbox and attention; the plugin does not add them unless its `contract` option is on. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#claude-code). Options (`liveInbox`, `refGuard`, `contract`, `kataExecutable`, `debugFile`) are listed in the [reference](../reference/claude-code.md#settings). Optional: send the plans of repos that have no Kata project to one Kata project by exporting `KATA_DEFAULT_PROJECT` where Claude Code runs. The close of each task records the Claude Code session ([Record agent sessions on closes](record-session-transcripts.md)).
+Run `kata agent setup claude` for Kata's contract, inbox and attention; it is required unless the plugin's `contract` option is on. Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#claude-code). Options (`liveInbox`, `refGuard`, `contract`, `kataExecutable`, `debugFile`) are listed in the [reference](../reference/claude-code.md#settings). Optional: send the plans of repos that have no Kata project to one Kata project by exporting `KATA_DEFAULT_PROJECT` where Claude Code runs. The close of each task records the Claude Code session ([Record agent sessions on closes](record-session-transcripts.md)).
 
-Tested with Claude Code 2.1.332. To check another release, run `bun run validate:claude` and `bun run test:claude`, and, when a login and a few cents of spend are acceptable, `bun run smoke:claude` from a checkout (see [development](../development.md#smoke-test-against-a-real-claude-code)).
+To check another release, run `bun run validate:claude` and `bun run test:claude`, and, when a login and a few cents of spend are acceptable, `bun run smoke:claude` from a checkout (see [development](../development.md#smoke-test-against-a-real-claude-code)).

@@ -23,6 +23,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ### Changed
 
+#### Requirements
+
+- **Breaking:** the minimum Kata is 0.24.0, the release every plugin was tested with. Upgrade Kata to 0.24.0 or later; an older Kata now gets the upgrade message (`unsupported_version`). The install guide holds one table of the host and Kata versions.
+
 #### Settings
 
 - **Breaking:** Close transcripts follow Kata's `[close.transcript]` config instead of being forced on. Thanks to @salmonumbrella ([#156](https://github.com/Dangerboi/kata-plugin/issues/156)).

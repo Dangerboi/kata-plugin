@@ -47,7 +47,7 @@ export interface Settings {
 	// The `contract` option as given.
 	contractOption: boolean;
 	// Whether the plugin adds the contract and inbox sections to prompts: the `contract` option, unless Kata's own contract hook is
-	// configured for the session (a session start sets it, `standDown` in lead.ts): `kata agent-hook install claude` owns them then.
+	// configured for the session (a session start sets it, `standDown` in lead.ts): `kata agent setup claude` owns them then.
 	context: boolean;
 	// With the contract and the live inbox both off, Kata's agent hook reads the inbox into each prompt, unfiltered.
 	nativeInbox: boolean;

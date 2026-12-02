@@ -8,7 +8,7 @@ Add the package to the `plugins` list in `opencode.json` (global or per project)
 { "plugins": ["@dangerboi/kata-opencode"] }
 ```
 
-Requires OpenCode 2.2.7 or later, Kata 0.23.0 or later and a running Kata daemon. Tested with OpenCode 2.4.2 and Kata 0.24.0. Remove any other todo plugin first. Run `kata agent-hook install opencode` for Kata's contract, inbox and attention; the plugin does not add them.
+Requires OpenCode 2.2.7 or later, Kata 0.24.0 or later (Kata starts its daemon on first use). Tested with OpenCode 2.4.2 and Kata 0.24.0. Remove any other todo plugin first. Run `kata agent-hook install opencode` for Kata's contract, inbox and attention; the plugin does not add them, so the hook is required. Check it with `/kata status`.
 
 - `todowrite` plans into Kata. A call whose list disagrees with the Kata plan is refused and carries the current list. A repo with no Kata project plans in the project named by `defaultProject` (labeled with the repo), or else in its inferred project.
 - An item named `<project>#<short_id>: <action>` works and logs on that existing ticket.

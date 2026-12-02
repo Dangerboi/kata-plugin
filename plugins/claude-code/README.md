@@ -7,8 +7,8 @@ It is a Claude Code mod (a hooks module, `hooks/register.ts`), so it runs inside
 ## Requirements
 
 - Claude Code 2.1.332, the tested version. The mod API is early access, so a later Claude Code release can need a plugin update.
-- Kata 0.23.0 or later, with `kata` on `PATH` (or set `kataExecutable`). The plugin does nothing useful without it.
-- Recommended: `kata agent-hook install claude --attention`, which adds Kata's contract, inbox and session attention to each prompt.
+- Kata 0.24.0 or later (see [compatibility](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/install.md#compatibility)), with `kata` on `PATH` (or set `kataExecutable`). The plugin does nothing useful without it.
+- Required unless you turn on `contract`: `kata agent setup claude`, which adds Kata's contract, inbox and session attention. Check it with `/kata status`.
 
 ## Install
 
@@ -17,6 +17,8 @@ It is a Claude Code mod (a hooks module, `hooks/register.ts`), so it runs inside
 ```
 
 Or `claude plugin marketplace add Dangerboi/kata-plugin` and `claude plugin install kata-cc@kata-plugin` from a shell.
+
+`kata-cc` runs in Claude Code only. Codex lists it from the same marketplace and will install it, but cannot run it.
 
 ## What it does
 
@@ -54,7 +56,7 @@ Set with `/plugin configure kata-cc@kata-plugin` or `--config KEY=VALUE` at inst
 | --- | --- | --- | --- |
 | `liveInbox` | `KATA_CLAUDE_LIVE_INBOX` | on | Deliver inbox requests as they arrive. Either one set off turns it off. |
 | `refGuard` | `KATA_REF_GUARD` | on | Refuse writes and Git messages that name a Kata ref. Either one set off turns it off. |
-| `contract` | | off | Add the Kata contract and inbox to each prompt. Leave off when `kata agent-hook install claude` is set up. |
+| `contract` | | off | Add the Kata contract and inbox to each prompt. Leave off when `kata agent setup claude` is set up. |
 | `contractSource` | `KATA_CONTRACT_SOURCE` | built-in | A file whose text replaces the Kata contract; applies only with `contract` on. A relative path is read from the session folder and must stay inside it, and a path starting with `~/` from the home folder; use an absolute path otherwise. Blank: `KATA_CONTRACT_SOURCE`, else Kata's built-in contract. A file that does not exist gets one warning per session, and the built-in contract is used; in a folder with a `.kata.toml`, a file Kata refuses (a folder, an unreadable or non-UTF-8 file) gets one warning with Kata's reason; without one it adds none. The session folder decides this, whatever plan the session has. The session keeps the contract it first gets, the built-in one included: start a new session after editing the file or correcting its path. A folder without `.kata.toml` still gets no contract. |
 | `kataExecutable` | `KATA_CLAUDE_EXECUTABLE` | `kata` | The Kata executable the plugin runs. |
 | `debugFile` | `KATA_CLAUDE_DEBUG` | none | Path of the diagnostic log. |

@@ -1,12 +1,12 @@
 # kata-pi
 
-[Kata](https://github.com/kenn-io/kata) work tracking for [pi](https://pi.dev). Pi's todo plans, and the child pi processes that work their items or name a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic session parents close after their children finish.
+[Kata](https://github.com/kenn-io/kata) work tracking for [pi](https://pi.dev). Pi's plans, and the delegate pi processes that work their items or name a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
 
 ```sh
 pi install npm:@dangerboi/kata-pi
 ```
 
-Requires pi 1.2.0 or later, Kata 0.23.0 or later and a running Kata daemon. Tested with pi 1.6.1 and Kata 0.24.0. Remove any other todo extension first.
+Requires pi 1.2.0 or later, Kata 0.24.0 or later (Kata starts its daemon on first use). Kata's hook is optional: `kata agent-hook install pi`. Tested with pi 1.6.1 and Kata 0.24.0. Remove any other todo extension first. Check the install with `/kata status`.
 
 - `/todo` and the `todo` tool plan into Kata. A repo with no Kata project plans in the project named by `KATA_DEFAULT_PROJECT` (labeled with the repo), or else in its inferred project.
 - An item named `<project>#<short_id>: <action>` works and logs on that existing ticket.

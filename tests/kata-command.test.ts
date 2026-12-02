@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { eventually, realKata, unique } from "./kata-fixture";
 import { ompHost, setPluginSettings } from "./omp-host";
 import { TRANSCRIPT_ENV } from "../core/platform";
+import { MINIMUM_VERSION } from "../core/kata-cli";
 import type { SessionView } from "../core/session-status";
 import { inboxText, kataCommand, statusText, USAGE } from "../core/session-status";
 import { daemonUnavailable } from "./kata-errors";
@@ -56,7 +57,7 @@ test("with no Kata hook behind it, /kata status and /kata inbox do not say Kata 
 
 test("/kata status shows a Kata below the minimum, one that proves no release, and one that never answered", () => {
 	const versions = (kata: SessionView["versions"]["kata"]) => statusText(view({ versions: { plugin: "1.2.3", kata } })).split("\n").find(l => l.startsWith("versions"))!.slice(11);
-	expect(versions({ version: "0.22.1", meets: false })).toBe("plugin 1.2.3 · kata 0.22.1 (below 0.23.0)");
+	expect(versions({ version: "0.22.1", meets: false })).toBe(`plugin 1.2.3 · kata 0.22.1 (below ${MINIMUM_VERSION})`);
 	expect(versions({ version: "dev", meets: undefined })).toBe("plugin 1.2.3 · kata dev (unproven)");
 	expect(versions({ version: undefined, meets: undefined })).toBe("plugin 1.2.3 · kata unproven (reports no version)");
 	expect(versions(undefined)).toBe("plugin 1.2.3 · kata unknown");

@@ -4,7 +4,7 @@ These keys describe observed execution and plan state. `work.*` belongs to the c
 
 | Keys | Purpose |
 | --- | --- |
-| `omp.auto_parent`, `pi.auto_parent`, `opencode.auto_parent`, `claude.auto_parent` | Typed boolean granting automatic-parent authority. Explicit bindings revoke that authority locally. |
+| `omp.auto_parent`, `pi.auto_parent`, `opencode.auto_parent`, `claude.auto_parent` | Typed boolean granting automatic-parent authority. Naming an explicit parent revokes that authority locally. |
 | `omp.session_id`, `pi.session_id`, `opencode.session_id`, `claude.session_id` | Session identity for recovery and idempotency. On a delegated issue it holds the lead session, not the delegate's. |
 | `omp.workspace`, `pi.workspace`, `opencode.workspace`, `claude.workspace` | Pinned original workspace. |
 | `pi.subagent_id`, `opencode.subagent_id`, `claude.subagent_id` | Child session identity and task reservation. |
@@ -16,6 +16,6 @@ These keys describe observed execution and plan state. `work.*` belongs to the c
 | (none) | An item naming a ticket (`<project>#<short_id>: <action>`) writes only `todo.status`, `work.attention` and `work.attention_msg` on that ticket, never `todo.phase`. The item-to-ticket record is kept in the session snapshot, not in Kata. |
 | `work.attention`, `work.attention_msg`, `work.attention_session` | Guarded attention state where the adapter owns that transition. |
 
-Labels `omp-session`, `pi-session`, `opencode-session` and `claude-session` identify session parents. `needs-review` marks unverified work or rejected automatic closure. The automatic marker must be boolean `true`, not the string `"true"`. The mission marker an earlier version wrote is the string `"true"`.
+Labels `omp-session`, `pi-session`, `opencode-session` and `claude-session` identify automatic parents. `needs-review` marks unverified work or rejected automatic closure. The automatic marker must be boolean `true`, not the string `"true"`. A legacy mission issue's marker is the string `"true"`.
 
 A status report is not a close. Kata issue status and accepted close-event evidence determine completion. Qualified refs and original project/workspace routing are retained separately from display text.

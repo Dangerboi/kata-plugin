@@ -16,11 +16,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The runner has 4 CPUs and the suite keeps them all busy, so each job runs half the test files. Every half runs
-    # against the minimum Kata and against the pinned current release, so a change that only breaks one of them fails.
+    # against the minimum Kata.
     strategy:
       fail-fast: false
       matrix:
-        kata: [minimum, "0.24.0"]
+        kata: [minimum]
         shard: ["1/2", "2/2"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

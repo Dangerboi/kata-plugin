@@ -294,11 +294,11 @@ test("an automatic parent an earlier version created under a default priority is
 }));
 
 test("omp reports an old Kata as an upgrade notice, never a local plan", async () => {
-  const app = host({ before: (args: string[]) => args[0] === "version" ? { code: 0, stdout: '{"kata_api_version":1,"version":"0.22.9"}' } : undefined });
+  const app = host({ before: (args: string[]) => args[0] === "version" ? { code: 0, stdout: '{"kata_api_version":1,"version":"0.23.9"}' } : undefined });
   await app.event("session_start");
   const result = await app.call({ op: "init", items: ["Must upgrade first"] });
   expect(result.isError).toBeUndefined();
-  expect(JSON.stringify(app.notices)).toContain("requires Kata >=0.23.0");
+  expect(JSON.stringify(app.notices)).toContain("requires Kata >=0.24.0");
   expect(await sessionParents(app.sid)).toEqual([]);
   expect(app.list()[0].tasks.map(t => t.content)).toEqual(["Must upgrade first"]);
   await app.event("session_shutdown");

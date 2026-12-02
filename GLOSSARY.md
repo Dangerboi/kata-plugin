@@ -32,7 +32,7 @@ Clearing what the plugin wrote on an issue it finds closed, right after its own 
 _Avoid_: retire, clean up
 
 **Holder**:
-The lead session that started or blocked an open plan task (`todo.session`); other lead sessions are refused on the task until it releases it, a fork that replaces it inherits it, or one takes it over.
+The lead session that started or blocked an open plan task (`todo.session`), which is then a held task for every other session; other lead sessions are refused on the task until it releases it, a fork that replaces it inherits it, or one takes it over.
 _Avoid_: owner (Kata's owner is an actor)
 
 **Release**:
@@ -53,12 +53,12 @@ A session's todo list, made of plan tasks and ticket items grouped in phases.
 _Avoid_: todo plan, task list
 
 **Plan parent**:
-The issue a plan's plan tasks are children of.
-_Avoid_: session parent, binding
+The issue a plan's plan tasks are children of: Kata's parent, either an automatic parent or an explicit parent.
+_Avoid_: binding
 
 **Automatic parent**:
 A plan parent the plugin created for one session; it closes itself once its children are closed with evidence, or, once the session ends, as wontfix when no child brought evidence and a legacy mission issue is among them (at least one), or with no child at all when it holds an untracked delegate's report comment. A closed automatic parent stays closed when its session starts again: the next plan task or untracked delegate's report starts a new one.
-_Avoid_: auto parent, session issue
+_Avoid_: auto parent, session parent, session issue
 
 **Explicit parent**:
 A plan parent the user or agent chose (`KATA_REF`, an init `ref`, omp's `/todo ref`, a claimed ticket, or an adopted issue); it never closes itself.
@@ -69,7 +69,7 @@ A plan item that is a child issue of the plan parent.
 _Avoid_: todo issue, child task
 
 **Ticket item**:
-A plan item that works an existing issue named at its start (`<project>#<short_id>: <action>`).
+A plan item that works an existing issue named at its start (`<project>#<short_id>: <action>`). Kata calls it an issue; "ticket" only distinguishes an issue the plan names from one the plugin creates.
 _Avoid_: named ticket, named item
 
 **Local plan**:

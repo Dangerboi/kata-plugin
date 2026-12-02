@@ -1,6 +1,6 @@
 # Record agent sessions on closes
 
-Kata can record which agent session closed an issue, and link it to that session in [AgentsView](https://github.com/kenn-io/agentsview). Needs Kata 0.23.0; per-project entries (below) need Kata 0.24.0.
+Kata can record which agent session closed an issue, and link it to that session in [AgentsView](https://github.com/kenn-io/agentsview). Versions: see [compatibility](install.md#compatibility).
 
 Kata keeps this off by default, and the plugins follow Kata's config: they never turn it on or off. The oh-my-pi, pi, OpenCode and Claude Code plugins name their own session on every close (agent and session ID), so when Kata's config turns recording on, a close records the session that made it. The plugin never edits `$KATA_HOME/config.toml` (`~/.kata/config.toml` when `KATA_HOME` is unset), which also configures the daemon.
 
@@ -20,7 +20,7 @@ agentsview_url = "https://agentsview.example"
 
 Links come from `agentsview_url` under `[close.transcript]` (above). Kata still reads it from the file when `KATA_CLOSE_TRANSCRIPT_ENABLED` turns transcripts on.
 
-Kata 0.24.0 adds per-project entries. An entry uses its own `agentsview_url` and inherits `enabled` when it omits it:
+Per-project entries: an entry uses its own `agentsview_url` and inherits `enabled` when it omits it:
 
 ```toml
 [close.transcript.project.alpha]
@@ -34,7 +34,7 @@ A project with an entry never takes the global `agentsview_url`: an entry withou
 The plugin does not read Kata's config and does not set `KATA_CLOSE_TRANSCRIPT_ENABLED`; it passes the variable on only when the environment that launches the host (omp, pi, OpenCode's server or Claude Code) sets it. Kata treats the variable as stronger than every `enabled` in its config, so set it only to override the config for everything that host runs:
 
 - `KATA_CLOSE_TRANSCRIPT_ENABLED=false` turns recording off, and `true` or `auto` turns it on, for every project. pi delegates inherit it.
-- `KATA_CLOSE_TRANSCRIPT_ENABLED=` (empty) lets Kata's config decide, as when it is unset. Kata 0.23.0 reads an empty value as unset too, but only 0.24.0 has per-project entries.
+- `KATA_CLOSE_TRANSCRIPT_ENABLED=` (empty) lets Kata's config decide, as when it is unset.
 
 ## What records a session
 
