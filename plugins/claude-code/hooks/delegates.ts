@@ -5,9 +5,10 @@ import { delegateWhere } from "../core/kata-toml";
 import type { Binding } from "../core/model";
 import { PROMPT_SECTIONS, tagged } from "../core/kata-core";
 import { contextOf, todoAnswer, TODO_TOOL_NAME, waitFor, type Entered, type Runtime } from "./context";
+import { mcpDelegateInput, mcpKind } from "../core/shell";
 import type { Session } from "./host";
 import { enter, runtime } from "./lead";
-import { runRewritten } from "./shell";
+import { runInputRewritten, runRewritten } from "./shell";
 import { NAMESPACE } from "./settings";
 
 // A record is made before the agent exists, because its assignment goes in the prompt: it is keyed by the spawn (its call id,
@@ -225,6 +226,11 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	const { rt, record, session } = found;
 	// An agent the lead does not track (an engine fork, a Workflow Code Review agent) keeps the teammate a record would give it.
 	const teammate = record?.teammate ?? teammateFor(e.agentId, session.id);
+	const mcpInput = mcpKind(String(e.tool)) ? mcpDelegateInput(String(e.tool), e, teammate) : e;
+	if (mcpInput !== e) {
+		const why = "Kata subagents run Kata MCP mutations under their own teammate.";
+		return runInputRewritten(rt, e, next, mcpInput as Record<string, unknown>, why, record !== undefined && session.autoMode.has(record.id));
+	}
 	let routed: string;
 	try {
 		routed = await shellRoute(rt, session, e.command, teammate, record?.binding);

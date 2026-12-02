@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import { spawnSync } from "bun";
 import { assertIsolated } from "./isolation";
-import { REF_AFTER, VALUE_OPTIONS, callRefs, kataShell, shellOptions } from "../core/shell";
+import { REF_AFTER, VALUE_OPTIONS, callRefs, kataShell, mcpCall, mcpDelegateInput, mcpKind, shellOptions } from "../core/shell";
 import { commandSegments, loneCommand } from "../core/shell-lex";
 import { nodePlatform } from "../core/node-host";
 import { delegateWhere } from "../core/kata-toml";
@@ -16,6 +16,21 @@ assertIsolated();
 const bind = (vars: string[] = []) => kataShell({ basename: file => nodePlatform.path.basename(file), executable: "kata", vars });
 const shell = bind(), withBin = bind(["KATA_BIN"]), omp = bind(["KATA_OMP_EXECUTABLE"]), piShell = bind(["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"]);
 const dirs = (command: string, base = "/base") => shell.commands(command, base).map(c => c.dir);
+
+test("normalizes Kata MCP tool names and inputs into shell call facts", () => {
+	 expect(mcpKind("server.kata.claim")).toBe("claim");
+	 expect(mcpKind("mcp__kata__show")).toBe("show");
+	 expect(mcpKind("server.other.show")).toBeUndefined();
+ expect(mcpCall("server.kata.claim", { ref: "demo#ab12", project: "demo", workspace: "/repo" }, "/cwd", true)).toEqual({
+  kind: "claim", refs: ["demo#ab12"], target: "demo#ab12", project: "demo", folder: ["/cwd", "/repo"], proven: true, as: false, closes: undefined,
+ });
+});
+
+test("pins delegate Kata MCP mutations to its teammate", () => {
+ expect(mcpDelegateInput("server.kata.create", { title: "child", teammate: "lead" }, "child-1")).toEqual({ title: "child", teammate: "child-1" });
+ expect(mcpDelegateInput("server.kata.comment", { ref: "demo#ab12", body: "done" }, "child-1")).toEqual({ ref: "demo#ab12", body: "done", teammate: "child-1" });
+ expect(mcpDelegateInput("server.kata.show", { ref: "demo#ab12" }, "child-1")).toEqual({ ref: "demo#ab12" });
+});
 
 test("only command positions are Kata invocations", () => {
   const command = `echo 'kata --as actor-b'; KATA_HOME=/tmp/store kata claim abc && command '/opt/homebrew/bin/kata' list`;

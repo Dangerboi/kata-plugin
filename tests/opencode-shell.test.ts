@@ -53,6 +53,18 @@ test("a delegate's kata close runs under its teammate with its own transcript pa
 	expect((view.comments ?? []).map((comment: any) => comment.teammate)).toContain(teammate);
 });
 
+test("a bound delegate's Kata MCP comment input carries its teammate", async () => {
+	const { host, id } = await startLead({ executable: binary });
+	await host.callTool(id, "todowrite", todos(["Implement MCP routing", "in_progress"]));
+	let teammate = "", call: any;
+	await delegate(host, id, "Please implement MCP routing.", async (child, system) => {
+		teammate = assignmentOf(system).teammate;
+		call = await host.callTool(child.id, "server.kata.comment", { ref: "x#1", body: "done" }, { execute: input => ({ output: input, content: "ok" }) });
+	});
+	expect(call.status, call.text).toBe("completed");
+	expect(call.input).toMatchObject({ ref: "x#1", body: "done", teammate });
+});
+
 test("a delegate's shell call runs its Kata calls in the workdir the call names, so another project's folder is not pinned to the plan", async () => {
 	const other = mkdtempSync(join(tmpdir(), "opencode-shell-other-"));
 	writeFileSync(join(other, ".kata.toml"), 'version = 1\n[project]\nname = "elsewhere"\n');

@@ -7,7 +7,7 @@ import { createKata, isKataCode, isUnusable, KataError, NO_JOB, type Job } from 
 import { debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
-import { kataShell, type KataCall } from "./shell";
+import { kataShell, mcpCall, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
 import { assignmentText, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PROOF_MIN, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
@@ -2705,21 +2705,23 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const { command, cwd, workdir } = (input ?? {}) as { command?: unknown; cwd?: string; workdir?: string };
 		return !main(ctx) || !isShellTool(tool) || typeof command !== "string" ? undefined : { command, cwd: cwd || workdir || ctx.cwd };
 	}
+	function toolCalls(ctx: HostContext, tool: string, input: unknown, proven = false): { calls: KataCall[]; lone: boolean } | undefined {
+		const invocation = shellInvocation(ctx, tool, input);
+		if (invocation) return shell.call(invocation.command, invocation.cwd);
+		const call = mcpCall(tool, input, ctx.cwd ?? platform.cwd(), proven);
+		return call ? { calls: [call], lone: true } : undefined;
+	}
 	// Whether a tool result reports a failure: an error, or a nonzero exit code.
 	const failedResult = (event: { isError?: boolean; details?: { exitCode?: number } }) => !!event.isError || (event.details?.exitCode !== undefined && event.details.exitCode !== 0);
 	async function learnCall(ctx: HostContext, call: { tool: string; input: unknown }): Promise<void> {
-		const invocation = shellInvocation(ctx, call.tool, call.input);
-		if (!invocation) return;
-		for (const found of shell.call(invocation.command, invocation.cwd).calls) {
+		for (const found of toolCalls(ctx, call.tool, call.input)?.calls ?? []) {
 			const project = await callProject(found);
 			if (project) state.learnedProjects.add(project);
 			for (const ref of found.refs) state.learned.add(qualify(ref, project));
 		}
 	}
 	async function learn(ctx: HostContext, event: { toolName: string; input?: unknown; content?: unknown; isError?: boolean; details?: { exitCode?: number } }): Promise<void> {
-		const invocation = failedResult(event) ? undefined : shellInvocation(ctx, event.toolName, event.input);
-		if (!invocation) return;
-		const { calls, lone } = shell.call(invocation.command, invocation.cwd);
+		const { calls = [], lone = false } = failedResult(event) ? {} : (toolCalls(ctx, event.toolName, event.input, true) ?? {});
 		if (!lone || calls.length !== 1) return;
 		const [found] = calls, kind = found.kind;
 		if (!kind || !["show", "create", "next", "claim", "list", "search"].includes(kind)) return;
@@ -2823,9 +2825,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	async function observeToolResult(event: any, ctx: HostContext) {
 		progressed = true;
-		const invocation = failedResult(event) ? undefined : shellInvocation(ctx, event.toolName, event.input);
-		if (!invocation) return;
-		for (const found of shell.call(invocation.command, invocation.cwd).calls) {
+		const calls = failedResult(event) ? [] : (toolCalls(ctx, event.toolName, event.input, true)?.calls ?? []);
+		for (const found of calls) {
 			// A close the command's success proves: what the plugin wrote on that issue while it was open no longer holds.
 			if (found.kind === "close" && found.closes && found.proven && !found.as) {
 				const workspace = callFolder(found), ref = qualify(found.closes, found.project);

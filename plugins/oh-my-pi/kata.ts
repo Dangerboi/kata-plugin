@@ -13,6 +13,7 @@ import { loadPluginSettings, resolveSettings } from "./settings";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 import { selectedBackend, watchBackend } from "./backend-setting";
 import { promptReplay } from "./prompt-replay";
+import { mcpDelegateInput } from "./shell";
 import * as bus from "./worker-bus";
 import type { DelegateOutcome, DelegateRecord } from "./delegates";
 
@@ -328,6 +329,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const key = bus.onWorker && kindOf(ctx) === "sub" ? sessionKeyOf(ctx) : undefined;
 		const refused = await core.tools.refGuard(ctx, { tool: event.toolName, input: event.input }, () => key ? bus.askRefs(key) : undefined);
 		if (refused) return { block: true, reason: refused };
+		if (kindOf(ctx) === "sub" && record?.binding) event.input = mcpDelegateInput(event.toolName, event.input, record.teammate);
 		switch (event.toolName) {
 			case "todo": return todoCall(event, ctx, record);
 			case "task": return taskCall(event, ctx);

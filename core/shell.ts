@@ -56,6 +56,49 @@ export function callRefs(words: ShellWord[]): string[] {
 // a `claim`, or a `meta set work.attention ok`, names. `closes`: the issue a `close` names. `as`: the call passes `--as`.
 export type KataCall = { kind: string | undefined; refs: string[]; target: string | undefined; project: string | undefined; folder: string[] | undefined; proven: boolean; as: boolean; closes: string | undefined };
 
+// MCP clients prefix server tool names differently, but Kata's suffix is stable.
+const MCP_KINDS = new Set(["claim", "close", "create", "comment", "show", "search", "list", "next"]);
+export function mcpKind(tool: string): string | undefined {
+	const match = /kata\.(claim|close|create|comment|show|search|list|next)$/.exec(tool.replace(/__/g, "."));
+	return match && MCP_KINDS.has(match[1]) ? match[1] : undefined;
+}
+
+type McpInput = Record<string, unknown>;
+const MCP_REF_FIELDS = ["ref", "parent", "related", "blocked_by", "blocks", "duplicate_of", "superseded_by"] as const;
+const mcpRefs = (input: McpInput): string[] => [...new Set(MCP_REF_FIELDS.flatMap(name => {
+		const value = input[name];
+		return typeof value === "string" ? value.split(",").map(part => part.trim()).filter(Boolean) : Array.isArray(value) ? value.filter((part): part is string => typeof part === "string") : [];
+	}))];
+
+// Adapts a typed Kata MCP invocation to the facts the shell parser exposes.
+// `cwd` is the call's host workspace, while an explicit MCP workspace takes precedence.
+export function mcpCall(tool: string, input: unknown, cwd: string, proven = false): KataCall | undefined {
+	const kind = mcpKind(tool);
+	if (!kind || !input || typeof input !== "object" || Array.isArray(input)) return undefined;
+	const values = input as McpInput;
+	const project = typeof values.project === "string" ? values.project : undefined;
+	const workspace = typeof values.workspace === "string" ? values.workspace : undefined;
+	const ref = typeof values.ref === "string" ? values.ref : undefined;
+	return {
+		kind,
+		refs: mcpRefs(values),
+		target: kind === "claim" ? ref : undefined,
+		project,
+		folder: [cwd, ...(workspace ? [workspace] : [])],
+		proven,
+		as: false,
+		closes: kind === "close" ? ref : undefined,
+	};
+}
+
+// A bound delegate's MCP calls cannot carry shell flags, so pin the two mutating
+// tools that accept a per-call teammate directly in their structured input.
+export function mcpDelegateInput(tool: string, input: unknown, teammate: string): unknown {
+	const kind = mcpKind(tool);
+	if ((kind !== "create" && kind !== "comment") || !input || typeof input !== "object" || Array.isArray(input)) return input;
+	return { ...(input as McpInput), teammate };
+}
+
 // Applies edits from the end, so offsets stay valid. A removed range can hold a Kata call of its own; that call's edits go with the text they would change.
 function splice(command: string, edits: readonly Edit[]): string {
 	const cuts = edits.filter(edit => edit.end > edit.start);

@@ -42,6 +42,24 @@ test('a claim and a commit in one command learn the ref before the commit is che
  const h = setup(); expect(await h.call('kata comment q7x2 -m ok && git commit -m "fix q7x2"')).toContain('q7x2');
 });
 
+test('a Kata MCP show teaches its ref to the guard', async () => {
+ const h = setup();
+ await h.core.tools.result(h.ctx, { toolName: 'server.kata.show', input: { ref: 'q7x2' }, content: { issue: { short_id: 'q7x2' } } } as any);
+ expect(await h.commit('q7x2')).toContain('q7x2');
+});
+
+test('a successful Kata MCP claim is observed as the session claim', async () => {
+ const h = setup();
+ await h.core.tools.result(h.ctx, { toolName: 'server.kata.claim', input: { ref: 'demo#q7x2' }, content: { issue: { qualified_id: 'demo#q7x2', short_id: 'q7x2' } } } as any);
+ expect((await h.core.session.view(h.ctx)).refs).toContain('demo#q7x2');
+});
+
+test('a failed Kata MCP lookup teaches nothing', async () => {
+ const h = setup();
+ await h.core.tools.result(h.ctx, { toolName: 'server.kata.show', input: { ref: 'q7x2' }, content: { issue: { short_id: 'q7x2' } }, isError: true } as any);
+ expect(await h.commit('q7x2')).toBeUndefined();
+});
+
 test('a looked-up qualified ref and a qualified message learn their refs', async () => {
  const h = setup(); await h.call('kata search foreign#r7x2'); await h.call('kata comment q7x2 -m foreign#t7x2');
  expect(await h.commit('r7x2')).toContain('r7x2'); expect(await h.commit('t7x2')).toContain('t7x2');

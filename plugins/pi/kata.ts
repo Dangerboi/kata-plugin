@@ -10,6 +10,7 @@ import { exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host"
 import { recordStore, type DelegateRecord } from "./delegates";
 import { delegateKeys, lastText } from "./model";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
+import { mcpDelegateInput } from "./shell";
 
 const NAMESPACE = "pi";
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
@@ -197,6 +198,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		if (childParent() && current) void core.delegates.used(current.id, NO_JOB);
 		const refused = await core.tools.refGuard(ctx, { tool: event.toolName, input: event.input });
 		if (refused) return { block: true, reason: refused };
+		if (childParent() && current) event.input = mcpDelegateInput(event.toolName, event.input, current.teammate) as typeof event.input;
 		const bash = event.toolName === "bash" && typeof event.input.command === "string";
 		const next = await core.tools.call(ctx, { startsChild: role.kind !== "child" && bash && launchesPi(event.input.command as string) });
 		follow(next, ctx);

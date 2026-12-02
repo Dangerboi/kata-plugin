@@ -15,6 +15,15 @@ export async function runRewritten(rt: Runtime, e: ToolCallEvent, next: Next<"to
 	return done.deny !== undefined && /changed this call's input/i.test(done.deny) ? exact : done;
 }
 
+// The structured arguments of an MCP call sit beside the tool name in Claude's event.
+// Keep the same retry behavior as the Bash rewrite when auto mode rejects changed input.
+export async function runInputRewritten(rt: Runtime, e: ToolCallEvent, next: Next<"tool.call">, input: Record<string, unknown>, why: string, refuse: boolean): Promise<ToolCallResult> {
+	const exact = { deny: `${why} Run it again with the teammate argument set to ${JSON.stringify(input.teammate)}.` };
+	if (refuse) return exact;
+	const done = await next({ ...e, ...input });
+	return done.deny !== undefined && /changed this call's input/i.test(done.deny) ? exact : done;
+}
+
 // `Runtime.rewrites` keeps the command each rewrite started from, by the rewritten text, the latest MAX_REWRITES: the permission
 // check judges a rewritten call as the command the model wrote (`onShellCheck`). Keyed by text, so the model's repeat of a
 // refused rewrite is found too.

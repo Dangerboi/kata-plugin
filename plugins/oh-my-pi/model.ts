@@ -205,7 +205,12 @@ export function isAutomaticParent(namespace: string, issue: Pick<KataIssue, "met
 
 export function textOf(content: unknown): string {
 	if (typeof content === "string") return content;
-	return Array.isArray(content) ? content.filter(b => b?.type === "text" && typeof b.text === "string").map(b => b.text).join("\n") : "";
+	if (Array.isArray(content)) return content.filter(b => b?.type === "text" && typeof b.text === "string").map(b => b.text).join("\n");
+	if (!content || typeof content !== "object") return "";
+	const value = content as Record<string, unknown>;
+	if ("content" in value) return textOf(value.content);
+	if ("structuredContent" in value) return textOf(value.structuredContent);
+	try { return JSON.stringify(content); } catch { return ""; }
 }
 // A delegate's report out of its messages' contents, oldest first: the text of the last one that has any (a failed or cut-off
 // turn can end on one without).
