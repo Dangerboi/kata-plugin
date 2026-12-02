@@ -21,6 +21,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
+- The lead's next `todo` result says when a delegate that exited ran untracked and names the open plan item its task text most resembles: `Kata: subagent <name> ran untracked: its task text named no plan item or ticket. It looks like "<title>" (<ref>); name a plan item by its exact title or ref to track it.` Without one clear best match (at least two shared title words, at least half the title, strictly more than any other item) it says to name an item by its exact title or ref. It is told once and only advises: nothing is bound to the item.
 - The lead's next `todo` result names each delegate that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`. The handle is the delegate's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
   - A delegate that failed or was aborted reads `<name> failed <issue>` or `<name> was aborted on <issue>`; a qualified ref gives `<project>#<issue>:<suffix>`.
   - An untracked delegate's line names the plan parent its report went on.
@@ -51,6 +52,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - `/kata status` has a `versions` row with the plugin's, Kata's (as `<version> (below <minimum>)` or `unproven` when its check fails) and omp's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
 
 ### Changed
+
+#### Plans
+
+- The lead's `todo` result carries the plan section, with each task's Kata ref, once Kata has applied that result's own list, and the next prompt does not send the plan again unless it changed, the conversation was compacted or reset, or the branch moved. The result waits for the mirror at most the 9 seconds a drop already waited; past that, or when Kata fails or refuses the list, it carries no plan and the next prompt sends it. Thanks to @salmonumbrella ([#151](https://github.com/Dangerboi/kata-plugin/issues/151)).
+  - A result that waited and ran out spares the next result its own wait.
+  - Without a plan (a local plan, Kata not selected, an unread plan) the result carries none. The `Kata:` lines still end the result.
 
 #### Requirements
 

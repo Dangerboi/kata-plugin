@@ -69,6 +69,17 @@ test("the lead's next todo result names the finding of a subagent that settled; 
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("its finding is");
 });
 
+test("the lead's next todo result says a subagent whose prompt named nothing ran untracked and which item it resembles, once", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Please implement the parsing module carefully.", description: "Parser scan" }, "agent-untracked");
+	expect(tagged(spawned.prompt)).toContain("you have no Kata issue");
+	await h.agentCall("agent-untracked", "Read", { file_path: "src/parser.ts" });
+	await h.agentTurn("agent-untracked", "The parsing module reads fine.");
+	const next = await h.todo({ op: "start", task: "Document the parser output" });
+	expect(next.result.split("\n").filter((line: string) => line.includes("ran untracked"))).toEqual([expect.stringMatching(/^Kata: subagent Parser scan ran untracked: its task text named no plan item or ticket\. It looks like "Implement parser module" \(\S+#\w+\); name a plan item by its exact title or ref to track it\.$/)]);
+	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("ran untracked");
+});
+
 test("an assigned delegate's prompt tells it to leave its issue open and record an open PR in work.pr_url, not close on it", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-pr");
