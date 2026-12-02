@@ -97,8 +97,13 @@ test("a verdict read while the plan is session-local stays queued and shows in t
 	// Kata is back and the read runs before the next todo call replays the plan.
 	fault.skew = LIMITS.inboxPollMs * 2;
 	a.core.tools.inbox(a.ctx);
-	await new Promise(resolve => setTimeout(resolve, 1500));
-	expect(text(await step(a, "Offline step"))).toContain("refuted builder-local's comment");
+	// Each result takes the queue once, so the polled results are kept until the read has landed.
+	let seen = "";
+	for (let tries = 0; tries < 320 && !seen.includes("refuted builder-local's comment"); tries++) {
+		seen += text(await step(a, "Offline step"));
+		await new Promise(resolve => setTimeout(resolve, 25));
+	}
+	expect(seen).toContain("refuted builder-local's comment");
 });
 
 // Kata answers at most 1000 events a page, whatever `--limit` asks: a log longer than one page is where a head read by "a short page is the last" stops early.

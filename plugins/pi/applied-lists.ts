@@ -28,8 +28,9 @@ export function createAppliedLists(timers: Timers) {
 		if (!entry) sessions.set(session, entry = { outcomes: new Map(), skipped: new Set(), waiters: new Set() });
 		return entry;
 	};
-	const outcomeIn = (entry: Entry | undefined, digest: string, since: number): boolean | undefined =>
-		entry?.outcomes.get(digest) ?? (entry?.latest && (entry.latest.digest === digest || entry.latest.seq > since) ? entry.latest.ok : undefined);
+	// `fresh`: only a pass that arrived after `since` answers (a retry must not read back the failure it retries).
+	const outcomeIn = (entry: Entry | undefined, digest: string, since: number, fresh = false): boolean | undefined =>
+		entry?.outcomes.get(digest) ?? (entry?.latest && (fresh ? entry.latest.seq > since : entry.latest.digest === digest || entry.latest.seq > since) ? entry.latest.ok : undefined);
 	let arrivals = 0;
 
 	return {
@@ -52,13 +53,13 @@ export function createAppliedLists(timers: Timers) {
 		/** The outcome of the pass that covered `digest`, or undefined while none has. The newest list stays covered: omp sends no replace for an unchanged one. */
 		outcome: (session: string, digest: string, since: number): boolean | undefined => outcomeIn(sessions.get(session), digest, since),
 		/** Waits at most `ms` for `digest` to be covered; returns at once when it is, and with no time given only looks. */
-		wait(session: string, digest: string, since: number, ms: number): Waiting {
-			const first = outcomeIn(sessions.get(session), digest, since);
+		wait(session: string, digest: string, since: number, ms: number, fresh = false): Waiting {
+			const first = outcomeIn(sessions.get(session), digest, since, fresh);
 			if (first !== undefined || ms <= 0) return { done: Promise.resolve(first), ran: false, cancel() {} };
 			const entry = entryOf(session);
 			let finish!: (outcome: boolean | undefined) => void;
 			const done = new Promise<boolean | undefined>(resolve => { finish = resolve; });
-			const wake = () => { const outcome = outcomeIn(entry, digest, since); if (outcome !== undefined) end(outcome); };
+			const wake = () => { const outcome = outcomeIn(entry, digest, since, fresh); if (outcome !== undefined) end(outcome); };
 			const timer = timers.setTimer(() => end(undefined), ms);
 			function end(outcome: boolean | undefined) { timers.clearTimer(timer); entry.waiters.delete(wake); finish(outcome); }
 			entry.waiters.add(wake);

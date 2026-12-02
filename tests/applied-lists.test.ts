@@ -73,3 +73,16 @@ test("a list's digest ignores everything but phase names and each task's text an
   expect(listDigest([{ name: "P", tasks: [{ content: "x", status: "pending", notes: "n" } as any] }])).toBe(one);
   expect(listDigest([{ name: "P", tasks: [{ content: "x", status: "completed" }] }])).not.toBe(one);
 });
+
+test("a fresh wait reads no pass that arrived before it, even one for the same list, so a retry that runs out of time does not read back its old failure", async () => {
+  const lists = make();
+  lists.applied("s", A, false, lists.arrive());
+  lists.take("s", A);
+  const retried = lists.mark();
+  const waiting = lists.wait("s", A, retried, 60, true);
+  expect(waiting.ran).toBe(true);
+  expect(await waiting.done).toBeUndefined();
+  const landing = lists.wait("s", A, retried, 5_000, true);
+  setTimeout(() => lists.applied("s", A, true, lists.arrive()), 20);
+  expect(await landing.done).toBe(true);
+});

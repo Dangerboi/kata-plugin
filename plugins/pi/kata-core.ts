@@ -495,9 +495,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	let warnedFor: string | undefined;
 	let currentId: string | undefined;
 	// The one way a feature queues a one-time line for the lead's next todo result (see `./lead-notices`): for the current session's lead only, and none while its plan is local.
-	// `ctx`: the call it comes from, when there is one; a delegate's or another session's tells nothing.
-	const tellLead = (key: string, line: string, ctx?: HostContext, session = state): void => {
-		if ((!ctx || main(ctx) && sid(ctx) === currentId) && !session.plan.local) session.lead.push({ key, line });
+	// `ctx`: the call it comes from, when there is one; a delegate's or another session's tells nothing. `keep`: the line is queued whatever the plan is, for an event whose cursor
+	// has moved on (a verdict), so nothing else would tell the lead. `session`: the session the line is queued on.
+	const tellLead = (key: string, line: string, ctx?: HostContext, session = state, keep = false): void => {
+		if ((!ctx || main(ctx) && sid(ctx) === currentId) && (keep || !session.plan.local)) session.lead.push({ key, line });
 	};
 	// The automatic parents this core created or bound since it started: the only closed ones a rebind may bind again. Forks in this core share it.
 	const boundHere = new Set<string>();
@@ -2655,7 +2656,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const stale = arrived && !arrived.ran, retried = lists.mark();
 			if (stale) lists.take(session, listKey);
 			applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
-			if (stale) arrived = lists.wait(session, listKey, retried, left());
+			if (stale) arrived = lists.wait(session, listKey, retried, left(), true);
 		}
 		const notices = state.todoNotices.splice(0);
 		if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local) for (const [key, note] of state.claimNotes) {
@@ -2894,11 +2895,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return !failures.length;
 	}
 
+	// Tells the result bookkeeping how the pass for `phases` ended. `seq` is the number its list arrived with.
+	const listApplied = (ctx: HostContext, phases: NativePhase[], ok: boolean, seq = lists.arrive()) => lists.applied(sid(ctx) ?? "", listDigest(phases), ok, seq);
 	// omp calls this after it saved its list, with the whole list. Newest wins: a mirror still queued when a newer one of the SAME session
 	// arrives does nothing, since the newer one carries everything; a list of a session left behind still lands. Never rejects. Resolves true
 	// only when this list's own pass ran and Kata took every step of it: a pass that never ran (a newer list took its place) or left a failure is false.
-	// Tells the result bookkeeping how the pass for `phases` ended. `seq` is the number its list arrived with.
-	const listApplied = (ctx: HostContext, phases: NativePhase[], ok: boolean, seq = lists.arrive()) => lists.applied(sid(ctx) ?? "", listDigest(phases), ok, seq);
 	function mirror(ctx: HostContext, phases: NativePhase[]): Promise<boolean> {
 		const session = sid(ctx) ?? "", mine = (mirrorStamps.get(session) ?? 0) + 1, digest = listDigest(phases), seq = lists.arrive();
 		mirrorStamps.set(session, mine);
@@ -3544,9 +3545,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		leadTeammate: ownTeammate,
 		deliver: ({ id, text }, live) => {
 			// A live delivery that fails leaves the verdict queued for the next todo result: its cursor has moved on, so nothing else would tell the lead.
-			// Queued on the session the read began in, whichever session is current when it ends. Queued whatever the plan is: the cursor has moved past
-			// the event, so a line dropped while the plan is local (`tellLead`) would never be told; the queue is told with the next result either way.
-			const session = state, queue = () => session.lead.push({ key: `verdict:${id}`, line: text });
+			// Queued on the session the read began in, whichever session is current when it ends, and kept while the plan is local: the cursor has moved past the event.
+			const session = state, queue = () => tellLead(`verdict:${id}`, text, undefined, session, true);
 			if (live && follower && host.liveInbox) { try { Promise.resolve(host.liveInbox.deliver(text)).catch(error => { debug(error); queue(); }); } catch (error) { debug(error); queue(); } }
 			else queue();
 		},
