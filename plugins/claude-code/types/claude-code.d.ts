@@ -183,7 +183,7 @@ declare module "claude-code" {
 		};
 		process: {
 			run(argv: readonly string[], options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<RunResult>;
-			spawn(options: { argv: string[]; cwd?: string }): AsyncIterable<SpawnChunk>;
+			spawn(options: { argv: readonly string[]; cwd?: string; env?: Record<string, string> }): AsyncGenerator<SpawnChunk, { code: number | null; signal: string | null }>;
 		};
 		clock: {
 			now(): Promise<number>;

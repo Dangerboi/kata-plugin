@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { claudeKata, PROJECT } from "./claude-fixture";
-import { eventually, settle } from "./kata-fixture";
+import { eventually, MESSAGE, settle } from "./kata-fixture";
 import { kataMcp } from "./mcp-fixture";
 
 // Kata's MCP tools seen by the Claude Code mod, with a real `kata mcp serve` supplying the results.
@@ -55,4 +55,39 @@ test("a failed MCP claim, a delegate's and a look-alike's change nothing", async
   await call(h, "mcp__other__kata_claim", { ref: ticket }, { result: { ok: true } });
   await settle(400);
   expect(await expiry(ticket)).not.toBeNull();
+});
+
+test("an MCP close of the lead tidies the issue once; a repeated close changes nothing and tidies nothing", async () => {
+  const shows: string[][] = [];
+  const h = host({ before: (argv: string[]) => { if (argv.includes("show")) shows.push(argv); return undefined; } });
+  await h.start();
+  const ticket = await issue("MCP close ticket");
+  const init = await h.todo({ op: "init", items: [`${PROJECT}#${ticket}: write the greeting`, "Other step"] });
+  expect(init.isError, String(init.result)).toBeFalsy();
+  const close = { ref: ticket, reason: "done", message: MESSAGE, evidence: [{ type: "test", command: "bun test fixture" }] };
+  const first = await mcp.call("close", close);
+  expect(first.isError, JSON.stringify(first)).toBeFalsy();
+  shows.length = 0;
+  await call(h, "mcp__kata__kata_close", close, { result: first.structuredContent });
+  await eventually(async () => shows.length > 0, true);
+  const repeated = await mcp.call("close", close);
+  expect(repeated.structuredContent.changed).toBe(false);
+  await settle(400);
+  shows.length = 0;
+  await call(h, "mcp__kata__kata_close", close, { result: repeated.structuredContent });
+  await settle(400);
+  expect(shows).toEqual([]);
+});
+
+test("an MCP create of the lead teaches its issue: a commit message naming the new bare id is refused after it, not before, and a stranger's id never", async () => {
+  const h = host();
+  await h.start();
+  const made = await mcp.call("create", { title: "Created through MCP", idempotency_key: `claude-mcp-create-${Date.now()}` });
+  expect(made.isError, JSON.stringify(made)).toBeFalsy();
+  const id = made.structuredContent.issue.ref as string;
+  const commit = (ref: string) => h.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command: `git commit -m "fix ${ref}"` }, () => ({ result: "ok" }));
+  expect((await commit(id)).deny).toBeUndefined();
+  await call(h, "mcp__kata__kata_create", { title: "Created through MCP", idempotency_key: "k" }, { result: made.structuredContent });
+  expect((await commit(id)).deny).toContain(id);
+  expect((await commit("zzzz")).deny).toBeUndefined();
 });
