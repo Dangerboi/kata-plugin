@@ -8,15 +8,15 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Settings
 
-- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops the AgentsView session labels (see Delegates); the default is on. It is a variable only, with no plugin option, read from Claude Code's environment when the mod starts.
+- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops the AgentsView session labels (see Delegates); the default is on. It is a variable only, with no plugin option, read from Claude Code's environment when the mod starts. Thanks to @salmonumbrella ([#174](https://github.com/Dangerboi/kata-plugin/issues/174)).
 
 #### Plans
 
-- A claim, close, create or lookup the agent makes through Kata's MCP tools counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository.
+- A claim, close, create or lookup the agent makes through Kata's MCP tools counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository. Thanks to @salmonumbrella ([#173](https://github.com/Dangerboi/kata-plugin/issues/173)).
   - The tools are `mcp__<server>__kata_claim`, `kata_close`, `kata_create`, `kata_show`, `kata_search`, `kata_list`, `kata_next` and `kata_comment`, on any server name, also inside Code Mode.
   - A failed call, a delegate's call and a tool whose result is not Kata's change nothing; a claim by a lead with `KATA_TEAMMATE` set stays unadopted, as in the shell.
   - Kata's `kata mcp serve` is the only server this was run against.
-- A subagent's `kata_create` and `kata_comment` MCP calls carry its teammate: the call is rewritten with `teammate` set (overwriting another), and under auto mode refused with the call to make. `kata_claim` and `kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
+- A subagent's `kata_create` and `kata_comment` MCP calls carry its teammate: the call is rewritten with `teammate` set (overwriting another), and under auto mode refused with the call to make. `kata_claim` and `kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project. Thanks to @salmonumbrella ([#173](https://github.com/Dangerboi/kata-plugin/issues/173)).
 - `todo` `block` with `evidence: ["pr:<url>"]` parks a task on an open PR: the plugin writes `work.pr_url`, sets `work.attention=needs-human` and the message `Waiting on review of <url>` (then the reason), and no longer leaves the `kata meta set` to the agent.
   - At the start of a resumed session or a fork (also `--fork-session`) the plugin asks `gh pr view <url> --json state` about each parked task's PR, at most 10 different PRs, in the background without holding the prompt. A new session does not sweep.
   - It closes a task whose PR `gh` reports merged, citing `pr:<url>`, and the lead's next `todo` result says so. A `gh` that is missing, not logged in, offline or slow leaves the task parked, and the next start asks again.
@@ -57,10 +57,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - An untracked agent's line names the plan parent its report went on.
   - Each distinct handle is told once, also after a resume; a teammate's later turn with a new report is told again. A lead that never calls `todo` again sees nothing else.
   - Settling reads the issue once more after posting a report; when that read fails there is no line.
-- A subagent's issue carries `claude.delegate_session_id`, the id AgentsView lists the subagent's own session under (`agent-` and the engine's agent id), written once the spawn returns. A teammate's issue gets none.
+- A subagent's issue carries `claude.delegate_session_id`, the id AgentsView lists the subagent's own session under (`agent-` and the engine's agent id), written once the spawn returns. A teammate's issue gets none. Thanks to @salmonumbrella ([#174](https://github.com/Dangerboi/kata-plugin/issues/174)).
   - `claude.session_id` stays the lead's. `kata list --meta claude.delegate_session_id=<id>` finds the issue the subagent worked.
   - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
-- With [AgentsView](https://github.com/kenn-io/agentsview) on `PATH`, sessions carry the issues they work as a `kata` label (`agentsview session label <id> kata=<project>#<id>`), so `agentsview session list --label kata=<project>#<id>` finds the sessions that worked an issue.
+- With [AgentsView](https://github.com/kenn-io/agentsview) on `PATH`, sessions carry the issues they work as a `kata` label (`agentsview session label <id> kata=<project>#<id>`), so `agentsview session list --label kata=<project>#<id>` finds the sessions that worked an issue. Thanks to @salmonumbrella ([#174](https://github.com/Dangerboi/kata-plugin/issues/174)).
   - A subagent's own session (`agent-<agent id>`) is labelled with its issue at its first tool use; a delegate that ran no tool, or holds no issue, is not.
   - The lead's session (its session id) is labelled with its plan parent, and with the issues it closes itself: a ticket item marked completed or a `kata close` in its `Bash` tool. Plan tasks, delegates' closes and the plugin's own closes at settlement are not labelled.
   - A Claude Code teammate has no known AgentsView id and is not labelled.

@@ -8,14 +8,14 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Settings
 
-- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops the AgentsView session labels (see Delegates); the default is on. It is a variable only, with no plugin option.
+- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops the AgentsView session labels (see Delegates); the default is on. It is a variable only, with no plugin option. Thanks to @salmonumbrella ([#174](https://github.com/Dangerboi/kata-plugin/issues/174)).
 
 #### Plans
 
-- A claim, close, create or lookup the agent makes through Kata's MCP tools counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository.
+- A claim, close, create or lookup the agent makes through Kata's MCP tools counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository. Thanks to @salmonumbrella ([#173](https://github.com/Dangerboi/kata-plugin/issues/173)).
   - It covers the direct tools (`mcp__kata_claim`, `mcp__kata_close`, `mcp__kata_create`, `mcp__kata_show`, `mcp__kata_search`, `mcp__kata_list`, `mcp__kata_next`, `mcp__kata_comment`) and omp's bash form (`mcp__kata_claim <ref> --ttl-seconds 600`, `-j '{...}'`, `@FILE`).
   - A failed call (an error, or a nonzero exit code), a delegate's call and a tool whose result is not Kata's change nothing.
-- A delegate's `mcp__kata_create` and `mcp__kata_comment` carry its teammate: the direct tool's input gets `teammate` (overwriting another), and the bash form gets `--teammate <name>` once. `mcp__kata_claim` and `mcp__kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
+- A delegate's `mcp__kata_create` and `mcp__kata_comment` carry its teammate: the direct tool's input gets `teammate` (overwriting another), and the bash form gets `--teammate <name>` once. `mcp__kata_claim` and `mcp__kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project. Thanks to @salmonumbrella ([#173](https://github.com/Dangerboi/kata-plugin/issues/173)).
 - A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work. Thanks to @salmonumbrella ([#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
   - The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked.
   - Kata's look-alike check used to be switched off for plan tasks.
@@ -40,10 +40,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - An untracked delegate's line names the plan parent its report went on.
   - Each distinct handle is told once, also after a resume; a follow-up's new report is told again. A lead that never calls `todo` again sees nothing else.
   - Settling reads the issue once more after posting a report; when that read fails there is no line.
-- A delegate's issue carries `omp.delegate_session_id`, the id AgentsView lists the delegate's own session under (`omp:` and the id in its session file's header), written as soon as the header is readable and at the latest when the delegate settles.
+- A delegate's issue carries `omp.delegate_session_id`, the id AgentsView lists the delegate's own session under (`omp:` and the id in its session file's header), written as soon as the header is readable and at the latest when the delegate settles. Thanks to @salmonumbrella ([#174](https://github.com/Dangerboi/kata-plugin/issues/174)).
   - `omp.session_id` stays the lead's. `kata list --meta omp.delegate_session_id=<id>` finds the issue the delegate worked.
   - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
-- With [AgentsView](https://github.com/kenn-io/agentsview) on `PATH`, sessions carry the issues they work as a `kata` label (`agentsview session label <id> kata=<project>#<id>`), so `agentsview session list --label kata=<project>#<id>` finds the sessions that worked an issue.
+- With [AgentsView](https://github.com/kenn-io/agentsview) on `PATH`, sessions carry the issues they work as a `kata` label (`agentsview session label <id> kata=<project>#<id>`), so `agentsview session list --label kata=<project>#<id>` finds the sessions that worked an issue. Thanks to @salmonumbrella ([#174](https://github.com/Dangerboi/kata-plugin/issues/174)).
   - An omp delegate's own session (`omp:<its session id>`) is labelled with its issue at its first tool use; a delegate that ran no tool, or holds no issue, is not.
   - The lead's session (`omp:<id>`) is labelled with its plan parent, and with the issues it closes itself: `todo done` of a ticket item or a `kata close` in its `bash` tool. Plan tasks, delegates' closes and the plugin's own closes at settlement are not labelled.
   - The label runs in the background with a 5 s limit and never delays a tool result, a prompt or a turn end; a run that fails or is killed is asked for again, only a succeeded one is kept (at most 64 per session in the process), and a missing `agentsview` is tried once per process.

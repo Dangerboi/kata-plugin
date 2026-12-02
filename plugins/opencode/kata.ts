@@ -25,21 +25,17 @@ const PLUGIN_VERSION = "1.5.1";
 
 const RESUBSCRIBE_MS = 1000;
 
-type Part = { type?: string; name?: string; state?: { status?: string } };
-type Message = { type?: string; content?: Part[] };
+// The `context` hook's messages are the request window OpenCode sends the model (`@opencode/ai` messages), with each tool call's
+// result in a `role: "tool"` message. What the window holds after a compaction is OpenCode's choice: a summary checkpoint, the
+// provider's own compacted window, or older history when the current model cannot replay that one.
+type Part = { type?: string; name?: string; result?: { type?: string } };
+type Message = { role?: string; content?: Part[] };
 
-// Whether the model's context already holds a plan: a completed `todowrite` result after the last compaction (a failed call shows no plan).
-// A compaction replaces what came before it, so the history it summarized no longer counts.
+// Whether the model's context already holds a plan: a completed `todowrite` result in the request window. No error result
+// counts: the hook cannot tell a refusal, which carries the list, from a call that failed before Kata answered.
 function holdsPlan(messages: readonly Message[] | undefined, tool: string): boolean {
-	const list = messages ?? [];
-	let from = list.length;
-	while (from > 0 && list[from - 1]?.type !== "compaction") from--;
-	for (let i = from; i < list.length; i++) {
-		const message = list[i];
-		if (message?.type === "assistant" && Array.isArray(message.content)
-			&& message.content.some((part: Part) => part?.type === "tool" && part.name === tool && part.state?.status === "completed")) return true;
-	}
-	return false;
+	return (messages ?? []).some(message => message?.role === "tool" && Array.isArray(message.content)
+		&& message.content.some(part => part?.type === "tool-result" && part.name === tool && part.result?.type !== "error"));
 }
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
@@ -71,8 +67,7 @@ export default {
 			const { lead } = role;
 			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { context: false });
 			// The plan section changes with almost every plan change, and a changed system prompt breaks the provider's cache for the
-			// whole history after it. While the history holds a `todowrite` result the model has the plan already; the section is
-			// for the first request after a compaction or a resume.
+			// whole history after it. While the request window holds a `todowrite` result the model has the plan already.
 			if (sections.todo && !holdsPlan(event.messages, "todowrite")) event.system.push({ type: "text", text: sections.todo });
 		});
 		const onLead = (types: readonly string[], act: (lead: Lead, type: string) => Promise<unknown>) => seam.events(types, async (event, role) => {
