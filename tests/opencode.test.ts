@@ -10,7 +10,7 @@ import opencode from "../plugins/opencode/kata";
 
 const {
 	kata, show, home: kataHome, startHost, startLead, newSession, restart, parentOf, ticketRef, childrenOf, closeEvents, savedOf, forgotten,
-	kataCalls, forgetCalls, throttleCloses, holdCalls, releaseCalls,
+	kataCalls, forgetCalls, throttleCloses, holdCalls, releaseCalls, kataDown,
 } = openCodeKata("opencode");
 
 test("setup registers todowrite with the list schema and registers no other tool", async () => {
@@ -914,4 +914,50 @@ test("a restarted OpenCode closes the item parked on a merged PR with pr:<url>, 
 		const next = await write(again, id, todos(["Review pending", "completed"], ["Another item", "pending"]));
 		expect(next.text).toContain(`Kata: PR ${PR} is merged; the plugin closed`);
 	} finally { merged.restore(); }
+});
+
+test("what the shell ran is kept through a Kata outage: a completed item refused after it still lists the run", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Offline item", "in_progress"]));
+	await host.callTool(id, "shell", { command: "go test ./..." }, { execute: () => ({ output: { exitCode: 0 }, content: [{ type: "text", text: "ok" }] }) });
+	kataDown();
+	const during = await write(host, id, todos({ content: "Offline item", status: "completed", message, evidence: [] }));
+	expect(during.status).toBe("error");
+	expect(during.text).toContain("Kata state unavailable");
+	kataDown(false);
+	const refused = await write(host, id, todos({ content: "Offline item", status: "completed", message, evidence: [] }));
+	expect(refused.status).toBe("error");
+	expect(refused.text).toContain("Kata: seen since this task started: test:go test ./... (exit 0). Pass one as evidence if it proves the work.");
+});
+
+test("two items sent completed with the same short message and evidence close with different messages: the wrapper names each task", async () => {
+  const { host, id } = await startLead();
+  await write(host, id, todos(["Rename the flag", "in_progress"], ["Rename the option", "in_progress"]));
+  const done = await write(host, id, todos(
+    { content: "Rename the flag", status: "completed", message: "Fixed it", evidence: ["test:bun test"] },
+    { content: "Rename the option", status: "completed", message: "Fixed it", evidence: ["test:bun test"] }));
+  expect(done.status, done.text).toBe("completed");
+  const children = await childrenOf(qref(await parentOf(id)));
+  const closes = await closeEvents();
+  const sent = children.map(child => closes.find(e => e.issue_uid === child.uid)?.payload.message as string);
+  expect(sent[0]).toBe(`Fixed it; verified by test:bun test (task: Rename the flag; ${qref(children[0])})`);
+  expect(sent[1]).toBe(`Fixed it; verified by test:bun test (task: Rename the option; ${qref(children[1])})`);
+  expect(new Set(sent).size).toBe(2);
+});
+
+test("several items completed with one docbank file link it once per item's issue, each close citing its own attachment", async () => {
+  const { host, id } = await startLead();
+  await write(host, id, todos(["Report one", "in_progress"], ["Report two", "in_progress"]));
+  forgetCalls();
+  const done = await write(host, id, todos(
+    { content: "Report one", status: "completed", message, evidence: ["docbank:/reports/shared.pdf"] },
+    { content: "Report two", status: "completed", message, evidence: ["docbank:/reports/shared.pdf"] }));
+  expect(done.status, done.text).toBe("completed");
+  const children = await childrenOf(qref(await parentOf(id)));
+  const links = kataCalls().filter(call => call.startsWith("docbank attachments link"));
+  expect(links).toHaveLength(2);
+  for (const child of children) expect(links.filter(call => call.split(" ")[3].endsWith(child.short_id))).toHaveLength(1);
+  const attachment = attachmentIdOf("/reports/shared.pdf");
+  const closes = await closeEvents();
+  for (const child of children) expect(closes.find(e => e.issue_uid === child.uid).payload.evidence.some((e: any) => e.type === "attachment" && e.attachment_id === attachment)).toBe(true);
 });

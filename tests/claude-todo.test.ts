@@ -1500,6 +1500,83 @@ test("a new task repeating an issue that another host's automatic parent is does
 	expect(result.result).not.toContain(`${PROJECT}#${other}`);
 });
 
+test("a /branch fork of the running process keeps the record of the shell's runs", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Task A"] });
+	await h.todo({ op: "start", task: "Task A" });
+	await ran(h, "bun test");
+	h.state.session = crypto.randomUUID();
+	await h.fire("classic.SessionStart", { source: "fork" });
+	const refused = await bareDone(h, "Task A");
+	expect(refused.isError).toBe(true);
+	expect(refused.result).toContain(`${SEEN}test:bun test (exit 0)`);
+});
+
+test("the sweep leaves a parked task a subagent holds, and a done citing an open PR is not looked up: it closes as any done does", async () => {
+	const { store, session } = await parked(["Handed to a subagent"], [PR]);
+	const probe = host({ store, session });
+	await probe.start();
+	const child = await childNamed(probe, "Handed to a subagent");
+	await probe.end("clear");
+	await text(["meta", "set", child.short_id, "claude.subagent_id", JSON.stringify("agent-held-pr"), "--json-value"]);
+	await text(["meta", "set", child.short_id, "teammate", JSON.stringify("delegate-held-pr"), "--json-value"]);
+	const gh = fakeGh({ [PR]: "MERGED" });
+	const h = host({ store, session, before: gh.before });
+	await h.start();
+	await h.todo({ op: "view" });
+	await Bun.sleep(300);
+	expect(gh.asked).toEqual([]);
+	expect((await show(child.short_id)).issue.status).toBe("open");
+
+	const open = fakeGh({ [PR]: "OPEN" });
+	const own = host({ before: open.before });
+	await own.start();
+	await own.todo({ op: "init", items: ["Cites an open PR"] });
+	const done = await own.todo({ op: "done", task: "Cites an open PR", message: MESSAGE, evidence: [`pr:${PR}`] });
+	expect(done.isError, done.result).toBeUndefined();
+	expect(open.asked).toEqual([]);
+	expect((await show((await childNamed(own, "Cites an open PR")).short_id)).issue.status).toBe("closed");
+});
+
+test("a PR on a host that is not github.com is asked about once per start, and a gh that cannot read it leaves the task parked", async () => {
+	const url = "https://git.example.com/o/r/pull/9";
+	const { store, session } = await parked(["On a private host"], [url]);
+	const gh = fakeGh({ [url]: "fail" });
+	const first = host({ store, session, before: gh.before });
+	await first.start();
+	await eventually(async () => gh.asked.length, 1);
+	const child = await childNamed(first, "On a private host");
+	await first.todo({ op: "view" });
+	expect((await show(child.short_id)).issue.status).toBe("open");
+	expect((await metaOf(child.short_id))["work.pr_url"]).toBe(url);
+	await first.end("clear");
+	const answered = fakeGh({ [url]: "MERGED" });
+	const second = host({ store, session, before: answered.before });
+	await second.start();
+	await eventually(async () => (await show(child.short_id)).issue.status, "closed");
+	expect(answered.asked).toEqual([url]);
+});
+
+test("a /clear and a /branch fork are new sessions: each is labelled under its own id, with the parent it adopts or creates", async () => {
+	const { av, before } = labelling(fakeGh({}));
+	const h = host({ before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Before the clear"] });
+	const [first, parent] = [h.state.session, await parentOf(h.state.session)];
+	await eventually(async () => av.labels, [`${first} kata=${parent.qualified_id}`]);
+	h.state.session = crypto.randomUUID();
+	await h.fire("classic.SessionStart", { source: "fork" });
+	await h.todo({ op: "view" });
+	const fork = h.state.session;
+	await eventually(async () => av.labels, [`${first} kata=${parent.qualified_id}`, `${fork} kata=${parent.qualified_id}`]);
+	h.state.session = crypto.randomUUID();
+	await h.todo({ op: "init", items: ["After the clear"] });
+	const cleared = h.state.session, created = await parentOf(cleared);
+	expect(created.qualified_id).not.toBe(parent.qualified_id);
+	await eventually(async () => av.labels, [`${first} kata=${parent.qualified_id}`, `${fork} kata=${parent.qualified_id}`, `${cleared} kata=${created.qualified_id}`]);
+});
+
 test("a look-alike line queued before a call failed is not shown by a view, survives a reload, and is shown once", async () => {
 	const backlog = JSON.parse(await text(["create", "Rebuild the claude index", "--force-new", "--json"])).issue.short_id as string;
 	const store = new Map<string, unknown>();

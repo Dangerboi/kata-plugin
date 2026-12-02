@@ -238,6 +238,25 @@ test("a teammate's turn end leaves it idle: its report is posted, nothing is rai
 	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
 });
 
+test("an idle teammate's every turn posts its report, and the lead is told one line per new report handle", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", isTeammate: true }, "agent-team-lines");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	const lines = (result: any) => String(result.result).split("\n").filter((l: string) => l.includes("its finding is"));
+	const reports = async () => (await show(ref)).comments.filter((c: any) => c.body.startsWith("Report from subagent"));
+	await h.agentCall("agent-team-lines", "Read");
+	await h.agentTurn("agent-team-lines", "Waiting for the lead's answer.");
+	const [first] = await reports();
+	expect(lines(await h.todo({ op: "start", task: "Document the parser output" }))).toEqual([`Kata: Parser finished ${ref}; its finding is ${ref}:${first.handle.replace("c:", "")}`]);
+	expect(lines(await h.todo({ op: "view" }))).toEqual([]);
+	await h.agentCall("agent-team-lines", "Read");
+	await h.agentTurn("agent-team-lines", "Parser finished after the answer.");
+	const [, second] = await reports();
+	expect(second.handle).not.toBe(first.handle);
+	expect(lines(await h.todo({ op: "view" }))).toEqual([]);
+	expect(lines(await h.todo({ op: "start", task: "Document the parser output" }))).toEqual([`Kata: Parser finished ${ref}; its finding is ${ref}:${second.handle.replace("c:", "")}`]);
+});
+
 test("a delegate that acts after its issue was handed back is taken up again, and its next turn end is reported", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-woken");

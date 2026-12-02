@@ -857,6 +857,22 @@ test("AgentsView labels: an OpenCode lead carries its plan parent and a child it
 	} finally { process.env.PATH = saved; }
 });
 
+test("AgentsView labels: OpenCode runs the label with the Kata settings in its environment, from a stand-in the test put on PATH", async () => {
+	const bin = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "agentsview-env-"));
+	const log = path.join(bin, "calls.log");
+	writeFileSync(path.join(bin, "agentsview"), `#!/bin/bash\necho "author=$KATA_AUTHOR args=$*" >> "${log}"\n`);
+	chmodSync(path.join(bin, "agentsview"), 0o755);
+	const saved = process.env.PATH;
+	process.env.PATH = `${bin}${path.delimiter}${saved}`;
+	process.env.KATA_AGENTSVIEW_LABELS = "on";
+	try {
+		const { host, id } = await startLead({ author: "pi-builder" });
+		await write(host, id, todos(["Implement parser module", "in_progress"]));
+		const parent = qref(await parentOf(id));
+		await eventually(async () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []), [`author=pi-builder args=session label opencode:${id} kata=${parent}`]);
+	} finally { process.env.PATH = saved; }
+});
+
 test("a delegate's Kata MCP create and comment run under its teammate, direct or nested in Code Mode; claim, close and the lead's calls run as written, and an untracked child gets its derived teammate", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "in_progress"], ["Document the parser output", "pending"]));
@@ -876,4 +892,22 @@ test("a delegate's Kata MCP create and comment run under its teammate, direct or
 	// A child the lead does not track gets the teammate derived for it, as its shell commands do.
 	const untracked = host.createSession({ parentID: id });
 	expect((await ran(untracked.id, "kata_kata_create", create)).teammate).toMatch(/^[a-z0-9._-]+$/);
+});
+
+test("a subagent's own list refused for evidence carries no suggestion: its shell runs are nobody's record", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "in_progress"], ["Document the parser output", "pending"]));
+	const outcome: any = {};
+	const { result } = await spawn(host, id, { prompt: "Please implement parser module, then verify it." }, async (child, system) => {
+		await host.callTool(child.id, "shell", { command: "bun test" }, { execute: () => ({ output: { exitCode: 0 }, content: [{ type: "text", text: "ok" }] }) });
+		await write(host, child.id, todos(["Own step", "in_progress"]));
+		outcome.refused = await write(host, child.id, todos({ content: "Own step", status: "completed", message, evidence: [] }));
+		await write(host, child.id, todos({ content: "Own step", status: "completed", message, evidence }));
+		await closeAs(system);
+		return "Done.";
+	});
+	expect(result.status, result.text).toBe("completed");
+	expect(outcome.refused.status).toBe("error");
+	expect(outcome.refused.text).toContain('"Own step" cannot be completed without evidence');
+	expect(outcome.refused.text).not.toContain("seen since");
 });

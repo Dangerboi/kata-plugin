@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { eventually, fakeAgentsview, later } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
+import { LIMITS } from "../core/limits";
 import { launchesPi } from "../plugins/pi/kata";
 import { piFixture } from "./pi-fixture";
 
@@ -550,6 +551,62 @@ test("a resumed child whose first run closed its plan task reports its next run 
   await endWithReport(resumed, "Empty input is covered now.");
   expect(await reportsOn(record.ref)).toEqual([[record.teammate, `Report from subagent ${record.name} (after a follow-up):\n\nEmpty input is covered now.`]]);
   expect((await show(record.ref)).issue.status).toBe("closed");
+});
+
+test("a pi child's exit note replies to its report as the same author, so its next run's report, which answers that report, is refused as a repeat and posts plain", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Implement note fixture", "Write note fixture tests"]);
+  const marker = process.env.KATA_PI_PARENT!;
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: "Write note fixture tests", systemPromptOptions: { sections: {} } });
+  await child.event("tool_call", { toolName: "bash", input: { command: "ls" } });
+  const record = delegateRecord(child);
+  await endWithReport(child, "First pass.");
+  const commentsOf = async () => (await show(record.ref)).comments as any[];
+  const [first] = (await commentsOf()).filter(c => c.body.startsWith("Report from subagent"));
+  const note = (await commentsOf()).find(c => c.body.includes("without closing its Kata issue"));
+  expect(note.teammate).toBe(first.teammate);
+  expect(note.reply_to_uid).toBe(first.uid);
+  asChild(marker);
+  const resumed = await host({ sid: child.sid, entries: JSON.parse(JSON.stringify(child.entries)) });
+  await resumed.event("session_start", { reason: "resume" });
+  await resumed.event("before_agent_start", { prompt: "One more thing", systemPromptOptions: { sections: {} } });
+  await resumed.event("tool_call", { toolName: "bash", input: { command: "ls" } });
+  await endWithReport(resumed, "Second pass.");
+  const second = (await commentsOf()).find(c => c.body.includes("Second pass."));
+  expect(second.body).toStartWith(`Report from subagent ${record.name} (after a follow-up)`);
+  expect(second.reply_to_uid).toBeUndefined();
+  expect((await commentsOf()).filter(c => c.body.includes("Second pass."))).toHaveLength(1);
+});
+
+test("a pi child's follow-up report, refused as a reply and then posted plain, lands inside the shutdown bound while each Kata call is slow", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Implement bound fixture", "Write bound fixture tests"]);
+  const marker = process.env.KATA_PI_PARENT!;
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: "Write bound fixture tests", systemPromptOptions: { sections: {} } });
+  await child.event("tool_call", { toolName: "bash", input: { command: "ls" } });
+  const record = delegateRecord(child);
+  await endWithReport(child, "First pass.");
+  asChild(marker);
+  const comments: string[][] = [];
+  const resumed = await host({ sid: child.sid, entries: JSON.parse(JSON.stringify(child.entries)), before: async (args: string[]) => {
+    if (args[0] !== "comment") return undefined;
+    comments.push(args);
+    await Bun.sleep(400);
+    return undefined;
+  } });
+  await resumed.event("session_start", { reason: "resume" });
+  await resumed.event("before_agent_start", { prompt: "One more thing", systemPromptOptions: { sections: {} } });
+  await resumed.event("tool_call", { toolName: "bash", input: { command: "ls" } });
+  resumed.entries.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "Second pass." }] } });
+  const began = performance.now();
+  await resumed.event("session_shutdown", { reason: "quit" });
+  leaveChild();
+  expect(performance.now() - began).toBeLessThan(LIMITS.delegateShutdownMs);
+  const report = comments.filter(args => args.some(a => a.includes("Second pass.")));
+  expect(report.map(args => args.includes("--reply"))).toEqual([true, false]);
+  expect(((await show(record.ref)).comments as any[]).filter(c => c.body.includes("Second pass."))).toHaveLength(1);
 });
 
 test("a child whose named ticket Kata could not read at its start is assigned the ticket on its next prompt", async () => {

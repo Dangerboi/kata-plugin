@@ -148,6 +148,40 @@ test("a new process resuming from an older snapshot leaves an issue a later hold
   expect(view.issue.metadata).toMatchObject({ teammate: "mate-later", "omp.subagent_id": "later", "omp.status": "running", "omp.session_id": "later-session" });
 });
 
+test("a delegate's archive id leaves the lead's session id alone: the issue still names the lead's session, and the resumed lead's parent is found by it", async () => {
+  const a = lead(); const parent = await a.plan(["Build the zayin widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the zayin widget");
+  await a.delegates.apply(a.started("zayin", "Build the zayin widget", { archiveId: "omp:zayin-header" }), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "zayin" }, NO_JOB);
+  const meta = (await show(ref)).issue.metadata;
+  expect(meta["omp.delegate_session_id"]).toBe("omp:zayin-header");
+  expect(meta["omp.session_id"]).toBe(a.id);
+  const b = await resume(a);
+  expect((await b.view()).content[0].text).toContain("Build the zayin widget");
+  expect((await show(ref)).issue.metadata["omp.session_id"]).toBe(a.id);
+  expect((await sessionParents("omp", a.id, true)).map((p: any) => p.qualified_id)).toContain(parent);
+  expect((await sessionParents("omp", "omp:zayin-header")).length).toBe(0);
+});
+
+test("a saved delegate record without an archive id settles on resume and writes no archive key; the earlier value stays", async () => {
+  const a = lead(); const parent = await a.plan(["Build the eta widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the eta widget");
+  await a.delegates.apply(a.started("eta", "Build the eta widget", { archiveId: "omp:eta-header" }), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "eta" }, NO_JOB);
+  const older = withSnapshot(a.entries, record => { delete record.archiveId; });
+  expect(savedDelegates(older)[0].archiveId).toBeUndefined();
+  const writes: string[][] = [];
+  fault.holding = async args => { if (args[0] === "meta" && args.includes("omp.delegate_session_id")) writes.push(args); };
+  const b = await resume(a, { entries: older });
+  fault.holding = undefined;
+  await b.view();
+  expect(writes).toEqual([]);
+  const view = await show(ref);
+  expect(labels(view)).toContain("needs-review");
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(view.issue.metadata["omp.delegate_session_id"]).toBe("omp:eta-header");
+});
+
 test("a started delegate saved before its restore point existed leaves the issue alone on resume", async () => {
   const a = lead(); const parent = await a.plan(["Build the psi widget", "Lead step"]);
   const ref = await refOf(parent, "Build the psi widget");

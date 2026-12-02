@@ -293,6 +293,21 @@ test("a resumed session starts with no record of the shell's runs", async () => 
   expect(seenLine(await resumed.call({ op: "done", task: "Record task", message, evidence: [] }))).toBeUndefined();
 });
 
+test("a /tree move keeps the record of the shell's runs, and a session of the same process that starts new has none", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  await app.init(["Carried task"]);
+  await app.call({ op: "start", task: "Carried task" });
+  await shellResult(app, "pnpm test");
+  await app.event("session_tree");
+  expect(seenLine(await app.call({ op: "done", task: "Carried task", message, evidence: [] }))).toContain("test:pnpm test (exit 0)");
+  const fresh = { ...app.ctx, sessionManager: { ...app.ctx.sessionManager, getSessionId: () => `${app.sid}-new`, getHeader: () => undefined } };
+  await app.event("session_start", { reason: "new" }, fresh);
+  const inFresh = (params: any) => app.tool.execute("fixture", params, undefined, undefined, fresh);
+  await inFresh({ op: "init", items: ["Fresh task"] });
+  await inFresh({ op: "start", task: "Fresh task" });
+  expect(seenLine(await inFresh({ op: "done", task: "Fresh task", message, evidence: [] }))).toBeUndefined();
+});
+
 test("pi never performs session attention or registers OMP lifecycle handlers", async () => {
   const ref = await issue("Explicit pi parent");
   await kata(["claim", ref, "--json"]); process.env.KATA_REF = ref;
@@ -622,6 +637,19 @@ test("a resumed pi session closes the parked task once gh says the PR merged; /t
   expect(closed.metadata["todo.status"]).toBe("completed");
   const told = await again.call({ op: "append", items: ["Next"] });
   expect(told.content[0].text).toContain(`Kata: PR ${PR} is merged; the plugin closed`);
+});
+
+test("a session that ends gracefully releases its parked task, so a new lead on the same parent may close it once the PR merged", async () => {
+  const { app, parent, title } = await parkedSession("Released at the end");
+  await app.event("session_shutdown", { reason: "quit" });
+  expect((await childOf(parent, title)).metadata["todo.session"]).toBeUndefined();
+  const gh = piGh({ [PR]: "MERGED" });
+  process.env.KATA_REF = parent;
+  try {
+    const next = await host({ before: gh.before }); await next.event("session_start", { reason: "startup" });
+    await eventually(async () => (await childOf(parent, title)).status, "closed");
+    expect(gh.asked).toEqual([PR]);
+  } finally { delete process.env.KATA_REF; }
 });
 
 test("a fork shares the parked PRs of its source and closes the merged one; the task another session holds is left", async () => {
