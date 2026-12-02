@@ -29,6 +29,7 @@ export function piFixture(options: { adopt?: boolean } = {}) {
     const api: any = {
       ...app.api,
       ...(options.omp ? { zod: {} } : {}),
+      ...(options.tools ? { getAllTools: () => options.tools } : {}),
       getSessionName: () => options.sessionName,
       registerCommand: (name: string, value: any) => commands.set(name, value),
       sendMessage: (...args: any[]) => messages.push(args),

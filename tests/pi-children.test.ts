@@ -705,6 +705,27 @@ test("a pi child's Kata MCP create and comment run under its teammate, also nest
   leaveChild();
 });
 
+test("a pi child's create or comment is left as written when the tool pi lists for it lacks Kata's schema, another server's look-alike", async () => {
+  const schema = (required: string[], extra: string[]) => ({ type: "object", required, properties: Object.fromEntries([...required, ...extra].map(key => [key, {}])) });
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Delegated schema work"]);
+  const child = await childOf({ tools: [
+    { name: "mcp__kata__kata_create", parameters: schema(["title", "idempotency_key"], ["teammate"]) },
+    { name: "mcp__other__kata_create", parameters: schema(["title", "idempotency_key"], []) },
+  ] });
+  await child.event("before_agent_start", { prompt: "Complete Delegated schema work", systemPromptOptions: { sections: {} } });
+  const { teammate } = delegateRecord(child);
+  const kata: any = { title: "Found a bug", idempotency_key: "k1" };
+  await child.event("tool_call", { toolName: "mcp__kata__kata_create", input: kata });
+  expect(kata).toEqual({ title: "Found a bug", idempotency_key: "k1", teammate });
+  for (const toolName of ["mcp__other__kata_create", "mcp__unlisted__kata_create"]) {
+    const input: any = { title: "Widget", idempotency_key: "k2" };
+    await child.event("tool_call", { toolName, input });
+    expect(input, toolName).toEqual({ title: "Widget", idempotency_key: "k2" });
+  }
+  leaveChild();
+});
+
 test("a pi child with no delegate record yet is blocked from a Kata MCP create, as from a shell command", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Unrecorded mcp work"]);

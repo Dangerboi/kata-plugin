@@ -201,7 +201,9 @@ export default async function piKata(pi: ExtensionAPI) {
 		if (childParent() && current) void core.delegates.used(current.id, NO_JOB);
 		const refused = await core.tools.refGuard(ctx, { tool: event.toolName, input: event.input });
 		if (refused) return { block: true, reason: refused };
-		if (childParent() && mcpCarriesTeammate(event.toolName, event.input)) {
+		// The tool's own input schema tells Kata's server from a look-alike; a pi without `getAllTools` gives none, and the name and input decide.
+		const schema = childParent() && typeof pi.getAllTools === "function" ? (pi.getAllTools().find(tool => tool.name === event.toolName)?.parameters ?? null) : undefined;
+		if (childParent() && mcpCarriesTeammate(event.toolName, event.input, schema)) {
 			if (!current) return { block: true, reason: "Kata child binding is unavailable; retry after parent startup." };
 			(event.input as Record<string, unknown>).teammate = current.teammate;
 		}
