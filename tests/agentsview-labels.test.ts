@@ -86,6 +86,18 @@ test("the lead is labelled with a ticket its todo done closes, and not with one 
   await eventually(async () => labelsNow(), [`omp:${a.id} kata=${ticket}`]);
 });
 
+test("the lead is labelled with a ticket whose close Kata held for an open child and the plugin completed later", async () => {
+  const a = lead();
+  const bare = await issue("Held umbrella"), ticket = `${PROJECT}#${bare}`;
+  const child = `${PROJECT}#${(await kata(["create", "Held child", "--parent", bare, "--json"])).issue.short_id}`;
+  const proof = { message: "Wrote it and ran its fixture.", evidence: ["test:bun test fixture"] };
+  expect((await a.core.todo.apply(a.ctx, "init", { items: [`${ticket}: umbrella step`, `${child}: child step`] }, NO_JOB)).isError).toBeUndefined();
+  expect((await a.core.todo.apply(a.ctx, "done", { task: `${ticket}: umbrella step`, ...proof }, NO_JOB)).isError).toBeUndefined();
+  expect(labelsNow().filter(l => l.endsWith(`kata=${ticket}`))).toEqual([]);
+  expect((await a.core.todo.apply(a.ctx, "done", { task: `${child}: child step`, ...proof }, NO_JOB)).isError).toBeUndefined();
+  await eventually(async () => labelsNow().filter(l => l.endsWith(`kata=${ticket}`)), [`omp:${a.id} kata=${ticket}`]);
+});
+
 test("the lead is labelled with an issue it closes in its shell, by the qualified ref or by the bare id", async () => {
   const a = lead();
   const qualified = await ticketRef("Shell ticket"), bare = await issue("Bare ticket");
