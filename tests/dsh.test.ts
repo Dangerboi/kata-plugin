@@ -96,3 +96,20 @@ test("DeepSeek adapter throttles inbox reads and emits Cordis user message block
 	expect(first.messages[0]).toMatchObject({ role: "user", content: [{ type: "text", text: "incoming" }] });
 	expect(second.messages).toEqual([]);
 });
+
+test("DeepSeek adapter continues post-execute middleware and injects inbox messages", async () => {
+	const handlers = new Map<string, (...args: any[]) => any>();
+	let continued = false;
+	const ctx = {
+		on(event: string, handler: (...args: any[]) => any) { handlers.set(event, handler); },
+		subprocess: { run: async (_file: string, args: string[]) => args[0] === "inbox" ? { code: 0, stdout: "child update" } : { code: 0, stdout: "" } },
+	};
+	createPlugin(ctx, { refGuard: false });
+	const post = handlers.get("tools/post-execute")!;
+	const result = await post({ name: "bash", sessionId: "post-session" }, async () => {
+		continued = true;
+		return { kind: "accept", additionalContexts: [] };
+	});
+	expect(continued).toBe(true);
+	expect(result.additionalContexts[0]).toMatchObject({ role: "user", content: [{ type: "text", text: "child update" }] });
+});

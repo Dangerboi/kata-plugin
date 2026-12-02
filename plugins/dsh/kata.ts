@@ -155,7 +155,7 @@ async function readPlan(ctx: DshContext, settings: DshSettings, id: string, cwd?
 
 const writeTools = new Set(["write", "edit", "apply_patch", "str_replace_editor"]);
 const shellTools = new Set(["bash", "shell", "pwsh", "powershell", "tool-bash", "tool-pwsh"]);
-function guardRef(settings: DshSettings, state: SessionState, event: any) {
+function guardRef(settings: DshSettings, state: SessionState, event: any, sessionId: string) {
 	if (!settings.refGuard) return undefined;
 	const name = toolName(event).toLowerCase();
 	const text = eventText(event);
@@ -167,7 +167,10 @@ function guardRef(settings: DshSettings, state: SessionState, event: any) {
 	if (shellTools.has(name) && /\b(?:git\s+(?:commit|merge|tag|notes)|kata)\b/i.test(text) && hasKnownRef) return "Refused: do not add or rewrite Kata refs in files or git history; use the Kata issue command instead.";
 	if (shellTools.has(name) && /(?:^|\s)(?:kata|\$KATA_EXECUTABLE)(?:\s|$)/i.test(text)) {
 		if (/--as(?:=|\s)/i.test(text)) return "Refused: do not use --as. Run the command with the session teammate identity.";
-		if (!settings.teammate && !settings.author && !/KATA_(?:TEAMMATE|AUTHOR)=/i.test(text) && !/--teammate(?:=|\s)/i.test(text)) return "Refused: run Kata with --teammate <session identity> so the work is attributed to this dsh session.";
+		if (!/KATA_TEAMMATE=/i.test(text) && !/--teammate(?:=|\s)/i.test(text)) {
+			const teammate = sessionTeammates.get(sessionId) ?? settings.teammate ?? `dsh-${sessionId}`;
+			return `Refused: run Kata with --teammate ${teammate} so the work is attributed to this dsh session.`;
+		}
 	}
 	return undefined;
 }
@@ -201,12 +204,13 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 	const preExecute = async (exec: any, next?: () => Promise<any>) => {
 		const id = sessionIdOf(exec);
 		const state = stateFor(id);
-		const refusal = guardRef(settings, state, exec);
+		const refusal = guardRef(settings, state, exec, id);
 		if (refusal) return { kind: "deny", allow: "deny", reason: refusal };
 		const name = toolName(exec);
 		if (name === "todo_write") {
 			const checked = await gateFor(id, exec?.cwd).check(eventArguments(exec));
 			if (!checked.allow) return { kind: "deny", allow: "deny", reason: checked.reason };
+			await readPlan(ctx, settings, id, exec?.cwd);
 			await persistState(ctx, id);
 		}
 		if (/^(?:subagent|subagent_fork|delegate)$/i.test(name)) {
@@ -223,7 +227,14 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 	register(ctx, "tools/pre-execute", preExecute);
 
 	register(ctx, "tools/post-execute", async (exec: any, result: any, next?: () => Promise<any>) => {
+		if (typeof result === "function" && !next) { next = result; result = undefined; }
 		const decision = next ? await next() : undefined;
+		if (/^(?:subagent|subagent_fork|delegate)$/i.test(toolName(exec)) && (result?.error || result?.isError || result?.code > 0)) {
+			const state = stateFor(sessionIdOf(exec));
+			const key = exec?.id ?? exec?.callId ?? exec?.toolCallId;
+			state.pending = state.pending.filter(item => !key || item.key !== key);
+			await persistState(ctx, sessionIdOf(exec));
+		}
 		if (!settings.liveInbox) return decision;
 		const text = await readInbox(ctx, settings, sessionIdOf(exec), exec?.agent?.session?.cwd ?? exec?.cwd);
 		if (!text) return decision;
@@ -271,7 +282,11 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 	register(ctx, "subagent/start", async (event: any) => {
 		const parent = String(event?.parentSessionId ?? "default");
 		const state = stateFor(parent);
-		const pending = state.pending.shift();
+		const key = event?.callId ?? event?.toolCallId ?? event?.parentCallId ?? event?.id;
+		const matched = key ? state.pending.findIndex(item => item.key === key) : -1;
+		const index = matched >= 0 ? matched : state.pending.length === 1 ? 0 : -1;
+		if (index < 0) return;
+		const [pending] = state.pending.splice(index, 1);
 		if (!pending) return;
 		const id = String(event.id);
 		const teammate = "dsh-" + id.replace(/[^a-z0-9-]/gi, "-").slice(-24);
