@@ -254,7 +254,7 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 	// Counts slot events from the stream, so a read leaves alone the issues the stream changed while it ran.
 	let streamed = 0;
 
-	// The session's actor can change once a plan exists, so it is asked again per read and per event; the core caches it, so an unchanged actor costs no Kata call.
+	// The session's actor can change once a plan exists, so it is asked again per read and per event. The core caches an actor it resolved, so an unchanged one costs no Kata call; a failed lookup is not cached, and each read and event after it asks Kata again.
 	let pending: Promise<void> = Promise.resolve();
 	async function refreshActor() {
 		try { mine = await deps.actor(); } catch (error) { deps.debug(error); }
@@ -332,7 +332,7 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 		if (event.type === "reset") { cursor = event.after; void readInbox(); return; }
 		const { key: slotId, to, eventId, ref } = event, gen = generation;
 		// The actor is resolved again before each event, in arrival order, so a plan that appeared since the last read counts.
-		pending = pending.then(async () => { await refreshActor(); if (gen === generation) apply(slotId, to, { eventId, ref, quiet: false }); });
+		pending = pending.then(async () => { await refreshActor(); if (gen === generation) apply(slotId, to, { eventId, ref, quiet: false }); }).catch(deps.debug);
 	}
 
 	async function follow(gen: number, stream: InboxStream) {
@@ -363,7 +363,8 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 
 	async function boot(gen: number) {
 		try {
-			mine = await deps.actor();
+			// A lookup that fails again keeps the actor already known, so the stream still starts.
+			try { mine = await deps.actor(); } catch (error) { if (mine === undefined) throw error; deps.debug(error); }
 			if (!headed) { const head = await deps.head(); if (gen !== generation) return; cursor = Math.max(cursor, head); headed = true; }
 		} catch (error) { deps.debug(error); if (gen === generation) scheduleRestart(gen, false); return; }
 		if (gen !== generation) return;

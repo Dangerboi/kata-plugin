@@ -23,15 +23,20 @@ export async function readKataToml(host: Pick<Platform, "path" | "readFile" | "r
 	}
 }
 
-// A delegate call's folder context: the projects named by the `.kata.toml` of each folder `command`'s Kata calls run in, read ahead
-// so `shell.delegate` can look one up synchronously.
-export async function delegateWhere(host: Pick<Platform, "path" | "readFile" | "realpath">, shell: { folders(command: string, cwd: string): string[][] }, command: string, cwd: string): Promise<Where> {
+// A path with a leading `~` pointing at the user's home folder, as the shell expands it; other paths unchanged.
+export const expandHome = (host: Pick<Platform, "path" | "home">, dir: string) => host.home && (dir === "~" || dir.startsWith("~/")) ? host.path.join(host.home, dir.slice(1)) : dir;
+
+// A delegate call's folder context: the projects named by the `.kata.toml` of each folder `command`'s Kata calls run in, and of the
+// binding's `workspace`, read ahead so `shell.delegate` can look one up synchronously.
+export async function delegateWhere(host: Pick<Platform, "path" | "readFile" | "realpath" | "home">, shell: { folders(command: string, cwd: string): string[][] }, command: string, cwd: string, workspace?: string): Promise<Where> {
 	const found = new Map<string, string | undefined>();
-	for (const parts of shell.folders(command, cwd)) {
-		const dir = host.path.resolve(...parts);
-		if (found.has(dir)) continue;
+	const dirOf = (parts: string[]) => host.path.resolve(...parts.map(part => expandHome(host, part)));
+	const read = async (dir: string) => {
+		if (found.has(dir)) return;
 		const text = await readKataToml(host, dir);
 		found.set(dir, text === undefined ? undefined : projectOfToml(text));
-	}
-	return { cwd, projectAt: parts => found.get(host.path.resolve(...parts)) };
+	};
+	for (const parts of shell.folders(command, cwd)) await read(dirOf(parts));
+	if (workspace) await read(dirOf([workspace]));
+	return { cwd, projectAt: parts => found.get(dirOf(parts)), ...(workspace ? { workspaceProject: found.get(dirOf([workspace])) } : {}) };
 }

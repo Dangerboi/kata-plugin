@@ -8,8 +8,9 @@ export type Status = "pending" | "in_progress" | "completed" | "abandoned" | "bl
 export const OPEN: ReadonlySet<Status> = new Set(["pending", "in_progress", "blocked"]);
 export const WORKING: ReadonlySet<Status> = new Set(["in_progress", "blocked"]);
 const openTaskStatus = (value: unknown): Status => value === "in_progress" || value === "blocked" ? value : "pending";
-// A task closed as wontfix, duplicate or superseded was retired, not completed.
-export const closedTaskStatus = (closedReason?: string): "completed" | "abandoned" => closedReason === "wontfix" || closedReason === "duplicate" || closedReason === "superseded" ? "abandoned" : "completed";
+// The close reasons that claim no work was done: a task closed under one was abandoned, not completed, and proves no change.
+export const NO_PROOF_REASONS: ReadonlySet<string> = new Set(["wontfix", "duplicate", "superseded"]);
+export const closedTaskStatus = (closedReason?: string): "completed" | "abandoned" => NO_PROOF_REASONS.has(closedReason ?? "") ? "abandoned" : "completed";
 // `released`: started in Kata but marked by no session (its session released it).
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession).
 export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; revision?: number; proof?: { message?: string; evidence?: string[] } };
@@ -140,12 +141,12 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 		});
 }
 
-// A mission: the closed issue an earlier version made, under the plan parent, to record the run of a delegate that had no issue of
+// A legacy mission issue: the closed issue an earlier version made, under the plan parent, to record the run of a delegate that had no issue of
 // its own. Sessions saved before then still hold them; the plugin reads them (they add no evidence to their parent's close) and
 // no longer makes one.
 export const missionKey = (namespace: string) => `${namespace}.mission`;
 export const isMission = (namespace: string, issue: Pick<KataIssue, "metadata">) => issue.metadata?.[missionKey(namespace)] === "true";
-// The close of a mission its delegate's settle never closed, by the automatic parent's audit: as wontfix, which claims no work was
+// The close of a legacy mission issue its delegate's settle never closed, by the automatic parent's audit: as wontfix, which claims no work was
 // done. The message names the mission: with Kata's close throttle on, a close that repeats a sibling's message is refused (`duplicate_message`).
 export const missionCloseArgs = (ref: string) => ["close", ref, "--wontfix", "--message", `${ref} recorded the run of a subagent that had no Kata issue of its own, in an earlier version of the plugin; its report is in the comments. Closed without a claim that any work was completed.`];
 
@@ -174,13 +175,13 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 export const evidenceValue = (kind: string, value: string) => `${kind}:${value}`;
 export const evidenceArgs = (values: Iterable<string>) => [...values].flatMap(value => ["--evidence", value]);
 // What a drop or rm may cite to close its task as something other than wontfix: the evidence kind, Kata's close flag and the reason it records.
-const RETIRING: Record<string, { flag: string; reason: string }> = {
+const CITED_CLOSES: Record<string, { flag: string; reason: string }> = {
 	"superseded-by": { flag: "--superseded-by", reason: "superseded" },
 	"duplicate-of": { flag: "--duplicate-of", reason: "duplicate" },
 };
 // The `superseded-by:<ref>` or `duplicate-of:<ref>` a drop or rm cites, as Kata's close flag, its ref and the reason it records; undefined when it cites neither.
-export function retiredBy(evidence?: readonly string[]): { flag: string; ref: string; reason: string } | undefined {
-	const found = (evidence ?? []).flatMap(e => { const at = e.indexOf(":"), spec = at > 0 ? RETIRING[e.slice(0, at).trim()] : undefined, ref = e.slice(at + 1).trim(); return spec && ref ? [{ ...spec, ref }] : []; });
+export function citedClose(evidence?: readonly string[]): { flag: string; ref: string; reason: string } | undefined {
+	const found = (evidence ?? []).flatMap(e => { const at = e.indexOf(":"), spec = at > 0 ? CITED_CLOSES[e.slice(0, at).trim()] : undefined, ref = e.slice(at + 1).trim(); return spec && ref ? [{ ...spec, ref }] : []; });
 	if (found.length > 1) throw new Error("A drop or rm cites one of superseded-by:<ref> or duplicate-of:<ref>, not several; nothing changed.");
 	return found[0];
 }
