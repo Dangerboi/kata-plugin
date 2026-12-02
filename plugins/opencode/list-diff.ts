@@ -12,7 +12,7 @@ export type ListOp =
 	| { op: "start"; task: string }
 	| { op: "done"; task: string; message: string; evidence: string[] }
 	| { op: "drop"; task: string; message: string; evidence?: string[] }
-	| { op: "block"; task: string; reason: string }
+	| { op: "block"; task: string; reason: string; evidence?: string[] }
 	| { op: "unblock"; task: string };
 type ListView = { content: string; status: ListStatus; blocker?: string };
 
@@ -63,6 +63,9 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		if (seen.has(item.content)) { problems.push(`"${item.content}" appears more than once`); continue; }
 		seen.add(item.content);
 		const blocker = item.blocker?.trim() ? item.blocker : undefined;
+		// The evidence a blocked item carries (a `pr:<url>` parks it on that PR); the core reads only that kind of it.
+		const cited = item.evidence?.filter(e => e.trim());
+		const parked = cited?.length ? { evidence: cited } : {};
 		const all = known.get(item.content);
 
 		if (!all) {
@@ -70,7 +73,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 			appended.push(item.content);
 			const fresh = [{ content: item.content, status: "pending" as Status }];
 			if (item.status === "completed") finish(item, fresh, fresh);
-			else if (blocker) blocks.push({ op: "block", task: item.content, reason: blocker });
+			else if (blocker) blocks.push({ op: "block", task: item.content, reason: blocker, ...parked });
 			else if (item.status === "in_progress") starts.push({ op: "start", task: item.content });
 			continue;
 		}
@@ -99,7 +102,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 				}
 			} else if (!blocker) for (const task of names(item, ofStatus("blocked"), all)) unblocks.push({ op: "unblock", task });
 		} else if (blocker) {
-			for (const task of names(item, ofStatus("pending", "in_progress"), all)) blocks.push({ op: "block", task, reason: blocker });
+			for (const task of names(item, ofStatus("pending", "in_progress"), all)) blocks.push({ op: "block", task, reason: blocker, ...parked });
 		} else if (current.status === "pending") {
 			if (item.status === "in_progress") for (const task of names(item, copies, all)) starts.push({ op: "start", task });
 		} else if (item.status === "pending") {

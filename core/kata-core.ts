@@ -12,7 +12,7 @@ import { offendingRefs } from "./ref-guard";
 import { mcpBlocks, mcpOutcome, mcpVerb, type McpOutcome } from "./mcp";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { assignmentText, attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { assignmentText, attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
@@ -948,7 +948,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						// omp's list marked it completed with no Kata close and has no blocked status: flag it for review, as the mirror does.
 						if (options.native) await flagCompleted(job, task, false, cwd);
 						else await transition(job, task, "blocked", { reason: "Completed while Kata was unreachable; add evidence and close it." }, cwd);
-					} else await transition(job, task, t.status, { ...t.proof, reason: t.blocker }, cwd);
+					} else await transition(job, task, t.status, { ...t.proof, reason: t.blocker, pr: t.pr }, cwd);
 				} catch (error) {
 					debug(error);
 					const reason = `Replaying "${t.status}" from the local plan failed: ${messageOf(error)}`;
@@ -1106,6 +1106,51 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (replay) await drain(job);
 		state.bound = true; state.planRead = true;
 		refresh(ctx);
+		// Only a bind that starts a session looks at parked PRs (a resume, a fork or a new session); /tree and a branch switch do not.
+		if (isNew && main(ctx) && !options.native && id) void sweepParked(id).catch(debug);
+	}
+
+	// A session start's check of the PRs its parked tasks wait on: a task blocked with `pr:<url>` closes done, citing the PR, once `gh` says the PR is merged.
+	// Background work that never holds the prompt. `gh` runs outside the serialized queue (it may be slow); a close then re-reads the plan in a job and
+	// closes only a task that is still parked on a merged PR and that this session may close, so a second sweep, a task another session holds or one the model closed meanwhile leaves nothing to do.
+	// A `gh` that is missing, not logged in, offline, too slow or without an answer for the URL means the PR's state is unknown: the task stays parked and the next start asks again.
+	const sweepable = (t: Task) => t.status === "blocked" && !!t.pr && !delegatedTask(t) && !t.holder;
+	async function prState(url: string, cwd: string, timeout: number): Promise<string | undefined> {
+		try {
+			const out = await host.exec("gh", ["pr", "view", url, "--json", "state"], { cwd, timeout });
+			if (out.code !== 0 || out.killed) { debug(`gh pr view ${url} gave no state (exit ${out.code}): ${out.stderr ?? ""}`); return undefined; }
+			const found = JSON.parse(out.stdout)?.state;
+			return typeof found === "string" ? found : undefined;
+		} catch (error) { debug(error); return undefined; }
+	}
+	async function sweepParked(id: string): Promise<void> {
+		if (state.plan.local || state.scope === "down" || currentId !== id) return;
+		const urls = [...new Set(state.plan.tasks.filter(sweepable).map(t => t.pr!))].slice(0, LIMITS.parkedPrMax);
+		if (!urls.length) return;
+		const cwd = state.plan.workspace, deadline = now() + LIMITS.parkedPrSweepMs, merged = new Set<string>();
+		for (const url of urls) {
+			const left = deadline - now();
+			if (left <= 0) break;
+			if (await prState(url, cwd, Math.min(LIMITS.parkedPrViewMs, left)) === "MERGED") merged.add(url);
+		}
+		if (!merged.size) return;
+		await serial(async job => {
+			if (currentId !== id || state.plan.local) return;
+			await load(job, state.plan.workspace);
+			for (const task of state.plan.tasks.filter(t => sweepable(t) && merged.has(t.pr!))) await closeParked(job, task, task.pr!, state.plan.workspace).catch(debug);
+			await drain(job);
+		});
+	}
+	async function closeParked(job: Job, task: Task, url: string, cwd: string): Promise<void> {
+		const named = `${task.ticket ?? task.ref} ("${task.content.replace(/\s+/g, " ").trim()}")`;
+		const key = `pr-merged:${windowKey(task)}`;
+		try { await transition(job, task, "completed", { message: `Merged: ${task.content} (${url}); the session start found its PR merged`, evidence: [`pr:${url}`] }, cwd); }
+		catch (error) {
+			if (!(error instanceof ClosePending)) throw error;
+			state.lead.push({ key, line: `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.` });
+			return;
+		}
+		state.lead.push({ key, line: `Kata: PR ${url} is merged; the plugin closed ${named} as done.` });
 	}
 
 	function setParent(binding: Binding) {
@@ -1229,10 +1274,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const session = markingSession(job);
 		if (session && !task.ticket && WORKING.has(to)) decision = await work(job, ref, SESSION_KEY, session, cwd, decision);
 		if (to === "blocked") {
-			const reason = change.reason || "Blocked in the todo plan.";
-			decision = await work(job, ref, META.attention, "stuck", cwd, decision);
+			// A block that cites a PR parks the task on its review: the PR is recorded and attention asks for it, until a session start finds the PR merged (see `sweepParked`).
+			const reason = change.pr ? `Waiting on review of ${change.pr}${change.reason ? `: ${change.reason}` : ""}` : change.reason || "Blocked in the todo plan.";
+			if (change.pr) decision = await work(job, ref, META.prUrl, change.pr, cwd, decision);
+			decision = await work(job, ref, META.attention, change.pr ? "needs-human" : "stuck", cwd, decision);
 			decision = await work(job, ref, META.attentionMsg, reason, cwd, decision);
 			task.blocker = reason;
+			task.pr = change.pr;
 		} else if (to === "in_progress" || from === "blocked") decision = await clearAttention(job, ref, cwd, decision);
 		return work(job, ref, META.status, to, cwd, decision);
 	}
@@ -1256,6 +1304,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (task.delegated || delegates.holds(ref)) throw new Error(delegatedMessage("task", ref, wording));
 		if (state.plan.local) {
 			task.status = to; task.blocker = to === "blocked" ? change.reason || "Blocked in the local plan." : undefined;
+			task.pr = to === "blocked" ? change.pr : undefined;
 			if (isClosing(to)) task.proof = { message: change.message, evidence: change.evidence };
 			if (to === "in_progress") state.seen.start(windowKey(task));
 			return;
@@ -1284,6 +1333,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				try { await closeTask(job, args, task, to, sent, cwd); }
 				catch (error) { throw withLinked(error, Object.keys(sent.linked ?? {}), ref); }
 				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "done"));
+				// A done on a blocked task ends its wait: attention no longer asks for anything.
+				if (from === "blocked") decision = await clearAttention(job, ref, cwd, decision).catch(error => { debug(error); return decision; });
 				if (task.review) await markReview(job, task, false, cwd, decision.revision);
 				break;
 			}
@@ -1303,7 +1354,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		task.status = to;
 		if (to === "in_progress") state.seen.start(windowKey(task));
 		if (!change.remove) settlement.cancelTaskClose(ref);
-		if (to !== "blocked") task.blocker = undefined;
+		if (to !== "blocked") { task.blocker = undefined; task.pr = undefined; }
 	}
 
 	// What the plugin sends after the agent's message: the task's title and ref (a ticket item names its ticket).
@@ -1370,7 +1421,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (!problem) return;
 		// Only missing evidence gets the suggestion: a task that has evidence is refused for its message alone.
 		const seen = change.evidence?.some(e => e.trim()) ? undefined : state.seen.line(windowKey(task));
-		throw new Error(`Kata needs ${problem} to close ${ref} ("${task.content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead. ${RULES.openPr("block it")}${seen ? `\n${seen}` : ""}`);
+		throw new Error(`Kata needs ${problem} to close ${ref} ("${task.content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead. ${options.native ? RULES.openPr("block it") : RULES.openPrBlock("block it")}${seen ? `\n${seen}` : ""}`);
 	}
 
 	// ------------------------------------------------- items naming a ticket
@@ -1417,12 +1468,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				let sent = change;
 				if (last) ({ change: sent, issue: decision } = await linkDocbank(job, ticket, change, cwd, decision, { mayClaim: "check", who: TICKET }));
 				await note(job, task, "done", `Todo item done: "${task.content}"\n${proofMessage({ message: sent.message, evidence: shownEvidence(sent) })}\nEvidence: ${shownEvidence(sent).join(", ")}`, cwd);
-				if (last) { try { await closeTicket(job, task, decision, sent, cwd); } catch (error) { throw withLinked(error, Object.keys(sent.linked ?? {}), ticket); } }
+				if (last) {
+					try { await closeTicket(job, task, decision, sent, cwd); } catch (error) { throw withLinked(error, Object.keys(sent.linked ?? {}), ticket); }
+					if (from === "blocked") await kata.show(job, ticket, cwd).then(shown => clearAttention(job, ticket, cwd, shown.issue)).catch(debug);
+				}
 				else if (WORKING.has(from)) await settleTicket(job, task, cwd);
 			}
 		}
 		task.status = to;
-		if (to !== "blocked") task.blocker = undefined;
+		if (to !== "blocked") { task.blocker = undefined; task.pr = undefined; }
 		if (OPEN.has(to)) unflag(task);
 	}
 
@@ -1975,9 +2029,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				await load(job, cwd);
 				break;
 			}
-			case "block":
+			case "block": {
+				// Refused before anything changes: a `pr:` that is not one https URL.
+				change.pr = parkedPr(change.evidence);
 				for (const task of await resolve(job, params.task, undefined, "active")) await transition(job, task, "blocked", change, cwd);
 				break;
+			}
 			case "unblock":
 				for (const task of await resolve(job, params.task, undefined, "none")) if (task.status === "blocked") await transition(job, task, "pending", change, cwd);
 				break;

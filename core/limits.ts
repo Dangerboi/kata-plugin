@@ -82,6 +82,10 @@ export const LIMITS = {
 	// How long an `agentsview session label` run may take before it is killed: it runs in the background, so this bounds only the
 	// process (a daemon that is still starting makes it wait up to 30 s).
 	agentsviewLabelMs: 5000,
+	// A session start's check of the PRs its parked tasks wait on: the whole check, each `gh pr view`, and how many different PRs one start asks about. It runs in the background and never holds the prompt.
+	parkedPrSweepMs: 60_000,
+	parkedPrViewMs: 10_000,
+	parkedPrMax: 10,
 	// A delegate's claim that is given back is re-timed to what is left of its deadline, between these two bounds, in seconds.
 	retimeMinS: 60,
 	retimeMaxS: 24 * 60 * 60,
