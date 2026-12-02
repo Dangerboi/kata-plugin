@@ -30,6 +30,7 @@ const proofMissing = (item: ListItem): string | undefined => {
 const proofMessage = (item: ListItem, evidence: readonly string[]): string => {
 	const message = item.message?.trim();
 	if (message && message.replace(/\s+/g, " ").length >= PROOF_MIN) return item.message!;
+	if (!evidence.length) return item.message || "";
 	const base = `${item.content} — verified by ${evidence.join(", ")}`;
 	return base.length >= PROOF_MIN ? base : `${base}; verification recorded in Kata.`;
 };
@@ -102,7 +103,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 				if (!blocker && !pr) {
 					for (const task of names(item, ofStatus("blocked"), all)) unblocks.push({ op: "unblock", task });
 					for (const task of names(item, ofStatus("blocked", "pending"), all)) starts.push({ op: "start", task });
-				} else for (const task of names(item, ofStatus("blocked"), all)) blocks.push({ op: "block", task, reason: blocker || "waiting on review", ...(pr ? { pr } : {}) });
+				} else if (pr) for (const task of names(item, ofStatus("blocked"), all)) blocks.push({ op: "block", task, reason: blocker || "waiting on review", pr });
 			} else if (!blocker) for (const task of names(item, ofStatus("blocked"), all)) unblocks.push({ op: "unblock", task });
 		} else if (blocker || pr) {
 			for (const task of names(item, ofStatus("pending", "in_progress"), all)) blocks.push({ op: "block", task, reason: blocker || "waiting on review", ...(pr ? { pr } : {}) });

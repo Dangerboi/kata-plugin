@@ -73,13 +73,17 @@ describe("diffTodoList", () => {
 		]);
 	});
 
-	test("completing an open item needs a 40+ character message and evidence", () => {
+	test("completing an open item accepts evidence with a generated message", () => {
 		const plan: PlanItem[] = [{ content: "a", status: "in_progress" }];
 		expect(ops(plan, [{ content: "a", status: "completed", message: LONG, evidence: ["commit:abc"] }])).toEqual([
 			{ op: "done", task: "a", message: LONG, evidence: ["commit:abc"] },
 		]);
-		expect(refusal(plan, [{ content: "a", status: "completed", evidence: ["e"] }]).problems).toEqual(["\"a\" cannot be completed without a message of 40+ characters saying what changed and how it was verified"]);
-		expect(refusal(plan, [{ content: "a", status: "completed", message: `short   ${" ".repeat(60)}x`, evidence: ["e"] }]).problems[0]).toContain("without a message of 40+");
+		expect(ops(plan, [{ content: "a", status: "completed", evidence: ["e"] }])).toEqual([
+			{ op: "done", task: "a", message: "a — verified by e; verification recorded in Kata.", evidence: ["e"] },
+		]);
+		expect(ops(plan, [{ content: "a", status: "completed", message: `short   ${" ".repeat(60)}x`, evidence: ["e"] }])).toEqual([
+			{ op: "done", task: "a", message: "a — verified by e; verification recorded in Kata.", evidence: ["e"] },
+		]);
 		expect(refusal(plan, [{ content: "a", status: "completed", message: LONG, evidence: [] }]).problems).toEqual(["\"a\" cannot be completed without evidence"]);
 	});
 
