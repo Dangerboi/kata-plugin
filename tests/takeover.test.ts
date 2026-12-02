@@ -83,6 +83,19 @@ test("KATA_DEFAULT_PROJECT collects the issues with a repo label and registers n
   for (const issue of mine) expect((issue.labels ?? []).map((l: any) => typeof l === "string" ? l : l.label)).toContain("label.repo_x");
 });
 
+test("with a repo label configured, plan tasks carry both the repo label and the plan label, and the parent only the repo label", async () => {
+  process.env.KATA_DEFAULT_PROJECT = "takeover-home";
+  const app = host({ cwd: repo("Both.Labels_Y") });
+  await app.event("session_start");
+  await app.call({ op: "init", items: ["Both labels step"] });
+  const parent = await parentOf("takeover-home", app);
+  const labelsOf = async (ref: string) => ((await show(ref)).labels ?? []).map((l: any) => l.label as string);
+  const child = (await show(parent)).children.find((c: any) => c.title === "Both labels step");
+  expect(await labelsOf(`takeover-home#${child.short_id}`)).toEqual(expect.arrayContaining(["kata-plan", "both.labels_y"]));
+  expect(await labelsOf(parent)).toContain("both.labels_y");
+  expect(await labelsOf(parent)).not.toContain("kata-plan");
+});
+
 test("an initialized repo keeps its own project and gets no repo label", async () => {
   process.env.KATA_DEFAULT_PROJECT = "takeover-home";
   const dir = repo("initrepo");

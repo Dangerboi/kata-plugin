@@ -8,7 +8,7 @@ import { kataMcp } from "./mcp-fixture";
 
 // Subagents and Workflow agents on the Claude mod, against a real Kata: a hand-made `$` stands in for the engine.
 const fixture = claudeKata("claude-delegates");
-const { host, kata, show, commentsOf, closesOf, sh, sessionParents, binary } = fixture;
+const { host, kata, show, text, commentsOf, closesOf, sh, sessionParents, binary } = fixture;
 const mcp = kataMcp(fixture);
 afterAll(() => mcp.stop());
 
@@ -417,6 +417,20 @@ test("a subagent whose own plan is done is told its issue stays open and that it
 	expect(done.result).toContain(`Parent ${ref} is not the plugin's, so it stays open`);
 	expect((await show(ref)).issue.status).toBe("open");
 	expect((await h.todo({ op: "view" }, "agent-own")).result).not.toContain("stays open");
+});
+
+test("a subagent's own plan under its issue is labelled and phase-linked like the lead's and raises no look-alike line, for it or the lead", async () => {
+	await text(["create", "Tune the claude subagent cache", "--force-new", "--json"]);
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-own-plan");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	const init = await h.todo({ op: "init", list: [{ phase: "First", items: ["Claude own first"] }, { phase: "Second", items: ["Tune the claude subagent cache"] }] }, "agent-own-plan");
+	expect(init.isError, init.result).toBeUndefined();
+	const kids = (await show(ref)).children as any[];
+	const first = kids.find(c => c.title === "Claude own first"), second = kids.find(c => c.title === "Tune the claude subagent cache");
+	for (const kid of [first, second]) expect(await labelsOf(kid.qualified_id)).toContain("kata-plan");
+	expect(second.blocked_by.map((b: any) => b.qualified_id)).toEqual([first.qualified_id]);
+	expect(init.result + (await h.todo({ op: "view" })).result).not.toContain("looks like open issue");
 });
 
 test("an agent still running when the session ends is picked up by the resumed session, which finds it by its agent id", async () => {

@@ -649,3 +649,22 @@ test("a background task call keeps the ticket its spawn named reserved after its
   await eventually(() => issueBoundTo(`v2test#${ticket}`), "late-ticket");
   expect((await show(`v2test#${ticket}`)).issue.metadata["omp.subagent_id"]).toBe("late-ticket");
 });
+
+test("a plan task a delegate holds still blocks the next phase's new task, and the delegate's close frees the dependants", async () => {
+  const app = host(); await app.event("session_start");
+  await app.call({ op: "init", list: [{ phase: "A", items: ["Delegated blocker"] }, { phase: "B", items: ["Held dependant"] }] });
+  const [parent] = await sessionParents(app.sid);
+  const blocker = (await show(parent.qualified_id)).children.find((c: any) => c.title === "Delegated blocker");
+  const ref = `v2test#${blocker.short_id}`;
+  await app.event("tool_call", { toolName: "task", toolCallId: "blocker-spawn", input: { name: "Worker", task: 'Complete "Delegated blocker"' } });
+  const sessionFile = `${scratch}/blocker-spawn.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "blocker-spawn", status: "started", sessionFile, parentToolCallId: "blocker-spawn", index: 0 });
+  await eventually(() => issueBoundTo(ref), "blocker-spawn");
+  expect((await app.call({ op: "append", phase: "B", items: ["Late dependant"] })).isError).toBeUndefined();
+  const late = (await show(parent.qualified_id)).children.find((c: any) => c.title === "Late dependant");
+  expect(late.blocked_by.map((b: any) => b.qualified_id)).toEqual([ref]);
+  const ready = async () => (await kata(["ready", "--limit", "0", "--json"])).issues.map((i: any) => i.title) as string[];
+  expect(await ready()).not.toContain("Late dependant");
+  await kata(["close", ref, "--done", "--message", message, "--test", "delegate verification", "--json"]);
+  expect(await ready()).toEqual(expect.arrayContaining(["Held dependant", "Late dependant"]));
+});

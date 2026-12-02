@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 import { kataViews } from "./omp-host";
+import { eventually } from "./kata-fixture";
 
 // A plan task of a later phase is blocked in Kata by the open plain tasks of the nearest earlier phase, so `kata ready` lists only the first phase.
-const { kata, show, issue, host, throttledClose } = v2Fixture();
+const { kata, show, issue, host, throttledClose, down } = v2Fixture();
 const { refOf } = kataViews(show);
 const ready = async () => (await kata(["ready", "--json"])).issues.map((i: any) => i.title) as string[];
 const taskOf = async (title: string) => {
@@ -103,4 +104,86 @@ test("rm whose close Kata defers removes the dependants' links to the removed ta
   await app.call({ op: "rm", task: "Held b" });
   expect(await blockers("Held c")).toEqual([]);
   expect(await ready()).toContain("Held c");
+});
+
+test("a replay after the earlier phase closed adopts the task and leaves its stored links as they are", async () => {
+  const app = host(); await app.event("session_start");
+  await app.call(phases(["A", ["Replay a"]], ["B", ["Replay b"]]));
+  const stored = await blockers("Replay b");
+  expect(stored).toEqual(await refs("Replay a"));
+  await app.close("Replay a");
+  expect((await app.call({ op: "done", task: "Replay a" })).isError).toBeUndefined();
+  expect((await app.call({ op: "drop", task: "Replay b" })).isError).toBeUndefined();
+  expect((await app.call(phases(["B", ["Replay sibling"]]))).isError).toBeUndefined();
+  const mark = app.calls.length;
+  const again = await app.call({ op: "append", phase: "B", items: ["Replay b"] });
+  expect(again.isError, again.content?.[0]?.text).toBeUndefined();
+  // This create had no open blocker, so Kata refused its key as another create's: the earlier task is adopted, links untouched.
+  expect(app.calls.slice(mark).filter(a => a[0] === "create").every(a => !a.includes("--blocked-by"))).toBe(true);
+  expect(unlinked(app.calls.slice(mark))).toEqual([]);
+  expect(await blockers("Replay b")).toEqual(stored);
+  expect((await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title === "Replay b")).toHaveLength(1);
+});
+
+test("a reopened task keeps its link in Kata and the plugin writes none", async () => {
+  const app = host(); await app.event("session_start");
+  await app.call(phases(["A", ["Reopen a"]], ["B", ["Reopen b"]]));
+  const stored = await blockers("Reopen b");
+  await app.close("Reopen b");
+  expect((await app.call({ op: "done", task: "Reopen b" })).isError).toBeUndefined();
+  expect((await show((await refs("Reopen b"))[0]!)).issue.status).toBe("closed");
+  const mark = app.calls.length;
+  const list = app.list();
+  list[1]!.tasks[0]!.status = "pending";
+  await app.edit(list);
+  await eventually(async () => (await show((await refs("Reopen b"))[0]!)).issue.status, "open");
+  expect(unlinked(app.calls.slice(mark))).toEqual([]);
+  expect(await blockers("Reopen b")).toEqual(stored);
+});
+
+test("a phase order the omp list changed does not change which phase blocks a new task: Kata's first-seen order wins", async () => {
+  const app = host(); await app.event("session_start");
+  await app.call(phases(["First", ["Order first"]], ["Second", ["Order second"]]));
+  const list = app.list();
+  await app.edit([list[1]!, list[0]!]);
+  expect((await app.call({ op: "append", phase: "Third", items: ["Order third"] })).isError).toBeUndefined();
+  expect(await blockers("Order third")).toEqual(await refs("Order second"));
+});
+
+test("with sixty open tasks in the first phase, the next phase's task is blocked by all of them", async () => {
+  const items = Array.from({ length: 60 }, (_, n) => `Wide first ${n}`);
+  const app = host(); await app.event("session_start");
+  const made = await app.call(phases(["Many", items], ["After", ["Wide after"]]));
+  expect(made.isError, made.content?.[0]?.text).toBeUndefined();
+  expect(await blockers("Wide after")).toHaveLength(60);
+  expect(await ready()).not.toContain("Wide after");
+}, 120_000);
+
+test("kata next after init never answers a later phase's task while an earlier plain task is open", async () => {
+  const app = host(); await app.event("session_start");
+  await app.call(phases(["A", ["Next a"]], ["B", ["Next b1", "Next b2"]]));
+  const next = async () => (await kata(["next", "--unowned", "--no-label", "omp-session", "--json"])).issue?.title;
+  // The store holds other tests' tasks too: whichever Kata picks, it is never the blocked ones.
+  expect(["Next b1", "Next b2"]).not.toContain(await next());
+});
+
+test("while the plan is local, a task done locally is not an open blocker once the plan replays into Kata", async () => {
+  let outage = true;
+  const app = host({ before: (a: string[]) => outage && (a[0] === "create" || a[0] === "show") ? down() : undefined }); await app.event("session_start");
+  await app.call(phases(["A", ["Local a1", "Local a2"]], ["B", ["Local b"]]));
+  expect((await app.call({ op: "done", task: "Local a1" })).isError).toBeUndefined();
+  outage = false;
+  expect((await app.call({ op: "append", phase: "B", items: ["Local b2"] })).isError).toBeUndefined();
+  expect(await blockers("Local b")).toEqual(await refs("Local a2"));
+});
+
+test("a create that failed mid-init is retried by the next change with its blockers read from the tasks Kata already holds", async () => {
+  let outage = true;
+  const app = host({ before: (a: string[]) => outage && a[0] === "create" && a.includes("Midway b") ? down() : undefined }); await app.event("session_start");
+  await app.call(phases(["A", ["Midway a"]], ["B", ["Midway b"]]));
+  expect((await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title === "Midway b")).toEqual([]);
+  outage = false;
+  expect((await app.call({ op: "append", phase: "B", items: ["Midway c"] })).isError).toBeUndefined();
+  expect(await blockers("Midway b")).toEqual(await refs("Midway a"));
+  expect(await blockers("Midway c")).toEqual(await refs("Midway a"));
 });
