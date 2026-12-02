@@ -49,7 +49,7 @@ test("tool.list takes the task tools out, keeps TaskStop and adds todo with the 
 });
 
 test("todo init, start, done and view run against Kata; done closes from evidence recorded for the Claude session", async () => {
-	const h = host({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "auto" } });
+	const h = host({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "true" } });
 	await h.start();
 	const init = await h.todo({ op: "init", items: ["Write the parser", "Test the parser"] });
 	expect(init.isError, init.result).toBeUndefined();

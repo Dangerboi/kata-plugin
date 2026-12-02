@@ -50,7 +50,7 @@ test("pi keeps an empty KATA_CLOSE_TRANSCRIPT_ENABLED as '' and a close through 
 test("a close driven through pi's real exec records the pi session when close transcripts are on", async () => {
   const exec = realExec;
   await withKataHome(async () => {
-    process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "auto";
+    process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "true";
     const app = await host({ exec });
     await app.event("session_start", { reason: "startup" });
     await app.init(["Real exec transcript task"]);

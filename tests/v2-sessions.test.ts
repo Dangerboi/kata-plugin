@@ -80,7 +80,7 @@ test("with no switch in the launching environment the plugin sets none and Kata'
 });
 
 test("the plugin's close of an automatic parent records the omp session as its transcript when the launching environment turns recording on", async () => {
-  process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "auto";
+  process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "true";
   // The real runtime spawns the close itself; the fake host exec must not see it.
   const app = host({ sid: "transcript-recorded", transcript: true, execKata });
   await app.event("session_start");
