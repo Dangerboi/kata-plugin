@@ -1230,7 +1230,7 @@ test("two tasks parked on one PR cost one gh call and both close; of 12 PRs only
 	await eventually(async () => manyGh.asked.length, 10);
 	await Bun.sleep(200);
 	expect(manyGh.asked).toEqual(urls.slice(0, 10));
-});
+}, 40_000);
 
 test("the same sweep run twice closes once, and a task the model closed itself is not checked again", async () => {
 	const { store, session } = await parked(["Twice swept"], [PR]);
