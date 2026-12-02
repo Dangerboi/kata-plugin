@@ -100,6 +100,8 @@ export function provenSegments(command: string, callFolder?: string): ProvenSegm
 const IDENTITY_VARS = new Set(["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"]);
 const FOLDER_COMMANDS = new Set(["init", "doctor"]);
 const OWN_STORE = new Set(["KATA_HOME", "KATA_SERVER", "KATA_DSN"]);
+// Prefixes that start a program: the builtin is no program, so behind one of these `mcp__kata_<verb>` is not found.
+const PROGRAM_PREFIXES = new Set(["env", "/usr/bin/env", "nohup", "exec", "timeout"]);
 const SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
 
 // `executable` and `vars` (names without `$`) are the spellings of Kata besides a path ending in `kata`, which `basename` tells.
@@ -131,31 +133,37 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return { calls, lone: loneCommand(command) };
 	}
 
-	// omp's bash form of a Kata MCP tool: `mcp__kata_<verb> <ref> --flag v` or `-j '{...}'`/`@FILE`, as the command itself, with no prefix
-	// word or assignment (the builtin is no program, so `FOO=1 mcp__kata_claim` is no call of it). `words`: every word the command could
-	// name the issue by (operands, `--ref`, `ref` of `-j` JSON); empty behind `@FILE`, whose content is not read.
+	function builtinVerb(words: ShellWord[], index: number): McpVerb | undefined {
+		const name = words[index].value;
+		return /^mcp__/.test(name) && !words.slice(0, index).some(word => PROGRAM_PREFIXES.has(word.value)) ? mcpVerb(name) : undefined;
+	}
+
+	// omp's bash form of a Kata MCP tool: `mcp__kata_<verb> <ref> --flag v` or `-j '{...}'`/`@FILE`. omp runs the builtin wherever a command
+	// word stands, so assignments, `!`, `time`, `command` and reserved words (`if`, `for`, `{`, `(`) in front do not hide it; `env`, `nohup`, `exec` and `timeout` start a program, which does not find it. `words`: every
+	// word the command could name the issue by (operands, `--ref`, `ref` of `-j` JSON); empty behind `@FILE`, whose content is not read.
 	function mcpCommands(command: string): { verb: McpVerb; words: string[]; proven: boolean }[] {
 		const found: { verb: McpVerb; words: string[]; proven: boolean }[] = [];
 		for (const { words, context, proven } of provenSegments(command)) {
-			const verb = context.index === 0 && !context.assignments.length ? mcpVerb(words[0].value) : undefined;
-			if (!verb || !/^mcp__/.test(words[0].value)) continue;
-			const rest = words.slice(1), parsed = shellOptions(rest), named = [...parsed.args.filter(arg => !arg.startsWith("@")), parsed.value("--ref") ?? ""];
+			const verb = builtinVerb(words, context.index);
+			if (!verb) continue;
+			const rest = words.slice(context.index + 1), parsed = shellOptions(rest), named = [...parsed.args.filter(arg => !arg.startsWith("@")), parsed.value("--ref") ?? ""];
 			for (const word of rest) { try { const input = JSON.parse(word.value); if (typeof input?.ref === "string") named.push(input.ref); } catch { /* not JSON */ } }
-			found.push({ verb, words: named.filter(Boolean), proven });
+			// Only a verb that takes an issue names one: a create's title or `-j` JSON, or a next's operands, are no ref.
+			found.push({ verb, words: verb === "create" || verb === "next" ? [] : named.filter(Boolean), proven });
 		}
 		return found;
 	}
 
 	// A delegate's omp bash-form `mcp__kata_create` / `mcp__kata_comment` under its teammate: exactly one `--teammate` (the builtin takes the field
-	// as a flag). Claim and close take none, and the other verbs write nothing; a prefix word or assignment makes the command no call of the builtin.
+	// as a flag). Claim and close take none, and the other verbs write nothing. The builtin is found behind the prefixes `mcpCommands` names.
 	function mcpDelegate(command: string, teammate: string): string {
 		const edits: Edit[] = [];
 		for (const { words, context } of provenSegments(command)) {
-			const verb = context.index === 0 && !context.assignments.length ? mcpVerb(words[0].value) : undefined;
-			if (!/^mcp__/.test(words[0]?.value ?? "") || (verb !== "create" && verb !== "comment")) continue;
-			const pin = teammateEdits(command, shellOptions(words.slice(1)), teammate);
+			const word = words[context.index], verb = builtinVerb(words, context.index);
+			if (verb !== "create" && verb !== "comment") continue;
+			const pin = teammateEdits(command, shellOptions(words.slice(context.index + 1)), teammate);
 			edits.push(...pin.edits);
-			if (pin.flag) edits.push({ start: words[0].end, end: words[0].end, value: pin.flag });
+			if (pin.flag) edits.push({ start: word.end, end: word.end, value: pin.flag });
 		}
 		return splice(command, edits);
 	}

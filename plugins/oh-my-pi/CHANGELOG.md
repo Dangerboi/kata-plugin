@@ -16,9 +16,9 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - It covers the direct tools (`mcp__kata_claim`, `mcp__kata_close`, `mcp__kata_create`, `mcp__kata_show`, `mcp__kata_search`, `mcp__kata_list`, `mcp__kata_next`, `mcp__kata_comment`) and omp's bash form (`mcp__kata_claim <ref> --ttl-seconds 600`, `-j '{...}'`, `@FILE`).
   - A failed call (an error, or a nonzero exit code), a delegate's call and a tool whose result is not Kata's change nothing.
 - A delegate's `mcp__kata_create` and `mcp__kata_comment` carry its teammate: the direct tool's input gets `teammate` (overwriting another), and the bash form gets `--teammate <name>` once. `mcp__kata_claim` and `mcp__kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
-- A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work.
+- A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work. Thanks to @salmonumbrella ([#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
   - The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked.
-  - Kata's look-alike check used to be switched off for plan tasks (reported in [#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
+  - Kata's look-alike check used to be switched off for plan tasks.
 - Every plan task `todo` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work.
   - A task an earlier version made gets the label the next time the plugin creates it again. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.
   - The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks.
@@ -29,7 +29,6 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
-- A delegate's bash call is pinned from the session's folder. The `cwd` and `workdir` read of its input was dead: omp's bash input has neither.
 - The lead's next `todo` result says when a delegate that exited ran untracked and names the open plan item its task text most resembles. It is told once and only advises: nothing is bound to the item.
   - The line reads `Kata: subagent <name> ran untracked: its task text named no plan item or ticket. It looks like "<title>" (<ref>); name a plan item by its exact title or ref to track it.`
   - Without one clear best match (at least two shared title words, at least half the title, strictly more than any other item) it says to name an item by its exact title or ref.
@@ -98,7 +97,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - A drain stops retrying a parent's other tasks after the first refusal under that parent.
   - This covers task closes, held ticket closes and the automatic parent's close.
   - The `todo` result says the close is deferred under Kata's sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
-- A plan task of a later phase is blocked in Kata by the open plain tasks of the nearest earlier phase, written when the task is created from omp's list, so `kata ready` and `kata next` no longer list the second phase's tasks as ready beside the first's. Asked for in [#161](https://github.com/Dangerboi/kata-plugin/issues/161).
+- A plan task of a later phase is blocked in Kata by the open plain tasks of the nearest earlier phase, written when the task is created from omp's list, so `kata ready` and `kata next` no longer list the second phase's tasks as ready beside the first's. Thanks to @salmonumbrella ([#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
   - A one-phase list, a ticket item and a task added to the first phase get no links; removing a task frees its dependants even when Kata defers its close.
 
 #### Delegates
@@ -139,7 +138,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - A `task` subagent's `kata` call keeps the plan's `--workspace` and `--project` only when it targets the plan. Thanks to @salmonumbrella ([#169](https://github.com/Dangerboi/kata-plugin/issues/169)).
   - `kata init` and `kata doctor`, a call with `--daemon` or a `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` assignment, and a call run in a folder whose `.kata.toml` names another project are left as written, so a delegate's `kata init` in a scratch repository no longer binds the lead's workspace.
-  - A folder is told by the call's `cd` and `--workspace` (a leading `~` is the home folder) and, for a `bash` call, by its `cwd`.
+  - A folder is told by the call's `cd` and `--workspace` (a leading `~` is the home folder).
   - A call after a `kata init` in the same command and folder is left as written too.
   - A delegate bound to a ticket of another project keeps the pin in the lead's workspace.
   - `--teammate` is still added to every call.
