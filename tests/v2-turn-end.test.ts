@@ -220,18 +220,18 @@ test("/todo ref naming the auto parent revokes and persists automatic close auth
   expect((await show(parent)).issue.status).toBe("open");
 });
 
-test("Kata rejects incompatible parent evidence without dropping it from the union", async () => {
+test("a child's own-reason evidence is left out of the parent's done close, and the rest of the union is kept", async () => {
   const app = host(); await app.event("session_start"); const parent = await app.init(["Typed union task"]);
   const audit = await issue("No-change verification", { parent });
   await kata(["close", audit, "--audit-no-change", "--message", "Audited the current implementation and verified no additional changes were required.", "--reviewed", "README.md", "--evidence", "no-change-audit:Existing behavior already satisfies the specification", "--json"]);
   await app.done("Typed union task");
   await app.event("session_stop", { messages: [] });
-  // The audit runs in the background when the turn's bounded wait ends first: wait for its refusal to show.
-  await eventually(async () => (await show(parent)).labels.some((l: any) => l.label === "needs-review"), true);
-  expect(app.calls.some(a => a[0] === "close" && a[1] === parent && a.includes("no-change-audit:Existing behavior already satisfies the specification"))).toBe(true);
-  const view = await show(parent);
-  expect(view.issue.status).toBe("open");
-  expect(view.labels.some((l: any) => l.label === "needs-review")).toBe(true);
+  await eventually(async () => (await show(parent)).issue.status, "closed");
+  const close = app.calls.find(a => a[0] === "close" && a[1] === parent)!;
+  expect(close).toContain("--done");
+  expect(close.some((a: string) => a.startsWith("no-change-audit:"))).toBe(false);
+  expect(close).toContain("reviewed-paths:README.md");
+  expect((await show(parent)).labels.some((l: any) => l.label === "needs-review")).toBe(false);
 });
 
 // Docbank is not configurable in the isolated store, but Kata checks an attachment reference against the issue's own
