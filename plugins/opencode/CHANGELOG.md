@@ -36,6 +36,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
+- Plan tasks and the automatic plan parent take Kata's default priority (`[create].default_priority`) instead of none, so `kata next` ranks them with the user's other tickets. A `[create]` section Kata rejects now fails the create and `todowrite` reports Kata's message, where it used to pass unnoticed.
+  - Plan tasks made by an earlier version stay unprioritized; replaying them still finds the same issue.
 - A `todowrite` plan marks a task delegated to a subagent with its name (`— delegated to <name>`), a ticket item its subagent holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
 - The lead's system prompt no longer carries the plan section on a request whose history holds a completed `todowrite` result since the last compaction. The section changed with almost every plan change and broke the provider's prompt cache for the whole history after it; the model already holds the plan in its own call and the result. The section still comes on the first request after a compaction. A resumed session's history still holds its `todowrite` results, so a resume shows the plan with its next `todowrite` result. Thanks to @salmonumbrella ([#159](https://github.com/Dangerboi/kata-plugin/issues/159)).
   - A change made outside the lead's `todowrite` calls (a delegate closing its item, another tool, another session) reaches the model with its next `todowrite` result or after the next compaction.
