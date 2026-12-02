@@ -3,7 +3,7 @@ import fc from "fast-check";
 import { diffTodoList as diffList, listOf, type ListItem, type ListOp, type ListStatus } from "../core/list-diff";
 import { diffNativeList, nativeTargets, type NativeItem, type NativeStatus, type NativeStep } from "../core/native-mirror";
 import type { PlanItem } from "../core/plan-copies";
-import type { Task } from "../core/model";
+import { proofMessage, proofProblem, type Task } from "../core/model";
 
 const diffTodoList = (plan: PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[]) => diffList(plan, accepted, incoming, { tool: "todowrite" });
 
@@ -73,14 +73,28 @@ describe("diffTodoList", () => {
 		]);
 	});
 
-	test("completing an open item needs a 40+ character message and evidence", () => {
+	test("completing an open item needs evidence and a message; a short message passes the gate and is extended by the core", () => {
 		const plan: PlanItem[] = [{ content: "a", status: "in_progress" }];
 		expect(ops(plan, [{ content: "a", status: "completed", message: LONG, evidence: ["commit:abc"] }])).toEqual([
 			{ op: "done", task: "a", message: LONG, evidence: ["commit:abc"] },
 		]);
-		expect(refusal(plan, [{ content: "a", status: "completed", evidence: ["e"] }]).problems).toEqual(["\"a\" cannot be completed without a message of 40+ characters saying what changed and how it was verified"]);
-		expect(refusal(plan, [{ content: "a", status: "completed", message: `short   ${" ".repeat(60)}x`, evidence: ["e"] }]).problems[0]).toContain("without a message of 40+");
+		expect(ops(plan, [{ content: "a", status: "completed", message: "short", evidence: ["commit:abc"] }])).toEqual([
+			{ op: "done", task: "a", message: "short", evidence: ["commit:abc"] },
+		]);
+		expect(refusal(plan, [{ content: "a", status: "completed", evidence: ["e"] }]).problems).toEqual(["\"a\" cannot be completed without a message saying what changed and how it was verified"]);
+		expect(refusal(plan, [{ content: "a", status: "completed", message: `   ${" ".repeat(60)}`, evidence: ["e"] }]).problems[0]).toContain("without a message saying");
+		expect(refusal(plan, [{ content: "a", status: "completed", message: "short", evidence: [] }]).problems).toEqual(["\"a\" cannot be completed without evidence"]);
 		expect(refusal(plan, [{ content: "a", status: "completed", message: LONG, evidence: [] }]).problems).toEqual(["\"a\" cannot be completed without evidence"]);
+	});
+
+	test("a refusal for missing evidence carries what the seen callback names for the item; a message alone does not", () => {
+		const plan: PlanItem[] = [{ content: "a", status: "in_progress" }];
+		const line = "Kata: seen since this task started: test:bun test (exit 0). Pass one as evidence if it proves the work.";
+		const seen = (item: ListItem) => (item.content === "a" ? line : undefined);
+		const problems = (incoming: ListItem[]) => { const r = diffList(plan, none, incoming, { tool: "todowrite" }, seen); if ("ops" in r) throw new Error("expected refusal"); return r.problems; };
+		expect(problems([{ content: "a", status: "completed", message: LONG, evidence: [] }])).toEqual([`"a" cannot be completed without evidence\n  ${line}`]);
+		expect(problems([{ content: "a", status: "completed", message: " ", evidence: [] }])).toEqual([`"a" cannot be completed without a message (saying what changed and how it was verified) and evidence\n  ${line}`]);
+		expect(problems([{ content: "a", status: "completed", evidence: ["e"] }])).toEqual(["\"a\" cannot be completed without a message saying what changed and how it was verified"]);
 	});
 
 	test("cancelling an open item needs a reason and becomes drop", () => {
@@ -442,5 +456,57 @@ describe("nativeTargets", () => {
 
 	test("an array is split per entry", () => {
 		expect(nativeTargets(known, ["x", "Fix parser;Write tests"])).toEqual(["x", "Fix parser", "Write tests"]);
+	});
+});
+
+describe("proofMessage and proofProblem", () => {
+	const wrapped = (change: { message?: string; evidence?: string[] }, tail: string) => proofProblem(change, tail);
+
+	test("a message of 40 characters or more is recorded as written; a shorter one gains its evidence in order, whitespace collapsed", () => {
+		expect(proofMessage({ message: LONG, evidence: ["commit:abc"] })).toBe(LONG);
+		expect(proofMessage({ message: "Fixed   link", evidence: ["commit:abc", "test:bun\ttest\nall", "  "] })).toBe("Fixed link; verified by commit:abc, test:bun test all");
+	});
+
+	test("with the task wrapper the message as sent must reach 40 characters, and the evidence is never required to be the long part", () => {
+		expect(wrapped({ message: "ok", evidence: ["e:1"] }, "(task: x; a#1)")).toContain("reaches 40 characters");
+		expect(wrapped({ message: "ok", evidence: ["commit:abc"] }, "(task: Update README link; kata#abcd)")).toBeUndefined();
+		expect(wrapped({ message: "ok", evidence: [] }, "(task: Update README link; kata#abcd)")).toBe("evidence");
+		expect(wrapped({ message: "  ", evidence: ["commit:abc"] }, "(task: Update README link; kata#abcd)")).toContain("a message saying");
+		expect(wrapped({ message: undefined, evidence: [] }, "(task: Update README link; kata#abcd)")).toContain("and evidence");
+	});
+
+	test("characters count as UTF-16 units, never more loosely than Kata's bytes", () => {
+		const emoji = "😀".repeat(9);
+		expect(emoji.length).toBe(18);
+		expect(wrapped({ message: emoji, evidence: ["e"] }, "(t)")).toBeDefined();
+	});
+});
+
+describe("a blocker with a pr: evidence", () => {
+	const PR = "pr:https://github.com/o/r/pull/9";
+	test("carries the evidence on the block op, for a started item, a pending one and a new one", () => {
+		const plan: PlanItem[] = [{ content: "a", status: "in_progress" }, { content: "b", status: "pending" }];
+		expect(ops(plan, [{ content: "a", status: "in_progress", blocker: "review", evidence: [PR, " "] }, { content: "b", status: "pending", blocker: "review", evidence: [PR] }, { content: "n", status: "in_progress", blocker: "review", evidence: [PR] }]))
+			.toEqual([{ op: "append", items: ["n"] }, { op: "block", task: "a", reason: "review", evidence: [PR] }, { op: "block", task: "b", reason: "review", evidence: [PR] }, { op: "block", task: "n", reason: "review", evidence: [PR] }]);
+	});
+	test("a blocker without evidence is the block it was", () => {
+		expect(ops([{ content: "a", status: "in_progress" }], [{ content: "a", status: "in_progress", blocker: "w", evidence: [] }])).toEqual([{ op: "block", task: "a", reason: "w" }]);
+	});
+	test("evidence on an item with no blocker is ignored", () => {
+		expect(ops([{ content: "a", status: "in_progress" }], [{ content: "a", status: "in_progress", evidence: [PR] }])).toEqual([]);
+	});
+	test("a blocked item sent back every turn with the same evidence gives no op", () => {
+		const plan: PlanItem[] = [{ content: "a", status: "blocked", blocker: "Waiting on review of https://github.com/o/r/pull/9: review", pr: "https://github.com/o/r/pull/9" }];
+		expect(ops(plan, [{ content: "a", status: "in_progress", blocker: "Waiting on review of https://github.com/o/r/pull/9: review", evidence: [PR] }])).toEqual([]);
+	});
+	test("a blocked item sent with a PR it is not parked on is blocked again with it, and one parked on another PR moves to the new one", () => {
+		const blocker = "review";
+		expect(ops([{ content: "a", status: "blocked", blocker: "waiting" }], [{ content: "a", status: "in_progress", blocker, evidence: [PR] }])).toEqual([{ op: "block", task: "a", reason: blocker, evidence: [PR] }]);
+		expect(ops([{ content: "a", status: "blocked", blocker, pr: "https://github.com/o/r/pull/3" }], [{ content: "a", status: "in_progress", blocker, evidence: [PR] }])).toEqual([{ op: "block", task: "a", reason: blocker, evidence: [PR] }]);
+		expect(ops([{ content: "a", status: "blocked", blocker: "waiting" }], [{ content: "a", status: "in_progress", blocker: "waiting" }])).toEqual([]);
+	});
+	test("a blocked item sent with the PR it is parked on, written with a space after pr:, gives no op", () => {
+		const blocker = "review";
+		expect(ops([{ content: "a", status: "blocked", blocker, pr: PR.slice(3) }], [{ content: "a", status: "in_progress", blocker, evidence: [`pr: ${PR.slice(3)}`] }])).toEqual([]);
 	});
 });

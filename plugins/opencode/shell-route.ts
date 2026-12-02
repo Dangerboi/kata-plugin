@@ -1,3 +1,4 @@
+import { mcpCarriesTeammate, mcpDelegateInput, mcpVerb } from "./mcp";
 import { nodePlatform } from "./node-host";
 import { delegateWhere } from "./kata-toml";
 import { NAMESPACE } from "./settings";
@@ -11,6 +12,14 @@ import { CallRefused, type Seam } from "./seam";
 // runs its own Kata calls. Registered after the write guard (kata.ts), which sees the command as the agent wrote it.
 export function install(seam: Seam): void {
 	seam.after(async event => {
+		if (mcpVerb(event.tool)) {
+			// Kata's MCP tool, direct or nested in Code Mode: its result's `output` is the structured content; a failed call has an `error` and no result.
+			const role = await seam.roleOf(event.sessionID);
+			if (role.kind !== "lead") return;
+			const result = typeof event.result === "string" ? undefined : event.result;
+			await role.lead.core.tools.learn(role.lead.contextOf(event.sessionID), { toolName: event.tool, input: event.input, content: typeof event.result === "string" ? event.result : result?.content, structuredContent: result?.output, isError: event.status === "error" || !!event.error });
+			return;
+		}
 		if (event.tool !== "shell") return;
 		const role = await seam.roleOf(event.sessionID);
 		if (role.kind !== "lead") return;
@@ -20,10 +29,21 @@ export function install(seam: Seam): void {
 		const meta = result?.metadata;
 		const stopped = !!meta && (meta.signal != null || !!meta.killed || !!meta.timeout);
 		const failed = stopped || (typeof exitCode === "number" && exitCode !== 0);
-		await role.lead.core.tools.learn(role.lead.contextOf(event.sessionID), { toolName: event.tool, input: event.input, content: typeof event.result === "string" ? event.result : event.result?.content, isError: failed });
+		await role.lead.core.tools.learn(role.lead.contextOf(event.sessionID), { toolName: event.tool, input: event.input, content: typeof event.result === "string" ? event.result : event.result?.content, isError: failed, details: { exitCode: typeof exitCode === "number" ? exitCode : null } });
 	});
 
 	seam.before(async event => {
+		// A child's Kata MCP create or comment, direct or nested in Code Mode, carries its teammate; the input is replaced, as for `shell`.
+		// The lead's carries the `teammate` setting when it sets one and the call names none: Kata's MCP server takes the teammate of a call
+		// that names none from its own environment, which may not hold the setting.
+		if (mcpCarriesTeammate(event.tool, event.input)) {
+			const role = await seam.roleOf(event.sessionID);
+			const lead = seam.settings.kataEnv.KATA_TEAMMATE;
+			const input = role.kind === "delegate" ? mcpDelegateInput(event.tool, event.input, role.teammate)
+				: role.kind === "lead" && lead && !event.input.teammate ? { ...event.input, teammate: lead } : undefined;
+			if (input) event.input = input;
+			return;
+		}
 		if (event.tool !== "shell" || typeof event.input?.command !== "string") return;
 		const role = await seam.roleOf(event.sessionID);
 		// A session that cannot be read runs the command as written: a failed lookup never refuses a call.

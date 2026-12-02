@@ -55,6 +55,17 @@ export const LIMITS = {
 	agentHookMs: 3000,
 	// The per-turn inbox read's default interval (KATA_INBOX_POLL_SECONDS overrides it).
 	inboxPollMs: 15_000,
+	// How many told lead-notice keys a session snapshot keeps; the oldest is dropped first.
+	toldNoticeKeys: 200,
+	// How many reply notices of one inbox read get their target looked up (one `kata show` each, once per notice); the rest keep the plain text.
+	replyLookups: 8,
+	// How many replies to a delegate's comments one read of the event stream looks up (one `kata show` each, once per comment); the rest wait for the next read.
+	verdictLookups: 8,
+	// How many events one `kata events` read of the verdict reader returns, and how often a failing lookup of one reply is tried before the reply is let go.
+	verdictPage: 500,
+	verdictAttempts: 3,
+	// How many times in a row a verdict read that failed or stopped short is read again by its own timer (one poll interval apart) without moving the cursor, before it waits for the next prompt or tool result.
+	verdictRetries: 3,
 	// Stop reminders a turn end may add before the model has made progress.
 	maxReminders: 3,
 	// What a Kata call is given when its caller names no budget, the version probe, and `projects create`.
@@ -75,6 +86,19 @@ export const LIMITS = {
 	ticketStaleMs: 30_000,
 	ticketRetryMs: 5000,
 	ticketListMs: 5000,
+	// How long an `agentsview session label` run may take before it is killed: it runs in the background, so this bounds only the
+	// process (a daemon that is still starting makes it wait up to 30 s).
+	agentsviewLabelMs: 5000,
+	// A session start's check of the PRs its parked tasks wait on: the whole check, each `gh pr view`, and how many different PRs one start asks about. It runs in the background and never holds the prompt.
+	parkedPrSweepMs: 60_000,
+	parkedPrViewMs: 10_000,
+	parkedPrMax: 10,
+	// What the lead's shell record keeps (see seen.ts): the newest runs, how many tests and commits a refusal names, and the longest test command it lists (a longer one is skipped, never cut).
+	seenItemsMax: 100,
+	seenShown: 3,
+	seenTextMax: 160,
+	// How many lists' outcomes the lead's todo results keep per session (applied-lists.ts): enough that a result still finds the pass that covered its list.
+	appliedListsKept: 16,
 	// A delegate's claim that is given back is re-timed to what is left of its deadline, between these two bounds, in seconds.
 	retimeMinS: 60,
 	retimeMaxS: 24 * 60 * 60,

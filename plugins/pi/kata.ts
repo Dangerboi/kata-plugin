@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createKataCore, entryName, PROMPT_TAGS, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
+import { mcpCarriesTeammate } from "./mcp";
 import { delegateWhere } from "./kata-toml";
 import { DESCRIPTION } from "./wording";
 import type { ChildParent } from "./pi-child";
@@ -171,9 +172,12 @@ export default async function piKata(pi: ExtensionAPI) {
 	pi.registerCommand("todo", {
 		description: "View or update the Kata plan: start, done, drop, rm, append, block, unblock",
 		async handler(args, ctx) {
-			const text = await core.todo.command(ctx, args);
-			// Custom messages remain observable in print/JSON as well as the TUI.
+			const { text, changed } = await core.todo.command(ctx, args);
+			// A custom message reaches the model, so a view answers the person through notify, as /kata does. A change the person made is
+			// what the model should hear of, and the plan section that message carried counts as delivered.
+			if (!changed) { ctx.ui.notify(text, "info"); return; }
 			pi.sendMessage({ customType: "kata.todo.command", content: text, display: true }, { triggerTurn: false });
+			if (role.kind !== "child") held = core.todo.section();
 		},
 	});
 	// /kata answers the person through notify: sendMessage would hand the text to the model as a user message.
@@ -197,6 +201,15 @@ export default async function piKata(pi: ExtensionAPI) {
 		if (childParent() && current) void core.delegates.used(current.id, NO_JOB);
 		const refused = await core.tools.refGuard(ctx, { tool: event.toolName, input: event.input });
 		if (refused) return { block: true, reason: refused };
+		// The name and input decide first; only a candidate asks pi for the tool list. A listed tool's own input schema tells Kata's server from a
+		// look-alike; a tool pi does not list, or a pi without `getAllTools`, gives none, and the name and input decide.
+		const candidate = childParent() && mcpCarriesTeammate(event.toolName, event.input);
+		const listed = candidate && typeof pi.getAllTools === "function" ? pi.getAllTools().find(tool => tool.name === event.toolName) : undefined;
+		const schema = listed ? (listed.parameters ?? null) : undefined;
+		if (candidate && mcpCarriesTeammate(event.toolName, event.input, schema)) {
+			if (!current) return { block: true, reason: "Kata child binding is unavailable; retry after parent startup." };
+			(event.input as Record<string, unknown>).teammate = current.teammate;
+		}
 		const bash = event.toolName === "bash" && typeof event.input.command === "string";
 		const next = await core.tools.call(ctx, { startsChild: role.kind !== "child" && bash && launchesPi(event.input.command as string) });
 		follow(next, ctx);

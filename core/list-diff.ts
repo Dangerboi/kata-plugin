@@ -11,7 +11,7 @@ export type ListOp =
 	| { op: "start"; task: string }
 	| { op: "done"; task: string; message: string; evidence: string[] }
 	| { op: "drop"; task: string; message: string; evidence?: string[] }
-	| { op: "block"; task: string; reason: string }
+	| { op: "block"; task: string; reason: string; evidence?: string[] }
 	| { op: "unblock"; task: string };
 type ListView = { content: string; status: ListStatus; blocker?: string };
 
@@ -22,12 +22,15 @@ export function listOf(plan: readonly PlanItem[]): ListView[] {
 }
 export const planTail = (plan: readonly PlanItem[]) => `The current Kata plan is below. Send it again with your changes applied on top:\n${JSON.stringify({ todos: listOf(plan) })}`;
 
-const proofMissing = (item: ListItem): string | undefined => {
+// `cited`: the `Kata:` line naming what the shell ran that the item could cite; it goes under a refusal for missing evidence, never for a message alone.
+const proofMissing = (item: ListItem, cited?: (item: ListItem) => string | undefined): string | undefined => {
 	const problem = proofProblem(item);
-	if (problem) return `"${item.content}" cannot be completed without ${problem}`;
+	if (!problem) return;
+	const line = item.evidence?.some(e => e.trim()) ? undefined : cited?.(item);
+	return `"${item.content}" cannot be completed without ${problem}${line ? `\n  ${line}` : ""}`;
 };
 
-export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[], wording: Pick<ToolWording, "tool">): { ops: ListOp[] } | { refusal: string; problems: string[] } {
+export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[], wording: Pick<ToolWording, "tool">, cited?: (item: ListItem) => string | undefined): { ops: ListOp[] } | { refusal: string; problems: string[] } {
 	const problems: string[] = [];
 	const known = groupsOf(plan);
 	const seen = new Set<string>();
@@ -45,7 +48,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		return [...new Set(copies.map(c => all.length > 1 && c.ref ? c.ref : c.content))];
 	};
 	const finish = (item: ListItem, copies: readonly PlanItem[], all: readonly PlanItem[]) => {
-		const missing = proofMissing(item);
+		const missing = proofMissing(item, cited);
 		if (missing) problems.push(missing);
 		else for (const task of names(item, copies, all)) closes.push({ op: "done", task, message: item.message!, evidence: item.evidence!.filter(e => e.trim()) });
 	};
@@ -59,6 +62,9 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		if (seen.has(item.content)) { problems.push(`"${item.content}" appears more than once`); continue; }
 		seen.add(item.content);
 		const blocker = item.blocker?.trim() ? item.blocker : undefined;
+		// The evidence a blocked item carries (a `pr:<url>` parks it on that PR); the core reads only that kind of it.
+		const cited = item.evidence?.filter(e => e.trim());
+		const parked = cited?.length ? { evidence: cited } : {};
 		const all = known.get(item.content);
 
 		if (!all) {
@@ -66,7 +72,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 			appended.push(item.content);
 			const fresh = [{ content: item.content, status: "pending" as Status }];
 			if (item.status === "completed") finish(item, fresh, fresh);
-			else if (blocker) blocks.push({ op: "block", task: item.content, reason: blocker });
+			else if (blocker) blocks.push({ op: "block", task: item.content, reason: blocker, ...parked });
 			else if (item.status === "in_progress") starts.push({ op: "start", task: item.content });
 			continue;
 		}
@@ -92,10 +98,13 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 				if (!blocker) {
 					for (const task of names(item, ofStatus("blocked"), all)) unblocks.push({ op: "unblock", task });
 					for (const task of names(item, ofStatus("blocked", "pending"), all)) starts.push({ op: "start", task });
+				// A blocked item sent with a PR it is not parked on yet is parked on it now; the same blocker alone changes nothing.
+				} else if (cited?.some(e => e.trim().startsWith("pr:")) && !cited.some(e => e.trim().startsWith("pr:") && e.trim().slice("pr:".length).trim() === current.pr)) {
+					for (const task of names(item, ofStatus("blocked"), all)) blocks.push({ op: "block", task, reason: blocker, ...parked });
 				}
 			} else if (!blocker) for (const task of names(item, ofStatus("blocked"), all)) unblocks.push({ op: "unblock", task });
 		} else if (blocker) {
-			for (const task of names(item, ofStatus("pending", "in_progress"), all)) blocks.push({ op: "block", task, reason: blocker });
+			for (const task of names(item, ofStatus("pending", "in_progress"), all)) blocks.push({ op: "block", task, reason: blocker, ...parked });
 		} else if (current.status === "pending") {
 			if (item.status === "in_progress") for (const task of names(item, copies, all)) starts.push({ op: "start", task });
 		} else if (item.status === "pending") {

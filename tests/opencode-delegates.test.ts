@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { assignmentOf, EVIDENCE as evidence, eventually, MESSAGE as message, until } from "./kata-fixture";
 import { userMessage, type FakeSession, type OpenCodeInstance } from "./opencode-host";
 import { openCodeKata, qref, statusOf, todos, write } from "./opencode-fixture";
@@ -7,7 +9,7 @@ import { SUBAGENT_PREFIX } from "../plugins/opencode/subagents";
 
 const {
 	show, startLead, restart, parentOf, ticketRef, itemsOf, labelsOf, commentsOf, closeAs, savedOf, forgotten,
-	kataCalls, holdCalls, releaseCalls, kataDown,
+	kata, kataCalls, holdCalls, releaseCalls, kataDown,
 } = openCodeKata("opencode-delegates");
 
 async function item(id: string, title: string): Promise<any> {
@@ -86,6 +88,7 @@ test("a foreground spawn is bound to its plan item before the child's first mode
 	expect(seen.system).toContain("You are subagent Parser work.");
 	expect(seen.meta["opencode.subagent_id"]).toBe(child.id);
 	expect(seen.meta["opencode.session_id"]).toBe(id);
+	expect(seen.meta["opencode.delegate_session_id"]).toBe(`opencode:${child.id}`);
 	expect(seen.meta.teammate).toBe(assignmentOf(seen.system).teammate);
 	expect(seen.meta["todo.status"]).toBe("in_progress");
 	const closed = await item(id, "Implement parser module");
@@ -121,6 +124,103 @@ test("a background spawn binds at the child's first context hook, and its last a
 	const comments = (await commentsOf(assignmentOf(system).ref)).join("\n");
 	expect(comments).toContain("Half done: the parser module compiles");
 	expect(comments).toContain("completed without closing its Kata issue");
+});
+
+test("the lead's next todowrite result names the finding of a subagent that settled: its ref and the handle of the comment holding its report", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	const { child } = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	let system = "";
+	await finish(host, child, async (_child, text) => {
+		system = text;
+		await useTool(host, child);
+		return "Half done: the parser module compiles.";
+	});
+	const ref = assignmentOf(system).ref;
+	const report = ((await show(ref)).comments as any[]).find(c => c.body.startsWith("Report from subagent"));
+	const next = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "in_progress"]));
+	const lines = next.text.split("\n").filter((line: string) => line.includes("its finding is"));
+	expect(lines).toEqual([expect.stringMatching(new RegExp(`^Kata: .+ finished ${ref}; its finding is ${ref}:${report.handle.replace("c:", "")}$`))]);
+	const again = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	expect(again.text).not.toContain("its finding is");
+});
+
+test("a todowrite that changes nothing, which is a view, shows a settled subagent's finding once and the next call does not repeat it", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	const { child } = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	let system = "";
+	await finish(host, child, async (_child, text) => {
+		system = text;
+		await useTool(host, child);
+		return "Half done: the parser module compiles.";
+	});
+	const ref = assignmentOf(system).ref;
+	const same = todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]);
+	const lines = (text: string) => text.split("\n").filter((line: string) => line.includes("its finding is"));
+	expect(lines((await write(host, id, same)).text)).toEqual([expect.stringMatching(new RegExp(`^Kata: .+ finished ${ref}; its finding is ${ref}:`))]);
+	expect(lines((await write(host, id, same)).text)).toEqual([]);
+	expect(lines((await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "in_progress"]))).text)).toEqual([]);
+});
+
+test("a finding owed when the server restarted is shown by the lead's next todowrite, not used up by the restart's own read", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	const { child } = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	let system = "";
+	await finish(host, child, async (_child, text) => {
+		system = text;
+		await useTool(host, child);
+		return "Half done: the parser module compiles.";
+	});
+	const ref = assignmentOf(system).ref;
+	const restarted = await restart(host);
+	const same = todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]);
+	const lines = (await write(restarted, id, same)).text.split("\n").filter((line: string) => line.includes("its finding is"));
+	expect(lines).toEqual([expect.stringMatching(new RegExp(`^Kata: .+ finished ${ref}; its finding is ${ref}:`))]);
+});
+
+test("a refute of a subagent's finding reaches the lead's next todowrite result from Kata's events, though the verifier closed its issue", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	const { child } = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	let system = "";
+	await finish(host, child, async (_child, text) => {
+		system = text;
+		await useTool(host, child);
+		return "Half done: the parser module compiles.";
+	});
+	const ref = assignmentOf(system).ref;
+	const report = ((await show(ref)).comments as any[]).find(c => c.body.startsWith("Report from subagent"));
+	const verifier = `${ref.split("#")[0]}#${(await kata(["create", "Verify the parser", "--force-new", "--json"])).issue.short_id}`;
+	await kata(["comment", verifier, "--refute", `${ref.split("#")[1]}:${report.handle.replace("c:", "")}`, "-m", "The parser fails on empty input and on a lone byte order mark.", "--teammate", "verifier-1", "--json"]);
+	await kata(["close", verifier, "--done", "--message", message, "--evidence", evidence[0], "--json"]);
+	const next = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "in_progress"]));
+	expect(next.text).toContain(`comment c:${report.handle.replace("c:", "")} on ${ref}`);
+	expect(next.text).toContain("refuted ");
+	expect(next.text).toContain("The parser fails on empty input and on a lone byte order mark.");
+	const again = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	expect(again.text).not.toContain("The parser fails on empty input and on a lone byte order mark.");
+});
+
+test("a child whose prompt names a comment handle is told to answer it with a typed reply", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "in_progress"], ["Document the parser output", "pending"]));
+	let system = "";
+	const { result } = await spawn(host, id, { prompt: "Implement parser module and confirm c:52q392 if it holds.", description: "Parser work" }, async (_child, text) => { system = text; await closeAs(text); return "Done."; });
+	expect(result.status, result.text).toBe("completed");
+	expect(system).toContain("--confirm|--refute <handle> --body-stdin");
+});
+
+test("the lead's next todowrite result says a subagent whose prompt named nothing ran untracked and which item it resembles, once", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	const { child } = await spawn(host, id, { prompt: "Please implement the parsing module carefully.", background: true });
+	await finish(host, child, async () => "The parsing module reads fine.");
+	const next = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "in_progress"]));
+	expect(next.text.split("\n").filter((line: string) => line.includes("ran untracked"))).toEqual([expect.stringMatching(/^Kata: subagent .+ ran untracked: its task text named no plan item or ticket\. It looks like "Implement parser module" \(\S+#\w+\); name a plan item by its exact title or ref to track it\.$/)]);
+	const again = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	expect(again.text).not.toContain("ran untracked");
 });
 
 test("two parallel spawns work distinct items", async () => {
@@ -330,6 +430,27 @@ test("a bound delegate plans under its own issue through its own core; an untrac
 	expect((await itemsOf(id)).map(c => c.title)).toEqual(["Implement parser module"]);
 });
 
+test("a bound delegate's own plan tasks carry the plan label and raise no look-alike line, for the delegate or the lead", async () => {
+	await kata(["create", "Tune the delegate cache", "--force-new", "--json"]);
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const texts: string[] = [];
+	await spawn(host, id, { prompt: "Implement parser module step by step." }, async (child, system) => {
+		const written = await write(host, child.id, todos(["Tune the delegate cache", "pending"]));
+		expect(written.status, written.text).toBe("completed");
+		texts.push(written.text);
+		const kids = (await show(assignmentOf(system).ref)).children as any[];
+		expect(kids.map(c => c.title)).toEqual(["Tune the delegate cache"]);
+		expect(((await show(qref(kids[0]))).labels ?? []).map((l: any) => l.label)).toContain("kata-plan");
+		const done = await write(host, child.id, todos({ content: "Tune the delegate cache", status: "completed", message, evidence }));
+		expect(done.status, done.text).toBe("completed");
+		await closeAs(system);
+		return "Done.";
+	});
+	texts.push((await write(host, id, todos(["Implement parser module", "completed"]))).text);
+	expect(texts.join("\n")).not.toContain("looks like open issue");
+});
+
 test("an untracked subagent's run is recorded as a report comment on the plan parent, and a follow-up after a restart reports there too", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"]));
@@ -369,7 +490,8 @@ test("a delegate's todowrite while another delegate exits hands the other's issu
 	await exit;
 	await turnEnd(host, id);
 	expect(planned.status, planned.text).toBe("completed");
-	expect(notifiesAbout(a.ref)).toHaveLength(1);
+	// The exit note replies to the delegate's report, and the slot Kata fills for the delegate is cleared; only the hand-back's notify counts.
+	expect(notifiesAbout(a.ref).filter(call => !call.includes("--clear"))).toHaveLength(1);
 	const bTeammate = assignmentOf(b.system).teammate;
 	expect(kataCalls().filter(call => call.includes(bTeammate) && call.includes(a.ref.split("#")[1]))).toEqual([]);
 	const handed = (await show(a.ref)).issue;
@@ -521,6 +643,8 @@ test("a todowrite that sends an item in progress while its ticket's delegate hol
 	const again = await write(host, id, list);
 	expect(again.status, again.text).not.toBe("error");
 	expect(again.text).toContain("send the item pending, then in_progress".replace("send", "Send"));
+	// The resent list ran no core op, so it is a view: the hand-back's finding is told now.
+	expect(again.text.split("\n").filter((line: string) => line.includes("its finding is"))).toEqual([expect.stringMatching(new RegExp(`^Kata: .+ finished ${ticket}; its finding is ${ticket}:`))]);
 	expect(statusOf((await show(ticket)).issue)).toBe("pending");
 	expect((await show(ticket)).issue.metadata["work.attention"]).toBe("needs-human");
 	expect((await write(host, id, todos([`${ticket}: make the change`, "pending"]))).status).not.toBe("error");
@@ -743,4 +867,96 @@ test("one session's events do not wait for another session whose handler is stil
 	expect((await show(parent)).issue.status).toBe("closed");
 	releaseCalls();
 	await Promise.all([exit, deleted]);
+});
+
+test("AgentsView labels: an OpenCode lead carries its plan parent and a child its plan item as opencode:<id>, the child's from its first tool use", async () => {
+	// A real `agentsview` stand-in on PATH: the adapter spawns it as OpenCode's exec would.
+	const bin = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "agentsview-"));
+	const log = path.join(bin, "calls.log");
+	writeFileSync(path.join(bin, "agentsview"), `#!/bin/bash\necho "$@" >> "${log}"\n`);
+	chmodSync(path.join(bin, "agentsview"), 0o755);
+	const saved = process.env.PATH;
+	process.env.PATH = `${bin}${path.delimiter}${saved}`;
+	process.env.KATA_AGENTSVIEW_LABELS = "on";
+	try {
+		const { host, id } = await startLead();
+		await write(host, id, todos(["Implement parser module", "in_progress"], ["Document the parser output", "pending"]));
+		const read = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+		const parent = qref(await parentOf(id));
+		await eventually(async () => read(), [`session label opencode:${id} kata=${parent}`]);
+		const seen: { ref?: string } = {};
+		const { child } = await spawn(host, id, { prompt: "Please implement parser module, then verify it.", description: "Parser work" }, async (_child, system) => {
+			seen.ref = assignmentOf(system).ref;
+			await useTool(host, _child);
+			return "Done.";
+		});
+		await eventually(async () => read().slice(1), [`session label opencode:${child.id} kata=${seen.ref}`]);
+	} finally { process.env.PATH = saved; }
+});
+
+test("AgentsView labels: OpenCode runs the label with the Kata settings in its environment, from a stand-in the test put on PATH", async () => {
+	const bin = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "agentsview-env-"));
+	const log = path.join(bin, "calls.log");
+	writeFileSync(path.join(bin, "agentsview"), `#!/bin/bash\necho "author=$KATA_AUTHOR args=$*" >> "${log}"\n`);
+	chmodSync(path.join(bin, "agentsview"), 0o755);
+	const saved = process.env.PATH;
+	process.env.PATH = `${bin}${path.delimiter}${saved}`;
+	process.env.KATA_AGENTSVIEW_LABELS = "on";
+	try {
+		const { host, id } = await startLead({ author: "pi-builder" });
+		await write(host, id, todos(["Implement parser module", "in_progress"]));
+		const parent = qref(await parentOf(id));
+		await eventually(async () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []), [`author=pi-builder args=session label opencode:${id} kata=${parent}`]);
+	} finally { process.env.PATH = saved; }
+});
+
+test("a delegate's Kata MCP create and comment run under its teammate, direct or nested in Code Mode; claim, close and the lead's calls run as written, and an untracked child gets its derived teammate", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "in_progress"], ["Document the parser output", "pending"]));
+	const ran = async (sessionID: string, tool: string, input: object) => { let seen: any; await host.callTool(sessionID, tool, input, { execute: given => { seen = given; return "ok"; } }); return seen; };
+	const create = { title: "Found a bug", idempotency_key: "k1" };
+	expect(await ran(id, "kata_kata_create", create)).toEqual(create);
+	await spawn(host, id, { prompt: "Please implement parser module.", description: "Parser work" }, async (child, system) => {
+		const { ref, teammate } = assignmentOf(system);
+		expect(await ran(child.id, "kata_kata_create", { ...create, teammate: "somebody-else", project: "omptest" })).toEqual({ ...create, teammate, project: "omptest" });
+		const comment = { ref, body: "progress", idempotency_key: "k2", reply_to: "c:1", kind: "note" };
+		expect(await ran(child.id, "tracker_kata_comment", comment)).toEqual({ ...comment, teammate });
+		expect(await ran(child.id, "kata_kata_claim", { ref, idempotency_key: "k3" })).toEqual({ ref, idempotency_key: "k3" });
+		expect(await ran(child.id, "kata_kata_close", { ref, ...create })).toEqual({ ref, ...create });
+		await closeAs(system);
+		return "done";
+	});
+	// A child the lead does not track gets the teammate derived for it, as its shell commands do.
+	const untracked = host.createSession({ parentID: id });
+	expect((await ran(untracked.id, "kata_kata_create", create)).teammate).toMatch(/^[a-z0-9._-]+$/);
+});
+
+test("the lead's Kata MCP create and comment carry the teammate setting when the call names none; other tools and a named teammate run as written", async () => {
+	const { host, id } = await startLead({ teammate: "lead-mate" });
+	const ran = async (tool: string, input: object) => { let seen: any; await host.callTool(id, tool, input, { execute: given => { seen = given; return "ok"; } }); return seen; };
+	const create = { title: "Found a bug", idempotency_key: "k1" };
+	const comment = { ref: "ab12", body: "reply", idempotency_key: "k2", reply_to: "c:1" };
+	expect(await ran("kata_kata_create", create)).toEqual({ ...create, teammate: "lead-mate" });
+	expect(await ran("tracker_kata_comment", comment)).toEqual({ ...comment, teammate: "lead-mate" });
+	expect(await ran("kata_kata_create", { ...create, teammate: "other" })).toEqual({ ...create, teammate: "other" });
+	expect(await ran("kata_kata_claim", { ref: "ab12", idempotency_key: "k3" })).toEqual({ ref: "ab12", idempotency_key: "k3" });
+	expect(await ran("x_kata_create", { name: "widget" })).toEqual({ name: "widget" });
+});
+
+test("a subagent's own list refused for evidence carries no suggestion: its shell runs are nobody's record", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "in_progress"], ["Document the parser output", "pending"]));
+	const outcome: any = {};
+	const { result } = await spawn(host, id, { prompt: "Please implement parser module, then verify it." }, async (child, system) => {
+		await host.callTool(child.id, "shell", { command: "bun test" }, { execute: () => ({ output: { exitCode: 0 }, content: [{ type: "text", text: "ok" }] }) });
+		await write(host, child.id, todos(["Own step", "in_progress"]));
+		outcome.refused = await write(host, child.id, todos({ content: "Own step", status: "completed", message, evidence: [] }));
+		await write(host, child.id, todos({ content: "Own step", status: "completed", message, evidence }));
+		await closeAs(system);
+		return "Done.";
+	});
+	expect(result.status, result.text).toBe("completed");
+	expect(outcome.refused.status).toBe("error");
+	expect(outcome.refused.text).toContain('"Own step" cannot be completed without evidence');
+	expect(outcome.refused.text).not.toContain("seen since");
 });

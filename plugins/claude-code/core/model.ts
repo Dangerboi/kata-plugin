@@ -13,21 +13,33 @@ export const NO_PROOF_REASONS: ReadonlySet<string> = new Set(["wontfix", "duplic
 export const closedTaskStatus = (closedReason?: string): "completed" | "abandoned" => NO_PROOF_REASONS.has(closedReason ?? "") ? "abandoned" : "completed";
 // `released`: started in Kata but marked by no session (its session released it).
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession).
-export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; revision?: number; proof?: { message?: string; evidence?: string[] } };
+export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string };
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
-export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean };
+// `linked`: the Docbank selector each `attachment:<id>` in `evidence` came from (a `docbank:` value the plugin linked before the close), kept so the record can show both.
+export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean; linked?: Record<string, string>; pr?: string };
 // What Kata's close as done needs: evidence, and a message of PROOF_MIN characters (whitespace runs count as one).
+// A short message is not refused for its length alone: the plugin appends the evidence (proofMessage), and the length is checked on what Kata receives.
 export const PROOF_MIN = 40;
 // What Kata's close as wontfix needs: a message of WONTFIX_MIN characters.
 export const WONTFIX_MIN = 60;
+const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
+// The agent's message as recorded: as written from PROOF_MIN characters, else its words followed by the evidence it cites.
+export function proofMessage(change: { message?: string; evidence?: string[] }): string {
+	const said = squeeze(change.message || "");
+	if (said.length >= PROOF_MIN) return change.message!;
+	const cited = (change.evidence ?? []).filter(e => e.trim()).map(squeeze);
+	return cited.length ? `${said}; verified by ${cited.join(", ")}` : said;
+}
 // What `change` lacks of that, as the clause that finishes "cannot be completed without"; undefined when it has proof.
-export function proofProblem(change: { message?: string; evidence?: string[] }): string | undefined {
-	const message = (change.message || "").replace(/\s+/g, " ").trim().length < PROOF_MIN;
+// `tail`: the text the plugin sends after the message (the task wrapper); given, the message as sent must reach PROOF_MIN. Kata counts bytes, this counts UTF-16 units, so the plugin is never looser.
+export function proofProblem(change: { message?: string; evidence?: string[] }, tail?: string): string | undefined {
+	const blank = !squeeze(change.message || "");
 	const evidence = !change.evidence?.some(e => e.trim());
-	if (message && evidence) return `a message (${PROOF_MIN}+ characters saying what changed and how it was verified) and evidence`;
-	if (message) return `a message of ${PROOF_MIN}+ characters saying what changed and how it was verified`;
+	if (blank && evidence) return `a message (saying what changed and how it was verified) and evidence`;
+	if (blank) return "a message saying what changed and how it was verified";
 	if (evidence) return "evidence";
+	if (tail !== undefined && squeeze(`${proofMessage(change)} ${tail}`).length < PROOF_MIN) return `a message that, with the evidence and task the plugin adds, reaches ${PROOF_MIN} characters`;
 }
 // The message Kata's claim-expiry sweep writes to `work.attention_msg` beside `work.attention: needs-human`.
 export const CLAIM_EXPIRED = "claim expired without hand-off";
@@ -43,7 +55,7 @@ export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"
 export type KataIssue = {
 	uid: string; short_id: string; qualified_id?: string; project_id: number; title: string;
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
-	revision: number; owner?: string; assignment_expires_on?: string | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
+	revision: number; owner?: string; assignment_expires_on?: string | null; blocked_by?: { qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
 };
 // The teammate an issue carries in its metadata: a string, "" when it has none or holds anything else. Self-contained: a detached end's script embeds its source.
 export function teammateOf(issue: { metadata?: Record<string, unknown> }): string {
@@ -68,15 +80,21 @@ export const nextRevision = (read: Pick<KataIssue, "revision">) => read.revision
 // Whether `after`, a write's output, shows that write alone changed the issue read as `read`: still `owner`'s, revision one higher.
 export const ownWriteLanded = (after: KataIssue, owner: string, read: KataIssue) => after.owner === owner && after.revision === nextRevision(read);
 
-type KataComment = { body: string; teammate?: string };
+// `uid` and `handle` (`c:<suffix>`, valid only on the comment's own issue) are what Kata answers for a comment read back with `show`.
+type KataComment = { body: string; teammate?: string; uid?: string; handle?: string };
 // What a delegate's report comment starts with, whether on its own issue or, for an untracked run, on the plan parent.
 export const REPORT_HEADING = "Report from subagent";
-export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: KataComment[] };
+// The plugin's note that a delegate exited without closing its issue; it carries no teammate, so the body is how it is told from a user's own reply.
+export const exitNoteBody = (name: string, outcome: string) => `Subagent ${name} ${outcome} without closing its Kata issue. Review the work and supply evidence before closing.`;
+export const isExitNote = (body: string) => /^Subagent .+ without closing its Kata issue\. Review the work/.test(body);
+export type KataShow = { issue: KataIssue; labels?: { label: string }[]; children?: KataIssue[]; comments?: KataComment[]; comments_truncated?: boolean };
 
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
 // The Kata metadata keys the plugin reads and writes on plan tasks, delegates and parents (`teammateOf` above spells the key `teammate` itself: a detached end embeds its source, with `ownedBy`'s).
-export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", teammate: "teammate" } as const;
+export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", teammate: "teammate" } as const;
+// The label every plan task carries, so a ready queue read with `--no-label kata-plan` leaves a lead's plan tasks out.
+export const PLAN_LABEL = "kata-plan";
 // The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
 export const NEEDS_REVIEW = "needs-review";
 // What a lead writes in a delegate's task text to close the issue itself: the delegate then exits with it open and hands it back quietly.
@@ -114,6 +132,20 @@ export const heldMessage = (ref: string, holder: string) => `Plan task ${ref} wa
 // Whether an issue carries `label`; Kata lists labels as strings or as `{ label }` objects.
 export const hasLabel = (issue: Pick<KataIssue, "labels">, label: string) => (issue.labels ?? []).some(l => (typeof l === "string" ? l : l?.label) === label);
 
+// The PR a plan task is parked on: its issue says it waits for review (`needs-human`) and names the PR. A `work.pr_url` alone, which the agent's own `kata meta set` may have written, parks nothing.
+const parkedOn = (meta: Record<string, unknown>): string | undefined => {
+	const url = meta[META.prUrl];
+	return meta[META.attention] === "needs-human" && typeof url === "string" && url ? url : undefined;
+};
+// What a block's `evidence` names as the PR the task waits on: the one `pr:<https URL>` entry (a space after `pr:` is dropped), undefined when there is none; other kinds are ignored.
+// More than one entry, or a value that is not an `https` URL, is refused.
+export function parkedPr(evidence?: readonly string[]): string | undefined {
+	const cited = (evidence ?? []).map(e => e.trim()).filter(e => e.startsWith("pr:")).map(e => e.slice("pr:".length).trim());
+	if (!cited.length) return undefined;
+	if (cited.length !== 1 || !/^https:\/\/[^\s/?#@]+(?:[/?#]\S*)?$/.test(cited[0])) throw new Error(`block takes at most one pr:<https URL> in evidence (got ${cited.map(c => `pr:${c}`).join(", ")}); nothing changed.`);
+	return cited[0];
+}
+
 // Kata children as plan tasks, oldest first. Which children are plan tasks is the caller's choice (a lead's plan holds those with
 // a phase; a pi child may also name any other open child). What only the asker knows is its own: whether a delegate of another
 // teammate holds a task, and which session started it.
@@ -137,6 +169,7 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 				review: hasLabel(c, NEEDS_REVIEW),
 				status,
 				blocker: status === "blocked" ? meta[META.attentionMsg] as string | undefined : undefined,
+				pr: status === "blocked" ? parkedOn(meta) : undefined,
 			};
 		});
 }
@@ -153,11 +186,16 @@ export const missionCloseArgs = (ref: string) => ["close", ref, "--wontfix", "--
 // What marks a session's automatic parent, the issue the plugin makes for a plan that serves no existing one: its metadata
 // keys (the flag, the session that owns it, the workspace it was made from) and its label.
 export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, workspace: `${namespace}.workspace`, label: `${namespace}-session` });
-// The metadata a delegate's issue carries under the host's namespace: the subagent that holds it and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
+// The metadata a delegate's issue carries under the host's namespace: the subagent that holds it, the id its own session has in AgentsView and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
 export const delegateKeys = (namespace: string) => ({
-	subagent: `${namespace}.subagent_id`,
+	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,
 	status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
 });
+// The id AgentsView lists a delegate's session under: the host's own session id behind the prefix AgentsView gives that host's sessions.
+const ARCHIVE_PREFIX: Record<string, string> = { claude: "agent-", omp: "omp:", pi: "pi:", opencode: "opencode:" };
+export const archiveId = (namespace: string, sessionId: string): string | undefined => namespace in ARCHIVE_PREFIX ? `${ARCHIVE_PREFIX[namespace]}${sessionId}` : undefined;
+// The id AgentsView lists a lead's session under: Claude Code's own session id as it is, the other hosts' behind their prefix.
+export const leadArchiveId = (namespace: string, sessionId: string): string | undefined => namespace === "claude" ? sessionId : archiveId(namespace, sessionId);
 
 // Every evidence type Kata's `close` takes. `field`: where the type's value sits on a recorded evidence item (a list for paths).
 // `flag`, `hint`, `note`: the types the model is told to supply, by close flag, by `<kind>:<value>` form and by what limits them.
@@ -173,7 +211,16 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 	{ kind: "superseded-by", field: "issue_ref" },
 ];
 export const evidenceValue = (kind: string, value: string) => `${kind}:${value}`;
-export const evidenceArgs = (values: Iterable<string>) => [...values].flatMap(value => ["--evidence", value]);
+// Each value once: two selectors naming one file link to one attachment, which a close cites once.
+export const evidenceArgs = (values: Iterable<string>) => [...new Set(values)].flatMap(value => ["--evidence", value]);
+// A `docbank:<node id | absolute path>` evidence value: the plugin links the file to the issue the close targets and cites it as an attachment.
+export const DOCBANK = "docbank:";
+// The selector of a `docbank:` value ("" when empty); undefined for any other evidence.
+export const docbankSelector = (value: string): string | undefined => { const text = value.trim(); return text.startsWith(DOCBANK) ? text.slice(DOCBANK.length).trim() : undefined; };
+export const attachmentEvidence = (id: string) => `attachment:${id}`;
+// The evidence as a person reads it in a record: a linked attachment beside the Docbank selector it came from.
+export const shownEvidence = (change: Pick<Change, "evidence" | "linked">): string[] =>
+	(change.evidence ?? []).map(value => { const id = value.startsWith("attachment:") ? value.slice("attachment:".length) : undefined, selector = id ? change.linked?.[id] : undefined; return selector ? `${DOCBANK}${selector} (${value})` : value; });
 // What a drop or rm may cite to close its task as something other than wontfix: the evidence kind, Kata's close flag and the reason it records.
 const CITED_CLOSES: Record<string, { flag: string; reason: string }> = {
 	"superseded-by": { flag: "--superseded-by", reason: "superseded" },
@@ -190,11 +237,23 @@ export function citedClose(evidence?: readonly string[]): { flag: string; ref: s
 export const doneCloseArgs = (ref: string, revision: number, message: string, evidence: readonly string[], extra: { key?: string; comment?: string } = {}) =>
 	["close", ref, evidence.some(e => e.startsWith("no-change-audit:")) ? "--audit-no-change" : "--done", "--if-match", String(revision), ...(extra.key ? ["--idempotency-key", extra.key] : []), "--message", message, ...(extra.comment ? ["--comment", extra.comment] : []), ...evidenceArgs(evidence)];
 
+// A handle of a comment as Kata prints it: `c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`. The suffix is six or more characters (Kata starts at 6 and lengthens a handle until it is unique in the project) of Kata's
+// id alphabet (Crockford base32, lowercase: no i, l, o or u; the tail of the comment's ULID) and an issue is four or more of them, so an evidence form
+// (`commit:abc1234`, `sha256:e3b0c44298fc1c`, `head:a1b2c3d`, `attachment:01hx7k9m2q`, `test:vitest`) and a status word are not read as one; the evidence kinds
+// that are themselves spelled in the alphabet are named. Neither end touches a word character, a path or URL separator, or a `#`.
+const HANDLE = /(?<![\w/.:#@-])(?:[\w.-]+#)?(?:c|(?!(?:test|docbank|sha256|head|attachment):)[0-9a-hjkmnp-tv-z]{4,}):[0-9a-hjkmnp-tv-z]{6,}(?![\w-])/;
+export const namesHandle = (text: string | undefined) => !!text && HANDLE.test(text);
+// Told to a delegate whose task names a comment handle: answer it with a typed reply, which links the two and notifies its author.
+export const HANDLE_REPLY = "Your task names a comment. Answer it with a typed reply on your own issue (comment <your ref> --confirm|--refute <handle> --body-stdin, with at least 40 characters of evidence; --supersede <handle> replaces it) instead of a plain comment. A bare c:<suffix> reads only on its own issue: qualify it with that issue as <issue>:<suffix>.";
+
 export const assignmentText = (ref: string, teammate: string) => `Your Kata issue is ${ref}; your teammate is ${teammate}.`;
 export function parseAssignment(text: string): { ref: string; teammate: string } | undefined {
 	const match = /Your Kata issue is ([^;\s]+); your teammate is (\S+?)\.(?:\s|$)/.exec(text);
 	return match ? { ref: match[1], teammate: match[2] } : undefined;
 }
+
+// Whether `issue` carries the automatic-parent mark of any host: a plan task's look-alike that the plugin made itself is not a duplicate of the work.
+export const hasAutoParentMark = (issue: Pick<KataIssue, "metadata">): boolean => Object.keys(issue.metadata ?? {}).some(key => key.endsWith(".auto_parent"));
 
 // Whether `issue` is the automatic parent of session `owner`: made for that session, and marked as automatic, or unmarked (the mark
 // lands after the issue exists) while `saved` says an earlier bind or the audit's own list holds it as one. `saved: false` overrides the mark.

@@ -1,5 +1,6 @@
 // Generated from core/wording.ts; edit there.
 import { EVIDENCE, LEAVE_OPEN, PROOF_MIN, WONTFIX_MIN } from "./model";
+import { escapeMarkup } from "./inbox";
 
 // What the model is told of Kata's evidence: the `<kind>:<value>` forms of the types it supplies, and the close flags that take them,
 // the test form first, the rest as alternatives, the limited ones last.
@@ -63,8 +64,9 @@ export const NATIVE_WORDING: ToolWording = {
 // The functions take the host's words: what an item is called, how its work is held, what a spawn's text is called.
 export const RULES = {
 	summary: "Track multi-step work as a todo list stored in Kata.",
-	evidence: EVIDENCE_FORMS,
-	proof: `a \`message\` of ${PROOF_MIN}+ characters: what changed and how it was verified`,
+	// A Docbank file is not in `EVIDENCE`: omp's close command (`closeCommand`) runs Kata's own close, which takes no `docbank:` value; the plugin's `done` links it first.
+	evidence: `${EVIDENCE_FORMS}, docbank:<node-id|/absolute/path> (Docbank file)`,
+	proof: `a \`message\` of ${PROOF_MIN}+ characters: what changed and how it was verified (a shorter one gains the task title and evidence)`,
 	// Who does not get a done: `hold` is what the host's agent does with the item instead.
 	hold: (hold: string) => `Unverified work, an open PR, or a wait on the user, an agent or a service: ${hold}.`,
 	// `named`: how the host's agent names the issue its plan serves.
@@ -79,13 +81,15 @@ export const RULES = {
 	refusal: "A refusal says what to do next: follow it.",
 	// `hold` is what the host's agent does with the work while its PR is open.
 	openPr: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, and run \`kata meta set <ref> work.pr_url <url>\` yourself to record it.`,
+	// The same for a host whose tool has `block`: the plugin records the PR and closes the task once a later session start finds it merged.
+	openPrBlock: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, with \`evidence: ["pr:<url>"]\`; the plugin records it, and closes the task when gh reports the PR merged at the start of a resumed session (a new session on an automatic parent does not look at an earlier session's tasks).`,
 	// `how` follows the clause: a host whose tool has no `takeover` parameter gives "" and names the user's command in `repeat`.
 	takeover: (repeat: string, how = " with `takeover: true`") => `If that session crashed or was killed (or the user says so), ${repeat}${how}; never take over work another session may still be doing.`,
 	// When a ticket item's ticket is closed: the prompt rule, the todo result's line and the ticket comment all say it this way.
 	ticketClose: "once its work is reviewed and merged into the base branch",
 };
 
-const OPEN_PR_BLOCK = RULES.openPr("block the task instead of marking it done");
+const OPEN_PR_BLOCK = RULES.openPrBlock("block the task instead of marking it done");
 
 export const TODO_PARAMS = {
 	list: "phases for init",
@@ -95,7 +99,7 @@ export const TODO_PARAMS = {
 	ref: "existing Kata issue this plan serves (init)",
 	replace: "init: replace a plan that still has open tasks (they close as wontfix); without it init refuses",
 	takeover: "start/done/drop/rm/block/unblock: take over the named tasks from another session that started them and crashed or was killed (a session that ends normally releases its tasks); recorded on each issue",
-	message: `done: what changed and how it was verified (${PROOF_MIN}+ characters); drop/rm: reason; init without ref: title for the automatic parent`,
+	message: `done: what changed and how it was verified (${PROOF_MIN}+ characters; a shorter message gains the task title and evidence); drop/rm: reason; init without ref: title for the automatic parent`,
 	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
 
@@ -134,6 +138,11 @@ export type TodoNotice =
 	// A parent the plugin did not make. `claim`: whether the host's agent is told to claim it (`feedsClaims`).
 	| { kind: "parent-unowned"; ref: string; claim: boolean }
 	| { kind: "parent-open"; ref: string }
+	// A line queued through the lead notice channel (`./lead-notices`), worded by its feature.
+	| { kind: "lead"; line: string }
+	// A settled delegate's finding: the handle of the comment that holds it, for the lead to pass on or read.
+	| { kind: "finding"; name: string; ref: string; handle: string; outcome: "completed" | "failed" | "aborted" | "ended" }
+	| { kind: "untracked"; name: string; title?: string; ref?: string }
 	// `itemRef`: the qualified ref a list item can name, when the claimed id is known well enough to qualify it.
 	| { kind: "claim"; ref: string; itemRef?: string; parent?: string; auto: boolean; why: ClaimWhy; reason?: string };
 
@@ -151,9 +160,30 @@ function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 	}
 }
 
+// The line after a `block` result naming the task auto-start began.
+export function startedLine(task: { content: string }): string {
+	return `Started "${task.content}" next.`;
+}
+
+// How many look-alikes one line names, and how long each quoted title runs.
+export const LOOKALIKES_NAMED = 3;
+const LOOKALIKE_TITLE_MAX = 80;
+// The line for a new plan task that repeats open issues outside the plan. Titles are untrusted text: whitespace collapsed, capped and markup-escaped.
+export function lookalikeLine(task: { ref: string; content: string }, alike: { ref: string; title: string }[]): string {
+	const quoted = (title: string) => {
+		const text = title.replace(/\s+/g, " ").trim();
+		return `"${escapeMarkup(text.length > LOOKALIKE_TITLE_MAX ? `${text.slice(0, LOOKALIKE_TITLE_MAX - 1)}…` : text)}"`;
+	};
+	const named = alike.slice(0, LOOKALIKES_NAMED).map(a => `${a.ref} (${quoted(a.title)})`).join(", ");
+	return `Kata: new task ${task.ref} (${quoted(task.content)}) looks like open issue${alike.length > 1 ? "s" : ""} ${named}; if it is the same work, name that issue as a ticket item (\`${alike[0].ref}: <action>\`) instead.`;
+}
+
 export function todoNoticeLine(n: TodoNotice): string {
 	switch (n.kind) {
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it, so there is nothing for you to close.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
+		case "lead": return n.line;
+		case "finding": return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
+		case "untracked": return `Kata: subagent ${n.name} ran untracked: its task text named no plan item or ticket. ${n.title ? `It looks like "${n.title}"${n.ref ? ` (${n.ref})` : ""}; name a plan item by its exact title or ref to track it.` : "Name a plan item by its exact title or ref to track it."}`;
 		case "claim": return claimLine(n);
 		case "parent-unowned": return `Kata: parent ${n.ref} has no owner, and the plugin claims only the issues it makes${n.claim ? `: run \`kata claim ${n.ref}\` to own it` : ""}.`;
 		case "parent-open": return `Kata: the plan has no open task left. Parent ${n.ref} is not the plugin's, so it stays open: close it yourself once its own work is done and verified.`;

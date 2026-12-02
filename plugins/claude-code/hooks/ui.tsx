@@ -129,7 +129,7 @@ export const onTickets: Hook<"prompt.autocomplete"> = async ($, e, next) => {
 export const onTodoCommand: Hook<"command.run"> = async ($, e) => {
 	try {
 		const { rt, ctx } = await enter($);
-		return { text: await rt.core.todo.command(ctx, e.args), isTextDisplayOnly: true };
+		return { text: (await rt.core.todo.command(ctx, e.args)).text, isTextDisplayOnly: true };
 	} catch (error) {
 		return { text: todoFailed(error), isTextDisplayOnly: true };
 	}

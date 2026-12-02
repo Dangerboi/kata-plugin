@@ -6,15 +6,63 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Added
 
+#### Settings
+
+- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops the AgentsView session labels (see Delegates); the default is on. It is a variable only, with no plugin option.
+
 #### Plans
 
+- A claim, close, create or lookup the agent makes through Kata's MCP tools counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository.
+  - It covers the direct tools (`mcp__kata_claim`, `mcp__kata_close`, `mcp__kata_create`, `mcp__kata_show`, `mcp__kata_search`, `mcp__kata_list`, `mcp__kata_next`, `mcp__kata_comment`) and omp's bash form (`mcp__kata_claim <ref> --ttl-seconds 600`, `-j '{...}'`, `@FILE`).
+  - A failed call (an error, or a nonzero exit code), a delegate's call and a tool whose result is not Kata's change nothing.
+- A delegate's `mcp__kata_create` and `mcp__kata_comment` carry its teammate: the direct tool's input gets `teammate` (overwriting another), and the bash form gets `--teammate <name>` once. `mcp__kata_claim` and `mcp__kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
+- A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work. Thanks to @salmonumbrella ([#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
+  - The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked.
+  - Kata's look-alike check used to be switched off for plan tasks.
+- Every plan task `todo` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work.
+  - A task an earlier version made gets the label the next time the plugin creates it again. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.
+  - The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks.
 - A `todo` result says what to do with a plan parent the plugin did not make, in a `Kata:` line after the list. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The first result under a parent nobody owns says it has no owner and that `kata claim <ref>` owns it: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
   - A `/todo` command's result does not say them: the model's next result does.
+- omp's native `todo` `view` carries the one-time `Kata:` lines the lead is owed (a delegate's finding, an untracked delegate, a verdict, a look-alike) without waiting for the mirror pass, and counts them as told. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
+  - The next result does not repeat them; the user's `/todo` shows and uses up none.
+
+#### Delegates
+
+- The lead's next `todo` result, a `view` included, says when a delegate that exited ran untracked and names the open plan item its task text most resembles. It is told once and only advises: nothing is bound to the item.
+  - The line reads `Kata: subagent <name> ran untracked: its task text named no plan item or ticket. It looks like "<title>" (<ref>); name a plan item by its exact title or ref to track it.`
+  - Without one clear best match (at least two shared title words, at least half the title, strictly more than any other item) it says to name an item by its exact title or ref.
+- The lead's next `todo` result, a `view` included, names each delegate that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`.
+  - The handle is the delegate's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
+  - A delegate that failed or was aborted reads `<name> failed <issue>` or `<name> was aborted on <issue>`; a qualified ref gives `<project>#<issue>:<suffix>`.
+  - An untracked delegate's line names the plan parent its report went on.
+  - Each distinct handle is told once, also after a resume; a follow-up's new report is told again. A lead that never calls `todo` again sees nothing else.
+  - Settling reads the issue once more after posting a report; when that read fails there is no line.
+- A delegate's issue carries `omp.delegate_session_id`, the id AgentsView lists the delegate's own session under (`omp:` and the id in its session file's header), written as soon as the header is readable and at the latest when the delegate settles.
+  - `omp.session_id` stays the lead's. `kata list --meta omp.delegate_session_id=<id>` finds the issue the delegate worked.
+  - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
+- With [AgentsView](https://github.com/kenn-io/agentsview) on `PATH`, sessions carry the issues they work as a `kata` label (`agentsview session label <id> kata=<project>#<id>`), so `agentsview session list --label kata=<project>#<id>` finds the sessions that worked an issue.
+  - An omp delegate's own session (`omp:<its session id>`) is labelled with its issue at its first tool use; a delegate that ran no tool, or holds no issue, is not.
+  - The lead's session (`omp:<id>`) is labelled with its plan parent, and with the issues it closes itself: `todo done` of a ticket item or a `kata close` in its `bash` tool. Plan tasks, delegates' closes and the plugin's own closes at settlement are not labelled.
+  - The label runs in the background with a 5 s limit and never delays a tool result, a prompt or a turn end; a run that fails or is killed is asked for again, only a succeeded one is kept (at most 64 per session in the process), and a missing `agentsview` is tried once per process.
+- A subagent whose task text, or the `context` its batch shares, names a comment (`c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`) is told to answer it with `kata comment <its issue> --confirm|--refute <handle> --body-stdin` (or `--supersede`), not a plain comment, so Kata links the reply and sends the verdict notice.
+  - A bare `c:<suffix>` is to be qualified with its issue. Subagents whose text names none get nothing extra.
+  - It is added when the delegate starts, or on a later run whose text names one, and stays with the delegate after that.
+
+#### Inbox and attention
+
+- A `todo` result tells the lead when someone replies to a comment one of its delegates left: a confirm, a refute or a supersede, or a plain reply from anyone but that delegate and the lead.
+  - The `Kata:` line names the delegate, the replier and the comment, quotes the reply as untrusted data and gives the `kata show … --thread` command that reads it.
+  - It comes from Kata's event stream, so a verdict still arrives after the verifier closed its own issue, when Kata no longer lists the notice.
+  - With the live inbox on, the verdict is also delivered to the main session as an aside as soon as it happens.
+  - Without it, the plugin reads the stream when a prompt or a tool result finds a check due (15 seconds after the last one, `KATA_INBOX_POLL_SECONDS`), and only while the lead has delegates.
+  - It reads the events of every project and keeps the replies to comments on its delegates' issues, so a delegate in another project is covered; it also arrives under Kata's own inbox adapter. A lead forked from another session reads none of its source's.
 
 #### Status
 
+- `/kata status` adds a note to the inbox line when the address is `<actor>/<name>` and `KATA_TEAMMATE` is unset or differs from `<name>`: Kata sends replies to a comment's `<actor>/<teammate>`, so the lead needs `KATA_TEAMMATE=<name>` to receive them. Shown under Kata's own adapter too.
 - `/kata status` has a `versions` row with the plugin's, Kata's (as `<version> (below <minimum>)` or `unproven` when its check fails) and omp's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
 
 ### Changed
@@ -36,6 +84,14 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
+- The lead's `todo` result carries the plan section, with each task's Kata ref, once Kata has applied that list or a newer one, and the next prompt does not send it again unless the plan changed. Thanks to @salmonumbrella ([#151](https://github.com/Dangerboi/kata-plugin/issues/151)).
+  - A compaction, a reset, a branch move away from that result or a session change sends the plan again on the next prompt.
+  - The result waits for the mirror at most the 9 seconds a drop already waited, and not at all when a mirror pass already covers its list (a call that leaves the list unchanged sends omp's backend nothing); past the limit, or when Kata fails or refuses the list, it carries no plan and the next prompt sends it.
+  - The section is left out when it is the text the model last read, in an earlier result or the last plan prompt.
+  - A result that waited and ran out spares the next result its own wait; a result that did not wait never extends it.
+  - Without a plan (a local plan, Kata not selected, an unread plan) the result carries none. The `Kata:` lines still end the result.
+- Plan tasks and the automatic plan parent take Kata's default priority (`[create].default_priority`) instead of none, so `kata next` ranks them with the user's other tickets. A `[create]` section Kata rejects now fails the create, and the `todo` mirror shows Kata's message, where it used to pass unnoticed.
+  - Plan tasks made by an earlier version stay unprioritized; replaying them still finds the same issue.
 - A `todo` plan marks a task delegated to a subagent with its name (`— delegated to <name>`), a ticket item its subagent holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
 - The todo rules in the system prompt are about 375 words, down from about 845: they keep close before done, the open-PR rule, the plan parent, ticket items, subagent assignments and how to record a wait. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The rarer rules (an init that leaves a task out, a claim that is not the parent, a task another session holds, the claims the plugin holds) are said by the refusal or `Kata:` line a call meets, and are in the reference.
@@ -45,11 +101,23 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - A drain stops retrying a parent's other tasks after the first refusal under that parent.
   - This covers task closes, held ticket closes and the automatic parent's close.
   - The `todo` result says the close is deferred under Kata's sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
+- A plan task of a later phase is blocked in Kata by the open plain tasks of the nearest earlier phase, written when the task is created from omp's list, so `kata ready` and `kata next` no longer list the second phase's tasks as ready beside the first's. Thanks to @salmonumbrella ([#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
+  - A one-phase list, a ticket item and a task added to the first phase get no links; removing a task frees its dependants even when Kata defers its close.
 
 #### Delegates
 
 - A bound delegate's assignment states the `kata` command prefix once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
+- A delegate's follow-up report, and the note that it exited without closing its issue, are posted as replies to its earlier report, so `kata show --thread` reads them as one conversation. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+  - Kata refusing a reply (its target is gone, an equal reply is already there, the issue is closed) posts the same text as a plain comment; an outage is retried as before.
+
+#### Inbox and attention
+
+- A reply notice says who confirmed, refuted or superseded which of the session's comments, or replied to it, in the aside and in the `<kata_inbox>` row. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+  - It reads `fleet/verifier-1 refuted your comment c:qnb1mp on demo#xvfk (reply cq8s:52q392 on demo#cq8s)`, then `Read it: kata show demo#xvfk --thread c:qnb1mp`.
+  - The plugin reads the notice's issue once to find the comment; a failed read keeps the old text and adds `Read it: kata show <issue> --thread <reply uid>`.
+  - Handles are Kata's own, six characters or longer: Kata lengthens a comment's suffix until it is unique in the project. The notice prints the handle `kata show` gives the comment it reads; a verdict prints that handle for the comment it answers, and its own reply by the handle that lookup read, else by the last six characters of the uid.
+  - The sender's teammate shows in the notice's header.
 
 ### Removed
 
@@ -62,6 +130,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
+- A fork started in a new omp process, from a session whose automatic parent is already closed, leaves that parent closed and starts a new automatic parent, as a resume does, instead of binding the closed one.
 - An automatic parent whose children include one closed as duplicate or superseded, or as an audit that found nothing to change, closes. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
   - Duplicate and superseded children count as closed without proof, like wontfix ones, and the parent no longer carries their evidence kinds, which Kata rejects under `done`.
   - A parent whose children are all audits closes as an audit, with their reviewed paths.
@@ -72,9 +141,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
+- A `task` subagent that plans under its own issue with `todo` and finishes the plan is told in the result that the issue stays open and that it closes it itself, unless its lead told it to leave the issue open; the plan tool never closes it, and the subagent used to finish with the issue open and no word of it.
 - A `task` subagent's `kata` call keeps the plan's `--workspace` and `--project` only when it targets the plan. Thanks to @salmonumbrella ([#169](https://github.com/Dangerboi/kata-plugin/issues/169)).
   - `kata init` and `kata doctor`, a call with `--daemon` or a `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` assignment, and a call run in a folder whose `.kata.toml` names another project are left as written, so a delegate's `kata init` in a scratch repository no longer binds the lead's workspace.
-  - A folder is told by the call's `cd` and `--workspace` (a leading `~` is the home folder) and, for a `bash` call, by its `cwd`.
+  - A folder is told by the call's `cd` and `--workspace` (a leading `~` is the home folder).
   - A call after a `kata init` in the same command and folder is left as written too.
   - A delegate bound to a ticket of another project keeps the pin in the lead's workspace.
   - `--teammate` is still added to every call.

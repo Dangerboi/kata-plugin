@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, setSystemTime } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -108,7 +109,7 @@ interface RealKataOptions {
 
 /**
  * `kataStore` for a test file; call it once at the top. Every test starts with the same `process.env`: the scrubbed
- * variables gone, then `KATA_AUTHOR` and `options.process` set, so a variable one test sets never reaches the next.
+ * variables gone, then `KATA_AUTHOR`, `KATA_AGENTSVIEW_LABELS=off` (no test reaches an `agentsview`, real or recorded, unless it turns labels on with its own stand-in) and `options.process` set, so a variable one test sets never reaches the next.
  * After the last test the daemon is stopped and `process.env` is what it was before the file.
  */
 export function realKata(options: RealKataOptions) {
@@ -122,7 +123,7 @@ export function realKata(options: RealKataOptions) {
     const saved = SCRUBBED_ENV.map(key => [key, process.env[key]] as const);
     const unadopt = options.adopt ? adoptIsolatedKata(store.binary, store.home) : undefined;
     for (const key of SCRUBBED_ENV) delete process.env[key];
-    Object.assign(process.env, { KATA_AUTHOR: options.author, ...options.process });
+    Object.assign(process.env, { KATA_AUTHOR: options.author, KATA_AGENTSVIEW_LABELS: "off", ...options.process });
     restore = () => {
       unadopt?.();
       for (const [key, value] of saved) value === undefined ? delete process.env[key] : process.env[key] = value;
@@ -171,6 +172,8 @@ export interface FakeHostOptions {
   before?: (args: string[], opts: any) => Promise<any> | any;
   /** Replaces the exec: neither `before` nor `run` is consulted. */
   exec?: (file: string, args: string[], opts: any) => Promise<any>;
+  /** Answers the exec of `agentsview` instead of `exec`, `before` and `run`. */
+  agentsview?: ReturnType<typeof fakeAgentsview>;
 }
 
 /**
@@ -195,6 +198,7 @@ export function fakeHost(options: FakeHostOptions) {
     appendEntry: (customType: string, data: any) => entries.push({ type: "custom", customType, data }),
     on: handlers.on,
     async exec(file: string, args: string[], opts: any) {
+      if (options.agentsview?.claims(file)) return options.agentsview.run(args, opts);
       calls.push(args);
       if (options.exec) return options.exec(file, args, opts);
       const result = await options.before?.(args, opts) ?? await options.run(args, opts);
@@ -233,6 +237,31 @@ function adoptIsolatedKata(binary: string, home: string): () => void {
   };
 }
 
+/**
+ * A stand-in for the `agentsview` executable: a host fixture's exec hands it every call whose file is `agentsview` (`claims`),
+ * and it records the label commands. `behavior` picks what the next calls do: succeed, exit 1, reject as a missing executable,
+ * or hang until `release()`.
+ */
+export function fakeAgentsview() {
+  const runs: { args: string[]; cwd: string; timeout: number }[] = [];
+  const gate = Promise.withResolvers<void>();
+  const fake = {
+    behavior: "ok" as "ok" | "exit1" | "missing" | "hang",
+    runs,
+    claims: (file: string) => file === "agentsview",
+    /** The labels asked for, as `<session id> <label>`. */
+    get labels() { return runs.map(run => `${run.args[2]} ${run.args[3]}`); },
+    release: () => gate.resolve(),
+    async run(args: string[], opts: { cwd: string; timeout: number }) {
+      runs.push({ args, cwd: opts.cwd, timeout: opts.timeout });
+      if (fake.behavior === "missing") throw Object.assign(new Error("spawn agentsview ENOENT"), { code: "ENOENT" });
+      if (fake.behavior === "hang") { await gate.promise; return { code: 1, stdout: "", stderr: "", killed: true }; }
+      return fake.behavior === "exit1" ? { code: 1, stdout: "", stderr: "fatal: invalid session labels" } : { code: 0, stdout: "", stderr: "" };
+    },
+  };
+  return fake;
+}
+
 /** What a deferred close tells the model about its retry, as the core words it. */
 export const retryNote = "the plugin retries until the throttle window clears";
 
@@ -244,7 +273,7 @@ export async function later<T>(fn: () => Promise<T>): Promise<T> {
 
 // Reads until `done` accepts the value or `ms` pass; returns the last value read. The deadline uses `performance.now()`
 // because tests that pin the clock with `setSystemTime` freeze `Date.now()`.
-async function poll<T>(read: () => T | Promise<T>, done: (value: T) => boolean, ms: number): Promise<T> {
+export async function poll<T>(read: () => T | Promise<T>, done: (value: T) => boolean, ms: number): Promise<T> {
   const end = performance.now() + ms;
   let value = await read();
   while (!done(value) && performance.now() < end) {
@@ -342,4 +371,33 @@ export function assignmentOf(system: string) {
 	const prefix = /Run Kata as: (.+?) <command>/.exec(system)?.[1];
 	const close = prefix && /close it: (close '[^']*' --done) --message '<[^']*>' --evidence '<[^']*>'/.exec(system)?.[1];
 	return { ...assignment, close: close ? `${prefix} ${close}` : undefined };
+}
+
+/**
+ * A `kata` wrapper for `docbank attachments link`, which the isolated store cannot run (no Docbank): it answers the link with an
+ * attachment id derived from the selector and records the reference on the issue as Kata would (`attachment.<id>` metadata, one
+ * revision), so a close citing `attachment:<id>` is checked by the real Kata. `fail` answers a selector with Kata's error envelope.
+ * `before` goes in a host's `before` option; `links` holds the argv of every link call.
+ */
+export const attachmentDescriptor = { name: "report.pdf", media_type: "application/pdf", size: 1234, docbank_version: "01234567-89ab-cdef-0123-456789abcdef" };
+export const attachmentIdOf = (selector: string) => createHash("sha256").update(selector).digest("hex").slice(0, 32);
+// The result shape of pi's and omp's exec (`code`) and of Claude Code's (`exitCode`).
+const answer = (code: number, stdout: string, stderr: string) => ({ code, exitCode: code, stdout, stderr, killed: false, isStdoutTruncated: false, isStderrTruncated: false });
+export function docbankLink(store: { kata(args: string[]): Promise<any> }, options: { fail?: (selector: string) => { code: string; message: string; exit?: number } | undefined; moves?: boolean } = {}) {
+  const links: string[][] = [];
+  return {
+    links,
+    before: async (argv: string[]) => {
+      // The host's argv starts at the verb (pi, omp) or at the executable (Claude Code).
+      const at = argv.indexOf("docbank"), args = argv.slice(at);
+      if (at < 0 || at > 1 || args[1] !== "attachments" || args[2] !== "link") return undefined;
+      links.push(args);
+      const [issue, selector] = [args[3], args[4]];
+      const failure = options.fail?.(selector);
+      if (failure) return answer(failure.exit ?? 1, "", JSON.stringify({ error: { kind: "internal", code: failure.code, message: failure.message, exit_code: failure.exit ?? 1 } }) + "\n");
+      const id = attachmentIdOf(selector);
+      if (options.moves !== false) await store.kata(["meta", "set", issue, `attachment.${id}`, JSON.stringify(attachmentDescriptor), "--json-value", "--json"]);
+      return answer(0, JSON.stringify({ attachment_id: id, attachment: attachmentDescriptor }) + "\n", "");
+    },
+  };
 }

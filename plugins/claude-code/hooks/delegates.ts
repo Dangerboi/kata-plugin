@@ -2,12 +2,13 @@ import type { AgentSpawnResult, EngineInterface, Hook, Next } from "claude-code"
 import { NO_JOB } from "../core/kata-cli";
 import { isUntracked, spawnText, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
 import { delegateWhere } from "../core/kata-toml";
-import type { Binding } from "../core/model";
+import { archiveId, type Binding } from "../core/model";
 import { PROMPT_SECTIONS, tagged } from "../core/kata-core";
 import { contextOf, todoAnswer, TODO_TOOL_NAME, waitFor, type Entered, type Runtime } from "./context";
 import type { Session } from "./host";
 import { enter, runtime } from "./lead";
-import { runRewritten } from "./shell";
+import { runChanged, runRewritten } from "./shell";
+import { mcpCarriesTeammate } from "../core/mcp";
 import { NAMESPACE } from "./settings";
 
 // A record is made before the agent exists, because its assignment goes in the prompt: it is keyed by the spawn (its call id,
@@ -114,7 +115,7 @@ async function resumed($: EngineInterface, { rt, ctx }: Entered, e: Spawn, agent
 	await waitFor(
 		$,
 		rt,
-		rt.core.delegates.start({ id: known.id, sessionId: agentId, leadSessionId: ctx.held.id, text: e.prompt, untracked: true, name: known.name, agent: known.agent }, NO_JOB),
+		rt.core.delegates.start({ id: known.id, sessionId: agentId, leadSessionId: ctx.held.id, text: e.prompt, untracked: true, name: known.name, agent: known.agent, archiveId: e.isTeammate ? undefined : archiveId(NAMESPACE, agentId) }, NO_JOB),
 		await within(spend, ENGINE_MS)
 	);
 	let result: AgentSpawnResult;
@@ -172,8 +173,10 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		await abandon($, rt, id, await spend(RETURN_MS));
 		return result;
 	}
-	// From here the engine's own id finds the record. A second `started` for a record that goes on only moves its session.
-	await waitFor($, rt, rt.core.delegates.start({ ...host, sessionId: agentId }, NO_JOB), await within(spend, RETURN_MS));
+	// From here the engine's own id finds the record. A second `started` for a record that goes on moves its session and brings the id
+	// AgentsView lists a subagent under (a teammate's archive id form is not confirmed, so it gets none).
+	const archive = e.isTeammate ? undefined : archiveId(NAMESPACE, agentId);
+	await waitFor($, rt, rt.core.delegates.start({ ...host, sessionId: agentId, archiveId: archive }, NO_JOB), await within(spend, RETURN_MS));
 	return result;
 }
 
@@ -221,10 +224,20 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	} catch (error) {
 		runtime()?.debug(error);
 	}
-	if (e.tool !== "Bash" || !("command" in e) || typeof e.command !== "string" || !found) return next(e);
+	const mcp = mcpCarriesTeammate(e.tool, e);
+	if (!found || (!mcp && (e.tool !== "Bash" || !("command" in e) || typeof e.command !== "string"))) return next(e);
 	const { rt, record, session } = found;
 	// An agent the lead does not track (an engine fork, a Workflow Code Review agent) keeps the teammate a record would give it.
 	const teammate = record?.teammate ?? teammateFor(e.agentId, session.id);
+	if (mcp) {
+		if (e.teammate === teammate) return next(e);
+		// Only `teammate` is added: `tool`, `tool_use_id` and `agentId` are the engine's, and a rewrite of any is refused.
+		const { tool, tool_use_id, agentId, ...input } = { ...e, teammate };
+		const exact = `Kata subagents create and comment under their own teammate. Call ${tool} again exactly like this: ${JSON.stringify(input)}`;
+		return runChanged(next, { ...e, teammate }, exact, record !== undefined && session.autoMode.has(record.id));
+	}
+	const indirect = rt.core.shell.variableCommand(e.command);
+	if (indirect) return { deny: `Write each kata call out in full, starting with kata: a variable that holds the command ($${indirect}) is not a kata call the plugin or a \`Bash(kata *)\` allow rule can recognise. Run Kata as: ${record?.binding ? "the command your Kata assignment gives" : "kata"} <command>.` };
 	let routed: string;
 	try {
 		routed = await shellRoute(rt, session, e.command, teammate, record?.binding);

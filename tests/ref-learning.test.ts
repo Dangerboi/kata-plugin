@@ -231,3 +231,38 @@ test('a commit message is checked after a backslash-c with a backslash or a non-
  expect(await h.call(String.raw`git commit -m $'\c\0fix q7x2'`)).toContain('q7x2');
  expect(await h.call("git commit -m $'\\cà fix q7x2'")).toContain('q7x2');
 });
+
+const mcpIssue = (ref: string, project = 'demo') => ({ qualified_ref: `${project}#${ref}`, ref, status: 'open' });
+const mcpResult = (h: ReturnType<typeof setup>, toolName: string, structuredContent: unknown, extra: object = {}) => h.core.tools.result(h.ctx, { toolName, input: {}, structuredContent, ...extra });
+
+test('Kata MCP results teach the ref guard: a show, a create and a claim teach their issue, a list or a search only their projects', async () => {
+ const h = setup();
+ await mcpResult(h, 'mcp__kata__kata_show', { issue: mcpIssue('q7x2'), project: { name: 'demo' } });
+ await mcpResult(h, 'tracker_kata_create', { changed: true, issue: mcpIssue('r7x2'), project: { name: 'demo' } });
+ await mcpResult(h, 'mcp__kata_claim', { changed: true, issue: mcpIssue('t7x2'), project: { name: 'demo' } });
+ await mcpResult(h, 'mcp__kata__kata_list', { issues: [mcpIssue('v7x2', 'listed')], project: { name: 'demo' } });
+ await mcpResult(h, 'mcp__kata__kata_search', { results: [{ issue: mcpIssue('w7x2', 'found') }], project: { name: 'demo' } });
+ for (const ref of ['q7x2', 'r7x2', 't7x2']) expect(await h.commit(ref), ref).toContain(ref);
+ expect(await h.commit('v7x2')).toBeUndefined();
+ expect(await h.commit('listed#v7x2')).toContain('listed#v7x2');
+ expect(await h.commit('found#w7x2')).toContain('found#w7x2');
+});
+
+test('a failed, a look-alike and a delegate MCP result teach nothing', async () => {
+ const lead = setup(), shown = { issue: mcpIssue('q7x2'), project: { name: 'demo' } };
+ await mcpResult(lead, 'mcp__kata__kata_show', shown, { isError: true });
+ await mcpResult(lead, 'mcp__kata__kata_show', { ...shown, issue: { qualified_ref: 'README.md#tasks' } });
+ await mcpResult(lead, 'mcp__kata__kata_show', { ok: true });
+ expect(await lead.commit('q7x2')).toBeUndefined();
+ const h = setup(ctx => ctx.agent?.kind !== 'sub');
+ await h.core.tools.result({ cwd: h.cwd, agent: { kind: 'sub' } }, { toolName: 'mcp__kata__kata_show', input: {}, structuredContent: shown });
+ expect(await h.commit('q7x2')).toBeUndefined();
+});
+
+test('omp bash form: the printed block teaches, a failed exit code does not', async () => {
+ const h = setup(), block = '```json\n' + JSON.stringify({ issue: mcpIssue('q7x2'), project: { name: 'demo' } }) + '\n```';
+ await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'mcp__kata_show q7x2' }, content: block, details: { exitCode: 1 } } as any);
+ expect(await h.commit('q7x2')).toBeUndefined();
+ await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'mcp__kata_show q7x2' }, content: block, details: { exitCode: 0 } } as any);
+ expect(await h.commit('q7x2')).toContain('q7x2');
+});

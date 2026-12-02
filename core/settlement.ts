@@ -14,7 +14,8 @@ const TIMER_MARGIN_MS = 100;
 // A pending close that keeps failing for a reason other than the throttle is dropped after this many drains.
 export const MAX_FAILURES = 3;
 
-export type CloseRequest = { key: string; message: string; evidence: string[] };
+// `label`: the lead asked for this close, so the session that closes it (now or on a later drain) is labelled with the ticket.
+export type CloseRequest = { key: string; message: string; evidence: string[]; label?: true };
 export type PendingClose = CloseRequest & { cwd: string };
 // `parent`: the plan parent of a plan task's close; none for a ticket item's.
 export type TaskClose = { task: Task; to: Status; change: Change; cwd: string; at: number; parent?: string };

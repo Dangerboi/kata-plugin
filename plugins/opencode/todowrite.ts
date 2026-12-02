@@ -7,7 +7,7 @@ import type { Seam } from "./seam";
 import { WORDING } from "./host-wording";
 
 // What an item with an open PR does, in the words of the tool's description and of its `evidence` parameter.
-const OPEN_PR_HOLD = RULES.openPr("keep the item in_progress and set `blocker`");
+const OPEN_PR_HOLD = RULES.openPrBlock("keep the item in_progress and set `blocker`");
 
 type Schema = { type?: string; enum?: readonly string[]; properties?: Record<string, Schema>; required?: readonly string[]; items?: Schema; description?: string };
 
@@ -22,10 +22,10 @@ const SCHEMA: Schema = {
 				properties: {
 					content: { type: "string", description: "Exact task text; also the item's identity." },
 					status: { type: "string", enum: LIST_STATUSES },
-					message: { type: "string", description: `completed: what changed and how it was verified (${PROOF_MIN}+ characters).` },
+					message: { type: "string", description: `completed: what changed and how it was verified (${PROOF_MIN}+ characters; a shorter message gains the task title and evidence).` },
 					evidence: { type: "array", items: { type: "string" }, description: `completed: ${RULES.evidence}. ${OPEN_PR_HOLD}` },
 					reason: { type: "string", description: "cancelled: why." },
-					blocker: { type: "string", description: "in_progress: what the item is waiting on." },
+					blocker: { type: "string", description: "in_progress: what the item is waiting on; with `evidence` [\"pr:<url>\"] it is the review of that PR." },
 				},
 				required: ["content", "status"],
 			},
@@ -67,7 +67,7 @@ function parseInput(input: unknown): { todos: ListItem[]; ref?: string; takeover
 	return { todos, ref: ref?.trim() || undefined, takeover: takeover === true };
 }
 
-const planOf = (result: TodoResult): PlanItem[] => (result.kata.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref }) => ({ content, status, blocker, ref })));
+const planOf = (result: TodoResult): PlanItem[] => (result.kata.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr }) => ({ content, status, blocker, ref, pr })));
 // The items whose ticket one of this session's delegates holds, by content and by ref, with the ticket and the delegate: no start while it does, it starts once the delegate lets go.
 const heldOf = (result: TodoResult): Map<string, { ref: string; delegate: string }> => new Map((result.kata.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).flatMap(t => [[t.content, { ref: t.ref, delegate: t.held! }], [t.ref, { ref: t.ref, delegate: t.held! }]] as const)));
 
@@ -78,7 +78,7 @@ function coreOp(op: ListOp, init: { ref?: string } | undefined, takeover: boolea
 		case "start": return ["start", { task: op.task, ...taken }];
 		case "done": return ["done", { task: op.task, message: op.message, evidence: op.evidence, ...taken }];
 		case "drop": return ["drop", { task: op.task, message: op.message, evidence: op.evidence, ...taken }];
-		case "block": return ["block", { task: op.task, reason: op.reason, ...taken }];
+		case "block": return ["block", { task: op.task, reason: op.reason, ...(op.evidence ? { evidence: op.evidence } : {}), ...taken }];
 		case "unblock": return ["unblock", { task: op.task, ...taken }];
 	}
 }
@@ -100,15 +100,17 @@ function withEarlier(text: string, earlier: string[]): string {
 async function write(seam: Seam, planner: Planner, input: unknown) {
 	const { todos, ref, takeover } = parseInput(input);
 	return planner.batch(async job => {
-		let result = await planner.todo("view", {}, job);
+		// This view only reads the plan the diff starts from: a refused list throws it away, so it leaves the owed lines for the result that is returned.
+		let result = await planner.todo("view", {}, job, true);
 		if (result.isError) throw new Error(result.text);
 		const hasPlan = !!result.kata.parent || !!result.kata.local || planOf(result).length > 0;
 		const accepted = new Set(await seam.storage.accepted(planner.id));
-		const diff = diffTodoList(planOf(result), accepted, todos, WORDING);
+		const diff = diffTodoList(planOf(result), accepted, todos, WORDING, item => planner.seen(item.content));
 		if ("refusal" in diff) throw new Error(diff.refusal);
 
 		let init = hasPlan ? undefined : { ref };
 		const stayed: string[] = [];
+		let ran = false;
 		// The Kata lines of the results before the last one, which is the only one whose text this call returns.
 		const told: string[] = [], seen = new Set<string>();
 		const unstarted = unstartedOf.get(planner.id) ?? new Set<string>();
@@ -124,6 +126,7 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 			told.push(...result.text.split("\n").filter(line => line.startsWith("Kata: ") && !seen.has(line)));
 			for (const line of told) seen.add(line);
 			result = await planner.todo(name, params, job);
+			ran = true;
 			if (op.op === "append" && !result.isError) for (const item of op.items) accepted.add(item);
 			if (result.isError) {
 				await seam.storage.accept(planner.id, [...accepted]);
@@ -132,6 +135,8 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 			}
 		}
 		await seam.storage.accept(planner.id, todos.map(item => item.content));
+		// A list that ran no core op (it changes nothing, or its only ops were starts held back) returns a view, which carries the owed lines.
+		if (!ran) result = await planner.todo("view", {}, job);
 		return { content: [withEarlier(result.text, told), ...stayed].join("\n"), metadata: { todos: listOf(planOf(result)), ...(result.kata.parent ? { parent: result.kata.parent } : {}) } };
 	});
 }

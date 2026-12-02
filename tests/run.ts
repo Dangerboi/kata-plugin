@@ -38,6 +38,8 @@ env.GOMAXPROCS ??= "1";
 const DEFAULT_JOBS = Math.min(12, os.availableParallelism());
 const JOBS = Math.max(1, Math.floor(Number(process.env.KATA_TEST_JOBS ?? DEFAULT_JOBS)) || DEFAULT_JOBS);
 for (const key of SCRUBBED_ENV) delete env[key];
+// No test reaches an `agentsview`, real or recorded, unless it turns labels on with its own stand-in.
+env.KATA_AGENTSVIEW_LABELS = "off";
 assertIsolated(env);
 console.log(`Isolated test root: ${root}`);
 

@@ -2,11 +2,12 @@ import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
 import { teammateFor } from "../core/delegates";
 import { TODO_WORDING } from "../core/wording";
+import { HANDLE_REPLY, namesHandle } from "../core/model";
 import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Delegate assignment: a started delegate takes its plan task or ticket, `check` refuses and reserves, and what the lead may still start.
-const { PROJECT, cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, refOf, ticketRef, closeByDelegate, heldByAnotherDelegate, savedDelegates, requestsFor } = delegatesFixture();
+const { PROJECT, cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, refOf, ticketRef, closeByDelegate, heldByAnotherDelegate, savedDelegates, requestsFor, resume } = delegatesFixture();
 
 test("a started delegate matching a plan task is assigned it: claim, teammate, delegate keys, in progress, attention ok", async () => {
   const a = lead(); const parent = await a.plan(["Build the alpha widget", "Lead keeps leading"]);
@@ -286,4 +287,107 @@ test("a delegate's ticket item whose ticket still carries another delegate's key
   const metadata = (await show(sibling)).issue.metadata;
   expect(metadata["omp.status"]).toBe("running");
   expect(metadata["omp.subagent_id"]).toBe("other");
+});
+
+test("each delegate's own archive id lands on its own issue, beside the lead's session id", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma widget", "Build the tau widget"]);
+  const sigma = await refOf(parent, "Build the sigma widget"), tau = await refOf(parent, "Build the tau widget");
+  await a.delegates.apply(a.started("sigma", "Build the sigma widget", { archiveId: "omp:sigma-header" }), NO_JOB);
+  await a.delegates.apply(a.started("tau", "Build the tau widget", { archiveId: "omp:tau-header" }), NO_JOB);
+  expect((await show(sigma)).issue.metadata).toMatchObject({ "omp.delegate_session_id": "omp:sigma-header", "omp.session_id": a.id });
+  expect((await show(tau)).issue.metadata).toMatchObject({ "omp.delegate_session_id": "omp:tau-header", "omp.session_id": a.id });
+});
+
+test("a delegate that starts without an archive id leaves the key off until an archived event brings it, and the same id again writes nothing", async () => {
+  const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the upsilon widget");
+  await a.delegates.apply(a.started("upsilon", "Build the upsilon widget"), NO_JOB);
+  expect((await show(ref)).issue.metadata["omp.delegate_session_id"]).toBeUndefined();
+  let writes = 0;
+  fault.failing = args => { if (args[0] === "meta" && args[1] === "set" && args[3] === "omp.delegate_session_id") writes++; return false; };
+  await a.delegates.apply({ type: "archived", id: "upsilon", archiveId: "omp:upsilon-header" }, NO_JOB);
+  await a.delegates.apply({ type: "archived", id: "upsilon", archiveId: "omp:upsilon-header" }, NO_JOB);
+  expect(writes).toBe(1);
+  expect((await show(ref)).issue.metadata["omp.delegate_session_id"]).toBe("omp:upsilon-header");
+  await a.delegates.apply({ type: "archived", id: "upsilon", archiveId: "omp:upsilon-second" }, NO_JOB);
+  expect(writes).toBe(2);
+  expect((await show(ref)).issue.metadata["omp.delegate_session_id"]).toBe("omp:upsilon-second");
+});
+
+test("a delegate with no issue gets no archive key anywhere", async () => {
+  const a = lead(); const parent = await a.plan(["Build the phi widget"]);
+  const before = await show(parent);
+  await a.delegates.apply(a.started("phi-scout", "Survey the unrelated build system", { archiveId: "omp:phi-header" }), NO_JOB);
+  await a.delegates.apply({ type: "archived", id: "phi-scout", archiveId: "omp:phi-second" }, NO_JOB);
+  expect((await show(parent)).children).toEqual(before.children);
+  expect((await show(parent)).issue.metadata["omp.delegate_session_id"]).toBeUndefined();
+});
+
+for (const [text, names] of [
+  ["Check comment c:52q392 and report", true], ["check xvfk:52q392", true], ["check kata-plugin#xvfk:52q392.", true], ["(xvfk:52q392)", true],
+  ["Verify c:52q392 and xvfk:0abc123", true],
+  ["Open C:\\Users\\x and c:/tmp/a", false], ["c:12345 and abcd:xyz", false], ["see https://h/a:52q392ab", false],
+  ["see https://h/path/xvfk:52q392", false], ["xvfk:52q392ABC", false], ["", false],
+  // Evidence forms and status words are not handles: their parts fall outside Kata's id alphabet (no i, l, o or u), or the form is the evidence's own.
+  ["--evidence commit:abc1234", false], ["--evidence test:vitest", false], ["test:123456 passed", false], ["docbank:123456", false], ["status:blocked", false], ["mode:release", false], ["pr:1234567", false],
+  ["no-change-audit:nothingchanged", false], ["reviewed-paths:srcmodels", false],
+  // Evidence forms spelled in the alphabet whose value is not six characters, and a suffix shorter than six.
+  ["--evidence sha256:e3b0c44298fc1c", false], ["head:a1b2c3d", false], ["attachment:01hx7k9m2q", false], ["attachment:01hx7k", false], ["sha256:e3b0c4", false],
+  ["xvfk:52q39", false],
+  // Kata lengthens a handle until it is unique in the project: a suffix of 6 or more characters is one.
+  ["xvfk:52q3929", true], ["c:52q3929", true], ["kata-plugin#xvfk:52q3929", true],
+] as const) test(`namesHandle(${JSON.stringify(text)}) is ${names}`, () => expect(namesHandle(text)).toBe(names));
+
+const briefOf = async (a: ReturnType<typeof lead>, name: string, text: string, extra = {}) => {
+  await a.delegates.apply(a.started(name, text, extra), NO_JOB);
+  return (await a.delegate(name).assignment()) as string;
+};
+
+test("a delegate whose task names a comment handle is told the typed reply once; one that names none gets the same brief as before", async () => {
+  const a = lead(); await a.plan(["Check the yp widget", "Check the yq widget", "Lead step"]);
+  const plain = await briefOf(a, "yp", 'Complete "Check the yp widget"');
+  const named = await briefOf(a, "yq", 'Complete "Check the yq widget": confirm xvfk:52q392 or c:aaaaaa');
+  expect(plain).not.toContain("--confirm");
+  expect(named.split(HANDLE_REPLY).length).toBe(2);
+  expect(named).toContain("--confirm|--refute <handle> --body-stdin");
+  expect(named).toContain("--supersede");
+  expect(named).toContain("<issue>:<suffix>");
+});
+
+test("a batch context that names a handle counts as the task text", async () => {
+  const a = lead(); await a.plan(["Check the yr widget", "Lead step"]);
+  expect(await briefOf(a, "yr", 'Complete "Check the yr widget"', { context: "Findings live in kata-plugin#xvfk:52q392" })).toContain(HANDLE_REPLY);
+});
+
+test("the sentence names the CLI form and stacks with the leave-open phrase", async () => {
+  const a = lead(); await a.plan(["Check the yt widget", "Lead step"]);
+  const brief = await briefOf(a, "yt", 'Complete "Check the yt widget": refute xvfk:52q392. Leave the Kata issue open.');
+  expect(brief).toContain(HANDLE_REPLY);
+  expect(brief).toContain('or your task says "leave the Kata issue open"');
+  expect(savedDelegates(a.entries)?.[0]).toMatchObject({ id: "yt", leaveOpen: true, citesHandle: true });
+});
+
+test("the flag survives a resumed lead, a follow-up naming no handle and a wake with empty text; a later handle sets it", async () => {
+  const a = lead(); await a.plan(["Check the yu widget", "Lead step"]);
+  await briefOf(a, "yu", 'Complete "Check the yu widget": confirm xvfk:52q392');
+  await a.delegates.apply({ type: "ranTool", id: "yu" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "yu", outcome: "completed" }, NO_JOB);
+  const b = await resume(a);
+  await b.delegates.apply(b.started("yu", "One more pass, please."), NO_JOB);
+  expect(await b.delegate("yu").assignment()).toContain(HANDLE_REPLY);
+  await b.delegates.apply(b.started("yu", ""), NO_JOB);
+  expect(await b.delegate("yu").assignment()).toContain(HANDLE_REPLY);
+  const c = lead(); await c.plan(["Check the yv widget", "Lead step"]);
+  await briefOf(c, "yv", 'Complete "Check the yv widget"');
+  await c.delegates.apply({ type: "ranTool", id: "yv" }, NO_JOB);
+  await c.delegates.apply({ type: "exited", id: "yv", outcome: "completed" }, NO_JOB);
+  await c.delegates.apply(c.started("yv", "Now check xvfk:52q392"), NO_JOB);
+  expect(await c.delegate("yv").assignment()).toContain(HANDLE_REPLY);
+});
+
+test("an untracked delegate whose task names a handle keeps its untracked brief", async () => {
+  const a = lead(); await a.plan(["Check the yw widget", "Lead step"]);
+  const brief = await briefOf(a, "yw", "Survey the unrelated build system for xvfk:52q392");
+  expect(brief).toContain("no Kata issue");
+  expect(brief).not.toContain("--confirm");
 });

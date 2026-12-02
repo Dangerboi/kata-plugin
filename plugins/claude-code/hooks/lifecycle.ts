@@ -28,10 +28,14 @@ export const onStart: Hook<"session.start"> = async ($, e, next) => {
 };
 
 // /resume, /branch and /clear fire no `session.start`, but this settings event does (unless a managed-settings guard skips
-// it: then the next hook finds the new session id, `enter`). A fork shares its source's plan.
+// it: then the next hook finds the new session id, `enter`). In Claude Code 2.1.334 only /clear's event already sees its new
+// id; /resume's and /branch's still see the old one, and the switch happens at the next hook that finds the new id. A /branch
+// passes the fork's own id (`session_id`), so only that id binds as a fork of its source; any other id drops such a hint. A fork
+// in a process that holds no session yet (`--fork-session`) is left to the hook that binds first: the value its transcript
+// kept names its source, and a bind here would be the fresh one that `session.start` then finds done.
 export const onSessionSwitch: Hook<"classic.SessionStart"> = async ($, e, next) => {
 	try {
-		await enter($, { fork: e.source === "fork" });
+		if (e.source !== "fork" || runtime()?.latest) await enter($, e.source === "fork" ? { fork: e.session_id } : undefined);
 	} catch (error) {
 		runtime()?.debug(error);
 	}

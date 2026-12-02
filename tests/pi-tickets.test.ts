@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { isRead } from "../core/kata-cli";
+import { attachmentIdOf, docbankLink, eventually } from "./kata-fixture";
+import { revisionConflict } from "./kata-errors";
 import { piFixture } from "./pi-fixture";
 
 // The pi todo tool against a real Kata, for ticket items and replacement: done with evidence, block, replace and a ticket close held until its open children close.
@@ -192,4 +194,195 @@ test("init with a bare short id that resolves in the session project refuses to 
   expect(result.isError).toBe(true);
   expect(kataWrites(app.calls.slice(mark))).toEqual([]);
   expect((await show(beta)).children.map((c: any) => c.status)).toEqual(["open"]);
+});
+
+test("plan tasks carry the plan label, a ticket item's ticket does not, and the ready queue without the label leaves the tasks out", async () => {
+  const app = await start();
+  const t = await issue("Ticket beside plan label");
+  await app.call({ op: "init", items: ["Pi labelled task", "Pi second task", `pitest#${t}: ticket step`] });
+  const labelsOf = async (ref: string) => ((await show(ref)).labels ?? []).map((l: any) => l.label);
+  const all = (await kata(["list", "--status", "all", "--limit", "0", "--json"])).issues;
+  for (const title of ["Pi labelled task", "Pi second task"]) expect(await labelsOf(`pitest#${all.find((i: any) => i.title === title).short_id}`)).toContain("kata-plan");
+  expect(await labelsOf(`pitest#${t}`)).not.toContain("kata-plan");
+  const queue = (await kata(["ready", "--unowned", "--no-label", "kata-plan", "--json"])).issues.map((i: any) => i.title);
+  expect(queue.some((title: string) => title.startsWith("Ticket beside plan label"))).toBe(true);
+  expect(queue).not.toContain("Pi second task");
+});
+
+test("a ticket item done with a short message extends the note, and the item that closes the ticket sends the extended text to the close", async () => {
+  const app = await start();
+  const ticket = await claimed(app, "Short message ticket");
+  const first = `pitest#${ticket}: write the greeting`;
+  await app.call({ op: "init", items: [first, "Add the ignore file"] });
+  const partial = await app.call({ op: "done", task: first, message: "Wrote it", evidence: ["test:bun test"] });
+  expect(partial.isError, partial.content[0].text).toBeUndefined();
+  expect((await show(ticket)).issue.status).toBe("open");
+  expect((await commentsOf(ticket)).some(c => c.includes("Wrote it; verified by test:bun test\nEvidence: test:bun test"))).toBe(true);
+  await app.call({ op: "done", task: "Add the ignore file", message, evidence });
+  await app.call({ op: "start", task: first });
+  const ticketTwo = await claimed(app, "Closing ticket");
+  const solo = await app.call({ op: "append", items: [`pitest#${ticketTwo}: only step`] });
+  expect(solo.isError, solo.content[0].text).toBeUndefined();
+  const closed = await app.call({ op: "done", task: `pitest#${ticketTwo}: only step`, message: "Did it", evidence: ["test:bun test"] });
+  expect(closed.isError, closed.content[0].text).toBeUndefined();
+  expect((await show(ticketTwo)).issue.status).toBe("closed");
+  expect((await closesOf(ticketTwo))[0].payload.message).toBe(`Did it; verified by test:bun test (item: pitest#${ticketTwo}: only step; pitest#${ticketTwo})`);
+});
+
+test("a ticket item's done refused for evidence lists what the shell ran since the item started", async () => {
+  const app = await start();
+  const t = await issue("Ticket for suggestion");
+  await app.call({ op: "init", items: [`pitest#${t}: only step`] });
+  await app.call({ op: "start", task: `pitest#${t}: only step` });
+  await app.event("tool_result", { toolName: "bash", input: { command: "bun test" }, isError: false, content: [{ type: "text", text: "ok" }] });
+  const refused = await app.call({ op: "done", task: `pitest#${t}: only step`, message, evidence: [] });
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("Kata: seen since this task started: test:bun test (exit 0). Pass one as evidence if it proves the work.");
+});
+
+// `docbank:` evidence on a ticket item is linked to the ticket only when that done closes it; the order is link, note, close.
+const ticketCalls = (app: { calls: string[][] }, ticket: string) => app.calls.filter(c => (c[0] === "docbank" ? c[3] : c[1])?.endsWith(`#${ticket}`) && ["docbank", "comment", "close"].includes(c[0]));
+
+test("the item that closes a ticket links the Docbank file to the ticket, then notes, then closes with the key, the revision guard and the attachment", async () => {
+  const link = docbankLink({ kata });
+  const app = await start({ before: link.before });
+  const ticket = await claimed(app, "Ticket with a document");
+  const item = `pitest#${ticket}: write the report`;
+  await app.call({ op: "init", items: [item] });
+  const done = await app.call({ op: "done", task: item, message, evidence: ["docbank:/reports/r.pdf"] });
+  expect(done.isError, done.content[0].text).toBeUndefined();
+  const id = attachmentIdOf("/reports/r.pdf");
+  expect(link.links).toHaveLength(1);
+  expect(link.links[0][3]).toEndWith(`#${ticket}`);
+  const order = ticketCalls(app, ticket).map(c => c[0]);
+  expect(order).toEqual(["docbank", "comment", "close"]);
+  const close = closeCalls(app, ticket)[0];
+  expect(close).toContain("--idempotency-key");
+  expect(close).toContain("--if-match");
+  expect(close).toContain(`attachment:${id}`);
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect((await commentsOf(ticket)).some(c => c.includes(`Evidence: docbank:/reports/r.pdf (attachment:${id})`))).toBe(true);
+});
+
+test("an item whose ticket stays open links nothing and keeps the docbank evidence as written in its note", async () => {
+  const link = docbankLink({ kata });
+  const app = await start({ before: link.before });
+  const ticket = await claimed(app, "Ticket with two items");
+  const first = `pitest#${ticket}: first step`;
+  await app.call({ op: "init", items: [first, `pitest#${ticket}: second step`] });
+  const done = await app.call({ op: "done", task: first, message, evidence: ["docbank:/reports/r.pdf"] });
+  expect(done.isError, done.content[0].text).toBeUndefined();
+  expect(link.links).toEqual([]);
+  expect(closeCalls(app, ticket)).toEqual([]);
+  expect((await commentsOf(ticket)).some(c => c.includes("Evidence: docbank:/reports/r.pdf"))).toBe(true);
+  expect((await show(ticket)).issue.status).toBe("open");
+});
+
+test("a ticket close held for its open children carries the attachment, and the replay with the key links nothing", async () => {
+  const link = docbankLink({ kata });
+  const app = await start({ before: link.before });
+  const ticket = await claimed(app, "Ticket held with a document");
+  const item = `pitest#${ticket}: write the report`;
+  await app.call({ op: "init", items: [item, "Add the ignore file"] });
+  expect((await app.call({ op: "done", task: item, message, evidence: ["docbank:/reports/r.pdf"] })).isError).toBeUndefined();
+  expect((await show(ticket)).issue.status).toBe("open");
+  const last = await app.call({ op: "done", task: "Add the ignore file", message, evidence });
+  expect(last.isError, last.content[0].text).toBeUndefined();
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect(link.links).toHaveLength(1);
+  const [close] = await closesOf(ticket);
+  expect(close.payload.evidence.some((e: any) => e.attachment_id === attachmentIdOf("/reports/r.pdf"))).toBe(true);
+});
+
+test("a ticket close that fails after the link errors naming the attachment, and the retry reuses it", async () => {
+  const link = docbankLink({ kata });
+  let failing = true;
+  const app = await start({ before: (args: string[]) => args[0] === "close" && failing ? revisionConflict() : link.before(args) });
+  const ticket = await claimed(app, "Ticket close fails once");
+  const item = `pitest#${ticket}: write the report`;
+  await app.call({ op: "init", items: [item] });
+  const first = await app.call({ op: "done", task: item, message, evidence: ["docbank:/reports/r.pdf"] });
+  expect(first.isError).toBe(true);
+  expect(first.content[0].text).toContain(`attachment:${attachmentIdOf("/reports/r.pdf")}`);
+  failing = false;
+  const second = await app.call({ op: "done", task: item, message, evidence: ["docbank:/reports/r.pdf"] });
+  expect(second.isError, second.content[0].text).toBeUndefined();
+  expect(link.links).toHaveLength(1);
+  expect((await show(ticket)).issue.status).toBe("closed");
+});
+
+// A ticket item parked on a PR: the ticket carries the PR, the item keeps its own, and a resumed session's sweep closes the item once gh says the PR merged.
+const PR = "https://github.com/o/r/pull/9";
+const ghMerged = (asked: string[] = []) => (args: string[]) => args[0] === "pr" ? (asked.push(args[2]), { code: 0, stdout: JSON.stringify({ state: "MERGED" }), stderr: "", killed: false }) : undefined;
+
+test("a ticket item blocked with pr: parks the ticket's wait on the PR, and the sweep closes the item and the ticket it was the last item of", async () => {
+  const app = await start();
+  const t = await issue("Ticket parked on a PR");
+  await app.call({ op: "init", items: [`pitest#${t}: ship it`] });
+  const blocked = await app.call({ op: "block", task: `pitest#${t}: ship it`, reason: "review", evidence: [`pr:${PR}`] });
+  expect(blocked.isError, blocked.content?.[0]?.text).toBeUndefined();
+  expect((await show(t)).issue.metadata).toMatchObject({ "work.pr_url": PR, "work.attention": "needs-human", "todo.status": "blocked" });
+  await app.event("session_shutdown", { reason: "quit" });
+  const asked: string[] = [];
+  const resumed = await start({ sid: app.sid, entries: copy(app.entries), before: ghMerged(asked) });
+  await resumed.call({ op: "view" });
+  await eventually(async () => (await show(t)).issue.status, "closed");
+  expect(asked).toEqual([PR]);
+  expect((await closesOf(t))[0].payload.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ type: "pr", url: PR })]));
+  expect((await show(t)).issue.metadata["work.attention"]).toBe("ok");
+});
+
+test("another item of the ticket starting clears the parked item's mark, keeps work.pr_url, and the sweep still finds the item by its saved PR", async () => {
+  const app = await start();
+  const t = await issue("Ticket with two items");
+  await app.call({ op: "init", items: [`pitest#${t}: first`, `pitest#${t}: second`] });
+  await app.call({ op: "block", task: `pitest#${t}: first`, reason: "review", evidence: [`pr:${PR}`] });
+  const started = await app.call({ op: "start", task: `pitest#${t}: second` });
+  expect(started.isError, started.content?.[0]?.text).toBeUndefined();
+  const meta = (await show(t)).issue.metadata;
+  expect(meta["work.pr_url"]).toBe(PR);
+  expect(meta["work.attention"]).toBe("ok");
+  await app.event("session_shutdown", { reason: "quit" });
+  const asked: string[] = [];
+  const resumed = await start({ sid: app.sid, entries: copy(app.entries), before: ghMerged(asked) });
+  await resumed.call({ op: "view" });
+  await eventually(async () => (await commentsOf(t)).some(c => c.includes('Todo item done: "pitest#' + t + ': first"')), true);
+  expect(asked).toEqual([PR]);
+  expect((await show(t)).issue.status).toBe("open");
+});
+
+test("a block that parks a task on its PR leaves a pending ticket item pending; a block without pr: starts it", async () => {
+  const app = await start();
+  const t = await issue("Ticket after a parked block");
+  await app.call({ op: "init", items: ["Ship it", `pitest#${t}: next step`] });
+  const parked = await app.call({ op: "block", task: "Ship it", reason: "review", evidence: [`pr:${PR}`] });
+  expect(parked.isError, parked.content?.[0]?.text).toBeUndefined();
+  expect(parked.content[0].text).toMatch(/\[ \] .*next step/);
+  expect(parked.content[0].text).not.toContain("Started");
+  expect((await show(t)).issue.metadata["todo.status"]).not.toBe("in_progress");
+  const t2 = await issue("Ticket after a plain block");
+  await app.call({ op: "init", items: ["Ship two", `pitest#${t2}: next step`], replace: true });
+  const plain = await app.call({ op: "block", task: "Ship two", reason: "waiting" });
+  expect(plain.content[0].text).toMatch(/\[\/\] .*next step/);
+  expect(plain.content[0].text).toContain("Started");
+});
+
+test("while a task is parked on its PR, a later plan change does not claim a pending ticket item either", async () => {
+  const app = await start();
+  const t = await issue("Ticket after a parked block and an append");
+  await app.call({ op: "init", items: ["Ship it", `pitest#${t}: next step`] });
+  await app.call({ op: "block", task: "Ship it", reason: "review", evidence: [`pr:${PR}`] });
+  const appended = await app.call({ op: "append", items: ["Write notes"] });
+  expect(appended.isError, appended.content?.[0]?.text).toBeUndefined();
+  expect(appended.content[0].text).toMatch(/\[ \] .*next step/);
+  expect(appended.content[0].text).toMatch(/\[\/\] Write notes/);
+  expect((await show(t)).issue.metadata["todo.status"]).not.toBe("in_progress");
+});
+
+test("a block that parks a task on its PR starts the next plain task and the result names it", async () => {
+  const app = await start();
+  await app.call({ op: "init", items: ["Ship it", "Plain follow-up"] });
+  const parked = await app.call({ op: "block", task: "Ship it", reason: "review", evidence: [`pr:${PR}`] });
+  expect(parked.content[0].text).toMatch(/\[\/\] Plain follow-up/);
+  expect(parked.content[0].text).toContain('Started "Plain follow-up" next.');
 });

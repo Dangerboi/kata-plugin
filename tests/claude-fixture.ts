@@ -81,6 +81,8 @@ function claudeHost(options: {
 	store?: Map<string, unknown>;
 	/** The engine's `$.state` values, kept per session across a reload: pass the previous host's `held` to start one over it. */
 	held?: Map<string, unknown>;
+	/** What `$.session.version()` answers (default 2.1.332, which refuses `lasts`); `null`: the call rejects. */
+	version?: string | null;
 	env?: Record<string, string>;
 	options?: Record<string, unknown>;
 	/** Runs before a Kata call (`holdKata(…).before`): the call waits for it, and an answer it returns stands in for Kata's. */
@@ -93,9 +95,21 @@ function claudeHost(options: {
 	const store = options.store ?? new Map<string, unknown>();
 	const held = options.held ?? new Map<string, unknown>();
 	const versions = new Map<string, number>();
+	// The values a restart of the process (a resume or a fork) brings back: the last write of each carried `lasts: "transcript"`.
+	const keptKeys = new Set<string>();
+	const writes: { key: string; value: unknown; lasts?: string }[] = [];
+	const hostVersion = options.version === undefined ? "2.1.332" : options.version;
+	const numbers = (v: string) => (/^(\d+)\.(\d+)\.(\d+)/.exec(v) ?? []).slice(1).map(Number);
+	const refusesLasts = () => {
+		if (hostVersion === null) return true;
+		const [a = 0, b = 0, c = 0] = numbers(hostVersion);
+		return a < 2 || (a === 2 && (b < 1 || (b === 1 && c < 333)));
+	};
 	const stateKey = (ref: any) => (ref.id === undefined ? ref.key : `${ref.key}#${ref.id}`);
 	const hooks: Hook[] = [];
 	const calls: { argv: readonly string[]; init: any }[] = [];
+	// The argv of each gh or agentsview run the mod started on `$.process.spawn`, not on a hook's own `$.process.run`.
+	const background: (readonly string[])[] = [];
 	const timers = new Set<ReturnType<typeof setTimeout>>();
 	// Set when the test is over: nothing may start after it (a stream that ends schedules its own restart).
 	let over = false;
@@ -113,7 +127,10 @@ function claudeHost(options: {
 		session: {
 			id: async () => state.session,
 			cwd: async () => state.cwd,
-			version: async () => ({ version: "2.1.332", base: "2.1.332" }),
+			version: async () => {
+				if (hostVersion === null) throw new Error("version unavailable");
+				return { version: hostVersion, base: hostVersion };
+			},
 			append: async (args: any) => {
 				appended.push(args);
 				return { message: args.message, uuid: crypto.randomUUID() };
@@ -136,8 +153,13 @@ function claudeHost(options: {
 		state: {
 			get: async (ref: any) => ({ value: structuredClone(held.get(stateKey(ref))), version: versions.get(stateKey(ref)) ?? 0 }),
 			// A write bumps the value's version; one given `ifVersion` lands only while the value stands at it.
-			set: async (ref: any, value: unknown, o?: { ifVersion?: number }) => {
+			set: async (ref: any, value: unknown, o?: { ifVersion?: number; lasts?: string }) => {
+				// Claude Code 2.1.332 takes no `lasts`.
+				if (o?.lasts !== undefined && refusesLasts()) throw new Error("takes { plugin, key, id?, value, ifVersion? } and nothing else");
 				const key = stateKey(ref);
+				writes.push({ key, value: structuredClone(value), lasts: o?.lasts });
+				if (o?.lasts === "transcript") keptKeys.add(key);
+				else keptKeys.delete(key);
 				const version = versions.get(key) ?? 0;
 				if (o?.ifVersion !== undefined && o.ifVersion !== version) return { isSet: false, version };
 				held.set(key, structuredClone(value));
@@ -175,6 +197,37 @@ function claudeHost(options: {
 			// `return()` kills the child, also while a `next()` is pending: the loop is the child's life.
 			spawn: (request: any) => {
 				if (over) throw new Error("the test is over");
+				// The mod runs gh and agentsview here (work that outlives a hook): a test's `before` answers them as it does a `run`.
+				if (options.before && ["gh", "agentsview"].includes(request.argv[0])) {
+					const answer: Promise<any> = Promise.resolve(options.before(request.argv, request)).then(out => out ?? Promise.reject(new Error(`no fake answer for ${request.argv[0]}`)));
+					const queue: any[] = [];
+					let loaded = false, outcome: any;
+					const load = async () => {
+						if (loaded) return;
+						const out = await answer;
+						if (out.stdout) queue.push({ stream: "stdout", text: out.stdout });
+						if (out.stderr) queue.push({ stream: "stderr", text: out.stderr });
+						outcome ??= { code: out.exitCode, signal: null };
+						loaded = true;
+					};
+					const it: any = {
+						async next() {
+							await load();
+							return queue.length ? { done: false, value: queue.shift() } : { done: true, value: outcome };
+						},
+						async return() {
+							outcome ??= { code: null, signal: "SIGKILL" };
+							loaded = true;
+							queue.length = 0;
+							return { done: true, value: outcome };
+						},
+						[Symbol.asyncIterator]() {
+							return it;
+						}
+					};
+					background.push(request.argv);
+					return it;
+				}
 				spawned.push(request);
 				const child = spawn(request.argv[0], request.argv.slice(1), {
 					cwd: request.cwd ?? state.cwd,
@@ -284,7 +337,12 @@ function claudeHost(options: {
 		state,
 		store,
 		held,
+		/** Every `$.state.set`, in order. */
+		writes,
+		/** The `$.state` values a new process of this session (a resume or a fork) starts with: pass it as `held`. */
+		kept: () => new Map([...held].filter(([key]) => keptKeys.has(key)).map(([key, value]) => [key, structuredClone(value)])),
 		calls,
+		background,
 		hooks,
 		spawned,
 		submitted,

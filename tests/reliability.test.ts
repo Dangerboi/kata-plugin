@@ -349,7 +349,7 @@ for (const invalid of ["missing proof", "short message"]) test(`rejected done wi
   const promised = await a.call({ ...done, task: "First" });
   expect(promised.isError).toBeUndefined();
   expect(promised.content[0].text).toContain(retryNote);
-  const refused = await a.call({ ...done, task: "First", ...(invalid === "missing proof" ? { evidence: [] } : { message: "short" }) });
+  const refused = await a.call({ ...done, task: "First", ...(invalid === "missing proof" ? { evidence: [] } : { message: " " }) });
   expect(refused.isError).toBe(true);
   throttle = false;
   await later(async () => { await app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId() }).call({ op: "view" }); });
@@ -624,7 +624,7 @@ test("a deletion noticed at shutdown is still reported after a resume, in todo a
   await deleteIssue(parent);
   await a.core.session.shutdown(a.ctx);
   const b = app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId() });
-  expect(await b.core.todo.command(b.ctx, "")).toContain(`${parent} was deleted`);
+  expect((await b.core.todo.command(b.ctx, "")).text).toContain(`${parent} was deleted`);
   expect((await b.call({ op: "view" })).content[0].text).toContain(`${parent} was deleted`);
 });
 test("append after the automatic parent is deleted asks for init and creates no parent", async () => {

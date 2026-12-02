@@ -7,6 +7,7 @@ import { spawnSync } from "bun";
 import { assertIsolated } from "./isolation";
 import { REF_AFTER, VALUE_OPTIONS, callRefs, kataShell, shellOptions } from "../core/shell";
 import { commandSegments, loneCommand } from "../core/shell-lex";
+import { createSeen, passingRuns } from "../core/seen";
 import { nodePlatform } from "../core/node-host";
 import { delegateWhere } from "../core/kata-toml";
 import { growth, nonLinear } from "./scaling";
@@ -770,4 +771,49 @@ test("a folder counts as under an init folder by the host's own path rules, Wind
   expect(where.within("C:\\ab", "C:\\a")).toBe(false);
   expect(where.within("C:\\", "C:\\a")).toBe(false);
   expect(where.within("D:\\a\\b", "C:\\a")).toBe(false);
+});
+
+const tests = (command: string, output = "") => passingRuns(command, output).filter(run => run.kind === "test").map(run => run.value);
+
+test("each test command of the allowlist is a passing run; builds, linters and make targets are not", () => {
+  for (const command of ["bun test", "npm test", "pnpm test", "yarn test", "bun run test", "npm run test", "pnpm run test", "yarn run test", "pytest -q", "python -m pytest", "python3 -m pytest x", "go test ./...", "cargo test", "cargo nextest run", "vitest run", "jest --ci"]) {
+    expect(tests(command), command).toEqual([command]);
+  }
+  for (const command of ["tsc", "bun run typecheck", "eslint .", "make test", "bun run build", "echo bun test", "git status"]) expect(tests(command), command).toEqual([]);
+});
+
+test("a test counts only when the command's success proves it, by the rule the claim flag uses", () => {
+  for (const command of ["bun test; true", "bun test | tee log", "bun test || true", "! bun test", "(bun test) || true"]) expect(tests(command), command).toEqual([]);
+  expect(tests("cd pkg && bun test")).toEqual(["bun test"]);
+  expect(tests("bun test && echo ok")).toEqual(["bun test"]);
+  expect(tests("make; bun test")).toEqual(["bun test"]);
+});
+
+test("the recorded text is the segment without its env prefix, with whitespace collapsed, and a long one is skipped", () => {
+  expect(tests("CI=1 bun test")).toEqual(["bun test"]);
+  expect(tests("KATA_TEST_EXECUTABLE=/x/kata bun  run\ttest")).toEqual(["bun run test"]);
+  expect(tests(`bun test ${"x".repeat(200)}`)).toEqual([]);
+});
+
+test("a commit's sha is taken from git's bracket line in each shape, and nothing else is a sha", () => {
+  const commits = (command: string, output: string) => passingRuns(command, output).filter(run => run.kind === "commit").map(run => run.value);
+  expect(commits("git commit -m x", "[main abc1234] x\n 1 file changed")).toEqual(["abc1234"]);
+  expect(commits("git commit -m x", "[main (root-commit) abc1234] x")).toEqual(["abc1234"]);
+  expect(commits("git commit -m x", "[detached HEAD abc1234] x")).toEqual(["abc1234"]);
+  expect(commits("git -C repo commit -m x", "[feature/x abc1234] x")).toEqual(["abc1234"]);
+  expect(commits("git commit -m x", "[INFO] running hooks\n[main] x")).toEqual([]);
+  expect(commits("git commit --quiet -m x", "")).toEqual([]);
+  expect(commits("git log", "[main abc1234] x")).toEqual([]);
+  expect(commits("git commit -m x; true", "[main abc1234] x")).toEqual([]);
+});
+
+test("the line names the newest 3 tests and 3 commits since the window opened, each once", () => {
+  const seen = createSeen();
+  seen.appear(["a"]);
+  seen.record(passingRuns("bun test", ""));
+  seen.start("a");
+  for (const command of ["bun test", "npm test", "bun test", "pnpm test", "yarn test"]) seen.record(passingRuns(command, ""));
+  for (const sha of ["1111111", "2222222", "3333333", "4444444"]) seen.record(passingRuns("git commit -m x", `[main ${sha}] x`));
+  expect(seen.line("a")).toBe("Kata: seen since this task started: test:yarn test (exit 0), test:pnpm test (exit 0), test:bun test (exit 0), commit:4444444, commit:3333333, commit:2222222. Pass one as evidence if it proves the work.");
+  expect(createSeen().line("a")).toBeUndefined();
 });

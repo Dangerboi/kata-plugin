@@ -83,6 +83,20 @@ test("/kata status names each missing piece", () => {
 	expect(lines(view({ settings: { executable: "/opt/kata", refGuard: false, liveInbox: true, debug: true } })).settings).toBe("executable=/opt/kata · ref guard off · live inbox on · debug on · contract source built-in");
 });
 
+test("/kata status says to set KATA_TEAMMATE when the inbox address names one the setting does not", () => {
+	const inbox = (v: SessionView) => statusText(v).split("\n").find(l => l.startsWith("inbox"))!.slice(11);
+	const address = { inbox: { address: "fleet/lead", delivery: "per prompt" } } as const;
+	expect(inbox(view({ ...address, teammate: "" }))).toBe("fleet/lead · per prompt · set KATA_TEAMMATE=lead to receive replies to your comments");
+	expect(inbox(view({ ...address, teammate: "lead" }))).toBe("fleet/lead · per prompt");
+	expect(inbox(view({ ...address, teammate: " lead " }))).toBe("fleet/lead · per prompt");
+	expect(inbox(view({ inbox: { address: "fleet/ lead ", delivery: "per prompt" }, teammate: "lead" }))).toBe("fleet/ lead  · per prompt");
+	expect(inbox(view({ ...address, teammate: "other" }))).toBe("fleet/lead · per prompt · KATA_TEAMMATE=other differs from lead; set KATA_TEAMMATE=lead to receive replies to your comments");
+	expect(inbox(view({ inbox: { address: "fleet/lead", delivery: "kata" }, teammate: "" }))).toContain("kata supplies it · set KATA_TEAMMATE=lead");
+	expect(inbox(view({ inbox: { address: "fleet", delivery: "per prompt" }, teammate: "" }))).toBe("fleet · per prompt");
+	expect(inbox(view({ inbox: { none: "unset" }, teammate: "" }))).toBe("none — KATA_INBOX_USER is unset");
+	expect(inbox(view({ ...address, teammate: "", scope: "down", outage: "gone" }))).toContain("set KATA_TEAMMATE=lead");
+});
+
 test("/kata status names the contract's source, its failure reason and the configured source setting", () => {
 	const lines = (v: SessionView) => Object.fromEntries(statusText(v).split("\n").map(l => [l.slice(0, 11).trim(), l.slice(11)]));
 	const source = { executable: "kata", refGuard: true, liveInbox: false, debug: false, contractSource: "docs/contract.md" };

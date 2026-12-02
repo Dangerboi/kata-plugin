@@ -4,6 +4,7 @@ import { nodePlatform } from "./node-host";
 import { createKataCore, todoText, type Job, type KataCore, type PlanView } from "./kata-core";
 import { sessionIdOf, type HostContext, type SavedEntry } from "./host-types";
 import { entryLog, hostContext } from "./host-session";
+import { archiveId } from "./model";
 import { recordStore, teammateFor, type DelegateAssignment, type DelegateRecord } from "./delegates";
 import type { SessionStorage } from "./saved";
 import { EXECUTABLE_VARS, NAMESPACE, type Settings } from "./settings";
@@ -27,7 +28,9 @@ export interface Planner {
 	batch<T>(fn: (job: Job) => Promise<T>): Promise<T>;
 	// One todo op through the core (`view` binds and reloads the plan first). Never throws: the result says `isError`.
 	// `job`: the batch the op runs in; without one it queues as a job of its own.
-	todo(op: string, params: Record<string, unknown>, job: Job): Promise<TodoResult>;
+	todo(op: string, params: Record<string, unknown>, job: Job, quiet?: boolean): Promise<TodoResult>;
+	// The `Kata:` line a refused done of the item named `content` carries: what the lead's shell ran that it could cite, or undefined.
+	seen(content: string): string | undefined;
 }
 
 // What a lead knows of one of its child sessions. `record`: the lead tracks it as a delegate. `assignment` (ref, workspace,
@@ -118,10 +121,11 @@ export function createLead(deps: LeadDeps): Lead {
 		return {
 			id: sessionID,
 			batch: fn => core.todo.batch(ctx, fn),
-			async todo(op, params, job) {
-				const result = await core.todo.apply(ctx, op, params, job);
+			async todo(op, params, job, quiet) {
+				const result = await core.todo.apply(ctx, op, params, job, quiet);
 				return { text: todoText(result), kata: result.details.kata, isError: result.isError === true };
 			},
+			seen: content => core.todo.seen(content),
 		};
 	};
 	const core = createKataCore({
@@ -142,7 +146,7 @@ export function createLead(deps: LeadDeps): Lead {
 	const ctx = contextOf(id);
 	const planner = plannerOf(core, id);
 
-	const bound = planner.todo("view", {}, NO_JOB).then(() => undefined, debug);
+	const bound = planner.todo("view", {}, NO_JOB, true).then(() => undefined, debug);
 	const ready = () => waitAtMost(bound, READY_MS, debug, nodePlatform).then(() => undefined);
 
 	const reserved = new Set<string>();
@@ -221,7 +225,7 @@ export function createLead(deps: LeadDeps): Lead {
 			return core.todo.batch(ctx, job => core.delegates.reserve([text], call, job));
 		},
 		release,
-		began: (sessionID, spawn) => core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn }, NO_JOB),
+		began: (sessionID, spawn) => core.delegates.start({ id: sessionID, sessionId: sessionID, archiveId: archiveId(NAMESPACE, sessionID), leadSessionId: id, ...spawn }, NO_JOB),
 		async settle() {
 			releaseAll();
 			await bound;

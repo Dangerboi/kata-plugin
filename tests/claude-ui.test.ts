@@ -114,7 +114,7 @@ test("a failed todo call keeps the engine's row: no card is drawn for it", async
 	engineUi(h);
 	await h.start();
 	await h.todo({ op: "init", items: ["Only task"] });
-	const refused = await h.todo({ op: "done", task: "Only task", message: "short", evidence: EVIDENCE }, undefined, "bad");
+	const refused = await h.todo({ op: "done", task: "Only task", message: " ", evidence: EVIDENCE }, undefined, "bad");
 	expect(refused.isError).toBe(true);
 	expect(await card(h, "bad")).toBe(ENGINE_ROW);
 });
@@ -235,9 +235,10 @@ test("/kata says Kata supplies the inbox only with the mod's contract and live i
 		await h.end();
 		return text.split("\n").find((line: string) => line.startsWith("inbox      "))?.slice(11);
 	};
-	expect(await rows(false, false)).toBe(`${address} · none — run kata agent setup claude`);
-	expect(await rows(true, false)).toBe(`${address} · per prompt`);
-	expect(await rows(false, true)).toBe(`${address} · live`);
+	const hint = " · set KATA_TEAMMATE=kata-owner to receive replies to your comments";
+	expect(await rows(false, false)).toBe(`${address} · none — run kata agent setup claude${hint}`);
+	expect(await rows(true, false)).toBe(`${address} · per prompt${hint}`);
+	expect(await rows(false, true)).toBe(`${address} · live${hint}`);
 });
 
 test("/todo takeover starts a ticket item of the plan", async () => {

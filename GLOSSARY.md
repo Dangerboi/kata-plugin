@@ -17,7 +17,11 @@ The issue a delegate works and the teammate it works it as.
 _Avoid_: binding, worker binding (`Binding` is the stored plan parent and workspace pair, not the assignment)
 
 **Untracked delegate**:
-A delegate with no assignment, because its task named no plan task it could take and no ticket, or (a pi child) the plugin refused its assignment; the lead tracks its work. When it exits with a report, the plugin posts the report as a comment on the plan parent, with no issue and no close of its own; a refused pi child's report is not posted there, and goes on the tickets or plan items it named only when it named several.
+A delegate with no assignment, because its task named no plan task it could take and no ticket, or (a pi child) the plugin refused its assignment; the lead tracks its work. When it exits with a report, the plugin posts the report as a comment on the plan parent, with no issue and no close of its own; a refused pi child's report is not posted there, and goes on the tickets or plan items it named only when it named several. When its task text named nothing, the lead's next todo result says so and names the open plan item the text most resembles, as advice only.
+
+**Lead notice**:
+A one-time `Kata:` line the plugin queues for the lead's next todo result, on every host, keyed so each is told once per session. A todo `view` carries and uses them up like any result (omp's native `view` too, without waiting for the mirror); the user's `/todo` does not, and a delegate never sees one. Lines a host builds itself from the plan stay that host's.
+_Avoid_: lead message, alert
 
 **Hand back**:
 Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`), unless the lead's task text said "leave the Kata issue open" or "leave the Kata issues open" and the delegate exited normally: then only its comment stays.
@@ -45,6 +49,14 @@ _Avoid_: steal, reclaim
 **Report**:
 A delegate's final word on its work: the text of its last assistant message that has any, or what it yielded. The plugin posts it on the delegate's issue when the delegate left no comment of its own, on the plan parent when it was untracked, or on the targets a refused pi child named.
 _Avoid_: summary, result
+
+**Finding**:
+The comment on a delegate's issue (on the plan parent for an untracked one) that holds its latest word: its own last comment, or the report the plugin posted for it, which a follow-up's report replaces. The lead's next todo result names it by its handle, once.
+_Avoid_: result, verdict
+
+**Handle**:
+A comment's short name as Kata prints it (`c:<suffix>`, valid only on that comment's own issue) and as the plugin tells it to the lead: `<issue>:<suffix>`, or `<project>#<issue>:<suffix>` for a qualified ref, valid from any issue.
+_Avoid_: comment id, uid
 
 ## Plans
 
@@ -108,6 +120,10 @@ An inbox addressed to `<actor>/<name>`; its requests steer the session that read
 **Personal inbox**:
 An inbox addressed to a bare `<actor>`, holding requests for a person; no session reads it.
 _Avoid_: person's inbox, user inbox
+
+**Verdict**:
+A reply (confirm, refute, supersede, or a plain reply from someone other than the comment's author and the lead) to a comment one of the lead's delegates left. The lead is told of it by a lead notice, read from Kata's event stream rather than the delegate's inbox slot, which Kata hides once the verifier closes its issue.
+_Avoid_: review result, refutation notice
 
 **Trusted request**:
 An inbox request whose sender is the session's own actor; only these reach the agent.

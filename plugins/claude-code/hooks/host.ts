@@ -74,7 +74,8 @@ export function platformOf($: EngineInterface, env: Map<string, string>, state: 
 
 // Kata through `$.process.run`: no shell, the transcript pair of a close in that call's own environment. Like pi.exec a
 // non-zero exit is a result. A rejection is a timeout (the run kills the child) when it came after the limit, else the
-// executable could not start (ENOENT, which the core reads as "Kata is missing").
+// executable could not start (ENOENT, which the core reads as "Kata is missing"). A call with a context runs through that
+// event's own `run`, which ends with the event.
 export function execOf($: EngineInterface, env: Map<string, string>, latest: () => RunContext | undefined) {
 	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext }): Promise<ExecResult> => {
 		const ctx = options.ctx ?? latest();
@@ -87,6 +88,40 @@ export function execOf($: EngineInterface, env: Map<string, string>, latest: () 
 		} catch (error) {
 			if ((await $.clock.now()) - begun >= options.timeout * 0.9) return { code: 1, stdout: "", stderr: String(error), killed: true };
 			throw Object.assign(new Error(String(error instanceof Error ? error.message : error)), { code: "ENOENT" });
+		}
+	};
+}
+
+// The core's `host.background`: work that must outlive the hook that started it (the AgentsView labels, the parked-PR `gh`
+// check). `$` is one frozen object for the whole load, but a `$.process.run` in flight ends with the dispatch that made it.
+// `$.process.spawn` is the one run documented to outlive a hook's return: the loop is the child's life, ended by `return()`
+// on the stream or the module unloading. So the child runs on a spawn loop, its pieces collected here, a timeout by `return()`
+// (the kill). Semantics as `execOf`: a non-zero exit is a result; a timeout is `killed`; a child that cannot start is ENOENT.
+export function backgroundOf($: EngineInterface, env: Map<string, string>, latest: () => RunContext | undefined) {
+	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext }): Promise<ExecResult> => {
+		const pair = closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(options.ctx ?? latest()));
+		const stream = $.process.spawn({ argv: [file, ...args], cwd: options.cwd, ...(pair ? { env: pair } : {}) });
+		let timedOut = false;
+		const timer = $.clock.after(options.timeout, () => {
+			timedOut = true;
+			void stream.return({ code: null, signal: "SIGKILL" }).catch(() => undefined);
+		});
+		let stdout = "", stderr = "";
+		try {
+			for (;;) {
+				const step = await stream.next();
+				if (step.done) {
+					if (timedOut || step.value.code === null) return { code: 1, stdout, stderr, killed: timedOut };
+					return { code: step.value.code, stdout, stderr, killed: false };
+				}
+				if (step.value.stream === "stdout") stdout += step.value.text;
+				else stderr += step.value.text;
+			}
+		} catch (error) {
+			if (timedOut) return { code: 1, stdout, stderr: String(error), killed: true };
+			throw Object.assign(new Error(String(error instanceof Error ? error.message : error)), { code: "ENOENT" });
+		} finally {
+			timer.cancel();
 		}
 	};
 }

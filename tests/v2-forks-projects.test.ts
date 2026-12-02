@@ -239,32 +239,54 @@ test("free text containing # is never shown as a Kata ref", async () => {
   }
 });
 
-async function withDefaultPriority(fn: () => Promise<void>): Promise<void> {
+async function withConfig(text: string, fn: () => Promise<void>): Promise<void> {
   const config = path.join(home, "config.toml");
-  writeFileSync(config, "[create]\ndefault_priority = 2\n");
+  writeFileSync(config, text);
   try { await fn(); } finally { writeFileSync(config, ""); }
 }
+const withDefaultPriority = (fn: () => Promise<void>) => withConfig("[create]\ndefault_priority = 2\n", fn);
 
-test("plan tasks and automatic parents take no default priority", () => withDefaultPriority(async () => {
+test("plan tasks and automatic parents take the default priority", () => withDefaultPriority(async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Fresh priority child"]);
-  // Kata leaves `priority` out of the issue when it has none.
-  expect((await show(parent)).issue.priority).toBeUndefined();
+  expect((await show(parent)).issue.priority).toBe(2);
   const child = (await show(parent)).children.find((c: any) => c.title === "Fresh priority child");
-  expect((await show(`v2test#${child.short_id}`)).issue.priority).toBeUndefined();
-  // The same config gives an issue made by plain `kata create` its default, so the two checks above mean the plugin passes no priority.
-  expect((await show(`v2test#${await issue("Plain created")}`)).issue.priority).toBe(2);
+  expect((await show(`v2test#${child.short_id}`)).issue.priority).toBe(2);
 }));
 
-// Just before the plugin's first create that `matches`, runs that create as an earlier version did: without `--priority`,
-// so the issue takes the default. A person then changes its priority, as people may.
+test("without a [create] section plan tasks take Kata's own default", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Unconfigured child"]);
+  const child = (await show(parent)).children.find((c: any) => c.title === "Unconfigured child");
+  const plain = await show(`v2test#${await issue("Unconfigured plain")}`);
+  expect((await show(`v2test#${child.short_id}`)).issue.priority).toBe(plain.issue.priority);
+});
+
+test("a [create] section Kata rejects is shown with Kata's message, and is not an outage", async () => {
+  const cases: [string, RegExp][] = [
+    ["[create]\ndefault_priority = 9\n", /default_priority must be an integer between 0 and 4/],
+    ["[create]\ndefault_priorty = 2\n", /unknown create key/],
+  ];
+  for (const [text, message] of cases) {
+    await withConfig(text, async () => {
+      const app = host(); await app.event("session_start");
+      await app.call({ op: "init", items: ["Rejected config"] });
+      await eventually(async () => app.mirrorFailures().some(args => message.test(String(args[0]))), true);
+      // An outage would be shown once and then keep every later change local; a refusal is tried again on the next change.
+      expect(app.mirrorFailures().some(args => /unavailable|not running|down/i.test(String(args[0])))).toBe(false);
+      expect(app.list()[0].tasks.map(t => t.content)).toEqual(["Rejected config"]);
+    });
+  }
+});
+
+// Just before the plugin's first create that `matches`, runs that create as an earlier version did, which pinned
+// `--priority none`. A person then changes its priority, as people may.
 function earlierVersion(matches: (args: string[]) => boolean) {
   const made: { issue?: { short_id: string; priority?: number } } = {};
   const before = async (args: string[], opts: { cwd: string }) => {
     if (made.issue || args[0] !== "create" || !matches(args)) return;
-    const at = args.indexOf("--priority");
-    const withoutPriority = at < 0 ? args : [...args.slice(0, at), ...args.slice(at + 2)];
-    const out = await run(withoutPriority, opts.cwd);
+    const end = args.indexOf("--");
+    const out = await run([...args.slice(0, end), "--priority", "none", ...args.slice(end)], opts.cwd);
     if (out.code) throw new Error(out.stderr);
     const issue: { short_id: string; priority?: number } = JSON.parse(out.stdout).issue;
     made.issue = issue;
@@ -273,22 +295,37 @@ function earlierVersion(matches: (args: string[]) => boolean) {
   return { made, before };
 }
 
-test("a plan task an earlier version created under a default priority replays", () => withDefaultPriority(async () => {
+test("a plan task an earlier version created without a priority replays", () => withDefaultPriority(async () => {
   const earlier = earlierVersion(args => args.includes("Legacy item"));
   const app = host({ before: earlier.before }); await app.event("session_start"); const parent = await app.init(["Legacy sibling"]);
   const again = await app.call({ op: "append", items: ["Legacy item"] });
   expect(again.isError, again.content?.[0]?.text).toBeUndefined();
-  expect(earlier.made.issue?.priority).toBe(2);
+  expect((await show(`v2test#${earlier.made.issue?.short_id}`)).issue.priority).toBe(1);
   expect((await show(parent)).children.filter((c: any) => c.title === "Legacy item").map((c: any) => c.short_id)).toEqual([earlier.made.issue?.short_id]);
 }));
 
-test("an automatic parent an earlier version created under a default priority is adopted", () => withDefaultPriority(async () => {
+test("a plan task created under one default priority replays after the default changed", () => withDefaultPriority(async () => {
+  const made: { short_id?: string } = {};
+  const before = async (args: string[], opts: { cwd: string }) => {
+    if (made.short_id || args[0] !== "create" || !args.includes("Changed default item")) return;
+    const out = await run(args.includes("--force-new") ? args : [args[0], "--force-new", ...args.slice(1)], opts.cwd);
+    if (out.code) throw new Error(out.stderr);
+    made.short_id = JSON.parse(out.stdout).issue.short_id;
+    writeFileSync(path.join(home, "config.toml"), "[create]\ndefault_priority = 3\n");
+  };
+  const app = host({ before }); await app.event("session_start"); const parent = await app.init(["Changed default sibling"]);
+  const again = await app.call({ op: "append", items: ["Changed default item"] });
+  expect(again.isError, again.content?.[0]?.text).toBeUndefined();
+  expect((await show(`v2test#${made.short_id}`)).issue.priority).toBe(2);
+  expect((await show(parent)).children.filter((c: any) => c.title === "Changed default item").map((c: any) => c.short_id)).toEqual([made.short_id]);
+}));
+
+test("an automatic parent an earlier version created without a priority is adopted", () => withDefaultPriority(async () => {
   const sid = `v2-legacy-parent-${unique()}`;
   const earlier = earlierVersion(args => args.includes(`omp.session_id=${sid}`));
   const app = host({ sid, before: earlier.before }); await app.event("session_start");
   const result = await app.call({ op: "init", items: ["Adopt me"] });
   expect(result.isError, result.content?.[0]?.text).toBeUndefined();
-  expect(earlier.made.issue?.priority).toBe(2);
   const parents = await sessionParents(sid);
   expect(parents.map((p: any) => p.short_id)).toEqual([earlier.made.issue?.short_id]);
 }));
@@ -303,3 +340,41 @@ test("omp reports an old Kata as an upgrade notice, never a local plan", async (
   expect(app.list()[0].tasks.map(t => t.content)).toEqual(["Must upgrade first"]);
   await app.event("session_shutdown");
 });
+
+test("kata next ranks a plan task by the user's default priority", () => withConfig("[create]\ndefault_priority = 0\n", async () => {
+  const title = `Ranking plan task ${unique()}`;
+  const app = host(); await app.event("session_start");
+  await app.init([title]);
+  // Plan tasks of the other tests here carry priority 2 or none: only the configured 0 puts this one first among the plan's own.
+  expect((await kata(["next", "--label", "kata-plan", "--json"])).issue.title).toBe(title);
+}));
+
+// Kata's refusal of a key whose issue is gone, as the plugin reads it: a deleted key, or a mismatch naming an issue `show` no longer finds.
+const keyRefused = (code: string, data: object) => ({ code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code, message: `${code}: the key names an issue that was deleted`, exit_code: 5, data } })}\n` });
+
+for (const [name, refusal] of [
+  ["a deleted key", keyRefused("idempotency_deleted", { uid: "01ZZZZZZZZZZZZZZZZZZZZZZZZ" })],
+  ["a mismatch that names an issue Kata no longer shows", keyRefused("idempotency_mismatch", { uid: "01ZZZZZZZZZZZZZZZZZZZZZZZY", qualified_id: "v2test#zzzz" })],
+] as const) {
+  test(`a plan task whose key was refused as ${name} is not adopted: the create fails and shows Kata's message`, async () => {
+    const title = `Deleted adoption ${unique()}`;
+    const app = host({ before: (args: string[]) => args[0] === "create" && args.includes(title) ? refusal : undefined }); await app.event("session_start");
+    await app.call({ op: "init", items: [title] });
+    await eventually(async () => app.mirrorFailures().some(args => /deleted/.test(String(args[0]))), true);
+    expect((await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title === title)).toEqual([]);
+  });
+}
+
+test("two sessions creating the same plan task at once end with one issue, and the second adopts it", () => withDefaultPriority(async () => {
+  const sid = `v2-concurrent-${unique()}`;
+  const first = host({ sid }), second = host({ sid });
+  await first.event("session_start"); await second.event("session_start");
+  const title = `Concurrent task ${unique()}`;
+  const [a, b] = await Promise.all([first.call({ op: "init", items: [title] }), second.call({ op: "init", items: [title] })]);
+  expect(a.isError, a.content?.[0]?.text).toBeUndefined();
+  expect(b.isError, b.content?.[0]?.text).toBeUndefined();
+  await first.settled(); await second.settled();
+  const made = (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title === title);
+  expect(made).toHaveLength(1);
+  expect((await show(`v2test#${made[0].short_id}`)).issue.priority).toBe(2);
+}));

@@ -1,0 +1,111 @@
+import { projectOf, QUALIFIED_REF_ONLY } from "./refs";
+
+// Kata's MCP tools as a host reports them: the tool name ends in `kata_<verb>` whatever the server is called (Claude Code and pi
+// `mcp__<server>__kata_<verb>`, OpenCode `<server>_kata_<verb>`, omp `mcp__kata_<verb>`), and the result has the shape Kata gives
+// that verb. The name alone is not enough: a tool of another server may end the same way, and only its result tells.
+
+export const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment"] as const;
+export type McpVerb = (typeof MCP_VERBS)[number];
+
+const VERB_NAME = /(?:^|[^a-z0-9])kata_([a-z]+)$/i;
+export function mcpVerb(tool: string): McpVerb | undefined {
+	const verb = VERB_NAME.exec(tool)?.[1].toLowerCase();
+	return MCP_VERBS.find(known => known === verb);
+}
+
+// Whether a call is a `kata_create` or `kata_comment` a delegate's teammate goes on. The call has no result yet, so the name's ending and the
+// input's fit stand in for the result shape: create takes `title` and `idempotency_key`, comment `ref`, `body` and `idempotency_key`. Kata's claim
+// and close take no teammate. A host that lists a tool's input schema passes it too (`undefined`: the host gives none): a tool whose schema does
+// not require those fields and declare `teammate`, as Kata's create and comment do, is another server's look-alike.
+export function mcpCarriesTeammate(tool: string, input: unknown, schema?: unknown): boolean {
+	const verb = mcpVerb(tool), fields = verb === "create" ? ["title", "idempotency_key"] : verb === "comment" ? ["ref", "body", "idempotency_key"] : undefined;
+	if (!fields || !isObject(input) || !fields.every(field => typeof input[field] === "string")) return false;
+	if (schema === undefined) return true;
+	const required = isObject(schema) && Array.isArray(schema.required) ? schema.required : [], properties = isObject(schema) && isObject(schema.properties) ? schema.properties : {};
+	return "teammate" in properties && fields.every(field => required.includes(field));
+}
+
+// A delegate's `kata_create` or `kata_comment` input under its teammate (every other field as the agent set it), or undefined when the call
+// is neither or already carries it.
+export function mcpDelegateInput<T extends object>(tool: string, input: T, teammate: string, schema?: unknown): (T & { teammate: string }) | undefined {
+	return mcpCarriesTeammate(tool, input, schema) && (input as { teammate?: unknown }).teammate !== teammate ? { ...input, teammate } : undefined;
+}
+
+// What a recognised result tells: the issue it names (`issue`, qualified), every issue it lists, the projects it names, and
+// whether the call changed anything (a repeated close or claim reports `changed: false`).
+export type McpOutcome = { verb: McpVerb; issue: string | undefined; issues: string[]; projects: string[]; changed: boolean };
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+// An issue of Kata's: `qualified_ref` is `<project>#<ref>` of its own `ref`.
+const issueRef = (value: unknown): string | undefined => isObject(value) && typeof value.qualified_ref === "string" && typeof value.ref === "string" && QUALIFIED_REF_ONLY.test(value.qualified_ref) && value.qualified_ref.endsWith(`#${value.ref}`) ? value.qualified_ref : undefined;
+const projectName = (value: unknown): string | undefined => isObject(value) && typeof value.name === "string" && value.name ? value.name : undefined;
+
+// The result of `verb` if `value` has its shape: create, claim, close and show `{issue, project}`; next `{issue}`; list `{issues[], project}`;
+// search `{results[].issue, project}`; comment `{comment, issue}`.
+export function mcpShape(verb: McpVerb, value: unknown): McpOutcome | undefined {
+	if (!isObject(value)) return undefined;
+	const issue = issueRef(value.issue), project = projectName(value.project), changed = value.changed !== false;
+	switch (verb) {
+		case "create": case "claim": case "close": case "show":
+			return issue && project ? { verb, issue, issues: [issue], projects: [project], changed } : undefined;
+		case "next":
+			return issue ? { verb, issue, issues: [issue], projects: [projectOf(issue)], changed } : undefined;
+		case "comment":
+			return issue && isObject(value.comment) ? { verb, issue, issues: [issue], projects: [projectOf(issue)], changed } : undefined;
+		case "list": case "search": {
+			const rows = verb === "list" ? value.issues : value.results;
+			if (!Array.isArray(rows) || !project) return undefined;
+			const issues = rows.map(row => issueRef(verb === "list" ? row : isObject(row) ? row.issue : undefined)).filter((ref): ref is string => !!ref);
+			return { verb, issue: undefined, issues, projects: [project], changed };
+		}
+	}
+}
+
+// The JSON a text holds: the whole text, else each fenced ```json block (omp's bash form prints its result as one).
+export function jsonBlocks(text: string): unknown[] {
+	const parse = (part: string) => { try { return [JSON.parse(part)]; } catch { return []; } };
+	const whole = parse(text.trim());
+	if (whole.length) return whole;
+	return [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)\n\s*```/g)].flatMap(match => parse(match[1]));
+}
+
+const textOfContent = (content: unknown): string => typeof content === "string" ? content : Array.isArray(content) ? content.map(part => isObject(part) && typeof part.text === "string" ? part.text : "").join("\n") : "";
+
+// Where a host may carry a result's structure: `structuredContent` on the event, a `result` object, `details`, or JSON in the text.
+export type McpSource = { structuredContent?: unknown; result?: unknown; details?: unknown; content?: unknown };
+function* candidates(source: McpSource): Generator<unknown> {
+	const holders = [source.structuredContent, source.result, source.details];
+	for (const holder of holders) {
+		if (holder === undefined) continue;
+		yield holder;
+		if (isObject(holder)) { yield holder.structuredContent; yield* jsonBlocks([holder.text, holder.stdout, textOfContent(holder.content)].filter((part): part is string => typeof part === "string").join("\n")); }
+		else if (typeof holder === "string") yield* jsonBlocks(holder);
+	}
+	yield* jsonBlocks(textOfContent(source.content));
+}
+
+export function mcpOutcome(verb: McpVerb, source: McpSource): McpOutcome | undefined {
+	for (const candidate of candidates(source)) {
+		const outcome = mcpShape(verb, candidate);
+		if (outcome) return outcome;
+	}
+	return undefined;
+}
+
+// Every result of `verb` in a bash command's output, in order (the builtin prints one json block per call).
+export function mcpBlocks(verb: McpVerb, text: string): McpOutcome[] {
+	return jsonBlocks(text).flatMap(block => { const outcome = mcpShape(verb, block); return outcome ? [outcome] : []; });
+}
+
+// The Kata calls omp's bash tool reports it ran (`details.toolCommands`: `{ tool, mode, exitCode, args? }` per builtin call, `args` the parsed
+// input): each executed call that succeeded, with the issue it named (`ref`) when it names one. Undefined when the result carries no record, so the
+// caller falls back to reading the command text. Help calls and failed calls print no result.
+export function mcpToolCommands(details: unknown): { verb: McpVerb; ref: string | undefined }[] | undefined {
+	const record = isObject(details) ? details.toolCommands : undefined;
+	if (!Array.isArray(record)) return undefined;
+	return record.flatMap(entry => {
+		const verb = isObject(entry) && entry.mode === "execute" && entry.exitCode === 0 && typeof entry.tool === "string" && /^mcp__/.test(entry.tool) ? mcpVerb(entry.tool) : undefined;
+		const ref = verb && isObject(entry) && isObject(entry.args) && typeof entry.args.ref === "string" && entry.args.ref ? entry.args.ref : undefined;
+		return verb ? [{ verb, ref }] : [];
+	});
+}

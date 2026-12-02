@@ -738,6 +738,8 @@ test("on an omp older than 19.3.0 the plugin says once per session that it canno
 });
 
 const textOf = (result: { content: { text: string }[] }) => result.content.map(c => c.text).join("\n");
+// The Kata lines of a result: the plan section it carries names every task's ref.
+const kataLines = (text: string) => text.split("\n").filter(line => line.startsWith("Kata:")).join("\n");
 
 test("a drop and an rm of plan tasks end the result with a line naming each closed issue and its reopen command", async () => {
   const app = host(); await app.event("session_start");
@@ -745,10 +747,10 @@ test("a drop and an rm of plan tasks end the result with a line naming each clos
   const docs = await childRef(parent, "Write docs"), tests = await childRef(parent, "Write tests");
   const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
   expect(dropped).toContain(`Kata: closed ${docs} ("Write docs") as wontfix (reopen with kata reopen ${docs}).`);
-  expect(dropped).not.toContain(tests);
+  expect(kataLines(dropped)).not.toContain(tests);
   const removed = textOf(await app.call({ op: "rm", task: "Write tests" }));
   expect(removed).toContain(`Kata: closed ${tests} ("Write tests") as wontfix (reopen with kata reopen ${tests}).`);
-  expect(removed).not.toContain(docs);
+  expect(kataLines(removed)).not.toContain(docs);
   expect(await issueOf(docs)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
   expect(await issueOf(tests)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
   expect(textOf(await app.call({ op: "view" }))).not.toContain("Kata:");
@@ -1268,4 +1270,21 @@ test("a pass with an outage behind a landed start and an outage of another step 
   await app.edit(list);
   expect(shown()).toHaveLength(2);
   unreachable = false;
+});
+
+test("omp records nothing the shell ran and advertises no docbank form: a done refused for an open child lists no run, and the lead's own close reaches Kata as written", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Write parser"]);
+  const child = await childRef(parent, "Write parser");
+  await app.event("tool_result", { toolName: "bash", input: { command: "bun test" }, isError: false, details: { exitCode: 0 } });
+  const refused = await app.call({ op: "done", task: "Write parser" });
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).not.toContain("seen since");
+  expect(refused.content[0].text).not.toContain("docbank");
+  const short = "Fixed the parser and ran the tests";
+  await app.close("Write parser", { message: `${short} again, end to end.`, evidence: ["test:bun test"] });
+  expect((await app.call({ op: "done", task: "Write parser" })).isError).toBeUndefined();
+  const closes = await closesOf(child);
+  expect(closes).toHaveLength(1);
+  expect(closes[0].payload.message).toBe(`${short} again, end to end.`);
 });

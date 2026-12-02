@@ -199,3 +199,19 @@ test("a clear a delegate's prompt announced is not announced again on its tool r
   expect(seen.some(text => text.includes("now empty"))).toBe(false);
   await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
+
+test("a delegate whose comment is refuted reads who refuted which comment in its own inbox, in the lead's wording", async () => {
+  process.env.KATA_INBOX_USER = "v2-builder/lead-box";
+  const { lead, workers: [a] } = await team(["inbox-reply"]);
+  await lead.contractReady;
+  const address = addressOf(await prompt(a))!, teammate = address.split("/")[1]!;
+  const target = await issue(), verifier = await issue();
+  const finding = (await kata(["comment", target, "-m", "the delegate's finding", "--json"], undefined, { KATA_TEAMMATE: teammate })).comment;
+  const suffix = finding.uid.toLowerCase().slice(-6);
+  const answer = (await kata(["comment", verifier, "--refute", `${target}:${suffix}`, "-m", "x".repeat(60), "--json"], undefined, { KATA_TEAMMATE: "verifier-1" })).comment;
+  const seen = await turn(a);
+  expect(seen).toContain(`v2-builder/verifier-1 refuted your comment c:${suffix} on `);
+  expect(seen).toContain(`(reply ${verifier.split("#").pop()}:${answer.uid.toLowerCase().slice(-6)} on `);
+  expect(seen).toContain(`--thread c:${suffix}`);
+  await kata(["notify", target, "--to", address, "--clear", "--json"]);
+});

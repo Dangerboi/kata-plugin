@@ -8,14 +8,20 @@ type Details = { inbox: string; plan: string };
 export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 	// The inbox a delegate's tool result last showed, and where the branch stood then.
 	const toolShown = new Map<string | undefined, { inbox: string; at: number }>();
+	// The plans a lead's todo results carried, each with its result's toolCallId, oldest first (a batch carries several). One counts as read only when that
+	// result is a committed entry on the current branch after the last plan prompt: a result omp discarded or retried, or a /tree that left it, does not.
+	const planShown = new Map<string | undefined, { plan: string; toolCallId: string }[]>();
+	const PLANS_KEPT = 16;
 
 	// Only committed messages count: omp can retry or discard a hook result. Compaction and /clear can change context, so
 	// replay after crossing either boundary. /tree changes the branch inspected here. A tool result may have shown the inbox after the last snapshot.
 	function told(ctx: any): { previous: Details; crossed: boolean } {
 		let previous: Details = { inbox: "", plan: "" }, crossed = false, at = -1;
 		const branch = ctx.sessionManager?.getBranch?.() ?? [];
+		const carried = planShown.get(ctx.agent?.id), results = new Set<string>();
 		for (let i = branch.length - 1; i >= 0; i--) {
 			const entry = branch[i];
+			if (carried && entry.type === "message" && entry.message?.role === "toolResult" && typeof entry.message.toolCallId === "string") results.add(entry.message.toolCallId);
 			if (entry.type === "compaction" || entry.type === "reset_boundary") { crossed = true; continue; }
 			if (entry.type === "custom_message" && entry.customType === PROMPT_MESSAGE && typeof entry.details?.inbox === "string" && typeof entry.details?.plan === "string") {
 				previous = entry.details; at = i; break;
@@ -23,6 +29,8 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 		}
 		const shown = toolShown.get(ctx.agent?.id);
 		if (shown && !crossed && shown.at > at) previous = { ...previous, inbox: shown.inbox };
+		const read = carried?.filter(r => results.has(r.toolCallId)).pop();
+		if (read && !crossed) previous = { ...previous, plan: read.plan };
 		return { previous, crossed };
 	}
 
@@ -31,7 +39,17 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 		shown(ctx: any, inbox: string | undefined) {
 			toolShown.set(ctx.agent?.id, { inbox: inbox ?? "", at: ctx.sessionManager?.getBranch?.()?.length ?? 0 });
 		},
-		forget(ctx: any) { toolShown.delete(ctx.agent?.id); },
+		/** A lead's todo result (`toolCallId`) carried `plan`, so the next prompt need not send it again unless it changes. */
+		planShown(ctx: any, plan: string, toolCallId: string | undefined) {
+			if (!toolCallId) return;
+			const shown = planShown.get(ctx.agent?.id) ?? [];
+			shown.push({ plan, toolCallId });
+			if (shown.length > PLANS_KEPT) shown.shift();
+			planShown.set(ctx.agent?.id, shown);
+		},
+		/** The plan text the model last read, from a committed result or the last plan prompt; "" when it has read none. */
+		planRead: (ctx: any): string => told(ctx).previous.plan,
+		forget(ctx: any) { toolShown.delete(ctx.agent?.id); planShown.delete(ctx.agent?.id); },
 		/** The prompt update for a turn: new system-prompt sections and the hidden message, or nothing when the model already holds them. */
 		build(event: any, ctx: any, sections: PromptSections, useTodo: boolean) {
 			const ours = new RegExp(`^<(${Object.values(PROMPT_TAGS).join("|")})>`);

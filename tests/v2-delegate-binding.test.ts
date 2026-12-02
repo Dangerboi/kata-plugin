@@ -232,6 +232,44 @@ test("an untracked scout's run is recorded as a report comment on the plan paren
   expect((await show(ref)).children.map((c: any) => c.title)).toEqual(["Implement gadget"]);
 });
 
+test("the lead's next todo result names the finding of a scout that settled, once; a view carries it and uses it up", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement gadget", "Write gadget docs"]);
+  await app.event("tool_call", { toolName: "task", toolCallId: "survey-finding", input: { tasks: [{ name: "Survey", agent: "scout", task: "Survey the repository layout and report the top-level directories." }] } });
+  const sessionFile = `${scratch}/survey-finding.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "started", sessionFile, parentToolCallId: "survey-finding", index: 0 });
+  await app.call({ op: "view" });
+  app.emit("task:subagent:event", { id: "Survey", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Top level: core, docs, plugins." }] } } });
+  app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "completed", sessionFile });
+  await eventually(async () => (await reportsOn(ref)).length, 1);
+  const report = ((await show(ref)).comments as any[]).find(c => c.body.startsWith("Report from subagent"));
+  const textOf = (result: any) => result.content.map((c: any) => c.text).join("\n");
+  const line = `Kata: Survey finished ${ref}; its finding is ${ref}:${report.handle.replace("c:", "")}`;
+  expect(textOf(await app.call({ op: "view" })).split("\n")).toContain(line);
+  expect(textOf(await app.call({ op: "view" }))).not.toContain("its finding is");
+  expect(textOf(await app.call({ op: "start", task: "Implement gadget" }))).not.toContain("its finding is");
+  expect(textOf(await app.call({ op: "start", task: "Write gadget docs" }))).not.toContain("its finding is");
+});
+
+test("the lead's next todo result says a scout whose task named nothing ran untracked and which item it resembles, once; a view carries it and uses it up", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement gadget", "Write gadget docs"]);
+  await app.event("tool_call", { toolName: "task", toolCallId: "survey-untracked", input: { tasks: [{ name: "Survey", agent: "scout", task: "Please write the docs for gadget usage, nothing else." }] } });
+  const sessionFile = `${scratch}/survey-untracked.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "started", sessionFile, parentToolCallId: "survey-untracked", index: 0 });
+  await app.call({ op: "view" });
+  app.emit("task:subagent:event", { id: "Survey", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Docs outlined." }] } } });
+  app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "completed", sessionFile });
+  await eventually(async () => (await reportsOn(ref)).length, 1);
+  const textOf = (result: any) => result.content.map((c: any) => c.text).join("\n");
+  const docs = (await show(ref)).children.find((c: any) => c.title === "Write gadget docs");
+  const told = textOf(await app.call({ op: "view" })).split("\n").filter((line: string) => line.includes("ran untracked"));
+  expect(told).toEqual([expect.stringMatching(/^Kata: subagent Survey ran untracked: its task text named no plan item or ticket\. It looks like "Write gadget docs" \(\S+#\w+\); name a plan item by its exact title or ref to track it\.$/)]);
+  expect(docs).toBeDefined();
+  expect(textOf(await app.call({ op: "view" }))).not.toContain("ran untracked");
+  expect(textOf(await app.call({ op: "start", task: "Write gadget docs" }))).not.toContain("ran untracked");
+});
+
 test("a cancelled subagent lifecycle ends its delegate as aborted, like a cancelled job", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement widget"]);
@@ -353,6 +391,22 @@ test("a delegate whose batch context says to leave the Kata issue open is handed
   expect((await kata(["inbox", "--for", "v2-builder/lead-mate", "--json"])).requests.some((r: any) => r.ref.endsWith(task.short_id))).toBe(false);
 });
 
+test("a delegate whose batch context names a comment handle is told to answer it with a typed reply", async () => {
+  process.env.KATA_TEAMMATE = "lead-mate";
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement widget", "Write widget tests"]);
+  const brief = async (id: string, context: string) => {
+    await app.event("tool_call", { toolName: "task", toolCallId: id, input: { tasks: [{ name: "WriteTests", task: 'Complete "Write widget tests"' }], context } });
+    const sessionFile = `${scratch}/${id}.jsonl`;
+    app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, parentToolCallId: id, index: 0 });
+    await eventually(() => boundTo(ref, "Write widget tests"), id);
+    const worker = host({ sessionFile, agent: { kind: "sub", id, parentId: app.ctx.agent.id } });
+    await worker.event("session_start");
+    return ((await worker.event("before_agent_start", { systemPrompt: ["base"] }))?.systemPrompt ?? []).join("\n");
+  };
+  expect(await brief("ctx-handle", "Check comment kata-plugin#xvfk:52q392 first.")).toContain("--confirm|--refute <handle>");
+});
+
 test("a delegate whose assignment failed is handed back when it exits, and the automatic parent closes", async () => {
   process.env.KATA_TEAMMATE = "lead-mate";
   const app = host({ before: (args: string[]) => args[0] === "meta" && args[3] === "omp.subagent_id" ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : undefined });
@@ -397,7 +451,7 @@ async function delegateStepCloseSessions(name: string, midCall?: (delegate: Retu
   return await closeSessions(step.short_id);
 }
 
-test("a delegate's bash call runs its Kata calls in the folder the call names, so another project's folder is not pinned to the plan", async () => {
+test("a delegate's bash call is pinned from the session's folder: omp's bash input has no cwd or workdir to read", async () => {
   const lead = host({ sid: "folder-lead" });
   await lead.event("session_start");
   const ref = await lead.init(["Delegated folder task"]);
@@ -411,8 +465,7 @@ test("a delegate's bash call runs its Kata calls in the folder the call names, s
   mkdirSync(other);
   writeFileSync(`${other}/.kata.toml`, 'version = 1\n[project]\nname = "elsewhere"\n');
   const routed = async (input: object) => (await delegate.event("tool_call", { toolName: "bash", input: { command: "kata list", ...input } })).input.command as string;
-  expect(await routed({})).toContain("--project 'v2test'");
-  for (const input of [{ cwd: other }, { workdir: other }]) expect(await routed(input), JSON.stringify(input)).not.toContain("--project");
+  for (const input of [{}, { cwd: other }, { workdir: other }]) expect(await routed(input), JSON.stringify(input)).toContain("--project 'v2test'");
 });
 
 test("an assigned delegate's shell close of its own step records the delegate's session, not the lead's", async () => {
@@ -596,4 +649,23 @@ test("a background task call keeps the ticket its spawn named reserved after its
   app.emit("task:subagent:lifecycle", { id: "late-ticket", status: "started", sessionFile: `${scratch}/late-ticket.jsonl`, parentToolCallId: "late-ticket", index: 0 });
   await eventually(() => issueBoundTo(`v2test#${ticket}`), "late-ticket");
   expect((await show(`v2test#${ticket}`)).issue.metadata["omp.subagent_id"]).toBe("late-ticket");
+});
+
+test("a plan task a delegate holds still blocks the next phase's new task, and the delegate's close frees the dependants", async () => {
+  const app = host(); await app.event("session_start");
+  await app.call({ op: "init", list: [{ phase: "A", items: ["Delegated blocker"] }, { phase: "B", items: ["Held dependant"] }] });
+  const [parent] = await sessionParents(app.sid);
+  const blocker = (await show(parent.qualified_id)).children.find((c: any) => c.title === "Delegated blocker");
+  const ref = `v2test#${blocker.short_id}`;
+  await app.event("tool_call", { toolName: "task", toolCallId: "blocker-spawn", input: { name: "Worker", task: 'Complete "Delegated blocker"' } });
+  const sessionFile = `${scratch}/blocker-spawn.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "blocker-spawn", status: "started", sessionFile, parentToolCallId: "blocker-spawn", index: 0 });
+  await eventually(() => issueBoundTo(ref), "blocker-spawn");
+  expect((await app.call({ op: "append", phase: "B", items: ["Late dependant"] })).isError).toBeUndefined();
+  const late = (await show(parent.qualified_id)).children.find((c: any) => c.title === "Late dependant");
+  expect(late.blocked_by.map((b: any) => b.qualified_id)).toEqual([ref]);
+  const ready = async () => (await kata(["ready", "--limit", "0", "--json"])).issues.map((i: any) => i.title) as string[];
+  expect(await ready()).not.toContain("Late dependant");
+  await kata(["close", ref, "--done", "--message", message, "--test", "delegate verification", "--json"]);
+  expect(await ready()).toEqual(expect.arrayContaining(["Held dependant", "Late dependant"]));
 });

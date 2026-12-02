@@ -53,6 +53,8 @@ interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   applyTimeoutMs?: number;
   /** The version `pi.pi.VERSION` reports. Default: the first omp that asks `apply`. */
   ompVersion?: string;
+  /** The tools `pi.getAllTools()` lists (name, parameters). Default: the host has no `getAllTools`. */
+  tools?: { name: string; parameters?: unknown }[];
   /** The host has no `registerTranscriptPresenter`, as omp before 19.4.0. */
   noTranscriptPresenters?: boolean;
 }
@@ -105,7 +107,7 @@ function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => 
   };
   // omp's pi.exec ignores the env option; the separate runtime port is the path that can carry it.
   const exec = (file: string, args: string[], { env: _env, ...opts }: any) => host.api.exec(file, args, opts);
-  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), ...!options.noTranscriptPresenters && { registerTranscriptPresenter: (presenter: (block: any) => unknown) => { presenters.push(presenter); return () => { presenters.splice(presenters.indexOf(presenter), 1); }; } }, ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage } }, runtime);
+  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), ...!options.noTranscriptPresenters && { registerTranscriptPresenter: (presenter: (block: any) => unknown) => { presenters.push(presenter); return () => { presenters.splice(presenters.indexOf(presenter), 1); }; } }, ...options.tools && { getAllTools: () => options.tools }, ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage } }, runtime);
   const event = host.event;
   host.event = async (...args: Parameters<typeof event>) => { const result = await event(...args); await Promise.all(detached.splice(0)); return result; };
   return { host, bus, commands, presenters };
@@ -291,9 +293,14 @@ export function ompHost(options: OmpHostOptions) {
     }
     // A `tool_result` handler that returns `{ content }` replaces the result's content, as omp lets it.
     const patched = await fire("tool_result", { type: "tool_result", toolName: "todo", toolCallId: callId, input: params, content: result.content, details: result.details, isError: !!result.isError }, context);
+    // omp commits the result as an entry of the branch once the hooks are done; a test that discards results (`app.discardResults`) leaves it out.
+    if (!app.discardResults) manager.getBranch().push({ type: "message", message: { role: "toolResult", toolCallId: callId } });
     return Array.isArray(patched?.content) ? { ...result, content: patched.content } : result;
   }
-  const call = async (params: any, context: any = ctx, callId = options.callId ?? "fixture"): Promise<TodoResult> => { const result = await execute(params, context, callId); await flush(draining); return result; };
+  let callCount = 0;
+  /** A call id of its own for every call, as omp gives one; `options.callId` pins it. */
+  const nextId = () => options.callId ?? `fixture-${++callCount}`;
+  const call = async (params: any, context: any = ctx, callId = nextId()): Promise<TodoResult> => { const result = await execute(params, context, callId); await flush(draining); return result; };
 
   const kata = async (args: string[]) => {
     const out = await options.run(args, { cwd: options.cwd, timeout: EXEC_TIMEOUT });
@@ -324,7 +331,7 @@ export function ompHost(options: OmpHostOptions) {
     return ref;
   }
 
-  const app = { beforeCommit: undefined as (() => unknown) | undefined, ctx, get sid() { return manager.getSessionId(); }, entries: host.entries, calls: host.calls, notices: host.notices, widgets: host.widgets,
+  const app = { discardResults: false, beforeCommit: undefined as (() => unknown) | undefined, ctx, get sid() { return manager.getSessionId(); }, entries: host.entries, calls: host.calls, notices: host.notices, widgets: host.widgets,
     commands,
     /** The transcript presenters the adapter registered, in order. */
     presenters,
@@ -380,7 +387,7 @@ export function ompHost(options: OmpHostOptions) {
     /** One assistant message with several calls, run in order: a todo call (asked when it commits) gives a result; a function stands for another tool's call (a `kata close` in bash) and gives none. */
     async batch(calls: (Record<string, unknown> | (() => Promise<unknown>))[], context: any = ctx): Promise<TodoResult[]> {
       const results: TodoResult[] = [];
-      const id = (i: number) => `${options.callId ?? "fixture"}-${i}`;
+      const ids = calls.map(() => nextId()), id = (i: number) => ids[i]!;
       // As omp's agent loop does: every call's `tool_call` runs before any call executes.
       const verdicts = new Map<number, any>();
       for (const [i, step] of calls.entries()) if (typeof step !== "function") verdicts.set(i, (await fire("tool_call", { type: "tool_call", toolName: "todo", toolCallId: id(i), input: step }, context)) ?? {});

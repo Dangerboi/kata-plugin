@@ -148,6 +148,40 @@ test("a new process resuming from an older snapshot leaves an issue a later hold
   expect(view.issue.metadata).toMatchObject({ teammate: "mate-later", "omp.subagent_id": "later", "omp.status": "running", "omp.session_id": "later-session" });
 });
 
+test("a delegate's archive id leaves the lead's session id alone: the issue still names the lead's session, and the resumed lead's parent is found by it", async () => {
+  const a = lead(); const parent = await a.plan(["Build the zayin widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the zayin widget");
+  await a.delegates.apply(a.started("zayin", "Build the zayin widget", { archiveId: "omp:zayin-header" }), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "zayin" }, NO_JOB);
+  const meta = (await show(ref)).issue.metadata;
+  expect(meta["omp.delegate_session_id"]).toBe("omp:zayin-header");
+  expect(meta["omp.session_id"]).toBe(a.id);
+  const b = await resume(a);
+  expect((await b.view()).content[0].text).toContain("Build the zayin widget");
+  expect((await show(ref)).issue.metadata["omp.session_id"]).toBe(a.id);
+  expect((await sessionParents("omp", a.id, true)).map((p: any) => p.qualified_id)).toContain(parent);
+  expect((await sessionParents("omp", "omp:zayin-header")).length).toBe(0);
+});
+
+test("a saved delegate record without an archive id settles on resume and writes no archive key; the earlier value stays", async () => {
+  const a = lead(); const parent = await a.plan(["Build the eta widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the eta widget");
+  await a.delegates.apply(a.started("eta", "Build the eta widget", { archiveId: "omp:eta-header" }), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "eta" }, NO_JOB);
+  const older = withSnapshot(a.entries, record => { delete record.archiveId; });
+  expect(savedDelegates(older)[0].archiveId).toBeUndefined();
+  const writes: string[][] = [];
+  fault.holding = async args => { if (args[0] === "meta" && args.includes("omp.delegate_session_id")) writes.push(args); };
+  const b = await resume(a, { entries: older });
+  fault.holding = undefined;
+  await b.view();
+  expect(writes).toEqual([]);
+  const view = await show(ref);
+  expect(labels(view)).toContain("needs-review");
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(view.issue.metadata["omp.delegate_session_id"]).toBe("omp:eta-header");
+});
+
 test("a started delegate saved before its restore point existed leaves the issue alone on resume", async () => {
   const a = lead(); const parent = await a.plan(["Build the psi widget", "Lead step"]);
   const ref = await refOf(parent, "Build the psi widget");
@@ -268,12 +302,13 @@ test("a running session reopens its own closed automatic parent for a plan task"
   expect(await reopenings(old)).toBe(1);
 });
 
-test("a fork of a session whose automatic parent is closed shares it: it makes no parent of its own and a plan task reopens the shared one", async () => {
+test("a fork made in a new process of a session whose automatic parent is closed leaves it closed and starts a new automatic parent", async () => {
   const { a, old } = await closedLead();
   const f = await resume(a, { fork: true });
-  expect(await f.plan(["Fork work"])).toBe(old);
-  expect(await sessionParents("omp", f.id, true)).toEqual([]);
-  expect((await show(old)).issue.status).toBe("open");
+  const parent = await f.plan(["Fork work"]);
+  expect(parent).not.toBe(old);
+  expect((await show(old)).issue.status).toBe("closed");
+  expect(await reopenings(old)).toBe(0);
 });
 
 test("a spawn that delegates a ticket does not reopen a closed automatic parent", async () => {
@@ -317,12 +352,14 @@ test("an append after two resumes on a closed automatic parent starts the new pa
   expect(await reopenings(old)).toBe(0);
 });
 
-test("a fork made in another process of a resumed session that has done no work shares the closed parent: a plan task reopens it", async () => {
+test("a fork made in another process of a resumed session that has done no work leaves the closed parent closed and starts a new one", async () => {
   const { a, old } = await closedLead();
   const b = await resume(a);
   const f = await resume(b, { fork: true });
-  expect(await f.plan(["Fork work after a resume"])).toBe(old);
-  expect(await sessionParents("omp", f.id, true)).toEqual([]);
+  const parent = await f.plan(["Fork work after a resume"]);
+  expect(parent).not.toBe(old);
+  expect((await show(old)).issue.status).toBe("closed");
+  expect(await reopenings(old)).toBe(0);
 });
 
 test("a fork made in the resumed session's own process leaves the closed parent closed and starts a new one", async () => {
@@ -422,4 +459,38 @@ test("a /tree after resuming from before a closed second parent starts a new par
   expect(parent).not.toBe(old);
   expect(parent).not.toBe(second.qualified_id);
   expect(await reopenings(second.qualified_id)).toBe(0);
+});
+
+// The finding line, told once: the told flag rides the saved delegate record.
+const todoLines = async (a: ReturnType<typeof lead>, task: string) => ((await a.core.todo.apply(a.ctx, "start", { task }, NO_JOB)).content[0].text as string).split("\n").filter(line => line.includes("its finding is"));
+async function settledWithReport(a: ReturnType<typeof lead>, name: string, title: string) {
+  await a.delegates.apply(a.started(name, title), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+  await a.delegates.apply({ type: "reported", id: name, text: `Built ${name}.` }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+}
+
+test("a lead resumed after its finding line was told does not tell it again; one that never saw it tells it on its next todo call", async () => {
+  const a = lead(); const parent = await a.plan(["Build the fd1 widget", "Lead step", "Lead step two"]);
+  const ref = await refOf(parent, "Build the fd1 widget");
+  await settledWithReport(a, "fd1", "Build the fd1 widget");
+  await a.core.todo.command(a.ctx, "");
+  // Reloaded before the line was told: the saved record owes it.
+  const before = await resume(a);
+  expect(savedDelegates(before.entries)[0].finding).toMatchObject({ ref, outcome: "completed" });
+  expect(savedDelegates(before.entries)[0].finding.told).toBeFalsy();
+  expect(await todoLines(before, "Lead step")).toEqual([expect.stringContaining(`fd1 finished ${ref}; its finding is ${ref}:`)]);
+  await before.view();
+  const after = await resume(before);
+  expect(savedDelegates(after.entries)[0].finding.told).toBe(true);
+  expect(await todoLines(after, "Lead step two")).toEqual([]);
+});
+
+test("a fork of the lead gets no finding line, and the source keeps owing its own", async () => {
+  const a = lead(); const parent = await a.plan(["Build the fd2 widget", "Lead step", "Lead step two"]);
+  await settledWithReport(a, "fd2", "Build the fd2 widget");
+  await a.core.todo.command(a.ctx, "");
+  const f = await resume(a, { fork: true });
+  expect(await todoLines(f, "Lead step")).toEqual([]);
+  expect(await todoLines(a, "Lead step two")).toHaveLength(1);
 });

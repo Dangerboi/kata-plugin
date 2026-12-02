@@ -284,3 +284,161 @@ test("a saved record an earlier version kept with a mission is taken as recorded
   await b.core.session.stop(b.ctx, []);
   expect((await reportsOf(parent)).length).toBe(before);
 });
+
+test("an untracked delegate whose report went on the plan parent is named with the parent and the report's handle, and a follow-up's new report is named again", async () => {
+  const a = lead(); const parent = await a.plan(["Build the fe1 widget", "Lead step", "Lead step two"]);
+  const lines = async (task: string) => ((await a.core.todo.apply(a.ctx, "start", { task }, NO_JOB)).content[0].text as string).split("\n").filter(line => line.includes("its finding is"));
+  await a.scout("fe1-scout", "The layout is flat.");
+  const [first] = await reportsOf(parent);
+  expect(await lines("Lead step")).toEqual([`Kata: fe1-scout finished ${parent}; its finding is ${parent}:${first.handle!.replace(/^c:/, "")}`]);
+  await a.scout("fe1-scout", "A second look: still flat.");
+  const newest = (await reportsOf(parent)).at(-1)!;
+  expect(newest.body).toContain("A second look");
+  expect(await lines("Lead step two")).toEqual([`Kata: fe1-scout finished ${parent}; its finding is ${parent}:${newest.handle!.replace(/^c:/, "")}`]);
+});
+
+test("an untracked delegate's follow-up report is a reply to its earlier report on the plan parent", async () => {
+  const a = lead(); const parent = await a.plan(["Build the fe2 widget", "Lead step"]);
+  await a.scout("fe2-scout", "The layout is flat.");
+  const [first] = await reportsOf(parent);
+  await a.scout("fe2-scout", "A second look: still flat.");
+  const newest = (await reportsOf(parent)).at(-1)! as any;
+  expect(newest.body).toContain("A second look");
+  expect(newest.reply_to_uid).toBe((first as any).uid);
+  expect((first as any).reply_to_uid).toBeUndefined();
+});
+
+// The untracked line: the lead's next todo result says a delegate ran untracked and which open plan item its text most resembles.
+const untrackedLines = async (a: ReturnType<typeof lead>, task: string, op: "start" | "view" = "start") => {
+  const result = (await a.core.todo.apply(a.ctx, op, op === "view" ? {} : { task }, NO_JOB)).content[0].text as string;
+  return result.split("\n").filter(line => line.includes("ran untracked"));
+};
+const GENERIC = "Name a plan item by its exact title or ref to track it.";
+const runs = async (a: ReturnType<typeof lead>, name: string, text: string) => {
+  await a.delegates.apply(a.started(name, text), NO_JOB);
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+};
+
+test("a delegate whose text names no item but resembles one is told to the lead once, after it exits, naming the item and its ref", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step", "Lead step two", "Lead step three"]);
+  const ref = await refOf(parent, "Build the sigma widget");
+  await a.delegates.apply(a.started("sg1", "Please build a sigma widget with extra layout"), NO_JOB);
+  expect(await untrackedLines(a, "Lead step")).toEqual([]);
+  await a.delegates.apply({ type: "exited", id: "sg1", outcome: "completed" }, NO_JOB);
+  const line = `Kata: subagent sg1 ran untracked: its task text named no plan item or ticket. It looks like "Build the sigma widget" (${ref}); name a plan item by its exact title or ref to track it.`;
+  expect(await untrackedLines(a, "Lead step two", "view")).toEqual([line]);
+  expect(await untrackedLines(a, "Lead step two")).toEqual([]);
+  expect(await untrackedLines(a, "Lead step three")).toEqual([]);
+});
+
+test("a tie, or one shared word, gets the generic line", async () => {
+  const a = lead(); await a.plan(["Fix parser tests", "Fix parser docs", "Tidy the widget", "Lead step"]);
+  await runs(a, "tie", "fix the parser");
+  await runs(a, "one", "Look at widget");
+  const lines = await untrackedLines(a, "Lead step");
+  expect(lines).toHaveLength(2);
+  for (const line of lines) expect(line).toEndWith(`named no plan item or ticket. ${GENERIC}`);
+});
+
+test("a delegate that exited before its spawn was read, a blank text and an empty plan get no line", async () => {
+  const a = lead(); await a.view();
+  await runs(a, "noplan", "Survey the unrelated build system");
+  await a.plan(["Build the sigma widget", "Lead step"]);
+  await a.delegates.apply(a.started("blank", "   "), NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "blank", outcome: "completed" }, NO_JOB);
+  expect(await untrackedLines(a, "Lead step")).toEqual([]);
+});
+
+test("a delegate matched to an item, or refused for naming two, gets no line", async () => {
+  const a = lead(); await a.plan(["Build the rho widget", "Build the pi widget", "Lead step", "Lead step two"]);
+  await runs(a, "tracked", "Build the rho widget");
+  await runs(a, "two", "Build the rho widget and Build the pi widget");
+  expect(await untrackedLines(a, "Lead step")).toEqual([]);
+});
+
+test("an item a live delegate holds is never the match", async () => {
+  const a = lead(); await a.plan(["Build the sigma widget docs page", "Lead step", "Lead step two"]);
+  await a.delegates.apply(a.started("held", "Build the sigma widget docs page"), NO_JOB);
+  await runs(a, "second", "Write sigma widget docs page text");
+  const lines = await untrackedLines(a, "Lead step");
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toEndWith(`named no plan item or ticket. ${GENERIC}`);
+});
+
+test("an item another session started is never the match", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma widget docs page", "Lead step", "Lead step two"]);
+  const ref = await refOf(parent, "Build the sigma widget docs page");
+  await kata(["meta", "set", ref, "todo.status", JSON.stringify("in_progress"), "--json-value", "--json"]);
+  await kata(["meta", "set", ref, "todo.session", JSON.stringify("another-lead-session"), "--json-value", "--json"]);
+  await a.view();
+  await runs(a, "other", "Write sigma widget docs page text");
+  const lines = await untrackedLines(a, "Lead step");
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toEndWith(`named no plan item or ticket. ${GENERIC}`);
+});
+
+test("an item closed before the line is built is not named", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma widget docs page", "Lead step", "Lead step two"]);
+  const ref = await refOf(parent, "Build the sigma widget docs page");
+  await runs(a, "late", "Write sigma widget docs page text");
+  await kata(["close", ref, "--wontfix", "--message", "no longer needed: the docs page was dropped from the plan before it was built", "--json"]);
+  await a.core.todo.command(a.ctx, "");
+  const lines = await untrackedLines(a, "Lead step");
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toEndWith(`named no plan item or ticket. ${GENERIC}`);
+});
+
+test("a delegate with a finding gets the finding line before the untracked lines, and two delegates get a line each", async () => {
+  const a = lead(); await a.plan(["Build the omega widget", "Fix the lambda parser", "Lead step"]);
+  await a.scout("om1", "The layout is flat.");
+  await a.delegates.apply(a.started("om2", "Please fix lambda parser quickly"), NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "om2", outcome: "completed" }, NO_JOB);
+  const text = (await a.core.todo.apply(a.ctx, "start", { task: "Lead step" }, NO_JOB)).content[0].text as string;
+  const lines = text.split("\n").filter(line => line.includes("its finding is") || line.includes("ran untracked"));
+  expect(lines).toHaveLength(3);
+  expect(lines[0]).toContain("om1 finished");
+  expect(lines[1]).toBe(`Kata: subagent om1 ran untracked: its task text named no plan item or ticket. ${GENERIC}`);
+  expect(lines[2]).toContain(`subagent om2 ran untracked: its task text named no plan item or ticket. It looks like "Fix the lambda parser"`);
+});
+
+test("a resumed lead does not tell the line again; one that never told it does, and the flag is saved with the record", async () => {
+  const a = lead(); await a.plan(["Build the sigma widget", "Lead step", "Lead step two"]);
+  await a.delegates.apply(a.started("rs2", "Please build a sigma widget with extra layout"), NO_JOB);
+  await a.delegates.apply({ type: "reported", id: "rs2", text: "Built it." }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "rs2", outcome: "completed" }, NO_JOB);
+  const b = await resume(a);
+  expect(await untrackedLines(b, "Lead step")).toEqual([expect.stringContaining("subagent rs2 ran untracked")]);
+  expect(savedDelegates(b.entries).find((d: any) => d.id === "rs2")?.unnamed?.told).toBe(true);
+  const c = await resume(b);
+  expect(await untrackedLines(c, "Lead step two")).toEqual([]);
+});
+
+test("a report that repeats an earlier one after a newer finding is posted as a reply to the newer finding", async () => {
+  const a = lead(); const parent = await a.plan(["Build the mu widget"]);
+  await a.scout("mu-scout", "First pass.");
+  await a.scout("mu-scout", "Done.");
+  await a.scout("mu-scout", "Something else.");
+  await a.scout("mu-scout", "Done.");
+  expect((await reportsOf(parent)).map(c => c.body.split("\n\n")[1])).toEqual(["First pass.", "Done.", "Something else.", "Done."]);
+  expect(a.core.session.owes()).toBe(false);
+});
+
+test("a ticket item a live delegate holds is not named as the item an untracked delegate resembles", async () => {
+  const ticket = await ticketRef("Lambda parser ticket");
+  const a = lead(); await a.plan([`${ticket}: Fix the lambda parser`, "Lead step"]);
+  await a.delegates.apply(a.started("tk-held", `Work on ${ticket}`), NO_JOB);
+  await runs(a, "tk-second", "Please fix lambda parser quickly");
+  const lines = await untrackedLines(a, "Lead step");
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toEndWith(`named no plan item or ticket. ${GENERIC}`);
+});
+
+test("an untracked delegate that exited with no report is still told as untracked after a reload", async () => {
+  const a = lead(); await a.plan(["Build the sigma widget", "Lead step"]);
+  await runs(a, "silent", "Please build a sigma widget with extra layout");
+  expect(savedDelegates(a.entries)?.find((d: any) => d.id === "silent")?.unnamed).toBeDefined();
+  const b = await resume(a);
+  expect(await untrackedLines(b, "Lead step")).toEqual([expect.stringContaining("subagent silent ran untracked")]);
+  const c = await resume(b);
+  expect(await untrackedLines(c, "Lead step")).toEqual([]);
+});

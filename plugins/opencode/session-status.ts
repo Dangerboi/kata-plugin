@@ -42,6 +42,13 @@ export function parseKataCommand(args: string): KataSubcommand | undefined {
 const firstLine = (text: string) => text.split("\n")[0]!.trim();
 const noInbox = (none: "unset" | "personal" | undefined) =>
 	none === "personal" ? "KATA_INBOX_USER names a personal inbox; set it to <user>/<name>" : "KATA_INBOX_USER is unset";
+/** The inbox line's note when the address is `<actor>/<name>` and the teammate setting is not `<name>`: Kata sends replies to a comment's `actor/teammate`. */
+function teammateHint(address: string | undefined, teammate: string): string {
+	const name = address?.includes("/") ? address.slice(address.indexOf("/") + 1).trim() : "";
+	if (!name || teammate.trim() === name) return "";
+	return teammate ? ` · KATA_TEAMMATE=${teammate} differs from ${name}; set KATA_TEAMMATE=${name} to receive replies to your comments`
+		: ` · set KATA_TEAMMATE=${name} to receive replies to your comments`;
+}
 const others = (n: number) => `${n} request${n === 1 ? "" : "s"} from another actor not shown`;
 const DELIVERY = { live: "live", "per prompt": "per prompt", failed: "last read failed", kata: "kata supplies it" } as const;
 
@@ -60,7 +67,7 @@ export function statusText(view: SessionView): string {
 		: `${view.workspace}${view.project ? ` (project ${view.project})` : ""}`;
 	const supplied = view.hook && view.hookHarness ? hookText(view.hook, view.hookHarness) : undefined;
 	const delivery = view.inbox.delivery === "kata" && supplied ? supplied : DELIVERY[view.inbox.delivery ?? "per prompt"];
-	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}` : `none — ${noInbox(view.inbox.none)}`;
+	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}${teammateHint(view.inbox.address, view.teammate)}` : `none — ${noInbox(view.inbox.none)}`;
 	const counts = view.counts;
 	const requests = !view.inbox.address ? "none"
 		: view.inbox.delivery === "kata" ? supplies(view.hook) || !supplied ? "Kata supplies the inbox, without this plugin's actor filter" : supplied

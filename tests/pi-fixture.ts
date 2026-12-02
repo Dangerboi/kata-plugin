@@ -22,13 +22,14 @@ export function piFixture(options: { adopt?: boolean } = {}) {
   async function host(options: any = {}) {
     const sid = options.sid || `pi-${unique()}`;
     const app = fakeHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, options.env), cwd: options.cwd || cwd, sid, header: options.header, entries: options.entries,
-      before: options.before, exec: options.exec });
+      before: options.before, exec: options.exec, agentsview: options.agentsview });
     const commands = new Map<string, any>(), messages: any[] = [], models: any[] = [], thinking: any[] = [];
     const { ctx } = app;
     Object.assign(ctx, { hasUI: options.hasUI ?? true, mode: options.mode || "tui", model: options.model, modelRegistry: options.modelRegistry });
     const api: any = {
       ...app.api,
       ...(options.omp ? { zod: {} } : {}),
+      ...(options.tools ? { getAllTools: () => options.tools } : {}),
       getSessionName: () => options.sessionName,
       registerCommand: (name: string, value: any) => commands.set(name, value),
       sendMessage: (...args: any[]) => messages.push(args),
