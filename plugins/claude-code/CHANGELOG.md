@@ -54,11 +54,13 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - The wait before each retry starts at 60 seconds, doubles after every refusal up to 15 minutes, and survives a restart; a close due sooner is not held up by a longer wait.
   - A drain stops retrying a parent's other tasks after the first refusal under that parent.
   - This covers task closes, held ticket closes and the automatic parent's close.
+  - The `todo` result says the close is deferred under Kata's sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
 
 ### Removed
 
 #### Delegates
 
+- The plugin no longer makes an issue for an `Agent` run that has no plan item or ticket: the closed `<namespace>.mission` issue it made as `done` with `external:subagent-run` evidence. Thanks to @salmonumbrella ([#167](https://github.com/Dangerboi/kata-plugin/issues/167)).
   - Sessions saved by an earlier version keep theirs, and the plugin still reads them.
 
 #### Delegates
