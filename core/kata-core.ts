@@ -1824,21 +1824,23 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// failure is a close Kata deferred, "identity" when the call came from another agent than the one the plan is bound for.
 	// The Kata lines on a plan parent the plugin did not make (an init `ref`, KATA_REF, a claim, `/todo ref`), for the lead's result. The plugin
 	// claims no such parent, so one nobody owns is said once per parent; and it never closes one, so that is said once per stretch
-	// in which the plan has no open task (`open`: whether the list the result shows has one).
-	async function namedParentNotices(job: Job, ctx: HostContext, open: boolean): Promise<TodoNotice[]> {
+	// in which the plan has no open task (`open`: whether the list the result shows has one). `told` records them as said: the caller
+	// runs it once the lines are in a result, so a read that outlasts the result's wait says them with the next one.
+	async function namedParentNotices(job: Job, ctx: HostContext, open: boolean): Promise<{ notices: TodoNotice[]; told(): void }> {
+		const none = { notices: [], told() {} };
 		if (open) state.namedParentTold = false;
 		const parent = state.plan.parent;
-		if (!parent || state.plan.auto || state.plan.local || state.plan.error || !main(ctx)) return [];
+		if (!parent || state.plan.auto || state.plan.local || state.plan.error || !main(ctx)) return none;
 		const owner = state.ownerChecked !== parent, close = !open && !state.namedParentTold && state.plan.tasks.length > 0;
-		if (!owner && !close) return [];
+		if (!owner && !close) return none;
 		let issue: KataIssue;
 		try { ({ issue } = await kata.show(job, parent, state.plan.workspace)); }
-		catch (error) { debug(error); return []; }
-		if (issue.status !== "open") return [];
+		catch (error) { debug(error); return none; }
+		if (issue.status !== "open") return none;
 		const notices: TodoNotice[] = [];
-		if (owner) { state.ownerChecked = parent; if (!issue.owner) notices.push({ kind: "parent-unowned", ref: parent, claim: wording.feedsClaims }); }
-		if (close) { state.namedParentTold = true; notices.push({ kind: "parent-open", ref: parent }); }
-		return notices;
+		if (owner && !issue.owner) notices.push({ kind: "parent-unowned", ref: parent, claim: wording.feedsClaims });
+		if (close) notices.push({ kind: "parent-open", ref: parent });
+		return { notices, told() { if (owner) state.ownerChecked = parent; if (close) state.namedParentTold = true; } };
 	}
 
 	type TodoOutcome = { text: string; notice: string; failed?: "error" | "pending" | "identity" };
@@ -1856,8 +1858,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			try {
 				if (refusal === "unassigned") throw new Error(delegates.unassigned(ctx));
 				const planText = await apply(job, params, ctx);
-				const lines = (await namedParentNotices(job, ctx, state.plan.tasks.some(t => OPEN.has(t.status)))).map(todoNoticeLine);
-				return withNotice(deletionNotice(params.op === "init"), [planText, ...lines].join("\n"));
+				// A view is also what a host reads the plan with, so it says none of them.
+				if (params.op === "view") return withNotice(deletionNotice(), planText);
+				const parent = await namedParentNotices(job, ctx, state.plan.tasks.some(t => OPEN.has(t.status)));
+				parent.told();
+				return withNotice(deletionNotice(params.op === "init"), [planText, ...parent.notices.map(todoNoticeLine)].join("\n"));
 			} catch (err) {
 				// A failed initial binding has no authoritative plan to render yet; a deleted parent's notice is one.
 				if (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent) state.plan.error = messageOf(err);
@@ -2248,8 +2253,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (closes) { state.autoParentTold = true; notices.push({ kind: "auto-parent", ref: parent, closed: closes === "closed" }); }
 		}
 		if (state.plan.parent && !state.plan.auto) {
-			const told = await bounded(serial(job => namedParentNotices(job, ctx, open)), left());
-			if (told) notices.push(...told);
+			const parent = await bounded(serial(job => namedParentNotices(job, ctx, open)), left());
+			if (parent) { parent.told(); notices.push(...parent.notices); }
 		}
 		// Last, so that it ends the result.
 		notices.push(...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
