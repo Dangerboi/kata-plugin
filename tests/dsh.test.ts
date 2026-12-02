@@ -67,10 +67,11 @@ test("DeepSeek adapter uses Cordis session and lifecycle payloads for delegate m
 	await handlers.get("agent/created")!({ agent: { session: { id: "lead-session" } } });
 	await handlers.get("tools/pre-execute")!({
 		name: "subagent",
+		id: "call-1",
 		agent: { session: { id: "lead-session" } },
 		arguments: { prompt: "ship adapter", description: "ship adapter" },
 	});
-	await handlers.get("subagent/start")!({ runId: "run-1", id: "child-session", parentSessionId: "lead-session" });
+	await handlers.get("subagent/start")!({ runId: "run-1", callId: "call-1", id: "child-session", parentSessionId: "lead-session" });
 	await handlers.get("subagent/end")!({ runId: "run-1", id: "child-session", parentSessionId: "lead-session", stopReason: "completed" });
 	expect(calls.some(args => args[0] === "claim" && args[1] === "demo#abcd")).toBe(true);
 	expect(calls.some(args => args[0] === "meta" && args[1] === "set" && args[3] === "dsh.subagent_id" && args[4] === "child-session")).toBe(true);
@@ -112,4 +113,39 @@ test("DeepSeek adapter continues post-execute middleware and injects inbox messa
 	});
 	expect(continued).toBe(true);
 	expect(result.additionalContexts[0]).toMatchObject({ role: "user", content: [{ type: "text", text: "child update" }] });
+});
+
+test("DeepSeek adapter does not bind an uncorrelated subagent start", async () => {
+	const handlers = new Map<string, (...args: any[]) => any>();
+	const claims: string[][] = [];
+	const ctx = {
+		on(event: string, handler: (...args: any[]) => any) { handlers.set(event, handler); },
+		subprocess: { run: async (_file: string, args: string[]) => {
+			claims.push(args);
+			if (args[0] === "todo" && args[1] === "view") return { code: 0, stdout: JSON.stringify({ tasks: [{ content: "ship adapter", status: "pending", ref: "demo#abcd" }] }) };
+			return { code: 0, stdout: "" };
+		} },
+	};
+	createPlugin(ctx, { liveInbox: false, ref: "demo#abcd" });
+	const pre = handlers.get("tools/pre-execute")!;
+	await pre({ name: "subagent", id: "call-1", sessionId: "lead", arguments: { prompt: "ship adapter" } });
+	await pre({ name: "subagent", id: "call-2", sessionId: "lead", arguments: { prompt: "ship adapter" } });
+	await handlers.get("subagent/start")!({ runId: "run-x", id: "child-x", parentSessionId: "lead" });
+	expect(claims.some(args => args[0] === "claim")).toBe(false);
+	await handlers.get("subagent/start")!({ runId: "run-1", callId: "call-1", id: "child-1", parentSessionId: "lead" });
+	expect(claims.some(args => args[0] === "claim" && args[1] === "demo#abcd")).toBe(true);
+});
+
+test("DeepSeek adapter requires explicit teammate attribution for shell Kata calls", async () => {
+	const handlers = new Map<string, (...args: any[]) => any>();
+	const ctx = {
+		on(event: string, handler: (...args: any[]) => any) { handlers.set(event, handler); },
+		subprocess: { run: async () => ({ code: 0, stdout: "" }) },
+	};
+	createPlugin(ctx, { liveInbox: false });
+	const pre = handlers.get("tools/pre-execute")!;
+	const denied = await pre({ name: "bash", sessionId: "shell-session", arguments: { command: "kata close demo#abcd --done" } });
+	expect(denied).toMatchObject({ kind: "deny" });
+	const allowed = await pre({ name: "bash", sessionId: "shell-session", arguments: { command: "KATA_TEAMMATE=dsh-shell kata close demo#abcd --done" } });
+	expect(allowed).toBeUndefined();
 });

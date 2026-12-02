@@ -19,7 +19,7 @@ export interface DshContext {
 }
 
 type SessionState = { plan: PlanItem[]; accepted: Set<string>; pending: PendingDelegate[]; delegates: Map<string, Delegate>; loaded: boolean; saved?: Promise<void>; inbox?: { at: number; pending?: Promise<string> } };
-type PendingDelegate = { content: string; ref?: string; key?: string };
+type PendingDelegate = { content: string; ref?: string; key?: string; createdAt: number };
 type Delegate = PendingDelegate & { id: string; runId?: string; parent: string; teammate: string };
 
 const states = new Map<string, SessionState>();
@@ -44,8 +44,11 @@ async function restoreState(ctx: DshContext, id: string) {
 		if (!raw || typeof raw !== "object") return;
 		if (Array.isArray(raw.plan)) state.plan = raw.plan.filter((task: any) => task && typeof task.content === "string");
 		if (Array.isArray(raw.accepted)) state.accepted = new Set(raw.accepted.filter((value: unknown): value is string => typeof value === "string"));
-		if (Array.isArray(raw.pending)) state.pending = raw.pending.filter((item: any) => item && typeof item.content === "string");
-		if (Array.isArray(raw.delegates)) state.delegates = new Map(raw.delegates.filter((item: any) => item && typeof item.id === "string").map((item: any) => [item.id, item]));
+		if (Array.isArray(raw.pending)) state.pending = raw.pending.filter((item: any) => item && typeof item.content === "string").map((item: any) => ({ ...item, createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now() }));
+		if (Array.isArray(raw.delegates)) {
+			state.delegates = new Map(raw.delegates.filter((item: any) => item && typeof item.id === "string").map((item: any) => [item.id, item]));
+			for (const delegate of state.delegates.values()) sessionTeammates.set(delegate.id, delegate.teammate);
+		}
 	} catch { /* storage is optional in lightweight dsh profiles */ }
 }
 
@@ -71,7 +74,9 @@ const sessionIdOf = (event: any) => String(event?.agent?.session?.id ?? event?.s
 const eventArguments = (event: any) => event?.arguments ?? event?.input ?? event?.args ?? {};
 const eventText = (event: any) => {
 	const args = eventArguments(event);
-	return typeof args === "string" ? args : JSON.stringify(args ?? "");
+	if (typeof args === "string") return args;
+	if (args && typeof args === "object") return [JSON.stringify(args), args.command, args.CommandLine, args.cmd].filter(value => typeof value === "string").join("\n");
+	return JSON.stringify(args ?? "");
 };
 const toolName = (event: any) => String(event?.name ?? event?.tool ?? event?.toolName ?? "");
 
@@ -149,11 +154,11 @@ async function readPlan(ctx: DshContext, settings: DshSettings, id: string, cwd?
 	const state = stateFor(id);
 	const result = await runFor(ctx, settings, id, cwd)(["todo", "view", "--json"]);
 	const plan = parsePlan(result, settings.defaultProject);
-	if (plan.length) state.plan = plan;
+	if (result.code === 0) state.plan = plan;
 	return { plan: state.plan, accepted: [...state.accepted] };
 }
 
-const writeTools = new Set(["write", "edit", "apply_patch", "str_replace_editor"]);
+const writeTools = new Set(["write", "edit", "tool-write", "tool-edit", "apply_patch", "str_replace_editor"]);
 const shellTools = new Set(["bash", "shell", "pwsh", "powershell", "tool-bash", "tool-pwsh"]);
 function guardRef(settings: DshSettings, state: SessionState, event: any, sessionId: string) {
 	if (!settings.refGuard) return undefined;
@@ -164,7 +169,7 @@ function guardRef(settings: DshSettings, state: SessionState, event: any, sessio
 	const qualified = project ? new RegExp(`(?<![\\w./#-])${project}#[0-9a-hjkmnp-tv-z]{4,26}(?![\\w-])`, "i").test(text) : false;
 	const hasKnownRef = qualified || known.some(ref => wholeRef(ref, "i").test(text));
 	if (writeTools.has(name) && hasKnownRef) return "Refused: do not add or rewrite Kata refs in files; use the Kata issue command instead.";
-	if (shellTools.has(name) && /\b(?:git\s+(?:commit|merge|tag|notes)|kata)\b/i.test(text) && hasKnownRef) return "Refused: do not add or rewrite Kata refs in files or git history; use the Kata issue command instead.";
+	if (shellTools.has(name) && /\bgit\s+(?:commit|merge|tag|notes)\b/i.test(text) && hasKnownRef) return "Refused: do not add or rewrite Kata refs in files or git history; use the Kata issue command instead.";
 	if (shellTools.has(name) && /(?:^|\s)(?:kata|\$KATA_EXECUTABLE)(?:\s|$)/i.test(text)) {
 		if (/--as(?:=|\s)/i.test(text)) return "Refused: do not use --as. Run the command with the session teammate identity.";
 		if (!/KATA_TEAMMATE=/i.test(text) && !/--teammate(?:=|\s)/i.test(text)) {
@@ -175,7 +180,7 @@ function guardRef(settings: DshSettings, state: SessionState, event: any, sessio
 	return undefined;
 }
 
-function delegateMatch(state: SessionState, args: any): PendingDelegate | undefined {
+function delegateMatch(state: SessionState, args: any): PlanItem | undefined {
 	const text = typeof args === "string" ? args : JSON.stringify(args ?? {});
 	return state.plan.find(task => text.includes(task.content) || (task.ref && text.includes(task.ref)));
 }
@@ -215,11 +220,13 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 		}
 		if (/^(?:subagent|subagent_fork|delegate)$/i.test(name)) {
 			const state = stateFor(id);
+			const cutoff = Date.now() - 60_000;
+			state.pending = state.pending.filter(item => item.createdAt >= cutoff);
 			if (!state.plan.length) await readPlan(ctx, settings, id, exec?.cwd);
 			const match = delegateMatch(state, eventArguments(exec));
 			if (match) {
 				if ([...state.delegates.values()].some(delegate => delegate.content === match.content)) return { kind: "deny", allow: "deny", reason: "Refused: \"" + match.content + "\" is already delegated and still active." };
-				state.pending.push({ ...match, key: exec?.id ?? exec?.callId });
+				state.pending.push({ ...match, key: exec?.id ?? exec?.callId ?? exec?.toolCallId ?? exec?.runId, createdAt: Date.now() });
 			}
 		}
 		return next ? next() : undefined;
@@ -229,10 +236,19 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 	register(ctx, "tools/post-execute", async (exec: any, result: any, next?: () => Promise<any>) => {
 		if (typeof result === "function" && !next) { next = result; result = undefined; }
 		const decision = next ? await next() : undefined;
-		if (/^(?:subagent|subagent_fork|delegate)$/i.test(toolName(exec)) && (result?.error || result?.isError || result?.code > 0)) {
+		if (/^(?:subagent|subagent_fork|delegate)$/i.test(toolName(exec))) {
 			const state = stateFor(sessionIdOf(exec));
-			const key = exec?.id ?? exec?.callId ?? exec?.toolCallId;
-			state.pending = state.pending.filter(item => !key || item.key !== key);
+			const failed = result?.error || result?.isError || result?.code > 0;
+			const key = exec?.id ?? exec?.callId ?? exec?.toolCallId ?? exec?.runId;
+			const childKey = result?.runId ?? result?.childRunId ?? result?.childSessionId ?? result?.sessionId;
+			if (failed) {
+				if (key) state.pending = state.pending.filter(item => item.key !== key);
+				else if (state.pending.length === 1) state.pending = [];
+			}
+			else if (childKey) {
+				const pending = key ? state.pending.find(item => item.key === key) : state.pending.length === 1 ? state.pending[0] : undefined;
+				if (pending) pending.key = childKey;
+			}
 			await persistState(ctx, sessionIdOf(exec));
 		}
 		if (!settings.liveInbox) return decision;
@@ -282,9 +298,8 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 	register(ctx, "subagent/start", async (event: any) => {
 		const parent = String(event?.parentSessionId ?? "default");
 		const state = stateFor(parent);
-		const key = event?.callId ?? event?.toolCallId ?? event?.parentCallId ?? event?.id;
-		const matched = key ? state.pending.findIndex(item => item.key === key) : -1;
-		const index = matched >= 0 ? matched : state.pending.length === 1 ? 0 : -1;
+		const key = event?.callId ?? event?.toolCallId ?? event?.parentCallId ?? event?.runId;
+		const index = key ? state.pending.findIndex(item => item.key === key) : -1;
 		if (index < 0) return;
 		const [pending] = state.pending.splice(index, 1);
 		if (!pending) return;
