@@ -44,6 +44,16 @@ test("pi child named binding owns its issue and closes with its teammate", async
   expect(await closesOf(ref)).toHaveLength(1);
 });
 
+test("a pi child whose prompt names a comment handle is told to answer it with a typed reply", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Delegated pi work", "Remaining lead work"]);
+  const child = await childOf();
+  const prompt: any = { prompt: "Complete Delegated pi work and refute xvfk:52q392", systemPromptOptions: { sections: {} } };
+  await child.event("before_agent_start", prompt);
+  expect(prompt.systemPromptOptions.sections.kata_binding).toContain("--confirm|--refute <handle> --body-stdin");
+  leaveChild();
+});
+
 test("a pi child that leaves its issue open without a comment gets its last assistant text posted as its report, under its task's name", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Reported pi work", "Lead pi work"]);

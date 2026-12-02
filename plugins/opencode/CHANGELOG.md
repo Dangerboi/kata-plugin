@@ -38,6 +38,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - The lead's session (`opencode:<id>`) is labelled with its plan parent, and with the issues it closes itself: a ticket item that `todowrite` marks `completed`. Plan tasks, delegates' closes and the plugin's own closes at settlement are not labelled.
   - OpenCode runs no result observer, so a `kata close` in the lead's shell is not labelled.
   - The label runs in the background with a 5 s limit and never delays a tool result, a prompt or a turn end; a failed run is ignored (a session holds at most 64 labels), and a missing `agentsview` is tried once per process.
+- A `subagent` whose prompt names a comment (`c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`) is told to answer it with `kata comment <its issue> --confirm|--refute <handle> --body-stdin` (or `--supersede`) instead of a plain comment, so Kata links the reply and sends the verdict notice. A bare `c:<suffix>` is to be qualified with its issue. Delegates whose prompt names none get nothing extra. It is added when the delegate starts, or on a later run whose text names one, and stays with the delegate after that.
 
 #### Settings
 

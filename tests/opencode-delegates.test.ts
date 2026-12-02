@@ -145,6 +145,15 @@ test("the lead's next todowrite result names the finding of a subagent that sett
 	expect(again.text).not.toContain("its finding is");
 });
 
+test("a child whose prompt names a comment handle is told to answer it with a typed reply", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "in_progress"], ["Document the parser output", "pending"]));
+	let system = "";
+	const { result } = await spawn(host, id, { prompt: "Implement parser module and confirm c:52q392ab if it holds.", description: "Parser work" }, async (_child, text) => { system = text; await closeAs(text); return "Done."; });
+	expect(result.status, result.text).toBe("completed");
+	expect(system).toContain("--confirm|--refute <handle> --body-stdin");
+});
+
 test("two parallel spawns work distinct items", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
