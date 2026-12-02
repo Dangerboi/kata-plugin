@@ -11,20 +11,27 @@ const cards = { plugin: "kata-cc", key: "cards" } as const;
 const cardIds = { plugin: "kata-cc", key: "cardIds" } as const;
 const forkSource = { plugin: "kata-cc", key: "forkSource" } as const;
 
-type ForkSource = { sessionId: string; parent?: string; workspace?: string };
+export type ForkSource = { sessionId: string; parent?: string; workspace?: string };
 
-const transcriptStateOptions = async ($: EngineInterface): Promise<{ lasts: "transcript" } | undefined> => {
-	try {
-		const version = await $.session.version();
-		const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version.version);
-		if (!match) return undefined;
-		const current = match.slice(1).map(Number), minimum = [2, 1, 333];
-		return current[0]! > minimum[0]! || (current[0] === minimum[0] && (current[1]! > minimum[1]! || (current[1] === minimum[1] && current[2]! >= minimum[2]!)))
-			? { lasts: "transcript" }
-			: undefined;
-	} catch {
-		return undefined;
+const transcriptOptionsCache = new WeakMap<object, Promise<{ lasts: "transcript" } | undefined>>();
+
+const transcriptStateOptions = ($: EngineInterface): Promise<{ lasts: "transcript" } | undefined> => {
+	let found = transcriptOptionsCache.get($);
+	if (!found) {
+		found = (async () => {
+			try {
+				const match = /^(\d+)\.(\d+)\.(\d+)/.exec((await $.session.version()).version);
+				if (!match) return undefined;
+				const current = match.slice(1).map(Number), minimum = [2, 1, 333];
+				const newer = current[0]! > minimum[0]! || (current[0] === minimum[0] && (current[1]! > minimum[1]! || (current[1] === minimum[1] && current[2]! >= minimum[2]!)));
+				return newer ? { lasts: "transcript" } : undefined;
+			} catch {
+				return undefined;
+			}
+		})();
+		transcriptOptionsCache.set($, found);
 	}
+	return found;
 };
 
 export async function forkSourceOf($: EngineInterface): Promise<ForkSource | undefined> {
@@ -40,6 +47,10 @@ export async function forkSourceOf($: EngineInterface): Promise<ForkSource | und
 		...(candidate.parent === undefined ? {} : { parent: candidate.parent }),
 		...(candidate.workspace === undefined ? {} : { workspace: candidate.workspace })
 	};
+}
+
+export async function rememberForkSource($: EngineInterface, source: ForkSource): Promise<void> {
+	await $.state.set(forkSource, source, await transcriptStateOptions($));
 }
 
 // The contract in types/index.d.ts must be self-contained, so it restates the core's `PlanView`: this fails to compile when the two differ.
@@ -60,15 +71,18 @@ export function cardOf($: EngineInterface, id: string) {
 // The context's `ui` for the core: `setWidget` takes each plan change, `notify` its warnings. Nothing here may fail the call
 // that caused it; what fails goes to `debug`.
 export function planUi($: EngineInterface, debug: (error: unknown) => void) {
+	let lastForkSource: string | undefined;
 	return {
 		setWidget(_key: string, content: unknown) {
 			const shown = (content === undefined ? null : Array.isArray(content) ? { phases: [], error: String(content[0] ?? "") } : content) as PlanView | null;
 			void (async () => {
 				await $.state.set(plan, shown);
-				if (!shown?.parent) return;
 				const sessionId = await $.session.id();
-				const options = await transcriptStateOptions($);
-				await $.state.set(forkSource, { sessionId, parent: shown.parent, workspace: shown.workspace }, options);
+				const next = shown?.parent ? { sessionId, parent: shown.parent, workspace: shown.workspace } : undefined;
+				const encoded = JSON.stringify(next);
+				if (encoded === lastForkSource) return;
+				lastForkSource = encoded;
+				await $.state.set(forkSource, next, await transcriptStateOptions($));
 			})().catch(debug);
 		},
 		notify(message: string) {

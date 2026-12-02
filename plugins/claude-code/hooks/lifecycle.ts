@@ -3,7 +3,7 @@ import { TODO_COMMANDS } from "../core/kata-core";
 import { KATA_DESCRIPTION, KATA_SUBCOMMANDS } from "../core/session-status";
 import { contextOf, waitFor } from "./context";
 import { enter, runtime } from "./lead";
-import { forkSourceOf } from "./plan";
+import { forkSourceOf, rememberForkSource } from "./plan";
 
 async function registerCommands($: EngineInterface) {
 	try {
@@ -25,6 +25,7 @@ export const onStart: Hook<"session.start"> = async ($, e, next) => {
 			return undefined;
 		});
 		await enter($, { source });
+		if (source) await rememberForkSource($, { ...source, sessionId: await $.session.id() });
 	} catch (error) {
 		runtime()?.debug(error);
 	}
@@ -36,6 +37,7 @@ export const onStart: Hook<"session.start"> = async ($, e, next) => {
 // it: then the next hook finds the new session id, `enter`). A fork shares its source's plan.
 export const onSessionSwitch: Hook<"classic.SessionStart"> = async ($, e, next) => {
 	try {
+		if (e.source === "fork" && !runtime()) return next(e);
 		await enter($, { fork: e.source === "fork" });
 	} catch (error) {
 		runtime()?.debug(error);

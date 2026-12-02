@@ -107,6 +107,10 @@ async function attach($: EngineInterface, hint: { fork?: boolean; source?: ForkS
 	const before = rt.latest?.held;
 	const external = hint.source && hint.source.sessionId !== id ? await loadSession($, hint.source.sessionId) : undefined;
 	const trustedExternal = hint.source?.parent && external && savedSnapshot(external.entries, NAMESPACE, hint.source.sessionId)?.plan.parent === hint.source.parent ? external : undefined;
+	if (before?.id === id && hint.source && before.header?.parentSession) {
+		const ctx = (rt.latest = contextOf($, rt, before));
+		return { rt, ctx };
+	}
 	if (before?.id === id && !hint.source) {
 		const ctx = (rt.latest = contextOf($, rt, before));
 		return { rt, ctx };
