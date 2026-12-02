@@ -648,3 +648,29 @@ test("a teammate's report whose idle settle kept failing is posted with the repo
 	expect(comments).toContain("First turn words.");
 	expect(comments).toContain("Second turn words.");
 }, 30_000);
+
+test("a report held back by a failed idle settle is posted when the session ends before another turn", async () => {
+	let failFor = "";
+	const h = host({ before: async (argv: string[]) => failFor && argv.includes("show") && argv.includes(failFor) ? { exitCode: 1, stdout: "", stderr: "kata is busy", isStdoutTruncated: false, isStderrTruncated: false } : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", isTeammate: true }, "agent-held-end");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held-end", "Read");
+	failFor = ref;
+	await h.agentTurn("agent-held-end", "Held words before the end.");
+	await h.turnStart("agent-held-end");
+	failFor = "";
+	await h.end();
+	expect((await commentsOf(ref)).join("\n")).toContain("Held words before the end.");
+}, 30_000);
+
+test("a drop of a phase that holds a delegated task changes none of the phase's tasks", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Document the parser output", description: "Writer" }, "agent-phase");
+	const delegated = assignmentOf(tagged(spawned.prompt)).ref;
+	const dropped = await h.todo({ op: "drop", phase: "Tasks", message: "Dropping the whole phase for now." });
+	expect(JSON.stringify(dropped)).toContain("delegate");
+	expect((await issueOf(h, "Implement parser module")).status).toBe("open");
+	expect((await show(delegated)).issue.status).toBe("open");
+}, 30_000);

@@ -1231,7 +1231,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const cited = citedClose(change.evidence);
 				// A plan item's text names its issue as a ref does.
 				const by = cited && (state.plan.tasks.find(t => t.content === cited.ref)?.ref ?? cited.ref);
-				await closeTask(job, ["close", ref, ...(cited ? [cited.flag, by!] : ["--wontfix"]), "--if-match", String(decision.revision), "--message", wontfix("Dropped", task, change)], task, to, change, cwd);
+				try { await closeTask(job, ["close", ref, ...(cited ? [cited.flag, by!] : ["--wontfix"]), "--if-match", String(decision.revision), "--message", wontfix("Dropped", task, change)], task, to, change, cwd); }
+				catch (error) { if (!cited && error instanceof ClosePending) wontfixClosed++; throw error; }
 				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, cited?.reason ?? "wontfix"));
 				if (!cited) wontfixClosed++;
 				break;
@@ -1372,6 +1373,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// A plan item's text names its issue as a ref does.
 		const by = state.plan.tasks.find(t => t.content === cited.ref)?.ref ?? cited.ref;
 		throw new Error(`A ticket item's drop or rm only comments on its ticket, so it cannot close ${task.ticket} as ${cited.reason}. Close the ticket yourself with \`kata close ${task.ticket} ${cited.flag} ${quoteIfNeeded(by, /^[\w.#:-]+$/)} --message '<reason>'\`; nothing changed.`);
+	}
+
+	// What a drop, rm or done refuses without asking Kata, checked on every resolved task before the first changes: a delegated or held task, a ticket
+	// item's cited reason, a done without proof. What only Kata's own state decides (ownership, a ticket closed meanwhile) can still refuse part way.
+	function refuseBeforeChanging(tasks: Task[], to: Status, change: Change, removing = false): void {
+		for (const task of tasks) {
+			const ref = task.ticket ?? task.ref;
+			if (to !== "completed") { if (task.ticket) refuseTicketClose(task, change); else citedClose(change.evidence); }
+			// A removed ticket item is only dropped from the plan; every other change of a task checks who holds it.
+			if (removing && (task.ticket || !OPEN.has(task.status))) continue;
+			if (task.ticket ? delegates.holds(ref) : task.delegated || delegates.holds(ref)) throw new Error(delegatedMessage(task.ticket ? "ticket" : "task", ref, wording));
+			// A local plan asks for no proof.
+			if (to === "completed" && (task.ticket || !state.plan.local)) requireProof(task, ref, change);
+		}
 	}
 
 	const delegatedTask = (t: Task) => t.delegated || delegates.holds(t.ticket ?? t.ref);
@@ -1802,14 +1817,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			case "done":
 			case "drop": {
 				const tasks = (await resolve(job, params.task, params.phase, "active")).filter(t => OPEN.has(t.status));
-				// Every task is checked before the first changes, so a refusal leaves the plan as it was.
-				if (op === "drop") for (const task of tasks) if (task.ticket) refuseTicketClose(task, change); else citedClose(change.evidence);
+				refuseBeforeChanging(tasks, op === "done" ? "completed" : "abandoned", change);
 				for (const task of tasks) await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd);
 				break;
 			}
 			case "rm": {
 				const tasks = await resolve(job, params.task, params.phase, "none");
-				for (const task of tasks) if (task.ticket) refuseTicketClose(task, change); else citedClose(change.evidence);
+				refuseBeforeChanging(tasks, "abandoned", change, true);
 				for (const task of tasks) await remove(job, task, change, cwd);
 				await load(job, cwd);
 				break;
@@ -1913,7 +1927,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// cached tasks unavailable instead of presenting them as current.
 				if (state.plan.parent || state.named.length) await load(job, state.plan.workspace).catch(debug);
 				const planText = render(state.plan, wording, delegation);
-				const notice = [deletionNotice(), messageOf(err)].filter(Boolean).join("\n\n");
+				const option = !command && err instanceof ClosePending && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? WONTFIX_OPTION : "";
+				const notice = [deletionNotice(), messageOf(err), option].filter(Boolean).join("\n\n");
 				return { ...withNotice(notice, planText), failed: err instanceof ClosePending ? "pending" : "error" };
 			} finally {
 				persist(job);

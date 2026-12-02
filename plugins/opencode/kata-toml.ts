@@ -38,5 +38,5 @@ export async function delegateWhere(host: Pick<Platform, "path" | "readFile" | "
 	};
 	for (const parts of shell.folders(command, cwd)) await read(dirOf(parts));
 	if (workspace) await read(dirOf([workspace]));
-	return { cwd, projectAt: parts => found.get(dirOf(parts)), ...(workspace ? { workspaceProject: found.get(dirOf([workspace])) } : {}) };
+	return { cwd, resolve: dirOf, projectAt: parts => found.get(dirOf(parts)), ...(workspace ? { workspaceProject: found.get(dirOf([workspace])) } : {}) };
 }

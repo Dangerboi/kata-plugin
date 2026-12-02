@@ -110,7 +110,7 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 		let init = hasPlan ? undefined : { ref };
 		const stayed: string[] = [];
 		// The Kata lines of the results before the last one, which is the only one whose text this call returns.
-		const told: string[] = [];
+		const told: string[] = [], seen = new Set<string>();
 		const unstarted = unstartedOf.get(planner.id) ?? new Set<string>();
 		unstartedOf.set(planner.id, unstarted);
 		for (const item of todos) if (item.status !== "in_progress") unstarted.delete(item.content);
@@ -121,7 +121,8 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 			const [name, params] = coreOp(op, init, takeover);
 			init = undefined;
 			// A call of several core ops shows only the last result, so the Kata lines of the earlier ones are carried along.
-			told.push(...result.text.split("\n").filter(line => line.startsWith("Kata: ")));
+			told.push(...result.text.split("\n").filter(line => line.startsWith("Kata: ") && !seen.has(line)));
+			for (const line of told) seen.add(line);
 			result = await planner.todo(name, params, job);
 			if (op.op === "append" && !result.isError) for (const item of op.items) accepted.add(item);
 			if (result.isError) {

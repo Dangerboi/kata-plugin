@@ -9,7 +9,7 @@ type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: Shel
 type Edit = { start: number; end: number; value: string };
 // A delegate call's folder context: where the shell starts, the project the `.kata.toml` of a folder (the parts `folders` gives) names, and
 // the project the binding's own workspace names (the lead's folder, which keeps the pin when the binding is a ticket of another project).
-export type Where = { cwd: string; projectAt: (folder: string[]) => string | undefined; workspaceProject?: string };
+export type Where = { cwd: string; projectAt: (folder: string[]) => string | undefined; workspaceProject?: string; resolve?: (folder: string[]) => string };
 type Transcript = { env: Pick<Platform["env"], "get">; agent: string; id: string | undefined };
 
 export const VALUE_OPTIONS = new Set(["--body", "--body-file", "--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed", "--reason", "--idempotency-key", "--parent", "--related", "--blocked-by", "--blocks", "--meta", "--owner", "--label", "--priority", "--if-match", "--if-value", "--workspace", "--project", "--teammate", "--as", "--for", "--format", "--daemon", "--title", "--ttl", "--since", "--kind", "--thread", "--until", "--reply", "--refute", "--supersede", "--re", "--to", "--repeat", "--timezone", "--confirm", "--expect-owner", "--docbank", "--duplicate-of", "--superseded-by", "--refs-from", "--poll-interval", "--timeout", "--connector", "--external", "--use", "--adopt", "--version", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "-o", "--output"]);
@@ -167,11 +167,11 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	// names a project that is neither the binding's nor the one its workspace names; a folder without one keeps the pin.
 	// `inited`: the folders an `init` earlier in the command ran in.
 	function pinsToPlan(invocation: Invocation, parsed: ReturnType<typeof shellOptions>, binding: Binding, where: Where | undefined, inited: Set<string>): boolean {
-		const folder = where && folderOf(invocation, parsed, where.cwd), key = folder && (folder.at(-1) === "." ? folder.slice(0, -1) : folder).join("/");
+		const folder = where && folderOf(invocation, parsed, where.cwd), key = folder && where!.resolve?.(folder);
 		if (key && parsed.args[0] === "init") inited.add(key);
 		if (FOLDER_COMMANDS.has(parsed.args[0]) || parsed.options.has("--daemon")) return false;
 		if (invocation.assignments.some(word => OWN_STORE.has(assignedName(word.value)))) return false;
-		if (key && [...inited].some(made => key === made || key.startsWith(`${made}/`))) return false;
+		if (key && [...inited].some(made => key === made || key.startsWith(made.endsWith("/") ? made : `${made}/`))) return false;
 		const project = folder && where!.projectAt(folder);
 		return !project || project === projectOf(binding.parent) || project === where!.workspaceProject;
 	}
