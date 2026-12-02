@@ -17,6 +17,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Plans
 
 - The `todowrite` tool's description is about 335 words, down from about 875: it is sent with every request, so it keeps the list shape, evidence, pausing with `blocker`, ticket items and subagent assignments. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
+- The `todowrite` tool's description is about 330 words, down from about 875: it is sent with every request, so it keeps the list shape, evidence, pausing with `blocker`, ticket items and subagent assignments. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
+- A `todo` plan marks a task delegated to a subagent (`— delegated: its subagent closes it`). Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
+- The end-of-turn reminder lists only tasks the lead can act on, and is not sent when every open task is delegated or held by another session.
+- The `todowrite` tool's description is about 320 words, down from about 875: it is sent with every request, so it keeps the list shape, evidence, pausing with `blocker`, ticket items and delegate binding. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The rarer rules (an item left out or sent back to pending, a new item cancelled, `takeover: true`, duplicate contents, the claims the plugin holds, hand-backs) are said by the refusal or result line a call meets, and are in the reference.
   - For an item the description rules out the manual `kata create`, `kata claim` and `kata close` of the Kata contract, and points at the contract for the rest of Kata.
 

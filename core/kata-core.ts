@@ -271,7 +271,7 @@ function render(plan: Plan, wording: ToolWording = TODO_WORDING): string {
 	const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${done}/${plan.tasks.length} done`];
 	for (const phase of phasesOf(plan.tasks)) {
 		lines.push(`${phase.name}:`);
-		for (const t of phase.tasks) lines.push(`  ${MARK[t.status]} ${listedName(t)}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}`);
+		for (const t of phase.tasks) lines.push(`  ${MARK[t.status]} ${listedName(t)}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${t.delegated ? " — delegated: its subagent closes it" : ""}`);
 	}
 	return lines.join("\n");
 }
@@ -2879,19 +2879,23 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return !!refreshed && !signal?.aborted;
 	}
 
-	async function remind(messages: any[], ctx: HostContext, signal?: AbortSignal): Promise<string | undefined> {
+	async function remind(messages: any[], ctx: HostContext, signal?: AbortSignal, plain = false): Promise<string | undefined> {
 		if (!await settleTurn(ctx, signal) || state.plan.error) return;
-		const open = state.plan.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && !t.holder);
+		const open = state.plan.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && leads(t));
 		if (open.length === 0 || reminders >= LIMITS.maxReminders || !progressed) return;
 		// Do not push past a question the assistant just asked the user.
 		const last = [...(messages)].reverse().find((m: any) => m?.role === "assistant");
 		if (textOf(last?.content).trim().endsWith("?")) return;
 		reminders++;
 		progressed = false;
+		const head = `Open Kata todo tasks${state.plan.parent ? ` under ${state.plan.parent}` : ""} (reminder ${reminders}/${LIMITS.maxReminders}):`;
+		const list = open.map(t => `- ${listedName(t)} — ${t.status}`);
+		// A host that escapes markup in the text it shows the model gets plain text and one instruction line.
+		if (plain) return [head, ...list, "Continue, or update the plan: done with evidence, block or drop with a reason. If the user asked you to stop, block them with that reason."].join("\n");
 		return [
 				"<system-reminder>",
-				`Open Kata todo tasks${state.plan.parent ? ` under ${state.plan.parent}` : ""} (reminder ${reminders}/${LIMITS.maxReminders}):`,
-				...open.map(t => `- ${listedName(t)} — ${t.status}`),
+				head,
+				...list,
 				"Continue the work, or update the plan: done with evidence, block with a reason when waiting on someone, or drop with a reason.",
 				"If the user asked you to stop or pause, do not continue: block the remaining tasks with that reason and stop.",
 				"</system-reminder>",
@@ -3204,9 +3208,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				see(ctx);
 				await settleTurn(ctx, signal);
 			},
-			stop(ctx: HostContext, messages: any[], signal?: AbortSignal): Promise<string | undefined> {
+			stop(ctx: HostContext, messages: any[], signal?: AbortSignal, plain = false): Promise<string | undefined> {
 				see(ctx);
-				return remind(messages, ctx, signal);
+				return remind(messages, ctx, signal, plain);
 			},
 			// The session ended for good on a host that keeps sessions (deleted, archived): the shutdown of an ending lead. True while
 			// the host must keep what the session saved (see `holdsWork`): it ends again once the owed closes can be made.

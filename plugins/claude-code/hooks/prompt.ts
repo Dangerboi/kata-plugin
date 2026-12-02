@@ -43,7 +43,7 @@ export const onStop: Hook<"classic.Stop"> = async ($, e, next) => {
 	if (e.agent_id === undefined) {
 		try {
 			const { rt, ctx } = await enter($);
-			const reminder = await rt.core.session.stop(ctx, [{ role: "assistant", content: e.last_assistant_message ?? "" }], next.signal);
+			const reminder = await rt.core.session.stop(ctx, [{ role: "assistant", content: e.last_assistant_message ?? "" }], next.signal, true);
 			if (reminder) return { block: reminder };
 		} catch (error) {
 			runtime()?.debug(error);

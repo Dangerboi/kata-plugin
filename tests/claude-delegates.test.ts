@@ -420,3 +420,20 @@ test("a delegate's note names no inbox: the Claude path shows a delegate none", 
 	expect(spawned.prompt).toContain("Your Kata issue is");
 	expect(spawned.prompt).not.toContain("Your Kata inbox");
 });
+
+test("the plan marks a delegated task, and the stop reminder lists only the tasks the lead can act on", async () => {
+	const h = await started();
+	await h.prompt("go");
+	const progress = () => h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command: "true" }, () => ({ result: "ok", text: "ok" }));
+	await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-marked");
+	const view = (await h.todo({ op: "view" })).result;
+	expect(view).toMatch(/Implement parser module \(.*\) — delegated/);
+	expect(view).not.toMatch(/Document the parser output \(.*\) — delegated/);
+	const mixed = (await h.stop()).block!;
+	expect(mixed).toContain("Document the parser output");
+	expect(mixed).not.toContain("Implement parser module");
+	expect(mixed).not.toContain("system-reminder");
+	await progress();
+	await h.todo({ op: "drop", task: "Document the parser output", message: "not needed" });
+	expect((await h.stop()).block).toBeUndefined();
+});
