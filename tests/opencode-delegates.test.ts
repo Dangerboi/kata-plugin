@@ -163,6 +163,23 @@ test("a todowrite that changes nothing, which is a view, shows a settled subagen
 	expect(lines((await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "in_progress"]))).text)).toEqual([]);
 });
 
+test("a finding owed when the server restarted is shown by the lead's next todowrite, not used up by the restart's own read", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	const { child } = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	let system = "";
+	await finish(host, child, async (_child, text) => {
+		system = text;
+		await useTool(host, child);
+		return "Half done: the parser module compiles.";
+	});
+	const ref = assignmentOf(system).ref;
+	const restarted = await restart(host);
+	const same = todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]);
+	const lines = (await write(restarted, id, same)).text.split("\n").filter((line: string) => line.includes("its finding is"));
+	expect(lines).toEqual([expect.stringMatching(new RegExp(`^Kata: .+ finished ${ref}; its finding is ${ref}:`))]);
+});
+
 test("a refute of a subagent's finding reaches the lead's next todowrite result from Kata's events, though the verifier closed its issue", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
@@ -626,6 +643,8 @@ test("a todowrite that sends an item in progress while its ticket's delegate hol
 	const again = await write(host, id, list);
 	expect(again.status, again.text).not.toBe("error");
 	expect(again.text).toContain("send the item pending, then in_progress".replace("send", "Send"));
+	// The resent list ran no core op, so it is a view: the hand-back's finding is told now.
+	expect(again.text.split("\n").filter((line: string) => line.includes("its finding is"))).toEqual([expect.stringMatching(new RegExp(`^Kata: .+ finished ${ticket}; its finding is ${ticket}:`))]);
 	expect(statusOf((await show(ticket)).issue)).toBe("pending");
 	expect((await show(ticket)).issue.metadata["work.attention"]).toBe("needs-human");
 	expect((await write(host, id, todos([`${ticket}: make the change`, "pending"]))).status).not.toBe("error");

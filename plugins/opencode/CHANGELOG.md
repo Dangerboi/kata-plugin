@@ -42,10 +42,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
-- The lead's next `todowrite` result says when a subagent that exited ran untracked and names the open plan item its prompt most resembles. It is told once and only advises: nothing is bound to the item.
+- The lead's next `todowrite` result, a view included, says when a subagent that exited ran untracked and names the open plan item its prompt most resembles. It is told once and only advises: nothing is bound to the item.
   - The line reads `Kata: subagent <name> ran untracked: its task text named no plan item or ticket. It looks like "<title>" (<ref>); name a plan item by its exact title or ref to track it.`
   - Without one clear best match (at least two shared title words, at least half the title, strictly more than any other item) it says to name an item by its exact title or ref.
-- The lead's next `todowrite` result names each subagent that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`.
+- The lead's next `todowrite` result, a view included, names each subagent that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`.
   - The handle is the subagent's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
   - A subagent that failed or was aborted reads `<name> failed <issue>` or `<name> was aborted on <issue>`; a qualified ref gives `<project>#<issue>:<suffix>`.
   - An untracked subagent's line names the plan parent its report went on.
@@ -117,7 +117,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
-- A `todowrite` whose list changes nothing is a view: it carries the one-time `Kata:` lines the lead is owed (a settled subagent's finding, an untracked subagent, a verdict, a look-alike) and counts them as told, so a lead that only re-sends its list hears them; the next result does not repeat them. A refused list leaves them owed.
+- A `todowrite` that runs no change (its list is the plan's, or its only changes are starts held back for a delegate's ticket) is a view, and a view is a result like any other for the one-time `Kata:` lines the lead is owed (a settled subagent's finding, an untracked subagent, a verdict, a look-alike): it carries them and counts them as told, so a lead that only re-sends its list hears them and the next result does not repeat them. A refused list leaves them owed, and the read that binds a session at its start shows none. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
 - A bound delegate's assignment states the `kata` command prefix once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 - A subagent's follow-up report, and the note that it exited without closing its issue, are posted as replies to its earlier report, so `kata show --thread` reads them as one conversation. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).

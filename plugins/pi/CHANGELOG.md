@@ -25,7 +25,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - A `done` on a blocked task now also clears its attention.
   - A ticket item parked on a PR writes the PR on its ticket, and its sweep close can close the ticket when it was the last open item. The plugin still adds no `needs-review` label.
 - After a `todo` `block`, the result says which task auto-start began (`Started "<task>" next.`). A `block` that parks a task on its PR no longer auto-starts a pending ticket item; a plain pending task still starts.
-- A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work. Thanks to @salmonumbrella ([#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
+- A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result, a `view` included, names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work. Thanks to @salmonumbrella ([#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
   - The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked.
   - Kata's look-alike check used to be switched off for plan tasks.
 - Every plan task `todo` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work.
@@ -104,7 +104,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
-- A `todo` view carries the one-time `Kata:` lines the lead is owed (a verdict, a look-alike) and counts them as told, so a lead that only views its plan hears them; the next result does not repeat them. The user's `/todo` still shows and uses up none.
+- A `todo` view carries the one-time `Kata:` line a pi lead can be owed (a look-alike) and counts it as told, so a lead that only views its plan hears it and the next result does not repeat it. The user's `/todo` shows and uses up none. A pi lead keeps no delegate records, so it gets no finding, untracked or verdict line. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
 - A bound delegate's assignment states the `kata` command prefix once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 - A child's follow-up report, and the note that it exited without closing its issue, are posted as replies to its earlier report, so `kata show --thread` reads them as one conversation. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).

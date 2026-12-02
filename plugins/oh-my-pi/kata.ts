@@ -437,6 +437,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		// A todo call's list gets the Kata lines of what its mirror did. The context is read before the first await, as `captureContext` says.
 		const isTodoList = event.toolName === "todo" && !event.isError && event.details?.op !== "view" && Array.isArray(event.details?.phases);
 		const captured = isTodoList ? captureContext(ctx) : undefined;
+		const viewed = event.toolName === "todo" && !event.isError && event.details?.op === "view" ? captureContext(ctx) : undefined;
 		// A call that ran its spawns inside it is over at its result, and so is one that failed (it spawned nothing). An async
 		// call's background jobs may start their spawns after this result: it stays until they stop running.
 		const call = event.toolName === "task" ? taskCalls.get(event.toolCallId) : undefined;
@@ -458,6 +459,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			// The plan goes out with the list once a pass covering it took the whole list, unless the model already read that text: it then holds the plan and the next prompt skips it.
 			({ notice: kataText, plan: planText } = await core.todo.result(captured, event.details.phases, { plan: true, read: replay.planRead(captured) }));
 			if (planText) replay.planShown(ctx, planText, event.toolCallId);
+		} else if (viewed && main(ctx) && await kataBackend() === BACKEND_ID) {
+			// A view takes no mirror pass or plan: it carries the owed one-time lines (a finding, an untracked delegate, a queued line) and uses them up.
+			kataText = await core.todo.view(viewed) || undefined;
 		}
 		// Right after the list (the Kata lines, then the plan), before anything else the result carries.
 		const content = kataText || planText ? [...event.content, ...kataText ? [{ type: "text", text: kataText }] : [], ...planText ? [{ type: "text", text: planText }] : []] : event.content;

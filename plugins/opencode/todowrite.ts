@@ -110,6 +110,7 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 
 		let init = hasPlan ? undefined : { ref };
 		const stayed: string[] = [];
+		let ran = false;
 		// The Kata lines of the results before the last one, which is the only one whose text this call returns.
 		const told: string[] = [], seen = new Set<string>();
 		const unstarted = unstartedOf.get(planner.id) ?? new Set<string>();
@@ -125,6 +126,7 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 			told.push(...result.text.split("\n").filter(line => line.startsWith("Kata: ") && !seen.has(line)));
 			for (const line of told) seen.add(line);
 			result = await planner.todo(name, params, job);
+			ran = true;
 			if (op.op === "append" && !result.isError) for (const item of op.items) accepted.add(item);
 			if (result.isError) {
 				await seam.storage.accept(planner.id, [...accepted]);
@@ -133,8 +135,8 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 			}
 		}
 		await seam.storage.accept(planner.id, todos.map(item => item.content));
-		// A list that changes nothing returns a view, which carries the owed lines.
-		if (!diff.ops.length) result = await planner.todo("view", {}, job);
+		// A list that ran no core op (it changes nothing, or its only ops were starts held back) returns a view, which carries the owed lines.
+		if (!ran) result = await planner.todo("view", {}, job);
 		return { content: [withEarlier(result.text, told), ...stayed].join("\n"), metadata: { todos: listOf(planOf(result)), ...(result.kata.parent ? { parent: result.kata.parent } : {}) } };
 	});
 }

@@ -232,7 +232,7 @@ test("an untracked scout's run is recorded as a report comment on the plan paren
   expect((await show(ref)).children.map((c: any) => c.title)).toEqual(["Implement gadget"]);
 });
 
-test("the lead's next todo result names the finding of a scout that settled, once, and a view does not use it up", async () => {
+test("the lead's next todo result names the finding of a scout that settled, once; a view carries it and uses it up", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement gadget", "Write gadget docs"]);
   await app.event("tool_call", { toolName: "task", toolCallId: "survey-finding", input: { tasks: [{ name: "Survey", agent: "scout", task: "Survey the repository layout and report the top-level directories." }] } });
@@ -245,12 +245,13 @@ test("the lead's next todo result names the finding of a scout that settled, onc
   const report = ((await show(ref)).comments as any[]).find(c => c.body.startsWith("Report from subagent"));
   const textOf = (result: any) => result.content.map((c: any) => c.text).join("\n");
   const line = `Kata: Survey finished ${ref}; its finding is ${ref}:${report.handle.replace("c:", "")}`;
+  expect(textOf(await app.call({ op: "view" })).split("\n")).toContain(line);
   expect(textOf(await app.call({ op: "view" }))).not.toContain("its finding is");
-  expect(textOf(await app.call({ op: "start", task: "Implement gadget" })).split("\n")).toContain(line);
+  expect(textOf(await app.call({ op: "start", task: "Implement gadget" }))).not.toContain("its finding is");
   expect(textOf(await app.call({ op: "start", task: "Write gadget docs" }))).not.toContain("its finding is");
 });
 
-test("the lead's next todo result says a scout whose task named nothing ran untracked and which item it resembles, once; a view does not use it up", async () => {
+test("the lead's next todo result says a scout whose task named nothing ran untracked and which item it resembles, once; a view carries it and uses it up", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement gadget", "Write gadget docs"]);
   await app.event("tool_call", { toolName: "task", toolCallId: "survey-untracked", input: { tasks: [{ name: "Survey", agent: "scout", task: "Please write the docs for gadget usage, nothing else." }] } });
@@ -262,10 +263,10 @@ test("the lead's next todo result says a scout whose task named nothing ran untr
   await eventually(async () => (await reportsOn(ref)).length, 1);
   const textOf = (result: any) => result.content.map((c: any) => c.text).join("\n");
   const docs = (await show(ref)).children.find((c: any) => c.title === "Write gadget docs");
-  expect(textOf(await app.call({ op: "view" }))).not.toContain("ran untracked");
-  const told = textOf(await app.call({ op: "start", task: "Implement gadget" })).split("\n").filter((line: string) => line.includes("ran untracked"));
+  const told = textOf(await app.call({ op: "view" })).split("\n").filter((line: string) => line.includes("ran untracked"));
   expect(told).toEqual([expect.stringMatching(/^Kata: subagent Survey ran untracked: its task text named no plan item or ticket\. It looks like "Write gadget docs" \(\S+#\w+\); name a plan item by its exact title or ref to track it\.$/)]);
   expect(docs).toBeDefined();
+  expect(textOf(await app.call({ op: "view" }))).not.toContain("ran untracked");
   expect(textOf(await app.call({ op: "start", task: "Write gadget docs" }))).not.toContain("ran untracked");
 });
 
