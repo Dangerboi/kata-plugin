@@ -18,6 +18,7 @@ Plugin options sit next to the package in `opencode.json`. Each option falls bac
 | `author` | `KATA_AUTHOR` | Existing actor; also set in the environment of every Kata process the plugin starts. |
 | `teammate` | `KATA_TEAMMATE` | Optional teammate for the lead; also set in the environment of every Kata process. |
 | `refGuard` | `KATA_REF_GUARD` | `off`, `0`, `false`, `no` or the JSON `false` stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)). On by default. |
+| | `KATA_AGENTSVIEW_LABELS` | `off`, `0`, `false` or `no` in the server's environment stops the labels the plugin puts on AgentsView sessions ([below](#agentsview-labels)); on by default. No option. |
 | `debugFile` | `KATA_OPENCODE_DEBUG` | Optional append-only diagnostic log. |
 
 Variables come from the OpenCode server process, not from the shell that starts a client. The default background service does not see variables set in the launching shell; only `opencode run --standalone` does. Use plugin options, or the service's own environment. `KATA_CLOSE_TRANSCRIPT_ENABLED` is read from the same server environment at each close (see below).
@@ -133,3 +134,12 @@ State lives in OpenCode's per-plugin `ctx.storage`, which is shared by every loc
 Every close the plugin makes runs `kata close` with `KATA_TRANSCRIPT_AGENT=opencode` and `KATA_TRANSCRIPT_SESSION_ID=<session id>` in that call's environment, plus `KATA_CLOSE_TRANSCRIPT_ENABLED` only when the server's environment sets it. The server hosts every session, so the pair is set per call, never in the process environment. Kata's config decides whether a close records the session; `KATA_CLOSE_TRANSCRIPT_ENABLED` in the server's environment overrides it ([Record agent sessions on closes](../how-to/record-session-transcripts.md)).
 
 See [limits](../explanation/limits.md).
+
+## AgentsView labels
+
+With [AgentsView](https://github.com/kenn-io/agentsview) installed (`agentsview` on `PATH`), the plugin labels sessions with the Kata issues they work, as `agentsview session label <session id> kata=<project>#<short id>`. `agentsview session list --label kata=<project>#<short id>` then lists the sessions that worked an issue, and `kata list --meta opencode.delegate_session_id=<id>` the issues a delegate's session worked.
+
+- An OpenCode subagent's own session is labelled with its issue at its first tool use, under `opencode:<its session id>`. A delegate that ran no tool, one that holds no issue and one whose assignment was rolled back are not labelled.
+- The lead's session (`opencode:<session id>`) is labelled with its plan parent when it adopts or creates one, or binds the one it started with, and with each issue it closes itself: `todowrite` marking a ticket item `completed`. Plan tasks, a delegate's close of its own issue and the plugin's own closes at settlement (the automatic parent, a superseded parent, a merged-PR sweep, a dropped task) are not labelled. OpenCode runs no result observer, so a `kata close` in the lead's shell is not labelled.
+- It runs in the background with a 5 second limit: it never delays a tool result, a prompt or a turn end, and a run that fails is ignored. A session holds at most 64 labels; the 65th is refused by AgentsView and ignored. The same label is asked for once per process. When `agentsview` is not installed the plugin tries once and then stops, without telling the model.
+- `KATA_AGENTSVIEW_LABELS=off` (also `0`, `false` or `no`) turns it off.

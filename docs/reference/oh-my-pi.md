@@ -17,6 +17,7 @@ Session start exports `KATA_TRANSCRIPT_AGENT=omp` and `KATA_TRANSCRIPT_SESSION_I
 | `KATA_INBOX_POLL_SECONDS` | | `15` | Seconds between inbox checks on tool results ([below](#inbox-on-tool-results)); `0` checks on every result. A value that is not a number of zero or more is ignored. |
 | `KATA_CLOSE_TRANSCRIPT_ENABLED` | | | Never set by the plugin. A value in the environment that launches omp overrides Kata's `[close.transcript]` config (`false` stops closes recording the session); unset or empty, Kata's config decides. |
 | `KATA_REF_GUARD` | `refGuard` | `"block"` | `off` (also `0`, `false` or `no`) stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)); `block` keeps it. |
+| `KATA_AGENTSVIEW_LABELS` | | on | `off` (also `0`, `false` or `no`) stops the labels the plugin puts on AgentsView sessions ([below](#agentsview-labels)); anything else leaves them on. No plugin setting. |
 | `KATA_CONTRACT_SOURCE` | `contractSource` | `""` | A file whose text replaces the Kata contract ([below](#hooks)). A relative path is read from the session folder and must stay inside it, and a path starting with `~/` from the home folder; use an absolute path otherwise. Empty: Kata's built-in contract. |
 | `KATA_OMP_DEBUG` | | | Optional append-only diagnostic log. |
 
@@ -163,3 +164,12 @@ In an interactive session, typing `#` and part of a ticket id or title word offe
 - `#<project>#<token>` searches that project. Otherwise the folder's bound project is searched, then `KATA_DEFAULT_PROJECT`.
 - The open-issue list is cached per session and refreshed in the background (30 seconds). Typing never waits on Kata: on abort, a slow call (400 ms) or an unreachable daemon the menu shows only omp's own items, with no error.
 - Subagents and non-interactive modes (print, RPC, ACP) register nothing.
+
+## AgentsView labels
+
+With [AgentsView](https://github.com/kenn-io/agentsview) installed (`agentsview` on `PATH`), the plugin labels sessions with the Kata issues they work, as `agentsview session label <session id> kata=<project>#<short id>`. `agentsview session list --label kata=<project>#<short id>` then lists the sessions that worked an issue, and `kata list --meta omp.delegate_session_id=<id>` the issues a delegate's session worked.
+
+- An omp delegate's own session is labelled with its issue at its first tool use, under `omp:<its session id>`. A delegate that ran no tool, one that holds no issue and one whose assignment was rolled back are not labelled.
+- The lead's session (`omp:<session id>`) is labelled with its plan parent when it adopts or creates one, or binds the one it started with, and with each issue it closes itself: `todo` closing a ticket item, and a `kata close` in its `bash` tool. Plan tasks, a delegate's close of its own issue and the plugin's own closes at settlement (the automatic parent, a superseded parent, a merged-PR sweep, a dropped task) are not labelled.
+- It runs in the background with a 5 second limit: it never delays a tool result, a prompt or a turn end, and a run that fails is ignored. A session holds at most 64 labels; the 65th is refused by AgentsView and ignored. The same label is asked for once per process. When `agentsview` is not installed the plugin tries once and then stops, without telling the model.
+- `KATA_AGENTSVIEW_LABELS=off` (also `0`, `false` or `no`) turns it off.

@@ -11,7 +11,7 @@ export interface PathOps {
 export type Timers = Pick<Platform, "setTimer" | "clearTimer">;
 
 // Every environment variable the core reads or sets (see `setting` in kata-core.ts); a host asks its own environment for exactly these.
-export const CORE_ENV = ["KATA_REF", "KATA_TEAMMATE", "KATA_AUTHOR", "USER", "KATA_DEFAULT_PROJECT", "KATA_INBOX_USER", "KATA_INBOX_POLL_SECONDS", "KATA_HOME", "KATA_ATTENTION_HOST", "KATA_CLOSE_TRANSCRIPT_ENABLED", "KATA_REF_GUARD", "KATA_CONTRACT_SOURCE"] as const;
+export const CORE_ENV = ["KATA_REF", "KATA_TEAMMATE", "KATA_AUTHOR", "USER", "KATA_DEFAULT_PROJECT", "KATA_INBOX_USER", "KATA_INBOX_POLL_SECONDS", "KATA_HOME", "KATA_ATTENTION_HOST", "KATA_CLOSE_TRANSCRIPT_ENABLED", "KATA_REF_GUARD", "KATA_CONTRACT_SOURCE", "KATA_AGENTSVIEW_LABELS"] as const;
 export type CoreEnvName = (typeof CORE_ENV)[number];
 
 // The settings a host may also take from its own options, by variable, option key and kind. A host hands each one to the
@@ -23,7 +23,8 @@ export const CORE_SETTINGS = [
 	{ env: "KATA_AUTHOR", option: "author", kind: "text", kataReads: true },
 	{ env: "KATA_DEFAULT_PROJECT", option: "defaultProject", kind: "text" },
 	{ env: "KATA_CONTRACT_SOURCE", option: "contractSource", kind: "text", hostOption: false },
-	{ env: "KATA_REF_GUARD", option: "refGuard", kind: "switch" }
+	{ env: "KATA_REF_GUARD", option: "refGuard", kind: "switch" },
+	{ env: "KATA_AGENTSVIEW_LABELS", option: "agentsviewLabels", kind: "switch", hostOption: false }
 ] as const satisfies readonly { env: CoreEnvName; option: string; kind: "text" | "switch"; kataReads?: true; hostOption?: false }[];
 type CoreSetting = (typeof CORE_SETTINGS)[number];
 
