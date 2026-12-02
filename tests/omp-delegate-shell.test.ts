@@ -51,6 +51,9 @@ test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing an
   expect(await bash(once)).toBe(once);
   expect(await bash("mcp__kata_comment ab12 --teammate somebody-else --body hi")).not.toContain("somebody-else");
   expect(await bash("mcp__kata_create -j '{\"title\":\"T\"}'")).toBe(`mcp__kata_create --teammate '${teammate}' -j '{"title":"T"}'`);
+  // Checked live on omp 19.4.1: the builtin merges `--teammate` with `-j` and `@file` input, and the issue or comment carries it.
+  expect(await bash("mcp__kata_comment @body.json")).toBe(`mcp__kata_comment --teammate '${teammate}' @body.json`);
+  expect(await bash("mcp__kata_create @c.json --teammate somebody-else")).toBe(`mcp__kata_create --teammate '${teammate}' @c.json `);
   for (const command of ["mcp__kata_claim ab12", "mcp__kata_close ab12 --reason done", "KATA_TEAMMATE=x mcp__kata_create 'T'"]) expect(await bash(command)).toBe(command);
 });
 
