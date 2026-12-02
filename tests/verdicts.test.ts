@@ -158,6 +158,26 @@ test("re-reads of a Kata that stays down are bounded, and a prompt's read after 
 	expect(t.timers).toHaveLength(1);
 });
 
+test("a read that fails after stop arms no re-read timer", async () => {
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => { release = resolve; });
+	const t = harness({ events: [replyEvent(5, 1)], authors, pageFails: () => true, afterFetch: () => gate });
+	t.v.arm();
+	const read = t.v.poll({ force: true });
+	await new Promise(resolve => setTimeout(resolve, 0));
+	t.v.stop();
+	release();
+	await read;
+	expect(t.timers).toEqual([]);
+});
+
+test("polls that start no read of their own do not start the retries over", async () => {
+	const t = harness({ events: [replyEvent(5, 1)], authors, pageFails: () => true });
+	t.v.arm(); await t.v.poll({ force: true });
+	while (t.timers.length) { await t.v.poll(); await t.fire(); }
+	expect(t.reads).toHaveLength(1 + LIMITS.verdictRetries);
+});
+
 test("a re-read timer is dropped when its session has ended", async () => {
 	let session = "s1";
 	const t = harness({ events: [replyEvent(5, 1)], authors, session: () => session, pageFails: () => true });

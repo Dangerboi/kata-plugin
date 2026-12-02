@@ -3,6 +3,7 @@
 // through one trust rule and one render, and a live follower owns the retry and backoff policy for the
 // reads and the stream. The host supplies Kata and the process: reads, spawning the stream, timers, the clock.
 
+import { isKataCode } from "./kata-cli";
 import { LIMITS } from "./limits";
 import { qualify, shortIdOf } from "./refs";
 import { quoteIfNeeded } from "./shell-lex";
@@ -140,7 +141,7 @@ async function lookupReply(show: (ref: string) => Promise<string>, ref: string, 
 	return { targetHandle: reply.handle, targetIssue: qualify(reply.issue_short_id, reply.project_uid === comment.project_uid ? project : undefined), replyHandle: `${comment.issue_short_id}:${typeof comment.handle === "string" && comment.handle ? handleSuffix(comment.handle) : replySuffix(re)}`, replyIssue: qualify(comment.issue_short_id, project) };
 }
 
-/** One lookup per reply notice: the answers Kata gave (null when the issue has no such reply) are kept, so no prompt or section render asks Kata again; a lookup that failed is not kept and is asked again. */
+/** One lookup per reply notice: the answers Kata gave (null when the issue has no such reply) are kept, so no prompt or section render asks Kata again; a lookup that failed is not kept and is asked again, unless Kata said the issue is not found. */
 export type ReplyStore = {
 	/** The kept answer: undefined when none was asked for yet or the last lookup failed, null when Kata has no such reply. */
 	get(ref: string, re: string): ReplyTarget | null | undefined;
@@ -157,7 +158,12 @@ export function createReplyStore(): ReplyStore {
 			if (settled.has(key)) return Promise.resolve(settled.get(key)!);
 			let pending = inflight.get(key);
 			if (!pending) {
-				pending = lookupReply(show, ref, re).then(target => { settled.set(key, target); inflight.delete(key); return target; }, () => { inflight.delete(key); return null; });
+				pending = lookupReply(show, ref, re).then(target => { settled.set(key, target); inflight.delete(key); return target; }, error => {
+					inflight.delete(key);
+					// An issue Kata no longer has will not answer later: kept as no target. Any other failure (an outage, a timeout) is asked again.
+					if (isKataCode(error, "issue_not_found")) settled.set(key, null);
+					return null;
+				});
 				inflight.set(key, pending);
 			}
 			return pending;

@@ -192,7 +192,7 @@ async function liveRefute(deliver: (text: string) => void | Promise<unknown>, ad
 	const { reply } = await answer("refute", handleOf(ref, finding), "mate-verifier");
 	o.beforeLine?.();
 	lines.push(JSON.stringify({ event_id: 10_000_000, type: "issue.commented", project_name: "p", issue_short_id: "vrfy", actor: "lead-actor", payload: { reply_to_uid: finding.uid, reply_kind: "refute", comment_uid: reply.uid } })); wake?.();
-	return { core, ctx, id, lines, spawned, reply, finding };
+	return { core, ctx, id, lines, spawned, reply, finding, entries };
 }
 
 // The verdict read before a result is bounded, so on a loaded machine the verdict can ride a later result: start the step, then view until it shows.
@@ -213,17 +213,25 @@ test("while a live follower runs, a reply seen on its stream is delivered to the
 
 test("a verdict read that failed is read again by the lead's own timer and delivered live, with no prompt or tool result", async () => {
 	const delivered: string[] = [];
-	let down = true;
-	const { core, ctx } = await liveRefute(text => { delivered.push(text); }, "lead-actor/live-lead", { pollSeconds: "0.05", beforeLine: () => { fault.failing = args => down && args[0] === "events" && args.includes(String(LIMITS.verdictPage)); } });
-	await new Promise(resolve => setTimeout(resolve, 100));
-	expect(delivered).toEqual([]);
-	down = false;
+	let down = true, failures = 0;
+	const { core, ctx } = await liveRefute(text => { delivered.push(text); }, "lead-actor/live-lead", { pollSeconds: "0.05", beforeLine: () => { fault.failing = args => { const failed = down && args[0] === "events" && args.includes(String(LIMITS.verdictPage)); if (failed && ++failures === 1) down = false; return failed; }; } });
 	expect(await until(() => delivered.length === 1)).toBe(true);
 	expect(delivered[0]).toContain("refuted live-builder's comment");
+	expect(failures).toBe(1);
 	await core.session.shutdown(ctx);
 });
 
-test("a live delivery the host refuses leaves the verdict for the next todo result", async () => {
+test("a verdict delivered live is saved as told, so a resume that reads it again does not queue it", async () => {
+	const delivered: string[] = [];
+	const { core, ctx, entries } = await liveRefute(text => { delivered.push(text); });
+	expect(await until(() => delivered.length === 1)).toBe(true);
+	await text(await core.todo.apply(ctx, "start", { task: "Lead step" }, NO_JOB));
+	const told = entries.filter((e: any) => e.data?.lead?.told).at(-1)?.data.lead.told as string[] | undefined;
+	expect(told?.some(key => key.startsWith("verdict:"))).toBe(true);
+	await core.session.shutdown(ctx);
+});
+
+test("a live delivery the host refuses leaves the verdict for a later todo result", async () => {
 	const attempts: string[] = [];
 	const { core, ctx } = await liveRefute(text => { attempts.push(text); return Promise.reject(new Error("host refused")); });
 	expect(await until(() => attempts.length === 1)).toBe(true);
@@ -231,8 +239,8 @@ test("a live delivery the host refuses leaves the verdict for the next todo resu
 	await core.session.shutdown(ctx);
 });
 
-// Hosts that run no follower (a bare actor address stands for a person's own inbox, as live off and print mode leave it): the verdict rides the next todo result and nothing is delivered live.
-test("a lead whose inbox address is a bare actor starts no follower, and still gets the verdict in its next todo result", async () => {
+// Hosts that run no follower (a bare actor address stands for a person's own inbox, as live off and print mode leave it): the verdict rides a later todo result and nothing is delivered live.
+test("a lead whose inbox address is a bare actor starts no follower, and still gets the verdict in a later todo result", async () => {
 	const attempts: string[] = [];
 	const { core, ctx, spawned } = await liveRefute(text => { attempts.push(text); }, "lead-actor");
 	expect(spawned).toEqual([]);

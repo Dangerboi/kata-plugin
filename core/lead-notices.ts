@@ -29,6 +29,12 @@ export function createLeadNotices() {
 			while (told.size > LIMITS.toldNoticeKeys) told.delete(told.values().next().value as string);
 			return taken.map(n => n.line);
 		},
+		// Marks a key told without queueing a line: its news was delivered another way, so a queued or restored copy is dropped too.
+		told(key: string): void {
+			queue = queue.filter(n => n.key !== key);
+			told.delete(key); told.add(key);
+			while (told.size > LIMITS.toldNoticeKeys) told.delete(told.values().next().value as string);
+		},
 		saved(): SavedLeadNotices {
 			return { ...(queue.length ? { notices: structuredClone(queue) } : {}), ...(told.size ? { told: [...told] } : {}) };
 		},

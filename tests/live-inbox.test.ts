@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { realKata, unique } from "./kata-fixture";
+import { KataError } from "../core/kata-cli";
 import { createInboxFollower, createReplyStore, deliveryText, replyFactsLines, parseStreamLine, toSlot, projectHead, knownProjectHead, slotKey, trustedInbox, type InboxFollowerDeps } from "../core/inbox";
 
 // ------------------------------------------------------------------ follower with fakes
@@ -653,4 +654,19 @@ test("a reply notice's target is read from the notice's issue by one show, kept 
 	offline = false;
 	expect(await other.load(verifier, answer.uid, flaky)).toEqual(expected);
 	expect(other.get(verifier, answer.uid)).toEqual(expected);
+});
+
+test("a reply notice whose issue Kata does not have is kept as no target, and an outage is asked again", async () => {
+	const gone = createReplyStore();
+	let asked = 0;
+	const missing = async () => { asked++; throw new KataError("issue not found", { exit: 4, code: "issue_not_found" }); };
+	expect(await gone.load("proj#zzzz", RE, missing)).toBeNull();
+	expect(gone.get("proj#zzzz", RE)).toBeNull();
+	expect(await gone.load("proj#zzzz", RE, missing)).toBeNull();
+	expect(asked).toBe(1);
+	const outage = createReplyStore();
+	const down = async () => { asked++; throw new KataError("daemon down", { exit: 7, code: "daemon_unavailable" }); };
+	await outage.load("proj#zzzz", RE, down);
+	await outage.load("proj#zzzz", RE, down);
+	expect(asked).toBe(3);
 });
