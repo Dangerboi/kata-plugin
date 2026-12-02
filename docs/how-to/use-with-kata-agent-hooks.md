@@ -9,14 +9,14 @@ Kata's hooks add the contract, the inbox and session attention. This plugin adds
 | OpenCode | Required | `kata agent-hook install opencode` |
 | Claude Code | Required unless the plugin's `contract` option is on | `kata agent setup claude` |
 
-`/kata status` shows the Kata and host versions and ends with `More: kata doctor`. Its hook line appears only where Kata's hook supplies the contract, so what it shows depends on the host:
+`/kata status` shows the Kata and host versions and ends with `More: kata doctor`. Kata's hook is reported in its contract line (and in the inbox lines when Kata supplies the inbox), and only where the plugin leaves the contract to Kata, so what it shows depends on the host:
 
-- oh-my-pi: no hook line; the plugin supplies the contract itself.
-- pi: `kata adapter (loaded)` when Kata's adapter covers the folder. Otherwise the plugin supplies the contract and shows no hook line.
-- OpenCode: always a hook line, because the plugin never supplies the contract.
-- Claude Code: a hook line when the `contract` option is off or the plugin stood down for Kata's hook, none when the plugin supplies the contract.
+- oh-my-pi: no hook text; the plugin supplies the contract itself.
+- pi: when Kata's adapter covers the folder, `kata hook (user)` or `kata hook (project)` if `kata agent-hook status pi` reports the hook (the usual case, since the adapter comes from `kata agent-hook install pi`), and `kata adapter (loaded)` only when it finds none. Otherwise the plugin supplies the contract and shows no hook text.
+- OpenCode: always, because the plugin never supplies the contract.
+- Claude Code: when the `contract` option is off or the plugin stood down for Kata's hook, none when the plugin supplies the contract.
 
-The hook line reads `kata hook (user)` or `kata hook (project)` when the hook is installed, `none — run <command>` when it is not, and `unknown — <reason>` when Kata could not say. Run `/kata status` after the install to check it worked.
+The hook text reads `kata hook (user)` or `kata hook (project)` when the hook is installed, `none — run <command>` when it is not, and `unknown — <reason>` when Kata could not say. Run `/kata status` after the install to check it worked.
 
 `kata agent setup` installs hooks and ends with a readiness report; `kata doctor` checks them too. It supports only `claude` and `codex`: for any other name, such as `opencode` or `pi`, it installs nothing, reports the hooks as unknown and exits 1. Use `kata agent-hook install` for those hosts. `kata agent setup --check` reports readiness without installing.
 

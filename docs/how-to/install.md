@@ -15,7 +15,7 @@ To check another host release, see the smoke tests in [development](../developme
 
 ## Runtime compatibility
 
-Every plugin checks `kata version --json` before using the CLI. It must report JSON schema 1 (`kata_api_version: 1`) and a release, or a build from a tag, at or above the minimum Kata; `dev` builds and bare commit hashes are refused. A refused Kata makes plan tools fail with an upgrade or installation message (Kata error code `unsupported_version`); missing executables, unreachable Kata and timed-out probes still use the local plan fallback. Background contract injection and plugin-managed attention hooks skip a refused Kata quietly, so use a plan tool to see the error. Install a release with Homebrew, a release archive, `kata update`, `go install go.kenn.io/kata/cmd/kata@v0.24.0` or later, or `make install` from a clone with release tags, then retry.
+Every plugin checks `kata version --json` before using the CLI. It must report JSON schema 1 (`kata_api_version: 1`) and a release, or a build from a tag, at or above the minimum Kata; `dev` builds and bare commit hashes are refused. A refused Kata makes plan tools fail with an upgrade or installation message (Kata error code `unsupported_version`); missing executables, unreachable Kata and timed-out probes still use the local plan fallback. Background contract injection and plugin-managed attention hooks skip a refused Kata quietly, so use a plan tool to see the error. Install a release with Homebrew, a release archive, `kata update`, `go install go.kenn.io/kata/cmd/kata@latest`, or `make install` from a clone with release tags, then retry.
 
 ## Oh-my-pi
 
@@ -83,7 +83,7 @@ pi install npm:@dangerboi/kata-pi
 pi install /path/to/kata-plugin/plugins/pi
 ```
 
-The root manifest supports `pi install git:github.com/Dangerboi/kata-plugin`. Pi 1.6.1 still cannot select a repository subdirectory through a Git URL; appending `/plugins/pi` changes the clone URL. Use the root shim or a local plugin directory.
+The root manifest supports `pi install git:github.com/Dangerboi/kata-plugin`. Pi still cannot select a repository subdirectory through a Git URL; appending `/plugins/pi` changes the clone URL. Use the root shim or a local plugin directory.
 
 For one run: `pi --no-extensions -e /path/to/kata-plugin/plugins/pi/kata.ts`. Remove any other todo extension first. Keep each plugin directory intact: every `.ts` file next to its `kata.ts` is a required core module. Do not overwrite the native adapter at the user extension path `kata agent-hook install pi` writes (`~/.pi/agent/extensions/kata.js`).
 

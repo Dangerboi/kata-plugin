@@ -4,7 +4,7 @@ These keys describe observed execution and plan state. `work.*` belongs to the c
 
 | Keys | Purpose |
 | --- | --- |
-| `omp.auto_parent`, `pi.auto_parent`, `opencode.auto_parent`, `claude.auto_parent` | Typed boolean granting automatic-parent authority. Explicit bindings revoke that authority locally. |
+| `omp.auto_parent`, `pi.auto_parent`, `opencode.auto_parent`, `claude.auto_parent` | Typed boolean granting automatic-parent authority. Naming an explicit parent revokes that authority locally. |
 | `omp.session_id`, `pi.session_id`, `opencode.session_id`, `claude.session_id` | Session identity for recovery and idempotency. On a delegated issue it holds the lead session, not the delegate's. |
 | `omp.workspace`, `pi.workspace`, `opencode.workspace`, `claude.workspace` | Pinned original workspace. |
 | `pi.subagent_id`, `opencode.subagent_id`, `claude.subagent_id` | Child session identity and task reservation. |

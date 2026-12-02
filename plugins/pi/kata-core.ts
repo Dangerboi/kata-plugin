@@ -2993,7 +2993,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return { cwd, entry, record };
 	}
 
-	// The contract is fetched until one arrives non-empty: Kata 0.23.0 sends an empty one outside a `.kata.toml`
+	// The contract is fetched until one arrives non-empty: Kata sends an empty one outside a `.kata.toml`
 	// folder, so a mid-session `kata init` takes effect on the next turn. The inbox is read on every call, and a call
 	// waits for a read that began after it was made, so a request sent before a turn reaches that turn. A read slower
 	// than the caller's budget keeps running and lands in the cache for the next turn. `inbox: false` leaves the
