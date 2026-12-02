@@ -27,24 +27,40 @@ const NO_RUN_SUBCOMMANDS: readonly (readonly string[])[] = [
 	["cargo", "nextest", "list"], ["cargo", "nextest", "archive"], ["cargo", "nextest", "show-config"], ["cargo", "nextest", "self"], ["cargo", "nextest", "help"],
 	["vitest", "list"], ["vitest", "bench"], ["vitest", "init"],
 ];
+// Values of `-run` that match no test, the idiom for running only benchmarks beside `-bench`.
+const MATCH_NOTHING = new Set(["^$", "XXX", "NONE", "none", "nothing", "-"]);
 function runsNoTest(values: readonly string[]): boolean {
 	if (values.some(word => NO_RUN_FLAGS.has(word) || word.startsWith("-list="))) return true;
 	if (NO_RUN_SUBCOMMANDS.some(prefix => prefix.every((word, at) => values[at] === word))) return true;
 	if (values[0] !== "go" || values[1] !== "test") return false;
-	// `-c` builds the test binary; `-run ^$` matches no test, so `-bench .` alongside it runs only benchmarks.
-	return values.includes("-c") || values.some((word, at) => word === "-run=^$" || word === "--run=^$" || ((word === "-run" || word === "--run") && values[at + 1] === "^$"));
+	if (values.includes("-c")) return true;
+	// `-run ^$` matches no test; with `-bench`, so do the other idioms, and only benchmarks run.
+	const bench = values.some(word => /^--?bench(=|$)/.test(word));
+	return values.some((word, at) => {
+		const value = /^--?run=/.test(word) ? word.slice(word.indexOf("=") + 1) : word === "-run" || word === "--run" ? values[at + 1] : undefined;
+		return value !== undefined && (value === "^$" || (bench && MATCH_NOTHING.has(value)));
+	});
 }
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
 
-// "commit" for a git commit, "amend" for one with `--amend` (it replaces the commit before it), "pick" for a cherry-pick or revert (it prints a line too), else false.
-function isCommit(words: readonly string[]): "commit" | "amend" | "pick" | false {
+type GitCommit = { kind: "commit" | "amend" | "pick"; repo: string; plain: boolean };
+// A git commit, with the repository it runs in (its `-C` and `--git-dir` words) and whether it prints exactly one `[<branch> <sha>]` line:
+// "amend" for `--amend` (it replaces the commit before it), "pick" for a cherry-pick or revert (it makes commits and prints a line each). `-q`, `--dry-run`,
+// a pick of several revisions or a range, and `-n` are not plain.
+function isCommit(words: readonly string[]): GitCommit | false {
 	if (words[0] !== "git") return false;
+	const repo: string[] = [];
 	for (let at = 1; at < words.length; at++) {
 		const word = words[at];
-		if (GIT_VALUE_OPTIONS.has(word)) { at++; continue; }
+		if (GIT_VALUE_OPTIONS.has(word)) { if (word !== "-c") repo.push(word, words[at + 1] ?? ""); at++; continue; }
 		if (word.startsWith("-")) continue;
-		if (word === "cherry-pick" || word === "revert") return "pick";
-		return word === "commit" ? (words.slice(at + 1).includes("--amend") ? "amend" : "commit") : false;
+		const rest = words.slice(at + 1);
+		if (word === "cherry-pick" || word === "revert") {
+			const revisions = rest.filter(arg => !arg.startsWith("-"));
+			return { kind: "pick", repo: repo.join("\0"), plain: revisions.length <= 1 && !revisions.some(arg => arg.includes("..")) && !rest.some(arg => arg === "-n" || arg === "--no-commit") };
+		}
+		if (word !== "commit") return false;
+		return { kind: rest.includes("--amend") ? "amend" : "commit", repo: repo.join("\0"), plain: !rest.some(arg => arg === "--quiet" || arg === "--dry-run" || /^-[a-zA-Z]*q[a-zA-Z]*$/.test(arg)) };
 	}
 	return false;
 }
@@ -52,7 +68,7 @@ function isCommit(words: readonly string[]): "commit" | "amend" | "pick" | false
 // The passing runs a successful command proves: each test command whose success its place in the command proves, and, when a commit does, the shas git printed.
 export function passingRuns(command: string, output: string): SeenRun[] {
 	const runs: SeenRun[] = [];
-	const commits: ("commit" | "amend" | "pick")[] = [];
+	const commits: GitCommit[] = [];
 	let unproven = false;
 	for (const { words, context, proven } of provenSegments(command)) {
 		const own = words.slice(context.index);
@@ -65,18 +81,19 @@ export function passingRuns(command: string, output: string): SeenRun[] {
 		if (text.length <= LIMITS.seenTextMax) runs.push({ kind: "test", value: text });
 	}
 	if (commits.length) {
-		// The lines pair with the commands only when each command printed exactly one: as many lines as commands, none from a command whose success is
-		// unproven. `-q` commits, a ranged cherry-pick and the like break that, and then every printed sha is recorded and no amend drops anything:
-		// a sha an amend replaced may stay listed, but a surviving one is never lost.
+		// A command that only cherry-picks or reverts proves no commit of the work: its lines are not listed.
+		if (commits.every(commit => commit.kind === "pick")) return runs;
+		// The lines pair with the commands only when each command printed exactly one: every command plain, as many lines as commands, none from a command
+		// whose success is unproven. Otherwise every printed sha is recorded and no amend drops anything: a replaced sha may stay listed, a surviving one is never lost.
 		const shas = [...output.matchAll(COMMIT_LINE)].map(match => match[1]);
-		const paired = !unproven && shas.length === commits.length;
+		const paired = !unproven && shas.length === commits.length && commits.every(commit => commit.plain);
 		const replaced = new Set<number>();
 		let amends = false;
-		if (paired) commits.forEach((kind, at) => {
+		if (paired) commits.forEach(({ kind, repo }, at) => {
 			if (kind !== "amend") return;
-			// An amend replaced the line before it in this command, or, with none, a commit an earlier command recorded.
-			if (at > 0) replaced.add(at - 1);
-			else amends = true;
+			// An amend replaced the line before it in this command when that ran in the same repository, or, with none, a commit an earlier command recorded.
+			if (at === 0) amends = true;
+			else if (commits[at - 1].repo === repo) replaced.add(at - 1);
 		});
 		shas.forEach((sha, at) => {
 			if (replaced.has(at)) return;

@@ -247,8 +247,12 @@ test("a verdict told live and restored from the snapshot is not delivered live a
 	const entries = structuredClone(first.entries);
 	for (const e of entries) if (e.data?.verdicts !== undefined) e.data.verdicts = 0;
 	const again: string[] = [];
-	const resumed = await liveRefute(text => { again.push(text); }, "lead-actor/live-lead", { resume: { entries, store: first.store, id: first.id, finding: first.finding, reply: first.reply } });
+	let rereads = 0;
+	const resumed = await liveRefute(text => { again.push(text); }, "lead-actor/live-lead", { beforeLine: () => { fault.failing = args => { if (args[0] === "events") rereads++; return false; }; }, resume: { entries, store: first.store, id: first.id, finding: first.finding, reply: first.reply } });
+	// The reply line made the resumed lead read the events again; only then does an empty delivery mean the told mark held.
+	expect(await until(() => rereads > 0)).toBe(true);
 	expect(await until(() => again.length > 0, 1500)).toBe(false);
+	fault.failing = undefined;
 	await resumed.core.session.shutdown(resumed.ctx);
 });
 

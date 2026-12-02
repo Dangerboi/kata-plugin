@@ -186,6 +186,21 @@ test("stop also cancels a forced read queued behind the running one: no read sta
 	expect(t.timers).toEqual([]);
 });
 
+test("a forced poll made after stop, while the cancelled read still runs, starts a read of its own", async () => {
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => { release = resolve; });
+	const t = harness({ events: [replyEvent(5, 1)], authors, afterFetch: read => read === 1 ? gate : undefined });
+	t.v.arm();
+	const first = t.v.poll({ force: true });
+	await new Promise(resolve => setTimeout(resolve, 0));
+	const cancelled = t.v.poll({ force: true });
+	t.v.stop();
+	const after = t.v.poll({ force: true });
+	release();
+	await Promise.all([first, cancelled, after]);
+	expect(t.reads).toHaveLength(2);
+});
+
 test("polls that start no read of their own do not start the retries over", async () => {
 	const t = harness({ events: [replyEvent(5, 1)], authors, pageFails: () => true });
 	t.v.arm(); await t.v.poll({ force: true });

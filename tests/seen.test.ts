@@ -103,3 +103,29 @@ test("an amend that the output cannot be paired with leaves the record alone and
   expect(passingRuns("git cherry-pick a..b && git commit --amend --no-edit", out).every(run => !("amends" in run))).toBe(true);
   expect(passingRuns("git cherry-pick a..b && git commit --amend --no-edit", out)).toHaveLength(3);
 });
+
+test("an amend pairs with the line before it only when the output can be read that way", () => {
+  // A cherry-pick of two commits prints two lines and a quiet commit none: the count matches the commands but the lines do not.
+  const out = "[main aaaaaaa] x\n[main bbbbbbb] y\n[main ccccccc] z\n";
+  const picked = passingRuns("git cherry-pick a b && git commit -q -m c && git commit --amend --no-edit", out);
+  expect(picked.map(run => run.value)).toEqual(["aaaaaaa", "bbbbbbb", "ccccccc"]);
+  expect(picked.some(run => "amends" in run)).toBe(false);
+  // The amend's line is the second repository's own commit, not the one before it in another repository.
+  const two = "[main aaaaaaa] a\n[main bbbbbbb] b\n";
+  expect(passingRuns("git -C ../other commit -m a && git commit --amend --no-edit", two).map(run => run.value)).toEqual(["aaaaaaa", "bbbbbbb"]);
+  expect(passingRuns("git -C ../other commit -m a && git -C ../other commit --amend --no-edit", two).map(run => run.value)).toEqual(["bbbbbbb"]);
+  for (const command of ["git commit --dry-run && git commit --amend --no-edit", "git cherry-pick -n a && git commit --amend --no-edit", "git revert a b && git commit --amend --no-edit"])
+    expect(passingRuns(command, two).map(run => run.value)).toEqual(["aaaaaaa", "bbbbbbb"]);
+});
+
+test("a command whose only commits come from a cherry-pick or revert lists no sha, but one beside a commit still prints its line", () => {
+  expect(passingRuns("git cherry-pick abc", "[main aaaaaaa] x\n")).toEqual([]);
+  expect(passingRuns("git revert HEAD --no-edit", "[main aaaaaaa] Revert x\n")).toEqual([]);
+  expect(passingRuns("git revert HEAD --no-edit && git commit -m b", "[main aaaaaaa] Revert x\n[main bbbbbbb] b\n").map(run => run.value)).toEqual(["aaaaaaa", "bbbbbbb"]);
+});
+
+test("go test that runs only benchmarks through a run pattern that matches no test is not a passing test", () => {
+  for (const command of ["go test -run=XXX -bench=.", "go test -run XXX -bench .", "go test -run '^$' -bench .", "go test -run=NONE -bench=. ./...", "go test -run \"none\" -bench .", "go test -run nothing -bench .", "go test -run - -bench ."])
+    expect(passingRuns(command, "")).toEqual([]);
+  expect(passingRuns("go test -run XXX ./...", "")).toHaveLength(1);
+});
