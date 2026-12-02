@@ -695,6 +695,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		settlement.renamePlan(old, current);
 		state.plan.parent = current;
 		state.aliases.add(old);
+		if (state.ownerChecked === old) state.ownerChecked = current;
 		saveParent({ parent: current, workspace: state.plan.workspace, sessionId: state.plan.sessionId, auto: state.plan.auto, label: state.plan.label });
 	}
 
@@ -1837,12 +1838,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const due = namedParentDue(ctx, open);
 		if (!due) return [];
 		const { parent, ownerDue, closeDue, session } = due;
-		let issue: KataIssue;
+		let issue: KataIssue | undefined;
 		try { ({ issue } = await kata.show(job, parent, session.plan.workspace, { timeout: LIMITS.parentReadMs })); }
-		catch (error) { debug(error); return []; }
-		// A parent that is not open has nothing to say, and no later result needs to read it again.
+		catch (error) {
+			debug(error);
+			if (outageOf(error)) return [];
+		}
+		// A parent that is not open, or that Kata refuses to show (a moved one under its old ref), has nothing to say, and no later result needs to read it again.
 		const notices: TodoNotice[] = [];
-		if (issue.status === "open") {
+		if (issue?.status === "open") {
 			if (ownerDue && !issue.owner) notices.push({ kind: "parent-unowned", ref: parent, claim: wording.feedsClaims });
 			if (closeDue) notices.push({ kind: "parent-open", ref: parent });
 		}

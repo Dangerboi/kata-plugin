@@ -622,11 +622,14 @@ test("a first list under a named parent nobody owns says so without telling Open
 });
 
 test("a list whose later op is refused still shows the parent line an earlier op of it said", async () => {
-	const parent = await ticketRef("Named parent nobody owns, then a refused item", "A ticket a session plans under.");
-	const taken = await ticketRef("A ticket someone else holds", "Another actor owns it.");
-	await kata(["claim", taken, "--as", "someone-else", "--json"]);
+	const parent = await ticketRef("Named parent nobody owns, then a refused start", "A ticket two sessions plan under.");
 	const { host, id } = await startLead();
-	const result = await write(host, id, { ...todos(["Plain step", "pending"], [`${taken}: work it`, "in_progress"]), ref: parent });
+	await write(host, id, { ...todos(["Held item", "pending"]), ref: parent });
+	const [held] = await childrenOf(parent);
+	// Another teammate holds the item: the second session's start is refused by the core, after its first op said the parent's line.
+	await kata(["meta", "set", qref(held), "teammate", "someone-else", "--json"]);
+	const result = await write(host, newSession(host).id, { ...todos(["Held item", "in_progress"]), ref: parent });
 	expect(result.status, result.text).toBe("error");
+	expect(result.text).toContain("belongs to teammate someone-else");
 	expect(result.text).toContain(`Kata: parent ${parent} has no owner`);
 });
