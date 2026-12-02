@@ -2,7 +2,7 @@
 import { OPEN, type Status } from "./model";
 
 // `ref` tells apart plan tasks that share a content: ops then name the task by ref.
-export type PlanItem = { content: string; status: Status; blocker?: string; ref?: string };
+export type PlanItem = { content: string; status: Status; blocker?: string; ref?: string; pr?: string };
 
 // The plan task a list item stands for. Core identity is phase+content, so one content can have several tasks: they are one
 // list item. Open copies stand in front of closed ones; among open ones an in_progress copy, then a paused one, then a

@@ -242,7 +242,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const match = /^\/todo\s+(\S+)(?:\s+([\s\S]*))?$/.exec(text);
 		if (match && (NATIVE_TODO_COMMANDS as readonly string[]).includes(match[1]!)) {
 			if (await kataBackend() === BACKEND_ID) {
-				ctx.ui?.notify?.(await core.todo.command(ctx, `${match[1]} ${match[2] ?? ""}`.trim()), "info");
+				ctx.ui?.notify?.((await core.todo.command(ctx, `${match[1]} ${match[2] ?? ""}`.trim())).text, "info");
 				return { handled: true };
 			}
 		}

@@ -108,6 +108,8 @@ function claudeHost(options: {
 	const stateKey = (ref: any) => (ref.id === undefined ? ref.key : `${ref.key}#${ref.id}`);
 	const hooks: Hook[] = [];
 	const calls: { argv: readonly string[]; init: any }[] = [];
+	// The argv of each gh or agentsview run the mod started on `$.process.spawn`, not on a hook's own `$.process.run`.
+	const background: (readonly string[])[] = [];
 	const timers = new Set<ReturnType<typeof setTimeout>>();
 	// Set when the test is over: nothing may start after it (a stream that ends schedules its own restart).
 	let over = false;
@@ -195,6 +197,37 @@ function claudeHost(options: {
 			// `return()` kills the child, also while a `next()` is pending: the loop is the child's life.
 			spawn: (request: any) => {
 				if (over) throw new Error("the test is over");
+				// The mod runs gh and agentsview here (work that outlives a hook): a test's `before` answers them as it does a `run`.
+				if (options.before && ["gh", "agentsview"].includes(request.argv[0])) {
+					const answer: Promise<any> = Promise.resolve(options.before(request.argv, request)).then(out => out ?? Promise.reject(new Error(`no fake answer for ${request.argv[0]}`)));
+					const queue: any[] = [];
+					let loaded = false, outcome: any;
+					const load = async () => {
+						if (loaded) return;
+						const out = await answer;
+						if (out.stdout) queue.push({ stream: "stdout", text: out.stdout });
+						if (out.stderr) queue.push({ stream: "stderr", text: out.stderr });
+						outcome ??= { code: out.exitCode, signal: null };
+						loaded = true;
+					};
+					const it: any = {
+						async next() {
+							await load();
+							return queue.length ? { done: false, value: queue.shift() } : { done: true, value: outcome };
+						},
+						async return() {
+							outcome ??= { code: null, signal: "SIGKILL" };
+							loaded = true;
+							queue.length = 0;
+							return { done: true, value: outcome };
+						},
+						[Symbol.asyncIterator]() {
+							return it;
+						}
+					};
+					background.push(request.argv);
+					return it;
+				}
 				spawned.push(request);
 				const child = spawn(request.argv[0], request.argv.slice(1), {
 					cwd: request.cwd ?? state.cwd,
@@ -309,6 +342,7 @@ function claudeHost(options: {
 		/** The `$.state` values a new process of this session (a resume or a fork) starts with: pass it as `held`. */
 		kept: () => new Map([...held].filter(([key]) => keptKeys.has(key)).map(([key, value]) => [key, structuredClone(value)])),
 		calls,
+		background,
 		hooks,
 		spawned,
 		submitted,

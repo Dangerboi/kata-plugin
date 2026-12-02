@@ -1,8 +1,10 @@
 // What the lead's shell ran that a refused `done` could have cited: passing test commands and commits, kept in memory for the session.
 // Pure: no Kata, no host, no I/O. The core feeds it each successful shell result and asks it for the `Kata:` line a refusal for missing evidence carries.
+import { LIMITS } from "./limits";
 import { provenSegments } from "./shell";
 
 export type SeenItem = { kind: "test" | "commit"; value: string; seq: number };
+export type SeenRun = Omit<SeenItem, "seq">;
 
 // The test commands that count, as the words they start with (after env assignments and `time`/`env`-style prefixes). One table, a test per entry.
 export const TEST_COMMANDS: readonly (readonly string[])[] = [
@@ -11,8 +13,6 @@ export const TEST_COMMANDS: readonly (readonly string[])[] = [
 	["pytest"], ["python", "-m", "pytest"], ["python3", "-m", "pytest"],
 	["go", "test"], ["cargo", "test"], ["cargo", "nextest"], ["vitest"], ["jest"],
 ];
-// A segment longer than this is skipped, never cut: a cut command would not be the one that ran.
-const TEXT_MAX = 160;
 // git's own line after a commit: `[main abc1234] subject`, `[main (root-commit) abc1234] subject`, `[detached HEAD abc1234] subject`.
 const COMMIT_LINE = /^\[[^\]\n]*? ([0-9a-f]{7,40})\] /gm;
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
@@ -29,8 +29,8 @@ function isCommit(words: readonly string[]): boolean {
 }
 
 // The passing runs a successful command proves: each test command whose success its place in the command proves, and, when a commit does, the shas git printed.
-export function passingRuns(command: string, output: string): { kind: "test" | "commit"; value: string }[] {
-	const runs: { kind: "test" | "commit"; value: string }[] = [];
+export function passingRuns(command: string, output: string): SeenRun[] {
+	const runs: SeenRun[] = [];
 	let commits = false;
 	for (const { words, context, proven } of provenSegments(command)) {
 		if (!proven) continue;
@@ -39,18 +39,17 @@ export function passingRuns(command: string, output: string): { kind: "test" | "
 		if (isCommit(values)) { commits = true; continue; }
 		if (!TEST_COMMANDS.some(prefix => prefix.every((word, at) => values[at] === word))) continue;
 		const text = command.slice(own[0].start, own[own.length - 1].end).replace(/\s+/g, " ");
-		if (text.length <= TEXT_MAX) runs.push({ kind: "test", value: text });
+		if (text.length <= LIMITS.seenTextMax) runs.push({ kind: "test", value: text });
 	}
 	if (commits) for (const [, sha] of output.matchAll(COMMIT_LINE)) runs.push({ kind: "commit", value: sha });
 	return runs;
 }
 
-const SHOWN = 3;
-
 export interface Seen {
-	record(runs: readonly { kind: "test" | "commit"; value: string }[]): void;
+	record(runs: readonly SeenRun[]): void;
 	start(key: string): void;
 	appear(keys: readonly string[]): void;
+	carry(from: string, to: string): void;
 	rebind(): void;
 	line(key: string): string | undefined;
 }
@@ -62,9 +61,9 @@ export function createSeen(): Seen {
 	const since = new Map<string, number>();
 	return {
 		// Each run becomes an entry with the next sequence number; the oldest go once the list is long.
-		record(runs: readonly { kind: "test" | "commit"; value: string }[]): void {
+		record(runs: readonly SeenRun[]): void {
 			for (const run of runs) items.push({ ...run, seq: ++seq });
-			if (items.length > 100) items.splice(0, items.length - 100);
+			if (items.length > LIMITS.seenItemsMax) items.splice(0, items.length - LIMITS.seenItemsMax);
 		},
 		// The task started: calls before this no longer count for it.
 		start(key: string): void { since.set(key, seq); },
@@ -73,6 +72,8 @@ export function createSeen(): Seen {
 			for (const key of keys) if (!since.has(key)) since.set(key, loaded ? seq : bound);
 			loaded = true;
 		},
+		// A task that moved to a new key (a local task replayed into Kata) keeps the window it had, else the bind's.
+		carry(from: string, to: string): void { since.set(to, since.get(from) ?? bound); },
 		// The session rebinds (`/tree`, a fork) and keeps the record: tasks not seen yet start from here.
 		rebind(): void { bound = seq; loaded = false; },
 		// The `Kata:` line naming the newest tests and commits since the task's window opened, or undefined when there are none.
@@ -81,7 +82,7 @@ export function createSeen(): Seen {
 			const picked: Record<SeenItem["kind"], string[]> = { test: [], commit: [] };
 			for (let at = items.length - 1; at >= 0 && items[at].seq > from; at--) {
 				const { kind, value } = items[at];
-				if (picked[kind].length < SHOWN && !picked[kind].includes(value)) picked[kind].push(value);
+				if (picked[kind].length < LIMITS.seenShown && !picked[kind].includes(value)) picked[kind].push(value);
 			}
 			const parts = [...picked.test.map(value => `test:${value} (exit 0)`), ...picked.commit.map(value => `commit:${value}`)];
 			return parts.length ? `Kata: seen since this task started: ${parts.join(", ")}. Pass one as evidence if it proves the work.` : undefined;

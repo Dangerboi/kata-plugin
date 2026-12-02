@@ -21,7 +21,7 @@ test("a delegate's own session is labelled with its issue at its first tool use,
   await a.delegates.apply({ type: "ranTool", id: "sigma" }, NO_JOB);
   await waitFor(2);
   expect(labelsNow()).toEqual([`omp:${a.id} kata=${parent}`, `omp:sigma-header kata=${ref}`]);
-  expect(agentsview.runs[1]).toMatchObject({ args: ["session", "label", "omp:sigma-header", `kata=${ref}`], cwd, timeout: LIMITS.agentsviewLabelMs });
+  expect(agentsview.runs[1]).toMatchObject({ args: ["session", "label", "omp:sigma-header", `kata=${ref}`], cwd: process.cwd(), timeout: LIMITS.agentsviewLabelMs });
   // The same label asked for again (a repeated tool use, the same id again) runs no second command.
   await a.delegates.apply({ type: "archived", id: "sigma", archiveId: "omp:sigma-header" }, NO_JOB);
   await settle(100);
@@ -201,10 +201,38 @@ test("a Kata outage does not stop the label of a delegate that already holds its
 
 test("a label over AgentsView's 200 bytes and a bare ref are never run", () => {
   const runs: string[][] = [];
-  const labels = createLabels({ run: async (_file, args) => { runs.push(args); return { code: 0, stdout: "" }; }, enabled: () => true, debug: () => {} });
-  labels.request("omp:x", `${"p".repeat(200)}#abcd`, cwd);
-  labels.request("omp:x", "abcd", cwd);
-  labels.request("", "proj#abcd", cwd);
-  labels.request("omp:x", "proj#abcd", cwd);
+  const labels = createLabels({ run: async (_file, args) => { runs.push(args); return { code: 0, stdout: "" }; }, enabled: () => true, debug: () => {}, cwd: () => cwd });
+  labels.request("omp:x", `${"p".repeat(200)}#abcd`);
+  labels.request("omp:x", "abcd");
+  labels.request("", "proj#abcd");
+  labels.request("omp:x", "proj#abcd");
   expect(runs).toEqual([["session", "label", "omp:x", "kata=proj#abcd"]]);
+});
+
+test("a label runs from a neutral folder: a plan folder that is gone is not read as agentsview missing", async () => {
+  const folders: string[] = [];
+  const labels = createLabels({
+    run: async (_file, args, opts) => { folders.push(opts.cwd); if (opts.cwd === "/gone") throw Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }); return { code: 0, stdout: "" }; },
+    enabled: () => true, debug: () => {}, cwd: () => "/neutral",
+  });
+  labels.request("omp:x", "proj#abcd");
+  labels.request("omp:y", "proj#efgh");
+  await settle(50);
+  expect(folders).toEqual(["/neutral", "/neutral"]);
+  const gone = createLabels({
+    run: async (_file, args, opts) => { folders.push(args[2]); throw Object.assign(new Error("spawn agentsview ENOENT"), { code: "ENOENT" }); },
+    enabled: () => true, debug: () => {}, cwd: () => "/neutral",
+  });
+  gone.request("omp:a", "proj#abcd"); await settle(50); gone.request("omp:b", "proj#abcd"); await settle(50);
+  expect(folders.slice(2)).toEqual(["omp:a"]);
+});
+
+test("the lead is not labelled with a plan task it closes in its shell, by the qualified ref or by the bare id", async () => {
+  const a = lead(); const parent = await a.plan(["Build the nu widget", "Build the xi widget"]);
+  const [nu, xi] = [await refOf(parent, "Build the nu widget"), await refOf(parent, "Build the xi widget")];
+  for (const ref of [nu, xi]) await kata(["close", ref.split("#").pop()!, "--wontfix", "--message", "Closed by the shell fixture; no work was done on this task at all.", "--json"]);
+  await a.core.tools.result(a.ctx, { toolName: "bash", input: { command: `kata close ${nu} --wontfix --message x`, cwd }, isError: false });
+  await a.core.tools.result(a.ctx, { toolName: "bash", input: { command: `kata close ${xi.split("#").pop()} --wontfix --message x`, cwd }, isError: false });
+  await settle(200);
+  expect(labelsNow()).toEqual([`omp:${a.id} kata=${parent}`]);
 });

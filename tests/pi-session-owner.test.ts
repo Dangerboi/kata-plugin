@@ -8,7 +8,9 @@ import { piFixture } from "./pi-fixture";
 const { show, closesOf, host, evidence, message, unique } = piFixture();
 
 const held = (parent: string, title: string) => show(parent).then(shown => shown.children.find((c: { title: string }) => c.title === title));
+// A /todo that changes the plan answers with a message; a refusal answers the person through notify.
 const said = (lead: { messages: any[] }) => lead.messages.at(-1)[0].content as string;
+const told = (lead: { notices: any[] }) => String(lead.notices.at(-1)[0]);
 const start = async () => { const lead = await host(); await lead.event("session_start", { reason: "startup" }); return lead; };
 async function twoLeads(title: string, ...others: string[]) {
   const a = await start();
@@ -37,7 +39,7 @@ test("start, done, drop and block of a task another pi lead started are refused"
 test("a /todo command is refused on another pi lead's task; /todo takeover takes it over", async () => {
   const { a, b, ref } = await twoLeads("Commanded pi task");
   await b.command("done Commanded pi task");
-  expect(said(b)).toContain(`started by another session (${a.sid})`);
+  expect(told(b)).toContain(`started by another session (${a.sid})`);
   expect((await show(ref)).issue.status).toBe("open");
   await b.command("takeover Commanded pi task");
   const taken = await show(ref);
@@ -91,7 +93,7 @@ test("a takeover that names no task is refused and takes nothing, through the to
   expect(refused.isError).toBe(true);
   expect(refused.content[0].text).toContain("takeover needs the task");
   await b.command("takeover");
-  expect(said(b)).toContain("takeover needs the task");
+  expect(told(b)).toContain("takeover needs the task");
   expect((await show(ref)).issue.metadata["todo.session"]).toBe(a.sid);
 });
 

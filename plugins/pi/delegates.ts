@@ -157,7 +157,7 @@ export interface DelegateRecord {
 	leaveOpen?: boolean;
 	// The lead's text for the spawn, or the context its batch shares, names a comment handle (see namesHandle), so its brief tells it to answer with a typed reply.
 	// Set when the record is made, and by a later run whose text names one; a text that names none leaves it, and `text` is not saved.
-	names?: true;
+	citesHandle?: true;
 	// The kind of agent the host started it as (omp's agent name, OpenCode's subagent `agent`), when the host says.
 	agent?: string;
 	parentAgentId?: string;
@@ -285,7 +285,7 @@ interface DelegatesEnv {
 	retryLater(): void;
 	debug(error: unknown): void;
 	// Asks that AgentsView session `archiveId` be labelled with issue `ref`, in the background (see core/agentsview.ts).
-	label(archiveId: string, ref: string, cwd: string): void;
+	label(archiveId: string, ref: string): void;
 }
 
 // `leadSession`: the lead's session id; a plan task another session started is not the lead's to delegate.
@@ -355,11 +355,11 @@ export const spawnText = ({ prompt, description, name }: { prompt?: string; desc
 
 const REPORT_LIMIT = 4000;
 const cut = (text: string) => text.length > REPORT_LIMIT ? `${text.slice(0, REPORT_LIMIT)}\n\n(cut at ${REPORT_LIMIT} characters)` : text;
-// A delegate's own comment is the better record; its report only stands in for a delegate that left none. A report the
-// plugin posted for it earlier carries its teammate too, but is not its own.
 // The handle of a comment as the lead can use it from any issue: Kata's `c:<suffix>` reads only on the comment's own issue, so it is put behind `ref`,
 // qualified or not as the delegate's ref is.
 export const findingHandle = (ref: string, handle: string) => `${ref}:${handle.replace(/^c:/, "")}`;
+// A delegate's own comment is the better record; its report only stands in for a delegate that left none. A report the
+// plugin posted for it earlier carries its teammate too, but is not its own.
 export const ownComment = (c: { teammate?: string; body?: string }, teammate: string) => !!teammate && c.teammate === teammate && !(c.body ?? "").startsWith(REPORT_HEADING);
 
 export function createDelegates(env: DelegatesEnv): Delegates {
@@ -503,7 +503,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				r.state = "untracked";
 				const named = namedTargets(src.tasks, r.text, projects, src.parent);
 				if (src.tasks.length && !named.tasks.length && !named.tickets.length) {
-					const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => held.has(t.ref) || !!t.delegated || !!t.holder, local: src.local });
+					const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
 					r.unnamed = match ? { match } : {};
 				}
 				return;
@@ -558,7 +558,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// arrives, whichever is last; the core's label queue ignores a repeat.
 	function labelSession(r: DelegateRecord) {
 		const ref = refOf(r);
-		if (r.ranTool && r.archiveId && ref && r.binding && r.state === "assigned") env.label(r.archiveId, ref, r.binding.workspace);
+		if (r.ranTool && r.archiveId && ref && r.binding && r.state === "assigned") env.label(r.archiveId, ref);
 	}
 
 	// Writes the id the delegate's own session has in AgentsView on the issue it holds, once it is known and not already there. It
@@ -770,11 +770,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const replyTarget = (r: DelegateRecord, ref: string) => r.finding && sameRef(r.finding.ref, ref) ? r.finding.handle : undefined;
 
 	// Posts the delegate's report on `ref` under its teammate; `note` says why it stands in for the delegate's own comment. Kata
-	// fingerprints the whole comment, reply target included, so the key covers the note too (a follow-up may repeat its first report
-	// word for word) and a retry of a report that landed replies to the target the landed one did, not to the comment it made.
+	// fingerprints the whole comment, reply target included, so the key covers the note and the target (a follow-up may repeat an
+	// earlier report word for word, and then replies to a newer finding). A retry of a report that landed keeps the key and the
+	// target the landed one used, not the comment it made.
 	async function commentReport(job: Job, r: DelegateRecord, ref: string, cwd: string, note?: string, replying = false): Promise<Posted> {
-		const key = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", r.report!)}`;
-		const target = !replying ? undefined : r.finding?.key === key ? r.finding.after : replyTarget(r, ref);
+		const same = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", r.report!)}:`;
+		const landed = replying && r.finding?.key?.startsWith(same);
+		const target = !replying ? undefined : landed ? r.finding!.after : replyTarget(r, ref);
+		const key = landed ? r.finding!.key! : `${same}${target ?? ""}`;
 		const { out, replied } = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key,
 			"--body", `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:\n\n${r.report}`], target);
 		try { return { uid: JSON.parse(out).comment?.uid, key, after: replied }; } catch { return { uid: undefined, key, after: replied }; }
@@ -936,7 +939,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	function fresh(event: Started): DelegateRecord {
 		const { type: _type, call, index, untracked, context, ...fields } = event;
 		const reserved = call === undefined ? undefined : take(call, index ?? 0);
-		const r: DelegateRecord = { ...fields, ...(leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}), ...(namesHandle(fields.text) || namesHandle(context) ? { names: true as const } : {}), state: untracked || fields.refused ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket };
+		const r: DelegateRecord = { ...fields, ...(leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}), ...(namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true as const } : {}), state: untracked || fields.refused ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket };
 		if (call !== undefined) spawnOf.set(r, { call, index: index ?? 0 });
 		return r;
 	}
@@ -973,7 +976,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// A run that says the phrase sets the flag, and one that negates it clears it; a text without the phrase (a follow-up that only asks for more) leaves the flag as it was.
 		const told = leavesOpen(event) ? true : refusesOpen(event) ? undefined : r.leaveOpen;
 		if (told !== r.leaveOpen) { r.leaveOpen = told; save(job, r); }
-		if (!r.names && (namesHandle(event.text) || namesHandle(event.context))) { r.names = true; save(job, r); }
+		if (!r.citesHandle && (namesHandle(event.text) || namesHandle(event.context))) { r.citesHandle = true; save(job, r); }
 		if (undecided(r)) await assign(job, r);
 		else await writeArchive(job, r);
 	}
@@ -1125,9 +1128,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		pendingIds: () => unfinished().filter(r => !!r.exited).map(r => r.id),
 		owes: () => unfinished().some(r => r.binding || r.reportedOn),
 		saved: () => env.store.records().flatMap(({ text: _text, ...r }): SavedDelegate[] => {
-			if (!FINAL.has(r.state)) return r.binding || r.reportedOn ? [r] : [];
+			// An untracked line not told yet outlives a record with nothing to resume.
+			const owesLine = !!r.unnamed && !r.unnamed.told;
+			if (!FINAL.has(r.state)) return r.binding || r.reportedOn || owesLine ? [r] : [];
 			const { report: _report, restore: _restore, error: _error, ...ended } = r;
-			return resumable(r) ? [ended] : [];
+			return resumable(r) || owesLine ? [ended] : [];
 		}),
 		restore(records, within) {
 			const back = (r: SavedDelegate): DelegateRecord => ({ ...r, text: "", exited: r.exited ?? "aborted" });
