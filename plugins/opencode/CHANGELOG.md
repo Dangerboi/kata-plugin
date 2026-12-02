@@ -32,6 +32,22 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - Settling reads the issue once more after posting a report; when that read fails there is no line.
 - A subagent's issue carries `opencode.delegate_session_id`, the id AgentsView lists the subagent's own session under (`opencode:` and its session id). `opencode.session_id` stays the lead's. `kata list --meta opencode.delegate_session_id=<id>` finds the issue the subagent worked.
   - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
+- With [AgentsView](https://github.com/kenn-io/agentsview) on `PATH`, sessions carry the issues they work as a `kata` label (`agentsview session label <id> kata=<project>#<id>`), so `agentsview session list --label kata=<project>#<id>` finds the sessions that worked an issue.
+  - An OpenCode child's own session (`opencode:<its session id>`) is labelled with its issue at its first tool use; a delegate that ran no tool, or holds no issue, is not.
+  - The lead's session (`opencode:<id>`) is labelled with its plan parent, and with the issues it closes itself: a ticket item that `todowrite` marks `completed`. Plan tasks, delegates' closes and the plugin's own closes at settlement are not labelled.
+  - OpenCode runs no result observer, so a `kata close` in the lead's shell is not labelled.
+  - The label runs in the background with a 5 s limit and never delays a tool result, a prompt or a turn end; a failed run is ignored (a session holds at most 64 labels), and a missing `agentsview` is tried once per process.
+
+#### Settings
+
+- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops these labels; the default is on. It is a variable only, with no plugin option.
+
+#### Inbox and attention
+
+- A `todowrite` result tells the lead when someone replies to a comment one of its subagents left: a confirm, a refute or a supersede, or a plain reply from anyone but that subagent and the lead. The `Kata:` line names the subagent, the replier and the comment, quotes the reply as untrusted data and gives the `kata show … --thread` command that reads it.
+  - It comes from Kata's event stream, so a verdict still arrives after the verifier closed its own issue, when Kata no longer lists the notice.
+  - The plugin reads the stream when a prompt or a tool result finds a check due (15 seconds after the last one, `KATA_INBOX_POLL_SECONDS`), and only while the lead has subagents.
+  - It sees only the project of the workspace, and a lead forked from another session reads none of its source's.
 
 #### Status
 

@@ -171,6 +171,8 @@ export interface FakeHostOptions {
   before?: (args: string[], opts: any) => Promise<any> | any;
   /** Replaces the exec: neither `before` nor `run` is consulted. */
   exec?: (file: string, args: string[], opts: any) => Promise<any>;
+  /** Answers the exec of `agentsview` instead of `exec`, `before` and `run`. */
+  agentsview?: ReturnType<typeof fakeAgentsview>;
 }
 
 /**
@@ -195,6 +197,7 @@ export function fakeHost(options: FakeHostOptions) {
     appendEntry: (customType: string, data: any) => entries.push({ type: "custom", customType, data }),
     on: handlers.on,
     async exec(file: string, args: string[], opts: any) {
+      if (options.agentsview?.claims(file)) return options.agentsview.run(args, opts);
       calls.push(args);
       if (options.exec) return options.exec(file, args, opts);
       const result = await options.before?.(args, opts) ?? await options.run(args, opts);
@@ -231,6 +234,31 @@ function adoptIsolatedKata(binary: string, home: string): () => void {
   return () => {
     for (const [key, value] of Object.entries(saved)) value === undefined ? delete process.env[key] : process.env[key] = value;
   };
+}
+
+/**
+ * A stand-in for the `agentsview` executable: a host fixture's exec hands it every call whose file is `agentsview` (`claims`),
+ * and it records the label commands. `behavior` picks what the next calls do: succeed, exit 1, reject as a missing executable,
+ * or hang until `release()`.
+ */
+export function fakeAgentsview() {
+  const runs: { args: string[]; cwd: string; timeout: number }[] = [];
+  const gate = Promise.withResolvers<void>();
+  const fake = {
+    behavior: "ok" as "ok" | "exit1" | "missing" | "hang",
+    runs,
+    claims: (file: string) => file === "agentsview",
+    /** The labels asked for, as `<session id> <label>`. */
+    get labels() { return runs.map(run => `${run.args[2]} ${run.args[3]}`); },
+    release: () => gate.resolve(),
+    async run(args: string[], opts: { cwd: string; timeout: number }) {
+      runs.push({ args, cwd: opts.cwd, timeout: opts.timeout });
+      if (fake.behavior === "missing") throw Object.assign(new Error("spawn agentsview ENOENT"), { code: "ENOENT" });
+      if (fake.behavior === "hang") { await gate.promise; return { code: 1, stdout: "", stderr: "", killed: true }; }
+      return fake.behavior === "exit1" ? { code: 1, stdout: "", stderr: "fatal: invalid session labels" } : { code: 0, stdout: "", stderr: "" };
+    },
+  };
+  return fake;
 }
 
 /** What a deferred close tells the model about its retry, as the core words it. */
