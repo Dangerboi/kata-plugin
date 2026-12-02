@@ -160,7 +160,12 @@ declare module "claude-code" {
 		env: { get(name: string): Promise<string | undefined> };
 		state: {
 			get<P extends keyof PluginState, K extends keyof PluginState[P]>(address: StateAddress<P, K>): Promise<{ value: StateValue<P, K>; version: number }>;
-			set<P extends keyof PluginState, K extends keyof PluginState[P]>(address: StateAddress<P, K>, value: StateValue<P, K>): Promise<unknown>;
+			// `ifVersion`: write only while the value stands at that version; `isSet` is false when another write beat it.
+			set<P extends keyof PluginState, K extends keyof PluginState[P]>(
+				address: StateAddress<P, K>,
+				value: StateValue<P, K>,
+				options?: { ifVersion?: number }
+			): Promise<{ isSet: boolean; version: number }>;
 		};
 		store: {
 			get(key: string): Promise<unknown>;
@@ -184,6 +189,8 @@ declare module "claude-code" {
 		session: {
 			id(): Promise<string>;
 			cwd(): Promise<string>;
+			// The engine's version, as `claude --version` prints it.
+			version(): Promise<{ version: string; base?: string; builtAt?: string }>;
 			append(input: { message: { type: "user"; content: { type: "text"; text: string }[] } }): Promise<{ deny?: string }>;
 		};
 		prompt: { submit(input: { text: string }): Promise<{ text: string } | { drop: string }> };

@@ -1,4 +1,4 @@
-import type { EngineInterface, Hook } from "claude-code";
+import type { EngineInterface, Hook, Next } from "claude-code";
 import { TODO_SCHEMA } from "../core/kata-core";
 import { DESCRIPTION } from "../core/wording";
 import { NO_JOB } from "../core/kata-cli";
@@ -6,7 +6,7 @@ import { delegateOffered, delegateTodo } from "./delegates";
 import { contextOf, todoAnswer, todoFailed, TODO_TOOL_NAME } from "./context";
 import { enter, runtime } from "./lead";
 import { rememberCard } from "./plan";
-import { remember } from "./sent";
+import { remember, sentOf } from "./sent";
 
 // The task tools Claude Code offers are replaced by one Kata-backed `todo`. TaskStop stays: it stops background tasks.
 const REPLACED = new Set(["TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "TodoWrite"]);
@@ -25,15 +25,16 @@ export const onToolList: Hook<"tool.list"> = async ($, e, next) => {
 };
 
 // `todo` stays in the lead's loop, and in a tracked delegate's: an untracked subagent is only ever refused it, so its model is not shown it.
+// Registered for `todo` alone; whatever the hooks beneath decide stands wherever this one does not refuse.
 export const onToolOffer: Hook<"tool.offer"> = async ($, e, next) => {
-	if (e.tool !== TODO_TOOL_NAME || e.agentId === undefined) return next(e);
-	return { isOffered: await delegateOffered($, e.agentId) };
+	if (e.agentId === undefined) return next(e);
+	return (await delegateOffered($, e.agentId)) ? next(e) : { isOffered: false };
 };
 
 const failure = (text: string) => ({ isError: true as const, result: text });
 
 // Answered here, with no permission prompt. A result that is not an error also leaves its checklist card, which the transcript's result row draws.
-export async function onTodoCall($: EngineInterface, e: Record<string, unknown> & { agentId?: string }) {
+export async function onTodoCall($: EngineInterface, e: Record<string, unknown> & { agentId?: string }, next: Pick<Next<"tool.call">, "signal">) {
 	const {
 		tool: _tool,
 		tool_use_id: callId,
@@ -49,12 +50,14 @@ export async function onTodoCall($: EngineInterface, e: Record<string, unknown> 
 	}
 	try {
 		const { rt, ctx } = await enter($);
+		const held = await sentOf($);
 		const out = await rt.core.todo.apply(ctx, op, params, NO_JOB);
 		const { text, isError } = todoAnswer(out);
 		await rt.core.tools.result(ctx, { toolName: TODO_TOOL_NAME, isError });
-		// The result is the whole plan, the text the next prompt's plan section would carry: the model holds it now.
+		// The result is the whole plan, the text the next prompt's plan section would carry: the model holds it now, unless the
+		// call was interrupted (it never saw the result) or a compaction cleared what it held meanwhile (the write then misses).
 		const section = rt.core.todo.section();
-		if (section && out.details.kata && "phases" in out.details.kata) await remember($, { todo: section }).catch(rt.debug);
+		if (section && out.details.kata && "phases" in out.details.kata && !next.signal.aborted) await remember($, held, { todo: section }).catch(rt.debug);
 		if (isError) return failure(text);
 		await rememberCard($, rt.cards, String(callId), text, out.details.kata).catch(rt.debug);
 		return { result: text };

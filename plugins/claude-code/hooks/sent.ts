@@ -17,12 +17,18 @@ export function digest(text: string): string {
 	return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
 }
 
-export async function sentOf($: EngineInterface): Promise<Record<string, string>> {
-	return (await $.state.get(sent)).value ?? {};
+export type Held = { value: Record<string, string>; version: number };
+
+export async function sentOf($: EngineInterface): Promise<Held> {
+	const { value, version } = await $.state.get(sent);
+	return { value: value ?? {}, version };
 }
 
-export async function remember($: EngineInterface, texts: Record<string, string>): Promise<void> {
-	await $.state.set(sent, { ...(await sentOf($)), ...Object.fromEntries(Object.entries(texts).map(([name, text]) => [name, digest(text)])) });
+// Written only while the record still stands at the version `held` was read at: a compaction that cleared it meanwhile makes
+// the write miss, so the sections it carried are sent again.
+export async function remember($: EngineInterface, held: Held, texts: Record<string, string>): Promise<void> {
+	const digests = Object.fromEntries(Object.entries(texts).map(([name, text]) => [name, digest(text)]));
+	await $.state.set(sent, { ...held.value, ...digests }, { ifVersion: held.version });
 }
 
 export async function forget($: EngineInterface): Promise<void> {

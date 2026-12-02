@@ -78,6 +78,16 @@ async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext) {
 	settings.nativeInbox = !settings.context && !settings.liveInbox;
 }
 
+// Run beside the session start, so a slow Kata holds the first hook for READY_MS in all, not for both waits one after the other.
+async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext) {
+	const stood = standDown($, rt, ctx);
+	try {
+		await rt.core.session.start(ctx, { wait: READY_MS });
+	} finally {
+		await stood;
+	}
+}
+
 // A call that finds another session id (/clear, /resume, /branch, which fire no `session.start`) switches the core to it, as
 // omp's session switch does. `fork`: the new session shares the plan of the one it replaces. Calls queue, so parallel hooks bind once.
 export function enter($: EngineInterface, hint: { fork?: boolean } = {}): Promise<Entered> {
@@ -108,9 +118,8 @@ async function attach($: EngineInterface, hint: { fork?: boolean }): Promise<Ent
 		autoMode: new Set()
 	};
 	const ctx = (rt.latest = contextOf($, rt, session));
-	await standDown($, rt, ctx);
 	// The saved plan, pending closes and unfinished delegates of a resumed session are picked up by the core's bind.
-	await rt.core.session.start(ctx, { wait: READY_MS });
+	await bindWith($, rt, ctx);
 	void $.clock.now().then(now => pruneSessions($, now, id)).catch(rt.debug);
 	return { rt, ctx };
 }

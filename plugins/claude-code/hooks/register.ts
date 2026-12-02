@@ -20,7 +20,7 @@ export const register: Register = (on, options) => {
 	// The task tools go out and `todo` comes in; the todo hook answers a call without `next`, so no later `tool.call` hook sees it.
 	on("tool.list", onToolList);
 	// A subagent the lead does not track is not offered `todo`; it would only be refused.
-	on("tool.offer", onToolOffer);
+	on("tool.offer", { tool: TODO_TOOL_NAME }, onToolOffer);
 	on("tool.call", { tool: TODO_TOOL_NAME }, onTodoCall);
 	on("tool.call", { agentId: /./ }, onDelegateCall);
 	on("tool.call", onToolCall);

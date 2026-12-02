@@ -225,9 +225,12 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 
 // Whether a subagent's loop is shown `todo`: not when the lead does not track it (or Kata is not bound, or no record is known).
 // A delegate whose assignment is still undecided keeps it, since it learns of its issue from its first `todo` call.
+// `find` waits at most SPAWN_MS for the spawns in flight, inside the engine's 10 s for a hook; a record still being made when it
+// gives up is undecided too, so the tool stays.
 export async function delegateOffered($: EngineInterface, agentId: string): Promise<boolean> {
-	const record = (await find($, agentId))?.record;
-	return record !== undefined && !isUntracked(record);
+	const found = await find($, agentId);
+	if (!found) return false;
+	return found.record ? !isUntracked(found.record) : found.rt.spawning.size > 0;
 }
 
 export async function delegateTodo($: EngineInterface, agentId: string, op: string, params: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {

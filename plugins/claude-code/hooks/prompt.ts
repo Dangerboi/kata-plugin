@@ -1,11 +1,11 @@
 import type { Hook } from "claude-code";
 import { PROMPT_SECTIONS, tagged, type PromptSections } from "../core/kata-core";
 import { enter, runtime } from "./lead";
-import { digest, forget, remember, sentOf } from "./sent";
+import { digest, forget, remember, sentOf, type Held } from "./sent";
 
 type Section = readonly [(typeof PROMPT_SECTIONS)[number], string];
 
-function unsent(sent: Record<string, string>, sections: PromptSections): Section[] {
+function unsent(sent: Held["value"], sections: PromptSections): Section[] {
 	return PROMPT_SECTIONS.flatMap(name => {
 		const text = sections[name];
 		return text && sent[name] !== digest(text) ? [[name, text] as const] : [];
@@ -15,17 +15,19 @@ function unsent(sent: Record<string, string>, sections: PromptSections): Section
 // A section counts as sent once the prompt that carries it went through: a dropped prompt leaves it for the next.
 export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 	let carried: Section[] = [];
+	let held: Held | undefined;
 	try {
 		const { rt, ctx } = await enter($);
 		if (e.origin.kind === "composer" && !e.isMeta) rt.core.session.input();
 		const { sections } = await rt.core.session.beforePrompt(ctx, { context: rt.settings.context });
-		carried = unsent(await sentOf($), sections);
+		held = await sentOf($);
+		carried = unsent(held.value, sections);
 	} catch (error) {
 		runtime()?.debug(error);
 	}
 	const context = carried.map(([name, text]) => tagged(name, text));
 	const done = await next(context.length ? { ...e, context: [...(e.context ?? []), ...context] } : e);
-	if (carried.length && !("drop" in done && done.drop)) await remember($, Object.fromEntries(carried)).catch(runtime()?.debug);
+	if (held && carried.length && !("drop" in done && done.drop)) await remember($, held, Object.fromEntries(carried)).catch(runtime()?.debug);
 	return done;
 };
 
