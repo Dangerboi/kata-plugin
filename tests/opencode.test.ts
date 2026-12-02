@@ -42,15 +42,31 @@ test("the first todowrite creates the automatic parent and one pending task per 
 	expect(children.map(c => [c.title, statusOf(c)])).toEqual([["Write the parser", "pending"], ["Test the parser", "pending"]]);
 });
 
-test("the context hook shows the plan in the system prompt once there is one", async () => {
+test("the context hook shows the plan only while the history holds no todowrite result", async () => {
 	const { host, id } = await startLead();
 	expect((await host.context(id)).system).toEqual([]);
 	await write(host, id, todos(["Show the plan", "pending"]));
+	const call = { type: "tool", id: "call_1", name: "todowrite", state: { status: "completed", input: {}, content: [{ type: "text", text: "plan" }] } };
+	const compaction = { type: "compaction", status: "completed", reason: "auto", summary: "earlier work" };
+	// A resumed session whose history holds no result yet gets the section.
+	host.addMessage(id, { type: "user", text: "go" });
 	const { system } = await host.context(id);
 	expect(system).toHaveLength(1);
 	expect(system[0]).toContain("The todowrite tool is backed by Kata");
 	expect(system[0]).toContain("Show the plan");
 	expect(system[0]).toContain(qref(await parentOf(id)));
+	// With the result in the history the plan is not repeated, so the system prompt does not change with the plan.
+	host.addMessage(id, { type: "assistant", agent: "build", content: [call], time: { created: 0 } });
+	expect((await host.context(id)).system).toEqual([]);
+	await write(host, id, todos(["Show the plan", "in_progress"]));
+	expect((await host.context(id)).system).toEqual([]);
+	// A failed call shows no plan, and a compaction drops the result it summarized.
+	host.addMessage(id, compaction);
+	expect((await host.context(id)).system).toHaveLength(1);
+	host.addMessage(id, { type: "assistant", agent: "build", content: [{ ...call, state: { status: "error", input: {}, error: { message: "x" } } }], time: { created: 0 } });
+	expect((await host.context(id)).system).toHaveLength(1);
+	host.addMessage(id, { type: "assistant", agent: "build", content: [call], time: { created: 0 } });
+	expect((await host.context(id)).system).toEqual([]);
 });
 
 test("a later list starts, completes and cancels items; the closes carry the evidence and the opencode transcript pair", async () => {

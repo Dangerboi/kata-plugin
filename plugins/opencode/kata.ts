@@ -25,6 +25,23 @@ const PLUGIN_VERSION = "1.5.1";
 
 const RESUBSCRIBE_MS = 1000;
 
+type Part = { type?: string; name?: string; state?: { status?: string } };
+type Message = { type?: string; content?: Part[] };
+
+// Whether the model's context already holds a plan: a completed `todowrite` result after the last compaction (a failed call shows no plan).
+// A compaction replaces what came before it, so the history it summarized no longer counts.
+function holdsPlan(messages: readonly Message[] | undefined, tool: string): boolean {
+	const list = messages ?? [];
+	let from = list.length;
+	while (from > 0 && list[from - 1]?.type !== "compaction") from--;
+	for (let i = from; i < list.length; i++) {
+		const message = list[i];
+		if (message?.type === "assistant" && Array.isArray(message.content)
+			&& message.content.some((part: Part) => part?.type === "tool" && part.name === tool && part.state?.status === "completed")) return true;
+	}
+	return false;
+}
+
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
 	if (signal.aborted) return resolve();
 	const stop = () => { clearTimeout(timer); resolve(); };
@@ -53,7 +70,10 @@ export default {
 			await role.lead.ready();
 			const { lead } = role;
 			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { context: false });
-			if (sections.todo) event.system.push({ type: "text", text: sections.todo });
+			// The plan section changes with almost every plan change, and a changed system prompt breaks the provider's cache for the
+			// whole history after it. While the history holds a `todowrite` result the model has the plan already; the section is
+			// for the first request after a compaction or a resume.
+			if (sections.todo && !holdsPlan(event.messages, "todowrite")) event.system.push({ type: "text", text: sections.todo });
 		});
 		const onLead = (types: readonly string[], act: (lead: Lead, type: string) => Promise<unknown>) => seam.events(types, async (event, role) => {
 			if (role.kind === "lead") await act(role.lead, event.type);
