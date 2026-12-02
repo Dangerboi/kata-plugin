@@ -429,6 +429,7 @@ test("a resumed fork session adopts the source plan from transcript state", asyn
 	const source = host({ store });
 	await source.start();
 	await source.todo({ op: "init", items: ["Shared across a resumed fork"] });
+	await eventually(async () => source.held.has("forkSource"), true);
 	const fork = host({ store, held: source.held });
 	await fork.fire("classic.SessionStart", { source: "fork" });
 	await fork.start();
@@ -441,6 +442,7 @@ test("a resumed fork session falls back to the transcript parent when its source
 	const source = host({ store });
 	await source.start();
 	await source.todo({ op: "init", items: ["Parent survives without source record"] });
+	await eventually(async () => source.held.has("forkSource"), true);
 	const sourceId = source.state.session;
 	store.delete(`session/${sourceId}`);
 	const fork = host({ store, held: source.held });
@@ -448,6 +450,35 @@ test("a resumed fork session falls back to the transcript parent when its source
 	await fork.start();
 	expect((await fork.todo({ op: "view" })).result).toContain("Parent survives without source record");
 	expect(await sessionParents("claude", fork.state.session, true)).toEqual([]);
+});
+
+test("a fork transcript hint cannot borrow a source snapshot with a different parent", async () => {
+	const store = new Map<string, unknown>();
+	const source = host({ store });
+	await source.start();
+	await source.todo({ op: "init", items: ["Do not borrow this forged source plan"] });
+	await eventually(async () => source.held.has("forkSource"), true);
+	const sourceId = source.state.session;
+	const forgedParent = await issue("A different valid parent");
+	source.held.set("forkSource", { sessionId: sourceId, parent: `${PROJECT}#${forgedParent}` });
+	const fork = host({ store, held: source.held });
+	await fork.start();
+	expect((await fork.todo({ op: "view" })).result).not.toContain("Do not borrow this forged source plan");
+});
+
+test("transcript fork state is requested only from Claude Code 2.1.333 onward", async () => {
+	const writes: { key: string; options?: unknown }[] = [];
+	const h = host();
+	h.$.session.version = async () => ({ version: "2.1.333", base: "2.1.333" });
+	const set = h.$.state.set;
+	h.$.state.set = async (ref: any, value: unknown, options?: unknown) => {
+		writes.push({ key: ref.key, options });
+		return set(ref, value, options);
+	};
+	await h.start();
+	await h.todo({ op: "init", items: ["Persist the source hint"] });
+	await eventually(async () => writes.some(write => write.key === "forkSource"), true);
+	expect(writes.findLast(write => write.key === "forkSource")?.options).toEqual({ lasts: "transcript" });
 });
 
 test.each([

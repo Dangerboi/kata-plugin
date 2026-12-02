@@ -2,7 +2,7 @@ import type { EngineInterface } from "claude-code";
 import { debugTo } from "../core/platform";
 import { LIMITS } from "../core/limits";
 import { recordStore } from "../core/delegates";
-import { canonicalPath, createKataCore } from "../core/kata-core";
+import { canonicalPath, createKataCore, savedSnapshot } from "../core/kata-core";
 import { contextOf, waitFor, type Entered, type Runtime } from "./context";
 import { execOf, platformOf, type RunContext, type Session } from "./host";
 import { cardQueue } from "./plan";
@@ -106,6 +106,7 @@ async function attach($: EngineInterface, hint: { fork?: boolean; source?: ForkS
 	rt.state.cwd = cwd;
 	const before = rt.latest?.held;
 	const external = hint.source && hint.source.sessionId !== id ? await loadSession($, hint.source.sessionId) : undefined;
+	const trustedExternal = hint.source?.parent && external && savedSnapshot(external.entries, NAMESPACE, hint.source.sessionId)?.plan.parent === hint.source.parent ? external : undefined;
 	if (before?.id === id && !hint.source) {
 		const ctx = (rt.latest = contextOf($, rt, before));
 		return { rt, ctx };
@@ -114,7 +115,7 @@ async function attach($: EngineInterface, hint: { fork?: boolean; source?: ForkS
 	// through the header).
 	const source = hint.fork ? before : undefined;
 	const sourceId = source?.id ?? hint.source?.sessionId;
-	const seed = source?.writer.entries ?? external?.entries ?? (hint.source?.parent ? [{ type: "custom" as const, customType: "io.kata.claude.parent", data: { parent: hint.source.parent, workspace: hint.source.workspace, sessionId: hint.source.sessionId } }] : undefined);
+	const seed = source?.writer.entries ?? trustedExternal?.entries ?? (hint.source?.parent ? [{ type: "custom" as const, customType: "io.kata.claude.parent", data: { parent: hint.source.parent, workspace: hint.source.workspace, sessionId: hint.source.sessionId } }] : undefined);
 	const saved = hint.source && before?.id === id ? undefined : await loadSession($, id);
 	const session: Session = {
 		id,

@@ -30,7 +30,16 @@ const transcriptStateOptions = async ($: EngineInterface): Promise<{ lasts: "tra
 export async function forkSourceOf($: EngineInterface): Promise<ForkSource | undefined> {
 	const id = await $.session.id();
 	const value = (await $.state.get(forkSource)).value;
-	return value && value.sessionId !== id && typeof value.sessionId === "string" ? value : undefined;
+	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+	const candidate = value as unknown as Record<string, unknown>;
+	if (typeof candidate.sessionId !== "string" || !candidate.sessionId || candidate.sessionId === id) return undefined;
+	if (candidate.parent !== undefined && typeof candidate.parent !== "string") return undefined;
+	if (candidate.workspace !== undefined && typeof candidate.workspace !== "string") return undefined;
+	return {
+		sessionId: candidate.sessionId,
+		...(candidate.parent === undefined ? {} : { parent: candidate.parent }),
+		...(candidate.workspace === undefined ? {} : { workspace: candidate.workspace })
+	};
 }
 
 // The contract in types/index.d.ts must be self-contained, so it restates the core's `PlanView`: this fails to compile when the two differ.
