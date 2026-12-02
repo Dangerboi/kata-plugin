@@ -46,7 +46,7 @@ function stubInbox(on: any, env: Record<string, string>, lines: string[]) {
 			e.argv[0] === "git"
 				? "lead\n"
 				: e.argv[1] === "version"
-					? '{"kata_api_version":1,"name":"kata","version":"v0.23.0","agent_format":1}'
+					? '{"kata_api_version":1,"name":"kata","version":"v0.24.0","agent_format":1}'
 					: e.argv[1] === "events"
 						? '{"events":[],"next_after_id":0}'
 						: '{"requests":[]}';

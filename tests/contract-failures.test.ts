@@ -201,7 +201,7 @@ test("an empty contract is silent, a later failure is reported once, and recover
 });
 
 test("unsupported Kata stays quiet", async () => {
-  const a = fixture(() => fail(), { version: "0.22.0" });
+  const a = fixture(() => fail(), { version: "0.23.0" });
   expect((await a.core.session.beforePrompt(a.context())).sections.contract).toBeUndefined();
   expect(a.attempts()).toBe(0);
   expect(a.warnings).toEqual([]);
