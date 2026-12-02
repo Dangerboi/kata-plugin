@@ -1,5 +1,5 @@
 import { diffTodoList, LIST_STATUSES, listOf, planTail, type ListItem, type ListOp } from "./list-diff";
-import { kataLines, RULES } from "./wording";
+import { RULES } from "./wording";
 import { PROOF_MIN } from "./model";
 import type { PlanItem } from "./plan-copies";
 import type { Planner, TodoResult } from "./lead";
@@ -37,9 +37,9 @@ const SCHEMA: Schema = {
 };
 
 const DESCRIPTION = `${RULES.summary} Send the WHOLE list on every call: todos [{content, status}] with status pending, in_progress, completed or cancelled. An item is identified by its exact content: keep it as the list shows it, and send back the items you did not write.
-Create the list before work with 3+ steps or several requests, one item per request, and ${RULES.parent("on the first call pass `ref`")} Every call is compared with the Kata plan: one that disagrees with it is refused and changes nothing.
+Create the list before work with 3+ steps or several requests, one item per request, and ${RULES.parent("on the first call pass `ref` for")} Every call is compared with the Kata plan: one that disagrees with it is refused and changes nothing.
 - completed closes the item's issue. It needs \`evidence\` (an array: ${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("keep the item in_progress and set `blocker` to the reason; remove it to resume")}
-- cancelled closes the issue as wontfix and needs \`reason\`.
+- cancelled closes the issue as wontfix (a ticket item: only a comment) and needs \`reason\`.
 - ${RULES.contract("an item")}
 - ${RULES.ticketItem("completed")}
 - ${RULES.delegate({ list: "list", where: "the \`subagent\` prompt", title: "content", agent: "delegate" })}
@@ -86,6 +86,17 @@ function coreOp(op: ListOp, init: { ref?: string } | undefined, takeover: boolea
 // The items a start was skipped for because a delegate held their ticket, by planner: a resent in_progress does not start them (and clear the hand-back's flag) until the list sends them pending.
 const unstartedOf = new Map<string, Set<string>>();
 
+// The earlier results' lines go before the last result's own trailing `Kata:` lines, as the core orders them within one result.
+function withEarlier(text: string, earlier: string[]): string {
+	const extra = earlier.filter(line => !text.includes(line));
+	if (!extra.length) return text;
+	const lines = text.split("\n");
+	let at = lines.length;
+	while (at > 0 && lines[at - 1].startsWith("Kata: ")) at--;
+	lines.splice(at, 0, ...extra);
+	return lines.join("\n");
+}
+
 async function write(seam: Seam, planner: Planner, input: unknown) {
 	const { todos, ref, takeover } = parseInput(input);
 	return planner.batch(async job => {
@@ -109,16 +120,18 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 			if (op.op === "start" && unstarted.has(op.task)) { stayed.push(`"${op.task}" stays pending: its ticket was held by your delegate, and the hand-back is for you to review. Send the item pending, then in_progress, to start it.`); continue; }
 			const [name, params] = coreOp(op, init, takeover);
 			init = undefined;
-			told.push(...kataLines(result.text));
+			// A call of several core ops shows only the last result, so the Kata lines of the earlier ones are carried along.
+			told.push(...result.text.split("\n").filter(line => line.startsWith("Kata: ")));
 			result = await planner.todo(name, params, job);
 			if (op.op === "append" && !result.isError) for (const item of op.items) accepted.add(item);
 			if (result.isError) {
 				await seam.storage.accept(planner.id, [...accepted]);
-				throw new Error(`${result.kata.notice || result.text}\nEarlier changes of this call may have been applied. ${planTail(planOf(result))}`);
+				const first = result.kata.notice || result.text;
+				throw new Error([first, ...[...told, ...stayed].filter(line => !first.includes(line)), `Earlier changes of this call may have been applied. ${planTail(planOf(result))}`].join("\n"));
 			}
 		}
 		await seam.storage.accept(planner.id, todos.map(item => item.content));
-		return { content: [result.text, ...told.filter(line => !result.text.includes(line)), ...stayed].join("\n"), metadata: { todos: listOf(planOf(result)), ...(result.kata.parent ? { parent: result.kata.parent } : {}) } };
+		return { content: [withEarlier(result.text, told), ...stayed].join("\n"), metadata: { todos: listOf(planOf(result)), ...(result.kata.parent ? { parent: result.kata.parent } : {}) } };
 	});
 }
 

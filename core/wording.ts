@@ -27,7 +27,7 @@ export interface ToolWording {
 	planUnder(ticket: string): string;
 	// What the host calls its own todo list in the notes and comments the core writes when it mirrors that list; absent: "the todo list".
 	list?: string;
-	// Whether the host feeds the agent's own `kata claim` to the plugin (see RULES.heldClaims).
+	// Whether the host feeds the agent's own `kata claim` to the plugin: its `parent-unowned` line then tells the agent to claim the parent.
 	feedsClaims: boolean;
 }
 
@@ -67,9 +67,10 @@ export const RULES = {
 	// Who does not get a done: `hold` is what the host's agent does with the item instead.
 	hold: (hold: string) => `Unverified work, an open PR, or a wait on the user, an agent or a service: ${hold}.`,
 	// `named`: how the host's agent names the issue its plan serves.
-	parent: (named: string) => `${named} with the Kata issue the plan serves (search for it first); without it the plan gets a new parent issue.`,
-	// The one rule that settles the tool against the contract, which tells an agent to create, claim and close by hand.
-	contract: (item: string) => `The tool creates, claims and closes its issues: never run \`kata create\`, \`kata claim\` or \`kata close\` for ${item}, whatever the Kata contract says about doing them by hand. Everything else in Kata follows the contract; with none in your prompt, read it with \`kata quickstart --format contract\`.`,
+	parent: (named: string) => `${named} the Kata issue the plan serves (search for it first); without one it uses KATA_REF, the session's parent or a new one.`,
+	// The one rule that settles the tool against the contract, which tells an agent to create, claim and close by hand. `host.by` says what does it for `item`,
+	// `host.never` which commands the agent leaves alone; `host.quickstart`: whether the agent may need to be told how to read the contract (its prompt may hold none).
+	contract: (item: string, host: { by?: string; never?: string; quickstart?: boolean } = {}) => `${host.by ?? "The tool creates, claims and closes its issues"}: never run ${host.never ?? "`kata create`, `kata claim` or `kata close`"} for ${item}, whatever the Kata contract says about doing them by hand. Everything else in Kata follows the contract${host.quickstart === false ? "." : "; with none in your prompt, read it with `kata quickstart --format contract`."}`,
 	// `last`: how the host's agent finishes an item.
 	ticketItem: (last: string) => `Existing ticket: start the item with its qualified ref, \`<project>#<short_id>: <action>\`. A bare id is plain text. ${last} on a ticket's last open item closes the ticket.`,
 	// `list` is what the host calls its plan, `where` the text a delegate gets, `title` what names an item, `agent` what the host calls its delegates.
@@ -98,9 +99,9 @@ export const TODO_PARAMS = {
 };
 
 export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its verbatim text (or Kata ref), never a generated ID; lost the text: view.
-Init before work with 3+ steps or several requests, one item per request, and ${RULES.parent("pass `ref`")} Call todo alongside the next piece of work, never alone.
+Init before work with 3+ steps or several requests, one item per request, and ${RULES.parent("pass `ref` for")} Call todo alongside the next piece of work, never alone.
 - done closes the task's issue. It needs \`evidence\` (${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("block with a reason")}
-- drop/rm close the issue as wontfix; the reason goes in \`message\`.
+- drop/rm close the issue as wontfix (a ticket item: only a comment); reason in \`message\`.
 - ${RULES.contract("a plan item")}
 - ${RULES.ticketItem("done")}
 - ${RULES.delegate({ list: "plan", where: "the delegate's task text", title: "title", agent: "delegate" })}
@@ -145,9 +146,6 @@ function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 	}
 }
 
-// The Kata lines in a todo result's text, for a host that makes several core calls for one tool call and shows only the last result.
-export const kataLines = (text: string): string[] => text.split("\n").filter(line => line.startsWith("Kata: "));
-
 export function todoNoticeLine(n: TodoNotice): string {
 	switch (n.kind) {
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it, so there is nothing for you to close.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
@@ -181,9 +179,9 @@ export const nativeTodoRules = (lead: boolean) => [
 	"Your todo list is mirrored into Kata: each task is a Kata issue under one parent issue, and the plugin keeps them in step with your list.",
 	`- Close before done: close a task's issue yourself, with its evidence, then mark it done. Run ${closeCommand("<ref>")}, then call todo done, which is refused on a task still open in Kata. A task delegated to a subagent is closed by its subagent. An item that names a ticket (\`<project>#<id>: <action>\`; a bare id is plain text) ${lead ? `is different: mark it done once its work is done here; the ticket stays open, so close it the same way ${RULES.ticketClose}.` : "works the same for the ticket you were assigned: its last open item needs the ticket closed first. An item that names another ticket is marked done once its work is done here, and the done does not close that ticket: leave closing it to the lead, and say so in your report."}`,
 	`- ${RULES.openPr("leave the task and its issue open")}`,
-	"- todo drop and rm close the task's issue as wontfix.",
-	"- The plugin creates and claims the issues of your list: never run `kata create` or `kata claim` for a task, whatever the Kata contract says about doing them by hand. Everything else in Kata follows the contract.",
-	"- Plan parent: before the first init, run `kata claim <ref>` on the Kata issue the plan serves (search for it first), alone or last in its command, or ask the user to run `/todo ref <ref>`; without it the plan gets a new parent issue.",
+	"- todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
+	`- ${RULES.contract("a task", { by: "The plugin creates and claims the issues of your list", never: "`kata create` or `kata claim`", quickstart: false })}`,
+	`- Plan parent: ${RULES.parent("before the first init, run `kata claim <ref>` (alone or last in its command) or ask the user to run `/todo ref <ref>` for")}`,
 	`- ${RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" })}`,
 	"- There is no blocked status. Record a wait by running `kata comment <ref> --body-stdin <<'EOF'` with what you wait for on the next line and a line holding only `EOF` after it, and leave the task as it is.",
 	RULES.refusal,

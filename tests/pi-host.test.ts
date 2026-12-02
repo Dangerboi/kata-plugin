@@ -86,6 +86,36 @@ test("an init under a named parent the actor owns, and one under an automatic pa
   expect((await auto.call({ op: "done", task: "Automatic step", message, evidence })).content[0].text).not.toContain("Kata: ");
 });
 
+test("a plan under a KATA_REF parent nobody owns says so, and the done that closes its last task says the parent stays open", async () => {
+  const parent = `pitest#${await issue("KATA_REF parent nobody owns")}`;
+  process.env.KATA_REF = parent;
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const started = (await app.call({ op: "init", items: ["Only step"] })).content[0].text;
+  expect(started).toContain(`Kata: parent ${parent} has no owner`);
+  const done = (await app.call({ op: "done", task: "Only step", message, evidence })).content[0].text;
+  expect(done).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open`);
+});
+
+const REMOVED = "Removed from the plan: its work is done and it no longer needs to be listed in this plan.";
+
+test("a plan emptied by rm under a named parent says the parent stays open", async () => {
+  const parent = `pitest#${await issue("Named parent emptied by rm")}`;
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  await app.call({ op: "init", ref: parent, items: ["Only step"] });
+  const removed = (await app.call({ op: "rm", task: "Only step", message: REMOVED })).content[0].text;
+  expect(removed).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open`);
+});
+
+test("a /todo done that leaves no open task does not use up the parent's line: the model's next result says it", async () => {
+  const parent = `pitest#${await issue("Named parent and a command")}`;
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  await app.call({ op: "init", ref: parent, items: ["First step", "Second step"] });
+  await app.call({ op: "done", task: "First step", message, evidence });
+  await app.command("done Second step");
+  const next = (await app.call({ op: "rm", task: "First step", message: REMOVED })).content[0].text;
+  expect(next).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open`);
+});
+
 test("a done without proof is refused with the open-PR wording: block it and record the PR in work.pr_url", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
   await app.init(["Open a PR"]);

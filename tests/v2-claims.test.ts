@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { eventually } from "./kata-fixture";
+import { eventually, holdKata } from "./kata-fixture";
+import { LIMITS } from "../core/limits";
 import { v2Fixture } from "./v2-fixture";
 
 // The omp adapter against a real Kata: what it does with an issue it holds whose claim has an expiry, or has already expired.
@@ -191,6 +192,25 @@ test("a list under a named parent nobody owns says so once, and the done that le
   expect(textOf(await app.call({ op: "view" }))).not.toContain("no open task left");
   expect((await show(parent)).issue.status).toBe("open");
 });
+
+test("an omp todo call whose parent line was already said does not wait for a slow mirror", async () => {
+  const parent = `v2test#${await issue("Named parent said once")}`;
+  process.env.KATA_REF = parent;
+  let stalled = false;
+  // Only Kata's writes stall: the guard's reads answer, so the call's own mirror is the only slow job.
+  const hold = holdKata(args => stalled && ["claim", "assign", "meta", "comment"].includes(args[0]!));
+  const app = host({ before: hold.before, queuedReplace: true });
+  await app.event("session_start");
+  await app.init(["First step", "Second step"]);
+  await app.settled();
+  stalled = true;
+  const began = performance.now();
+  const started = await app.call({ op: "start", task: "First step" });
+  const took = performance.now() - began;
+  expect(started.isError, started.content[0].text).toBeUndefined();
+  expect(took).toBeLessThan(LIMITS.todoApplyMs / 2);
+  stalled = false; hold.release(); await app.settled();
+}, 30_000);
 
 test("a KATA_REF parent the actor claimed with a TTL loses it when the session binds to it", async () => {
   const parent = `v2test#${await issue("Bound parent")}`;

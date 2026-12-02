@@ -620,3 +620,13 @@ test("a first list under a named parent nobody owns says so without telling Open
 	expect(done.text).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open`);
 	expect(done.text).not.toContain("has no owner");
 });
+
+test("a list whose later op is refused still shows the parent line an earlier op of it said", async () => {
+	const parent = await ticketRef("Named parent nobody owns, then a refused item", "A ticket a session plans under.");
+	const taken = await ticketRef("A ticket someone else holds", "Another actor owns it.");
+	await kata(["claim", taken, "--as", "someone-else", "--json"]);
+	const { host, id } = await startLead();
+	const result = await write(host, id, { ...todos(["Plain step", "pending"], [`${taken}: work it`, "in_progress"]), ref: parent });
+	expect(result.status, result.text).toBe("error");
+	expect(result.text).toContain(`Kata: parent ${parent} has no owner`);
+});
