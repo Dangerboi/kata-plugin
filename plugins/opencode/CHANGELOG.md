@@ -14,6 +14,11 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ### Changed
 
+#### Delegates
+
+- A bound delegate's assignment is about half as long (#164): it states the `kata` command prefix and the teammate once, then the comment, close and leave-open rules.
+  - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
+
 #### Plans
 
 - The `todowrite` tool's description is about 335 words, down from about 875: it is sent with every request, so it keeps the list shape, evidence, pausing with `blocker`, ticket items and subagent assignments. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).

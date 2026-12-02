@@ -15,6 +15,11 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Changed
 
+#### Delegates
+
+- A bound delegate's assignment is about half as long (#164): it states the `kata` command prefix and the teammate once, then the comment, close and leave-open rules.
+  - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
+
 #### Plans
 
 - The todo rules in the system prompt are about 375 words, down from about 845: they keep close before done, the open-PR rule, the plan parent, ticket items, subagent assignments and how to record a wait. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).

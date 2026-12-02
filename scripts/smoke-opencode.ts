@@ -206,7 +206,7 @@ SCENARIOS.push({
 	},
 });
 // The child runs the commands its assignment hands it, through the `shell` tool: plain `kata` stands for the quoted executable.
-const ASSIGNED = /YOU must comment on your issue[^:]*: ('kata' --workspace .*? --teammate '[^']*') comment ('[^']*') --body-stdin /;
+const ASSIGNED = /Run Kata as: ('kata' --workspace .*? --teammate '[^']*') <command>\n.*?: comment ('[^']*') --body-stdin /s;
 const assigned = (ctx: { system: string }) => {
 	const m = ASSIGNED.exec(ctx.system);
 	return { prefix: m ? m[1].replace(/^'kata'/, "kata") : "kata", ref: m?.[2] ?? "''" };
