@@ -84,6 +84,23 @@ test("a lead that never had a delegate reads no verdict, and a verdict on an ear
 	expect(text(await step(a, "Lead step"))).not.toContain("refuted");
 });
 
+test("a verdict prints the handles Kata gives the comments, longer than six characters where Kata lengthened them", async () => {
+	const { a, ref, finding, handle } = await started("builder-long", "Build the long handle widget");
+	const { reply, verifier } = await answer("refute", handle, "mate-verifier");
+	// Kata lengthens a handle when its 6-character suffix collides in the project: `show` carries the longer one.
+	const longer = (uid: string) => uid.toLowerCase().slice(-8);
+	fault.rewrite = (args, out) => {
+		if (args[0] !== "show" || out.code) return out;
+		const shown = JSON.parse(out.stdout);
+		for (const c of shown.comments ?? []) c.handle = `c:${longer(c.uid)}`;
+		return { ...out, stdout: JSON.stringify(shown) };
+	};
+	const shown = text(await step(a, "Lead step"));
+	expect(shown).toContain(`comment c:${longer(finding.uid)} on ${ref}`);
+	expect(shown).toContain(`(reply ${verifier.split("#")[1]}:${longer(reply.uid)} on ${verifier})`);
+	expect(shown).toContain(`--thread c:${longer(finding.uid)}`);
+});
+
 test("a verdict read while the plan is session-local stays queued and shows in the result that follows", async () => {
 	const ref = qref({ short_id: await issue("Local plan widget") });
 	const a = lead();

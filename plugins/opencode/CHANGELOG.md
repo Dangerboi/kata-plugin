@@ -127,6 +127,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - A reply notice says who confirmed, refuted or superseded which of the session's comments, or replied to it, in the `<kata_inbox>` row: `fleet/verifier-1 refuted your comment c:qnb1mp on demo#xvfk (reply cq8s:52q392 on demo#cq8s)`, then `Read it: kata show demo#xvfk --thread c:qnb1mp`. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
   - The plugin reads the notice's issue once to find the comment; a failed read keeps the old text and adds `Read it: kata show <issue> --thread <reply handle>`.
+  - Handles are Kata's own, six characters or longer: Kata lengthens a comment's suffix until it is unique in the project, and the notice and verdict print the handle `kata show` gives the comment.
   - The sender's teammate shows in the notice's header.
 
 ### Removed

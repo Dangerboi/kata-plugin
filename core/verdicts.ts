@@ -59,11 +59,12 @@ export function isVerdict(reply: Pick<Reply, "kind" | "teammate" | "body">, targ
 	return !!reply.teammate && reply.teammate !== target.teammate && reply.teammate !== lead;
 }
 
-const handleOf = (issue: string, uid: string) => `${shortIdOf(issue)}:${uid.toLowerCase().slice(-6)}`;
+// Kata's handle of a comment is `<issue>:<suffix of its uid>`, 6 characters or more (lengthened until unique in the project): `kata show` carries it, an event does not.
+const handleOf = (issue: string, uid: string, handle: string | undefined) => `${shortIdOf(issue)}:${handle?.slice(handle.lastIndexOf(":") + 1) || uid.toLowerCase().slice(-6)}`;
 
 export function createVerdicts(deps: VerdictDeps) {
 	// Who wrote each comment seen, by uid: one `kata show` of the target's issue fills every comment of it.
-	const authors = new Map<string, Author>(), failures = new Map<number, number>();
+	const authors = new Map<string, Author>(), handles = new Map<string, string>(), failures = new Map<number, number>();
 	// `running` is the read in flight and the session it is for; `queued` the one forced read waiting behind it (a stream line asked for it, and the running read may have fetched its page before that event).
 	let polledAt: { at: number; session: string | undefined } | undefined, running: { session: string | undefined; done: Promise<void> } | undefined, queued: { session: string | undefined; live: boolean; done: Promise<void> } | undefined, head: { session: string | undefined; ready: Promise<void> } | undefined;
 
@@ -78,11 +79,26 @@ export function createVerdicts(deps: VerdictDeps) {
 		head = { session, ready };
 	}
 
+	// Kata's handle of the comment `uid` on `issue`, from one `kata show` of the issue (every comment of it is kept); undefined when Kata cannot tell.
+	async function handleFor(issue: string, uid: string): Promise<string | undefined> {
+		if (!handles.has(uid)) {
+			try { keepHandles(asRecord(JSON.parse(await deps.show(issue)))); } catch (error) { deps.debug(error); }
+		}
+		return handles.get(uid);
+	}
+	function keepHandles(shown: Record<string, unknown> | undefined) {
+		for (const comment of Array.isArray(shown?.comments) ? shown.comments : []) {
+			const c = asRecord(comment);
+			if (c && str(c.uid) && str(c.handle)) handles.set(str(c.uid), str(c.handle));
+		}
+	}
+
 	async function authorOf(reply: Reply): Promise<Author | undefined> {
 		const known = deps.finding(reply.targetUid);
 		if (known !== undefined) return { author: await deps.actor(), teammate: known };
 		if (authors.has(reply.targetUid)) return authors.get(reply.targetUid);
 		const shown = asRecord(JSON.parse(await deps.show(reply.targetIssue)));
+		keepHandles(shown);
 		for (const comment of Array.isArray(shown?.comments) ? shown.comments : []) {
 			const c = asRecord(comment);
 			if (c && str(c.uid)) authors.set(str(c.uid), { author: str(c.author), teammate: str(c.teammate) });
@@ -135,8 +151,10 @@ export function createVerdicts(deps: VerdictDeps) {
 					if (deps.session() !== session) return;
 					const delegate = target && target.author === mine ? names.get(target.teammate) : undefined;
 					if (delegate && isVerdict(reply, target!, deps.leadTeammate())) {
+						const targetHandle = handleOf(reply.targetIssue, reply.targetUid, await handleFor(reply.targetIssue, reply.targetUid)), replyHandle = handleOf(reply.replyIssue, reply.replyUid, await handleFor(reply.replyIssue, reply.replyUid));
+						if (deps.session() !== session) return;
 						const text = verdictText({ of: delegate, replier: reply.teammate ? `${reply.actor}/${reply.teammate}` : reply.actor, kind: reply.kind,
-							targetHandle: handleOf(reply.targetIssue, reply.targetUid), targetIssue: reply.targetIssue, replyHandle: handleOf(reply.replyIssue, reply.replyUid), replyIssue: reply.replyIssue }, reply.body);
+							targetHandle, targetIssue: reply.targetIssue, replyHandle, replyIssue: reply.replyIssue }, reply.body);
 						deps.deliver({ id: reply.id, text }, live);
 					}
 				}

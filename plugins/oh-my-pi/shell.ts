@@ -135,19 +135,30 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return { calls, lone: loneCommand(command) };
 	}
 
-	// The variable a command runs as its command word (`$K`, `"$K"`, `${K}`) after the command itself set it to a Kata command
-	// (`K="kata ..."`, also behind `export`, `declare` and the like, or on an earlier line). A host's allow rule for `kata *` does not match it.
+	// The variable a command runs as its command word (`$K`, `"$K"`, `${K}`, `"${K[@]}"`, `${K:-kata}`) after the command itself set it to a Kata
+	// command (`K="kata ..."`, also behind `export`, `declare` and the like, or on an earlier line; `K=$(command -v kata)`, `K=\`which kata\``;
+	// an array `K=(kata ...)`), or where the word's own default is Kata. A host's allow rule for `kata *` does not match any of these.
 	function variableCommand(command: string): string | undefined {
-		const set = new Map<string, boolean>();
-		for (const { words } of commandSegments(command)) {
+		const set = new Map<string, boolean>(), segments = commandSegments(command);
+		// The element that names the program: `kata`, or `$(command -v kata)` / `$(which kata)` / `$(type -p kata)` (quotes are gone from a word's value).
+		const namesKata = (word: string | undefined) => {
+			if (word === undefined) return false;
+			const found = /^(?:\$\(|`)\s*(?:command\s+-v|which|type\s+-p)\s+(\S+?)\s*(?:\)|`)$/.exec(word);
+			return isKata((found ? found[1] : word.trimStart().split(/\s/, 1)[0]));
+		};
+		for (let at = 0; at < segments.length; at++) {
+			const { words, end } = segments[at];
 			const context = commandContext(words);
 			const setter = SETTERS.has(words[0]?.value);
 			if (context && !setter) {
-				const name = /^\$(?:(\w+)|\{(\w+)\})$/.exec(words[context.index].value);
-				if (name && set.get(name[1] ?? name[2])) return name[1] ?? name[2];
+				const found = /^\$(?:(\w+)|\{(\w+)(?:\[[@*0-9]+\]|:?-([^}]*))?\})$/.exec(words[context.index].value), name = found?.[1] ?? found?.[2];
+				if (name && (set.get(name) || found![3] !== undefined && isKata(found![3]))) return name;
 				continue;
 			}
-			for (const { value } of words) if (ASSIGNMENT.test(value)) set.set(assignedName(value), isKata(value.slice(value.indexOf("=") + 1).trimStart().split(/\s/, 1)[0]));
+			for (const { value } of words) if (ASSIGNMENT.test(value)) set.set(assignedName(value), namesKata(value.slice(value.indexOf("=") + 1)));
+			// An array assignment `K=(kata ...)`: its elements are the segment after the `(`.
+			const last = words.at(-1)?.value;
+			if (end === "(" && last && /^[A-Za-z_]\w*=$/.test(last)) set.set(assignedName(last), segments[at + 1]?.fresh === true && namesKata(segments[at + 1].words[0]?.value));
 		}
 		return undefined;
 	}

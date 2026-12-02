@@ -101,7 +101,7 @@ export function trustedInbox(requests: unknown, mine: string, recipient: string,
 	return (out + footer()).replace(/\n$/, "");
 }
 
-/** What a reply notice or a verdict states: who answered which comment, on which issue, and where the answer is. Handles are `<issue>:<last 6 of uid, lowercase>`. */
+/** What a reply notice or a verdict states: who answered which comment, on which issue, and where the answer is. Handles are Kata's `<issue>:<suffix of the uid, 6 characters or more>`. */
 export type ReplyFacts = { replier: string; kind: string; targetHandle: string; targetIssue: string; replyHandle: string; replyIssue: string;
 	/** Whose comment it was, when that is not the reader's own: a lead is told of its delegate's. */
 	of?: string };
@@ -138,7 +138,7 @@ async function lookupReply(show: (ref: string) => Promise<string>, ref: string, 
 		const reply = asRecord(comment?.reply);
 		if (!comment || !reply || typeof reply.handle !== "string" || typeof reply.issue_short_id !== "string" || typeof comment.issue_short_id !== "string") return null;
 		const project = typeof comment.project_name === "string" ? comment.project_name : undefined;
-		return { targetHandle: reply.handle, targetIssue: qualify(reply.issue_short_id, reply.project_uid === comment.project_uid ? project : undefined), replyHandle: `${comment.issue_short_id}:${replySuffix(re)}`, replyIssue: qualify(comment.issue_short_id, project) };
+		return { targetHandle: reply.handle, targetIssue: qualify(reply.issue_short_id, reply.project_uid === comment.project_uid ? project : undefined), replyHandle: `${comment.issue_short_id}:${typeof comment.handle === "string" && comment.handle ? handleSuffix(comment.handle) : replySuffix(re)}`, replyIssue: qualify(comment.issue_short_id, project) };
 	} catch { return null; }
 }
 
