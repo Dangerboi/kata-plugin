@@ -50,6 +50,7 @@ test("a delegate whose session header is not readable at its start has the key w
 
 test("an omp lead's session carries its plan parent and a delegate's session its issue, both as omp:<id>, the delegate's from its first tool use", async () => {
   const av = fakeAgentsview();
+  process.env.KATA_AGENTSVIEW_LABELS = "on";
   const file = `${scratch}/header-label-${unique()}.jsonl`;
   header(file, "delegate-header-3");
   const app = ompHost({ cwd, sid: `label-${unique()}`, snapshot: () => ({ running: [], recent: [] }), run: kataRun, agentsview: av });

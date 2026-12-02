@@ -753,6 +753,7 @@ test("a subagent's issue gets its archive id once the spawn returns; a teammate'
 
 test("AgentsView labels: the lead's bare session id carries its plan parent, a subagent's agent-<id> its issue at its first tool use, and the run is not tied to the event's own run", async () => {
 	const av = fakeAgentsview();
+	process.env.KATA_AGENTSVIEW_LABELS = "on";
 	const h = await started({ before: argv => argv[0] === "agentsview" ? av.run(argv.slice(1), { cwd: "", timeout: 0 }).then(r => ({ exitCode: r.code, stdout: r.stdout, stderr: r.stderr ?? "" })) : undefined });
 	const [parent] = await sessionParents("claude", h.state.session, true);
 	await eventually(async () => av.labels, [`${h.state.session} kata=${parent.qualified_id}`]);

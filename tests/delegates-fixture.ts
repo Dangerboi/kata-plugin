@@ -15,7 +15,7 @@ const PROJECT = "delegates-test";
 
 export function delegatesFixture() {
   const LEAD = "lead-mate";
-  const { binary, env, cwd, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf } = realKata({ prefix: "delegates", author: "lead-actor", project: PROJECT, process: { KATA_TEAMMATE: LEAD } });
+  const { binary, env, cwd, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf } = realKata({ prefix: "delegates", author: "lead-actor", project: PROJECT, process: { KATA_TEAMMATE: LEAD, KATA_AGENTSVIEW_LABELS: "on" } });
   const agentsview = fakeAgentsview();
   const labels = (view: any) => (view.labels ?? []).map((l: any) => l.label);
   // Faults a test sets for its own duration: `failing`, `throttled` and `unreachable` pick the Kata calls to refuse, `holding` pauses one, and `skew` moves the core's clock ahead (Kata keeps the real one).

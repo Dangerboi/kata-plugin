@@ -795,6 +795,7 @@ test("AgentsView labels: an OpenCode lead carries its plan parent and a child it
 	chmodSync(path.join(bin, "agentsview"), 0o755);
 	const saved = process.env.PATH;
 	process.env.PATH = `${bin}${path.delimiter}${saved}`;
+	process.env.KATA_AGENTSVIEW_LABELS = "on";
 	try {
 		const { host, id } = await startLead();
 		await write(host, id, todos(["Implement parser module", "in_progress"], ["Document the parser output", "pending"]));

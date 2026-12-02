@@ -109,7 +109,7 @@ interface RealKataOptions {
 
 /**
  * `kataStore` for a test file; call it once at the top. Every test starts with the same `process.env`: the scrubbed
- * variables gone, then `KATA_AUTHOR` and `options.process` set, so a variable one test sets never reaches the next.
+ * variables gone, then `KATA_AUTHOR`, `KATA_AGENTSVIEW_LABELS=off` (no test reaches an `agentsview`, real or recorded, unless it turns labels on with its own stand-in) and `options.process` set, so a variable one test sets never reaches the next.
  * After the last test the daemon is stopped and `process.env` is what it was before the file.
  */
 export function realKata(options: RealKataOptions) {
@@ -123,7 +123,7 @@ export function realKata(options: RealKataOptions) {
     const saved = SCRUBBED_ENV.map(key => [key, process.env[key]] as const);
     const unadopt = options.adopt ? adoptIsolatedKata(store.binary, store.home) : undefined;
     for (const key of SCRUBBED_ENV) delete process.env[key];
-    Object.assign(process.env, { KATA_AUTHOR: options.author, ...options.process });
+    Object.assign(process.env, { KATA_AUTHOR: options.author, KATA_AGENTSVIEW_LABELS: "off", ...options.process });
     restore = () => {
       unadopt?.();
       for (const [key, value] of saved) value === undefined ? delete process.env[key] : process.env[key] = value;

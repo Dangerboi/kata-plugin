@@ -610,6 +610,7 @@ test("a pi child is refused an identity assignment, with the identity reason", a
 
 test("AgentsView labels: a pi lead carries its plan parent as pi:<id> and its child the task it works, from the child's first tool use", async () => {
   const av = fakeAgentsview();
+  process.env.KATA_AGENTSVIEW_LABELS = "on";
   const parent = await host({ agentsview: av }); await parent.event("session_start", { reason: "startup" });
   const ref = await parent.init(["Label the pi parent", "Label the pi child task"]);
   await eventually(async () => av.labels, [`pi:${parent.sid} kata=${ref}`]);
