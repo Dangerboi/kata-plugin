@@ -57,7 +57,7 @@ The issue a plan's plan tasks are children of.
 _Avoid_: session parent, binding
 
 **Automatic parent**:
-A plan parent the plugin created for one session; it closes itself once its children are closed with evidence, or as wontfix when no child brought evidence and an earlier version's subagent-run issue is among them (at least one), or with no child at all when it holds an untracked delegate's report comment. A closed automatic parent stays closed when its session starts again: the next plan task or untracked delegate's report starts a new one.
+A plan parent the plugin created for one session; it closes itself once its children are closed with evidence, or, once the session ends, as wontfix when no child brought evidence and a legacy mission issue is among them (at least one), or with no child at all when it holds an untracked delegate's report comment. A closed automatic parent stays closed when its session starts again: the next plan task or untracked delegate's report starts a new one.
 _Avoid_: auto parent, session issue
 
 **Explicit parent**:
@@ -82,8 +82,12 @@ _Avoid_: offline plan, session-local plan
 A close Kata refused for now (throttled, or waiting on open children) that the plugin retries.
 _Avoid_: deferred close, retry
 
+**Legacy mission issue**:
+An issue an earlier version made under the plan parent to record the run of a delegate that had no issue of its own, marked `<namespace>.mission`. The plugin no longer makes them; it reads the ones saved sessions still hold: they add no evidence to their parent's close, and an open one is closed as wontfix.
+_Avoid_: subagent-run issue, mission marker
+
 **Settlement**:
-The closes the plugin still owes for a session: its pending closes and its automatic parent's close, with any subagent-run issue of an earlier version a delegate's settle could not close.
+The closes the plugin still owes for a session: its pending closes and its automatic parent's close, with any legacy mission issue a delegate's settle could not close.
 _Avoid_: reconcile, close queue
 
 **Ended session**:

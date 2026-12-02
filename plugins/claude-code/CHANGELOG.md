@@ -8,6 +8,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Plans
 
+- `todo` `drop` and `rm` close a task as superseded or duplicate when `evidence` holds `superseded-by:<ref>` or `duplicate-of:<ref>` (a ref or a plan item's text), instead of wontfix. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+  - A superseded or duplicate task shows as abandoned.
+  - A ticket item is refused with these forms: its `drop` or `rm` only comments on the ticket, so the ticket is closed with `kata close`.
+- `todo` `done` with `no-change-audit:<rationale>` evidence closes the task as an audit that found nothing to change. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+- The evidence forms the tool names include `external:<where the work was done>`, for work whose result lives outside the repo. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
 - A `todo` result says what to do with a plan parent the plugin did not make, in a `Kata:` line after the list. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The first result under a parent nobody owns says it has no owner and that `kata claim <ref>` owns it: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
@@ -23,6 +28,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - With the `contract` option on, the mod reads `kata agent-hook status claude --json` once when a session starts and behaves as if the option were off when Kata's contract hook is configured for the user or the session's project, so the contract is read once. A read that fails keeps the option's behaviour. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
 - A delegate's spawn prompt no longer carries the contract: its assignment already names its issue, the comment command and the close command (or says it has no Kata issue), and Kata's own hook gives a subagent no contract. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
+#### Settings
+
+- **Breaking:** Close transcripts follow Kata's `[close.transcript]` config instead of being forced on. Thanks to @salmonumbrella ([#156](https://github.com/Dangerboi/kata-plugin/issues/156)).
+  - The plugin no longer sets `KATA_CLOSE_TRANSCRIPT_ENABLED=true`, so `enabled = false` in Kata's config, global or per project, stops it recording a session on a close.
+  - It still passes the session's agent and id, and passes `KATA_CLOSE_TRANSCRIPT_ENABLED` on only when the environment that launches Claude Code sets it.
+  - Users who never configured transcripts stop getting them: set `enabled = "auto"` under `[close.transcript]` in Kata's config to keep them ([Record agent sessions on closes](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/record-session-transcripts.md)).
 
 #### Plans
 
@@ -39,12 +50,16 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - The `todo` tool's description is about 290 words, down from about 870: it is sent with every request, so it keeps task identity, evidence, blocking, ticket items and the issue an `Agent` is assigned. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The rarer rules (`replace: true`, `takeover: true`, the claims the plugin holds, hand-backs, the local plan) are said by the refusal or result line a call meets, and are in the reference.
   - For a plan item the description rules out the manual `kata create`, `kata claim` and `kata close` of the Kata contract, which `kata agent-hook install claude` or the `contract` option puts in the prompt, and points at the contract for the rest of Kata.
-- An automatic parent now carries a child's attachment evidence into its own close instead of staying open for review. It copies the child's recorded attachment to the parent and cites it, or for a child in another project cites it by child issue, id and name. ([#170](https://github.com/Dangerboi/kata-plugin/issues/170))
-- A close Kata's sibling throttle refused is retried with `--dry` first, so a refused retry writes no `close.throttled` event, and the plugin sends the real close only when the dry run passes. The wait before each retry starts at 60 seconds, doubles after every refusal up to 15 minutes, and a drain stops retrying a parent's other tasks after the first refusal under that parent. This covers task closes, held ticket closes, the automatic parent's close and mission closes. The `todo` result now says Kata deferred the close under its sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
+- A close Kata's sibling throttle refused is retried with `--dry` first, so a refused retry writes no `close.throttled` event, and the plugin sends the real close only when the dry run passes. Thanks to @salmonumbrella ([#168](https://github.com/Dangerboi/kata-plugin/issues/168)).
+  - The wait before each retry starts at 60 seconds, doubles after every refusal up to 15 minutes, and survives a restart; a close due sooner is not held up by a longer wait.
+  - A drain stops retrying a parent's other tasks after the first refusal under that parent.
+  - This covers task closes, held ticket closes and the automatic parent's close.
 
 ### Removed
 
-- The `<namespace>.mission` issues for untracked subagent runs are no longer made.
+#### Delegates
+
+  - Sessions saved by an earlier version keep theirs, and the plugin still reads them.
 
 #### Delegates
 
@@ -52,27 +67,36 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 ### Fixed
 
-#### Delegates
-
-- A delegate's `kata` call keeps the plan's `--workspace` and `--project` only when it targets the plan. `kata init` and `kata doctor`, a call with `--daemon` or a `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` assignment, and a call run in a folder whose `.kata.toml` names another project are left as written, so a delegate's `kata init` in a scratch repository no longer binds the lead's workspace ([#169](https://github.com/Dangerboi/kata-plugin/issues/169)). `--teammate` is still added to every call.
-- A teammate that goes idle between turns keeps its issue ([#157](https://github.com/Dangerboi/kata-plugin/issues/157)).
-  - Its turn end posts the turn's report but no longer raises the "exited without closing" comment, `needs-review` or `needs-human`, and the issue stays assigned to it until it is stopped, the session ends or the issue closes.
-  - A delegate whose issue was handed back or settled and that then starts a turn or calls a tool is taken up again the way a resume does: its issue is re-assigned, its `todo` works again, and its next turn end is reported.
-- A subagent that runs without a plan item or ticket now has its report posted as a comment on the plan parent, headed `Report from subagent <name>`, instead of becoming a child issue closed as `done` with `external:subagent-run` ([#167](https://github.com/Dangerboi/kata-plugin/issues/167)). The plugin makes no completion claim for a run it cannot vouch for. A plan with no parent still gets its automatic parent for the comment, which closes as `wontfix` when the session ends if no plan task was added under it.
-- An automatic parent whose only closed children are wontfix tasks and issues an earlier version made for subagent runs now closes as `wontfix` with a message that it held no proven work, not as `done`. Such issues are still read; an open one is closed as `wontfix`.
-
 #### Plans
 
-- An automatic parent whose children include one closed as duplicate or superseded, or as an audit that found nothing to change, now closes: duplicate and superseded children count as retired like wontfix ones, and the parent no longer carries their evidence kinds, which Kata rejects under `done`. A parent whose children are all audits closes as an audit, with their reviewed paths. Before, such a parent was left `needs-review` ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+- An automatic parent whose children include one closed as duplicate or superseded, or as an audit that found nothing to change, closes. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+  - Duplicate and superseded children count as closed without proof, like wontfix ones, and the parent no longer carries their evidence kinds, which Kata rejects under `done`.
+  - A parent whose children are all audits closes as an audit, with their reviewed paths.
+- An automatic parent carries a child's attachment evidence into its own close instead of staying open for review. Thanks to @salmonumbrella ([#170](https://github.com/Dangerboi/kata-plugin/issues/170)).
+  - It copies the child's recorded attachment to the parent and cites it; for a child in another project it cites the attachment by child issue, id and name.
+- An automatic parent whose only closed children are tasks closed without proof and legacy mission issues closes as `wontfix` at the session end, with a message that it held no proven work, not as `done`. Thanks to @salmonumbrella ([#167](https://github.com/Dangerboi/kata-plugin/issues/167)).
+  - A legacy mission issue is one an earlier version made for an untracked run; an open one is closed as `wontfix`.
 
-#### Inbox
+#### Delegates
 
-- The live inbox asks for the session's actor again with each read and each event, instead of keeping the first answer for the whole session. A daemon that takes the actor from the token no longer makes the session drop every request once a plan exists ([#171](https://github.com/Dangerboi/kata-plugin/issues/171)).
-- `/kata status` marks the actor as the local fallback (`KATA_AUTHOR`, `USER` or git) when no plan exists yet, because Kata has not reported it.
+- An `Agent` delegate's `kata` call keeps the plan's `--workspace` and `--project` only when it targets the plan. Thanks to @salmonumbrella ([#169](https://github.com/Dangerboi/kata-plugin/issues/169)).
+  - `kata init` and `kata doctor`, a call with `--daemon` or a `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` assignment, and a call run in a folder whose `.kata.toml` names another project are left as written, so a delegate's `kata init` in a scratch repository no longer binds the lead's workspace.
+  - A folder is told by the call's `cd` and `--workspace`; a leading `~` is the home folder.
+  - A call after a `kata init` in the same command and folder is left as written too.
+  - A delegate bound to a ticket of another project keeps the pin in the lead's workspace.
+  - `--teammate` is still added to every call.
+- A teammate that goes idle between turns keeps its issue. Thanks to @salmonumbrella ([#157](https://github.com/Dangerboi/kata-plugin/issues/157)).
+  - Its turn end posts the turn's report but no longer raises the "exited without closing" comment, `needs-review` or `needs-human`, and the issue stays assigned to it until it is stopped, the session ends or the issue closes.
+  - A delegate whose issue was handed back or settled and that then starts a turn or calls a tool is taken up again the way a resume does: its issue is re-assigned, its `todo` works again, and its next turn end is reported.
+- An `Agent` delegate that runs without a plan item or ticket has its report posted as a comment on the plan parent, headed `Report from subagent <name>`. Thanks to @salmonumbrella ([#167](https://github.com/Dangerboi/kata-plugin/issues/167)).
+  - The plugin makes no completion claim for a run it cannot vouch for.
+  - A plan with no parent still gets its automatic parent for the comment, which closes as `wontfix` at the session end if no plan task was added under it.
 
-#### Transcripts
+#### Inbox and attention
 
-- Close transcripts follow Kata's `[close.transcript]` config. The plugin no longer sets `KATA_CLOSE_TRANSCRIPT_ENABLED=true`, so `enabled = false` in Kata's config, global or per project, now stops it recording a session on a close. It still passes the session's agent and id, and passes `KATA_CLOSE_TRANSCRIPT_ENABLED` on only when the environment that launches Claude Code sets it. Users who never configured transcripts stop getting them; set `enabled = "auto"` under `[close.transcript]` in Kata's config to keep them ([Record agent sessions on closes](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/record-session-transcripts.md)). ([#156](https://github.com/Dangerboi/kata-plugin/issues/156)).
+- The live inbox asks for the session's actor again with each read and each event, instead of keeping the first answer for the whole session. Thanks to @salmonumbrella ([#171](https://github.com/Dangerboi/kata-plugin/issues/171)).
+  - A daemon that takes the actor from the token no longer makes the session drop every request once a plan exists.
+- `/kata status` marks the actor as the local fallback (`KATA_AUTHOR`, `USER` or git) when no plan exists yet, because Kata has not reported it. Thanks to @salmonumbrella ([#171](https://github.com/Dangerboi/kata-plugin/issues/171)).
 
 ## [1.4.1] - 2026-12-01
 
