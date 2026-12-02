@@ -428,34 +428,109 @@ test("with no Kata the plan stays session-local and the call is not an error", a
 	expect(init.result).toContain("Session-local plan");
 });
 
+// Claude Code 2.1.334 runs a switch in this order. /branch and /resume: SessionEnd, the classic SessionStart (which still sees
+// the old id; a /branch's input names the new id in `session_id`), then the switch. /clear: the new id first, then SessionEnd
+// and the classic SessionStart.
+const branch = async (h: ClaudeHost) => {
+	const fork = crypto.randomUUID();
+	await h.end("resume");
+	await h.fire("classic.SessionStart", { source: "fork", session_id: fork });
+	h.state.session = fork;
+};
+const resume = async (h: ClaudeHost, id: ClaudeHost["state"]["session"] = crypto.randomUUID()) => {
+	await h.end("resume");
+	await h.fire("classic.SessionStart", { source: "resume", session_id: id });
+	h.state.session = id;
+};
+const clear = async (h: ClaudeHost) => {
+	await h.end("clear");
+	h.state.session = crypto.randomUUID();
+	await h.fire("classic.SessionStart", { source: "clear", session_id: h.state.session });
+};
+
 test("a fork starts with its source's plan and leaves the source resumable", async () => {
 	const store = new Map<string, unknown>();
 	const source = host({ store });
 	await source.start();
 	await source.todo({ op: "init", items: ["Shared by the fork"] });
 	const origin = source.state.session;
-	// /branch: the process goes on under a new id and a SessionStart of source `fork` says so.
-	source.state.session = crypto.randomUUID();
-	await source.fire("classic.SessionStart", { source: "fork" });
+	await branch(source);
 	expect((await source.todo({ op: "view" })).result).toContain("Shared by the fork");
 	expect(store.has(`session/${origin}`)).toBe(true);
 	expect(store.has(`session/${source.state.session}`)).toBe(true);
 });
 
-test("/branch in a running process whose engine still reports the source id at the classic hook binds the next hook's new id as a fork of it", async () => {
+test("/branch in a running process whose classic hook still reports the source id binds the fork's own id as a fork of it", async () => {
 	const store = new Map<string, unknown>();
 	const running = host({ store, version: FORKS });
 	await running.start();
 	await running.todo({ op: "init", items: ["Shared by the branch"] });
 	const origin = running.state.session;
-	await running.fire("classic.SessionStart", { source: "fork" });
-	running.state.session = crypto.randomUUID();
+	await branch(running);
 	expect((await running.todo({ op: "view" })).result).toContain("Shared by the branch");
 	expect(entriesOf(store, running.state.session).length).toBeGreaterThan(0);
 	expect(store.has(`session/${origin}`)).toBe(true);
-	// A later /clear is no fork: the pending hint was used up.
-	running.state.session = crypto.randomUUID();
+	// A later /clear is no fork.
+	await clear(running);
 	expect((await running.todo({ op: "view" })).result).not.toContain("Shared by the branch");
+});
+
+test("a /clear after a /branch that no hook has shown yet gets no plan from the source", async () => {
+	const running = host({ version: FORKS });
+	await running.start();
+	await running.todo({ op: "init", items: ["Plan of the source"] });
+	await running.fire("classic.SessionStart", { source: "fork", session_id: crypto.randomUUID() });
+	await clear(running);
+	expect(await viewOf(running)).not.toContain("Plan of the source");
+});
+
+test("a /branch after a /resume of another session branches from that session, which keeps its own plan", async () => {
+	const store = new Map<string, unknown>();
+	const running = host({ store, version: FORKS });
+	await running.start();
+	await running.todo({ op: "init", items: ["Plan of S"] });
+	const s = running.state.session;
+	await resume(running);
+	const x = running.state.session;
+	await branch(running);
+	// X has no saved record of its own, yet it is bound as itself, not as a fork of S.
+	expect(await viewOf(running)).not.toContain("Plan of S");
+	expect(entriesOf(store, x).length).toBe(0);
+	expect(store.has(`session/${s}`)).toBe(true);
+});
+
+test("a /branch after a /resume of a session with a plan gives the fork that session's plan", async () => {
+	const store = new Map<string, unknown>();
+	const first = host({ store, version: FORKS });
+	await first.start();
+	await first.todo({ op: "init", items: ["Plan of X"] });
+	const x = first.state.session;
+	const running = host({ store, version: FORKS });
+	await running.start();
+	await running.todo({ op: "init", items: ["Plan of S"] });
+	await resume(running, x);
+	await branch(running);
+	const view = await viewOf(running);
+	expect(view).toContain("Plan of X");
+	expect(view).not.toContain("Plan of S");
+});
+
+test("two /branches in a row each start from the session they were made in", async () => {
+	const running = host({ version: FORKS });
+	await running.start();
+	await running.todo({ op: "init", items: ["Shared twice"] });
+	await running.fire("classic.SessionStart", { source: "fork", session_id: crypto.randomUUID() });
+	await branch(running);
+	expect(await viewOf(running)).toContain("Shared twice");
+});
+
+test("a fork hint no hook used does not give a later /clear the plan: a --fork-session process whose classic hook arrives after its first bind", async () => {
+	const source = await sourceWithPlan("Plan of the source");
+	const fork = processOver(source);
+	await fork.start();
+	await fork.fire("classic.SessionStart", { source: "fork", session_id: fork.state.session });
+	await clear(fork);
+	expect(await viewOf(fork)).not.toContain("Plan of the source");
 });
 
 // `claude --resume <source> --fork-session`: a new process under a new id, over the values the source's transcript kept. Claude Code's
@@ -481,7 +556,7 @@ test("a --fork-session process binds as a fork of the session its transcript nam
 	const source = await sourceWithPlan("Shared by the new process");
 	const parent = await parentOf(source.state.session);
 	const fork = processOver(source);
-	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.fire("classic.SessionStart", { source: "fork", session_id: fork.state.session });
 	await fork.start();
 	expect(await viewOf(fork)).toContain("Shared by the new process");
 	expect(fork.state.session).not.toBe(source.state.session);
@@ -538,10 +613,10 @@ test("below Claude Code 2.1.333, or when the version cannot be read, nothing is 
 	expect(old.writes.filter(w => w.lasts !== undefined)).toEqual([]);
 });
 
-test("the classic fork hook of a new process waits for the hook that binds it; /branch in a running process still binds at the hook", async () => {
+test("the classic fork hook of a new process waits for the hook that binds it", async () => {
 	const source = await sourceWithPlan("Shared after the defer");
 	const fork = processOver(source);
-	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.fire("classic.SessionStart", { source: "fork", session_id: fork.state.session });
 	expect(runtime()?.latest).toBeUndefined();
 	await fork.start();
 	expect(runtime()?.latest?.held.id).toBe(fork.state.session);
@@ -551,10 +626,9 @@ test("the classic fork hook of a new process waits for the hook that binds it; /
 	const running = host({ version: FORKS });
 	await running.start();
 	await running.todo({ op: "init", items: ["Branched in place"] });
-	running.state.session = crypto.randomUUID();
-	await running.fire("classic.SessionStart", { source: "fork" });
-	expect(runtime()?.latest?.held.id).toBe(running.state.session);
+	await branch(running);
 	expect(await viewOf(running)).toContain("Branched in place");
+	expect(runtime()?.latest?.held.id).toBe(running.state.session);
 });
 
 test("a fork binds from the value at whichever hook runs first, and under the managed-settings guard (no classic hook)", async () => {
@@ -574,7 +648,7 @@ test("a fork of a session whose automatic parent is closed leaves it closed and 
 	await source.todo({ op: "done", task: "Finished before the fork", message: MESSAGE, evidence: EVIDENCE });
 	await text(["close", `${PROJECT}#${parent.short_id}`, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0]]);
 	const fork = processOver(source);
-	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.fire("classic.SessionStart", { source: "fork", session_id: fork.state.session });
 	await fork.start();
 	await fork.todo({ op: "init", items: ["Next plan of the fork"] });
 	const own = await parentOf(fork.state.session);
@@ -589,7 +663,7 @@ test("a --fork-session process on a closed automatic parent is a full new start:
 	await source.todo({ op: "done", task: "Finished before the claim", message: MESSAGE, evidence: EVIDENCE });
 	await text(["close", `${PROJECT}#${parent.short_id}`, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0]]);
 	const fork = processOver(source);
-	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.fire("classic.SessionStart", { source: "fork", session_id: fork.state.session });
 	await fork.start();
 	const ref = await issue("Claimed by the fork");
 	const command = `true; kata claim ${ref}`;
@@ -619,7 +693,7 @@ test("with Kata down at a fork's start the fork binds locally, still writes its 
 			throw new Error("Kata went away");
 		}
 	});
-	await down.fire("classic.SessionStart", { source: "fork" });
+	await down.fire("classic.SessionStart", { source: "fork", session_id: down.state.session });
 	await down.start();
 	expect(originWrites(down)).toEqual([{ key: "origin", value: down.state.session, lasts: "transcript" }]);
 });
@@ -630,7 +704,7 @@ test("a fork of a session on an explicit parent binds that parent as for any for
 	await source.start();
 	expect((await source.todo({ op: "init", items: ["Under the explicit parent"], ref })).isError).toBeUndefined();
 	const fork = processOver(source);
-	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.fire("classic.SessionStart", { source: "fork", session_id: fork.state.session });
 	await fork.start();
 	expect(await viewOf(fork)).toContain("Under the explicit parent");
 	expect(await parentOf(fork.state.session)).toBeUndefined();
@@ -649,7 +723,7 @@ test("a fork does not inherit its source's unfinished delegates or pending close
 	const owed = (id: string) => snapshotOf(source.store, id);
 	expect(owed(source.state.session).delegates?.length).toBeGreaterThan(0);
 	const fork = processOver(source);
-	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.fire("classic.SessionStart", { source: "fork", session_id: fork.state.session });
 	await fork.start();
 	await fork.todo({ op: "view" });
 	await fork.end("clear");
@@ -693,7 +767,7 @@ test("a fork's start sweeps the parked PRs it shares, once, on the background ru
 	expect((await source.todo({ op: "block", task: "Parked in the source", reason: "review", evidence: [`pr:${PR}`] })).isError).toBeUndefined();
 	const gh = fakeGh({ [PR]: "MERGED" });
 	const fork = processOver(source, { before: gh.before });
-	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.fire("classic.SessionStart", { source: "fork", session_id: fork.state.session });
 	await fork.start();
 	await eventually(async () => (await show((await childNamed(source, "Parked in the source")).short_id)).issue.status, "closed");
 	expect(gh.asked).toEqual([PR]);
@@ -1550,8 +1624,7 @@ test("a /branch fork of the running process keeps the record of the shell's runs
 	await h.todo({ op: "init", items: ["Task A"] });
 	await h.todo({ op: "start", task: "Task A" });
 	await ran(h, "bun test");
-	h.state.session = crypto.randomUUID();
-	await h.fire("classic.SessionStart", { source: "fork" });
+	await branch(h);
 	const refused = await bareDone(h, "Task A");
 	expect(refused.isError).toBe(true);
 	expect(refused.result).toContain(`${SEEN}test:bun test (exit 0)`);
@@ -1609,8 +1682,7 @@ test("a /clear and a /branch fork are new sessions: each is labelled under its o
 	await h.todo({ op: "init", items: ["Before the clear"] });
 	const [first, parent] = [h.state.session, await parentOf(h.state.session)];
 	await eventually(async () => av.labels, [`${first} kata=${parent.qualified_id}`]);
-	h.state.session = crypto.randomUUID();
-	await h.fire("classic.SessionStart", { source: "fork" });
+	await branch(h);
 	await h.todo({ op: "view" });
 	const fork = h.state.session;
 	await eventually(async () => av.labels, [`${first} kata=${parent.qualified_id}`, `${fork} kata=${parent.qualified_id}`]);

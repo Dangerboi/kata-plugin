@@ -57,7 +57,7 @@ declare module "claude-code" {
 	// One entry per event the plugin hooks, or a test answers: [what `e` is, what the hook answers].
 	export interface EventTable {
 		"session.start": [{ cwd: string; surface: string; isInteractive: boolean }, { cwd: string }];
-		"classic.SessionStart": [{ source: "startup" | "resume" | "clear" | "fork" | "compact" }, Record<string, unknown>];
+		"classic.SessionStart": [{ source: "startup" | "resume" | "clear" | "fork" | "compact"; session_id: string }, Record<string, unknown>];
 		"session.end": [{ reason: "clear" | "resume" | "logout" | "prompt_input_exit" | "other" }, Record<string, unknown>];
 		"session.compact": [Record<string, unknown>, Record<string, unknown>];
 		"session.id": [Record<string, never>, { value: string }];
