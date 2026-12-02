@@ -36,20 +36,14 @@ const SCHEMA: Schema = {
 	required: ["todos"],
 };
 
-const DESCRIPTION = `${RULES.summary} Send the WHOLE list on every call: todos [{content, status}] with status pending, in_progress, completed or cancelled. Items are identified by exact content: keep the wording of an item stable between calls. Create the list before work for 3+ steps or several user requests, one item per request; mark an item in_progress when you start it and completed right after it is verified. Nothing starts on its own, and several items may be in progress.
-Every call is compared with the Kata plan. A call that disagrees with it is refused and changes nothing; the error carries the current list: send it again with your changes on top. The exception is an item you send in_progress whose ticket one of your delegates holds: it stays pending and the result says so. Once the delegate lets go, the item starts only when you send it pending in one call and in_progress in a later one; resending it in_progress does not start it, so the hand-back's flag stays for you to review.
-- completed needs \`message\` (${PROOF_MIN}+ characters: what changed and how it was verified) and \`evidence\` (an array: ${RULES.evidence}). Unverified work: do not complete it; pause it instead. ${OPEN_PR_HOLD}
-- cancelled needs \`reason\`. A new item cannot be cancelled: leave it out.
-- To pause an item (waiting on the user, an agent or a service), keep it in_progress and set \`blocker\` to the reason; remove the blocker to resume. A started item cannot go back to pending.
-- An open item missing from your list is refused: keep it, or cancel it with a reason. Items added to the plan outside this session (by the user or a teammate) are requested work: send them back unchanged.
-- An item Kata has closed (a delegate closed its own issue, or the user did) stays completed or cancelled: resend it with that status and no message, evidence or reason.
-- ${RULES.ticketItem}. It creates no issue: starting it claims the ticket, completing it comments on it, and the last completed item of a ticket closes it with that item's evidence. ${RULES.ticketError}
-- Every other item becomes a child issue of one parent issue. On the first call pass \`ref\` with the Kata issue this plan serves (${RULES.search}); without it the session gets its own parent issue.
-- ${RULES.heldClaims("the first call's `ref` or KATA_REF", WORDING)}
-- The tool does the Kata bookkeeping for its items (claims, attention, closes). ${RULES.bookkeeping("an item")}
-- ${RULES.delegate} A \`subagent\` call is bound to an item ${RULES.named("prompt", "content")} A prompt that names neither ${RULES.untracked}, and you complete the item yourself. A bound delegate closes ${RULES.ownClose("prompt")}; the item then shows completed. ${RULES.leaveOpen("delegate", "the prompt")}
-- An item another session started stays that session's until it ends: a call that changes it is refused. ${RULES.takeover("send the list again")}
-- Contents are kept as written (spaces and newlines included); send them back exactly as the list shows them. When the plan has the same content twice (in two phases), the list shows it once and a change to it applies to every open copy. The exception is copies that name the same ticket: todowrite cannot change them, so ask the user to remove the duplicate item. If the copies were closed both ways (some completed, some cancelled), the item may be sent as either.`;
+const DESCRIPTION = `${RULES.summary} Send the WHOLE list on every call: todos [{content, status}] with status pending, in_progress, completed or cancelled. An item is identified by its exact content: keep it as the list shows it, and send back the items you did not write.
+Create the list before work with 3+ steps or several requests, one item per request, and ${RULES.parent("on the first call pass `ref` for")} Every call is compared with the Kata plan: one that disagrees with it is refused and changes nothing.
+- completed closes the item's issue. It needs \`evidence\` (an array: ${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("keep the item in_progress and set `blocker` to the reason; remove it to resume")}
+- cancelled closes the issue as wontfix (a ticket item: only a comment) and needs \`reason\`.
+- ${RULES.contract("an item")}
+- ${RULES.ticketItem("completed")}
+- ${RULES.delegate({ list: "list", where: "the \`subagent\` prompt", title: "content", agent: "delegate" })}
+${RULES.refusal} It carries the current list.`;
 
 function check(schema: Schema, value: unknown, where: string): void {
 	if (schema.enum) {
@@ -92,6 +86,17 @@ function coreOp(op: ListOp, init: { ref?: string } | undefined, takeover: boolea
 // The items a start was skipped for because a delegate held their ticket, by planner: a resent in_progress does not start them (and clear the hand-back's flag) until the list sends them pending.
 const unstartedOf = new Map<string, Set<string>>();
 
+// The earlier results' lines go before the last result's own trailing `Kata:` lines, as the core orders them within one result.
+function withEarlier(text: string, earlier: string[]): string {
+	const extra = earlier.filter(line => !text.includes(line));
+	if (!extra.length) return text;
+	const lines = text.split("\n");
+	let at = lines.length;
+	while (at > 0 && lines[at - 1].startsWith("Kata: ")) at--;
+	lines.splice(at, 0, ...extra);
+	return lines.join("\n");
+}
+
 async function write(seam: Seam, planner: Planner, input: unknown) {
 	const { todos, ref, takeover } = parseInput(input);
 	return planner.batch(async job => {
@@ -104,6 +109,8 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 
 		let init = hasPlan ? undefined : { ref };
 		const stayed: string[] = [];
+		// The Kata lines of the results before the last one, which is the only one whose text this call returns.
+		const told: string[] = [];
 		const unstarted = unstartedOf.get(planner.id) ?? new Set<string>();
 		unstartedOf.set(planner.id, unstarted);
 		for (const item of todos) if (item.status !== "in_progress") unstarted.delete(item.content);
@@ -113,15 +120,18 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 			if (op.op === "start" && unstarted.has(op.task)) { stayed.push(`"${op.task}" stays pending: its ticket was held by your delegate, and the hand-back is for you to review. Send the item pending, then in_progress, to start it.`); continue; }
 			const [name, params] = coreOp(op, init, takeover);
 			init = undefined;
+			// A call of several core ops shows only the last result, so the Kata lines of the earlier ones are carried along.
+			told.push(...result.text.split("\n").filter(line => line.startsWith("Kata: ")));
 			result = await planner.todo(name, params, job);
 			if (op.op === "append" && !result.isError) for (const item of op.items) accepted.add(item);
 			if (result.isError) {
 				await seam.storage.accept(planner.id, [...accepted]);
-				throw new Error(`${result.kata.notice || result.text}\nEarlier changes of this call may have been applied. ${planTail(planOf(result))}`);
+				const first = result.kata.notice || result.text;
+				throw new Error([first, ...[...told, ...stayed].filter(line => !first.includes(line)), `Earlier changes of this call may have been applied. ${planTail(planOf(result))}`].join("\n"));
 			}
 		}
 		await seam.storage.accept(planner.id, todos.map(item => item.content));
-		return { content: [result.text, ...stayed].join("\n"), metadata: { todos: listOf(planOf(result)), ...(result.kata.parent ? { parent: result.kata.parent } : {}) } };
+		return { content: [withEarlier(result.text, told), ...stayed].join("\n"), metadata: { todos: listOf(planOf(result)), ...(result.kata.parent ? { parent: result.kata.parent } : {}) } };
 	});
 }
 
