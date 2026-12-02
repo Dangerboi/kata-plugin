@@ -88,6 +88,8 @@ test("/kata status says to set KATA_TEAMMATE when the inbox address names one th
 	const address = { inbox: { address: "fleet/lead", delivery: "per prompt" } } as const;
 	expect(inbox(view({ ...address, teammate: "" }))).toBe("fleet/lead · per prompt · set KATA_TEAMMATE=lead to receive replies to your comments");
 	expect(inbox(view({ ...address, teammate: "lead" }))).toBe("fleet/lead · per prompt");
+	expect(inbox(view({ ...address, teammate: " lead " }))).toBe("fleet/lead · per prompt");
+	expect(inbox(view({ inbox: { address: "fleet/ lead ", delivery: "per prompt" }, teammate: "lead" }))).toBe("fleet/ lead  · per prompt");
 	expect(inbox(view({ ...address, teammate: "other" }))).toBe("fleet/lead · per prompt · KATA_TEAMMATE=other differs from lead; set KATA_TEAMMATE=lead to receive replies to your comments");
 	expect(inbox(view({ inbox: { address: "fleet/lead", delivery: "kata" }, teammate: "" }))).toContain("kata supplies it · set KATA_TEAMMATE=lead");
 	expect(inbox(view({ inbox: { address: "fleet", delivery: "per prompt" }, teammate: "" }))).toBe("fleet · per prompt");

@@ -56,6 +56,8 @@ export const LIMITS = {
 	agentHookMs: 3000,
 	// The per-turn inbox read's default interval (KATA_INBOX_POLL_SECONDS overrides it).
 	inboxPollMs: 15_000,
+	// How many told lead-notice keys a session snapshot keeps; the oldest is dropped first.
+	toldNoticeKeys: 200,
 	// How many reply notices of one inbox read get their target looked up (one `kata show` each, once per notice); the rest keep the plain text.
 	replyLookups: 8,
 	// How many replies to a delegate's comments one read of the event stream looks up (one `kata show` each, once per comment); the rest wait for the next read.

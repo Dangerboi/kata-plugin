@@ -328,6 +328,9 @@ for (const [text, names] of [
   ["Verify c:52q392 and xvfk:0abc123", true],
   ["Open C:\\Users\\x and c:/tmp/a", false], ["c:12345 and abcd:xyz", false], ["see https://h/a:52q392ab", false],
   ["see https://h/path/xvfk:52q392", false], ["xvfk:52q392ABC", false], ["", false],
+  // Evidence forms and status words are not handles: their parts fall outside Kata's id alphabet (no i, l, o or u), or the form is the evidence's own.
+  ["--evidence commit:abc1234", false], ["--evidence test:vitest", false], ["test:123456 passed", false], ["docbank:123456", false], ["status:blocked", false], ["mode:release", false], ["pr:1234567", false],
+  ["no-change-audit:nothingchanged", false], ["reviewed-paths:srcmodels", false],
 ] as const) test(`namesHandle(${JSON.stringify(text)}) is ${names}`, () => expect(namesHandle(text)).toBe(names));
 
 const briefOf = async (a: ReturnType<typeof lead>, name: string, text: string, extra = {}) => {
@@ -356,7 +359,7 @@ test("the sentence names the CLI form and stacks with the leave-open phrase", as
   const brief = await briefOf(a, "yt", 'Complete "Check the yt widget": refute xvfk:52q392. Leave the Kata issue open.');
   expect(brief).toContain(HANDLE_REPLY);
   expect(brief).toContain('or your task says "leave the Kata issue open"');
-  expect(savedDelegates(a.entries)?.[0]).toMatchObject({ id: "yt", leaveOpen: true, names: true });
+  expect(savedDelegates(a.entries)?.[0]).toMatchObject({ id: "yt", leaveOpen: true, citesHandle: true });
 });
 
 test("the flag survives a resumed lead, a follow-up naming no handle and a wake with empty text; a later handle sets it", async () => {

@@ -43,8 +43,8 @@ const noInbox = (none: "unset" | "personal" | undefined) =>
 	none === "personal" ? "KATA_INBOX_USER names a personal inbox; set it to <user>/<name>" : "KATA_INBOX_USER is unset";
 /** The inbox line's note when the address is `<actor>/<name>` and the teammate setting is not `<name>`: Kata sends replies to a comment's `actor/teammate`. */
 function teammateHint(address: string | undefined, teammate: string): string {
-	const name = address?.includes("/") ? address.slice(address.indexOf("/") + 1) : "";
-	if (!name || teammate === name) return "";
+	const name = address?.includes("/") ? address.slice(address.indexOf("/") + 1).trim() : "";
+	if (!name || teammate.trim() === name) return "";
 	return teammate ? ` · KATA_TEAMMATE=${teammate} differs from ${name}; set KATA_TEAMMATE=${name} to receive replies to your comments`
 		: ` · set KATA_TEAMMATE=${name} to receive replies to your comments`;
 }
