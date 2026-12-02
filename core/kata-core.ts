@@ -2155,6 +2155,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// A delegate is told only that the issue it planned under, its own assignment, stays open: it owns that one, and the lead's parent is not its to judge.
 		const delegate = !main(ctx);
 		if (delegate && (!session.assignedRef || session.plan.parent !== session.assignedRef)) return undefined;
+		// A delegate its lead told to leave the issue open is not to close it: it is told nothing of closing it.
+		if (delegate && delegates.assignment(ctx)?.leaveOpen) return undefined;
 		if (open) session.namedParentTold = false;
 		const parent = session.plan.parent;
 		if (!parent || session.plan.auto || session.plan.local || session.plan.error) return undefined;

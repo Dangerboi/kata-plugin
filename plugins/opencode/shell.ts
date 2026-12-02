@@ -106,11 +106,13 @@ const SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
 
 // `executable` and `vars` (names without `$`) are the spellings of Kata besides a path ending in `kata`, which `basename` tells.
 export function kataShell({ basename, executable, vars }: { basename: (path: string) => string; executable: string; vars: readonly string[] }) {
+	const isKata = (word: string) => (word.endsWith("kata") && basename(word) === "kata") || word === executable || vars.some(name => word === `$${name}` || word === `\${${name}}`);
+
 	function commands(command: string, callFolder?: string): Invocation[] {
 		const found: Invocation[] = [];
 		for (const { words: segment, context, proven, dir } of provenSegments(command, callFolder)) {
 			const word = segment[context.index];
-			if (word && ((word.value.endsWith("kata") && basename(word.value) === "kata") || word.value === executable || vars.some(name => word.value === `$${name}` || word.value === `\${${name}}`))) found.push({ executable: word, words: segment.slice(context.index + 1), assignments: context.assignments, directories: context.directories, inject: context.inject, proven, dir });
+			if (word && isKata(word.value)) found.push({ executable: word, words: segment.slice(context.index + 1), assignments: context.assignments, directories: context.directories, inject: context.inject, proven, dir });
 		}
 		return found;
 	}
@@ -131,6 +133,23 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 			};
 		});
 		return { calls, lone: loneCommand(command) };
+	}
+
+	// The variable a command runs as its command word (`$K`, `"$K"`, `${K}`) after the command itself set it to a Kata command
+	// (`K="kata ..."`, also behind `export`, `declare` and the like, or on an earlier line). A host's allow rule for `kata *` does not match it.
+	function variableCommand(command: string): string | undefined {
+		const set = new Map<string, boolean>();
+		for (const { words } of commandSegments(command)) {
+			const context = commandContext(words);
+			const setter = SETTERS.has(words[0]?.value);
+			if (context && !setter) {
+				const name = /^\$(?:(\w+)|\{(\w+)\})$/.exec(words[context.index].value);
+				if (name && set.get(name[1] ?? name[2])) return name[1] ?? name[2];
+				continue;
+			}
+			for (const { value } of words) if (ASSIGNMENT.test(value)) set.set(assignedName(value), isKata(value.slice(value.indexOf("=") + 1).trimStart().split(/\s/, 1)[0]));
+		}
+		return undefined;
 	}
 
 	function builtinVerb(words: ShellWord[], index: number): McpVerb | undefined {
@@ -269,7 +288,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	}
 
 	return {
-		commands, call, folders, withTranscript, mcpCommands, mcpDelegate,
+		commands, variableCommand, call, folders, withTranscript, mcpCommands, mcpDelegate,
 		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}, where?: Where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where)),
 		// Each bare `kata` word that runs Kata, as the configured executable.
 		useExecutable: (command: string) => executable === "kata" ? command : splice(command, commands(command).filter(invocation => invocation.executable.value === "kata").map(invocation => ({ start: invocation.executable.start, end: invocation.executable.end, value: quote(executable) }))),
