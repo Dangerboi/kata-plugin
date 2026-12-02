@@ -39,6 +39,16 @@ test("a delegate whose archive id arrives after its first tool use is labelled o
   await eventually(async () => labelsNow().filter(l => l.includes(ref)), [`omp:tau-header kata=${ref}`]);
 });
 
+test("a live delegate whose archive id changes is labelled under the new id", async () => {
+  const a = lead(); const parent = await a.plan(["Build the omega widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the omega widget");
+  await a.delegates.apply(a.started("omega", "Build the omega widget", { archiveId: "omp:omega-one" }), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "omega" }, NO_JOB);
+  await eventually(async () => labelsNow().filter(l => l.includes(ref)), [`omp:omega-one kata=${ref}`]);
+  await a.delegates.apply(a.started("omega", "Build the omega widget", { archiveId: "omp:omega-two" }), NO_JOB);
+  await eventually(async () => labelsNow().filter(l => l.includes(ref)), [`omp:omega-one kata=${ref}`, `omp:omega-two kata=${ref}`]);
+});
+
 test("a delegate that ran no tool, and one that holds no issue, are never labelled", async () => {
   const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
   await a.delegates.apply(a.started("upsilon", "Build the upsilon widget", { archiveId: "omp:upsilon-header" }), NO_JOB);

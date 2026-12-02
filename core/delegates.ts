@@ -977,7 +977,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (told !== r.leaveOpen) { r.leaveOpen = told; save(job, r); }
 		if (!r.citesHandle && (namesHandle(event.text) || namesHandle(event.context))) { r.citesHandle = true; save(job, r); }
 		if (undecided(r)) await assign(job, r);
-		else await writeArchive(job, r);
+		else { await writeArchive(job, r); labelSession(r); }
 	}
 
 	// A record's queued work, dropped once done: each record's assignment (its start or a retry), so its next use waits for that
@@ -995,7 +995,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (known && (!FINAL.has(known.state) || resumable(known))) {
 			// At once, so the delegate is found by its session before the queued wake runs.
 			if (known.sessionId !== event.sessionId) { known.sessionId = event.sessionId; save(job, known); }
-			if (event.archiveId && known.archiveId !== event.archiveId) { known.archiveId = event.archiveId; save(job, known); }
+			if (event.archiveId && known.archiveId !== event.archiveId) { known.archiveId = event.archiveId; save(job, known); labelSession(known); }
 			return track(waking, event.id, env.serial(queued => wake(queued, event), job).catch(env.debug));
 		}
 		const r = fresh(event);
