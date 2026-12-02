@@ -208,7 +208,10 @@ export function textOf(content: unknown): string {
 	if (Array.isArray(content)) return content.filter(b => b?.type === "text" && typeof b.text === "string").map(b => b.text).join("\n");
 	if (!content || typeof content !== "object") return "";
 	const value = content as Record<string, unknown>;
-	if ("content" in value) return textOf(value.content);
+	if ("content" in value) {
+		const text = textOf(value.content);
+		if (text) return text;
+	}
 	if ("structuredContent" in value) return textOf(value.structuredContent);
 	if ("text" in value) return textOf(value.text);
 	if (["issue", "issues", "qualified_id", "short_id", "links", "children", "body"].some(key => key in value)) {

@@ -31,7 +31,11 @@ export function install(seam: Seam): void {
 		const meta = result?.metadata;
 		const stopped = !!meta && (meta.signal != null || !!meta.killed || !!meta.timeout);
 		const failed = stopped || (typeof exitCode === "number" && exitCode !== 0);
-		await role.lead.core.tools.result(role.lead.contextOf(event.sessionID), { toolName: event.tool, input: event.input, content: typeof event.result === "string" ? event.result : event.result?.content ?? event.result?.structuredContent ?? event.result, isError: failed });
+		const payload = event.result;
+		const content = typeof payload === "string" ? payload
+			: Array.isArray(payload?.content) && payload.content.length === 0 && payload?.structuredContent !== undefined ? payload.structuredContent
+			: payload?.content ?? payload?.structuredContent ?? payload;
+		await role.lead.core.tools.result(role.lead.contextOf(event.sessionID), { toolName: event.tool, input: event.input, content, isError: failed });
 	});
 
 	seam.before(async event => {
