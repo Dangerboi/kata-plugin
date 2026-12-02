@@ -44,7 +44,9 @@ test("isVerdict: confirm, refute and supersede always count; a plain reply only 
 	expect(isVerdict({ kind: "reply", teammate: "verifier", body: "x" }, target, LEAD)).toBe(true);
 	expect(isVerdict({ kind: "reply", teammate: "builder", body: "x" }, target, LEAD)).toBe(false);
 	expect(isVerdict({ kind: "reply", teammate: LEAD, body: "x" }, target, LEAD)).toBe(false);
-	expect(isVerdict({ kind: "reply", teammate: "", body: "x" }, target, LEAD)).toBe(false);
+	expect(isVerdict({ kind: "reply", teammate: "", body: "x" }, target, LEAD)).toBe(true);
+	expect(isVerdict({ kind: "reply", teammate: "", body: "x" }, target, "")).toBe(false);
+	expect(isVerdict({ kind: "reply", teammate: "", body: "Subagent Builder exited without closing its Kata issue. Review the work and supply evidence before closing." }, target, LEAD)).toBe(false);
 	expect(isVerdict({ kind: "supersede", teammate: "builder", body: "Report from subagent builder:\n\nx" }, target, LEAD)).toBe(false);
 });
 

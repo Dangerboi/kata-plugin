@@ -17,7 +17,7 @@ const handleOf = (ref: string, comment: { uid: string }) => `${ref.split("#")[1]
 async function answer(kind: "refute" | "confirm" | "supersede" | "reply", target: string, teammate: string, o: { keepOpen?: boolean; author?: string; body?: string } = {}) {
 	const verifier = qref({ short_id: await issue(`Verify ${kind} ${Math.random()}`) });
 	const flag = kind === "reply" ? "--reply" : `--${kind}`;
-	const reply = (await kata(["comment", verifier, flag, target, "-m", o.body ?? "x".repeat(60), "--teammate", teammate, "--json"], undefined, o.author ? { KATA_AUTHOR: o.author } : undefined)).comment;
+	const reply = (await kata(["comment", verifier, flag, target, "-m", o.body ?? "x".repeat(60), ...(teammate ? ["--teammate", teammate] : []), "--json"], undefined, o.author ? { KATA_AUTHOR: o.author } : undefined)).comment;
 	if (!o.keepOpen) await kata(["close", verifier, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
 	return { verifier, reply };
 }
@@ -67,6 +67,15 @@ test("a plain reply counts only from a third party; the delegate answering itsel
 	const shown = text(await step(a, "Lead step"));
 	expect(shown).toContain("replied to builder-three's comment");
 	expect(shown).toContain("I read it and disagree");
+});
+
+test("a plain reply with no teammate, a user's own from a shell, is delivered", async () => {
+	const { a, handle } = await started("builder-five", "Build the shell widget");
+	await answer("reply", handle, "", { keepOpen: true, body: "typed by hand" });
+	fault.skew = LIMITS.inboxPollMs * 2;
+	const shown = text(await step(a, "Lead step"));
+	expect(shown).toContain("replied to builder-five's comment");
+	expect(shown).toContain("typed by hand");
 });
 
 test("a reply text carrying markup is escaped", async () => {

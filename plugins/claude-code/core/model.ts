@@ -84,6 +84,9 @@ export const ownWriteLanded = (after: KataIssue, owner: string, read: KataIssue)
 type KataComment = { body: string; teammate?: string; uid?: string; handle?: string };
 // What a delegate's report comment starts with, whether on its own issue or, for an untracked run, on the plan parent.
 export const REPORT_HEADING = "Report from subagent";
+// The plugin's note that a delegate exited without closing its issue; it carries no teammate, so the body is how it is told from a user's own reply.
+export const exitNoteBody = (name: string, outcome: string) => `Subagent ${name} ${outcome} without closing its Kata issue. Review the work and supply evidence before closing.`;
+export const isExitNote = (body: string) => /^Subagent .+ without closing its Kata issue\. Review the work/.test(body);
 export type KataShow = { issue: KataIssue; labels?: { label: string }[]; children?: KataIssue[]; comments?: KataComment[]; comments_truncated?: boolean };
 
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
