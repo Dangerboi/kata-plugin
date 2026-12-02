@@ -8,7 +8,7 @@ import { assertIsolated } from './isolation';
 assertIsolated();
 function setup(isMain: (ctx: any) => boolean = () => true, home?: string) {
  const cwd = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, 'learn-'));
- writeFileSync(path.join(cwd, '.kata.toml'), 'version = 1\n[project]\nname = "demo"\n');
+ writeFileSync(path.join(cwd, '.kata.toml'), 'version = 1\n[project]\nname = "omptest"\n');
  const kataCalls: { args: string[]; cwd: string }[] = [];
  const core = createKataCore({ platform: home ? { ...nodePlatform, home } : nodePlatform, isMain, appendEntry() {}, delegateStore: memoryDelegateStore(), exec: async (_file, args, opts) => { kataCalls.push({ args, cwd: opts.cwd }); return { code: 1, stdout: '', stderr: 'offline' }; } }, { namespace: 'test', executable: 'kata', executableVars: [] });
  const ctx = { cwd };
@@ -28,14 +28,14 @@ test('symlinked plan workspace supplies project to a canonical invocation', asyn
  const actual = path.join(root, 'actual'), link = path.join(root, 'link'); mkdirSync(actual); symlinkSync(actual, link);
  const core = createKataCore({ platform: nodePlatform, appendEntry() {}, delegateStore: memoryDelegateStore(), exec: async (_file, args) => {
   if (args.includes('version')) return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, version: '1.0.0' }), stderr: '' };
-  if (args.includes('projects')) return { code: 0, stdout: JSON.stringify({ projects: [{ id: 1, name: 'demo' }] }), stderr: '' };
+  if (args.includes('projects')) return { code: 0, stdout: JSON.stringify({ projects: [{ id: 1, name: 'omptest' }] }), stderr: '' };
   return { code: 0, stdout: JSON.stringify({ issue: { short_id: 'q7x2', project_id: 1, status: 'open', metadata: {} }, children: [] }), stderr: '' };
  } }, { namespace: 'test', executable: 'kata', executableVars: [] });
- const ctx = { cwd: link, sessionManager: { getSessionId: () => 'symlink', getBranch: () => [{ type: 'custom', customType: 'io.kata.test.parent', data: { parent: 'demo#q7x2', workspace: link, sessionId: 'symlink', auto: false } }] } };
+ const ctx = { cwd: link, sessionManager: { getSessionId: () => 'symlink', getBranch: () => [{ type: 'custom', customType: 'io.kata.test.parent', data: { parent: 'omptest#q7x2', workspace: link, sessionId: 'symlink', auto: false } }] } };
  const started = await core.session.start(ctx, { wait: 10000 });
- expect(started?.parent).toBe('demo#q7x2');
+ expect(started?.parent).toBe('omptest#q7x2');
  await core.tools.result({ ...ctx, cwd: actual }, { toolName: 'bash', input: { command: 'kata next --agent' }, content: 'OK next z7x2' });
- expect(core.tools.refs(ctx).refs).toContain('demo#z7x2');
+ expect(core.tools.refs(ctx).refs).toContain('omptest#z7x2');
 });
 
 test('a claim and a commit in one command learn the ref before the commit is checked', async () => {
@@ -50,13 +50,13 @@ test('a Kata MCP show teaches its ref to the guard', async () => {
 
 test('a successful Kata MCP claim is observed as the session claim', async () => {
  const h = setup();
- await h.core.tools.result(h.ctx, { toolName: 'server.kata.claim', input: { ref: 'demo#q7x2' }, content: { issue: { qualified_id: 'demo#q7x2', short_id: 'q7x2' } } } as any);
- expect((await h.core.session.view(h.ctx)).refs).toContain('demo#q7x2');
+ await h.core.tools.result(h.ctx, { toolName: 'server.kata.claim', input: { ref: 'omptest#q7x2' }, content: { issue: { qualified_id: 'omptest#q7x2', short_id: 'q7x2' } } } as any);
+ expect((await h.core.session.view(h.ctx)).refs).toContain('omptest#q7x2');
 });
 
 test('a delegate MCP call does not teach the lead', async () => {
  const h = setup(ctx => ctx.agent?.kind !== 'sub');
- await h.core.tools.result({ ...h.ctx, agent: { kind: 'sub' } }, { toolName: 'server.kata.claim', input: { ref: 'demo#q7x2' }, content: { issue: { qualified_id: 'demo#q7x2' } } } as any);
+ await h.core.tools.result({ ...h.ctx, agent: { kind: 'sub' } }, { toolName: 'server.kata.claim', input: { ref: 'omptest#q7x2' }, content: { issue: { qualified_id: 'omptest#q7x2' } } } as any);
  expect(await h.commit('q7x2')).toBeUndefined();
 });
 
@@ -99,16 +99,16 @@ test('a claim after cd resolves the ticket where the command ran', async () => {
 
 test('a call whose folder a cd made unknown teaches no project and adopts no bare claim', async () => {
  const h = setup();
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd - && kata claim demo#c7x2' }, isError: false } as any);
+ await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd - && kata claim omptest#c7x2' }, isError: false } as any);
  await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd - && kata claim q7x2' }, isError: false } as any);
- await eventually(async () => (await h.core.session.view(h.ctx)).refs, ['demo#c7x2']);
+ await eventually(async () => (await h.core.session.view(h.ctx)).refs, ['omptest#c7x2']);
  const sub = path.join(h.cwd, 'sub'); mkdirSync(sub); writeFileSync(path.join(sub, '.kata.toml'), 'version = 1\n[project]\nname = "inner"\n');
  await h.call('cd sub && cd - && kata comment q7x2 -m done');
  expect(await h.commit('inner#r7x2')).toBeUndefined();
  await h.call('cd sub && kata comment q7x2 -m done');
  expect(await h.commit('inner#r7x2')).toContain('inner#r7x2');
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd sub; kata claim demo#d7x2' }, isError: false } as any);
- expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2', 'demo#d7x2']);
+ await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd sub; kata claim omptest#d7x2' }, isError: false } as any);
+ expect((await h.core.session.view(h.ctx)).refs).toEqual(['omptest#c7x2', 'omptest#d7x2']);
  expect(h.kataCalls.some(call => call.args.includes('q7x2'))).toBe(false);
 });
 
@@ -116,11 +116,11 @@ test('refs the session only looked at stay out of its status, and a claim stays 
  const h = setup();
  await h.call('kata show q7x2');
  await h.result('kata next --json', '{"issue":{"short_id":"z7x2"}}');
- expect(h.core.tools.refs(h.ctx).refs).toEqual(expect.arrayContaining(['demo#q7x2', 'demo#z7x2']));
+ expect(h.core.tools.refs(h.ctx).refs).toEqual(expect.arrayContaining(['omptest#q7x2', 'omptest#z7x2']));
  expect((await h.core.session.view(h.ctx)).refs).toEqual([]);
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'kata claim demo#c7x2' }, isError: false } as any);
- expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2']);
- expect(h.core.tools.refs(h.ctx).refs).toContain('demo#c7x2');
+ await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'kata claim omptest#c7x2' }, isError: false } as any);
+ expect((await h.core.session.view(h.ctx)).refs).toEqual(['omptest#c7x2']);
+ expect(h.core.tools.refs(h.ctx).refs).toContain('omptest#c7x2');
 });
 
 test('a lone next result teaches its ref', async () => {
@@ -140,7 +140,7 @@ test('agent output learns bare ids under the project of its command', async () =
  await h.result('kata next --agent --project other', 'OK next issue=b7x2');
  for (const id of ['a7x2', 'b7x2']) expect(await h.commit(id)).toContain(id);
  expect(h.core.tools.refs(h.ctx).refs).toContain('other#b7x2');
- expect(h.core.tools.refs(h.ctx).refs).not.toContain('demo#b7x2');
+ expect(h.core.tools.refs(h.ctx).refs).not.toContain('omptest#b7x2');
 });
 
 test('a search result teaches only its qualified id', async () => {
@@ -192,7 +192,7 @@ test('a nested git root stops the workspace file search', async () => {
  const nested = path.join(h.cwd, 'nested'); mkdirSync(nested); mkdirSync(path.join(nested, '.git'));
  const nestedGuard = (command: string) => h.core.tools.refGuard({ cwd: nested }, { tool: 'bash', input: { command } });
  await nestedGuard('kata comment b7x2');
- expect(await nestedGuard('git commit -m "demo#r7x2"')).toBeUndefined();
+ expect(await nestedGuard('git commit -m "omptest#r7x2"')).toBeUndefined();
 });
 
 test('a workspace file of a future version is not read', async () => {
@@ -203,8 +203,8 @@ test('a workspace file of a future version is not read', async () => {
 
 test('a qualified claim from a folder the text does not show stays in the status', async () => {
  const h = setup();
- await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd "$REPO" && kata claim demo#c7x2' }, isError: false } as any);
- expect((await h.core.session.view(h.ctx)).refs).toEqual(['demo#c7x2']);
+ await h.core.tools.result(h.ctx, { toolName: 'bash', input: { command: 'cd "$REPO" && kata claim omptest#c7x2' }, isError: false } as any);
+ expect((await h.core.session.view(h.ctx)).refs).toEqual(['omptest#c7x2']);
 });
 
 test('a write inside a .git directory is not repository content', async () => {

@@ -23,15 +23,15 @@ test("normalizes Kata MCP tool names and inputs into shell call facts", () => {
 	 expect(mcpKind("server-foo-kata.show")).toBeUndefined();
 	 expect(mcpKind("mcp__foo_kata__show")).toBeUndefined();
 	 expect(mcpKind("server.other.show")).toBeUndefined();
- expect(mcpCall("server.kata.claim", { ref: "demo#ab12", project: "demo", workspace: "/repo" }, "/cwd", true)).toEqual({
-  kind: "claim", refs: ["demo#ab12"], target: "demo#ab12", project: "demo", folder: ["/cwd", "/repo"], proven: true, as: false, closes: undefined,
+ expect(mcpCall("server.kata.claim", { ref: "omptest#ab12", project: "omptest", workspace: "/repo" }, "/cwd", true)).toEqual({
+  kind: "claim", refs: ["omptest#ab12"], target: "omptest#ab12", project: "omptest", folder: ["/cwd", "/repo"], proven: true, as: false, closes: undefined,
  });
 });
 
 test("pins delegate Kata MCP mutations to its teammate", () => {
  expect(mcpDelegateInput("server.kata.create", { title: "child", teammate: "lead" }, "child-1")).toEqual({ title: "child", teammate: "child-1" });
- expect(mcpDelegateInput("server.kata.comment", { ref: "demo#ab12", body: "done" }, "child-1")).toEqual({ ref: "demo#ab12", body: "done", teammate: "child-1" });
- expect(mcpDelegateInput("server.kata.show", { ref: "demo#ab12" }, "child-1")).toEqual({ ref: "demo#ab12" });
+ expect(mcpDelegateInput("server.kata.comment", { ref: "omptest#ab12", body: "done" }, "child-1")).toEqual({ ref: "omptest#ab12", body: "done", teammate: "child-1" });
+ expect(mcpDelegateInput("server.kata.show", { ref: "omptest#ab12" }, "child-1")).toEqual({ ref: "omptest#ab12" });
 	const alreadyPinned = { title: "child", teammate: "child-1" };
 	expect(mcpDelegateInput("server.kata.create", alreadyPinned, "child-1")).toBe(alreadyPinned);
 });
@@ -704,7 +704,7 @@ test("a substitution inside a double-quoted string is lexed like an unquoted one
   expect(args('read -r ref <<< "$(kata create t --json | jq -r .issue.short_id)"')).toEqual([["create", "t"]]);
   expect(execute(delegate('read -r r <<< "got: $(kata show x)"; echo "$r"'))).toEqual(["got: // --teammate tm-1 show x"]);
   expect(() => delegate('jq . <<< "$(kata show x --as boss)"')).toThrow("--as");
-  expect(commandSegments('git commit -F - <<< "fix $(date) demo#ab3d" && kata list').filter(s => !s.depth).map(s => s.bodies)).toEqual([["fix $(date) demo#ab3d"], []]);
+  expect(commandSegments('git commit -F - <<< "fix $(date) omptest#ab3d" && kata list').filter(s => !s.depth).map(s => s.bodies)).toEqual([["fix $(date) omptest#ab3d"], []]);
   // A Kata call inside a removed --teammate value goes with it, so the command stays valid.
   for (const command of ['kata close x --teammate "$(kata whoami)"', "kata close x --teammate $(kata whoami)"]) {
     expect(execute(delegate(command)), command).toEqual(["// --teammate tm-1 close x"]);
