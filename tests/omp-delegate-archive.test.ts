@@ -48,6 +48,34 @@ test("a delegate whose session header is not readable at its start has the key w
   expect((await task()).metadata["omp.session_id"]).toBe(app.sid);
 });
 
+test("a later session of the same lead plugin that reuses a delegate id has its archive id written", async () => {
+  const id = `reused-${unique()}`;
+  const first = `${scratch}/header-reuse-a-${unique()}.jsonl`, second = `${scratch}/header-reuse-b-${unique()}.jsonl`;
+  header(first, "delegate-header-reuse-a");
+  const app = ompHost({ cwd, sid: `archive-${unique()}`, snapshot: () => ({ running: [], recent: [] }), run: kataRun });
+  apps.push(app);
+  await app.event("session_start");
+  const spawn = async (title: string, file: string) => {
+    const parent = await app.init([title, "Lead step"]);
+    await app.emit("task:subagent:lifecycle", { id, agent: "task", status: "started", sessionFile: file, description: title });
+    await app.call({ op: "view" });
+    const child = ompHost({ cwd, sid: `sub-${unique()}`, sessionFile: file, agent: { kind: "sub", id, parentId: app.ctx.agent.id }, run: kataRun });
+    apps.push(child);
+    await child.event("tool_call", { toolName: "read", input: { path: "README.md" } });
+    return async () => (await show(parent)).children.find((c: any) => c.title === title);
+  };
+  const one = await spawn("Implement the first reuse widget", first);
+  await eventually(async () => (await one()).metadata["omp.delegate_session_id"], "omp:delegate-header-reuse-a");
+  // An event of the first session's delegate settles it: its archive id is known.
+  await app.emit("task:subagent:event", { id, event: { type: "tool_execution_start", toolName: "read", args: {} } });
+  await app.switchSession(`archive-${unique()}`);
+  const two = await spawn("Implement the second reuse widget", second);
+  expect((await two()).metadata["omp.delegate_session_id"]).toBeUndefined();
+  header(second, "delegate-header-reuse-b");
+  await app.emit("task:subagent:event", { id, event: { type: "tool_execution_start", toolName: "read", args: {} } });
+  await eventually(async () => (await two()).metadata["omp.delegate_session_id"], "omp:delegate-header-reuse-b");
+});
+
 test("an omp lead's session carries its plan parent and a delegate's session its issue, both as omp:<id>, the delegate's from its first tool use", async () => {
   const av = fakeAgentsview();
   process.env.KATA_AGENTSVIEW_LABELS = "on";

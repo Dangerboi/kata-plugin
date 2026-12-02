@@ -9,6 +9,7 @@ const { host } = v2Fixture();
 type Host = ReturnType<typeof host>;
 type Status = TodoPhase["tasks"][number]["status"];
 
+const READS = 3;
 const PLAN = "Current plan (refs in parentheses)";
 const prompt = (app: Host) => app.event("before_agent_start", { systemPrompt: ["base"] });
 const textOf = (result: { content: { text: string }[] }) => result.content.map(c => c.text).join("\n");
@@ -281,5 +282,20 @@ test("a drop's own mirror covers its list, so the result carries the plan though
   expect(dropped).toContain("Kata: closed");
   expect(dropped).toContain(PLAN);
   release(); await app.settled();
+  await app.event("session_shutdown");
+}, 30_000);
+
+test("a drop whose retry mirror succeeds carries the plan, though an earlier pass for the same list failed", async () => {
+  // The pass of the user's edit fails before any step ran (Kata refuses its three reads), so the task is still unmirrored
+  // when the result mirrors the same list itself, and that retry lands.
+  let reads = 0, refusing = false;
+  const app = host({ before: (args: string[]) => refusing && args[0] === "show" && reads++ < READS ? { code: 1, stdout: "", stderr: "refused by the test" } : undefined });
+  await app.event("session_start"); await app.contractReady;
+  await app.init(["Plan one", "Plan two"]);
+  refusing = true;
+  await outside(app, [["Plan one", "in_progress"], ["Plan two", "abandoned"]]);
+  const dropped = textOf(await app.call({ op: "drop", task: "Plan two" }));
+  expect(reads).toBeGreaterThan(READS);
+  expect(dropped).toContain(PLAN);
   await app.event("session_shutdown");
 }, 30_000);
