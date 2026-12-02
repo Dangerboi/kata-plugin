@@ -3140,11 +3140,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}, { ctx });
 	}
 
-	async function command(ctx: HostContext, args: string): Promise<string> {
+	// `changed`: the command ran a plan-changing subcommand and Kata took it; a view, a refusal and a failure change nothing the model must hear of.
+	async function command(ctx: HostContext, args: string): Promise<{ text: string; changed: boolean }> {
 		const match = /^(\S+)?(?:\s+([\s\S]*))?$/.exec(args.trim());
 		const sub = match?.[1] ?? "";
 		const arg = match?.[2]?.trim() || undefined;
-		if (sub === "ref" && options.native) return pinRef(ctx, arg);
+		if (sub === "ref" && options.native) return { text: await pinRef(ctx, arg), changed: false };
 		const user = setting("USER") || "user";
 		const supported: Record<"" | (typeof TODO_COMMANDS)[number], any> = {
 			"": { op: "view" },
@@ -3158,10 +3159,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// The user takes a task over from a session that crashed, and continues it here.
 			takeover: { op: "start", task: arg, takeover: true },
 		};
-		if (sub !== "" && !(TODO_COMMANDS as readonly string[]).includes(sub)) return `/todo ${sub} is not available with Kata. Use /todo [${TODO_COMMANDS.join("|")}], or kata tui.`;
+		if (sub !== "" && !(TODO_COMMANDS as readonly string[]).includes(sub)) return { text: `/todo ${sub} is not available with Kata. Use /todo [${TODO_COMMANDS.join("|")}], or kata tui.`, changed: false };
 		const params = supported[sub as keyof typeof supported];
 		const { text, notice, failed } = await todoCall(params, ctx, NO_JOB, { command: true });
-		return failed ? notice : text;
+		return { text: failed ? notice : text, changed: !failed && sub !== "" };
 	}
 
 	async function observeToolResult(event: ToolResult, ctx: HostContext) {
