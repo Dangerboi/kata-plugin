@@ -40,4 +40,11 @@ export function dirname(path: string): string {
 	return at < 0 ? "." : at === 0 ? "/" : trimmed.slice(0, at).replace(/\/+$/, "") || "/";
 }
 
-export const posixPath: PathOps = { resolve, join, basename, dirname };
+export function relative(from: string, to: string): string {
+	const a = resolve(from).split("/").filter(Boolean), b = resolve(to).split("/").filter(Boolean);
+	let common = 0;
+	while (common < a.length && common < b.length && a[common] === b[common]) common++;
+	return [...a.slice(common).map(() => ".."), ...b.slice(common)].join("/");
+}
+
+export const posixPath: PathOps = { resolve, relative, join, basename, dirname };

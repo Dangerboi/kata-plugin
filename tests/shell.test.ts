@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import path, { join } from "node:path";
 import { spawnSync } from "bun";
 import { assertIsolated } from "./isolation";
 import { REF_AFTER, VALUE_OPTIONS, callRefs, kataShell, shellOptions } from "../core/shell";
 import { commandSegments, loneCommand } from "../core/shell-lex";
 import { nodePlatform } from "../core/node-host";
+import { delegateWhere } from "../core/kata-toml";
 import { growth, nonLinear } from "./scaling";
 
 assertIsolated();
@@ -107,7 +109,7 @@ function execute(command: string, extra: Record<string, string> = {}, envTool?: 
     return out.stdout.toString().trim().split("\n");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
-const own = { env: { get: () => undefined }, agent: "omp", id: "child-uuid" };
+const own = { env: { get: (name: string) => name === "KATA_CLOSE_TRANSCRIPT_ENABLED" ? "true" : undefined }, agent: "omp", id: "child-uuid" };
 const envWith = (option: string) => [Bun.which("genv"), Bun.which("env")].find(binary => {
   if (!binary) return false;
   const help = spawnSync([binary, "--help"], { stderr: "ignore" });
@@ -688,4 +690,84 @@ test("a substitution inside a double-quoted string is lexed like an unquoted one
   for (const command of ['kata close x --teammate "$(kata whoami)"', "kata close x --teammate $(kata whoami)"]) {
     expect(execute(delegate(command)), command).toEqual(["// --teammate tm-1 close x"]);
   }
+});
+
+// A delegate's calls keep the plan's --workspace and --project only when they target the plan.
+const PLAN_FLAGS = ` --workspace '/work space' --project 'proj'`;
+const projects = (map: Record<string, string>) => (folder: string[]) => map[join(...folder)];
+test("a delegate's kata init, doctor, --daemon and own-store calls keep their own target", () => {
+  const where = { cwd: "/work space", projectAt: projects({}), resolve: (f: string[]) => join(...f), within: () => false };
+  for (const command of ["kata init --project scratch", "kata doctor", "kata --daemon x list", "KATA_HOME=/tmp/h kata list", "env KATA_SERVER=http://x kata list", "KATA_DSN=d kata list"]) {
+    const routed = shell.delegate(command, "tm-1", BINDING, undefined, {}, where);
+    expect(routed, command).not.toContain("--workspace");
+    expect(routed, command).not.toContain("--project 'proj'");
+    expect(routed, command).toContain("--teammate 'tm-1'");
+  }
+});
+test("a delegate's call in a folder of another project is not pinned; the plan's own project, a worktree or no .kata.toml keeps the pin", () => {
+  const where = { cwd: "/work space", projectAt: projects({ "/other": "scratch", "/work space-wt": "proj" }), resolve: (f: string[]) => join(...f), within: () => false };
+  expect(shell.delegate("cd /other && kata list", "tm-1", BINDING, undefined, {}, where)).toBe("cd /other && kata --teammate 'tm-1' list");
+  expect(shell.delegate("cd /work\\ space-wt && kata list", "tm-1", BINDING, undefined, {}, where)).toBe(`cd /work\\ space-wt && kata --teammate 'tm-1'${PLAN_FLAGS} list`);
+  expect(shell.delegate("cd /empty && kata list", "tm-1", BINDING, undefined, {}, where)).toBe(`cd /empty && kata --teammate 'tm-1'${PLAN_FLAGS} list`);
+  expect(shell.delegate("kata list", "tm-1", BINDING, undefined, {}, where)).toBe(`kata --teammate 'tm-1'${PLAN_FLAGS} list`);
+});
+
+// The folders the pin decision reads, as real `.kata.toml` files under a throwaway home.
+async function withFolders(run: (home: string, where: (command: string, binding?: { parent: string; workspace: string }) => Promise<{ command: string; routed: string }>) => Promise<void>) {
+  const home = mkdtempSync(join(tmpdir(), "shell-where-"));
+  try {
+    const toml = (project: string) => `version = 1\n[project]\nname = "${project}"\n`;
+    for (const [folder, project] of [["other", "scratch"], ["lead", "proj"]]) { mkdirSync(join(home, folder)); writeFileSync(join(home, folder, ".kata.toml"), toml(project)); }
+    const host = { path: nodePlatform.path, readFile: (file: string) => readFile(file, "utf8"), realpath: (file: string) => realpath(file), home };
+    await run(home, async (command, binding = { parent: "proj#cd34", workspace: join(home, "lead") }) => {
+      const where = await delegateWhere(host, shell, command, join(home, "lead"), binding.workspace);
+      return { command, routed: shell.delegate(command, "tm-1", binding, undefined, {}, where) };
+    });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+test("a delegate's call in a folder another project owns is not pinned when the folder is spelled with ~", async () => {
+  await withFolders(async (_home, route) => {
+    for (const command of ["cd ~/other && kata create x", "kata --workspace ~/other create x"]) {
+      const { routed } = await route(command);
+      expect(routed, command).not.toContain("--project");
+      expect(routed, command).not.toContain("--workspace '");
+    }
+  });
+});
+test("a call after a kata init in the same command and folder is not pinned to the plan", async () => {
+  await withFolders(async home => {
+    const host = { path: nodePlatform.path, readFile: async () => { throw new Error("none"); }, realpath: async () => { throw new Error("none"); }, home };
+    const command = "mkdir /tmp/s && cd /tmp/s && kata init --project s && kata create x";
+    const where = await delegateWhere(host, shell, command, "/work space", BINDING.workspace);
+    const routed = shell.delegate(command, "tm-1", BINDING, undefined, {}, where);
+    expect(routed).not.toContain("--project 'proj'");
+    expect(routed).toContain("kata --teammate 'tm-1' create x");
+    // A folder under the one an init made is its own project too.
+    const nested = "mkdir -p /tmp/s/sub && cd /tmp/s && kata init --project s && cd sub && kata create x";
+    expect(shell.delegate(nested, "tm-1", BINDING, undefined, {}, await delegateWhere(host, shell, nested, "/work space", BINDING.workspace))).not.toContain("--project 'proj'");
+    // A folder outside the one an init made keeps the pin, however it is spelled.
+    for (const outside of ["cd .. && kata create x", "cd ../other && kata create x", "kata --workspace /tmp/other create x", "env -C /tmp/other kata create x"]) {
+      const command = `mkdir /tmp/s && cd /tmp/s && kata init --project s && ${outside}`;
+      expect(shell.delegate(command, "tm-1", BINDING, undefined, {}, await delegateWhere(host, shell, command, "/work space", BINDING.workspace)), outside).toContain("--project 'proj'");
+    }
+    // A folder no init touched keeps the pin.
+    expect(shell.delegate("cd /tmp/t && kata create x", "tm-1", BINDING, undefined, {}, await delegateWhere(host, shell, "cd /tmp/t && kata create x", "/work space", BINDING.workspace))).toContain("--project 'proj'");
+  });
+});
+test("a delegate bound to a ticket of another project keeps the pin in the lead's workspace and drops it in a third project's folder", async () => {
+  await withFolders(async (home, route) => {
+    const ticket = { parent: "elsewhere#12", workspace: join(home, "lead") };
+    expect((await route("kata create x", ticket)).routed).toContain("--project 'elsewhere'");
+    expect((await route(`cd ${join(home, "other")} && kata create x`, ticket)).routed).not.toContain("--project");
+  });
+});
+
+test("a folder counts as under an init folder by the host's own path rules, Windows separators included", async () => {
+  const host = { path: path.win32, readFile: async () => { throw new Error("none"); }, realpath: async () => { throw new Error("none"); }, home: "C:\\Users\\me" };
+  const where = await delegateWhere(host, shell, "kata list", "C:\\a", undefined);
+  expect(where.within("C:\\a\\b", "C:\\a")).toBe(true);
+  expect(where.within("C:\\a", "C:\\a")).toBe(true);
+  expect(where.within("C:\\ab", "C:\\a")).toBe(false);
+  expect(where.within("C:\\", "C:\\a")).toBe(false);
+  expect(where.within("D:\\a\\b", "C:\\a")).toBe(false);
 });

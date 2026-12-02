@@ -36,8 +36,8 @@ const SCHEMA: Schema = {
 	required: ["todos"],
 };
 
-const DESCRIPTION = `${RULES.summary} Send the WHOLE list on every call: todos [{content, status}] with status pending, in_progress, completed or cancelled. An item is identified by its exact content: keep it as the list shows it, and send back the items you did not write.
-Create the list before work with 3+ steps or several requests, one item per request, and ${RULES.parent("on the first call pass `ref` for")} Every call is compared with the Kata plan: one that disagrees with it is refused and changes nothing.
+const DESCRIPTION = `${RULES.summary} Send the WHOLE list on every call: todos [{content, status}] with status pending, in_progress, completed or cancelled. An item is identified by its exact content: keep it as listed, and send back items you did not write.
+Create the list before work with 3+ steps or several requests, one item per request, and ${RULES.parent("on the first call pass `ref` for")} A call that disagrees with the Kata plan is refused and changes nothing.
 - completed closes the item's issue. It needs \`evidence\` (an array: ${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("keep the item in_progress and set `blocker` to the reason; remove it to resume")}
 - cancelled closes the issue as wontfix (a ticket item: only a comment) and needs \`reason\`.
 - ${RULES.contract("an item")}
@@ -77,7 +77,7 @@ function coreOp(op: ListOp, init: { ref?: string } | undefined, takeover: boolea
 		case "append": return init ? ["init", { items: op.items, ...(init.ref ? { ref: init.ref } : {}) }] : ["append", { items: op.items }];
 		case "start": return ["start", { task: op.task, ...taken }];
 		case "done": return ["done", { task: op.task, message: op.message, evidence: op.evidence, ...taken }];
-		case "drop": return ["drop", { task: op.task, message: op.message, ...taken }];
+		case "drop": return ["drop", { task: op.task, message: op.message, evidence: op.evidence, ...taken }];
 		case "block": return ["block", { task: op.task, reason: op.reason, ...taken }];
 		case "unblock": return ["unblock", { task: op.task, ...taken }];
 	}
@@ -110,7 +110,7 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 		let init = hasPlan ? undefined : { ref };
 		const stayed: string[] = [];
 		// The Kata lines of the results before the last one, which is the only one whose text this call returns.
-		const told: string[] = [];
+		const told: string[] = [], seen = new Set<string>();
 		const unstarted = unstartedOf.get(planner.id) ?? new Set<string>();
 		unstartedOf.set(planner.id, unstarted);
 		for (const item of todos) if (item.status !== "in_progress") unstarted.delete(item.content);
@@ -121,7 +121,8 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 			const [name, params] = coreOp(op, init, takeover);
 			init = undefined;
 			// A call of several core ops shows only the last result, so the Kata lines of the earlier ones are carried along.
-			told.push(...result.text.split("\n").filter(line => line.startsWith("Kata: ")));
+			told.push(...result.text.split("\n").filter(line => line.startsWith("Kata: ") && !seen.has(line)));
+			for (const line of told) seen.add(line);
 			result = await planner.todo(name, params, job);
 			if (op.op === "append" && !result.isError) for (const item of op.items) accepted.add(item);
 			if (result.isError) {

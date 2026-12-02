@@ -1,6 +1,7 @@
 import type { AgentSpawnResult, EngineInterface, Hook, Next } from "claude-code";
 import { NO_JOB } from "../core/kata-cli";
 import { isUntracked, spawnText, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
+import { delegateWhere } from "../core/kata-toml";
 import type { Binding } from "../core/model";
 import { PROMPT_SECTIONS, tagged } from "../core/kata-core";
 import { contextOf, todoAnswer, TODO_TOOL_NAME, waitFor, type Entered, type Runtime } from "./context";
@@ -147,6 +148,7 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		name: e.name || e.description || undefined,
 		agent: e.subagentType || undefined,
 		parentAgentId: e.parentAgentId,
+		isTeammate: e.isTeammate,
 		call: id,
 		untracked: nested
 	};
@@ -190,10 +192,21 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 	}
 }
 
+// A turn of a delegate began. One whose issue was handed back while it idled (a teammate woken by a message) is taken up again.
+export async function delegateWoken($: EngineInterface, agentId: string) {
+	try {
+		const found = await find($, agentId);
+		if (found?.record) await waitFor($, found.rt, found.rt.core.delegates.woken(found.record.id, NO_JOB), EVENT_MS);
+	} catch (error) {
+		runtime()?.debug(error);
+	}
+}
+
 // A close records the lead's session: a delegate has none of its own (its transcript is inside the lead's). Changes nothing,
 // so a refusal can name the exact command to run.
-function shellRoute(rt: Runtime, session: Session, command: string, teammate: string, binding?: Binding): string {
-	return rt.core.shell.delegate(command, teammate, binding, { env: rt.platform.env, agent: NAMESPACE, id: session.id });
+async function shellRoute(rt: Runtime, session: Session, command: string, teammate: string, binding?: Binding): Promise<string> {
+	const where = binding ? await delegateWhere(rt.platform, rt.core.shell, command, rt.platform.cwd(), binding.workspace) : undefined;
+	return rt.core.shell.delegate(command, teammate, binding, { env: rt.platform.env, agent: NAMESPACE, id: session.id }, {}, where);
 }
 
 // A subagent's tool calls: the first one tells the core the delegate did something, and its kata commands carry its teammate
@@ -214,7 +227,7 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	const teammate = record?.teammate ?? teammateFor(e.agentId, session.id);
 	let routed: string;
 	try {
-		routed = shellRoute(rt, session, e.command, teammate, record?.binding);
+		routed = await shellRoute(rt, session, e.command, teammate, record?.binding);
 	} catch (error) {
 		return { deny: error instanceof Error ? error.message : String(error) };
 	}

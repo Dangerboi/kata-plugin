@@ -380,6 +380,18 @@ test("an unclaimed pending task can retire, re-add and complete without being cl
   expect(final.owner).toBeFalsy();
   expect(final.metadata["todo.status"]).toBe("completed");
 });
+test("drop with superseded-by closes the task as superseded, and done with an audit rationale closes it as an audit", async () => {
+  const a = app(); const p = await init(a, ["First", "Second", "Third"]);
+  const [first, second, third] = [await child(p, "First"), await child(p, "Second"), await child(p, "Third")];
+  expect((await a.call({ op: "drop", task: "Second", message: "Replaced by the first task.", evidence: [`superseded-by:${first}`] })).isError).toBeUndefined();
+  const retired = await issueOf(second);
+  expect(retired.closed_reason).toBe("superseded");
+  expect((await a.call({ op: "drop", task: "Third", message: "Same work as the first task.", evidence: [`duplicate-of:First`] })).isError).toBeUndefined();
+  expect((await issueOf(third)).closed_reason).toBe("duplicate");
+  const audit = await a.call({ ...done, task: "First", evidence: ["no-change-audit:read the module, nothing needed to change"] });
+  expect(audit.isError).toBeUndefined();
+  expect((await issueOf(first)).closed_reason).toBe("audit-no-change");
+});
 test("matching qualified init resolves a short explicit binding in its pinned workspace", async () => {
   const origin = app(); const parent = await init(origin), short = parent.split("#")[1];
   const bound = app({ ref: short }); await init(bound);
@@ -387,6 +399,22 @@ test("matching qualified init resolves a short explicit binding in its pinned wo
   const result = await bound.call({ op: "init", ref: parent, items: ["First", "Second"] });
   expect(result.isError, result.content[0].text).toBeUndefined();
   expect(planParent(result)).toBe(parent);
+});
+test("a drop whose wontfix close Kata deferred points at the other close reasons without saying it closed", async () => {
+  const a = app({ before: (args: string[]) => args[0] === "close" ? siblingThrottle() : undefined });
+  await init(a, ["First"]);
+  const text = (await a.call({ op: "drop", task: "First", message: "Not needed any more." })).content[0].text;
+  expect(text).toContain(retryNote);
+  expect(text).toContain("superseded-by:<ref> or duplicate-of:<ref>");
+  expect(text).not.toContain("Kata: closed as wontfix");
+});
+test("a phase drop that closed one task as wontfix and was then refused on the next still points at the other close reasons", async () => {
+  const a = app(); const p = await init(a, ["First", "Second"]);
+  await kata(["meta", "set", await child(p, "Second"), "teammate", "someone-else", "--json"]);
+  const result = await a.call({ op: "drop", phase: "Tasks", message: "Dropping the phase." });
+  expect(result.isError).toBe(true);
+  expect((await issueOf(await child(p, "First"))).closed_reason).toBe("wontfix");
+  expect(result.content[0].text).toContain("superseded-by:<ref> or duplicate-of:<ref>");
 });
 for (const outcome of ["interrupted", "unrelated", "reassigned"]) test(`deferred removal handles an ${outcome} close without hiding newer work`, async () => {
   let throttle = true;
@@ -403,7 +431,8 @@ for (const outcome of ["interrupted", "unrelated", "reassigned"]) test(`deferred
     newer = await issueOf(ref);
   }
   const b = app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId(), before: async (args: string[]) => {
-    if (args[0] === "close" && args[1] === ref && outcome !== "unrelated" && !interrupted) {
+    // The resumed session keeps the throttle backoff, so it probes with --dry first: the accepted close is the real one after it.
+    if (args[0] === "close" && args[1] === ref && !args.includes("--dry") && outcome !== "unrelated" && !interrupted) {
       const result = await run(args); expect(result.code).toBe(0); interrupted = true;
       if (outcome === "reassigned") {
         await kata(["meta", "set", ref, "teammate", "new-worker", "--json"]);

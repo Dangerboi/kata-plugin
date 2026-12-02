@@ -1,115 +1,78 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
-import { MISSION_EVIDENCE } from "../core/model";
-import { eventually } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
-// Delegate missions and reports: an untracked delegate's closed mission, its follow-ups, and the report posted under its teammate.
-const { kata, show, reopenings, commentsOf, sessionParents, closesOf, labels, fault, lead, qref, refOf, ticketRef, resume, closeByDelegate, missionsOf, savedDelegates, reportsOf, requestsFor } = delegatesFixture();
+// Untracked delegates and reports: an untracked delegate's report on the plan parent, its follow-ups, and the report posted under its teammate.
+const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, refOf, ticketRef, resume, closeByDelegate, savedDelegates, reportsOf, requestsFor } = delegatesFixture();
 
-test("an untracked delegate that exits with a report gets a closed mission under the plan parent: its task, and its report under its teammate", async () => {
+test("an untracked delegate that exits with a report leaves it as a comment on the plan parent, under its teammate, and makes no issue", async () => {
   const a = lead(); const parent = await a.plan(["Build the rho widget"]);
+  const before = (await show(parent)).children.length;
   await a.delegates.apply(a.started("rho-scout", "Survey the unrelated build system", { agent: "scout" }), NO_JOB);
   await a.delegates.apply({ type: "reported", id: "rho-scout", text: "The build system is plain make, with no generated files." }, NO_JOB);
   await a.delegates.apply({ type: "exited", id: "rho-scout", outcome: "completed" }, NO_JOB);
-  const [record] = await missionsOf(parent);
-  const mission = await show(qref(record));
-  expect(mission.issue).toMatchObject({ status: "closed", closed_reason: "done" });
-  expect(mission.issue.metadata).toMatchObject({ "omp.mission_subagent_id": "rho-scout", "omp.mission_agent": "scout" });
-  expect(mission.issue.body).toContain("Survey the unrelated build system");
-  expect(mission.comments.map((c: any) => [c.teammate, c.body.includes("plain make, with no generated files")])).toEqual([["mate-rho-scout", true]]);
-  expect(labels(mission)).not.toContain("needs-review");
-  expect((await a.view()).content[0].text).not.toContain(mission.issue.title);
+  const view = await show(parent);
+  expect(view.children).toHaveLength(before);
+  expect(view.issue.status).toBe("open");
+  expect((view.comments ?? []).filter((c: any) => c.body.startsWith("Report from subagent")).map((c: any) => [c.teammate, c.body])).toEqual([
+    ["mate-rho-scout", "Report from subagent rho-scout:\n\nThe build system is plain make, with no generated files."],
+  ]);
+  expect(labels(view)).not.toContain("needs-review");
+  expect(await closesOf(parent)).toEqual([]);
 });
 
-test("a lead with no plan parent gets an automatic parent for an untracked delegate's mission, which closes it as done", async () => {
+test("a lead with no plan gets an automatic parent for an untracked delegate's report, which closes as wontfix with the report on it when the session ends", async () => {
   const a = lead(); await a.view();
   await a.scout("sigma-scout", "core, docs, plugins, scripts and tests.");
   const [parent] = await sessionParents("omp", a.id, true);
   expect(parent.metadata["omp.auto_parent"]).toBe(true);
   const view = await show(parent.qualified_id);
-  expect(view.children.map((c: any) => [c.metadata["omp.mission_subagent_id"], c.status])).toEqual([["sigma-scout", "closed"]]);
-  expect(view.issue).toMatchObject({ status: "closed", closed_reason: "done" });
-  expect(labels(view)).not.toContain("needs-review");
+  expect(view.children ?? []).toEqual([]);
+  expect(view.issue.status).toBe("open");
+  expect((await reportsOf(parent.qualified_id)).map(c => c.body)).toEqual(["Report from subagent sigma-scout:\n\ncore, docs, plugins, scripts and tests."]);
+  await a.core.session.shutdown(a.ctx);
+  const ended = await show(parent.qualified_id);
+  expect(ended.issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
+  expect((await closesOf(parent.qualified_id))[0].payload.message).toContain("held no proven work");
+  expect(labels(ended)).not.toContain("needs-review");
+  expect((await reportsOf(parent.qualified_id)).map(c => c.body)).toHaveLength(1);
 });
 
-test("a lead resumed on a closed automatic parent leaves it closed and records a new mission under a new automatic parent", async () => {
-  const a = lead(); await a.view();
-  await a.scout("upsilon-scout", "core, docs, plugins, scripts and tests.");
-  const [old] = await sessionParents("omp", a.id, true);
-  const closed = (await show(old.qualified_id)).issue;
-  expect(closed).toMatchObject({ status: "closed", closed_reason: "done" });
-  const b = await resume(a);
-  await b.scout("phi-scout", "tests only.");
-  const parents = await sessionParents("omp", a.id, true);
-  expect(parents).toHaveLength(2);
-  const fresh = parents.find((p: any) => p.qualified_id !== old.qualified_id);
-  expect((await missionsOf(fresh.qualified_id)).map((c: any) => c.metadata["omp.mission_subagent_id"])).toEqual(["phi-scout"]);
-  expect((await missionsOf(old.qualified_id)).map((c: any) => c.metadata["omp.mission_subagent_id"])).toEqual(["upsilon-scout"]);
-  expect(await reopenings(old.qualified_id)).toBe(0);
-  expect((await show(old.qualified_id)).issue).toMatchObject({ status: "closed", closed_reason: closed.closed_reason });
-  expect((await show(fresh.qualified_id)).issue.metadata["omp.auto_parent"]).toBe(true);
-});
-
-test("an explicit parent takes the mission, and no automatic parent is made beside it", async () => {
+test("an explicit parent takes the report, and no automatic parent is made beside it", async () => {
   const explicit = await ticketRef("Explicit epic");
   process.env.KATA_REF = explicit;
   const a = lead(); await a.view();
   await a.scout("tau-scout", "Nothing unusual in the layout.");
-  expect((await missionsOf(explicit)).map((c: any) => [c.metadata["omp.mission_subagent_id"], c.status])).toEqual([["tau-scout", "closed"]]);
+  expect((await show(explicit)).children ?? []).toEqual([]);
+  expect((await reportsOf(explicit)).map(c => c.body)).toEqual(["Report from subagent tau-scout:\n\nNothing unusual in the layout."]);
   expect(await sessionParents("omp", a.id, true)).toEqual([]);
   expect((await show(explicit)).issue.status).toBe("open");
 });
 
-test("a mission whose close failed is finished by the next settle, as one issue with one report", async () => {
+test("a report whose comment failed is posted by the next settle, once", async () => {
   const a = lead(); const parent = await a.plan(["Build the upsilon widget"]);
-  fault.failing = args => args[0] === "close" && args.includes(MISSION_EVIDENCE);
+  fault.failing = args => args[0] === "comment";
   await a.scout("upsilon-scout", "The layout is flat.");
-  expect((await missionsOf(parent)).map((c: any) => c.status)).toEqual(["open"]);
+  expect(await reportsOf(parent)).toEqual([]);
   fault.failing = undefined;
   await a.core.session.stop(a.ctx, []);
-  const missions = await missionsOf(parent);
-  expect(missions.map((c: any) => c.status)).toEqual(["closed"]);
-  expect((await show(qref(missions[0]))).comments).toHaveLength(1);
+  expect((await reportsOf(parent)).map(c => c.body)).toEqual(["Report from subagent upsilon-scout:\n\nThe layout is flat."]);
 });
 
-test("a mission close Kata throttles is retried by the settlement timer, with no turn end needed", async () => {
-  const a = lead(); const parent = await a.plan(["Build the omega widget"]);
-  fault.throttled = args => args[0] === "close" && args.includes(MISSION_EVIDENCE);
-  await a.scout("omega-scout", "The layout is flat.");
-  expect((await missionsOf(parent)).map((c: any) => c.status)).toEqual(["open"]);
-  fault.throttled = undefined;
-  // Only the drain the timer starts closes it: nothing else touches the core meanwhile.
-  for (const fire of a.timers.splice(0)) fire();
-  await eventually(async () => (await missionsOf(parent)).map((c: any) => c.status), ["closed"]);
-});
-
-test("sibling missions close with messages of their own, which Kata's close throttle would refuse as repeats otherwise", async () => {
-  const a = lead(); const parent = await a.plan(["Build the kappa gadget"]);
-  await a.scout("kappa-one", "First survey.");
-  await a.scout("kappa-two", "Second survey.");
-  const ids = (await missionsOf(parent)).map((c: any) => c.short_id);
-  const messages = (await Promise.all(ids.map(closesOf))).flat().map(event => event.payload.message);
-  expect(messages).toHaveLength(2);
-  expect(new Set(messages).size).toBe(2);
-});
-
-test("a follow-up of an untracked delegate posts its new report on the mission its first run made, even one that repeats the first", async () => {
+test("a follow-up of an untracked delegate posts its new report on the parent its first run used, even one that repeats the first", async () => {
   const a = lead(); const parent = await a.plan(["Build the phi widget"]);
   await a.scout("phi-scout", "The layout is flat.");
   await a.delegates.apply(a.started("phi-scout", "List the top-level directories of the repository", { agent: "scout" }), NO_JOB);
   await a.delegates.apply({ type: "reported", id: "phi-scout", text: "The layout is flat." }, NO_JOB);
   await a.delegates.apply({ type: "exited", id: "phi-scout", outcome: "completed" }, NO_JOB);
-  const missions = await missionsOf(parent);
-  expect(missions.map((c: any) => c.status)).toEqual(["closed"]);
-  expect((await reportsOf(qref(missions[0]))).map(c => c.body)).toEqual([
+  expect((await reportsOf(parent)).map(c => c.body)).toEqual([
     "Report from subagent phi-scout:\n\nThe layout is flat.",
     "Report from subagent phi-scout (after a follow-up):\n\nThe layout is flat.",
   ]);
   expect(a.core.session.owes()).toBe(false);
 });
 
-test("a lead resumed before a follow-up's report reached its mission posts it from the saved record", async () => {
+test("a lead resumed before a follow-up's report reached the parent posts it from the saved record", async () => {
   const a = lead(); const parent = await a.plan(["Build the psi widget"]);
   await a.scout("psi-scout", "First pass.");
   await a.delegates.apply(a.started("psi-scout", "List the top-level directories of the repository", { agent: "scout" }), NO_JOB);
@@ -119,28 +82,26 @@ test("a lead resumed before a follow-up's report reached its mission posts it fr
   fault.failing = undefined;
   const b = await resume(a);
   await b.view();
-  const [mission] = await missionsOf(parent);
-  expect((await reportsOf(qref(mission))).map(c => c.body)).toEqual([
+  expect((await reportsOf(parent)).map(c => c.body)).toEqual([
     "Report from subagent psi-scout:\n\nFirst pass.",
     "Report from subagent psi-scout (after a follow-up):\n\nSecond pass: two more folders.",
   ]);
 });
 
-test("an untracked delegate whose run left no report keeps its untracked note, and a follow-up's report makes its mission", async () => {
+test("an untracked delegate whose run left no report keeps its untracked note, and a follow-up's report goes on the plan parent", async () => {
   const a = lead(); const parent = await a.plan(["Build the chi widget"]);
   const delegate = a.delegate("chi-scout");
   await a.delegates.apply(a.started("chi-scout", "Survey the unrelated build system"), NO_JOB);
   await a.delegates.apply({ type: "exited", id: "chi-scout", outcome: "completed" }, NO_JOB);
-  expect(await missionsOf(parent)).toEqual([]);
+  expect(await reportsOf(parent)).toEqual([]);
   expect(await delegate.assignment()).toContain("no Kata issue");
   expect(await delegate.unassigned()).toContain("matched no plan item or ticket");
   await a.delegates.apply(a.started("chi-scout", "Survey the unrelated build system"), NO_JOB);
   await a.delegates.apply({ type: "reported", id: "chi-scout", text: "Second pass: it is plain make." }, NO_JOB);
   await a.delegates.apply({ type: "exited", id: "chi-scout", outcome: "completed" }, NO_JOB);
-  const missions = await missionsOf(parent);
-  expect(missions.map((c: any) => c.status)).toEqual(["closed"]);
-  expect((await reportsOf(qref(missions[0]))).map(c => c.body)).toEqual(["Report from subagent chi-scout:\n\nSecond pass: it is plain make."]);
+  expect((await reportsOf(parent)).map(c => c.body)).toEqual(["Report from subagent chi-scout:\n\nSecond pass: it is plain make."]);
 });
+
 test("a delegate handed back without a comment of its own gets its latest report posted under its teammate", async () => {
   const a = lead(); const parent = await a.plan(["Build the lambda gadget", "Lead step"]);
   const ref = await refOf(parent, "Build the lambda gadget");
@@ -292,19 +253,34 @@ test("a delegate that closed its issue gets its report posted only when it left 
   expect(await reportsOf(xi)).toHaveLength(0);
 });
 
-test("a mission is saved with its delegate as soon as it is made, so a resumed lead still closes one whose close Kata refused", async () => {
-  const a = lead(); const parent = await a.plan(["Build the xi gadget"]);
-  fault.throttled = args => args[0] === "close" && args.includes(MISSION_EVIDENCE);
-  await a.scout("xi-scout", "The layout is flat.");
-  fault.throttled = undefined;
-  const [open] = await missionsOf(parent);
-  expect(open.status).toBe("open");
-  expect(savedDelegates(a.entries)).toMatchObject([{ id: "xi-scout", state: "untracked", exited: "completed", mission: { ref: qref(open) } }]);
-  expect(a.core.session.owes()).toBe(true);
-  const b = await resume(a);
+test("a report whose post failed is retried on the parent it was first sent to, even when the resumed session names another", async () => {
+  const explicit = await ticketRef("Omega epic");
+  const a = lead(); await a.view();
+  fault.failing = args => args[0] === "comment";
+  await a.scout("omega-scout", "The layout is flat.");
+  fault.failing = undefined;
+  const [auto] = await sessionParents("omp", a.id, true);
+  process.env.KATA_REF = explicit;
+  try {
+    const b = await resume(a);
+    await b.view();
+    await b.core.session.stop(b.ctx, []);
+  } finally { delete process.env.KATA_REF; }
+  expect((await reportsOf(auto.qualified_id)).map(c => c.body)).toEqual(["Report from subagent omega-scout:\n\nThe layout is flat."]);
+  expect(await reportsOf(explicit)).toEqual([]);
+});
+
+test("a saved record an earlier version kept with a mission is taken as recorded: its report is not posted again", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma-two widget"]);
+  await a.scout("legacy-scout", "Already recorded.");
+  const saved = (a.entries.filter(e => e.type === "custom").at(-1)?.data) as any;
+  const record = saved.delegates.find((d: any) => d.id === "legacy-scout");
+  const { reportedOn, ...rest } = record;
+  const old = structuredClone(saved);
+  old.delegates = [{ ...rest, state: "untracked", exited: "completed", report: "Not posted a second time.", mission: reportedOn }];
+  const before = (await reportsOf(parent)).length;
+  const b = lead({ entries: [{ type: "custom", customType: a.entries.filter(e => e.type === "custom").at(-1)!.customType, data: old }], id: a.id });
   await b.view();
-  const missions = await missionsOf(parent);
-  expect(missions.map((c: any) => [c.short_id, c.status])).toEqual([[open.short_id, "closed"]]);
-  expect((await reportsOf(qref(open))).map(c => c.body)).toEqual(["Report from subagent xi-scout:\n\nThe layout is flat."]);
-  expect(b.core.session.owes()).toBe(false);
+  await b.core.session.stop(b.ctx, []);
+  expect((await reportsOf(parent)).length).toBe(before);
 });

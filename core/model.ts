@@ -7,7 +7,9 @@ export type Status = "pending" | "in_progress" | "completed" | "abandoned" | "bl
 export const OPEN: ReadonlySet<Status> = new Set(["pending", "in_progress", "blocked"]);
 export const WORKING: ReadonlySet<Status> = new Set(["in_progress", "blocked"]);
 const openTaskStatus = (value: unknown): Status => value === "in_progress" || value === "blocked" ? value : "pending";
-export const closedTaskStatus = (closedReason?: string): "completed" | "abandoned" => closedReason === "wontfix" ? "abandoned" : "completed";
+// The close reasons that claim no work was done: a task closed under one was abandoned, not completed, and proves no change.
+export const NO_PROOF_REASONS: ReadonlySet<string> = new Set(["wontfix", "duplicate", "superseded"]);
+export const closedTaskStatus = (closedReason?: string): "completed" | "abandoned" => NO_PROOF_REASONS.has(closedReason ?? "") ? "abandoned" : "completed";
 // `released`: started in Kata but marked by no session (its session released it).
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession).
 export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; revision?: number; proof?: { message?: string; evidence?: string[] } };
@@ -66,6 +68,8 @@ export const nextRevision = (read: Pick<KataIssue, "revision">) => read.revision
 export const ownWriteLanded = (after: KataIssue, owner: string, read: KataIssue) => after.owner === owner && after.revision === nextRevision(read);
 
 type KataComment = { body: string; teammate?: string };
+// What a delegate's report comment starts with, whether on its own issue or, for an untracked run, on the plan parent.
+export const REPORT_HEADING = "Report from subagent";
 export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: KataComment[] };
 
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
@@ -136,24 +140,21 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 		});
 }
 
-// A mission: the issue the plugin makes, under the plan parent, to record the run of a delegate that had no issue of its own
-// (see delegates.ts). Its close is no proof of what the run did, so it adds no evidence to its parent's close.
+// A legacy mission issue: the closed issue an earlier version made, under the plan parent, to record the run of a delegate that had no issue of
+// its own. Sessions saved before then still hold them; the plugin reads them (they add no evidence to their parent's close) and
+// no longer makes one.
 export const missionKey = (namespace: string) => `${namespace}.mission`;
 export const isMission = (namespace: string, issue: Pick<KataIssue, "metadata">) => issue.metadata?.[missionKey(namespace)] === "true";
-// The close of a mission, by its delegate's settle or, when that settle could not close it (cut off, killed, a pi child's close
-// throttled), by the automatic parent's audit. One close that is true of every run, research or implementation: it records the
-// run and leaves any change to the lead. The message names the mission: with Kata's close throttle on, a close that repeats a
-// sibling's message is refused (`duplicate_message`).
-export const missionCloseArgs = (ref: string) => ["close", ref, "--done", "--message", `${ref} records the run of a subagent that had no Kata issue of its own; its report is in the comments. Any change the run made is the lead's to verify.`,
-	"--evidence", MISSION_EVIDENCE];
+// The close of a legacy mission issue its delegate's settle never closed, by the automatic parent's audit: as wontfix, which claims no work was
+// done. The message names the mission: with Kata's close throttle on, a close that repeats a sibling's message is refused (`duplicate_message`).
+export const missionCloseArgs = (ref: string) => ["close", ref, "--wontfix", "--message", `${ref} recorded the run of a subagent that had no Kata issue of its own, in an earlier version of the plugin; its report is in the comments. Closed without a claim that any work was completed.`];
 
 // What marks a session's automatic parent, the issue the plugin makes for a plan that serves no existing one: its metadata
 // keys (the flag, the session that owns it, the workspace it was made from) and its label.
 export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, workspace: `${namespace}.workspace`, label: `${namespace}-session` });
-// The metadata a delegate's issue carries under the host's namespace: the subagent that holds it, the mission recording its run
-// and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
+// The metadata a delegate's issue carries under the host's namespace: the subagent that holds it and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
 export const delegateKeys = (namespace: string) => ({
-	subagent: `${namespace}.subagent_id`, missionSubagent: `${namespace}.mission_subagent_id`, missionAgent: `${namespace}.mission_agent`,
+	subagent: `${namespace}.subagent_id`,
 	status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
 });
 
@@ -165,19 +166,28 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 	{ kind: "test", field: "command", flag: "--test", hint: "<cmd>" },
 	{ kind: "pr", field: "url", flag: "--pr", hint: "<url>", note: "a merged PR only" },
 	{ kind: "reviewed-paths", field: "paths", flag: "--reviewed", hint: "<path>" },
-	{ kind: "external", field: "account" },
+	{ kind: "external", field: "account", hint: "<where the work was done>" },
 	{ kind: "no-change-audit", field: "rationale" },
 	{ kind: "duplicate-of", field: "issue_ref" },
 	{ kind: "superseded-by", field: "issue_ref" },
 ];
 export const evidenceValue = (kind: string, value: string) => `${kind}:${value}`;
-// What a mission's close and the close of a parent of only missions cite: Kata's `external` evidence, the free-text account of
-// where the work was done, here a subagent run whose report is in the comments.
-export const MISSION_EVIDENCE = evidenceValue("external", "subagent-run");
 export const evidenceArgs = (values: Iterable<string>) => [...values].flatMap(value => ["--evidence", value]);
+// What a drop or rm may cite to close its task as something other than wontfix: the evidence kind, Kata's close flag and the reason it records.
+const CITED_CLOSES: Record<string, { flag: string; reason: string }> = {
+	"superseded-by": { flag: "--superseded-by", reason: "superseded" },
+	"duplicate-of": { flag: "--duplicate-of", reason: "duplicate" },
+};
+// The `superseded-by:<ref>` or `duplicate-of:<ref>` a drop or rm cites, as Kata's close flag, its ref and the reason it records; undefined when it cites neither.
+export function citedClose(evidence?: readonly string[]): { flag: string; ref: string; reason: string } | undefined {
+	const found = (evidence ?? []).flatMap(e => { const at = e.indexOf(":"), spec = at > 0 ? CITED_CLOSES[e.slice(0, at).trim()] : undefined, ref = e.slice(at + 1).trim(); return spec && ref ? [{ ...spec, ref }] : []; });
+	if (found.length > 1) throw new Error("A drop or rm cites one of superseded-by:<ref> or duplicate-of:<ref>, not several; nothing changed.");
+	return found[0];
+}
 // What Kata's close as done takes: the revision it must still be at, the message, an optional idempotency key and comment, and the evidence.
+// A `no-change-audit:<rationale>` evidence makes it an audit that found nothing to change, which Kata takes under its own reason.
 export const doneCloseArgs = (ref: string, revision: number, message: string, evidence: readonly string[], extra: { key?: string; comment?: string } = {}) =>
-	["close", ref, "--done", "--if-match", String(revision), ...(extra.key ? ["--idempotency-key", extra.key] : []), "--message", message, ...(extra.comment ? ["--comment", extra.comment] : []), ...evidenceArgs(evidence)];
+	["close", ref, evidence.some(e => e.startsWith("no-change-audit:")) ? "--audit-no-change" : "--done", "--if-match", String(revision), ...(extra.key ? ["--idempotency-key", extra.key] : []), "--message", message, ...(extra.comment ? ["--comment", extra.comment] : []), ...evidenceArgs(evidence)];
 
 export const assignmentText = (ref: string, teammate: string) => `Your Kata issue is ${ref}; your teammate is ${teammate}.`;
 export function parseAssignment(text: string): { ref: string; teammate: string } | undefined {

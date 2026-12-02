@@ -1,5 +1,5 @@
-import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
-import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, MISSION_EVIDENCE, missionCloseArgs, reviewLabelArgs, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
+import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
+import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, missionCloseArgs, NO_PROOF_REASONS, REPORT_HEADING, reviewLabelArgs, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
 
@@ -8,7 +8,7 @@ const TIMER_MARGIN_MS = 100;
 
 // Settlement: the closes the plugin still owes a session. Throttled task closes,
 // ticket closes waiting on open children, and the automatic parent's close (with
-// any mission its delegate's settle left open) are retried by one drain, woken by
+// any earlier-version mission its delegate's settle left open) are retried by one drain, woken by
 // one timer, and saved in one snapshot.
 
 // A pending close that keeps failing for a reason other than the throttle is dropped after this many drains.
@@ -22,6 +22,8 @@ export type SettlementSnapshot = {
 	autoParents: Binding[];
 	retries: [string, TaskClose][];
 	pendingCloses?: [string, PendingClose][];
+	// Refs Kata's sibling throttle refused: how many times in a row and when the next try may run, so a restart keeps the backoff.
+	throttled?: [string, { count: number; until: number }][];
 };
 
 export interface SettlementDeps {
@@ -41,6 +43,10 @@ export interface SettlementDeps {
 }
 
 export interface Settlement {
+	// Runs a `kata close` argv (the ref is its second element). A ref Kata's sibling throttle refused before is probed with `--dry`
+	// first and closed for real only when the probe passes; one still inside its backoff is refused without a call. A refusal throws
+	// the `sibling_throttle` error and doubles that ref's wait.
+	close(job: Job, args: string[], cwd: string): Promise<string>;
 	pendTaskClose(task: Task, to: Status, change: Change, cwd: string, parent?: string): string;
 	cancelTaskClose(ref: string): void;
 	hasTaskClose(ref: string): boolean;
@@ -57,7 +63,8 @@ export interface Settlement {
 	// Arm the timer (the core's local plan retries on it too).
 	schedule(): void;
 	// `parents: false` leaves the automatic parents open (the host closes them when the session ends).
-	drain(job: Job, options?: { parents?: boolean }): Promise<void>;
+	// `ending`: the session is ending, so a parent that holds only untracked runs' reports may close too; mid-session it stays open for a plan to come.
+	drain(job: Job, options?: { parents?: boolean; ending?: boolean }): Promise<void>;
 	snapshot(): SettlementSnapshot;
 	// Whether closes are still owed: a pending close (a task's or a ticket's), or an automatic parent whose close the last
 	// audit still means to make, not one it left open on purpose (flagged needs-review, closed, or no longer this session's).
@@ -68,11 +75,14 @@ export interface Settlement {
 
 export const openChildren = (view: KataShow, ticket: string): string[] => (view.children ?? []).filter(c => c.status !== "closed").map(c => qualifiedRef(c, ticket));
 
-// The work an automatic parent's closed children show: those that prove a change (a wontfix close proves none) and the missions that record a delegate's run.
+// The work an automatic parent's closed children show: those that prove a change (a close without proof, as wontfix, duplicate or superseded, proves none) and the legacy mission issues an earlier version made to record a delegate's run.
+// Kata takes these kinds only under their own close reason, never under the parent's `--done`.
+const OWN_REASON_EVIDENCE: ReadonlySet<string> = new Set(["duplicate-of", "superseded-by", "no-change-audit"]);
+
 function workOf(namespace: string, children: readonly KataIssue[]): { proven: KataIssue[]; missionCount: number } {
 	const proven: KataIssue[] = [];
 	let missionCount = 0;
-	for (const c of children) if (isMission(namespace, c)) missionCount++; else if (c.closed_reason !== "wontfix") proven.push(c);
+	for (const c of children) if (isMission(namespace, c)) missionCount++; else if (!NO_PROOF_REASONS.has(c.closed_reason ?? "")) proven.push(c);
 	return { proven, missionCount };
 }
 
@@ -91,7 +101,12 @@ export function autoParentCloses(namespace: string, view: KataShow, binding: Pic
 function proofArgs(items: any[]): string[] {
 	const values = new Set<string>();
 	for (const item of items) {
-		if (item.type === "attachment") continue; // Kata only accepts attachments linked on the closed issue itself, so a child's never carries over.
+		if (item.type === "attachment") {
+			if (typeof item.attachment_id !== "string" || !item.attachment_id.trim()) throw new Error("Malformed Kata evidence");
+			values.add(evidenceValue("attachment", item.attachment_id));
+			continue;
+		}
+		if (OWN_REASON_EVIDENCE.has(item.type)) continue;
 		const value = item[EVIDENCE.find(spec => spec.kind === item.type)?.field ?? ""];
 		if (typeof value === "string" && value.trim()) values.add(evidenceValue(item.type, value));
 		else if (item.type === "reviewed-paths" && Array.isArray(item.paths) && item.paths.length) for (const file of item.paths) { if (typeof file !== "string" || !file.trim()) throw new Error("Malformed Kata evidence"); values.add(evidenceValue("reviewed-paths", file)); }
@@ -113,13 +128,40 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	const verdictKey = (view: KataShow, revision = view.issue.revision) => `${revision}|${(view.children ?? []).map(c => `${c.uid}:${c.revision}`).sort().join(",")}`;
 	// A close's failure count lives under one key, whoever counts or clears it.
 	const taskKey = (ref: string) => `task:${ref}`, ticketKey = (ticket: string) => `ticket:${ticket}`;
-	let cancelTimer: (() => void) | undefined;
+	let cancelTimer: (() => void) | undefined, armedFor = 0;
+	// Refs whose close Kata's sibling throttle refused: how many times in a row, and when the next try may run.
+	const throttled = new Map<string, { count: number; until: number }>();
+	// A backoff is kept only for a ref whose close is still owed: a close someone else made, or one nobody retries, leaves none behind.
+	const owed = (ref: string) => retries.has(ref) || pendingCloses.has(ref) || autoParents.has(ref);
+	const prune = () => { for (const ref of throttled.keys()) if (!owed(ref)) throttled.delete(ref); };
+	const refused = (ref: string) => {
+		const count = (throttled.get(ref)?.count ?? 0) + 1;
+		throttled.set(ref, { count, until: clock() + Math.min(LIMITS.retryMs * 2 ** (count - 1), LIMITS.retryMaxMs) });
+	};
+	async function close(job: Job, args: string[], cwd: string): Promise<string> {
+		const ref = args[1], seen = throttled.get(ref);
+		if (seen && seen.until > clock()) throw new KataError("sibling-close throttle: still backing off", { exit: 1, code: "sibling_throttle" });
+		try {
+			if (seen) await kata.run(job, [...args, "--dry"], cwd);
+			const out = await kata.run(job, args, cwd);
+			throttled.delete(ref);
+			return out;
+		} catch (error) {
+			if (isKataCode(error, "sibling_throttle")) refused(ref);
+			throw error;
+		}
+	}
 
-	// Armed for the earliest pending task close: the time it is due, or a retry interval after a drain that left a due one failing. With none, for Kata's throttle window (a throttled ticket close, audit or mission).
+	// Armed for the earliest wait: a pending task close's due time, a throttled close's backoff end, or a retry interval after a drain that left a due one failing.
+	// An armed timer that fires later than that wait is armed again for it.
 	function schedule() {
-		if (cancelTimer) return;
 		const now = clock(), waits = [...retries.values()].map(pending => pending.at > now ? pending.at - now : LIMITS.retryMs);
-		cancelTimer = deps.timer(() => { cancelTimer = undefined; deps.due(); }, (waits.length ? Math.min(...waits) : LIMITS.retryMs) + TIMER_MARGIN_MS);
+		for (const [ref, { until }] of throttled) if (until > now && owed(ref)) waits.push(until - now);
+		const at = now + (waits.length ? Math.min(...waits) : LIMITS.retryMs) + TIMER_MARGIN_MS;
+		if (cancelTimer && armedFor <= at) return;
+		cancelTimer?.();
+		armedFor = at;
+		cancelTimer = deps.timer(() => { cancelTimer = undefined; deps.due(); }, at - now);
 	}
 	function clearTimer() { cancelTimer?.(); cancelTimer = undefined; }
 
@@ -134,11 +176,13 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		await deps.flag(job, ref, cwd, error).catch(debug);
 	}
 
-	function dropTask(ref: string) { retries.delete(ref); failures.delete(taskKey(ref)); }
+	function dropTask(ref: string) { retries.delete(ref); failures.delete(taskKey(ref)); throttled.delete(ref); }
 
 	async function drainTasks(job: Job) {
+		// Siblings share the throttle: after one refusal under a parent, its other children wait for the next drain.
+		const refusedParents = new Set<string>();
 		for (const [ref, pending] of retries) {
-			if (pending.at > clock()) continue;
+			if (pending.at > clock() || (pending.parent && refusedParents.has(pending.parent))) continue;
 			try {
 				const current: KataIssue = (await kata.show(job, ref, pending.cwd)).issue;
 				if (pending.task.revision === undefined || current.status !== "open" || current.revision !== pending.task.revision) { dropTask(ref); continue; }
@@ -147,7 +191,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				failures.delete(taskKey(ref));
 			} catch (error) {
 				// A throttled close was pended anew by `performTask`: it is not a failure.
-				if (retries.get(ref) !== pending) continue;
+				if (retries.get(ref) !== pending) { if (pending.parent) refusedParents.add(pending.parent); continue; }
 				await failed(job, taskKey(ref), pending.task.ref, pending.cwd, error, () => retries.delete(ref));
 			}
 		}
@@ -157,45 +201,51 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		for (const [ticket, pending] of pendingCloses) {
 			try {
 				const view: KataShow = await kata.show(job, ticket, pending.cwd);
-				if (view.issue.status !== "open" || deps.itemsOpen(ticket)) { pendingCloses.delete(ticket); failures.delete(ticketKey(ticket)); continue; }
+				if (view.issue.status !== "open" || deps.itemsOpen(ticket)) { pendingCloses.delete(ticket); failures.delete(ticketKey(ticket)); throttled.delete(ticket); continue; }
 				if (openChildren(view, ticket).length) continue;
 				await deps.performTicket(job, ticket, pending);
 				pendingCloses.delete(ticket); failures.delete(ticketKey(ticket));
 			} catch (error) {
-				if (isKataCode(error, "sibling_throttle")) { debug(error); continue; }
+				if (isKataCode(error, "sibling_throttle")) { debug(error); schedule(); continue; }
 				await failed(job, ticketKey(ticket), ticket, pending.cwd, error, () => pendingCloses.delete(ticket));
 			}
 		}
 	}
 
-	async function auditAutoParents(job: Job) {
+	async function auditAutoParents(job: Job, ending: boolean) {
 		parentDone.clear();
 		for (const binding of autoParents.values()) {
 			const { parent, workspace } = binding;
-			let decision: KataIssue | undefined, initial: KataShow | undefined;
+			let decision: KataIssue | undefined, initial: KataShow | undefined, revision = -1;
 			try {
 				if (deps.delegatesRunning()) return;
 				initial = await kata.show(job, parent, workspace);
-				if (initial.issue.status === "closed" || !isAutomaticParent(namespace, initial.issue, binding.sessionId, binding.auto)) { parentDone.add(parent); continue; }
-				// A mission whose delegate's settle never closed it (cut off at shutdown, killed, its close throttled) would hold the
+				if (initial.issue.status === "closed" || !isAutomaticParent(namespace, initial.issue, binding.sessionId, binding.auto)) { parentDone.add(parent); throttled.delete(parent); continue; }
+				// A mission an earlier version left open (its delegate's settle was cut off at shutdown, killed, throttled) would hold the
 				// parent open for good: the audit closes it once nothing else is open. No revision guard: the close decides nothing, and
 				// one that lands after the delegate's own close (a pi child settling in its own process) changes nothing.
 				const open = (initial.children ?? []).filter(c => c.status !== "closed");
 				if (open.length && open.every(c => isMission(namespace, c))) {
-					for (const c of open) await kata.run(job, missionCloseArgs(qualifiedRef(c, parent)), workspace);
+					for (const c of open) await close(job, missionCloseArgs(qualifiedRef(c, parent)), workspace);
 					initial = await kata.show(job, parent, workspace);
 				}
 				const children = initial.children ?? [];
-				if (!children.length || children.some(c => c.status !== "closed")) { parentDone.add(parent); continue; }
+				// A parent with no child that only holds untracked runs' reports (made for them, or left childless) held no proven work.
+				const reportsOnly = ending && !children.length && (initial.comments ?? []).some(c => (c.body ?? "").startsWith(REPORT_HEADING));
+				if ((!children.length && !reportsOnly) || children.some(c => c.status !== "closed")) { parentDone.add(parent); continue; }
 				if (flagged.get(parent) === verdictKey(initial)) { parentDone.add(parent); continue; }
-				decision = await owned(job, parent, workspace, { revision: initial.issue.revision });
-				// Retired tasks and missions add no evidence: a mission records a delegate's run, not proof of work.
+				// Tasks closed without proof and legacy mission issues add no evidence: a mission recorded a delegate's run, not proof of work.
 				const { proven, missionCount } = workOf(namespace, children);
+				// A parent of only legacy missions (and tasks closed without proof) closes as wontfix at the session's end: mid-session a plan may still come.
+				if (!ending && !proven.length && missionCount) { parentDone.add(parent); continue; }
+				decision = await owned(job, parent, workspace, { revision: initial.issue.revision });
+				revision = initial.issue.revision;
 				const closedTimes = proven.map(c => Date.parse(c.closed_at ?? ""));
 				if (closedTimes.some((time: number) => !Number.isFinite(time))) throw new Error("Kata child close time unavailable");
 				const since = closedTimes.length ? new Date(Math.min(...closedTimes)).toISOString() : undefined;
 				const evidence: any[] = [];
 				const audits = new Map<string, any[]>();
+				let changed = false;
 				for (const child of proven) {
 					let project = child.qualified_id ? projectOf(child.qualified_id) : undefined;
 					if (!project && child.project_id === initial.issue.project_id) project = projectOf(parent);
@@ -208,14 +258,37 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 					const page = JSON.parse(await kata.run(job, ["events", "--project", project, "--after", String(row.event_id - 1), "--limit", "1"], workspace));
 					const event = page.events?.[0];
 					if (page.reset_required || event?.event_id !== row.event_id || event.type !== "issue.closed" || event.issue_uid !== child.uid || Date.parse(event.payload?.closed_at) !== Date.parse(child.closed_at ?? "") || !Array.isArray(event.payload?.evidence) || !event.payload.evidence.length) throw new Error("Kata current child evidence unavailable");
-					evidence.push(...event.payload.evidence);
+					// Kata accepts attachment:<id> only when the closed issue carries attachment.<id>: copy the child's frozen descriptor
+					// (origin included) to the parent; across projects, or with no descriptor, cite the document by name instead.
+					for (const item of event.payload.evidence) {
+						if (item.type !== "attachment" || typeof item.attachment_id !== "string") { evidence.push(item); continue; }
+						const descriptor = item.attachment;
+						if (child.project_id === initial.issue.project_id && descriptor && typeof descriptor === "object") {
+							try { revision = JSON.parse(await kata.run(job, ["meta", "set", parent, `attachment.${item.attachment_id}`, JSON.stringify(descriptor), "--json-value", "--if-absent", "--if-match", String(revision)], workspace)).issue.revision; }
+							catch (error) {
+								if (isKataCode(error, "revision_conflict")) { changed = true; break; }
+								if (!isKataCode(error, "metadata_guard_failed")) throw error;
+							}
+							evidence.push(item);
+						} else {
+							const name = typeof descriptor?.name === "string" && descriptor.name.trim() ? ` (${descriptor.name.trim()})` : "";
+							evidence.push({ type: "external", account: `attachment ${qualifiedRef(child, parent)}/${item.attachment_id}${name}` });
+						}
+					}
 				}
-				// A plan of only missions (and retired tasks) had no work of its own to prove.
+				if (changed) { schedule(); continue; } // Someone else changed the parent since the audit read it.
+				// A plan of only legacy missions (and tasks closed without proof) held no proven work: wontfix claims none was done.
 				const runsPhrase = `${missionCount} recorded subagent run${missionCount === 1 ? "" : "s"}`;
 				let verdict: string[], basis: string;
-				if (!proven.length && missionCount) {
-					verdict = ["--done", "--evidence", MISSION_EVIDENCE];
-					basis = `The plan had no work of its own beyond ${runsPhrase}; any change a run made is the lead's to verify.`;
+				if (reportsOnly) {
+					verdict = ["--wontfix"];
+					basis = "It held no proven work, only the reports of untracked subagent runs, so it is closed as wontfix, not as done.";
+				} else if (!proven.length && missionCount) {
+					verdict = ["--wontfix"];
+					basis = `It held no proven work, only ${runsPhrase} and tasks closed without proof, so it is closed as wontfix, not as done.`;
+				} else if (proven.length && proven.every(c => c.closed_reason === "audit-no-change")) {
+					verdict = ["--audit-no-change", "--evidence", evidenceValue("no-change-audit", "every child issue was closed as an audit that found nothing to change"), ...proofArgs(evidence)];
+					basis = "Every child was an audit that found nothing to change; their reviewed paths are carried over.";
 				} else {
 					const proof = proofArgs(evidence);
 					if (!proof.length) throw new Error("Kata child close evidence union is empty");
@@ -225,17 +298,18 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				// Read again past the operation's earlier reads: the children may have changed while the evidence was gathered.
 				const final: KataShow = await kata.show(kata.fresh(job), parent, workspace);
 				const finalChildren = final.children ?? [];
-				if (final.issue.status === "closed") { parentDone.add(parent); continue; }
+				if (final.issue.status === "closed") { parentDone.add(parent); throttled.delete(parent); continue; }
 				if (deps.delegatesRunning()) continue;
-				if (final.issue.revision !== initial.issue.revision || finalChildren.length !== children.length || finalChildren.some(c => c.status !== "closed" || !children.some(old => old.uid === c.uid && old.revision === c.revision))) continue;
-				await kata.run(job, ["close", parent, "--if-match", String(final.issue.revision), "--idempotency-key", `${namespace}-parent-close:${parent}:${final.issue.revision}`, "--message", `${namespace.toUpperCase()} session ${binding.sessionId}: all ${finalChildren.length} child issues are closed in Kata and delegated work has settled. ${basis}`, ...verdict], workspace);
+				if (final.issue.revision !== revision || finalChildren.length !== children.length || finalChildren.some(c => c.status !== "closed" || !children.some(old => old.uid === c.uid && old.revision === c.revision))) continue;
+				await close(job, ["close", parent, "--if-match", String(final.issue.revision), "--idempotency-key", `${namespace}-parent-close:${parent}:${final.issue.revision}`, "--message", `${namespace.toUpperCase()} session ${binding.sessionId}: ${finalChildren.length ? `all ${finalChildren.length} child issues are closed in Kata` : "it has no child issues"} and delegated work has settled. ${basis}`, ...verdict], workspace);
 				parentDone.add(parent);
 			} catch (error) {
 				debug(error);
 				if (isKataCode(error, "sibling_throttle")) { schedule(); continue; }
 				try {
 					const live = await owned(kata.fresh(job), parent, workspace);
-					if (decision && live.revision !== decision.revision) continue;
+					// The audit's own writes (the attachment copies) moved the parent's revision on: compare against that one.
+					if (decision && live.revision !== revision) { schedule(); continue; }
 					await kata.run(job, reviewLabelArgs(parent), workspace);
 					if (initial && !isUnusable(error)) {
 						const current: KataShow = await kata.show(job, parent, workspace);
@@ -248,12 +322,14 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		}
 	}
 
+	const owedBackoffs = () => [...throttled.entries()].filter(([ref]) => owed(ref));
 	return {
+		close,
 		pendTaskClose(task, to, change, cwd, parent) {
-			retries.set(task.ref, { task: { ...task }, to, change: { ...change }, cwd, at: clock() + LIMITS.retryMs, ...(parent ? { parent } : {}) });
+			retries.set(task.ref, { task: { ...task }, to, change: { ...change }, cwd, at: throttled.get(task.ref)?.until ?? clock() + LIMITS.retryMs, ...(parent ? { parent } : {}) });
 			failures.delete(taskKey(task.ref));
 			schedule();
-			return `Kata deferred closing "${task.content}" under its sibling throttle. It remains open and will retry after ${LIMITS.retryMs / 1000} seconds.`;
+			return `Closing "${task.content}" is deferred under Kata's sibling throttle. It remains open, and the plugin retries until the throttle window clears.`;
 		},
 		cancelTaskClose: dropTask,
 		hasTaskClose: ref => retries.has(ref),
@@ -274,27 +350,31 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		},
 		schedule,
 		// Never throws. A running delegate pauses only the automatic-parent audit.
-		async drain(job, { parents = true } = {}) {
+		async drain(job, { parents = true, ending = false } = {}) {
 			try {
 				await drainTasks(job);
 				await drainTickets(job);
-				if (parents) await auditAutoParents(job);
+				if (parents) await auditAutoParents(job, ending);
 			} catch (error) { debug(error); }
+			prune();
 			if (retries.size) schedule();
 		},
 		snapshot: () => ({
 			autoParents: [...autoParents.values()], retries: [...retries.entries()],
 			...(pendingCloses.size ? { pendingCloses: [...pendingCloses.entries()] } : {}),
+			...(owedBackoffs().length ? { throttled: owedBackoffs() } : {}),
 		}),
 		owes: () => retries.size > 0 || pendingCloses.size > 0 || [...autoParents.keys()].some(parent => !parentDone.has(parent)),
 		restore(saved) {
-			retries.clear(); autoParents.clear(); pendingCloses.clear(); failures.clear(); flagged.clear(); parentDone.clear();
+			retries.clear(); autoParents.clear(); pendingCloses.clear(); failures.clear(); flagged.clear(); parentDone.clear(); throttled.clear();
 			clearTimer();
 			if (!saved) return;
 			for (const binding of saved.autoParents ?? []) autoParents.set(binding.parent, binding);
 			for (const [ref, pending] of saved.retries ?? []) retries.set(ref, pending);
 			for (const [ticket, pending] of saved.pendingCloses ?? []) pendingCloses.set(ticket, pending);
-			if (retries.size) schedule();
+			for (const [ref, backoff] of saved.throttled ?? []) throttled.set(ref, backoff);
+			prune();
+			if (retries.size || throttled.size) schedule();
 		},
 	};
 }

@@ -2,18 +2,23 @@
 
 Kata can record which agent session closed an issue, and link it to that session in [AgentsView](https://github.com/kenn-io/agentsview). Needs Kata 0.23.0; per-project entries (below) need Kata 0.24.0.
 
-Kata keeps this off by default. The oh-my-pi, pi, OpenCode and Claude Code plugins turn it on for their own sessions: omp and pi set `KATA_CLOSE_TRANSCRIPT_ENABLED=true` in the harness process at each session start, and OpenCode and Claude Code set it on each close, unless the variable is already set. There is nothing to configure. The plugin never edits `$KATA_HOME/config.toml` (`~/.kata/config.toml` when `KATA_HOME` is unset), which also configures the daemon.
+Kata keeps this off by default, and the plugins follow Kata's config: they never turn it on or off. The oh-my-pi, pi, OpenCode and Claude Code plugins name their own session on every close (agent and session ID), so when Kata's config turns recording on, a close records the session that made it. The plugin never edits `$KATA_HOME/config.toml` (`~/.kata/config.toml` when `KATA_HOME` is unset), which also configures the daemon.
 
-## Add links
+## Turn it on
 
-Without `agentsview_url`, Kata records the agent and session ID without a link. To add links, put your AgentsView address in `~/.kata/config.toml`:
+Add this to `~/.kata/config.toml` (or put `enabled` under a project entry, below, to turn it on for one project):
 
 ```toml
 [close.transcript]
+enabled = "auto"
 agentsview_url = "https://agentsview.example"
 ```
 
-Kata still reads `agentsview_url` from the file when the variable turns transcripts on. No daemon restart is needed.
+`auto` records when the close names a session, which the plugin's closes always do. `true` records every close that carries evidence. `false` records none. Without `agentsview_url`, Kata records the agent and session ID without a link. No daemon restart is needed.
+
+## Add links
+
+Links come from `agentsview_url` under `[close.transcript]` (above). Kata still reads it from the file when `KATA_CLOSE_TRANSCRIPT_ENABLED` turns transcripts on.
 
 Kata 0.24.0 adds per-project entries. An entry uses its own `agentsview_url` and inherits `enabled` when it omits it:
 
@@ -24,28 +29,26 @@ agentsview_url = "https://agentsview.example"
 
 A project with an entry never takes the global `agentsview_url`: an entry without one records the agent and session ID with no link, even when `[close.transcript]` sets a URL.
 
-## Turn it off, or let Kata's config decide
+## Override it for one host
 
-The plugin's `KATA_CLOSE_TRANSCRIPT_ENABLED` decides for every project. Kata does not read its config when the variable is `false`, and `true` and `auto` override `[close.transcript] enabled` and every project's `enabled`. The plugin sets `true` when the variable is unset, so the plugin's sessions record even where the config says `enabled = false` globally or for one project. `auto` behaves the same for the plugin, which always names its session. The plugin does not read Kata's config.
+The plugin does not read Kata's config and does not set `KATA_CLOSE_TRANSCRIPT_ENABLED`; it passes the variable on only when the environment that launches the host (omp, pi, OpenCode's server or Claude Code) sets it. Kata treats the variable as stronger than every `enabled` in its config, so set it only to override the config for everything that host runs:
 
-Set the variable in the environment that launches the host (omp, pi, OpenCode's server or Claude Code):
-
-- `KATA_CLOSE_TRANSCRIPT_ENABLED=false` turns recording off. The plugin leaves a value that is already set alone, and pi delegates inherit it.
-- `KATA_CLOSE_TRANSCRIPT_ENABLED=` (empty) lets Kata's config decide, per-project entries included. Nothing records unless the config turns it on, globally or for the project. Kata 0.23.0 reads an empty value as unset too, but only 0.24.0 has per-project entries.
+- `KATA_CLOSE_TRANSCRIPT_ENABLED=false` turns recording off, and `true` or `auto` turns it on, for every project. pi delegates inherit it.
+- `KATA_CLOSE_TRANSCRIPT_ENABLED=` (empty) lets Kata's config decide, as when it is unset. Kata 0.23.0 reads an empty value as unset too, but only 0.24.0 has per-project entries.
 
 ## What records a session
 
-The oh-my-pi and pi plugins record the session on every close that carries evidence they can see; you add nothing else.
+The oh-my-pi and pi plugins record the session on every close that carries evidence they can see; once Kata's config turns recording on, you add nothing else.
 
-- The plugin's own closes that carry evidence: `todo done` (pi only; omp refuses `done` while the issue is open, so the agent's `kata close` below records the session), the automatic parent's close, and the close of a superseded plan parent when the session adopts another parent (omp and pi). `drop` and `rm` close as wontfix without evidence, and Kata records a session only on a close that carries evidence, so they record none.
+- The plugin's own closes that carry evidence: `todo done` (pi only; omp refuses `done` while the issue is open, so the agent's `kata close` below records the session), the automatic parent's close, and the close of a superseded plan parent when the session adopts another parent (omp and pi). Kata records a session only on a close that carries evidence. `drop` and `rm` close as wontfix without evidence, so they record none; one that cites `superseded-by:<ref>` or `duplicate-of:<ref>` (pi's and Claude Code's `todo`, OpenCode's `cancelled` item) closes with that as its evidence, so it records the session. omp's own list has no evidence field.
 - A `kata close` run in the harness's `bash` tool: the agent closing an issue itself, or a delegate closing its own issue.
 
-Each session start exports `KATA_CLOSE_TRANSCRIPT_ENABLED` (unless already set; an empty value stays empty), `KATA_TRANSCRIPT_AGENT` (`omp` or `pi`) and `KATA_TRANSCRIPT_SESSION_ID` (the session's ID) in the harness process. Neither plugin clears the pair at shutdown: a reload or new session starts in the same process and overwrites the pair, and clearing after a slow cleanup could delete the new pair. Kata uses the pair only when both are set. Kata builds the link from the agent name (`<agentsview_url>/sessions/omp/<id>`).
+Each session start exports `KATA_TRANSCRIPT_AGENT` (`omp` or `pi`) and `KATA_TRANSCRIPT_SESSION_ID` (the session's ID) in the harness process. Neither plugin clears the pair at shutdown: a reload or new session starts in the same process and overwrites the pair, and clearing after a slow cleanup could delete the new pair. Kata uses the pair only when both are set. Kata builds the link from the agent name (`<agentsview_url>/sessions/omp/<id>`). The switch stays as the launching environment set it; the plugin adds none.
 
 - **oh-my-pi delegates** run inside the lead's process. A delegate's `kata close --done` in its `bash` tool records the delegate's own session, which AgentsView lists as a child of the lead's. The plugin reads that session ID from the delegate's session file; until the file has its header, the close records no session, never the lead's. A delegate's native `drop` and `rm` are mirrored into Kata too, but the mirror closes those as wontfix with no evidence, and Kata records a session only on a close that carries evidence, so they record none. Any close the plugin spawns for a delegate's context carries that delegate's session or none, never the lead's.
 - **pi children** are separate processes, and each records its own session.
-- **Other harnesses** started from the `bash` tool (for example `claude -p`) inherit the switch and the pair, and Kata prefers the pair over their own session variable. Their closes record the oh-my-pi or pi session that launched them. Unset the pair in the command to record the child's own session.
-- **Harnesses outside omp and pi**, run in their own terminal, get no switch from the plugin: add `enabled = true` under `[close.transcript]` in Kata's config to record their closes. Kata then finds Claude Code and Codex sessions by itself. The Claude Code plugin is the exception: every close carries agent `claude` and the lead's session id, its own closes and a `kata close` the lead or a delegate runs in `Bash` alike (the plugin rewrites that command to set the pair). A Claude Code delegate's transcript is part of the lead's session, so its closes record the lead's. `KATA_CLOSE_TRANSCRIPT_ENABLED=false` in the environment Claude Code runs in stops them, and an empty value lets Kata's config decide. Other harnesses need their own session pair or a `[close.transcript.session_id_env]` mapping (see below).
+- **Other harnesses** started from the `bash` tool (for example `claude -p`) inherit the pair (and the switch, when the launching environment set one), and Kata prefers the pair over their own session variable. Their closes record the oh-my-pi or pi session that launched them. Unset the pair in the command to record the child's own session.
+- **Harnesses outside omp and pi**, run in their own terminal, get nothing from the plugin: set `enabled` under `[close.transcript]` in Kata's config to record their closes. Kata then finds Claude Code and Codex sessions by itself. The Claude Code plugin is the exception: every close carries agent `claude` and the lead's session id, its own closes and a `kata close` the lead or a delegate runs in `Bash` alike (the plugin rewrites that command to set the pair). A Claude Code delegate's transcript is part of the lead's session, so its closes record the lead's. Kata's config decides whether they record; `KATA_CLOSE_TRANSCRIPT_ENABLED` in the environment Claude Code runs in overrides it. Other harnesses need their own session pair or a `[close.transcript.session_id_env]` mapping (see below).
 
 ## `session_id_env`
 

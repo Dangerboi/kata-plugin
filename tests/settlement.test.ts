@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { KataError, NO_JOB } from "../core/kata-cli";
-import { MISSION_EVIDENCE, missionCloseArgs, missionKey } from "../core/model";
+import { missionKey } from "../core/model";
 import { LIMITS } from "../core/limits";
 import { createSettlement, MAX_FAILURES, type CloseRequest, type TaskClose } from "../core/settlement";
 import { EVIDENCE, MESSAGE as message, realKata, retryNote, unique } from "./kata-fixture";
@@ -11,7 +11,7 @@ const kata = (args: string[]) => store.kata(withJson(args));
 const { cwd, run, show, closesOf } = store;
 const SESSION = "settle-session";
 
-// A qualified ref for a new issue; an automatic parent carries the session markers, a mission the subagent-run marker.
+// A qualified ref for a new issue; an automatic parent carries the session markers, an issue an earlier version made to record a subagent's run carries the mission marker.
 async function create(title: string, options: { parent?: string; auto?: boolean; mission?: boolean } = {}) {
   const short = await store.issue(`${title} ${unique()}`, { parent: options.parent, meta: options.mission ? [`${missionKey("omp")}=true`] : [] });
   const ref = `${PROJECT}#${short}`;
@@ -22,7 +22,8 @@ async function create(title: string, options: { parent?: string; auto?: boolean;
   return ref;
 }
 const closeDone = (ref: string) => kata(["close", ref, "--done", "--message", message, "--evidence", EVIDENCE[0]]);
-const closeMission = (ref: string) => kata(missionCloseArgs(ref));
+// How an earlier version closed the issue that recorded a subagent run.
+const closeMission = (ref: string) => kata(["close", ref, "--done", "--message", `${ref} records the run of a subagent that had no Kata issue of its own; its report is in the comments.`, "--evidence", "external:subagent-run"]);
 const closeWontfix = (ref: string) => kata(["close", ref, "--wontfix", "--message", `${message} The task was intentionally retired without asserting completion.`]);
 const labels = async (ref: string) => (await show(ref)).labels.map((l: any) => l.label);
 const throttled = () => new KataError("sibling-close throttle", { exit: 1, code: "sibling_throttle" });
@@ -93,6 +94,64 @@ test("the timer wakes the core, and a close that is throttled again is pending a
   expect(s.timers.size).toBe(1);
   expect(s.flagged).toEqual([]);
   expect(s.settlement.snapshot().retries.map(([ref]) => ref)).toEqual([child]);
+});
+
+test("a throttled close is retried with --dry, backs off by doubling, and the real close runs once the dry run passes", async () => {
+  const child = await create("Backoff task");
+  let elapsed = 0;
+  const s = build({ fail: args => args[0] === "close" && elapsed < 400_000 ? throttled() : undefined });
+  const advance = (ms: number) => { elapsed += ms; s.advance(ms); };
+  s.handlers.task = async pending => {
+    s.performed.push(pending.task.ref);
+    try { await s.settlement.close(NO_JOB, ["close", pending.task.ref, "--done", "--message", message, "--evidence", EVIDENCE[0]], pending.cwd); }
+    catch (error) { s.settlement.pendTaskClose(pending.task, pending.to, pending.change, pending.cwd); throw error; }
+  };
+  const task = await taskOf(child);
+  const pendingWait = () => s.settlement.snapshot().retries[0][1].at - (1_000_000 + elapsed);
+  // The first refusal comes from the close the model asked for; each drain after it is a retry.
+  await s.handlers.task({ task, to: "completed", change, cwd, at: 0 }).catch(() => {});
+  const waits = [pendingWait()];
+  for (let i = 0; i < 2; i++) { advance(waits[i] + 1); await s.settlement.drain(NO_JOB); waits.push(pendingWait()); }
+  expect(waits).toEqual([LIMITS.retryMs, 2 * LIMITS.retryMs, 4 * LIMITS.retryMs]);
+  advance(waits[2] + 1); await s.settlement.drain(NO_JOB);
+  const closes = s.calls.filter(args => args[0] === "close");
+  expect(closes.filter(args => args.includes("--dry"))).toHaveLength(3);
+  expect(closes.filter(args => !args.includes("--dry"))).toHaveLength(2);
+  expect(closes.at(-1)).not.toContain("--dry");
+  expect((await show(child)).issue.status).toBe("closed");
+  expect(s.settlement.snapshot().retries).toEqual([]);
+});
+
+test("the wait stops doubling at the cap", async () => {
+  const child = await create("Capped task");
+  const s = build({ fail: args => args[0] === "close" ? throttled() : undefined });
+  const task = await taskOf(child);
+  const args = ["close", child, "--done", "--message", message, "--evidence", EVIDENCE[0]];
+  const waits: number[] = [];
+  for (let i = 0; i < 8; i++) {
+    await s.settlement.close(NO_JOB, args, cwd).catch(() => {});
+    s.settlement.pendTaskClose(task, "completed", change, cwd);
+    waits.push(s.settlement.snapshot().retries[0][1].at - 1_000_000 - i * (LIMITS.retryMaxMs + 1));
+    s.advance(LIMITS.retryMaxMs + 1);
+  }
+  expect(waits.slice(0, 5)).toEqual([60_000, 120_000, 240_000, 480_000, LIMITS.retryMaxMs]);
+  expect(waits.slice(4)).toEqual(new Array(4).fill(LIMITS.retryMaxMs));
+});
+
+test("after one sibling is refused in a drain, the parent's other children wait for the next drain", async () => {
+  const parent = await create("Plan");
+  const first = await create("First", { parent }), second = await create("Second", { parent });
+  const s = build();
+  s.handlers.task = async pending => {
+    s.performed.push(pending.task.ref);
+    s.settlement.pendTaskClose(pending.task, pending.to, pending.change, pending.cwd, parent);
+    throw new Error("deferred again");
+  };
+  s.settlement.pendTaskClose(await taskOf(first), "completed", change, cwd, parent);
+  s.settlement.pendTaskClose(await taskOf(second), "completed", change, cwd, parent);
+  s.advance(LIMITS.retryMs + 1);
+  await s.settlement.drain(NO_JOB);
+  expect(s.performed).toEqual([first]);
 });
 
 test("a pending close that Kata no longer needs is dropped without running", async () => {
@@ -224,6 +283,58 @@ test("an unmarked parent the binding does not hold as automatic is left open", a
   expect((await show(parent)).issue.status).toBe("open");
 });
 
+test("a pended close due sooner than the armed timer arms the timer again for it", async () => {
+  const slow = await create("Backed off task"), soon = await create("Fresh task");
+  const s = build({ fail: args => args[0] === "close" && args[1] === slow ? throttled() : undefined });
+  const task = await taskOf(slow);
+  for (let i = 0; i < 2; i++) {
+    await s.settlement.close(NO_JOB, ["close", slow, "--done", "--message", message, "--evidence", EVIDENCE[0]], cwd).catch(() => {});
+    s.advance(LIMITS.retryMaxMs + 1);
+  }
+  await s.settlement.close(NO_JOB, ["close", slow, "--done", "--message", message, "--evidence", EVIDENCE[0]], cwd).catch(() => {});
+  s.settlement.pendTaskClose(task, "completed", change, cwd);
+  expect(s.delays).toEqual([4 * LIMITS.retryMs + 100]);
+  s.settlement.pendTaskClose(await taskOf(soon), "completed", change, cwd);
+  expect(s.delays).toEqual([4 * LIMITS.retryMs + 100, LIMITS.retryMs + 100]);
+  expect(s.timers.size).toBe(1);
+});
+
+test("a restored snapshot keeps each ref's backoff: no call inside the wait, a --dry probe first after it, and the wait goes on doubling", async () => {
+  const child = await create("Restored backoff");
+  const args = ["close", child, "--done", "--message", message, "--evidence", EVIDENCE[0]];
+  const before = build({ fail: a => a[0] === "close" ? throttled() : undefined });
+  await before.settlement.close(NO_JOB, args, cwd).catch(() => {});
+  before.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
+  const saved = JSON.parse(JSON.stringify(before.settlement.snapshot()));
+  expect(saved.throttled).toEqual([[child, { count: 1, until: 1_000_000 + LIMITS.retryMs }]]);
+  const after = build({ fail: a => a[0] === "close" && a.includes("--dry") ? throttled() : undefined });
+  after.settlement.restore(saved);
+  expect(after.timers.size).toBe(1);
+  await expect(after.settlement.close(NO_JOB, args, cwd)).rejects.toThrow();
+  expect(after.calls).toEqual([]);
+  after.advance(LIMITS.retryMs + 1);
+  await after.settlement.close(NO_JOB, args, cwd).catch(() => {});
+  expect(after.calls.map(call => call.includes("--dry"))).toEqual([true]);
+  expect(after.settlement.snapshot().throttled).toEqual([[child, { count: 2, until: 1_000_000 + LIMITS.retryMs + 1 + 2 * LIMITS.retryMs }]]);
+  expect((await show(child)).issue.status).toBe("open");
+});
+
+test("a backoff is neither saved nor armed for a ref whose close nobody owes any more", async () => {
+  const child = await create("Closed by someone else");
+  const s = build({ fail: args => args[0] === "close" ? throttled() : undefined });
+  await s.settlement.close(NO_JOB, ["close", child, "--done", "--message", message, "--evidence", EVIDENCE[0]], cwd).catch(() => {});
+  expect(s.settlement.snapshot().throttled).toBeUndefined();
+  s.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
+  expect(s.settlement.snapshot().throttled).toHaveLength(1);
+  await closeDone(child);
+  s.advance(LIMITS.retryMs + 1);
+  await s.settlement.drain(NO_JOB);
+  expect(s.settlement.snapshot().throttled).toBeUndefined();
+  const after = build();
+  after.settlement.restore(s.settlement.snapshot());
+  expect(after.timers.size).toBe(0);
+});
+
 test("the timer is armed 100 ms after the earliest pending close is due", async () => {
   const child = await create("Margin task");
   const s = build();
@@ -231,7 +342,7 @@ test("the timer is armed 100 ms after the earliest pending close is due", async 
   expect(s.delays).toEqual([LIMITS.retryMs + 100]);
 });
 
-test("an automatic parent whose children are only recorded subagent runs and retired tasks closes as done", async () => {
+test("an automatic parent whose children are only legacy mission issues and tasks closed without proof stays open mid-session and closes as wontfix, with no evidence or done claim, at the session end", async () => {
   const parent = await create("Plan", { auto: true });
   await closeMission(await create("Subagent scout run", { parent, mission: true }));
   await closeMission(await create("Subagent reviewer run", { parent, mission: true }));
@@ -239,17 +350,49 @@ test("an automatic parent whose children are only recorded subagent runs and ret
   const s = build();
   s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
   await s.settlement.drain(NO_JOB);
+  expect((await show(parent)).issue.status).toBe("open");
+  expect(s.settlement.owes()).toBe(false);
+  await s.settlement.drain(NO_JOB, { ending: true });
   const closed = await show(parent);
   expect(closed.issue.status).toBe("closed");
-  expect(closed.issue.closed_reason).toBe("done");
+  expect(closed.issue.closed_reason).toBe("wontfix");
   const [close] = await closesOf(parent);
-  expect(close.payload.evidence.map((e: any) => `${e.type}:${e.account}`)).toEqual([MISSION_EVIDENCE]);
-  expect(close.payload.message).toContain("lead's to verify");
+  expect(close.payload.evidence ?? []).toEqual([]);
+  expect(close.payload.message).toContain("held no proven work");
   expect(await labels(parent)).not.toContain("needs-review");
   expect(s.settlement.owes()).toBe(false);
 });
 
-test("missions beside plan tasks leave the parent's done close to the plan tasks' evidence", async () => {
+test("a superseded child leaves the parent's done close to its other children's evidence", async () => {
+  const parent = await create("Plan", { auto: true });
+  const other = await create("Replacement", { parent });
+  await closeDone(other);
+  const old = await create("Replaced task", { parent });
+  await kata(["close", old, "--superseded-by", other, "--message", "Replaced by the other task."]);
+  const s = build();
+  s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
+  await s.settlement.drain(NO_JOB);
+  expect((await show(parent)).issue.closed_reason).toBe("done");
+  const [close] = await closesOf(parent);
+  expect(close.payload.evidence.map((e: any) => e.type)).toEqual(["test"]);
+  expect(await labels(parent)).not.toContain("needs-review");
+});
+
+test("a parent of only audit-no-change children closes as an audit and keeps their reviewed paths", async () => {
+  const parent = await create("Plan", { auto: true });
+  for (const title of ["First audit", "Second audit"]) {
+    await kata(["close", await create(title, { parent }), "--audit-no-change", "--message", message, "--evidence", "no-change-audit:nothing to change", "--reviewed", "core/a.ts"]);
+  }
+  const s = build();
+  s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
+  await s.settlement.drain(NO_JOB);
+  expect((await show(parent)).issue.closed_reason).toBe("audit-no-change");
+  const [close] = await closesOf(parent);
+  expect(close.payload.evidence.map((e: any) => e.type).sort()).toEqual(["no-change-audit", "reviewed-paths"]);
+  expect(await labels(parent)).not.toContain("needs-review");
+});
+
+test("earlier subagent-run issues beside plan tasks leave the parent's done close to the plan tasks' evidence", async () => {
   const parent = await create("Plan", { auto: true });
   await closeMission(await create("Subagent scout run", { parent, mission: true }));
   await closeDone(await create("Only task", { parent }));
@@ -262,7 +405,7 @@ test("missions beside plan tasks leave the parent's done close to the plan tasks
   expect(await labels(parent)).not.toContain("needs-review");
 });
 
-test("a mission its settle never closed is closed by the audit once nothing else is open, and the parent closes after it", async () => {
+test("an earlier subagent-run issue its settle never closed is closed as wontfix by the audit once nothing else is open, and the parent closes after it", async () => {
   const parent = await create("Plan", { auto: true });
   const mission = await create("Subagent scout run", { parent, mission: true });
   const task = await create("Only task", { parent });
@@ -272,7 +415,7 @@ test("a mission its settle never closed is closed by the audit once nothing else
   expect((await show(mission)).issue.status).toBe("open");
   await closeDone(task);
   await s.settlement.drain(NO_JOB);
-  expect((await show(mission)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
+  expect((await show(mission)).issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
   expect((await show(parent)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
   expect(await labels(parent)).not.toContain("needs-review");
 });

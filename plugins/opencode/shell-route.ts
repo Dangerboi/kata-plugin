@@ -1,4 +1,5 @@
 import { nodePlatform } from "./node-host";
+import { delegateWhere } from "./kata-toml";
 import { NAMESPACE } from "./settings";
 import { CallRefused, type Seam } from "./seam";
 
@@ -33,7 +34,11 @@ export function install(seam: Seam): void {
 		if (role.kind === "lead") command = shell.withTranscript(command, { env: nodePlatform.env, agent: NAMESPACE, id: event.sessionID }, seam.settings.kataEnv);
 		else {
 			const { KATA_AUTHOR } = seam.settings.kataEnv;
-			try { command = shell.delegate(command, role.teammate, role.assignment?.binding, { env: nodePlatform.env, agent: NAMESPACE, id: event.sessionID }, KATA_AUTHOR ? { KATA_AUTHOR } : {}); }
+			const binding = role.assignment?.binding;
+			try {
+				const where = binding ? await delegateWhere(nodePlatform, shell, command, event.input.cwd || event.input.workdir || seam.ctx.location.directory, binding.workspace) : undefined;
+				command = shell.delegate(command, role.teammate, binding, { env: nodePlatform.env, agent: NAMESPACE, id: event.sessionID }, KATA_AUTHOR ? { KATA_AUTHOR } : {}, where);
+			}
 			catch (error) { throw new CallRefused(error instanceof Error ? error.message : String(error)); }
 		}
 		if (command !== event.input.command) event.input = { ...event.input, command };

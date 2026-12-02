@@ -1,14 +1,14 @@
-import { asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, missionCloseArgs, missionKey, OPEN, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, TITLE_MAX, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
+import { asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import type { ToolWording } from "./wording";
-import { escapeRegExp, hasRef, projectOf, QUALIFIED_REF_ONLY, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
+import { escapeRegExp, hasRef, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
 import { LIMITS } from "./limits";
 import { messageOf } from "./platform";
 
 // The delegate lifecycle, shared by every host: an omp or OpenCode lead and the pi child (see GLOSSARY.md: Delegate,
-// Assignment, Untracked delegate, Mission, Hand back, Report). Adapters translate host events into DelegateEvents;
-// everything Kata-side that follows (what a spawn works, the assignment's writes, settling, rollback, hand back, missions)
+// Assignment, Untracked delegate, Hand back, Report). Adapters translate host events into DelegateEvents;
+// everything Kata-side that follows (what a spawn works, the assignment's writes, settling, rollback, hand back, untracked runs)
 // lives here.
 
 // ------------------------------------------------------------------ what a spawn works
@@ -100,7 +100,7 @@ export function teammateFor(id: string, salt?: string): string {
 
 export type DelegateOutcome = "completed" | "failed" | "aborted" | "ended";
 // untracked: no assignment (it named nothing, or the rules refused it), the lead tracks its work. recorded: a delegate that
-// exited with no issue (untracked, or never decided) and was settled: its report went on its mission or its targets, or it
+// exited with no issue (untracked, or never decided) and was settled: its report went on the plan parent or its targets, or it
 // had none to record (see settleUntracked).
 type DelegateState = "started" | "assigned" | "failed" | "untracked" | "handed-back" | "settled" | "recorded";
 export const FINAL: ReadonlySet<DelegateState> = new Set(["handed-back", "settled", "recorded"]);
@@ -120,7 +120,7 @@ export interface DelegateRecord {
 	leadSessionId: string;
 	leadTeammate: string;
 	teammate: string;
-	// Everything the lead gave the spawn (its task, description and name), read for what it names and kept as its mission's task.
+	// Everything the lead gave the spawn (its task, description and name), read for what it names.
 	text: string;
 	// The lead's text for the spawn (or the context a batch of spawns shares) asks it to leave its issue open (see asksLeaveOpen), unless one of them refuses it.
 	// Set when the record is made, and by a later run whose text says the phrase (set) or negates it (cleared); `text` is not saved.
@@ -128,6 +128,9 @@ export interface DelegateRecord {
 	// The kind of agent the host started it as (omp's agent name, OpenCode's subagent `agent`), when the host says.
 	agent?: string;
 	parentAgentId?: string;
+	// A named agent of the session's team: it goes idle between turns and wakes on a message, so a turn that ends is not an exit
+	// (see settleOne).
+	isTeammate?: boolean;
 	// Where the lead's plan lives when the delegate cannot read it from the lead's session (a pi child).
 	parent?: string;
 	workspace?: string;
@@ -143,13 +146,15 @@ export interface DelegateRecord {
 	exited?: DelegateOutcome;
 	// Its latest report (its last assistant text, or what it yielded), posted for a delegate that left no comment of its own.
 	report?: string;
+	// The report of an earlier turn whose post failed; it goes ahead of the next exit's report.
+	held?: string;
 	// Tickets it marked done in its todo list that it was not assigned, so they stay open for the lead to close; `delegateTold` and `leadTold`: the todo result that told each side.
 	doneTickets?: { ref: string; content: string; delegateTold?: boolean; leadTold?: boolean }[];
 	// It ran again after an earlier run ended: its report is posted even when it commented before, and a closed issue is no error.
 	followUp?: boolean;
-	// The mission that records its run, from its create on (an untracked delegate only); a later run's report goes on it.
-	mission?: { ref: string; workspace: string };
-	// A pi child whose spawn the rules refused: untracked, and its run makes no mission. Its report goes on the targets it named,
+	// The plan parent its report went on, from the first post on (an untracked delegate only); a later run's report goes on it too.
+	reportedOn?: { ref: string; workspace: string };
+	// A pi child whose spawn the rules refused: untracked, and its run is not recorded on the plan parent. Its report goes on the targets it named,
 	// or nowhere for a conflict.
 	refused?: Refused;
 }
@@ -158,9 +163,9 @@ export interface DelegateRecord {
 // does, so it is left out; an ended record also leaves out what its next run starts without.
 export type SavedDelegate = Omit<DelegateRecord, "text">;
 
-// What a later run of an ended delegate goes on with: the issue it was assigned, or the mission that records its run. An
+// What a later run of an ended delegate goes on with: the issue it was assigned, or the plan parent its report went on. An
 // ended record without either has nothing in Kata to resume, so it is not saved and a later run starts a new record.
-const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.mission);
+const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.reportedOn);
 
 // Who found the issue closed: the lead (with its teammate and the sessions it counts as its own), or a delegate, as when it closes its ticket.
 export type TidyBy = { by: "lead"; teammate: string; sessions: readonly string[] } | { by: "delegate" };
@@ -179,9 +184,9 @@ export type DelegateEvent =
 	// A run of the delegate began. Its first makes its record; `call` and `index` say which spawn of which checked call it is
 	// (see Delegates.check), and what that spawn reserved is the record's. `untracked`: it is never matched and works no issue.
 	// A later one (a follow-up, a revival, a resumed child) goes on with the record there is: its issue when that is still open
-	// (a closed one is never reopened and only takes the run's report as a comment), or its mission.
+	// (a closed one is never reopened and only takes the run's report as a comment), or the plan parent its report went on.
 	| { type: "started"; id: string; sessionId: string; leadSessionId: string; leadTeammate: string; teammate: string; text: string; context?: string; agent?: string;
-		name?: string; parentAgentId?: string; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
+		name?: string; parentAgentId?: string; isTeammate?: boolean; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
 	// The delegate ran a tool: blocks rollback at exit.
 	| { type: "ranTool"; id: string }
 	// Its next prompt or todo call: retries a failed assignment.
@@ -230,13 +235,11 @@ interface DelegatesEnv {
 	drain(job: Job): Promise<void>;
 	cwd(): string;
 	teammate(): string;
-	// The plan parent an untracked delegate's mission goes under, for a lead's delegate: the plan's own, else the automatic parent
+	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
 	// plan waits for its replay.
-	missionParent(job: Job): Promise<Pick<Binding, "parent" | "workspace" | "label"> | undefined>;
-	// A keyed `kata create`: a replay returns the issue the first create made, as it is now. Undefined: a person deleted that issue.
-	create(job: Job, key: string, args: string[], cwd: string): Promise<{ ref: string; issue: KataIssue } | undefined>;
-	// Arms the settlement timer: a settle Kata throttled (a mission's close) runs again on the next drain, turn end or not.
+	recordParent(job: Job): Promise<Pick<Binding, "parent" | "workspace"> | undefined>;
+	// Arms the settlement timer: a settle Kata throttled runs again on the next drain, turn end or not.
 	retryLater(): void;
 	debug(error: unknown): void;
 }
@@ -265,6 +268,8 @@ export interface Delegates {
 	used(id: string, within: Job): Promise<void>;
 	// `used`, then a use after the run ended (or while its assignment failed) goes on with the record. Resolves once that retry settled.
 	retryAssignment(id: string, within: Job): Promise<void>;
+	// A turn of the delegate began: one that settled (or handed its issue back) meanwhile is taken up again as a resume does, and an exit not yet settled is taken back.
+	woken(id: string, within: Job): Promise<void>;
 	assignment(ctx: any): DelegateAssignment | undefined;
 	unassigned(ctx: any): string;
 	holds(ref: string): boolean;
@@ -297,84 +302,15 @@ export interface Delegates {
 	// later run to resume. An unfinished one comes back as exited and settles in the background, on the lead's queue, so the
 	// caller does not wait for Kata.
 	restore(records: SavedDelegate[], within: Job): void;
+	// The session is ending: every teammate still idle exits as ended, so the settle that follows hands back what it holds.
+	endTeammates(job: Job): void;
 	settle(job: Job): Promise<void>;
 }
 
 export const spawnText = ({ prompt, description, name }: { prompt?: string; description?: string; name?: string }) => [prompt, description, name].filter(Boolean).join("\n");
 
 const REPORT_LIMIT = 4000;
-const MARKER_ONLY = /^(?:[#>*_=\s-]+|\|.*\|)$/;
-const FENCE = /^(?:`{3,}|~{3,})/;
-const TAG_LINE = /^<\/?[\w-]+>$/;
-const LIST_MARKERS = /^(?:>\s*|[-*+]\s+|\d+[.)]\s+|\[[ xX]\]\s+)+/;
-const WRAPPED = /^(\*{1,2}|_{1,2})((?:(?!\1).)+)\1$/;
-const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const PUNCTUATION = /^[\p{P}\p{S}]+$/u;
-// The room's last code point whole: a cut never splits a surrogate pair.
-const clip = (text: string, end: number) => /[\ud800-\udbff]/.test(text[end - 1] ?? "") ? text.slice(0, end - 1) : text.slice(0, end);
-
-// A label is one or two words, or, with no spaces in a script that writes none, at most four characters.
-const labelOnly = (text: string) => { const words = text.split(/\s+/).length; return words > 1 ? words <= 2 : !CJK.test(text) || [...text].length <= 4; };
-
-const POINTER_LABEL = /^(?:brief|checkout|context|spec|plan|path|paths|file|files|report|notes|repo|worktree|ticket|branch|dir):$/i;
-// A pointer token holds a slash or backslash (a path, a URL) or is a qualified Kata ref (`project#id`).
-const isPointerToken = (t: string) => /[\/\\]/.test(t) || QUALIFIED_REF_ONLY.test(t.replace(/[.,;:]+$/, ""));
-
-// What follows the pointers that open a line (pointer tokens, labels from POINTER_LABEL, `Ticket` before a ref, punctuation): undefined
-// for a line with no pointer or with prose before its last one, "" for a line of only pointers, else the rest of the line as written.
-// The rest is the task only after a pointer, label or punctuation token that ends a sentence or clause, so `Bug: /api/x returns 401` stays whole.
-function afterPointers(line: string): string | undefined {
-	const tokens = [...line.matchAll(/\S+/g)].map(m => ({ at: m.index!, text: m[0].replace(/^[`*_]+/, "").replace(/[`*_]+(:?)$/, "$1") })).filter(t => t.text);
-	let i = 0, pointer = false, last = "";
-	while (i < tokens.length) {
-		const t = tokens[i]!.text;
-		if (isPointerToken(t)) pointer = true;
-		else if (/^ticket$/i.test(t) && tokens[i + 1] && QUALIFIED_REF_ONLY.test(tokens[i + 1]!.text.replace(/[.,;:]+$/, ""))) i++, pointer = true;
-		else if (!POINTER_LABEL.test(t) && !PUNCTUATION.test(t)) break;
-		last = tokens[i]!.text; i++;
-	}
-	if (!pointer) return undefined;
-	if (i === tokens.length) return "";
-	return /[.,;:]$/.test(last) || PUNCTUATION.test(last) ? line.slice(tokens[i]!.at) : undefined;
-}
-
-/** `Subagent <name>: <first meaningful line of the task>`. Skipped: fenced code blocks (an unclosed one to the end), lines of only markdown markers, table rows written with a pipe at each end, `<tag>` lines, setext underlines, headings of one or two words (ATX needs a space after the `#`s; closing `#`s are dropped), emphasised or colon-ended labels of one or two words, lines that are only pointers (every token contains a slash or backslash, is a URL or a Kata ref, is one of the labels Brief, Checkout, Context, Spec, Plan, Path, Paths, File, Files, Report, Notes, Repo, Worktree, Ticket, Branch, Dir with a colon, `Ticket` before a ref, or is punctuation), and lines that are the delegate's name (a host that names the delegate adds it to the text; omp's id may add a `-2` or `Parent.` to it). The line used loses its list marker and emphasis that wraps the whole line; the text after leading pointers is the task when the last pointer ends a sentence or clause (`.`, `,`, `;`, `:` or punctuation). A line cut to fit `TITLE_MAX` ends on a word boundary when one is near the limit (in its back half), else at the limit, never inside a surrogate pair. */
-export function missionTitle(name: string, text: string): string {
-	const prefix = `Subagent ${name}`;
-	const own = name.replace(/-\d+$/, "");
-	const names = new Set([name, own, own.slice(own.lastIndexOf(".") + 1)]);
-	const lines = text.split(/\r?\n/).map(l => l.trim());
-	let task: string | undefined, fence: string | undefined;
-	for (const [n, line] of lines.entries()) {
-		const mark = FENCE.exec(line)?.[0];
-		if (fence) { if (mark && mark[0] === fence[0] && mark.length >= fence.length) fence = undefined; continue; }
-		if (mark) { fence = mark; continue; }
-		if (!line || names.has(line) || MARKER_ONLY.test(line) || TAG_LINE.test(line)) continue;
-		let body = line.replace(LIST_MARKERS, "");
-		const atx = /^#{1,6}\s+(.*)$/.exec(body)?.[1]?.replace(/\s+#+$/, "");
-		const setext = atx === undefined && /^(?:=+|-+)$/.test(lines[n + 1] ?? "");
-		body = atx ?? body;
-		const wrapped = WRAPPED.exec(body);
-		body = (wrapped ? wrapped[2]! : body).trim();
-		if (!body || names.has(body)) continue;
-		const label = body.replace(/:$/, "");
-		if (atx !== undefined || setext ? labelOnly(label) : (wrapped || label !== body) && labelOnly(label)) continue;
-		const rest = afterPointers(body);
-		if (rest === "") continue;
-		task = rest ?? body;
-		break;
-	}
-	if (!task) return clip(prefix, TITLE_MAX);
-	const head = `${prefix}: `;
-	if (head.length + task.length <= TITLE_MAX) return head + task;
-	const room = TITLE_MAX - head.length;
-	if (room <= 0) return clip(prefix, TITLE_MAX);
-	const space = task[room] === " " ? room : task.lastIndexOf(" ", room);
-	return head + (space >= room / 2 ? task.slice(0, space) : clip(task, room)).trimEnd();
-}
-
 const cut = (text: string) => text.length > REPORT_LIMIT ? `${text.slice(0, REPORT_LIMIT)}\n\n(cut at ${REPORT_LIMIT} characters)` : text;
-const REPORT_HEADING = "Report from subagent";
 // A delegate's own comment is the better record; its report only stands in for a delegate that left none. A report the
 // plugin posted for it earlier carries its teammate too, but is not its own.
 export const ownComment = (c: { teammate?: string; body?: string }, teammate: string) => !!teammate && c.teammate === teammate && !(c.body ?? "").startsWith(REPORT_HEADING);
@@ -546,7 +482,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (issue.status !== "open") throw new Error(`Delegated task ${ref} is already closed.`);
 		for (const [key, value] of MARKS) await env.kata.run(job, ["meta", "set", ref, key, value(r)], cwd);
 		issue = await env.owned(job, ref, cwd, { who: { teammate: r.teammate, delegate: true } });
-		await env.clearExpiryFlag(job, ref, cwd, issue);
+		issue = await env.clearExpiryFlag(job, ref, cwd, issue);
+		if (r.followUp) await clearHandBack(job, ref, cwd, issue).catch(env.debug);
 		r.ref = ref;
 		r.state = "assigned";
 	}
@@ -657,6 +594,32 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return fallback;
 	};
 
+	// The `kata notify` slots a hand back filled.
+	function handBackNotices(meta: Record<string, unknown>): string[] {
+		return Object.entries(meta).flatMap(([key, value]): string[] => {
+			const to = slotAddress(key);
+			if (!to) return [];
+			let slot: unknown = value;
+			if (typeof slot === "string") { try { slot = JSON.parse(slot); } catch { return []; } }
+			return isHandBackNotice(toSlot(slot)?.message) ? [to] : [];
+		});
+	}
+
+	// A delegate that takes its issue back from a hand back clears what the hand back marked: the review label, the flag and its
+	// message (a flag a person or Kata set stays), and the lead's notify slot.
+	async function clearHandBack(job: Job, ref: string, cwd: string, issue: KataIssue) {
+		const meta = issue.metadata ?? {};
+		const marked = isHandBackAttention(meta[META.attentionMsg]), notices = handBackNotices(meta);
+		if (!marked && !notices.length) return;
+		if (hasLabel(issue, NEEDS_REVIEW)) await env.kata.run(job, reviewLabelArgs(ref, false), cwd);
+		if (marked) {
+			let current = issue;
+			if (meta[META.attention] === "needs-human" || meta[META.attention] === "stuck") current = await env.work(job, ref, META.attention, "ok", cwd, current);
+			await env.work(job, ref, META.attentionMsg, undefined, cwd, current);
+		}
+		for (const to of notices) await env.kata.run(job, ["notify", ref, "--to", to, "--clear"], cwd);
+	}
+
 	// What an issue's close makes untrue of what the plugin wrote while it was open, cleared in one pass, in an order a retry can finish
 	// from any point: a stuck or hand-back flag and its message (a flag a person or Kata set stays) before the item's final status, which
 	// is what shows an older version's block (`blocked` with `stuck`); then the final status (from the close reason alone); the delegate's
@@ -682,13 +645,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (outcome) set(host.status, outcome);
 			else if (meta[host.status] === "running") set(host.status, "ended");
 		}
-		const notices = Object.entries(meta).flatMap(([key, value]): string[] => {
-			const to = slotAddress(key);
-			if (!to) return [];
-			let slot: unknown = value;
-			if (typeof slot === "string") { try { slot = JSON.parse(slot); } catch { return []; } }
-			return isHandBackNotice(toSlot(slot)?.message) ? [to] : [];
-		});
+		const notices = handBackNotices(meta);
 		const held = release ? HELD.filter(key => meta[key]) : [];
 		let at = revision;
 		const guarded = async (args: string[]) => { at = revisionOf(await env.kata.run(job, [...args, "--if-match", String(at)], cwd), at + 1); };
@@ -737,34 +694,23 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		catch (error) { if (!isKataCode(error, "issue_not_found")) throw error; }
 	}
 
-	// A mission records an untracked delegate's run: a child of the plan parent holding its task, with its report under its
-	// teammate, closed as done with a note that it records a run and leaves any change to the lead. It is keyed by the delegate, so a retry after a failed
-	// step reaches the same issue, and the close comes last. The record keeps the mission from its create on, so a close Kata
-	// refused for now is still owed by a lead that ends or crashes meanwhile. A later run's report goes on the mission its
-	// first run made.
-	async function recordMission(job: Job, r: DelegateRecord) {
-		if (r.mission && r.followUp) return reportOn(job, r, r.mission.ref, r.mission.workspace, "after a follow-up");
-		const where = r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace, label: r.parentLabel } : await env.missionParent(job);
-		if (!where) throw new Error(`Subagent ${nameOf(r)} has no plan parent for its mission yet.`);
-		const name = nameOf(r);
-		const created = await env.create(job, `${ns}-mission:${r.leadSessionId}:${r.id}`, [
-			"--parent", where.parent, "--project", projectOf(where.parent), ...(where.label ? ["--label", where.label] : []),
-			"--meta", `${missionKey(ns)}=true`, "--meta", `${keys.missionSubagent}=${r.id}`, ...(r.agent ? ["--meta", `${keys.missionAgent}=${r.agent}`] : []),
-			"--body", `Subagent ${name}${r.agent ? ` (agent ${r.agent})` : ""} ran this task for ${ns} session ${r.leadSessionId} with no plan item or ticket of its own; its report is in the comments.\n\n${cut(r.text)}`,
-			"--", missionTitle(name, r.text)], where.workspace);
-		if (!created) return;
-		const { ref, issue } = created;
-		r.mission = { ref, workspace: where.workspace };
+	// An untracked delegate's run is recorded as its report, a comment on the plan parent under its teammate: a run the plugin cannot
+	// vouch for makes no issue and no close. The record keeps where it went from the first post on, so a later run's report goes on the
+	// same parent, also after a restart. A retry after a failed post sends the same comment, which Kata takes once.
+	async function recordRun(job: Job, r: DelegateRecord) {
+		if (r.reportedOn && r.followUp) return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up");
+		const where = r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : await env.recordParent(job);
+		if (!where) throw new Error(`Subagent ${nameOf(r)} has no plan parent for its report yet.`);
+		r.reportedOn = { ref: where.parent, workspace: where.workspace };
 		save(job, r);
-		await commentReport(job, r, ref, where.workspace);
-		if (issue.status === "open") await env.kata.run(job, missionCloseArgs(ref), where.workspace);
+		await commentReport(job, r, where.parent, where.workspace);
 	}
 
-	// A delegate that exited with no issue (untracked, or never decided) and a report leaves its run on record: a mission, or for
+	// A delegate that exited with no issue (untracked, or never decided) and a report leaves its run on record: a comment on the plan parent, or for
 	// a refused pi child its report on each target it named. One with no report, or refused for a conflict, leaves nothing.
 	async function settleUntracked(job: Job, r: DelegateRecord) {
 		const targets = r.refused?.targets ?? [];
-		if (r.report && !r.refused) await recordMission(job, r);
+		if (r.report && !r.refused) await recordRun(job, r);
 		else if (r.report) for (const ref of targets) await reportOn(job, r, ref, r.workspace ?? env.cwd(), `its task named ${targets.join(" and ")}, so it worked none of them as its own`);
 		r.state = "recorded"; save(job, r);
 	}
@@ -772,6 +718,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// One exited delegate settles; every step can run again after a failure.
 	async function settleOne(job: Job, r: DelegateRecord) {
 		const ref = refOf(r);
+		// The report of an earlier turn whose post failed goes ahead of this exit's, whoever set the exit; the newer one is kept whole.
+		if (r.held) {
+			const newer = r.report ?? "", marker = `\n\n(cut at ${REPORT_LIMIT} characters)`, room = Math.max(0, REPORT_LIMIT - newer.length - 2 - marker.length);
+			r.report = newer ? `${r.held.length > room ? `${r.held.slice(0, room)}${marker}` : r.held}\n\n${newer}` : r.held;
+			r.held = undefined;
+		}
+		// What exit this settle is for: a wake that lands while it waits on Kata clears the record's, which is the next run's.
+		const exited = r.exited;
 		if (r.state === "untracked" || !ref) return settleUntracked(job, r);
 		const settled = () => { r.state = "settled"; save(job, r); };
 		if (!r.binding) return settled();
@@ -795,6 +749,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (r.state === "assigned" && !holding(r, issue)) return settled();
 		// A failed or cut-off assignment the issue's holder refused (another delegate holds it) has nothing to hand back.
 		if ((r.state === "failed" || r.state === "started") && heldBy(issue.metadata) && !holding(r, issue)) return settled();
+		// A teammate's turn end leaves it idle, waiting for a message: its report is posted and it keeps the issue; nothing is raised.
+		// Its stop or the session's end exits it as aborted or ended, and settles the usual way. A report that changed while this one
+		// was posting belongs to a turn that already ended: its exit stays set for the settle queued behind this one.
+		if (r.isTeammate && r.state === "assigned" && exited === "completed") {
+			const posted = r.report;
+			await postReport(job, r, ref, cwd, shown);
+			r.followUp = true;
+			if (r.report === posted) { r.exited = undefined; r.report = undefined; }
+			save(job, r);
+			return;
+		}
 		const idle = (r.state === "assigned" || r.state === "started") && !r.ranTool;
 		// A failed or cut-off assignment without a restore point never got to its first write: the issue was not this delegate's
 		// (another teammate owns it, say), so nothing is handed back.
@@ -842,17 +807,33 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return r;
 	}
 
+	const idleTeammate = (r: DelegateRecord) => !!r.isTeammate && r.state === "assigned" && r.exited === "completed";
+	// An exit not yet settled is taken back. A teammate's idle first posts its report: no wake drops a turn's.
+	async function takeBackExit(job: Job, r: DelegateRecord) {
+		if (!r.exited) return;
+		if (idleTeammate(r)) {
+			try { await settleOne(job, r); }
+			catch (error) {
+				// The report stays queued for the exit of the run that starts now, and the exit is cleared so that exit is noted.
+				env.debug(error);
+				r.held = [r.held, r.report].filter(Boolean).join("\n\n") || undefined; r.report = undefined; r.exited = undefined; save(job, r);
+			}
+			return;
+		}
+		r.exited = undefined; save(job, r);
+	}
+
 	// A run began for a delegate whose record goes on. It runs in the serial queue, after the settle of the earlier exit, so a
 	// settle running or queued is not undone half way. An exit that never settled is taken back and the delegate keeps what it
-	// holds; an ended record starts again on its issue, or as untracked again with its mission. One the settle left with
+	// holds; an ended record starts again on its issue, or as untracked again with the parent its report went on. One the settle left with
 	// nothing to resume starts over.
 	async function wake(job: Job, event: Started) {
 		let r = env.store.get(event.id);
-		if (r && !FINAL.has(r.state)) {
-			if (r.exited) { r.exited = undefined; save(job, r); }
-		} else {
-			if (r && resumable(r)) Object.assign(r, { exited: undefined, report: undefined, followUp: true }, r.mission ? { state: "untracked" } : { state: "started", ranTool: false, restore: undefined, error: undefined });
-			else r = fresh(event);
+		if (r && !FINAL.has(r.state)) await takeBackExit(job, r);
+		else {
+			if (r && resumable(r)) {
+				Object.assign(r, { exited: undefined, report: undefined, held: undefined, followUp: true }, r.reportedOn ? { state: "untracked" } : { state: "started", ranTool: false, restore: undefined, error: undefined });
+			} else r = fresh(event);
 			save(job, r);
 		}
 		// A run that says the phrase sets the flag, and one that negates it clears it; a text without the phrase (a follow-up that only asks for more) leaves the flag as it was.
@@ -890,7 +871,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (r && !r.ranTool) { r.ranTool = true; save(job, r); }
 				return r;
 			case "exited":
-				if (r && !r.exited) { r.exited = event.outcome; save(job, r); }
+				if (r && !r.exited) {
+					r.exited = event.outcome;
+					save(job, r);
+				}
 				return r;
 			case "reported": {
 				const report = cut(event.text.trim());
@@ -900,7 +884,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				return r;
 			}
 			case "nextUse":
-				if (r?.exited && !FINAL.has(r.state)) { r.exited = undefined; save(job, r); }
+				// An idle teammate's exit stays for the settle queued behind it, which posts that turn's report.
+				if (r?.exited && !FINAL.has(r.state) && !idleTeammate(r)) { r.exited = undefined; save(job, r); }
 				return r;
 		}
 	}
@@ -924,6 +909,16 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return event.type === "exited" ? work : track(assigning, r.id, work);
 	}
 
+	// A delegate that acts after its issue was handed back or settled, with no spawn between (a teammate woken by a message), goes on
+	// as a resume does. A closed issue is not taken again: the delegate's next report is posted on it, after a follow-up, and an untracked one's goes on the parent it went on before.
+	function wakeSettled(id: string, within: Job): Promise<void> {
+		const pending = waking.get(id);
+		if (pending) return pending.then(() => wakeSettled(id, within));
+		const r = env.store.get(id);
+		if (!r || !FINAL.has(r.state) || !resumable(r)) return Promise.resolve();
+		return open(within, { type: "started", id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, leadTeammate: r.leadTeammate, teammate: r.teammate, text: "" });
+	}
+
 	function used(id: string, within: Job): Promise<void> {
 		const r = env.store.get(id);
 		if (r && !r.ranTool) void apply({ type: "ranTool", id }, within);
@@ -943,10 +938,22 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 		},
 		used,
-		retryAssignment(id, within) {
+		async retryAssignment(id, within) {
+			await wakeSettled(id, within);
 			void used(id, within);
 			const r = env.store.get(id);
-			return r && (r.exited || r.state === "started" || r.state === "failed") ? apply({ type: "nextUse", id }, within) : Promise.resolve();
+			if (r && (r.exited || r.state === "started" || r.state === "failed")) await apply({ type: "nextUse", id }, within);
+		},
+		async woken(id, within) {
+			await wakeSettled(id, within);
+			if (!env.store.get(id)?.exited) return;
+			// In the queue, behind the settle of the exit it takes back.
+			await track(assigning, id, env.serial(async queued => {
+				const r = env.store.get(id);
+				if (!r || FINAL.has(r.state)) return;
+				await takeBackExit(queued, r);
+				if (undecided(r)) await assign(queued, r);
+			}, within).catch(env.debug));
 		},
 		heldBy,
 		assignment(ctx) {
@@ -975,15 +982,20 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		running: () => env.store.records().some(r => !r.exited),
 		cleanupPending: () => unfinished().some(r => !!r.exited),
 		pendingIds: () => unfinished().filter(r => !!r.exited).map(r => r.id),
-		owes: () => unfinished().some(r => r.binding || r.mission),
+		owes: () => unfinished().some(r => r.binding || r.reportedOn),
 		saved: () => env.store.records().flatMap(({ text: _text, ...r }): SavedDelegate[] => {
-			if (!FINAL.has(r.state)) return r.binding || r.mission ? [r] : [];
+			if (!FINAL.has(r.state)) return r.binding || r.reportedOn ? [r] : [];
 			const { report: _report, restore: _restore, error: _error, ...ended } = r;
 			return resumable(r) ? [ended] : [];
 		}),
 		restore(records, within) {
 			const back = (r: SavedDelegate): DelegateRecord => ({ ...r, text: "", exited: r.exited ?? "aborted" });
-			const lost = records.filter(r => !env.store.get(r.id));
+			// A record an earlier version saved with a `mission` already recorded its run: it is not posted again.
+			const legacy = (r: SavedDelegate): SavedDelegate => {
+				const { mission, ...rest } = r as SavedDelegate & { mission?: { ref: string; workspace: string } };
+				return mission ? { ...rest, reportedOn: rest.reportedOn ?? mission, state: "recorded" } : r;
+			};
+			const lost = records.map(legacy).filter(r => !env.store.get(r.id));
 			// Not saved again: the snapshot they come from holds them.
 			for (const r of lost) if (FINAL.has(r.state)) env.store.put(back(r));
 			const unsettled = lost.filter(r => !FINAL.has(r.state));
@@ -991,6 +1003,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				for (const r of unsettled) if (!env.store.get(r.id)) save(job, back(r));
 				await env.drain(job);
 			}, within).catch(env.debug);
+		},
+		endTeammates(job) {
+			// A turn's exit still waiting to settle becomes the end too: the ended settle posts that report and returns the issue.
+			for (const r of unfinished()) if (r.isTeammate && (!r.exited || r.exited === "completed")) { r.exited = "ended"; save(job, r); }
 		},
 		settle,
 	};

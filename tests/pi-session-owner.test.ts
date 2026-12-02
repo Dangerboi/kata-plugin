@@ -156,3 +156,17 @@ test("a lead's end keeps the hold of a task whose close Kata deferred, and the r
     await eventually(async () => (await show(ref)).issue.status, "closed");
   });
 });
+
+test("a phase drop that includes a task another pi lead started changes none of the phase's tasks", async () => {
+  const a = await start();
+  const parent = await a.init(["Free first", "Held second"]);
+  await a.call({ op: "start", task: "Held second" });
+  process.env.KATA_REF = parent;
+  const b = await start();
+  expect((await b.call({ op: "start", task: "Free first", takeover: true })).isError).toBeUndefined();
+  const refused = await b.call({ op: "drop", phase: "Tasks", message: "Dropping the phase for now." });
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain(`started by another session (${a.sid})`);
+  expect((await held(parent, "Free first")).status).toBe("open");
+  expect((await held(parent, "Held second")).status).toBe("open");
+});

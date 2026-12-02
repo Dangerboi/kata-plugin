@@ -11,7 +11,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ownComment } from "../core/delegates";
-import { isMission, META, parseAssignment } from "../core/model";
+import { META, parseAssignment } from "../core/model";
 import { shortIdOf } from "../core/refs";
 import { closeCount, closeEvent, closeEvidence, closeTranscript, closingTeammate, delegateKeys, eventsOf, labelled, NOTIFY_PREFIX, waitFor, type Check, type Issue } from "./smoke-lib";
 import type { SmokeBlock, SmokeContext, SmokeTurn } from "./smoke-provider";
@@ -470,16 +470,13 @@ export const SCENARIOS: Scenario[] = [{
 	async check(store) {
 		const issues = await store.issues();
 		const children = issues.filter(i => i.metadata[META.phase]);
-		const missions = issues.filter(i => isMission("omp", i));
 		const parent = issues.find(i => i.metadata[OMP.session] && !i.metadata[META.phase]);
 		const requests = issues.filter(notified).map(i => i.ref);
 		const review = issues.filter(labelled);
-		const mission = missions[0];
-		const reports = eventsOf(mission, "issue.commented").filter(e => String(e.payload?.body).startsWith("Report from subagent"));
+		const reports = eventsOf(parent, "issue.commented").filter(e => String(e.payload?.body).startsWith("Report from subagent"));
 		return [
-			{ name: "only the parent, the two plan items and the scout's mission exist", ok: issues.length === 4 && children.length === 2 && missions.length === 1 && !!parent, detail: issues.map(i => i.title).join(", ") },
-			{ name: "the scout's run is a mission closed as done, naming its agent", ok: mission?.status === "closed" && closeEvent(mission)?.reason === "done" && mission.metadata[OMP.missionAgent] === "scout", detail: `${mission?.status} ${closeEvent(mission)?.reason} ${JSON.stringify(mission?.metadata)}` },
-			{ name: "the mission holds the scout's report under its teammate", ok: reports.length === 1 && String(reports[0].payload.body).includes("no interesting layout") && !!reports[0].payload.teammate, detail: JSON.stringify(reports.map(e => e.payload)) },
+			{ name: "only the parent and the two plan items exist: the scout's run made no issue", ok: issues.length === 3 && children.length === 2 && !!parent, detail: issues.map(i => i.title).join(", ") },
+			{ name: "the parent holds the scout's report under its teammate", ok: reports.length === 1 && String(reports[0].payload.body).includes("no interesting layout") && !!reports[0].payload.teammate, detail: JSON.stringify(reports.map(e => e.payload)) },
 			{ name: "no issue carries needs-review", ok: review.length === 0, detail: review.map(i => i.ref).join(", ") },
 			{ name: "the lead got no inbox request", ok: requests.length === 0, detail: requests.join(", ") },
 			{ name: "session shutdown closed the automatic parent as done, from the plan items' evidence", ok: parent?.status === "closed" && closeEvent(parent)?.reason === "done" && ["bun smoke scenario first", "bun smoke scenario second"].every(c => closeEvidence(parent).some(e => e.type === "test" && e.command === c)) && !closeEvidence(parent).some(e => e.type === "external"), detail: `${parent?.status} ${JSON.stringify(closeEvidence(parent))}` },

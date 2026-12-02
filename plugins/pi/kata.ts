@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createKataCore, entryName, PROMPT_TAGS, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
+import { delegateWhere } from "./kata-toml";
 import { DESCRIPTION } from "./wording";
 import type { ChildParent } from "./pi-child";
 import { NO_JOB } from "./kata-cli";
@@ -203,7 +204,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		let command = event.input.command as string;
 		if (childParent()) {
 			if (!current) return { block: true, reason: "Kata child binding is unavailable; retry after parent startup." };
-			try { command = core.shell.delegate(command, current.teammate, current.binding); }
+			try { command = core.shell.delegate(command, current.teammate, current.binding, undefined, {}, current.binding ? await delegateWhere(nodePlatform, core.shell, command, ctx.cwd, current.binding.workspace) : undefined); }
 			catch (error) { return { block: true, reason: String(error) }; }
 		}
 		command = core.shell.useExecutable(command);

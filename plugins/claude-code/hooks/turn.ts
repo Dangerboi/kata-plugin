@@ -1,5 +1,5 @@
 import type { Hook } from "claude-code";
-import { delegateTurn } from "./delegates";
+import { delegateTurn, delegateWoken } from "./delegates";
 import { contextOf } from "./context";
 import { runtime } from "./lead";
 
@@ -8,6 +8,7 @@ import { runtime } from "./lead";
 export const onTurnStart: Hook<"turn.start"> = async ($, e, next) => {
 	const rt = runtime();
 	if (rt && e.agentId === undefined) rt.busy = true;
+	else if (e.agentId !== undefined) await delegateWoken($, e.agentId);
 	return next(e);
 };
 

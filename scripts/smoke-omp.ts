@@ -122,7 +122,7 @@ async function run(scenario: Scenario) {
 	const work = path.join(dir, "repo"), agentDir = path.join(dir, "agent"), kataHome = path.join(dir, "kata"), ompConfig = path.join(dir, "omp-config.yml");
 	const records = path.join(dir, "requests.jsonl"), prompts = path.join(dir, "prompts.jsonl"), tools = path.join(dir, "tools.jsonl");
 	mkdirSync(work, { recursive: true }); mkdirSync(agentDir); mkdirSync(kataHome);
-	const env: NodeJS.ProcessEnv = { ...(scenario.isolated ? isolatedBase : base), ...scenario.env, ...(scenario.isolated ? syntheticHome(dir) : {}), KATA_HOME: kataHome, PI_NO_TITLE: "1", [SMOKE_ENV.scenario]: scenario.name, [SMOKE_ENV.record]: records, [SMOKE_ENV.prompts]: prompts, [SMOKE_ENV.tools]: tools };
+	const env: NodeJS.ProcessEnv = { ...(scenario.isolated ? isolatedBase : base), ...scenario.env, ...(scenario.isolated ? syntheticHome(dir) : {}), KATA_HOME: kataHome, KATA_CLOSE_TRANSCRIPT_ENABLED: "true", PI_NO_TITLE: "1", [SMOKE_ENV.scenario]: scenario.name, [SMOKE_ENV.record]: records, [SMOKE_ENV.prompts]: prompts, [SMOKE_ENV.tools]: tools };
 	const project = kataProject(env, work, PROJECT);
 	const store: Store = { requests: () => linesIn<Request>(records), prompts: () => linesIn<Prompt>(prompts), tools: () => linesIn<ToolUse>(tools), live, issues: project.issues };
 	try {

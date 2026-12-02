@@ -70,6 +70,7 @@ test("the context hook shows the plan only while the history holds no todowrite 
 });
 
 test("a later list starts, completes and cancels items; the closes carry the evidence and the opencode transcript pair", async () => {
+	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "true";
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Build it", "pending"], ["Check it", "pending"], ["Skip it", "pending"]));
 	const ref = qref(await parentOf(id));
@@ -183,6 +184,7 @@ for (const type of ["session.execution.succeeded", "session.execution.failed", "
 
 for (const type of ["session.deleted", "session.archived"]) {
 	test(`${type} closes the automatic parent from its children's evidence and forgets the session`, async () => {
+		process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "true";
 		const { host, id } = await startLead();
 		await write(host, id, todos(["Only item", "in_progress"]));
 		const ref = qref(await parentOf(id));
@@ -683,4 +685,14 @@ test("/kata in OpenCode answers for the lead session only", async () => {
 	const { host, id } = await startLead();
 	const child = host.createSession({ id: `oc-${id}-child`, parentID: id });
 	expect(await host.command("kata", child.id)).toEqual(["/kata answers in the main session only."]);
+});
+
+test("a call that cancels several items says the wontfix pointer once", async () => {
+	const host = await startHost();
+	const id = host.createSession().id;
+	const reason = "The parser already covers it, so this item is no longer needed.";
+	await write(host, id, todos(["Keep it", "pending"], ["Skip one", "pending"], ["Skip two", "pending"]));
+	const result = await write(host, id, todos(["Keep it", "in_progress"], { content: "Skip one", status: "cancelled", reason }, { content: "Skip two", status: "cancelled", reason }));
+	expect(result.status, result.text).toBe("completed");
+	expect(result.text.split("superseded-by:<ref> or duplicate-of:<ref>").length - 1).toBe(1);
 });

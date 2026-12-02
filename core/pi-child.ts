@@ -88,7 +88,7 @@ export function createPiChild(deps: PiChildDeps) {
 		const salt = `${parent.teammate || deps.namespace}:${parent.sessionId}:${id}`;
 		// Matching reads which issues already carry this child's teammate: none yet, so any unused value matches the same.
 		const delegateScope = { parent: binding.parent, workspace: binding.workspace, label: binding.label, leadTeammate: parent.teammate, teammate: kept ?? teammateFor(salt), leadSession: parent.sessionId };
-		// A prompt the assignment rules refuse is untracked and makes no mission: its report goes on the tickets or plan items it
+		// A prompt the assignment rules refuse is untracked and its run is not recorded on the plan parent: its report goes on the tickets or plan items it
 		// named, when it named several, and nowhere for a conflict (a taken or held task). A check Kata could not run decides
 		// nothing: the child starts undecided and its next use decides it. Any other failure leaves it untracked.
 		let reserved: Reservation | undefined, untracked = false, refused: Refused | undefined;
