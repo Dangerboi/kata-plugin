@@ -11,7 +11,7 @@ import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { assignmentText, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { assignmentText, attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
@@ -1259,12 +1259,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				decision = await mark(job, ref, task, from, to, change, cwd, decision);
 				break;
 			case "completed": {
-				const said = proofMessage(change);
+				const linked = await linkDocbank(job, ref, change, cwd, decision, { mayClaim: "check" });
+				decision = linked.issue;
+				const sent = linked.change, said = proofMessage({ message: sent.message, evidence: shownEvidence(sent) });
 				const message = `${said} ${taskTail(task)}`;
 				// The close message is only the close reason; the comment keeps it in the issue's activity.
-				const args = doneCloseArgs(ref, decision.revision, message, change.evidence!, { comment: `Done: ${said}\nEvidence: ${change.evidence!.join(", ")}` });
+				const args = doneCloseArgs(ref, decision.revision, message, sent.evidence!, { comment: `Done: ${said}\nEvidence: ${shownEvidence(sent).join(", ")}` });
 				task.revision = decision.revision;
-				await closeTask(job, args, task, to, change, cwd);
+				try { await closeTask(job, args, task, to, sent, cwd); }
+				catch (error) { throw withLinked(error, Object.keys(sent.linked ?? {}), ref); }
 				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "done"));
 				if (task.review) await markReview(job, task, false, cwd, decision.revision);
 				break;
@@ -1290,6 +1293,62 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// What the plugin sends after the agent's message: the task's title and ref (a ticket item names its ticket).
 	const taskTail = (task: Task) => task.ticket ? `(item: ${task.content}; ${task.ticket})` : `(task: ${task.content}; ${task.ref})`;
+
+	// ------------------------------------------------- docbank evidence
+
+	// Kata refuses `close --docbank` beside the revision guard and the idempotency key the plugin always sends, so a `docbank:<node id | absolute path>` evidence
+	// value is linked to the issue the close targets first (`docbank attachments link`) and the close cites the attachment it made. The ids this session linked, by
+	// issue and selector, let a done retried after a failed close link nothing again; after a reload the link runs again and `--reuse-existing` returns the same id.
+	const linkedFiles = new Map<string, string>();
+	const attachmentIdOf = (out: string): string => {
+		const id = JSON.parse(out)?.attachment_id;
+		if (typeof id !== "string" || !id) throw new Error("kata docbank attachments link printed no attachment_id.");
+		return id;
+	};
+	// The error with Kata's code and the attachments a done had already linked: they stay linked, and the same `docbank:` evidence on a retry reuses them.
+	function withLinked(error: unknown, ids: Iterable<string>, issue: string): unknown {
+		const list = [...ids];
+		if (error instanceof ClosePending) return error;
+		const code = error instanceof KataError ? error.code : undefined, base = messageOf(error);
+		const text = `${base}${code && !base.includes(code) ? ` (Kata error code: ${code})` : ""}${list.length ? `. The task stays open; ${list.map(attachmentEvidence).join(", ")} ${list.length === 1 ? "is" : "are"} already linked to ${issue}, and the same docbank: evidence on a retry reuses ${list.length === 1 ? "it" : "them"}` : ""}`;
+		return text === base ? error : error instanceof KataError ? new KataError(text, error.info) : new Error(text, { cause: error });
+	}
+	// `change` with each `docbank:` value linked to `issue` and replaced by `attachment:<id>`, and the issue as read after the links. A link moves the issue's revision
+	// by at most one: the close is guarded by the revision read after them, with `again` as the ownership check, and a larger jump (another writer) refuses.
+	// A change with no `docbank:` evidence comes back as it was, with no call. Any failure leaves the issue open and no reference removed.
+	async function linkDocbank(job: Job, issue: string, change: Change, cwd: string, read: KataIssue, again: OwnedOptions): Promise<{ change: Change; issue: KataIssue }> {
+		const selectors = (change.evidence ?? []).map(docbankSelector);
+		if (selectors.every(selector => selector === undefined)) return { change, issue: read };
+		if (selectors.includes("")) throw new Error("A docbank: evidence names a Docbank file as docbank:<node-id|/absolute/path>; this one is empty, so nothing changed.");
+		const ids = new Map<string, string>();
+		let after = read;
+		try {
+			let calls = 0;
+			for (const selector of new Set(selectors.filter((s): s is string => s !== undefined))) {
+				const key = `${issue}\0${selector}`;
+				let id = linkedFiles.get(key);
+				if (!id) {
+					id = attachmentIdOf(await kata.run(job, ["docbank", "attachments", "link", issue, selector, "--reuse-existing", "--json"], cwd));
+					linkedFiles.set(key, id);
+					calls++;
+				}
+				ids.set(selector, id);
+			}
+			if (calls) {
+				after = await owned(job, issue, cwd, again);
+				if (after.revision < read.revision || after.revision > read.revision + calls) throw new Error(`Kata issue ${issue} changed while its Docbank files were linked; nothing was closed.`);
+			}
+		} catch (error) { throw withLinked(error, ids.values(), issue); }
+		const linked = { ...change.linked };
+		const evidence = change.evidence!.map(value => {
+			const selector = docbankSelector(value);
+			if (selector === undefined) return value;
+			const id = ids.get(selector)!;
+			linked[id] = selector;
+			return attachmentEvidence(id);
+		});
+		return { change: { ...change, evidence, linked }, issue: after };
+	}
 
 	function requireProof(task: Task, ref: string, change: Change): void {
 		const problem = proofProblem(change, taskTail(task));
@@ -1337,9 +1396,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			} else if (to !== "completed") {
 				await mark(job, ticket, task, from, to as "in_progress" | "pending" | "blocked", change, cwd, await owned(job, ticket, cwd, { mayClaim: true, who: TICKET }));
 			} else {
-				const decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
-				await note(job, task, "done", `Todo item done: "${task.content}"\n${proofMessage(change)}\nEvidence: ${change.evidence!.join(", ")}`, cwd);
-				if (!state.named.some(other => other !== task && other.ticket === ticket && OPEN.has(other.status))) await closeTicket(job, task, decision, change, cwd);
+				let decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
+				const last = !state.named.some(other => other !== task && other.ticket === ticket && OPEN.has(other.status));
+				// Only the done that closes the ticket links its Docbank files, to the ticket the close cites them on; any other keeps the evidence as written in its note.
+				let sent = change;
+				if (last) ({ change: sent, issue: decision } = await linkDocbank(job, ticket, change, cwd, decision, { mayClaim: "check", who: TICKET }));
+				await note(job, task, "done", `Todo item done: "${task.content}"\n${proofMessage({ message: sent.message, evidence: shownEvidence(sent) })}\nEvidence: ${shownEvidence(sent).join(", ")}`, cwd);
+				if (last) { try { await closeTicket(job, task, decision, sent, cwd); } catch (error) { throw withLinked(error, Object.keys(sent.linked ?? {}), ticket); } }
 				else if (WORKING.has(from)) await settleTicket(job, task, cwd);
 			}
 		}
@@ -1387,7 +1450,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// as they close; an umbrella with children outside the plan stays open.
 	async function closeTicket(job: Job, task: Task, decision: KataIssue, change: Change, cwd: string) {
 		const ticket = task.ticket!;
-		const request: PendingClose = { key: noteKey(task, "close"), message: `${proofMessage(change)} ${taskTail(task)}`, evidence: change.evidence!, cwd };
+		const request: PendingClose = { key: noteKey(task, "close"), message: `${proofMessage({ message: change.message, evidence: shownEvidence(change) })} ${taskTail(task)}`, evidence: change.evidence!, cwd };
 		try { await closeWith(job, ticket, decision, request); }
 		catch (error) {
 			if (!isKataCode(error, "parent_has_open_children")) throw error;

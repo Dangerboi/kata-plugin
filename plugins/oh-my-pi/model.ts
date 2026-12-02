@@ -16,7 +16,8 @@ export const closedTaskStatus = (closedReason?: string): "completed" | "abandone
 export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; revision?: number; proof?: { message?: string; evidence?: string[] } };
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
-export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean };
+// `linked`: the Docbank selector each `attachment:<id>` in `evidence` came from (a `docbank:` value the plugin linked before the close), kept so the record can show both.
+export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean; linked?: Record<string, string> };
 // What Kata's close as done needs: evidence, and a message of PROOF_MIN characters (whitespace runs count as one).
 // A short message is not refused for its length alone: the plugin appends the evidence (proofMessage), and the length is checked on what Kata receives.
 export const PROOF_MIN = 40;
@@ -190,7 +191,16 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 	{ kind: "superseded-by", field: "issue_ref" },
 ];
 export const evidenceValue = (kind: string, value: string) => `${kind}:${value}`;
-export const evidenceArgs = (values: Iterable<string>) => [...values].flatMap(value => ["--evidence", value]);
+// Each value once: two selectors naming one file link to one attachment, which a close cites once.
+export const evidenceArgs = (values: Iterable<string>) => [...new Set(values)].flatMap(value => ["--evidence", value]);
+// A `docbank:<node id | absolute path>` evidence value: the plugin links the file to the issue the close targets and cites it as an attachment.
+export const DOCBANK = "docbank:";
+// The selector of a `docbank:` value ("" when empty); undefined for any other evidence.
+export const docbankSelector = (value: string): string | undefined => { const text = value.trim(); return text.startsWith(DOCBANK) ? text.slice(DOCBANK.length).trim() : undefined; };
+export const attachmentEvidence = (id: string) => `attachment:${id}`;
+// The evidence as a person reads it in a record: a linked attachment beside the Docbank selector it came from.
+export const shownEvidence = (change: Pick<Change, "evidence" | "linked">): string[] =>
+	(change.evidence ?? []).map(value => { const id = value.startsWith("attachment:") ? value.slice("attachment:".length) : undefined, selector = id ? change.linked?.[id] : undefined; return selector ? `${DOCBANK}${selector} (${value})` : value; });
 // What a drop or rm may cite to close its task as something other than wontfix: the evidence kind, Kata's close flag and the reason it records.
 const CITED_CLOSES: Record<string, { flag: string; reason: string }> = {
 	"superseded-by": { flag: "--superseded-by", reason: "superseded" },

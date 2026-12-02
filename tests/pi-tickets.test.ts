@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { isRead } from "../core/kata-cli";
+import { attachmentIdOf, docbankLink } from "./kata-fixture";
+import { revisionConflict } from "./kata-errors";
 import { piFixture } from "./pi-fixture";
 
 // The pi todo tool against a real Kata, for ticket items and replacement: done with evidence, block, replace and a ticket close held until its open children close.
@@ -236,4 +238,75 @@ test("a ticket item's done refused for evidence lists what the shell ran since t
   const refused = await app.call({ op: "done", task: `pitest#${t}: only step`, message, evidence: [] });
   expect(refused.isError).toBe(true);
   expect(refused.content[0].text).toContain("Kata: seen since this task started: test:bun test (exit 0). Pass one as evidence if it proves the work.");
+});
+
+// `docbank:` evidence on a ticket item is linked to the ticket only when that done closes it; the order is link, note, close.
+const ticketCalls = (app: { calls: string[][] }, ticket: string) => app.calls.filter(c => (c[0] === "docbank" ? c[3] : c[1])?.endsWith(`#${ticket}`) && ["docbank", "comment", "close"].includes(c[0]));
+
+test("the item that closes a ticket links the Docbank file to the ticket, then notes, then closes with the key, the revision guard and the attachment", async () => {
+  const link = docbankLink({ kata });
+  const app = await start({ before: link.before });
+  const ticket = await claimed(app, "Ticket with a document");
+  const item = `pitest#${ticket}: write the report`;
+  await app.call({ op: "init", items: [item] });
+  const done = await app.call({ op: "done", task: item, message, evidence: ["docbank:/reports/r.pdf"] });
+  expect(done.isError, done.content[0].text).toBeUndefined();
+  const id = attachmentIdOf("/reports/r.pdf");
+  expect(link.links).toHaveLength(1);
+  expect(link.links[0][3]).toEndWith(`#${ticket}`);
+  const order = ticketCalls(app, ticket).map(c => c[0]);
+  expect(order).toEqual(["docbank", "comment", "close"]);
+  const close = closeCalls(app, ticket)[0];
+  expect(close).toContain("--idempotency-key");
+  expect(close).toContain("--if-match");
+  expect(close).toContain(`attachment:${id}`);
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect((await commentsOf(ticket)).some(c => c.includes(`Evidence: docbank:/reports/r.pdf (attachment:${id})`))).toBe(true);
+});
+
+test("an item whose ticket stays open links nothing and keeps the docbank evidence as written in its note", async () => {
+  const link = docbankLink({ kata });
+  const app = await start({ before: link.before });
+  const ticket = await claimed(app, "Ticket with two items");
+  const first = `pitest#${ticket}: first step`;
+  await app.call({ op: "init", items: [first, `pitest#${ticket}: second step`] });
+  const done = await app.call({ op: "done", task: first, message, evidence: ["docbank:/reports/r.pdf"] });
+  expect(done.isError, done.content[0].text).toBeUndefined();
+  expect(link.links).toEqual([]);
+  expect(closeCalls(app, ticket)).toEqual([]);
+  expect((await commentsOf(ticket)).some(c => c.includes("Evidence: docbank:/reports/r.pdf"))).toBe(true);
+  expect((await show(ticket)).issue.status).toBe("open");
+});
+
+test("a ticket close held for its open children carries the attachment, and the replay with the key links nothing", async () => {
+  const link = docbankLink({ kata });
+  const app = await start({ before: link.before });
+  const ticket = await claimed(app, "Ticket held with a document");
+  const item = `pitest#${ticket}: write the report`;
+  await app.call({ op: "init", items: [item, "Add the ignore file"] });
+  expect((await app.call({ op: "done", task: item, message, evidence: ["docbank:/reports/r.pdf"] })).isError).toBeUndefined();
+  expect((await show(ticket)).issue.status).toBe("open");
+  const last = await app.call({ op: "done", task: "Add the ignore file", message, evidence });
+  expect(last.isError, last.content[0].text).toBeUndefined();
+  expect((await show(ticket)).issue.status).toBe("closed");
+  expect(link.links).toHaveLength(1);
+  const [close] = await closesOf(ticket);
+  expect(close.payload.evidence.some((e: any) => e.attachment_id === attachmentIdOf("/reports/r.pdf"))).toBe(true);
+});
+
+test("a ticket close that fails after the link errors naming the attachment, and the retry reuses it", async () => {
+  const link = docbankLink({ kata });
+  let failing = true;
+  const app = await start({ before: (args: string[]) => args[0] === "close" && failing ? revisionConflict() : link.before(args) });
+  const ticket = await claimed(app, "Ticket close fails once");
+  const item = `pitest#${ticket}: write the report`;
+  await app.call({ op: "init", items: [item] });
+  const first = await app.call({ op: "done", task: item, message, evidence: ["docbank:/reports/r.pdf"] });
+  expect(first.isError).toBe(true);
+  expect(first.content[0].text).toContain(`attachment:${attachmentIdOf("/reports/r.pdf")}`);
+  failing = false;
+  const second = await app.call({ op: "done", task: item, message, evidence: ["docbank:/reports/r.pdf"] });
+  expect(second.isError, second.content[0].text).toBeUndefined();
+  expect(link.links).toHaveLength(1);
+  expect((await show(ticket)).issue.status).toBe("closed");
 });
