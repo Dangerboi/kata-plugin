@@ -318,15 +318,6 @@ export async function projectHead(run: (args: string[]) => Promise<string>, from
 const projectHeads = new Map<string, number>();
 const workspaceProjects = new Map<string, string>();
 
-const allHeads = new Map<string, number>();
-/** The id of the newest event of the store (`kata events --all`), remembered for the process: a later call pages on from the last head, which only ever grows. */
-export async function knownAllHead(run: (args: string[]) => Promise<string>, kataHome: string | undefined): Promise<number> {
-	const home = kataHome ?? "";
-	const head = await projectHead(args => run([...args, "--all"]), allHeads.get(home) ?? 0);
-	allHeads.set(home, head);
-	return head;
-}
-
 /** `projectHead` for a workspace, remembered per project for the process so a later session start does not page the whole log again. */
 export async function knownProjectHead(workspace: string, run: (args: string[]) => Promise<string>, kataHome: string | undefined): Promise<number> {
 	const home = kataHome ?? "", workspaceKey = `${home}\0${workspace}`;
