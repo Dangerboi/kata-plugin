@@ -141,9 +141,12 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	function variableCommand(command: string): string | undefined {
 		const set = new Map<string, boolean>(), segments = commandSegments(command);
 		// The element that names the program: `kata`, or `$(command -v kata)` / `$(which kata)` / `$(type -p kata)` (quotes are gone from a word's value).
-		const namesKata = (word: string | undefined) => {
+		const namesKata = (word: string | undefined): boolean => {
 			if (word === undefined) return false;
-			const found = /^(?:\$\(|`)\s*(?:command\s+-v|which|type\s+-p)\s+(\S+?)\s*(?:\)|`)$/.exec(word);
+			const found = /^(?:\$\(|`)\s*(?:command\s+-v|which|type\s+-[pP])\s+(\S+?)\s*(?:\d*[<>][^)`]*\s*)*(?:\)|`)$/.exec(word);
+			// A variable's own default: `${KATA:-kata}`, `${K:=$(which kata)}`.
+			const defaulted = /^\$\{\w+:?[-=](.*)\}$/.exec(word);
+			if (defaulted) return namesKata(defaulted[1]);
 			return isKata((found ? found[1] : word.trimStart().split(/\s/, 1)[0]));
 		};
 		for (let at = 0; at < segments.length; at++) {
@@ -151,8 +154,8 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 			const context = commandContext(words);
 			const setter = SETTERS.has(words[0]?.value);
 			if (context && !setter) {
-				const found = /^\$(?:(\w+)|\{(\w+)(?:\[[@*0-9]+\]|:?-([^}]*))?\})$/.exec(words[context.index].value), name = found?.[1] ?? found?.[2];
-				if (name && (set.get(name) || found![3] !== undefined && isKata(found![3]))) return name;
+				const found = /^\$(?:(\w+)|\{(\w+)(?:\[[@*0-9]+\]|:?[-=]([^}]*))?\})$/.exec(words[context.index].value), name = found?.[1] ?? found?.[2];
+				if (name && (set.get(name) || found![3] !== undefined && namesKata(found![3]))) return name;
 				continue;
 			}
 			for (const { value } of words) if (ASSIGNMENT.test(value)) set.set(assignedName(value), namesKata(value.slice(value.indexOf("=") + 1)));

@@ -496,7 +496,7 @@ test("a reply notice whose target is unknown keeps the plain text and adds the c
 		expect(text).toContain("Message from fleet/verifier-1 on demo#cq8s");
 		expect(text).toContain("latest: refute c:52q392 by fleet/verifier-1");
 		expect(text).toContain("This is a refute notice.");
-		expect(text).toContain("Read it: kata show demo#cq8s --thread c:52q392");
+		expect(text).toContain(`Read it: kata show demo#cq8s --thread ${RE}`);
 		expect(text).not.toContain("--inbound ");
 	}
 });
@@ -525,7 +525,7 @@ test("the section row of a reply notice carries the same facts on one line, or t
 	expect(line(trustedInbox(rows, "fleet", "fleet/lead", undefined, () => TARGET)))
 		.toBe("fleet/verifier-1 refuted your comment c:qnb1mp on demo#xvfk (reply cq8s:52q392 on demo#cq8s). Read it: kata show demo#xvfk --thread c:qnb1mp");
 	expect(line(trustedInbox(rows, "fleet", "fleet/lead", undefined, () => undefined)))
-		.toBe("latest: refute c:52q392 by fleet/verifier-1 Read it: kata show cq8s --thread c:52q392");
+		.toBe(`latest: refute c:52q392 by fleet/verifier-1 Read it: kata show cq8s --thread ${RE}`);
 	expect(replyFactsLines({ replier: "a", kind: "refute", ...TARGET }, s => s)[1]).toBe("Read it: kata show demo#xvfk --thread c:qnb1mp");
 });
 
@@ -564,7 +564,7 @@ test("a live reply notice whose lookup fails is still delivered, in order after 
 	expect(t.delivered).toEqual([]);
 	gate.resolve(null); await tick(); await tick();
 	expect(t.delivered).toHaveLength(2);
-	expect(t.delivered[0]).toContain("Read it: kata show proj#cq8s --thread c:52q392");
+	expect(t.delivered[0]).toContain(`Read it: kata show proj#cq8s --thread ${RE}`);
 	expect(t.delivered[1]).toContain("second");
 	t.follow.stop();
 });
