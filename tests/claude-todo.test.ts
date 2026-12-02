@@ -442,6 +442,22 @@ test("a fork starts with its source's plan and leaves the source resumable", asy
 	expect(store.has(`session/${source.state.session}`)).toBe(true);
 });
 
+test("/branch in a running process whose engine still reports the source id at the classic hook binds the next hook's new id as a fork of it", async () => {
+	const store = new Map<string, unknown>();
+	const running = host({ store, version: FORKS });
+	await running.start();
+	await running.todo({ op: "init", items: ["Shared by the branch"] });
+	const origin = running.state.session;
+	await running.fire("classic.SessionStart", { source: "fork" });
+	running.state.session = crypto.randomUUID();
+	expect((await running.todo({ op: "view" })).result).toContain("Shared by the branch");
+	expect(entriesOf(store, running.state.session).length).toBeGreaterThan(0);
+	expect(store.has(`session/${origin}`)).toBe(true);
+	// A later /clear is no fork: the pending hint was used up.
+	running.state.session = crypto.randomUUID();
+	expect((await running.todo({ op: "view" })).result).not.toContain("Shared by the branch");
+});
+
 // `claude --resume <source> --fork-session`: a new process under a new id, over the values the source's transcript kept. Claude Code's
 // `classic.SessionStart` of source `fork` runs first, then `session.start`.
 const FORKS = "2.1.334";
