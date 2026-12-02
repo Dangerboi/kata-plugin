@@ -7,7 +7,7 @@ import { v2Fixture } from "./v2-fixture";
 
 // Kata's MCP tools seen by the omp adapter, with a real `kata mcp serve` supplying the results: the agent's claim and close through MCP count like the shell's.
 const fixture = v2Fixture();
-const { issue, expiry, host, show, cwd, scratch } = fixture;
+const { issue, expiry, host, show, kata, unique, cwd, scratch } = fixture;
 const mcp = kataMcp(fixture);
 afterAll(() => mcp.stop());
 const fenced = (value: unknown) => `\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\``;
@@ -92,6 +92,21 @@ test("an MCP claim by a lead with KATA_TEAMMATE set is not adopted as the plan's
     await app.call({ op: "init", items: ["Not a child of the teammate's claim"] });
     expect(((await show(parent)).children ?? []).map((child: any) => child.title)).not.toContain("Not a child of the teammate's claim");
   } finally { if (was === undefined) delete process.env.KATA_TEAMMATE; else process.env.KATA_TEAMMATE = was; }
+});
+
+test("an MCP claim of another project's issue is adopted by the ref its result qualifies", async () => {
+  const app = await begin();
+  const foreign = `mcpother${unique()}`;
+  await kata(["projects", "create", foreign, "--json"]);
+  const parent = await issue("Foreign MCP parent", { project: foreign });
+  const qualified = `${foreign}#${parent}`;
+  // The MCP server is scoped to the workspace's project, so the result is the shape it gives, built from the real foreign issue.
+  await kata(["claim", qualified, "--ttl", "2h", "--json"]);
+  const { issue: row } = await show(qualified);
+  await app.event("tool_result", { toolName: "mcp__kata_claim", input: { ref: qualified }, isError: false, content: [], structuredContent: { issue: { ...row, ref: parent, qualified_ref: qualified }, project: { name: foreign }, changed: true } });
+  const init = await app.call({ op: "init", items: ["Child of the foreign parent"] });
+  expect(init.isError, init.content[0].text).toBeUndefined();
+  expect(((await show(qualified)).children ?? []).map((child: any) => child.title)).toContain("Child of the foreign parent");
 });
 
 test("an MCP claim by a delegate is not the lead's", async () => {

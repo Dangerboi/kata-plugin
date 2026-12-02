@@ -56,3 +56,15 @@ test("a failed MCP claim, a delegate's and a look-alike's change nothing", async
   await settle(400);
   expect(await expiry(ticket)).not.toBeNull();
 });
+
+test("an MCP claim made before the session is bound is lost, as a shell claim is, and breaks nothing", async () => {
+  const h = host();
+  const ref = await issue("MCP before bind");
+  const claimed = await mcp.call("claim", { ref, ttl_seconds: 120 });
+  await call(h, "mcp__kata__kata_claim", { ref }, { result: claimed.structuredContent });
+  await h.start();
+  const init = await h.todo({ op: "init", items: ["Not under the early claim"] });
+  expect(init.isError, String(init.result)).toBeFalsy();
+  expect(await childTitles(ref)).not.toContain("Not under the early claim");
+  expect(await expiry(ref)).not.toBeNull();
+});

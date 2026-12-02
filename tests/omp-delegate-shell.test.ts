@@ -72,6 +72,11 @@ test("a delegate's MCP pin is local: it still applies when every Kata call fails
   expect(out?.input?.teammate).toMatch(/^[a-z0-9._-]+$/);
 });
 
+test("a delegate's shell `kata create` carries its teammate, as its MCP create does", async () => {
+  const out = await rewrite("kata create 'Found a bug' --json", "scout-create", "omp-shell-create");
+  expect(out).toMatch(/kata --teammate '[^']+' create /);
+});
+
 test("the lead's mcp__kata_create and mcp__kata_comment are untouched", async () => {
   const { app, direct, bash } = await mcpCalls("omp-mcp-lead");
   expect(await direct("mcp__kata_create", create, app.ctx)).toBeUndefined();
