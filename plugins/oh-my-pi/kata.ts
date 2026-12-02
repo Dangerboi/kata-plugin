@@ -471,8 +471,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			if (key) slots.delete(key);
 			if (planText) replay.planShown(ctx, planText);
 		}
-		// Right after the list (the plan, then the Kata lines), before anything else the result carries.
-		const content = kataText || planText ? [...event.content, ...planText ? [{ type: "text", text: planText }] : [], ...kataText ? [{ type: "text", text: kataText }] : []] : event.content;
+		// Right after the list (the Kata lines, then the plan), before anything else the result carries.
+		const content = kataText || planText ? [...event.content, ...kataText ? [{ type: "text", text: kataText }] : [], ...planText ? [{ type: "text", text: planText }] : []] : event.content;
 		// The main session gets its requests from the host (live aside, or tern-kata's own delivery), so only a delegate checks here.
 		if (main(ctx) || event.toolName === "task" || event.parentToolCallId) return content !== event.content ? { content } : undefined;
 		const notice = core.tools.inbox(ctx);
