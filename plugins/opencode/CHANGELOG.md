@@ -6,16 +6,17 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ### Added
 
-#### Kata MCP tools
+#### Settings
+
+- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops the AgentsView session labels (see Delegates); the default is on. It is a variable only, with no plugin option.
+
+#### Plans
 
 - A lookup, claim, close or create the agent makes through Kata's MCP tools teaches the ref guard like the same shell `kata` command: the issue it names is a ref the guard refuses in the repository.
   - The tools are `<server>_kata_show`, `kata_claim`, `kata_close`, `kata_create`, `kata_search`, `kata_list`, `kata_next` and `kata_comment`, on any server name, also inside Code Mode.
   - OpenCode runs no result observer, so an MCP claim or close adopts no plan parent and tidies nothing, as a shell claim or close does not.
   - A failed call, a delegate's call and a tool whose result is not Kata's teach nothing.
 - A child's `kata_create` and `kata_comment` MCP calls, direct or in Code Mode, carry its teammate (the input's `teammate` is set, overwriting another). `kata_claim` and `kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
-
-#### Plans
-
 - A `todowrite` item that is `in_progress` with a `blocker` and `evidence: ["pr:<url>"]` is parked on an open PR: the plugin writes `work.pr_url`, sets `work.attention=needs-human` and the message `Waiting on review of <url>` (then the blocker), and no longer leaves the `kata meta set` to the agent.
   - When OpenCode starts the session again the plugin asks `gh pr view <url> --json state` about each parked item's PR, at most 10 different PRs, in the background without holding the prompt. A new session does not sweep.
   - It closes an item whose PR `gh` reports merged, citing `pr:<url>`, and the lead's next `todowrite` result says so. A `gh` that is missing, not logged in, offline or slow leaves the item parked, and the next start asks again.
@@ -64,10 +65,6 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - A `subagent` whose prompt names a comment (`c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`) is told to answer it with `kata comment <its issue> --confirm|--refute <handle> --body-stdin` (or `--supersede`) instead of a plain comment, so Kata links the reply and sends the verdict notice.
   - A bare `c:<suffix>` is to be qualified with its issue. Delegates whose prompt names none get nothing extra.
   - It is added when the delegate starts, or on a later run whose text names one, and stays with the delegate after that.
-
-#### Settings
-
-- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops these labels; the default is on. It is a variable only, with no plugin option.
 
 #### Inbox and attention
 

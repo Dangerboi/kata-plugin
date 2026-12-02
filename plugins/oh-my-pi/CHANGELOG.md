@@ -6,16 +6,16 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Added
 
-#### Kata MCP tools
+#### Settings
+
+- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops the AgentsView session labels (see Delegates); the default is on. It is a variable only, with no plugin option.
+
+#### Plans
 
 - A claim, close, create or lookup the agent makes through Kata's MCP tools counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository.
   - It covers the direct tools (`mcp__kata_claim`, `mcp__kata_close`, `mcp__kata_create`, `mcp__kata_show`, `mcp__kata_search`, `mcp__kata_list`, `mcp__kata_next`, `mcp__kata_comment`) and omp's bash form (`mcp__kata_claim <ref> --ttl-seconds 600`, `-j '{...}'`, `@FILE`).
   - A failed call (an error, or a nonzero exit code), a delegate's call and a tool whose result is not Kata's change nothing.
-- A delegate's bash call is pinned from the session's folder. The `cwd` and `workdir` read of its input was dead: omp's bash input has neither.
 - A delegate's `mcp__kata_create` and `mcp__kata_comment` carry its teammate: the direct tool's input gets `teammate` (overwriting another), and the bash form gets `--teammate <name>` once. `mcp__kata_claim` and `mcp__kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
-
-#### Plans
-
 - A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work.
   - The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked.
   - Kata's look-alike check used to be switched off for plan tasks (reported in [#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
@@ -29,6 +29,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
+- A delegate's bash call is pinned from the session's folder. The `cwd` and `workdir` read of its input was dead: omp's bash input has neither.
 - The lead's next `todo` result says when a delegate that exited ran untracked and names the open plan item its task text most resembles. It is told once and only advises: nothing is bound to the item.
   - The line reads `Kata: subagent <name> ran untracked: its task text named no plan item or ticket. It looks like "<title>" (<ref>); name a plan item by its exact title or ref to track it.`
   - Without one clear best match (at least two shared title words, at least half the title, strictly more than any other item) it says to name an item by its exact title or ref.
@@ -48,10 +49,6 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A subagent whose task text, or the `context` its batch shares, names a comment (`c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`) is told to answer it with `kata comment <its issue> --confirm|--refute <handle> --body-stdin` (or `--supersede`), not a plain comment, so Kata links the reply and sends the verdict notice.
   - A bare `c:<suffix>` is to be qualified with its issue. Subagents whose text names none get nothing extra.
   - It is added when the delegate starts, or on a later run whose text names one, and stays with the delegate after that.
-
-#### Settings
-
-- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops these labels; the default is on. It is a variable only, with no plugin option.
 
 #### Inbox and attention
 

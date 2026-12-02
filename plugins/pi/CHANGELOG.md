@@ -6,16 +6,17 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Added
 
-#### Kata MCP tools
+#### Settings
+
+- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops the AgentsView session labels (see Delegates); the default is on. It is a variable only, with no plugin option.
+
+#### Plans
 
 - A claim, close, create or lookup the agent makes through Kata's MCP tools counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository.
   - The tools are `mcp__<server>__kata_claim`, `kata_close`, `kata_create`, `kata_show`, `kata_search`, `kata_list`, `kata_next` and `kata_comment`, on any server name, also nested in Code Mode.
   - A failed call, a delegate's call and a tool whose result is not Kata's change nothing.
 - A child's `kata_create` and `kata_comment` MCP calls, direct or nested in Code Mode, carry its teammate (`teammate` is set in the call's input, overwriting another); with no child record yet the call is refused as a shell command is.
   - `kata_claim` and `kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
-
-#### Plans
-
 - `todo` `block` with `evidence: ["pr:<url>"]` parks a task on an open PR: the plugin writes `work.pr_url`, sets `work.attention=needs-human` and the message `Waiting on review of <url>` (then the reason), and no longer leaves the `kata meta set` to the agent.
   - At the start of a resumed session, a new process on the same session or a fork, the plugin asks `gh pr view <url> --json state` about each parked task's PR, at most 10 different PRs, in the background without holding the prompt. `/tree` and a new session do not sweep.
   - It closes a task whose PR `gh` reports merged, citing `pr:<url>`, and the lead's next `todo` result says so. A `gh` that is missing, not logged in, offline or slow leaves the task parked, and the next start asks again.
@@ -54,10 +55,6 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - The label runs in the background with a 5 s limit and never delays a tool result, a prompt or a turn end; a failed run is ignored (a session holds at most 64 labels), and a missing `agentsview` is tried once per process.
 - A child whose task text names a comment (`c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`) is told to answer it with `kata comment <its issue> --confirm|--refute <handle> --body-stdin` (or `--supersede`) instead of a plain comment, so Kata links the reply and sends the verdict notice.
   - A bare `c:<suffix>` is to be qualified with its issue. Children whose text names none get nothing extra.
-
-#### Settings
-
-- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops these labels; the default is on. It is a variable only, with no plugin option.
 
 #### Status
 
