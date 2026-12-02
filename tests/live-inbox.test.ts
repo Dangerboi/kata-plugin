@@ -318,6 +318,22 @@ test("a failing spawn or actor lookup backs off quietly and recovers", async () 
 	t.follow.stop();
 });
 
+test("a restart whose actor lookup fails keeps the actor it had and relaunches the stream", async () => {
+	let actorDown = false;
+	const t = follower({ actor: async () => { if (actorDown) throw new Error("kata down"); return "lead"; } });
+	t.follow.start(); await tick();
+	expect(t.streams).toHaveLength(1);
+	actorDown = true;
+	t.streams[0].end(); await tick();
+	expect(t.timers).toHaveLength(1);
+	t.timers.shift()!(); await tick();
+	expect(t.streams).toHaveLength(2);
+	t.streams[1].push(slotLine(5, "abcd", slot("still trusted")));
+	await tick();
+	expect(t.delivered).toHaveLength(1);
+	t.follow.stop();
+});
+
 for (const failure of ["error", "malformed", "foreign schema"]) test(`a ${failure} first inbox read is retried and the waiting requests are published`, async () => {
 	let reads = 0;
 	const t = follower({ read: async () => {

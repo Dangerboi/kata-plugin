@@ -3183,7 +3183,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	async function sessionView(ctx: HostContext, opts: ViewOptions = {}): Promise<SessionView> {
 		await pingKata(ctx.cwd);
-		const down = state.scope === "down";
+		// Read once, before the awaits: the actor and the project describe the same plan.
+		const parent = state.plan.parent, down = state.scope === "down";
 		const identity: { who?: string; error?: string } = down ? { error: state.outage } : await actor(NO_JOB, ctx.cwd).then(who => ({ who, error: undefined }), error => ({ who: undefined, error: messageOf(error) }));
 		const read = down || opts.nativeInbox ? undefined : await sessionInbox(ctx);
 		const inbox = inboxAddress();
@@ -3194,8 +3195,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const hook = opts.harness && (opts.context === false || opts.nativeInbox) ? await suppliedBy(ctx, opts.harness, opts.adapterLoaded) : undefined;
 		const release = kata.release();
 		return { hook, hookHarness: opts.harness, versions: { plugin: opts.plugin, kata: release, host: opts.host },
-			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, project: state.plan.parent ? projectOf(state.plan.parent) : candidate(ctx.cwd).project,
-			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && !state.plan.parent, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
+			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, project: parent ? projectOf(parent) : candidate(ctx.cwd).project,
+			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && !parent, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
 			contractError: opts.context === false || contract ? undefined : reads?.contractError, contractSource: opts.context === false ? undefined : contractSource,
 			settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!options.debugFile, contractSource } };
