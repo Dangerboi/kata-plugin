@@ -3,11 +3,12 @@ import { createKataCore } from "../core/kata-core";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { LIMITS } from "../core/limits";
+import { projectHead } from "../core/inbox";
 import { EVIDENCE, MESSAGE, memoryDelegateStore, planParent, unique, until } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Verdicts on a delegate's comments reach the lead's next todo result from Kata's event stream, whatever state the verifier's issue is in.
-const { kata, run, binary, cwd, fault, lead, issue, refOf, qref } = delegatesFixture();
+const { kata, run, binary, cwd, fault, lead, issue, refOf, qref, show } = delegatesFixture();
 
 const text = (result: any): string => result.content[0].text;
 const step = (a: ReturnType<typeof lead>, task: string) => a.core.todo.apply(a.ctx, "start", { task }, NO_JOB);
@@ -82,6 +83,37 @@ test("a lead that never had a delegate reads no verdict, and a verdict on an ear
 	await answer("refute", other.handle, "mate-verifier");
 	expect(text(await step(a, "Lead step"))).not.toContain("refuted");
 });
+
+test("a verdict read while the plan is session-local stays queued and shows in the result that follows", async () => {
+	const ref = qref({ short_id: await issue("Local plan widget") });
+	const a = lead();
+	// Kata is down when the plan starts, so it is local.
+	fault.unreachable = () => true;
+	expect(text(await a.core.todo.apply(a.ctx, "init", { items: ["Offline step"] }, NO_JOB))).toContain("Session-local plan");
+	fault.unreachable = undefined;
+	await a.delegates.apply(a.started("builder-local", `Work ${ref}: write the thing`), NO_JOB);
+	const finding = (await kata(["comment", ref, "-m", "finding of builder-local", "--teammate", "mate-builder-local", "--json"])).comment;
+	await answer("refute", handleOf(ref, finding), "mate-verifier");
+	// Kata is back and the read runs before the next todo call replays the plan.
+	fault.skew = LIMITS.inboxPollMs * 2;
+	a.core.tools.inbox(a.ctx);
+	await new Promise(resolve => setTimeout(resolve, 1500));
+	expect(text(await step(a, "Offline step"))).toContain("refuted builder-local's comment");
+});
+
+// Kata answers at most 1000 events a page, whatever `--limit` asks: a log longer than one page is where a head read by "a short page is the last" stops early.
+test("the head of a log longer than one Kata page is its newest event, so a new session's verdict cursor starts there", async () => {
+	for (let made = 0; made < 1100; made += 100) await Promise.all(Array.from({ length: 100 }, (_, i) => kata(["create", `Page filler ${made + i}`, "--json"])));
+	const readAll = async (args: string[]) => JSON.stringify(await kata(["events", "--json", ...args.slice(1), "--all"]));
+	let newest = 0;
+	for (let after = 0;;) {
+		const page = JSON.parse(await readAll(["events", "--after", String(after), "--limit", "1000"]));
+		if (!page.events.length) break;
+		after = newest = page.next_after_id;
+	}
+	expect(newest).toBeGreaterThan(1000);
+	expect(await projectHead(readAll)).toBe(newest);
+}, 120_000);
 
 test("a lead resumed later takes the verdicts from the cursor it saved, and a fork reads none", async () => {
 	const { a, handle } = await started("builder-six", "Build the resume widget");
@@ -177,6 +209,23 @@ test("a verdict on a delegate's ticket in another project reaches the lead, thou
 	const verifier = `${other}#${(await kata(["create", "Verify across projects", "--project", other, "--json"])).issue.short_id}`;
 	await kata(["comment", verifier, "--refute", `${ticket}:${finding.uid.toLowerCase().slice(-6)}`, "-m", "x".repeat(60), "--teammate", "mate-verifier", "--json"]);
 	expect(text(await step(a, "Lead step"))).toContain("refuted cross-builder's comment");
+});
+
+test("a lead bound by KATA_REF to a parent in another project gets verdicts on its delegates' comments there", async () => {
+	const other = `v2refparent${unique()}`;
+	await kata(["projects", "create", other, "--json"]);
+	const parent = `${other}#${(await kata(["create", "Other project epic", "--project", other, "--json"])).issue.short_id}`;
+	process.env.KATA_REF = parent;
+	try {
+		const a = lead(); await a.plan(["Parented step", "Lead step"]);
+		const child = (await show(parent)).children.find((c: any) => c.title === "Parented step");
+		const ref = `${other}#${child.short_id}`;
+		await a.delegates.apply(a.started("ref-builder", "Parented step"), NO_JOB);
+		const finding = (await kata(["comment", ref, "-m", "finding of ref-builder", "--teammate", "mate-ref-builder", "--json"])).comment;
+		const verifier = `${other}#${(await kata(["create", "Verify under the parent", "--project", other, "--json"])).issue.short_id}`;
+		await kata(["comment", verifier, "--refute", `${child.short_id}:${finding.uid.toLowerCase().slice(-6)}`, "-m", "x".repeat(60), "--teammate", "mate-verifier", "--json"]);
+		expect(text(await step(a, "Lead step"))).toContain("refuted ref-builder's comment");
+	} finally { delete process.env.KATA_REF; }
 });
 
 test("a lead rebound to the same session keeps its verdict cursor, so a verdict that comes later still arrives", async () => {

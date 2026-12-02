@@ -330,12 +330,20 @@ test("a subagent's kata call through a variable is refused with the way to write
 	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
 	for (const command of [
 		`K="kata --workspace /w --project p --teammate ${teammate}"; $K comment ${ref} --body-stdin <<'EOF'\nx\nEOF`,
-		`cd /w && K='kata --teammate ${teammate}'\n$K close ${ref} --done`
+		`cd /w && K='kata --teammate ${teammate}'\n$K close ${ref} --done`,
+		`export K="kata --teammate ${teammate}"; $K comment ${ref} --body x`,
+		`K="kata --teammate ${teammate}"; "$K" comment ${ref} --body x`,
+		`K=kata; \${K} comment ${ref} --body x`,
+		`declare -x K="/usr/bin/kata --teammate ${teammate}"; $K comment ${ref} --body x`,
+		`local K='kata --teammate ${teammate}'; $K comment ${ref} --body x`,
+		`echo start\nreadonly K="kata --teammate ${teammate}"\nls\n$K comment ${ref} --body x`
 	]) {
 		const refused = await h.agentCall("agent-var", "Bash", { command });
 		expect(refused.deny).toContain("Write each kata call out in full");
 	}
-	expect((await h.agentCall("agent-var", "Bash", { command: `K=value; echo $K` })).deny).toBeUndefined();
+	for (const command of [`K=value; echo $K`, `K=value; $K`, `export K=ls; $K -l`, `K="kata a"; K=ls; $K`, `K="kata a" env | head`, `echo $K; K="kata a"`]) {
+		expect((await h.agentCall("agent-var", "Bash", { command })).deny).toBeUndefined();
+	}
 	expect((await h.agentCall("agent-var", "Bash", { command: `kata comment ${ref} --body 'x'` })).deny).toBeUndefined();
 });
 
@@ -450,6 +458,17 @@ test("a subagent whose own plan is done is told its issue stays open and that it
 	expect(done.result).toContain(`Parent ${ref} is not the plugin's, so it stays open`);
 	expect((await show(ref)).issue.status).toBe("open");
 	expect((await h.todo({ op: "view" }, "agent-own")).result).not.toContain("stays open");
+});
+
+test("a subagent whose lead said to leave the issue open is not told to close it when its plan is done", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module. Leave the Kata issue open; the lead closes it.", description: "Parser" }, "agent-leave-open");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.todo({ op: "init", ref, items: ["Write the parser"] }, "agent-leave-open");
+	const done = await h.todo({ op: "done", task: "Write the parser", message: MESSAGE, evidence: EVIDENCE }, "agent-leave-open");
+	expect(done.isError, done.result).toBeUndefined();
+	expect(done.result).not.toContain("stays open");
+	expect(done.result).not.toContain("close it yourself");
 });
 
 test("a subagent's own plan under its issue is labelled and phase-linked like the lead's and raises no look-alike line, for it or the lead", async () => {

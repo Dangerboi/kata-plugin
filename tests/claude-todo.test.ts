@@ -442,6 +442,22 @@ test("a fork starts with its source's plan and leaves the source resumable", asy
 	expect(store.has(`session/${source.state.session}`)).toBe(true);
 });
 
+test("/branch in a running process whose engine still reports the source id at the classic hook binds the next hook's new id as a fork of it", async () => {
+	const store = new Map<string, unknown>();
+	const running = host({ store, version: FORKS });
+	await running.start();
+	await running.todo({ op: "init", items: ["Shared by the branch"] });
+	const origin = running.state.session;
+	await running.fire("classic.SessionStart", { source: "fork" });
+	running.state.session = crypto.randomUUID();
+	expect((await running.todo({ op: "view" })).result).toContain("Shared by the branch");
+	expect(entriesOf(store, running.state.session).length).toBeGreaterThan(0);
+	expect(store.has(`session/${origin}`)).toBe(true);
+	// A later /clear is no fork: the pending hint was used up.
+	running.state.session = crypto.randomUUID();
+	expect((await running.todo({ op: "view" })).result).not.toContain("Shared by the branch");
+});
+
 // `claude --resume <source> --fork-session`: a new process under a new id, over the values the source's transcript kept. Claude Code's
 // `classic.SessionStart` of source `fork` runs first, then `session.start`.
 const FORKS = "2.1.334";
@@ -1215,6 +1231,21 @@ test("block with pr:<url> parks the task: the PR is recorded, attention asks for
 	expect(meta["work.attention"]).toBe("needs-human");
 	expect(meta["work.attention_msg"]).toBe(`Waiting on review of ${PR}: review`);
 	expect(meta["todo.status"]).toBe("blocked");
+});
+
+test("a block that parks a task on its PR leaves a pending ticket item pending and starts a pending plain task, naming it", async () => {
+	const h = host();
+	await h.start();
+	const ticket = `${PROJECT}#${await issue("Ticket after a parked block")}: next step`;
+	await h.todo({ op: "init", items: ["Ship it", ticket] });
+	const held = await h.todo({ op: "block", task: "Ship it", reason: "review", evidence: [`pr:${PR}`] });
+	expect(held.isError, held.result).toBeUndefined();
+	expect(held.result).toMatch(/\[ \] .*next step/);
+	expect(held.result).not.toContain("Started");
+	await h.todo({ op: "init", items: ["Ship two", "Plain follow-up"], replace: true });
+	const plain = await h.todo({ op: "block", task: "Ship two", reason: "review", evidence: [`pr:${PR}`] });
+	expect(plain.result).toMatch(/\[\/\] Plain follow-up/);
+	expect(plain.result).toContain('Started "Plain follow-up" next.');
 });
 
 test("block without pr: is unchanged; a block whose pr: is not one https URL is refused and changes nothing; other kinds on a block are ignored", async () => {

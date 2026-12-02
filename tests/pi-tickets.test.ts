@@ -350,3 +350,27 @@ test("another item of the ticket starting clears the parked item's mark, keeps w
   expect(asked).toEqual([PR]);
   expect((await show(t)).issue.status).toBe("open");
 });
+
+test("a block that parks a task on its PR leaves a pending ticket item pending; a block without pr: starts it", async () => {
+  const app = await start();
+  const t = await issue("Ticket after a parked block");
+  await app.call({ op: "init", items: ["Ship it", `pitest#${t}: next step`] });
+  const parked = await app.call({ op: "block", task: "Ship it", reason: "review", evidence: [`pr:${PR}`] });
+  expect(parked.isError, parked.content?.[0]?.text).toBeUndefined();
+  expect(parked.content[0].text).toMatch(/\[ \] .*next step/);
+  expect(parked.content[0].text).not.toContain("Started");
+  expect((await show(t)).issue.metadata["todo.status"]).not.toBe("in_progress");
+  const t2 = await issue("Ticket after a plain block");
+  await app.call({ op: "init", items: ["Ship two", `pitest#${t2}: next step`], replace: true });
+  const plain = await app.call({ op: "block", task: "Ship two", reason: "waiting" });
+  expect(plain.content[0].text).toMatch(/\[\/\] .*next step/);
+  expect(plain.content[0].text).toContain("Started");
+});
+
+test("a block that parks a task on its PR starts the next plain task and the result names it", async () => {
+  const app = await start();
+  await app.call({ op: "init", items: ["Ship it", "Plain follow-up"] });
+  const parked = await app.call({ op: "block", task: "Ship it", reason: "review", evidence: [`pr:${PR}`] });
+  expect(parked.content[0].text).toMatch(/\[\/\] Plain follow-up/);
+  expect(parked.content[0].text).toContain('Started "Plain follow-up" next.');
+});

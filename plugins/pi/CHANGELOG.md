@@ -24,6 +24,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - A `pr:` that is not one `https` URL, or two of them, refuses the `block` and changes nothing; a `block` without `pr:` is as before.
   - A `done` on a blocked task now also clears its attention.
   - A ticket item parked on a PR writes the PR on its ticket, and its sweep close can close the ticket when it was the last open item. The plugin still adds no `needs-review` label.
+- After a `todo` `block`, the result says which task auto-start began (`Started "<task>" next.`). A `block` that parks a task on its PR no longer auto-starts a pending ticket item; a plain pending task still starts.
 - A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work. Thanks to @salmonumbrella ([#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
   - The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked.
   - Kata's look-alike check used to be switched off for plan tasks.
@@ -138,7 +139,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
-- A delegate that plans under its own issue with `todo` and finishes the plan is told in the result that the issue stays open and that it closes it itself; the plan tool never closes it, and the delegate used to finish with the issue open and no word of it.
+- A delegate that plans under its own issue with `todo` and finishes the plan is told in the result that the issue stays open and that it closes it itself, unless its lead told it to leave the issue open; the plan tool never closes it, and the delegate used to finish with the issue open and no word of it.
 - A pi child's `kata` call keeps the plan's `--workspace` and `--project` only when it targets the plan. Thanks to @salmonumbrella ([#169](https://github.com/Dangerboi/kata-plugin/issues/169)).
   - `kata init` and `kata doctor`, a call with `--daemon` or a `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` assignment, and a call run in a folder whose `.kata.toml` names another project are left as written, so a delegate's `kata init` in a scratch repository no longer binds the lead's workspace.
   - A folder is told by the call's `cd` and `--workspace`; a leading `~` is the home folder.

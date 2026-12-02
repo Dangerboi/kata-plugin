@@ -331,6 +331,9 @@ for (const [text, names] of [
   // Evidence forms and status words are not handles: their parts fall outside Kata's id alphabet (no i, l, o or u), or the form is the evidence's own.
   ["--evidence commit:abc1234", false], ["--evidence test:vitest", false], ["test:123456 passed", false], ["docbank:123456", false], ["status:blocked", false], ["mode:release", false], ["pr:1234567", false],
   ["no-change-audit:nothingchanged", false], ["reviewed-paths:srcmodels", false],
+  // Evidence forms spelled in the alphabet whose value is not six characters, and a suffix of any other length.
+  ["--evidence sha256:e3b0c44298fc1c", false], ["head:a1b2c3d", false], ["attachment:01hx7k9m2q", false], ["attachment:01hx7k", false], ["sha256:e3b0c4", false],
+  ["xvfk:52q39", false], ["xvfk:52q3929", false], ["c:52q3929", false], ["kata-plugin#xvfk:52q3929", false],
 ] as const) test(`namesHandle(${JSON.stringify(text)}) is ${names}`, () => expect(namesHandle(text)).toBe(names));
 
 const briefOf = async (a: ReturnType<typeof lead>, name: string, text: string, extra = {}) => {

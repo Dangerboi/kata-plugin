@@ -284,29 +284,48 @@ export function deliveryText(ref: string, address: string, slot: Slot, target?: 
 	return [header, message, notes.join("\n")].join("\n\n");
 }
 
-const HEAD_PAGE = 10_000;
+// Kata answers at most this many events per page, whatever `--limit` asks (0.24.0); a shorter page is the last one.
+const HEAD_PAGE = 1000;
 
 type HeadWalk = { head: number; project?: string };
 
-// `known` lets a walk jump to a head already found for the project its pages turn out to belong to.
+// Kata has no head-only query, but `--after N` past the head is an empty page, so "is there anything after N" is one cheap call. The walk
+// reads one page from `from`; a short page ends it. A full page raises the floor to its last id and the probe jumps ahead by doubling steps
+// until a page is empty, then bisects between the two: about log2(events/1000) calls beyond the first, not one call per page.
+// `known` lets the walk jump to a head already found for the project its pages turn out to belong to.
 async function walkHead(run: (args: string[]) => Promise<string>, from: number, known?: (project: string) => number | undefined): Promise<HeadWalk> {
-	let after = from, project: string | undefined;
+	let floor = from, ceiling: number | undefined, step = HEAD_PAGE, probe = from, project: string | undefined;
 	for (;;) {
-		const page = JSON.parse(await run(["events", "--json", "--after", String(after), "--limit", String(HEAD_PAGE)]));
+		const page = JSON.parse(await run(["events", "--json", "--after", String(probe), "--limit", String(HEAD_PAGE)]));
 		if (!Array.isArray(page?.events) || typeof page.next_after_id !== "number") throw new Error("kata events returned no page");
 		const uid = page.events[0]?.project_uid;
 		if (typeof uid === "string") project = uid;
+		const next: number = page.next_after_id;
 		// A cursor older than a purge gets no events, only the purge marker as the id to continue from.
-		if (page.events.length >= HEAD_PAGE || page.reset_required === true) {
-			if (page.next_after_id <= after) throw new Error("kata events page did not advance");
-			after = Math.max(page.next_after_id, (project && known?.(project)) || 0);
-			continue;
+		if (page.reset_required === true) {
+			if (next <= probe) throw new Error("kata events page did not advance");
+			floor = Math.max(floor, next); probe = floor; continue;
 		}
-		return { head: page.next_after_id, project };
+		if (page.events.length === 0) {
+			// Nothing after `probe`: the head is at most `probe`.
+			if (probe === floor) return { head: floor, project };
+			ceiling = probe;
+		} else if (page.events.length < HEAD_PAGE) {
+			return { head: next, project };
+		} else {
+			if (next <= probe) throw new Error("kata events page did not advance");
+			const jump = (project && known?.(project)) || 0;
+			// A head already found for the project is the likeliest place for the head to be: read from there first.
+			if (jump > next && ceiling === undefined) { floor = probe = jump; continue; }
+			floor = Math.max(next, jump);
+		}
+		if (ceiling === undefined) { probe = floor + step; step *= 2; }
+		else if (ceiling - floor <= 1) probe = floor;
+		else probe = floor + Math.floor((ceiling - floor) / 2);
 	}
 }
 
-/** The id of the newest event of the project, by paging `kata events --after` from `from`: one call per 10000 events. */
+/** The id of the newest event of the project, by paging `kata events --after` from `from`: a few calls however long the log is. */
 export async function projectHead(run: (args: string[]) => Promise<string>, from = 0): Promise<number> {
 	return (await walkHead(run, from)).head;
 }

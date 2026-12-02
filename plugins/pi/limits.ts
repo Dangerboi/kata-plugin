@@ -96,6 +96,8 @@ export const LIMITS = {
 	seenItemsMax: 100,
 	seenShown: 3,
 	seenTextMax: 160,
+	// How many lists' outcomes the lead's todo results keep per session (applied-lists.ts): enough that a result still finds the pass that covered its list.
+	appliedListsKept: 16,
 	// A delegate's claim that is given back is re-timed to what is left of its deadline, between these two bounds, in seconds.
 	retimeMinS: 60,
 	retimeMaxS: 24 * 60 * 60,

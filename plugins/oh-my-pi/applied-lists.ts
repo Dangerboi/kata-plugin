@@ -4,6 +4,7 @@
 // it, by the pass of a newer list that took its place in the queue, and by any pass that arrived after the result began (omp's queue holds one waiting list,
 // so a list a newer one replaced never reaches the core: only the newer list's pass answers for it).
 
+import { LIMITS } from "./limits";
 import type { Timers } from "./platform";
 
 export type Waiting = {
@@ -15,7 +16,6 @@ export type Waiting = {
 };
 
 type Entry = { latest?: { digest: string; ok: boolean; seq: number }; outcomes: Map<string, boolean>; skipped: Set<string>; waiters: Set<() => void> };
-const KEPT = 16;
 
 /** The list as omp sends it to a backend and shows in a result: phase names and each task's text and status, whatever else the objects hold. */
 export const listDigest = (phases: readonly { name?: unknown; tasks?: readonly { content?: unknown; status?: unknown }[] }[]): string =>
@@ -46,7 +46,7 @@ export function createAppliedLists(timers: Timers) {
 			entry.latest = { digest, ok, seq };
 			for (const covered of [...entry.skipped, digest]) { entry.outcomes.delete(covered); entry.outcomes.set(covered, ok); }
 			entry.skipped.clear();
-			while (entry.outcomes.size > KEPT) entry.outcomes.delete(entry.outcomes.keys().next().value!);
+			while (entry.outcomes.size > LIMITS.appliedListsKept) entry.outcomes.delete(entry.outcomes.keys().next().value!);
 			for (const wake of [...entry.waiters]) wake();
 		},
 		/** The outcome of the pass that covered `digest`, or undefined while none has. The newest list stays covered: omp sends no replace for an unchanged one. */

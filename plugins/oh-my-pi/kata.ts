@@ -310,7 +310,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	pi.events?.on("task:subagent:event", (payload: any) => {
 		const event = payload?.event, type = event?.type;
 		if (type !== "message_end" && type !== "tool_execution_start") return;
-		if (seen && typeof payload.id === "string" && !archiveSettled.has(payload.id)) { const lead = leadOf(seen); if (lead) noteArchive(lead, payload.id); }
+		if (seen && typeof payload.id === "string") { const lead = leadOf(seen); if (lead) noteArchive(lead, payload.id); }
 		let text: string | undefined;
 		if (type === "message_end" && event.message?.role === "assistant") text = textOf(event.message.content);
 		// A yield whose `type` is a non-empty list is one section of an incremental result, not the whole report; a string
@@ -419,15 +419,17 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const archiveOf = (file?: string) => { const id = childSession(file)?.id; return id ? archiveId(NAMESPACE, id) : undefined; };
 	// A delegate whose session header was not readable at its start tells its lead's core the id once it is.
 	// A delegate is looked at until its archive id is known or can never be (no session file): every event of every delegate asks first, so the work stays small.
+	// Keyed by the lead's session too: a later session in this process may reuse a delegate id.
 	const archiveSettled = new Set<string>();
 	function noteArchive(lead: { id: string; delegates?: bus.DelegateEvents }, id: string) {
-		if (archiveSettled.has(id)) return;
+		const settled = `${lead.id}:${id}`;
+		if (archiveSettled.has(settled)) return;
 		const record = store.records(lead.id).find(r => r.id === id);
 		if (!record || !lead.delegates) return;
-		if (record.archiveId || record.sessionId === `${lead.id}:${id}`) { archiveSettled.add(id); return; }
+		if (record.archiveId || record.sessionId === `${lead.id}:${id}`) { archiveSettled.add(settled); return; }
 		const archive = archiveOf(record.sessionId);
 		if (!archive) return;
-		archiveSettled.add(id);
+		archiveSettled.add(settled);
 		void lead.delegates.apply({ type: "archived", id, archiveId: archive }, NO_JOB);
 	}
 
