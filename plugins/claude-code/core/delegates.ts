@@ -118,6 +118,8 @@ export interface DelegateRecord {
 	// What messages call it, when that is not its id: a pi child's name (see childName in pi-child.ts).
 	name?: string;
 	sessionId: string;
+	// The host session identity used by external indexes such as AgentsView; sessionId may be an internal correlation key.
+	archiveSessionId?: string;
 	leadSessionId: string;
 	leadTeammate: string;
 	teammate: string;
@@ -187,7 +189,7 @@ export type DelegateEvent =
 	// A later one (a follow-up, a revival, a resumed child) goes on with the record there is: its issue when that is still open
 	// (a closed one is never reopened and only takes the run's report as a comment), or the plan parent its report went on.
 	| { type: "started"; id: string; sessionId: string; leadSessionId: string; leadTeammate: string; teammate: string; text: string; context?: string; agent?: string;
-		name?: string; parentAgentId?: string; isTeammate?: boolean; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
+		name?: string; archiveSessionId?: string; parentAgentId?: string; isTeammate?: boolean; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
 	// The delegate ran a tool: blocks rollback at exit.
 	| { type: "ranTool"; id: string }
 	// Its next prompt or todo call: retries a failed assignment.
@@ -323,7 +325,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	const host = env.host;
 	// The metadata an assignment writes on its issue, in write order, with each value. `capture` and `rollback` read the same list.
 	const MARKS: (readonly [string, (r: DelegateRecord) => string])[] = [
-		[keySubagent, r => r.id], [keySession, r => r.leadSessionId], [keyDelegateSession, r => r.sessionId],
+		[keySubagent, r => r.id], [keySession, r => r.leadSessionId], [keyDelegateSession, r => r.archiveSessionId ?? r.sessionId],
 		...(host.parentAgent ? [[host.parentAgent, (r: DelegateRecord) => r.parentAgentId || "main"] as const] : []),
 		...(host.status ? [[host.status, () => "running"] as const] : []),
 		[META.status, () => "in_progress"],
@@ -488,7 +490,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (r.followUp) await clearHandBack(job, ref, cwd, issue).catch(env.debug);
 		r.ref = ref;
 		r.state = "assigned";
-		env.labelSession?.(r.sessionId, ref);
+		env.labelSession?.(r.archiveSessionId ?? r.sessionId, ref);
 	}
 
 	async function assign(job: Job, r: DelegateRecord) {
