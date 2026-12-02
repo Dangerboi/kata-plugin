@@ -2642,14 +2642,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());
 		const session = sid(ctx) ?? "", listKey = listDigest(phases), since = lists.mark();
 		// A Kata known to be down answers no plan: the result does not wait for it.
-		const arrived = wantsPlan && state.scope !== "down" ? lists.wait(session, listKey, since, left()) : undefined;
+		let arrived = wantsPlan && state.scope !== "down" ? lists.wait(session, listKey, since, left()) : undefined;
 		const open = nativeItems(phases).some(item => nativeOpen(item.status));
 		if (open) state.autoParentTold = false;
 		const dropped = droppedBy(phases).map(t => ({ ref: t.ticket ?? t.ref, content: t.content, ticket: !!t.ticket }));
 		let applied = true;
 		// The pass for `phases` ran, or a newer list's, and every job queued before it is done.
 		if ((applies || dropped.length || doneTicketItems(ctx, phases, true).length || claimWait(phases)) && !(wantsPlan && lists.outcome(session, listKey, since))) {
+			// The wait above may have resolved from an earlier pass that failed: only this retry's pass, or a later one, answers for the result.
+			const stale = arrived && !arrived.ran, retried = lists.mark();
+			if (stale) lists.take(session, listKey);
 			applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
+			if (stale) arrived = lists.wait(session, listKey, retried, left());
 		}
 		const notices = state.todoNotices.splice(0);
 		if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local) for (const [key, note] of state.claimNotes) {
@@ -2891,6 +2895,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// omp calls this after it saved its list, with the whole list. Newest wins: a mirror still queued when a newer one of the SAME session
 	// arrives does nothing, since the newer one carries everything; a list of a session left behind still lands. Never rejects. Resolves true
 	// only when this list's own pass ran and Kata took every step of it: a pass that never ran (a newer list took its place) or left a failure is false.
+	// Tells the result bookkeeping how the pass for `phases` ended. `seq` is the number its list arrived with.
+	const listApplied = (ctx: HostContext, phases: NativePhase[], ok: boolean, seq = lists.arrive()) => lists.applied(sid(ctx) ?? "", listDigest(phases), ok, seq);
 	function mirror(ctx: HostContext, phases: NativePhase[]): Promise<boolean> {
 		const session = sid(ctx) ?? "", mine = (mirrorStamps.get(session) ?? 0) + 1, digest = listDigest(phases), seq = lists.arrive();
 		mirrorStamps.set(session, mine);
@@ -2898,13 +2904,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (mine !== mirrorStamps.get(session)) { lists.skipped(session, digest); return false; }
 			const clean = await mirrorPass(job, ctx, phases);
 			if (mirrorStamps.get(session) === mine) mirrorStamps.delete(session);
-			lists.applied(session, digest, clean, seq);
+			listApplied(ctx, phases, clean, seq);
 			return clean;
-		}, { ctx }).catch(error => { debug(error); lists.applied(session, digest, false, seq); return false; });
+		}, { ctx }).catch(error => { debug(error); listApplied(ctx, phases, false, seq); return false; });
 	}
 
 	// A list omp sent that no pass could start for (the host failed before `mirror`): its result must not wait for one.
-	const mirrorFailed = (ctx: HostContext, phases: NativePhase[]) => lists.applied(sid(ctx) ?? "", listDigest(phases), false, lists.arrive());
+	const mirrorFailed = (ctx: HostContext, phases: NativePhase[]) => listApplied(ctx, phases, false);
 
 	const texts = (value: unknown): string[] => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 
@@ -3037,7 +3043,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// wait for, and Kata lags the call's result. The memory compared below is the bound branch's only after this.
 			await enterPlan(job, ctx, { replay: false });
 			const listed = statusMap(nativeItems(change.previous));
-			if (listed.size !== state.native.prev.size || [...listed].some(([content, status]) => state.native.prev.get(content) !== status)) { const seq = lists.arrive(); lists.applied(sid(ctx) ?? "", listDigest(change.previous), await mirrorPass(job, ctx, change.previous), seq); }
+			if (listed.size !== state.native.prev.size || [...listed].some(([content, status]) => state.native.prev.get(content) !== status)) { const seq = lists.arrive(); listApplied(ctx, change.previous, await mirrorPass(job, ctx, change.previous), seq); }
 			if (!GUARDED_OPS.includes(change.op) || !await loadFresh(job)) return undefined;
 			if (change.op === "init") {
 				const contents = (phases: NativePhase[]) => new Set(nativeItems(phases).map(i => i.content));
