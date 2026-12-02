@@ -6,7 +6,7 @@ import { realKata } from "./kata-fixture";
 
 // Kata's `agent-hook status <harness> --json`, read against a real Kata in a throwaway HOME: user scope from
 // `harnesses[].configured.contract`, project scope from the workspace's Claude settings.
-const store = realKata({ prefix: "agent-hook", author: "claudetest-builder" });
+const store = realKata({ prefix: "agent-hook", author: "claude-builder" });
 const { scratch, run } = store;
 
 let counter = 0;
