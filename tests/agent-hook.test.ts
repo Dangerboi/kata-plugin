@@ -16,8 +16,10 @@ function area() {
 	mkdirSync(home, { recursive: true });
 	mkdirSync(folder, { recursive: true });
 	expect(Bun.spawnSync(["git", "init", "-q", folder]).exitCode).toBe(0);
+	// Kata finds user-scope hook files through HOME, and CI's isolated environment also points pi's and the XDG directories elsewhere: all follow this area.
+	const env = { HOME: home, PI_CODING_AGENT_DIR: path.join(home, "pi"), XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data") };
 	const kata = async (args: string[]) => {
-		const out = await run([...args, "--workspace", folder], folder, undefined, { HOME: home });
+		const out = await run([...args, "--workspace", folder], folder, undefined, env);
 		if (out.code) throw new Error(`kata ${args.join(" ")}: ${out.stderr}`);
 		return out.stdout;
 	};
@@ -34,7 +36,7 @@ test("a user-scope contract hook reads as a hook for the harness it was installe
 	await kata(["agent-hook", "install", "claude", "--contract-only"]);
 	expect(await read("claude")).toEqual({ kind: "hook", scope: "user" });
 	expect(await read("pi")).toEqual({ kind: "none" });
-	await kata(["agent-hook", "install", "opencode", "--contract-only"]);
+	await kata(["agent-hook", "install", "opencode", "--api", "v2", "--contract-only"]);
 	expect(await read("opencode")).toEqual({ kind: "hook", scope: "user" });
 });
 
@@ -47,7 +49,7 @@ test("a project-scope Claude hook in the session's folder reads as a project hoo
 test("a project-scope pi or OpenCode hook in the session's folder reads as a project hook, and only for its own harness", async () => {
 	const { kata, read } = area();
 	await kata(["agent-hook", "install", "pi", "--scope", "project", "--contract-only"]);
-	await kata(["agent-hook", "install", "opencode", "--local", "--contract-only"]);
+	await kata(["agent-hook", "install", "opencode", "--api", "v2", "--local", "--contract-only"]);
 	expect(await read("pi")).toEqual({ kind: "hook", scope: "project" });
 	expect(await read("opencode")).toEqual({ kind: "hook", scope: "project" });
 	expect(await read("claude")).toEqual({ kind: "none" });

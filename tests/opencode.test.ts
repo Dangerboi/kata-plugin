@@ -654,14 +654,16 @@ test("a list whose later op is refused still shows the parent line an earlier op
 
 // Kata reads its hook configuration from HOME: a throwaway one, with Kata's OpenCode hook installed in it when asked.
 async function withHome<T>(hook: boolean, body: () => Promise<T>): Promise<T> {
-	const saved = process.env.HOME;
 	const home = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "opencode-home-"));
-	process.env.HOME = home;
+	// Kata finds user-scope files through HOME and the XDG directories, which a CI run points elsewhere: all are the throwaway's.
+	const env = { HOME: home, XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data") };
+	const saved = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+	Object.assign(process.env, env);
 	try {
-		if (hook) expect(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "opencode", "--contract-only"], { env: { ...process.env, HOME: home } }).exitCode).toBe(0);
+		if (hook) expect(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "opencode", "--api", "v2", "--contract-only"], { env: { ...process.env } }).exitCode).toBe(0);
 		return await body();
 	} finally {
-		if (saved === undefined) delete process.env.HOME; else process.env.HOME = saved;
+		for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
 	}
 }
 

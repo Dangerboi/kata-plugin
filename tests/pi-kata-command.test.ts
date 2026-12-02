@@ -37,10 +37,12 @@ test("pi /kata answers through notify, draws nothing and prints the usage for an
 });
 
 // Kata reads its hook configuration from HOME: a throwaway one, with Kata's pi hook installed in it when asked.
-function homeWith(hook: boolean): string {
+// Where Kata looks follows HOME, PI_CODING_AGENT_DIR and the XDG directories, which a CI run points elsewhere: every one is the throwaway's.
+function homeWith(hook: boolean): Record<string, string> {
 	const home = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "pi-home-"));
-	if (hook) expect(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "pi", "--contract-only"], { env: { ...process.env, HOME: home } }).exitCode).toBe(0);
-	return home;
+	const env = { HOME: home, PI_CODING_AGENT_DIR: path.join(home, "pi"), XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data") };
+	if (hook) expect(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "pi", "--contract-only"], { env: { ...process.env, ...env } }).exitCode).toBe(0);
+	return env;
 }
 
 for (const [hook, shown] of [[true, "kata hook (user)"], [false, "kata hook (project)"]] as const) {
@@ -48,7 +50,7 @@ for (const [hook, shown] of [[true, "kata hook (user)"], [false, "kata hook (pro
 		const address = "pi-builder/kata-native";
 		process.env.KATA_INBOX_USER = address;
 		globalRegistry[nativeKey].adapters.set("native", { options: { scope: "user", contract: true } });
-		const app = await pi({ env: { HOME: homeWith(hook) } });
+		const app = await pi({ env: homeWith(hook) });
 		await app.event("session_start", { reason: "startup" });
 		const ref = await issue("Pi native inbox");
 		await kata(["notify", ref, "--to", address, "--message", "pi-native-ping-3318", "--json"]);
@@ -71,7 +73,7 @@ for (const [hook, shown] of [[true, "kata hook (user)"], [false, "kata hook (pro
 test("pi under a loaded native adapter does not say none where Kata's offline status finds no hook", async () => {
 	process.env.KATA_INBOX_USER = "pi-builder/kata-native";
 	globalRegistry[nativeKey].adapters.set("native", { options: { scope: "user", contract: true } });
-	const app = await pi({ env: { HOME: homeWith(false) } });
+	const app = await pi({ env: homeWith(false) });
 	await app.event("session_start", { reason: "startup" });
 	const bare = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "pi-bare-"));
 	expect(Bun.spawnSync(["git", "init", "-q", bare]).exitCode).toBe(0);
