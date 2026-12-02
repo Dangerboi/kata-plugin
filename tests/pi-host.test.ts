@@ -634,7 +634,7 @@ test("a resumed pi session closes the parked task once gh says the PR merged; /t
   const close = (await closesOf(closed.short_id))[0];
   expect(close.payload.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ type: "pr", url: PR })]));
   expect(close.payload.message.length).toBeGreaterThanOrEqual(40);
-  expect(closed.metadata["todo.status"]).toBe("completed");
+  await eventually(async () => (await childOf(parent, title)).metadata["todo.status"], "completed");
   const told = await again.call({ op: "append", items: ["Next"] });
   expect(told.content[0].text).toContain(`Kata: PR ${PR} is merged; the plugin closed`);
 });
