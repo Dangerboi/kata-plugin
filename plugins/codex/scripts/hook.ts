@@ -1,0 +1,216 @@
+import { withCore, type CodexEvent, type CodexPlan, type CodexCall } from "./codex-runtime";
+import { spawnText, type DelegateAssignment } from "../core/delegates";
+import type { NativePhase, NativeStatus } from "../core/native-mirror";
+import { NO_JOB } from "../core/kata-cli";
+import { nodePlatform } from "../core/node-host";
+
+const input = await new Promise<string>(resolve => {
+  let text = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", chunk => { text += chunk; });
+  process.stdin.on("end", () => resolve(text));
+});
+const event = JSON.parse(input || "{}") as CodexEvent;
+const name = String(event.hook_event_name || event.event || "");
+const tool = String(event.tool_name || event.tool || "");
+const rootId = String(event.session_id || event.thread_id || "unknown");
+const agentId = typeof event.agent_id === "string" ? event.agent_id : undefined;
+
+const specific = (hookEventName: string, fields: Record<string, unknown> = {}) => ({ hookSpecificOutput: { hookEventName, ...fields } });
+const deny = (reason: string) => process.stdout.write(JSON.stringify(specific("PreToolUse", { permissionDecision: "deny", permissionDecisionReason: reason })));
+const allow = (updatedInput: Record<string, unknown>) => process.stdout.write(JSON.stringify(specific("PreToolUse", { permissionDecision: "allow", updatedInput })));
+const context = (hookEventName: string, text: string) => { if (text.trim()) process.stdout.write(JSON.stringify(specific(hookEventName, { additionalContext: text }))); };
+const asObject = (value: unknown): Record<string, any> => value && typeof value === "object" ? value as Record<string, any> : {};
+const inputOf = asObject(event.tool_input);
+const outputOf = (() => {
+  if (typeof event.tool_output !== "string") return asObject(event.tool_output);
+  try { return asObject(JSON.parse(event.tool_output)); } catch { return {}; }
+})();
+const callId = String(event.tool_call_id || event.call_id || event.id || `${name}:${Date.now()}`);
+const eventAgent = (value: unknown) => typeof value === "string" && value ? value : undefined;
+const agentFromOutput = eventAgent(outputOf.agent_id) || eventAgent(outputOf.agentId) || eventAgent(outputOf.agent?.id) || eventAgent(event.agent_id);
+const textFrom = (value: Record<string, any>) => String(value.message || value.prompt || value.task_name || value.task || value.description || "").trim();
+const phasesOf = (plan: CodexPlan): NativePhase[] => plan.map(phase => ({ name: phase.name, tasks: phase.tasks.map(item => ({ content: item.content, status: item.status as NativeStatus })) }));
+const codexPlan = (value: unknown): CodexPlan => {
+  const items = Array.isArray(value) ? value : [];
+  return [{ name: "Tasks", tasks: items.map(item => {
+    const row = asObject(item);
+    const status = row.status === "in_progress" || row.status === "completed" ? row.status : "pending";
+    return { content: String(row.step || row.content || "").trim(), status };
+  }).filter(item => item.content) }];
+};
+const viewPlan = (result: any): string => JSON.stringify(result?.details?.kata || {});
+const statusMap = (plan: CodexPlan) => new Map(plan.flatMap(phase => phase.tasks.map(item => [item.content, item.status] as const)));
+const samePlan = (expected: CodexPlan, result: any) => {
+  const actual = asObject(result?.details?.kata);
+  const rows = Array.isArray(actual.phases) ? actual.phases.flatMap((phase: any) => Array.isArray(phase?.tasks) ? phase.tasks : []) : [];
+  const actualMap = new Map(rows.map((row: any) => [String(row.content), row.status === "blocked" ? "in_progress" : row.status] as const));
+  return [...statusMap(expected)].every(([content, status]) => actualMap.get(content) === status);
+};
+const assignmentText = (assignment: DelegateAssignment | undefined) => assignment ? `Kata assignment ${assignment.ref} (${assignment.teammate}) in ${assignment.workspace}.` : "";
+
+async function planUpdate(core: any, ctx: any, state: any, next: CodexPlan): Promise<string | undefined> {
+  const previous = state.plans as CodexPlan;
+  const previousPhases = phasesOf(previous);
+  const nextPhases = phasesOf(next);
+  if (previous.length) {
+    const missing = await core.todo.applyRefusal(ctx, { op: "init", previous: previousPhases, next: nextPhases });
+    if (missing) return `${missing}\nCodex update_plan has no cancelled status. Close an omitted issue as wontfix, or send the step back in the list.`;
+    const completed = await core.todo.applyRefusal(ctx, { op: "done", previous: previousPhases, next: nextPhases });
+    if (completed) return completed;
+  }
+  await core.todo.mirror(ctx, nextPhases);
+  const result = await core.todo.apply(ctx, "view", {}, NO_JOB);
+  if (samePlan(next, result)) state.plans = next;
+  return undefined;
+}
+
+async function promptContext(core: any, ctx: any): Promise<string> {
+  const { sections } = await core.session.beforePrompt(ctx, { context: true, inbox: true });
+  return [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo].filter(Boolean).join("\n\n");
+}
+
+async function delegateStart(root: any, core: any, ctx: any, state: any) {
+  const id = agentId;
+  if (!id) return;
+  let call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.agentId === id);
+  const taskName = eventAgent(event.task_name);
+  if (!call) call = state.calls.find((item: CodexCall) => !item.started && (!taskName || item.taskName === taskName));
+  const text = call?.text || textFrom(inputOf);
+  await root.delegates.start({
+    id,
+    sessionId: id,
+    leadSessionId: rootId,
+    text,
+    name: call?.name || eventAgent(event.nickname),
+    agent: call?.agent || eventAgent(event.agent_type),
+    call: call?.id,
+    index: 0,
+    untracked: !call,
+  }, NO_JOB);
+  if (call) { call.agentId = id; call.started = true; }
+  const prompt = await promptContext(core, ctx);
+  context("SubagentStart", prompt || assignmentText(root.delegates.assignment(ctx)));
+}
+
+async function run() {
+  if (agentId && name !== "SubagentStart" && name !== "SubagentStop" && !(tool === "spawn_agent" || tool === "Agent")) {
+    await withCore(event, async (_core, _ctx, _state, _save, root) => { await root.delegates.used(agentId, NO_JOB); });
+  }
+
+  if (name === "PreToolUse" && (tool === "spawn_agent" || tool === "Agent")) {
+    await withCore(event, async (_core, ctx, state, save, root) => {
+      const text = spawnText({ prompt: textFrom(inputOf), description: inputOf.description, name: inputOf.agent_type });
+      await root.tools.call(ctx, { startsChild: true });
+      let refusal: string | undefined;
+      try { refusal = await root.delegates.reserve([text], callId, NO_JOB); } catch { /* Kata outage: the child decides on first use. */ }
+      if (refusal) return deny(refusal);
+      state.calls = state.calls.filter((call: CodexCall) => call.id !== callId);
+      state.calls.push({ id: callId, text, name: inputOf.description, agent: inputOf.agent_type, taskName: inputOf.task_name });
+      await save();
+    });
+    return;
+  }
+
+  if (name === "PostToolUse" && (tool === "spawn_agent" || tool === "Agent")) {
+    await withCore(event, async (_core, ctx, state, save, root) => {
+      const id = agentFromOutput;
+      const fallback = id ? state.calls.find((item: CodexCall) => !item.agentId) : undefined;
+      const call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.id === callId) || fallback;
+      if (id && call) {
+        call.agentId = id;
+        await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: call.text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
+        call.started = true;
+      }
+      if (!id && !call?.taskName) root.delegates.release(callId);
+      await save();
+    });
+    return;
+  }
+
+  if (name === "SubagentStart") {
+    await withCore(event, async (core, ctx, state, _save, root) => { await delegateStart(root, core, ctx, state); });
+    return;
+  }
+
+  if (name === "SubagentStop") {
+    await withCore(event, async (_core, _ctx, state, _save, root) => {
+      if (!agentId) return;
+      const report = String(event.last_assistant_message || event.lastAssistantMessage || "").trim();
+      if (report) await root.delegates.apply({ type: "reported", id: agentId, text: report }, NO_JOB);
+      const reason = String(event.stop_reason || event.reason || "completed").toLowerCase();
+      const outcome = reason.includes("abort") || reason.includes("cancel") ? "aborted" : reason.includes("error") || reason.includes("fail") ? "failed" : "completed";
+      await root.delegates.apply({ type: "exited", id: agentId, outcome }, NO_JOB);
+      state.calls = state.calls.filter((call: CodexCall) => call.agentId !== agentId);
+    });
+    return;
+  }
+
+  if (name === "PreToolUse" && tool === "update_plan") {
+    await withCore(event, async (core, ctx, state, _save) => {
+      const next = codexPlan(inputOf.plan);
+      const refusal = await planUpdate(core, ctx, state, next);
+      if (refusal) deny(refusal);
+    });
+    return;
+  }
+
+  if (name === "PostToolUse" && tool === "update_plan") {
+    await withCore(event, async (core, ctx) => { context("PostToolUse", `Current Kata plan:\n${viewPlan(await core.todo.apply(ctx, "view", {}, NO_JOB))}`); });
+    return;
+  }
+
+  if (name === "PostCompact") {
+    await withCore(event, async (_core, _ctx, state, save) => { state.compacted = true; await save(); });
+    return;
+  }
+
+  if (name === "PreToolUse" && (tool === "Bash" || tool === "apply_patch")) {
+    await withCore(event, async (core, ctx, _state, _save, root) => {
+      if (agentId) await root.delegates.used(agentId, NO_JOB);
+      const reason = await core.tools.refGuard(ctx, { tool, input: inputOf });
+      if (reason) return deny(reason);
+      if (tool === "apply_patch") return;
+      const command = typeof inputOf.command === "string" ? inputOf.command : undefined;
+      if (!command) return;
+      const assignment = core.delegates.assignment(ctx);
+      try {
+        const rewritten = assignment
+          ? core.shell.delegate(command, assignment.teammate, assignment.binding, { env: nodePlatform.env, agent: "codex", id: agentId || rootId } as any)
+          : core.shell.withTranscript(command, { env: nodePlatform.env, agent: "codex", id: rootId } as any);
+        if (rewritten !== command) allow({ ...inputOf, command: rewritten });
+      } catch (error) { deny(error instanceof Error ? error.message : String(error)); }
+    });
+    return;
+  }
+
+  if (name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch")) {
+    await withCore(event, async (core, ctx) => {
+      if (agentId) await core.tools.result(ctx, { toolName: tool, input: inputOf, content: event.tool_output, isError: event.is_error === true || event.error !== undefined });
+      const notice = core.tools.inbox(ctx);
+      if (notice) context("PostToolUse", notice);
+    });
+    return;
+  }
+
+  if (name === "UserPromptSubmit" || name === "SessionStart" || name === "SubagentStart") {
+    await withCore(event, async (core, ctx) => { context(name, await promptContext(core, ctx)); });
+    return;
+  }
+
+  if (name === "Stop") {
+    await withCore(event, async (core, ctx) => {
+      const reminder = await core.session.stop(ctx, []);
+      if (reminder) process.stdout.write(JSON.stringify({ decision: "block", reason: reminder }));
+      else { const notice = core.tools.inbox(ctx); if (notice) context("Stop", notice); }
+    });
+    return;
+  }
+
+  if (name === "SessionEnd") {
+    await withCore(event, async (core, ctx) => { await core.session.end(ctx, { resumable: true }); });
+  }
+}
+
+try { await run(); }
+catch (error) { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); }

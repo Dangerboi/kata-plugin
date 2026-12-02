@@ -1,6 +1,6 @@
 # Kata Plugin
 
-Kata work tracking for oh-my-pi, pi, OpenCode and Claude Code. Plans, and the delegations that name their items or a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
+Kata work tracking for oh-my-pi, pi, OpenCode, Claude Code and Codex. Plans, and the delegations that name their items or a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
 
 | Plugin | Tracks |
 | --- | --- |
@@ -8,6 +8,7 @@ Kata work tracking for oh-my-pi, pi, OpenCode and Claude Code. Plans, and the de
 | [pi](docs/reference/pi.md) | Plans and delegate Pi processes |
 | [OpenCode](docs/reference/opencode.md) | Plans, as one whole-list `todowrite` tool checked against Kata, and the `subagent` delegates that work them |
 | [Claude Code](docs/reference/claude-code.md) | Plans, as one `todo` tool in place of the task tools, and the agents that work them: `Agent` subagents, Workflow agents and teammates |
+| [Codex](docs/reference/codex.md) | Native `update_plan` lists and `spawn_agent` subagents |
 
 ## Quick start
 
@@ -45,5 +46,15 @@ Host behavior, inbox delivery, the ref guard and per-host settings are in the re
 Needs Kata and the selected harness at the versions in the [compatibility table](docs/how-to/install.md#compatibility). Plan tools report incompatible installations; see [runtime compatibility](docs/how-to/install.md#runtime-compatibility). The omp plugin delegates session attention to `kata agent-hook attention-native`. Bun and Node are needed for development.
 
 Start with the [first session tutorial](docs/tutorials/first-session.md), [installation guide](docs/how-to/install.md), [binding work to an issue](docs/how-to/bind-work-to-an-issue.md), [glossary](GLOSSARY.md), [ready-queue guide](docs/how-to/work-a-ready-queue.md), or [development guide](docs/development.md). See [completion rules](docs/reference/closing-rules.md) and [limits](docs/explanation/limits.md) before adopting automatic closure.
+
+Codex:
+
+```sh
+codex plugin marketplace add Dangerboi/kata-plugin
+codex plugin add kata-codex@kata-plugin
+kata agent-hook install codex
+```
+
+Enable `[tools.update_plan] enabled = true` in Codex, then trust the plugin's hooks in `/hooks`. See the [Codex reference](docs/reference/codex.md).
 
 Originally created by [salmonumbrella](https://github.com/salmonumbrella).
