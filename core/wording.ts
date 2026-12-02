@@ -138,6 +138,7 @@ export type TodoNotice =
 	| { kind: "lead"; line: string }
 	// A settled delegate's finding: the handle of the comment that holds it, for the lead to pass on or read.
 	| { kind: "finding"; name: string; ref: string; handle: string; outcome: "completed" | "failed" | "aborted" | "ended" }
+	| { kind: "untracked"; name: string; title?: string; ref?: string }
 	| { kind: "claim"; ref: string; itemRef?: string; parent?: string; auto: boolean; why: ClaimWhy; reason?: string };
 
 function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
@@ -159,6 +160,7 @@ export function todoNoticeLine(n: TodoNotice): string {
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it, so there is nothing for you to close.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
 		case "lead": return n.line;
 		case "finding": return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
+		case "untracked": return `Kata: subagent ${n.name} ran untracked: its task text named no plan item or ticket. ${n.title ? `It looks like "${n.title}"${n.ref ? ` (${n.ref})` : ""}; name a plan item by its exact title or ref to track it.` : "Name a plan item by its exact title or ref to track it."}`;
 		case "claim": return claimLine(n);
 		case "parent-unowned": return `Kata: parent ${n.ref} has no owner, and the plugin claims only the issues it makes${n.claim ? `: run \`kata claim ${n.ref}\` to own it` : ""}.`;
 		case "parent-open": return `Kata: the plan has no open task left. Parent ${n.ref} is not the plugin's, so it stays open: close it yourself once its own work is done and verified.`;

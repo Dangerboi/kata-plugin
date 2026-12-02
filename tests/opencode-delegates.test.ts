@@ -143,6 +143,17 @@ test("the lead's next todowrite result names the finding of a subagent that sett
 	expect(again.text).not.toContain("its finding is");
 });
 
+test("the lead's next todowrite result says a subagent whose prompt named nothing ran untracked and which item it resembles, once", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	const { child } = await spawn(host, id, { prompt: "Please implement the parsing module carefully.", background: true });
+	await finish(host, child, async () => "The parsing module reads fine.");
+	const next = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "in_progress"]));
+	expect(next.text.split("\n").filter((line: string) => line.includes("ran untracked"))).toEqual([expect.stringMatching(/^Kata: subagent .+ ran untracked: its task text named no plan item or ticket\. It looks like "Implement parser module" \(\S+#\w+\); name a plan item by its exact title or ref to track it\.$/)]);
+	const again = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	expect(again.text).not.toContain("ran untracked");
+});
+
 test("two parallel spawns work distinct items", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));

@@ -83,6 +83,31 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	return { ref: ticket, ticket: true, title: item && (itemTicket(item.content)?.action ?? item.content) };
 }
 
+// The plan item's own words: a ticket item's action without its ticket prefix, else its text.
+const itemTitle = (t: Pick<Task, "content">): string => itemTicket(t.content)?.action ?? t.content;
+const wordsOf = (text: string): Set<string> => new Set(text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
+
+// The plan item a spawn's text most resembles, for the lead's advice when the text named none: each eligible open item scores the words (lowercase letters and digits,
+// three or more) of its title that the text has. The best wins only with at least two such words, at least half of its title's, and a score strictly above every other item's.
+// `ref` is the ticket for a ticket item, else the task's own; none for a local plan, whose items have no issue yet. Advice only: nothing is bound to it.
+export type Resemblance = { title: string; ref?: string };
+export function resemblingItem(tasks: readonly Task[], text: string, { skip, local }: { skip?: (t: Task) => boolean; local?: boolean } = {}): Resemblance | undefined {
+	const have = wordsOf(text);
+	let best: { task: Task; score: number; size: number } | undefined, runnerUp = 0;
+	for (const task of tasks) {
+		if (!OPEN.has(task.status) || skip?.(task)) continue;
+		const title = wordsOf(itemTitle(task));
+		const score = [...title].filter(word => have.has(word)).length;
+		if (!best || score > best.score) { if (best) runnerUp = best.score; best = { task, score, size: title.size }; }
+		else if (score > runnerUp) runnerUp = score;
+	}
+	if (!best || best.score < 2 || best.score * 2 < best.size || best.score <= runnerUp) return undefined;
+	return { title: itemTitle(best.task), ...(local ? {} : { ref: best.task.ticket ?? best.task.ref }) };
+}
+// Whether the item `match` named is still open in `tasks`.
+export const resemblanceOpen = (tasks: readonly Task[], match: Resemblance): boolean =>
+	tasks.some(t => OPEN.has(t.status) && (match.ref ? (t.ticket ?? t.ref) === match.ref : itemTitle(t) === match.title));
+
 // ------------------------------------------------------------------ interface
 
 // What a host adds to the lifecycle's metadata. `status`: the key its delegates' observed run state is written under (running at
@@ -164,6 +189,9 @@ export interface DelegateRecord {
 	// A pi child whose spawn the rules refused: untracked, and its run is not recorded on the plan parent. Its report goes on the targets it named,
 	// or nowhere for a conflict.
 	refused?: Refused;
+	// Set when the spawn's text was read against a plan with items and named none of them or a ticket (not for a refusal, a blank text, or an event that made it untracked):
+	// `match` is the open item the text most resembles, found while the text was at hand; `told` is set by the todo result that told the lead.
+	unnamed?: { match?: Resemblance; told?: boolean };
 }
 
 // A record as the lead's snapshot keeps it. A prompt is only read to decide an assignment, which a restored record never
@@ -452,7 +480,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			// one batch, and a background spawn can start after its call was released).
 			src = await source(job, scope);
 			let found: Resolved;
-			try { found = resolveSpawn(r.text, src, taken(r), await env.kata.projectNames(job, src.workspace), THE_TASK, env.wording); await reserve(job, found, THE_TASK, src.workspace, r.leadTeammate); }
+			const projects = await env.kata.projectNames(job, src.workspace);
+			try { found = resolveSpawn(r.text, src, taken(r), projects, THE_TASK, env.wording); await reserve(job, found, THE_TASK, src.workspace, r.leadTeammate); }
 			catch (error) {
 				if (!(error instanceof Refusal)) throw error;
 				env.debug(error);
@@ -463,7 +492,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 			// A local plan cannot bind yet: stay undecided so a later use binds the replayed item.
 			if (found.wait) return;
-			if (!found.ref) { r.state = "untracked"; return; }
+			if (!found.ref) {
+				r.state = "untracked";
+				const named = namedTargets(src.tasks, r.text, projects, src.parent);
+				if (src.tasks.length && !named.tasks.length && !named.tickets.length) {
+					const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => held.has(t.ref) || !!t.delegated || !!t.holder, local: src.local });
+					r.unnamed = match ? { match } : {};
+				}
+				return;
+			}
 			r.planRef = found.ref;
 			r.ticket = !!found.ticket;
 		}
