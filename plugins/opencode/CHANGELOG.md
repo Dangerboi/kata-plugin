@@ -117,7 +117,9 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
-- A `todowrite` that runs no change (its list is the plan's, or its only changes are starts held back for a delegate's ticket) is a view, and a view is a result like any other for the one-time `Kata:` lines the lead is owed (a settled subagent's finding, an untracked subagent, a verdict, a look-alike): it carries them and counts them as told, so a lead that only re-sends its list hears them and the next result does not repeat them. A refused list leaves them owed, and the read that binds a session at its start shows none. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
+- A `todowrite` that runs no change (the plan's own list, or only starts held back for a delegate's ticket) is a view: it carries the one-time `Kata:` lines the lead is owed and counts them as told. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
+  - The lines are a settled subagent's finding, an untracked subagent, a verdict and a look-alike; the next result does not repeat them.
+  - A refused list leaves them owed, and the read that binds a session at its start shows none.
 - A bound delegate's assignment states the `kata` command prefix once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 - A subagent's follow-up report, and the note that it exited without closing its issue, are posted as replies to its earlier report, so `kata show --thread` reads them as one conversation. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).

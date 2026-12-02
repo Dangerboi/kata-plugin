@@ -26,7 +26,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - The first result under a parent nobody owns says it has no owner and that `kata claim <ref>` owns it: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
   - A `/todo` command's result does not say them: the model's next result does.
-- omp's native `todo` `view` is a result like any other for the one-time `Kata:` lines the lead is owed (a settled delegate's finding, an untracked delegate, a verdict, a look-alike): it carries them without waiting for the plan's mirror pass and counts them as told, so a lead that only views its plan hears them and the next result does not repeat them. The user's `/todo` shows and uses up none. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
+- omp's native `todo` `view` carries the one-time `Kata:` lines the lead is owed (a delegate's finding, an untracked delegate, a verdict, a look-alike) without waiting for the mirror pass, and counts them as told. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
+  - The next result does not repeat them; the user's `/todo` shows and uses up none.
 
 #### Delegates
 

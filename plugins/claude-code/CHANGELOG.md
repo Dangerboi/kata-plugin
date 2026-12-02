@@ -131,7 +131,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Delegates
 
-- A `todo` view is a result like any other for the one-time `Kata:` lines the lead is owed (a settled delegate's finding, an untracked delegate, a verdict, a look-alike): it carries them and counts them as told, so a lead that only views its plan hears them and the next result does not repeat them. The user's `/todo` shows and uses up none. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
+- A `todo` view carries the one-time `Kata:` lines the lead is owed (a delegate's finding, an untracked delegate, a verdict, a look-alike) and counts them as told, so the next result does not repeat them. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
+  - The user's `/todo` shows and uses up none.
 - A bound delegate's assignment states the `kata` command prefix once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 - A subagent's follow-up report, and the note that it exited without closing its issue, are posted as replies to its earlier report, so `kata show --thread` reads them as one conversation. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
@@ -160,7 +161,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A `claude --resume <id> --fork-session` fork shares its source's plan: it binds as a fork of the session its transcript names, with the same plan parent and tasks, instead of starting a plan of its own. Thanks to @salmonumbrella ([#155](https://github.com/Dangerboi/kata-plugin/issues/155)).
   - This needs Claude Code 2.1.333 or later, the source's saved record and a source that completed a turn; older versions and a missing record start a plan of their own as before.
   - Claude Code's `classic.SessionStart` of source `fork` in a new process waits for the hook that binds first.
-- A `/branch` in a running process shares its source's plan: Claude Code's `classic.SessionStart` of the branch still reports the source's session id and names the fork's own id in `session_id`, so the plugin binds the source as itself and binds the fork id, when a hook shows it, as a fork of that source. A `/clear` before any hook shows the fork starts fresh; a `/resume` or a second `/branch` binds the fork first, then goes on from the session it names. Thanks to @salmonumbrella ([#193](https://github.com/Dangerboi/kata-plugin/issues/193)).
+- A `/branch` in a running process shares its source's plan: the fork's own id, named in `session_id` of its `classic.SessionStart`, binds as a fork of the source once a hook shows it. Thanks to @salmonumbrella ([#193](https://github.com/Dangerboi/kata-plugin/issues/193)).
+  - That hook still reports the source's session id. A `/clear` before any hook shows the fork starts fresh; a `/resume` or a second `/branch` binds the fork first, then goes on from the session it names.
 - A fork that starts a process on a source's automatic parent that is already closed leaves it closed and starts a new automatic parent, as a resume does, instead of binding the closed one.
 - An automatic parent whose children include one closed as duplicate or superseded, or as an audit that found nothing to change, closes. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
   - Duplicate and superseded children count as closed without proof, like wontfix ones, and the parent no longer carries their evidence kinds, which Kata rejects under `done`.
@@ -173,7 +175,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Delegates
 
 - A delegate that plans under its own issue with `todo` and finishes the plan is told in the result that the issue stays open and that it closes it itself, unless its lead told it to leave the issue open; the plan tool never closes it, and the delegate used to finish with the issue open and no word of it.
-- A subagent that runs Kata through a variable (`K="kata --teammate …"; $K comment …`, `K=$(command -v kata)`, `K=(kata …); "${K[@]}" …`, `${K:-kata} …`) is refused with a message to write the call out in full. The engine matched no `Bash(kata *)` rule against it and denied it with a bare "permission denied", after which the subagent gave up without commenting on or closing its issue.
+- A subagent that runs Kata through a variable (`K="kata …"; $K …`, `K=$(command -v kata)`, `K=(kata …); "${K[@]}"`, `${K:-kata}`) is refused with a message to write the call out in full.
+  - Claude Code matched no `Bash(kata *)` rule against it and denied it with a bare "permission denied", after which the subagent gave up with its issue open.
 - An `Agent` delegate's `kata` call keeps the plan's `--workspace` and `--project` only when it targets the plan. Thanks to @salmonumbrella ([#169](https://github.com/Dangerboi/kata-plugin/issues/169)).
   - `kata init` and `kata doctor`, a call with `--daemon` or a `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` assignment, and a call run in a folder whose `.kata.toml` names another project are left as written, so a delegate's `kata init` in a scratch repository no longer binds the lead's workspace.
   - A folder is told by the call's `cd` and `--workspace`; a leading `~` is the home folder.
