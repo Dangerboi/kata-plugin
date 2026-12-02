@@ -108,16 +108,16 @@ test("a Kata that cannot answer the event read leaves the cursor, and the verdic
 });
 
 // A lead with a live follower whose host takes `deliver`, a delegate and its finding, and a refute of it seen on the stream.
-async function liveRefute(deliver: (text: string) => void | Promise<unknown>) {
-	const lines: string[] = [];
+async function liveRefute(deliver: (text: string) => void | Promise<unknown>, address = "lead-actor/live-lead") {
+	const lines: string[] = [], spawned: number[] = [];
 	let wake: (() => void) | undefined, finish!: () => void;
 	const exited = new Promise<void>(resolve => { finish = resolve; });
 	const entries: any[] = [], store = memoryDelegateStore();
 	const core = createKataCore({
 		platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }), exec: async (_file, args, opts) => run(args, opts.cwd),
 		isMain: ctx => ctx.agent?.kind === "main", delegateStore: store,
-		liveInbox: { spawn: () => ({ exited, kill: finish, lines: (async function* () { for (;;) { if (lines.length) { yield lines.shift()!; continue; } await new Promise<void>(resolve => { wake = resolve; }); } })() }), deliver },
-	}, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], env: name => name === "KATA_INBOX_USER" ? "lead-actor/live-lead" : undefined, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" } });
+		liveInbox: { spawn: () => (spawned.push(1), { exited, kill: finish, lines: (async function* () { for (;;) { if (lines.length) { yield lines.shift()!; continue; } await new Promise<void>(resolve => { wake = resolve; }); } })() }), deliver },
+	}, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], env: name => name === "KATA_INBOX_USER" ? address : undefined, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" } });
 	const id = `live-verdicts-${Math.random()}`;
 	const ctx = { cwd, agent: { kind: "main", id: "lead" }, sessionManager: { getSessionId: () => id, getBranch: () => entries, getHeader: () => ({}) } };
 	await core.session.start(ctx);
@@ -127,7 +127,7 @@ async function liveRefute(deliver: (text: string) => void | Promise<unknown>) {
 	const finding = (await kata(["comment", ref, "-m", "live finding", "--teammate", "mate-live-builder", "--json"])).comment;
 	const { reply } = await answer("refute", handleOf(ref, finding), "mate-verifier");
 	lines.push(JSON.stringify({ event_id: 10_000_000, type: "issue.commented", project_name: "p", issue_short_id: "vrfy", actor: "lead-actor", payload: { reply_to_uid: finding.uid, reply_kind: "refute", comment_uid: reply.uid } })); wake?.();
-	return { core, ctx, id, lines, wake: () => wake?.(), reply, finding };
+	return { core, ctx, id, lines, spawned, reply, finding };
 }
 
 test("while a live follower runs, a reply seen on its stream is delivered to the host at once and not queued for the todo result", async () => {
@@ -144,6 +144,23 @@ test("a live delivery the host refuses leaves the verdict for the next todo resu
 	const attempts: string[] = [];
 	const { core, ctx } = await liveRefute(text => { attempts.push(text); return Promise.reject(new Error("host refused")); });
 	expect(await until(() => attempts.length === 1)).toBe(true);
+	expect(text(await core.todo.apply(ctx, "start", { task: "Lead step" }, NO_JOB))).toContain("refuted live-builder's comment");
+	await core.session.shutdown(ctx);
+});
+
+// Hosts that run no follower (a bare actor address stands for a person's own inbox, as live off and print mode leave it): the verdict rides the next todo result and nothing is delivered live.
+test("a lead whose inbox address is a bare actor starts no follower, and still gets the verdict in its next todo result", async () => {
+	const attempts: string[] = [];
+	const { core, ctx, spawned } = await liveRefute(text => { attempts.push(text); }, "lead-actor");
+	expect(spawned).toEqual([]);
+	expect(text(await core.todo.apply(ctx, "start", { task: "Lead step" }, NO_JOB))).toContain("refuted live-builder's comment");
+	expect(attempts).toEqual([]);
+	await core.session.shutdown(ctx);
+});
+
+test("a verdict is delivered to a lead with no inbox address at all, which is also the case under Kata's own inbox adapter, where the plugin reads no inbox", async () => {
+	const { core, ctx, spawned } = await liveRefute(() => {}, "");
+	expect(spawned).toEqual([]);
 	expect(text(await core.todo.apply(ctx, "start", { task: "Lead step" }, NO_JOB))).toContain("refuted live-builder's comment");
 	await core.session.shutdown(ctx);
 });
