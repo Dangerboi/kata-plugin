@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, pausedClock, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE } from "./kata-fixture";
-import { execOf } from "../plugins/claude-code/hooks/host";
+import { backgroundOf } from "../plugins/claude-code/hooks/host";
 import { quote } from "../core/shell-lex";
 import { kataMcp } from "./mcp-fixture";
 
@@ -779,15 +779,50 @@ test("AgentsView labels: the lead's bare session id carries its plan parent, a s
 	expect(av.labels).toHaveLength(1);
 	await h.agentCall("ab12cd", "Read", { file_path: "src/parser.ts" });
 	await eventually(async () => av.labels.slice(1), [`agent-ab12cd kata=${ref}`]);
+	expect(h.background.map(argv => argv[0])).toEqual(["agentsview", "agentsview"]);
+	expect(h.calls.filter(c => c.argv[0] === "agentsview")).toEqual([]);
 });
 
-test("the unbound exec runs through the engine's own runner, not the event's", async () => {
-	const used: string[] = [];
-	const engine = { process: { run: async () => { used.push("engine"); return { exitCode: 0, stdout: "", stderr: "" }; } }, clock: { now: async () => 0 } } as any;
-	const ctx = { run: async () => { used.push("event"); return { exitCode: 0, stdout: "", stderr: "" }; } } as any;
-	await execOf(engine, new Map(), () => ctx, false)("agentsview", ["session", "label", "x", "kata=a#b"], { cwd: "/", timeout: 5000 });
-	await execOf(engine, new Map(), () => ctx)("kata", ["show"], { cwd: "/", timeout: 5000 });
-	expect(used).toEqual(["engine", "event"]);
+// `$` is one object for the whole load, but a `$.process.run` in flight ends with the hook that made it; only `$.process.spawn`
+// outlives a hook's return. The engine below ends every `run` as the hook ends and lets a spawn go on.
+function endingEngine(spawnOf: (request: any) => any) {
+	const runs: string[] = [];
+	const engine = {
+		process: { run: async () => { runs.push("run"); throw new Error("the hook ended"); }, spawn: spawnOf },
+		clock: { now: async () => Date.now(), after: (ms: number, fire: () => void) => { const t = setTimeout(fire, ms); return { cancel: () => clearTimeout(t) }; } }
+	} as any;
+	return { engine, runs };
+}
+function pieces(chunks: { stream: "stdout" | "stderr"; text: string }[], result: { code: number | null; signal: string | null }, hold?: Promise<void>) {
+	let i = 0, killed = false;
+	const it: any = {
+		async next() {
+			if (hold) await Promise.race([hold, new Promise(resolve => { it.kill = resolve; })]);
+			if (killed) return { done: true, value: { code: null, signal: "SIGKILL" } };
+			return i < chunks.length ? { done: false, value: chunks[i++] } : { done: true, value: result };
+		},
+		async return() { killed = true; it.kill?.(); return { done: true, value: { code: null, signal: "SIGKILL" } }; },
+		[Symbol.asyncIterator]() { return it; }
+	};
+	return it;
+}
+
+test("the background exec runs on a spawn, which a hook's end does not cancel: output joined, a non-zero exit a result, the env pair and cwd passed", async () => {
+	const seen: any[] = [];
+	const { engine, runs } = endingEngine(request => { seen.push(request); return pieces([{ stream: "stdout", text: "{\"state\":" }, { stream: "stderr", text: "warn" }, { stream: "stdout", text: "\"MERGED\"}" }], { code: 3, signal: null }); });
+	const out = await backgroundOf(engine, new Map(), () => undefined)("gh", ["pr", "view", "u"], { cwd: "/work", timeout: 5000 });
+	expect(out).toEqual({ code: 3, stdout: "{\"state\":\"MERGED\"}", stderr: "warn", killed: false });
+	expect(runs).toEqual([]);
+	expect(seen).toEqual([{ argv: ["gh", "pr", "view", "u"], cwd: "/work" }]);
+});
+
+test("the background exec kills a child past its timeout and reports it killed; a child that cannot start is ENOENT", async () => {
+	const never = new Promise<void>(() => undefined);
+	const { engine } = endingEngine(() => pieces([], { code: 0, signal: null }, never));
+	const out = await backgroundOf(engine, new Map(), () => undefined)("gh", [], { cwd: "/", timeout: 30 });
+	expect(out).toMatchObject({ code: 1, killed: true });
+	const broken = endingEngine(() => ({ next: async () => { throw new Error("spawn gh ENOENT"); }, return: async () => ({ done: true }) })).engine;
+	await expect(backgroundOf(broken, new Map(), () => undefined)("gh", [], { cwd: "/", timeout: 5000 })).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 test("a subagent's Kata MCP create and comment carry its teammate, overwriting another; only teammate is added, and claim, close and the lead's calls are untouched", async () => {

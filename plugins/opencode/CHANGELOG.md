@@ -12,10 +12,6 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
-- A lookup, claim, close or create the agent makes through Kata's MCP tools teaches the ref guard like the same shell `kata` command: the issue it names is a ref the guard refuses in the repository.
-  - The tools are `<server>_kata_show`, `kata_claim`, `kata_close`, `kata_create`, `kata_search`, `kata_list`, `kata_next` and `kata_comment`, on any server name, also inside Code Mode.
-  - OpenCode runs no result observer, so an MCP claim or close adopts no plan parent and tidies nothing, as a shell claim or close does not.
-  - A failed call, a delegate's call and a tool whose result is not Kata's teach nothing.
 - A child's `kata_create` and `kata_comment` MCP calls, direct or in Code Mode, carry its teammate (the input's `teammate` is set, overwriting another). `kata_claim` and `kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
 - A `todowrite` item that is `in_progress` with a `blocker` and `evidence: ["pr:<url>"]` is parked on an open PR: the plugin writes `work.pr_url`, sets `work.attention=needs-human` and the message `Waiting on review of <url>` (then the blocker), and no longer leaves the `kata meta set` to the agent.
   - When OpenCode starts the session again the plugin asks `gh pr view <url> --json state` about each parked item's PR, at most 10 different PRs, in the background without holding the prompt. A new session does not sweep.
@@ -24,9 +20,9 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - A `pr:` that is not one `https` URL, or two of them, refuses the call and changes nothing; a blocker without `pr:` is as before, and `evidence` on an item with no blocker is ignored.
   - A `completed` item that was blocked now also clears its attention.
   - A ticket item parked on a PR writes the PR on its ticket, and its sweep close can close the ticket when it was the last open item. The plugin still adds no `needs-review` label.
-- A new plan task `todowrite` makes whose title looks like an open issue outside the plan is still created, and the next `todowrite` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work.
+- A new plan task `todowrite` makes whose title looks like an open issue outside the plan is still created, and the next `todowrite` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work. Thanks to @salmonumbrella ([#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
   - The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked.
-  - Kata's look-alike check used to be switched off for plan tasks (reported in [#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
+  - Kata's look-alike check used to be switched off for plan tasks.
 - Every plan task `todowrite` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work.
   - A task an earlier version made gets the label the next time the plugin creates it again. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.
   - The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks.
@@ -74,6 +70,13 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - The plugin reads the stream when a prompt or a tool result finds a check due (15 seconds after the last one, `KATA_INBOX_POLL_SECONDS`), and only while the lead has subagents.
   - It reads the events of every project and keeps the replies to comments on its delegates' issues, so a delegate in another project is covered; it also arrives under Kata's own inbox adapter. A lead forked from another session reads none of its source's.
 
+#### Repository content
+
+- A lookup, claim, close or create the agent makes through Kata's MCP tools teaches the ref guard like the same shell `kata` command: the issue it names is a ref the guard refuses in the repository.
+  - The tools are `<server>_kata_show`, `kata_claim`, `kata_close`, `kata_create`, `kata_search`, `kata_list`, `kata_next` and `kata_comment`, on any server name, also inside Code Mode.
+  - OpenCode runs no result observer, so an MCP claim or close adopts no plan parent and tidies nothing, as a shell claim or close does not.
+  - A failed call, a delegate's call and a tool whose result is not Kata's teach nothing.
+
 #### Status
 
 - `/kata status` adds a note to the inbox line when the address is `<actor>/<name>` and `KATA_TEAMMATE` is unset or differs from `<name>`: Kata sends replies to a comment's `<actor>/<teammate>`, so the lead needs `KATA_TEAMMATE=<name>` to receive them. Shown under Kata's own adapter too.
@@ -110,7 +113,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - A drain stops retrying a parent's other tasks after the first refusal under that parent.
   - This covers task closes, held ticket closes and the automatic parent's close.
   - The `todowrite` result says the close is deferred under Kata's sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
-- Removing a plan item frees the tasks that wait on it in Kata even when Kata defers its close. A `todowrite` list is one phase, so its tasks are not blocked by each other; a plan another host made with phases keeps its links, each later-phase task blocked by the open tasks of the phase before it. Asked for in [#161](https://github.com/Dangerboi/kata-plugin/issues/161).
+- Removing a plan item frees the tasks that wait on it in Kata even when Kata defers its close. A `todowrite` list is one phase, so its tasks are not blocked by each other; a plan another host made with phases keeps its links, each later-phase task blocked by the open tasks of the phase before it. Thanks to @salmonumbrella ([#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
 
 #### Delegates
 

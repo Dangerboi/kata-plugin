@@ -60,8 +60,17 @@ test("omp's builtin is lexed from a command that starts with it: operand, --ref,
 	expect(words("false | mcp__kata_claim 8nch")[0][2]).toBe(false);
 });
 
-test("a builtin behind an assignment, a prefix or a script is no call", () => {
-	for (const command of ["FOO=1 mcp__kata_claim 8nch", "env FOO=1 mcp__kata_claim 8nch", "echo mcp__kata_claim 8nch", "./run.sh mcp__kata_claim", "bun mcp__kata_claim.ts", "kata claim 8nch"]) expect(shell.mcpCommands(command), command).toEqual([]);
+test("a builtin behind an assignment, `!`, `time`, `command` or a reserved word is a call; behind a program prefix or in a script it is none", () => {
+	const words = (command: string) => shell.mcpCommands(command).map(call => [call.verb, call.words]);
+	for (const command of ["FOO=1 mcp__kata_claim 8nch", "! mcp__kata_claim 8nch", "time mcp__kata_claim 8nch", "command mcp__kata_claim 8nch", "if mcp__kata_claim 8nch; then echo ok; fi", "{ mcp__kata_claim 8nch; }", "( mcp__kata_claim 8nch )", "for i in 1; do mcp__kata_claim 8nch; done"]) expect(words(command), command).toEqual([["claim", ["8nch"]]]);
+	for (const command of ["env FOO=1 mcp__kata_claim 8nch", "nohup mcp__kata_claim 8nch", "timeout 5 mcp__kata_claim 8nch", "exec mcp__kata_claim 8nch", "echo mcp__kata_claim 8nch", "./run.sh mcp__kata_claim", "bun mcp__kata_claim.ts", "kata claim 8nch"]) expect(shell.mcpCommands(command), command).toEqual([]);
+});
+
+test("a create's title, `-j` JSON and a next's operands name no issue, so the result's block is not matched against them", () => {
+	const words = (command: string) => shell.mcpCommands(command).map(call => [call.verb, call.words]);
+	expect(words(`mcp__kata_create -j '{"title":"T","idempotency_key":"k"}'`)).toEqual([["create", []]]);
+	expect(words(`mcp__kata_create "My title" --idempotency-key k`)).toEqual([["create", []]]);
+	expect(words("mcp__kata_next --project demo")).toEqual([["next", []]]);
 });
 
 const created = { title: "Found a bug", idempotency_key: "k1" };
@@ -89,5 +98,6 @@ test("omp's bash form of a delegate's create or comment carries exactly one --te
 	const own = "mcp__kata_comment --teammate 'ana' 8nch --body hi";
 	expect(shell.mcpDelegate(own, "ana")).toBe(own);
 	expect(shell.mcpDelegate("mcp__kata_create -j '{\"title\":\"T\"}' && mcp__kata_comment 8nch --body b", "ana")).toBe("mcp__kata_create --teammate 'ana' -j '{\"title\":\"T\"}' && mcp__kata_comment --teammate 'ana' 8nch --body b");
-	for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason x", "KATA_TEAMMATE=x mcp__kata_create 'T'", "echo mcp__kata_create", "kata comment 8nch --body b", "other_kata_create T"]) expect(shell.mcpDelegate(command, "ana"), command).toBe(command);
+	expect(shell.mcpDelegate("KATA_TEAMMATE=x mcp__kata_create 'T'", "ana")).toBe("KATA_TEAMMATE=x mcp__kata_create --teammate 'ana' 'T'");
+	for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason x", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "echo mcp__kata_create", "kata comment 8nch --body b", "other_kata_create T"]) expect(shell.mcpDelegate(command, "ana"), command).toBe(command);
 });
