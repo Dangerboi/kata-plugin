@@ -1,7 +1,7 @@
 // Generated from core/kata-core.ts; edit there.
 import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent, type ParentSources, type SavedParent } from "./plan-parent";
 import { createVerdicts } from "./verdicts";
-import { countInbox, createInboxFollower, createReplyStore, escapeMarkup, inboxRequests, knownProjectHead, replyLookups, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
+import { countInbox, createInboxFollower, createReplyStore, escapeMarkup, inboxRequests, knownAllHead, knownProjectHead, replyLookups, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
 import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, resemblanceOpen, type DelegateAssignment, type DelegateEvent, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
 import { createLeadNotices, type LeadNotices, type SavedLeadNotices } from "./lead-notices";
 import { createSeen, passingRuns, type Seen } from "./seen";
@@ -37,7 +37,7 @@ interface CoreHost {
 	contextTimers?(ctx: any): Timers | undefined;
 	// `ctx` is the context of the event the call serves, for a host that spawns differently per agent (omp's transcript identity).
 	exec: Exec;
-	// Runs the AgentsView label commands, when `exec` is bound to the event it serves and would cancel them when the event ends (Claude Code).
+	// Runs work that must outlive the event that started it (the AgentsView labels, the parked-PR `gh` check), when `exec` is bound to the event it serves and would cancel them when the event ends (Claude Code).
 	background?: Exec;
 	appendEntry(type: string, data: unknown): void;
 	// Called inside the core's queue when a bind makes a different main session the core's own, after the jobs queued for the
@@ -1057,7 +1057,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const isNew = currentId !== id, previous = currentId;
 		currentId = id;
 		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); }
-		else { state.notices = prior.notices; state.endedParent = prior.endedParent; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.autoParentTold = prior.autoParentTold; state.ownerChecked = prior.ownerChecked; state.namedParentTold = prior.namedParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; state.planned = prior.planned; state.lead = prior.lead; }
+		else { state.notices = prior.notices; state.endedParent = prior.endedParent; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.autoParentTold = prior.autoParentTold; state.ownerChecked = prior.ownerChecked; state.namedParentTold = prior.namedParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; state.planned = prior.planned; state.lead = prior.lead; state.verdictCursor = prior.verdictCursor; }
 		currentCtx = ctx;
 		const branch: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
 		// A fork gets a new session id and copies the source's entries. It shares the source's work:
@@ -1106,12 +1106,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// A session that starts on an automatic parent that is already closed leaves it closed: its next child issue goes under a new one.
 				// A rebind (`/tree`) leaves that same parent closed wherever it moves to, and one the session made since and closed is its own to reopen.
 				// A fork is ended on it only when the session it forks from was, in this process; a fork that starts a process (no session held before) is a new start.
-				const leftClosed = prior.endedParent === qualified;
-				if (auto && issue.status === "closed" && (source && previous !== undefined ? leftClosed : isNew || leftClosed)) {
+				const leftClosed = prior.endedParent === qualified, inProcessFork = !!source && previous !== undefined;
+				if (auto && issue.status === "closed" && (inProcessFork ? leftClosed : isNew || leftClosed)) {
 					state.endedParent = qualified;
 					// A session that starts on it begins again as a deleted parent's plan does: its next plan is its first, unless a parent bound below or a
-					// ticket item says otherwise. A rebind or a fork keeps what the session it continues had planned.
-					if (isNew && !source) state.planned = false;
+					// ticket item says otherwise. A rebind or an in-process fork keeps what the session it continues had planned.
+					if (isNew && !inProcessFork) state.planned = false;
 					settlement.dropAutoParent(qualified);
 					if (parentOwner && await probe(job, ctx.cwd)) {
 						// The session's own open parent made since is bound; a fork looks under its own id, then its source's. A rebind or an in-process fork also binds
@@ -1120,7 +1120,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						let own: Binding | undefined;
 						for (const who of owners) {
 							own ??= await automaticParentOf(job, who, ctx.cwd);
-							if (!isNew || source) own ??= await closedParentOf(job, who, ctx.cwd, Date.parse(issue.created_at));
+							if (!isNew || inProcessFork) own ??= await closedParentOf(job, who, ctx.cwd, Date.parse(issue.created_at));
 						}
 						if (own) { setParent(own); await load(job, own.workspace); }
 					}
@@ -1147,7 +1147,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const sweepable = (t: Task) => t.status === "blocked" && !!t.pr && !delegatedTask(t) && !t.holder;
 	async function prState(url: string, cwd: string, timeout: number): Promise<string | undefined> {
 		try {
-			const out = await host.exec("gh", ["pr", "view", url, "--json", "state"], { cwd, timeout });
+			const out = await (host.background ?? host.exec)("gh", ["pr", "view", url, "--json", "state"], { cwd, timeout });
 			if (out.code !== 0 || out.killed) { debug(`gh pr view ${url} gave no state (exit ${out.code}): ${out.stderr ?? ""}`); return undefined; }
 			const found = JSON.parse(out.stdout)?.state;
 			return typeof found === "string" ? found : undefined;
@@ -3175,11 +3175,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}, { ctx });
 	}
 
-	async function command(ctx: HostContext, args: string): Promise<string> {
+	// `changed`: the command ran a plan-changing subcommand and Kata took it; a view, a refusal and a failure change nothing the model must hear of.
+	async function command(ctx: HostContext, args: string): Promise<{ text: string; changed: boolean }> {
 		const match = /^(\S+)?(?:\s+([\s\S]*))?$/.exec(args.trim());
 		const sub = match?.[1] ?? "";
 		const arg = match?.[2]?.trim() || undefined;
-		if (sub === "ref" && options.native) return pinRef(ctx, arg);
+		if (sub === "ref" && options.native) return { text: await pinRef(ctx, arg), changed: false };
 		const user = setting("USER") || "user";
 		const supported: Record<"" | (typeof TODO_COMMANDS)[number], any> = {
 			"": { op: "view" },
@@ -3193,10 +3194,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// The user takes a task over from a session that crashed, and continues it here.
 			takeover: { op: "start", task: arg, takeover: true },
 		};
-		if (sub !== "" && !(TODO_COMMANDS as readonly string[]).includes(sub)) return `/todo ${sub} is not available with Kata. Use /todo [${TODO_COMMANDS.join("|")}], or kata tui.`;
+		if (sub !== "" && !(TODO_COMMANDS as readonly string[]).includes(sub)) return { text: `/todo ${sub} is not available with Kata. Use /todo [${TODO_COMMANDS.join("|")}], or kata tui.`, changed: false };
 		const params = supported[sub as keyof typeof supported];
 		const { text, notice, failed } = await todoCall(params, ctx, NO_JOB, { command: true });
-		return failed ? notice : text;
+		return { text: failed ? notice : text, changed: !failed && sub !== "" };
 	}
 
 	async function observeToolResult(event: ToolResult, ctx: HostContext) {
@@ -3455,7 +3456,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			entry.polledAt = performance.now();
 			const running: Promise<void> = (async () => {
 				const { mine, address, requests } = await readInboxRequests(job, cwd, who => entry.address = addressFor(who), ref);
-				await Promise.all(replyLookups(requests, mine, LIMITS.replyLookups).map(r => replyStore.load(r.ref, r.re, showFor(job, cwd))));
+				await Promise.all(replyLookups(requests, mine, LIMITS.replyLookups, replyStore.get).map(r => replyStore.load(r.ref, r.re, showFor(job, cwd))));
 				entry.inbox = trustedInbox(requests, mine, address, undefined, replyStore.get);
 			})().catch(debug).finally(() => { if (entry.inboxPending === running) entry.inboxPending = undefined; });
 			return entry.inboxPending = running;
@@ -3479,17 +3480,21 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		now,
 		intervalMs: inboxIntervalMs,
 		session: () => currentId,
-		head: () => knownProjectHead(path.resolve(currentCtx?.cwd ?? platform.cwd()), args => kata.run(NO_JOB, args, path.resolve(currentCtx?.cwd ?? platform.cwd())), platform.env.get("KATA_HOME")),
+		// `--all` and `--workspace` exclude each other: the verdict reads name no workspace.
+		head: () => knownAllHead(args => kata.run(NO_JOB, args, path.resolve(currentCtx?.cwd ?? platform.cwd()), { workspace: false }), platform.env.get("KATA_HOME")),
 		cursor: { get: () => state.verdictCursor, set: id => { state.verdictCursor = id; } },
-		events: (after, limit) => kata.run(NO_JOB, ["events", "--json", "--after", String(after), "--limit", String(limit)], path.resolve(currentCtx?.cwd ?? platform.cwd())),
+		events: (after, limit) => kata.run(NO_JOB, ["events", "--all", "--json", "--after", String(after), "--limit", String(limit)], path.resolve(currentCtx?.cwd ?? platform.cwd()), { workspace: false }),
 		show: ref => kata.run(NO_JOB, ["show", ref, "--json"], path.resolve(currentCtx?.cwd ?? platform.cwd())),
 		actor: () => actor(NO_JOB, path.resolve(currentCtx?.cwd ?? platform.cwd())),
 		delegates: () => new Map(currentId ? host.delegateStore.records(currentId).filter(r => r.leadSessionId === currentId).map(r => [r.teammate, nameOf(r)] as const) : []),
+		issues: () => currentId ? host.delegateStore.records(currentId).filter(r => r.leadSessionId === currentId).flatMap(r => [r.ref, r.planRef, r.finding?.ref, r.reportedOn?.ref].filter((ref): ref is string => !!ref)) : [],
 		finding: uid => currentId ? host.delegateStore.records(currentId).find(r => r.leadSessionId === currentId && r.finding?.uid === uid)?.teammate : undefined,
 		leadTeammate: ownTeammate,
 		deliver: ({ id, text }, live) => {
-			if (live && follower && host.liveInbox) { try { Promise.resolve(host.liveInbox.deliver(text)).catch(debug); } catch (error) { debug(error); } }
-			else state.lead.push({ key: `verdict:${id}`, line: text });
+			// A live delivery that fails leaves the verdict queued for the next todo result: its cursor has moved on, so nothing else would tell the lead.
+			const lead = state.lead, queue = () => lead.push({ key: `verdict:${id}`, line: text });
+			if (live && follower && host.liveInbox) { try { Promise.resolve(host.liveInbox.deliver(text)).catch(error => { debug(error); queue(); }); } catch (error) { debug(error); queue(); } }
+			else queue();
 		},
 		debug,
 	});

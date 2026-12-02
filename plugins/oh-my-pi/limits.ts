@@ -60,6 +60,9 @@ export const LIMITS = {
 	replyLookups: 8,
 	// How many replies to a delegate's comments one read of the event stream looks up (one `kata show` each, once per comment); the rest wait for the next read.
 	verdictLookups: 8,
+	// How many events one `kata events` read of the verdict reader returns, and how often a failing lookup of one reply is tried before the reply is let go.
+	verdictPage: 500,
+	verdictAttempts: 3,
 	// Stop reminders a turn end may add before the model has made progress.
 	maxReminders: 3,
 	// What a Kata call is given when its caller names no budget, the version probe, and `projects create`.

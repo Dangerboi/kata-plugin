@@ -624,7 +624,7 @@ test("a deletion noticed at shutdown is still reported after a resume, in todo a
   await deleteIssue(parent);
   await a.core.session.shutdown(a.ctx);
   const b = app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId() });
-  expect(await b.core.todo.command(b.ctx, "")).toContain(`${parent} was deleted`);
+  expect((await b.core.todo.command(b.ctx, "")).text).toContain(`${parent} was deleted`);
   expect((await b.call({ op: "view" })).content[0].text).toContain(`${parent} was deleted`);
 });
 test("append after the automatic parent is deleted asks for init and creates no parent", async () => {
