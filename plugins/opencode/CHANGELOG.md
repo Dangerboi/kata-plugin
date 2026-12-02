@@ -8,6 +8,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
+- Every plan task `todowrite` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work. A task an earlier version made gets the label the next time the plugin creates it again. The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.
 - `todowrite` closes a `cancelled` item as superseded or duplicate when its `evidence` holds `superseded-by:<ref>` or `duplicate-of:<ref>` (a ref or a plan item's content), instead of wontfix. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
   - A superseded or duplicate task shows as cancelled.
   - An item that names a ticket is refused with these forms: its `cancelled` only comments on the ticket, so the ticket is closed with `kata close`.

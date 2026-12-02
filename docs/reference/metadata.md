@@ -16,6 +16,6 @@ These keys describe observed execution and plan state. `work.*` belongs to the c
 | (none) | An item naming a ticket (`<project>#<short_id>: <action>`) writes only `todo.status`, `work.attention` and `work.attention_msg` on that ticket, never `todo.phase`. The item-to-ticket record is kept in the session snapshot, not in Kata. |
 | `work.attention`, `work.attention_msg`, `work.attention_session` | Guarded attention state where the adapter owns that transition. |
 
-Labels `omp-session`, `pi-session`, `opencode-session` and `claude-session` identify automatic parents. `needs-review` marks unverified work or rejected automatic closure. The automatic marker must be boolean `true`, not the string `"true"`. A legacy mission issue's marker is the string `"true"`.
+Labels `omp-session`, `pi-session`, `opencode-session` and `claude-session` identify automatic parents. `kata-plan` marks every plan task the plugin creates (a ticket item's ticket and the automatic parent never get it), so `kata ready --unowned --no-label kata-plan` leaves plan tasks out of a ready queue; a task an earlier version made gets it when the plugin creates it again. `needs-review` marks unverified work or rejected automatic closure. The automatic marker must be boolean `true`, not the string `"true"`. A legacy mission issue's marker is the string `"true"`.
 
 A status report is not a close. Kata issue status and accepted close-event evidence determine completion. Qualified refs and original project/workspace routing are retained separately from display text.
