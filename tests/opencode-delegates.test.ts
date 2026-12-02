@@ -411,7 +411,8 @@ test("a delegate's todowrite while another delegate exits hands the other's issu
 	await exit;
 	await turnEnd(host, id);
 	expect(planned.status, planned.text).toBe("completed");
-	expect(notifiesAbout(a.ref)).toHaveLength(1);
+	// The exit note replies to the delegate's report, and the slot Kata fills for the delegate is cleared; only the hand-back's notify counts.
+	expect(notifiesAbout(a.ref).filter(call => !call.includes("--clear"))).toHaveLength(1);
 	const bTeammate = assignmentOf(b.system).teammate;
 	expect(kataCalls().filter(call => call.includes(bTeammate) && call.includes(a.ref.split("#")[1]))).toEqual([]);
 	const handed = (await show(a.ref)).issue;
