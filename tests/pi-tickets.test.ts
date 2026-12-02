@@ -213,3 +213,14 @@ test("a ticket item done with a short message extends the note, and the item tha
   expect((await show(ticketTwo)).issue.status).toBe("closed");
   expect((await closesOf(ticketTwo))[0].payload.message).toBe(`Did it; verified by test:bun test (item: pitest#${ticketTwo}: only step; pitest#${ticketTwo})`);
 });
+
+test("a ticket item's done refused for evidence lists what the shell ran since the item started", async () => {
+  const app = await start();
+  const t = await issue("Ticket for suggestion");
+  await app.call({ op: "init", items: [`pitest#${t}: only step`] });
+  await app.call({ op: "start", task: `pitest#${t}: only step` });
+  await app.event("tool_result", { toolName: "bash", input: { command: "bun test" }, isError: false, content: [{ type: "text", text: "ok" }] });
+  const refused = await app.call({ op: "done", task: `pitest#${t}: only step`, message, evidence: [] });
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("Kata: seen since this task started: test:bun test (exit 0). Pass one as evidence if it proves the work.");
+});

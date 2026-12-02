@@ -856,3 +856,156 @@ test("a drop with a short reason is unchanged", async () => {
 	const child = await onlyChild(h);
 	expect(await sentMessage(child.short_id)).toContain("Reason: no.");
 });
+
+// A refused done lists what the lead's shell ran that it could have cited.
+const ran = (h: ClaudeHost, command: string, output = "ok", extra: Record<string, unknown> = {}, engine?: (e: any) => any) =>
+	h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command, ...extra }, engine ?? (() => ({ result: output })));
+const bareDone = (h: ClaudeHost, task: string) => h.todo({ op: "done", task, message: MESSAGE, evidence: [] });
+const SEEN = "Kata: seen since this task started: ";
+
+test("a refused done names the passing test the shell ran since the task started", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Task A"] });
+	await h.todo({ op: "start", task: "Task A" });
+	await ran(h, "bun test");
+	const refused = await bareDone(h, "Task A");
+	expect(refused.isError).toBe(true);
+	expect(refused.result).toContain("evidence");
+	expect(refused.result.split("\n").find((l: string) => l.startsWith("Kata: seen"))).toBe(`${SEEN}test:bun test (exit 0). Pass one as evidence if it proves the work.`);
+	expect((await childrenOf(await parentOf(h.state.session)))[0].status).toBe("open");
+});
+
+test("a refused done with nothing seen carries today's text; evidence given closes with no suggestion", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Task A", "Task B"] });
+	await h.todo({ op: "start", task: "Task A" });
+	const bare = await bareDone(h, "Task A");
+	expect(bare.result).not.toContain(SEEN);
+	await ran(h, "bun test");
+	const closed = await h.todo({ op: "done", task: "Task A", message: MESSAGE, evidence: EVIDENCE });
+	expect(closed.isError, closed.result).toBeUndefined();
+	expect(closed.result).not.toContain(SEEN);
+	const children = await childrenOf(await parentOf(h.state.session));
+	expect((await closesOf(children.find(c => c.title === "Task A").short_id)).length).toBe(1);
+});
+
+test("a short message without evidence, and no message at all, are refused with the suggestion; a short message with evidence is not refused", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Task A"] });
+	await h.todo({ op: "start", task: "Task A" });
+	await ran(h, "cargo test");
+	for (const params of [{ message: "ok", evidence: [] }, { evidence: [] }, {}]) {
+		const refused = await h.todo({ op: "done", task: "Task A", ...params });
+		expect(refused.isError).toBe(true);
+		expect(refused.result).toContain(`${SEEN}test:cargo test (exit 0).`);
+	}
+	const nothing = await h.todo({ op: "done", task: "Task A", message: MESSAGE, evidence: ["test:cargo test"] });
+	expect(nothing.isError, nothing.result).toBeUndefined();
+});
+
+test("a test that failed, a backgrounded one and a failed commit are not listed", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Task A"] });
+	await h.todo({ op: "start", task: "Task A" });
+	await ran(h, "bun test", "ok", {}, () => ({ isError: true, result: "Exit code 1" }));
+	await ran(h, "npm test", "ok", { run_in_background: true });
+	await ran(h, "git commit -m x", "nothing to commit, working tree clean", {}, () => ({ isError: true, result: "Exit code 1" }));
+	await ran(h, "git commit -m x", "no bracket line here");
+	expect((await bareDone(h, "Task A")).result).not.toContain(SEEN);
+});
+
+test("only a test whose success the command proves is listed", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Task A"] });
+	await h.todo({ op: "start", task: "Task A" });
+	for (const command of ["bun test; true", "bun test | tee log", "bun test || true"]) await ran(h, command);
+	expect((await bareDone(h, "Task A")).result).not.toContain(SEEN);
+	await ran(h, "cd pkg && bun test");
+	await ran(h, "CI=1 pytest -q");
+	expect((await bareDone(h, "Task A")).result).toContain(`${SEEN}test:pytest -q (exit 0), test:bun test (exit 0)`);
+});
+
+test("the commit sha comes from git's own line, also when the hook forwards only stdout", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Task A"] });
+	await h.todo({ op: "start", task: "Task A" });
+	await ran(h, 'git commit -m "x"', "[main (root-commit) abc1234] x\n 1 file changed");
+	await ran(h, "git add . && git commit -m y", { stdout: "[detached HEAD def5678] y" } as any);
+	const refused = (await bareDone(h, "Task A")).result;
+	expect(refused).toContain("commit:abc1234");
+	expect(refused).toContain("commit:def5678");
+});
+
+test("calls before the task's latest start are not listed, and a repeated start does not restart the window", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Task A", "Task B"] });
+	await ran(h, "npm test");
+	await h.todo({ op: "start", task: "Task B" });
+	expect((await bareDone(h, "Task B")).result).not.toContain(SEEN);
+	await ran(h, "git commit -m x", "[main aaa1111] x");
+	await h.todo({ op: "start", task: "Task B" });
+	expect((await bareDone(h, "Task B")).result).toContain("commit:aaa1111");
+	await h.todo({ op: "block", task: "Task B", reason: "waiting" });
+	await h.todo({ op: "unblock", task: "Task B" });
+	await h.todo({ op: "start", task: "Task B" });
+	expect((await bareDone(h, "Task B")).result).not.toContain(SEEN);
+});
+
+test("a task in Kata at bind and never started lists the calls since bind; two tasks in progress list the same run", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Task A", "Task B"] });
+	await h.todo({ op: "start", task: "Task A" });
+	await h.todo({ op: "start", task: "Task B" });
+	await ran(h, "go test ./...");
+	for (const task of ["Task A", "Task B"]) expect((await bareDone(h, task)).result).toContain(`${SEEN}test:go test ./... (exit 0)`);
+});
+
+test("a task made after commits and never started lists only the calls after it appeared", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Task A"] });
+	await ran(h, "git commit -m x", "[main bbb2222] x");
+	await h.todo({ op: "append", items: ["Late task"] });
+	await h.todo({ op: "view" });
+	expect((await bareDone(h, "Late task")).result).not.toContain(SEEN);
+	await ran(h, "yarn test");
+	expect((await bareDone(h, "Late task")).result).toContain("test:yarn test (exit 0)");
+});
+
+test("the list is capped at the newest 3 tests and 3 commits, a repeated command listed once", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Task A"] });
+	await h.todo({ op: "start", task: "Task A" });
+	for (const command of ["bun test", "npm test", "pnpm test", "yarn test", "yarn test", "go test"]) await ran(h, command);
+	for (const sha of ["1111111", "2222222", "3333333", "4444444"]) await ran(h, "git commit -m x", `[main ${sha}] x`);
+	const line = (await bareDone(h, "Task A")).result.split("\n").find((l: string) => l.startsWith("Kata: seen"));
+	expect(line).toBe(`${SEEN}test:go test (exit 0), test:yarn test (exit 0), test:pnpm test (exit 0), commit:4444444, commit:3333333, commit:2222222. Pass one as evidence if it proves the work.`);
+});
+
+test("a subagent's shell calls are not the lead's record", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Task A"] });
+	await h.todo({ op: "start", task: "Task A" });
+	await ran(h, "bun test", "ok", { agentId: "sub-1" });
+	expect((await bareDone(h, "Task A")).result).not.toContain(SEEN);
+});
+
+test("a refused done lists jest and vitest runs", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Task A"] });
+	await h.todo({ op: "start", task: "Task A" });
+	await ran(h, "jest");
+	await ran(h, "vitest run");
+	expect((await bareDone(h, "Task A")).result).toContain("test:vitest run (exit 0), test:jest (exit 0)");
+});

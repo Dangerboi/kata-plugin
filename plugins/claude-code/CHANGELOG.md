@@ -14,6 +14,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - `todo` `done` with `no-change-audit:<rationale>` evidence closes the task as an audit that found nothing to change. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
 - The evidence forms the tool names include `external:<where the work was done>`, for work whose result lives outside the repo. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
 - A `todo` result says what to do with a plan parent the plugin did not make, in a `Kata:` line after the list. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
+- A `todo` `done` refused for missing evidence lists the passing test commands (`bun test`, `npm test`, `pytest`, `go test`, `cargo test` and the like) and the commits the session's Bash calls ran since the task started, in a `Kata:` line the model may cite as evidence if it proves the work. A background Bash call is not listed,, so a refusal with nothing seen reads as before. Thanks to @salmonumbrella ([#149](https://github.com/Dangerboi/kata-plugin/issues/149)).
   - The first result under a parent nobody owns says it has no owner and that `kata claim <ref>` owns it: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
   - A `/todo` command's result does not say them: the model's next result does.

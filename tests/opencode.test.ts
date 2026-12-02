@@ -727,3 +727,27 @@ test("a throttled close of a short message is retried with the same extended tex
 	expect(closes).toHaveLength(1);
 	expect(closes[0].payload.message).toBe(`Fixed it; verified by test:bun test (task: Throttled item; ${qref(child)})`);
 });
+
+test("a completed item without evidence is refused with what the lead's shell ran since the item started", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Alpha item", "in_progress"]));
+	const shell = (command: string, exitCode: number | null, text = "ok") => host.callTool(id, "shell", { command }, { execute: () => ({ output: { exitCode }, content: [{ type: "text", text }] }) });
+	await shell("go test ./...", 0);
+	await shell("bun test", 1);
+	await shell("npm test", null);
+	await shell("git commit -m x", 0, "[main abc1234] x");
+	const refused = await write(host, id, todos({ content: "Alpha item", status: "completed", message, evidence: [] }));
+	expect(refused.status).toBe("error");
+	expect(refused.text).toContain('"Alpha item" cannot be completed without evidence\n  Kata: seen since this task started: test:go test ./... (exit 0), commit:abc1234. Pass one as evidence if it proves the work.');
+	const given = await write(host, id, todos({ content: "Alpha item", status: "completed", message, evidence }));
+	expect(given.status, given.text).toBe("completed");
+	expect(given.text).not.toContain("seen since");
+});
+
+test("a completed item with nothing seen is refused with today's text", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Alpha item", "in_progress"]));
+	const refused = await write(host, id, todos({ content: "Alpha item", status: "completed", message, evidence: [] }));
+	expect(refused.text).toContain('"Alpha item" cannot be completed without evidence');
+	expect(refused.text).not.toContain("seen since");
+});

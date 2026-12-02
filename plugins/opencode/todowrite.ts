@@ -104,7 +104,7 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 		if (result.isError) throw new Error(result.text);
 		const hasPlan = !!result.kata.parent || !!result.kata.local || planOf(result).length > 0;
 		const accepted = new Set(await seam.storage.accepted(planner.id));
-		const diff = diffTodoList(planOf(result), accepted, todos, WORDING);
+		const diff = diffTodoList(planOf(result), accepted, todos, WORDING, item => planner.seen(item.content));
 		if ("refusal" in diff) throw new Error(diff.refusal);
 
 		let init = hasPlan ? undefined : { ref };
