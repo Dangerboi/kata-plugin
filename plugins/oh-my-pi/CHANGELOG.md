@@ -83,9 +83,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
-- The lead's `todo` result carries the plan section, with each task's Kata ref, once Kata has applied that result's own list, and the next prompt does not send the plan again unless it changed, the conversation was compacted or reset, or the branch moved. Thanks to @salmonumbrella ([#151](https://github.com/Dangerboi/kata-plugin/issues/151)).
-  - The result waits for the mirror at most the 9 seconds a drop already waited; past that, or when Kata fails or refuses the list, it carries no plan and the next prompt sends it.
-  - A result that waited and ran out spares the next result its own wait.
+- The lead's `todo` result carries the plan section, with each task's Kata ref, once Kata has applied that result's list or a newer one, and the next prompt does not send the plan again unless it changed, the conversation was compacted or reset, the branch moved away from that result, or the session changed. Thanks to @salmonumbrella ([#151](https://github.com/Dangerboi/kata-plugin/issues/151)).
+  - The result waits for the mirror at most the 9 seconds a drop already waited, and not at all when a mirror pass already covers its list (a call that leaves the list unchanged sends omp's backend nothing); past the limit, or when Kata fails or refuses the list, it carries no plan and the next prompt sends it.
+  - The section is left out when it is the text the model last read, in an earlier result or the last plan prompt.
+  - A result that waited and ran out spares the next result its own wait; a result that did not wait never extends it.
   - Without a plan (a local plan, Kata not selected, an unread plan) the result carries none. The `Kata:` lines still end the result.
 - Plan tasks and the automatic plan parent take Kata's default priority (`[create].default_priority`) instead of none, so `kata next` ranks them with the user's other tickets. A `[create]` section Kata rejects now fails the create, and the `todo` mirror shows Kata's message, where it used to pass unnoticed.
   - Plan tasks made by an earlier version stay unprioritized; replaying them still finds the same issue.

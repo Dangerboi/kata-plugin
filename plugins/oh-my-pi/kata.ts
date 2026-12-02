@@ -162,33 +162,16 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// (omp asks it for the main session only; a delegate's call is guarded in `tool_call`). A throw from `apply` is an extension error that fails
 	// the call, not a refusal, so the core's `applyRefusal` never rejects. Kata mirrors the list through `replace` after omp has saved it; a throw there
 	// only reports an extension error, so nothing in it rejects.
-	// The lead's `replace` calls, by session and list (a digest of the phases): omp queues one without holding the `todo` result, which may reach its
-	// handler first, so the result waits on the slot of its own list. `outcome` settles once that replace has arrived and its mirror finished: true only
-	// when Kata took the whole list. A result takes its slot; a list nobody asked for (the user's /todo) is dropped past the newest few.
-	type Slot = { arrived: boolean; outcome: Promise<boolean>; settle(outcome: boolean | Promise<boolean>): void };
-	const slots = new Map<string, Slot>(), SLOTS_KEPT = 16;
-	const slotKey = (session: string, phases: unknown) => `${session}\n${JSON.stringify(phases)}`;
-	function slotFor(key: string, arrives: boolean): Slot {
-		let slot = slots.get(key);
-		if (!slot || (arrives && slot.arrived)) {
-			let settle!: Slot["settle"];
-			const outcome = new Promise<boolean>(resolve => { settle = resolve; });
-			slot = { arrived: false, outcome, settle };
-			slots.set(key, slot);
-			if (slots.size > SLOTS_KEPT) slots.delete(slots.keys().next().value!);
-		}
-		if (arrives) slot.arrived = true;
-		return slot;
-	}
 	pi.registerTodoBackend({
 		id: BACKEND_ID,
 		label: "Kata",
 		description: "Mirrors the todo list into Kata issues",
 		async replace(phases: any, ctx: any) {
-			const bound = captureContext(ctx), session = sessionId(ctx);
-			const mirrored = (async () => { await enter(ctx); return await core.todo.mirror(bound, phases); })().catch(error => { debug(error); return false; });
-			if (session) slotFor(slotKey(session, phases), true).settle(mirrored);
-			await mirrored;
+			const bound = captureContext(ctx);
+			// A result waiting for this list must not wait for a pass that never starts: the core is told the list failed.
+			try { await enter(ctx); }
+			catch (error) { debug(error); core.todo.mirrorFailed(bound, phases); return; }
+			await core.todo.mirror(bound, phases);
 		},
 		async apply(change: any, ctx: any) {
 			const bound = captureContext(ctx);
@@ -327,7 +310,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	pi.events?.on("task:subagent:event", (payload: any) => {
 		const event = payload?.event, type = event?.type;
 		if (type !== "message_end" && type !== "tool_execution_start") return;
-		if (seen && typeof payload.id === "string") { const lead = leadOf(seen); if (lead) noteArchive(lead, payload.id); }
+		if (seen && typeof payload.id === "string" && !archiveSettled.has(payload.id)) { const lead = leadOf(seen); if (lead) noteArchive(lead, payload.id); }
 		let text: string | undefined;
 		if (type === "message_end" && event.message?.role === "assistant") text = textOf(event.message.content);
 		// A yield whose `type` is a non-empty list is one section of an incremental result, not the whole report; a string
@@ -435,11 +418,17 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// The id AgentsView lists a delegate's session under: its header's id, known once the session file has one.
 	const archiveOf = (file?: string) => { const id = childSession(file)?.id; return id ? archiveId(NAMESPACE, id) : undefined; };
 	// A delegate whose session header was not readable at its start tells its lead's core the id once it is.
+	// A delegate is looked at until its archive id is known or can never be (no session file): every event of every delegate asks first, so the work stays small.
+	const archiveSettled = new Set<string>();
 	function noteArchive(lead: { id: string; delegates?: bus.DelegateEvents }, id: string) {
+		if (archiveSettled.has(id)) return;
 		const record = store.records(lead.id).find(r => r.id === id);
-		if (!record || record.archiveId || !lead.delegates) return;
+		if (!record || !lead.delegates) return;
+		if (record.archiveId || record.sessionId === `${lead.id}:${id}`) { archiveSettled.add(id); return; }
 		const archive = archiveOf(record.sessionId);
-		if (archive) void lead.delegates.apply({ type: "archived", id, archiveId: archive }, NO_JOB);
+		if (!archive) return;
+		archiveSettled.add(id);
+		void lead.delegates.apply({ type: "archived", id, archiveId: archive }, NO_JOB);
 	}
 
 	on("tool_result", async (event, ctx) => {
@@ -464,12 +453,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				kataText = await core.delegate(record.id).todo.notice(ctx, event.details.phases, { applies: true });
 			}
 		} else if (captured && main(ctx) && await kataBackend() === BACKEND_ID) {
-			// The plan goes out with the list when this list's own replace was taken whole: the model then holds the plan and the next prompt skips it.
-			const session = sessionId(ctx);
-			const key = session ? slotKey(session, event.details.phases) : undefined;
-			({ notice: kataText, plan: planText } = await core.todo.result(captured, event.details.phases, { applied: key ? slotFor(key, false).outcome : undefined }));
-			if (key) slots.delete(key);
-			if (planText) replay.planShown(ctx, planText);
+			// The plan goes out with the list once a pass covering it took the whole list, unless the model already read that text: it then holds the plan and the next prompt skips it.
+			({ notice: kataText, plan: planText } = await core.todo.result(captured, event.details.phases, { plan: true, read: replay.planRead(captured) }));
+			if (planText) replay.planShown(ctx, planText, event.toolCallId);
 		}
 		// Right after the list (the Kata lines, then the plan), before anything else the result carries.
 		const content = kataText || planText ? [...event.content, ...kataText ? [{ type: "text", text: kataText }] : [], ...planText ? [{ type: "text", text: planText }] : []] : event.content;
@@ -496,7 +482,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}, { skip: event => event.reason === "revive" });
 
 	async function begin(ctx: any) {
-		if (main(ctx)) cards.clear();
+		if (main(ctx)) { cards.clear(); replay.forget(ctx); }
 		await reload(ctx);
 		if (!main(ctx)) { await core.session.start(ctx, { after: nextUseOf(ctx) }); return; }
 		const id = sessionId(ctx);
@@ -529,6 +515,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			try { await shutdown; } finally {
 				unwatch?.();
 				unwatch = undefined;
+				replay.forget(ctx);
 				const id = sessionId(ctx);
 				if (id) bus.releaseLead(id);
 			}

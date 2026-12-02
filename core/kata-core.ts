@@ -16,6 +16,7 @@ import { assignmentText, attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTa
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
+import { createAppliedLists, listDigest } from "./applied-lists";
 import { createPiChild } from "./pi-child";
 import { createLabels } from "./agentsview";
 import { LIMITS } from "./limits";
@@ -471,6 +472,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	const autoStart = options.autoStart !== false && !options.native;
 	const mirrorStamps = new Map<string, number>();
+	// Per session, the newest list a mirror pass applied and its outcome: what a lead's todo result waits on (see `todoResult`).
+	const lists = createAppliedLists(platform);
 	// The ids of the entries this core has read: the branch at a bind, a reload or a mirror pass, and every `getEntries` id at a bind or a reload.
 	const seenIds = new Set<unknown>();
 	const flagged = new Set<string>();
@@ -2566,22 +2569,23 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (state.plan.parent || state.plan.local || !state.claimNotes.size) return false;
 		return [...state.claimNotes.values()].some(n => !n.hadPlan && !n.outcome && n.proven && n.workspace) || nativeItems(phases).some(item => nativeOpen(item.status) && (!state.plan.tasks.length || !itemTicket(item.content)));
 	}
-	// `applied` (a lead's omp list, whose own mirror omp queues without holding the result) also asks for the plan section: it is `plan` of the answer
-	// when that mirror, awaited within the same wait, took the whole list, so a host that records it as sent need not send it again.
-	// A wait that runs out leaves the plan out and the stall rule above applies to the results that follow.
-	async function todoResult(ctx: HostContext, phases: NativePhase[], { applies = false, applied: queued }: { applies?: boolean; applied?: Promise<boolean> } = {}): Promise<{ notice?: string; plan?: string }> {
+	// `plan` (a lead's omp list, whose own mirror omp queues without holding the result) also asks for the plan section: it is `plan` of the answer
+	// when a mirror pass covering this list (the same list, or a newer one) took the whole of it, so a host that records it as sent need not send it again.
+	// The result waits for that pass in the same wait and never starts one: it returns at once when a pass has covered the list already (omp sends no
+	// replace for an unchanged list). `read` is the plan the model last read, from a result or a prompt: the section is left out when it is the same text.
+	// A wait that ran out leaves the plan out, and the stall rule above applies to the results that follow; a result that did not wait never sets it.
+	async function todoResult(ctx: HostContext, phases: NativePhase[], { applies = false, plan: wantsPlan = false, read }: { applies?: boolean; plan?: boolean; read?: string } = {}): Promise<{ notice?: string; plan?: string }> {
 		const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());
+		const session = sid(ctx) ?? "", listKey = listDigest(phases), since = lists.mark();
 		// A Kata known to be down answers no plan: the result does not wait for it.
-		const arrived = queued && state.scope !== "down" ? bounded(queued, left()) : undefined;
+		const arrived = wantsPlan && state.scope !== "down" ? lists.wait(session, listKey, since, left()) : undefined;
 		const open = nativeItems(phases).some(item => nativeOpen(item.status));
 		if (open) state.autoParentTold = false;
 		const dropped = droppedBy(phases).map(t => ({ ref: t.ticket ?? t.ref, content: t.content, ticket: !!t.ticket }));
-		let applied = true, clean = false;
+		let applied = true;
 		// The pass for `phases` ran, or a newer list's, and every job queued before it is done.
-		if (applies || dropped.length || doneTicketItems(ctx, phases, true).length || claimWait(phases)) {
-			let took = false;
-			applied = await bounded(mirror(ctx, phases).then(ok => { took = ok; return serial(async () => true); }), left()) === true;
-			clean = applied && took;
+		if ((applies || dropped.length || doneTicketItems(ctx, phases, true).length || claimWait(phases)) && !(wantsPlan && lists.outcome(session, listKey, since))) {
+			applied = await bounded(mirror(ctx, phases).then(() => serial(async () => true)), left()) === true;
 		}
 		const notices = state.todoNotices.splice(0);
 		if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local) for (const [key, note] of state.claimNotes) {
@@ -2617,10 +2621,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		notices.push(...findingNotices(ctx), ...untrackedNotices(ctx), ...leadLines(ctx).map((line): TodoNotice => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
 		const lines = [...new Set(notices.map(todoNoticeLine))];
 		const notice = lines.length ? lines.join("\n") : undefined;
-		if (!queued || !(clean || arrived)) return { notice };
-		const took = clean || await arrived;
-		if (took === undefined) applyStalledAt = now();
-		return { notice, ...took && { plan: nativePlanSection(ctx) || undefined } };
+		if (!arrived) return { notice };
+		const took = await arrived.done;
+		lists.take(session, listKey);
+		if (took === undefined && arrived.ran) applyStalledAt = now();
+		const section = took ? nativePlanSection(ctx) || undefined : undefined;
+		return { notice, ...section !== undefined && section !== read && { plan: section } };
 	}
 	const todoNotice = async (ctx: HostContext, phases: NativePhase[], options: { applies?: boolean } = {}) => (await todoResult(ctx, phases, options)).notice;
 
@@ -2820,15 +2826,19 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// arrives does nothing, since the newer one carries everything; a list of a session left behind still lands. Never rejects. Resolves true
 	// only when this list's own pass ran and Kata took every step of it: a pass that never ran (a newer list took its place) or left a failure is false.
 	function mirror(ctx: HostContext, phases: NativePhase[]): Promise<boolean> {
-		const session = sid(ctx) ?? "", mine = (mirrorStamps.get(session) ?? 0) + 1;
+		const session = sid(ctx) ?? "", mine = (mirrorStamps.get(session) ?? 0) + 1, digest = listDigest(phases), seq = lists.arrive();
 		mirrorStamps.set(session, mine);
 		return serial(async job => {
-			if (mine !== mirrorStamps.get(session)) return false;
+			if (mine !== mirrorStamps.get(session)) { lists.skipped(session, digest); return false; }
 			const clean = await mirrorPass(job, ctx, phases);
 			if (mirrorStamps.get(session) === mine) mirrorStamps.delete(session);
+			lists.applied(session, digest, clean, seq);
 			return clean;
-		}, { ctx }).catch(error => { debug(error); return false; });
+		}, { ctx }).catch(error => { debug(error); lists.applied(session, digest, false, seq); return false; });
 	}
+
+	// A list omp sent that no pass could start for (the host failed before `mirror`): its result must not wait for one.
+	const mirrorFailed = (ctx: HostContext, phases: NativePhase[]) => lists.applied(sid(ctx) ?? "", listDigest(phases), false, lists.arrive());
 
 	const texts = (value: unknown): string[] => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 
@@ -2961,7 +2971,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// wait for, and Kata lags the call's result. The memory compared below is the bound branch's only after this.
 			await enterPlan(job, ctx, { replay: false });
 			const listed = statusMap(nativeItems(change.previous));
-			if (listed.size !== state.native.prev.size || [...listed].some(([content, status]) => state.native.prev.get(content) !== status)) await mirrorPass(job, ctx, change.previous);
+			if (listed.size !== state.native.prev.size || [...listed].some(([content, status]) => state.native.prev.get(content) !== status)) { const seq = lists.arrive(); lists.applied(sid(ctx) ?? "", listDigest(change.previous), await mirrorPass(job, ctx, change.previous), seq); }
 			if (!GUARDED_OPS.includes(change.op) || !await loadFresh(job)) return undefined;
 			if (change.op === "init") {
 				const contents = (phases: NativePhase[]) => new Set(nativeItems(phases).map(i => i.content));
@@ -3539,6 +3549,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (!main(ctx)) { const own = host.delegateStore.of(ctx); if (own) delegateReads.delete(own.id); }
 		if (!main(ctx) && reason.kind !== "delegate") return;
 		stopFollower();
+		if (main(ctx)) lists.forget(sid(ctx) ?? "");
 		// Left for the fork before the bounded work: pi starts the fork's instance once this shutdown returns or times out.
 		const forking = main(ctx) && reason.kind === "fork" ? leaving() : undefined;
 		if (forking) forkSources.set(forking.session, forking);
@@ -3782,6 +3793,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			batch,
 			command,
 			mirror,
+			mirrorFailed,
 			notice: todoNotice,
 			result: todoResult,
 			applyRefusal,
