@@ -3561,6 +3561,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (live && follower && host.liveInbox) { try { Promise.resolve(host.liveInbox.deliver(text)).catch(error => { debug(error); queue(); }); } catch (error) { debug(error); queue(); } }
 			else queue();
 		},
+		setTimer: (fn, ms) => platform.setTimer(fn, ms),
+		clearTimer: handle => platform.clearTimer(handle),
 		debug,
 	});
 	// A main session's read, started in the background when a prompt or a tool result finds one due.
@@ -3644,6 +3646,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (!main(ctx)) { const own = host.delegateStore.of(ctx); if (own) delegateReads.delete(own.id); }
 		if (!main(ctx) && reason.kind !== "delegate") return;
 		stopFollower();
+		verdicts.stop();
 		if (main(ctx)) lists.forget(sid(ctx) ?? "");
 		// Left for the fork before the bounded work: pi starts the fork's instance once this shutdown returns or times out.
 		const forking = main(ctx) && reason.kind === "fork" ? leaving() : undefined;

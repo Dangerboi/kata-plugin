@@ -130,22 +130,21 @@ export function verdictText(facts: ReplyFacts, body: string): string {
 /** The command that reads a reply when its target is unknown: the notice's own issue and the reply's full uid, exact even when Kata lengthened its handle. */
 const replyReadLine = (ref: string, re: string, escape: (text: string) => string) => `Read it: kata show ${escape(capText(ref, INBOX_LIMITS.ref).text)} --thread ${escape(re)}`;
 
+/** The target of the reply `re` on `ref`; null when the issue has no such reply. Rejects when Kata could not be read, which says nothing about the reply. */
 async function lookupReply(show: (ref: string) => Promise<string>, ref: string, re: string): Promise<ReplyTarget | null> {
-	try {
-		const comments = asRecord(JSON.parse(await show(ref)))?.comments;
-		const comment = Array.isArray(comments) ? asRecord(comments.find(c => asRecord(c)?.uid === re)) : undefined;
-		const reply = asRecord(comment?.reply);
-		if (!comment || !reply || typeof reply.handle !== "string" || typeof reply.issue_short_id !== "string" || typeof comment.issue_short_id !== "string") return null;
-		const project = typeof comment.project_name === "string" ? comment.project_name : undefined;
-		return { targetHandle: reply.handle, targetIssue: qualify(reply.issue_short_id, reply.project_uid === comment.project_uid ? project : undefined), replyHandle: `${comment.issue_short_id}:${typeof comment.handle === "string" && comment.handle ? handleSuffix(comment.handle) : replySuffix(re)}`, replyIssue: qualify(comment.issue_short_id, project) };
-	} catch { return null; }
+	const comments = asRecord(JSON.parse(await show(ref)))?.comments;
+	const comment = Array.isArray(comments) ? asRecord(comments.find(c => asRecord(c)?.uid === re)) : undefined;
+	const reply = asRecord(comment?.reply);
+	if (!comment || !reply || typeof reply.handle !== "string" || typeof reply.issue_short_id !== "string" || typeof comment.issue_short_id !== "string") return null;
+	const project = typeof comment.project_name === "string" ? comment.project_name : undefined;
+	return { targetHandle: reply.handle, targetIssue: qualify(reply.issue_short_id, reply.project_uid === comment.project_uid ? project : undefined), replyHandle: `${comment.issue_short_id}:${typeof comment.handle === "string" && comment.handle ? handleSuffix(comment.handle) : replySuffix(re)}`, replyIssue: qualify(comment.issue_short_id, project) };
 }
 
-/** One lookup per reply notice: the answers (a failed lookup too) are kept, so no prompt or section render asks Kata again. */
+/** One lookup per reply notice: the answers Kata gave (null when the issue has no such reply) are kept, so no prompt or section render asks Kata again; a lookup that failed is not kept and is asked again. */
 export type ReplyStore = {
-	/** The kept answer: undefined when none was asked for yet, null when Kata could not tell. */
+	/** The kept answer: undefined when none was asked for yet or the last lookup failed, null when Kata has no such reply. */
 	get(ref: string, re: string): ReplyTarget | null | undefined;
-	/** One `show <ref> --json` (through `show`) on the notice's issue, read at most once per notice; never rejects. */
+	/** One `show <ref> --json` (through `show`) on the notice's issue, read once per notice that Kata answered; never rejects (null for this call when the read failed). */
 	load(ref: string, re: string, show: (ref: string) => Promise<string>): Promise<ReplyTarget | null>;
 };
 export function createReplyStore(): ReplyStore {
@@ -158,7 +157,7 @@ export function createReplyStore(): ReplyStore {
 			if (settled.has(key)) return Promise.resolve(settled.get(key)!);
 			let pending = inflight.get(key);
 			if (!pending) {
-				pending = lookupReply(show, ref, re).then(target => { settled.set(key, target); inflight.delete(key); return target; });
+				pending = lookupReply(show, ref, re).then(target => { settled.set(key, target); inflight.delete(key); return target; }, () => { inflight.delete(key); return null; });
 				inflight.set(key, pending);
 			}
 			return pending;

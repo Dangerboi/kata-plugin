@@ -13,6 +13,7 @@ function replyEvent(id: number, target: number, o: { kind?: string; teammate?: s
 function harness(o: { session?: () => string | undefined; headGate?: Promise<void>; afterFetch?: (read: number) => Promise<void> | undefined; events?: any[]; authors?: Record<string, string>; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; findingHandles?: Record<string, string>; issues?: string[]; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number } = {}) {
 	const delivered: { verdict: Verdict; live: boolean }[] = [], shows: string[] = [], reads: number[] = [], debugged: unknown[] = [];
 	let cursor: number | undefined, clock = 0;
+	const timers: { fn: () => void; ms: number }[] = [];
 	const events = o.events ?? [];
 	const deps: VerdictDeps = {
 		now: () => clock, intervalMs: () => LIMITS.inboxPollMs, session: o.session ?? (() => "s1"), head: async () => { await o.headGate; return o.head ?? 0; }, cursor: { get: () => cursor, set: id => { cursor = id; } },
@@ -32,9 +33,12 @@ function harness(o: { session?: () => string | undefined; headGate?: Promise<voi
 			return JSON.stringify({ comments: teammate ? [{ uid: uid(Number(short.slice(1, 4))), author: "lead-actor", teammate }] : [] });
 		},
 		actor: async () => "lead-actor", issues: () => o.issues ?? Array.from({ length: 99 }, (_, i) => `proj#t${String(i + 1).padStart(3, "0")}x`), finding: found => o.findings?.[found] === undefined ? undefined : { teammate: o.findings[found], handle: o.findingHandles?.[found] }, delegates: () => new Map(o.delegates ?? [["builder", "Builder"]]), leadTeammate: () => LEAD,
+		setTimer: (fn, ms) => { const timer = { fn, ms }; timers.push(timer); return timer; }, clearTimer: handle => { const at = timers.indexOf(handle as (typeof timers)[number]); if (at >= 0) timers.splice(at, 1); },
 		deliver: (verdict, live) => delivered.push({ verdict, live }), debug: e => debugged.push(e),
 	};
-	return { v: createVerdicts(deps), delivered, shows, reads, debugged, cursor: () => cursor, tick: (ms: number) => { clock += ms; } };
+	// `fire` runs the timer the reader set, as the session's clock would, and waits for the read it starts.
+	const fire = async () => { const timer = timers.shift(); timer?.fn(); await new Promise(resolve => setTimeout(resolve, 0)); await new Promise(resolve => setTimeout(resolve, 0)); return timer; };
+	return { v: createVerdicts(deps), timers, fire, delivered, shows, reads, debugged, cursor: () => cursor, tick: (ms: number) => { clock += ms; } };
 }
 const authors = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(n => [`t${String(n).padStart(3, "0")}`, "builder"]));
 
@@ -110,13 +114,58 @@ test("a Kata that fails keeps the cursor and the next read goes on from it", asy
 	expect(t.delivered).toHaveLength(1);
 });
 
-test("a target that cannot be read holds the later verdicts for two reads and is let go on the third", async () => {
-	const t = harness({ events: [replyEvent(5, 1), replyEvent(6, 2)], authors, showFails: () => t.shows.length <= 3 && t.shows.at(-1)?.includes("t001") === true });
+test("a target that cannot be read does not hold the later verdicts, and is let go on the third read", async () => {
+	const t = harness({ events: [replyEvent(5, 1), replyEvent(6, 2)], authors, showFails: () => t.shows.at(-1)?.includes("t001") === true });
 	t.v.arm();
-	for (let i = 0; i < 2; i++) { await t.v.poll({ force: true }); expect(t.delivered).toEqual([]); expect(t.cursor()).toBe(0); }
+	await t.v.poll({ force: true });
+	expect(t.delivered.map(d => d.verdict.id)).toEqual([6]);
+	expect(t.cursor()).toBe(0);
+	await t.v.poll({ force: true });
+	expect(t.cursor()).toBe(0);
 	await t.v.poll({ force: true });
 	expect(t.delivered.map(d => d.verdict.id)).toEqual([6]);
 	expect(t.cursor()).toBe(6);
+});
+
+test("a read that failed is read again by its own timer, live, with no prompt or tool result", async () => {
+	let down = true;
+	const t = harness({ events: [replyEvent(5, 1)], authors, pageFails: () => down });
+	t.v.arm(); await t.v.poll({ force: true });
+	expect(t.timers).toHaveLength(1);
+	expect(t.timers[0]!.ms).toBe(LIMITS.inboxPollMs);
+	down = false;
+	await t.fire();
+	expect(t.delivered.map(d => [d.verdict.id, d.live])).toEqual([[5, true]]);
+	expect(t.timers).toEqual([]);
+});
+
+test("a read cut by the lookup cap is read again by its own timer and reaches the rest", async () => {
+	const all = Array.from({ length: LIMITS.verdictLookups + 3 }, (_, i) => replyEvent(10 + i, i + 1));
+	const t = harness({ events: all, authors });
+	t.v.arm(); await t.v.poll({ force: true });
+	expect(t.delivered).toHaveLength(LIMITS.verdictLookups);
+	await t.fire();
+	expect(t.delivered.map(d => d.verdict.id)).toEqual(all.map(e => e.event_id));
+	expect(t.timers).toEqual([]);
+});
+
+test("re-reads of a Kata that stays down are bounded, and a prompt's read after them starts them again", async () => {
+	const t = harness({ events: [replyEvent(5, 1)], authors, pageFails: () => true });
+	t.v.arm(); await t.v.poll({ force: true });
+	while (t.timers.length) await t.fire();
+	expect(t.reads).toHaveLength(1 + LIMITS.verdictRetries);
+	await t.v.poll({ force: true });
+	expect(t.timers).toHaveLength(1);
+});
+
+test("a re-read timer is dropped when its session has ended", async () => {
+	let session = "s1";
+	const t = harness({ events: [replyEvent(5, 1)], authors, session: () => session, pageFails: () => true });
+	t.v.arm(); await t.v.poll({ force: true });
+	session = "s2";
+	await t.fire();
+	expect(t.reads).toHaveLength(1);
+	expect(t.timers).toEqual([]);
 });
 
 test("a cursor older than a purge goes on from the marker; the lost gap is noted", async () => {

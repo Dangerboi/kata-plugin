@@ -628,7 +628,7 @@ test("/kata inbox lists the requests the prompt carries, whatever heading it is 
 	expect(issues(shown)).toBe(issues(prompt));
 });
 
-test("a reply notice's target is read from the notice's issue by one show, kept per notice, and a failed read is kept as unknown", async () => {
+test("a reply notice's target is read from the notice's issue by one show, kept per notice, and a failed read is not kept: the next lookup asks Kata again", async () => {
 	const target = `omp-v2-live#${await issue()}`, verifier = `omp-v2-live#${await issue()}`;
 	const finding = (await kata(["comment", target, "-m", "the finding", "--json"], undefined, { KATA_TEAMMATE: "lead-1" })).comment;
 	const handle = `${target.split("#")[1]}:${finding.uid.toLowerCase().slice(-6)}`;
@@ -645,6 +645,12 @@ test("a reply notice's target is read from the notice's issue by one show, kept 
 	const slotValue = (await kata(["show", verifier, "--json"])).issue.metadata[slotKey("v2-builder/lead-1")];
 	expect(toSlot(slotValue)).toMatchObject({ from: "v2-builder", teammate: "verifier-1", kind: "refute", re: answer.uid });
 	expect(await replies.load(verifier, "01M8VDAEA424J9CDFC01Q4DRZF", show)).toBeNull();
-	expect(await replies.load(`omp-v2-live#nosuch`, answer.uid, async () => { throw new Error("offline"); })).toBeNull();
-	expect(replies.get(`omp-v2-live#nosuch`, answer.uid)).toBeNull();
+	let offline = true;
+	const flaky = async (ref: string) => { if (offline) throw new Error("offline"); return show(ref); };
+	const other = createReplyStore();
+	expect(await other.load(verifier, answer.uid, flaky)).toBeNull();
+	expect(other.get(verifier, answer.uid)).toBeUndefined();
+	offline = false;
+	expect(await other.load(verifier, answer.uid, flaky)).toEqual(expected);
+	expect(other.get(verifier, answer.uid)).toEqual(expected);
 });
