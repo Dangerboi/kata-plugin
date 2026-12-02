@@ -15,6 +15,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - `todowrite` closes a `completed` item with `no-change-audit:<rationale>` evidence as an audit that found nothing to change. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
 - The evidence forms the tool names include `external:<where the work was done>`, for work whose result lives outside the repo. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
 - A `todowrite` result says what to do with a plan parent the plugin did not make, in a `Kata:` line after the list. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
+- A `todowrite` item marked `completed` without evidence is refused with the passing test commands (`bun test`, `npm test`, `pytest`, `go test`, `cargo test` and the like) and the commits the lead's `shell` calls ran since the item started, in a `Kata:` line the model may cite as evidence if it proves the work. A call with no exit code yet (still running, or in the background) is not listed. Thanks to @salmonumbrella ([#149](https://github.com/Dangerboi/kata-plugin/issues/149)).
   - The first result under a parent nobody owns says it has no owner: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open item says the parent stays open for the agent to close.
 

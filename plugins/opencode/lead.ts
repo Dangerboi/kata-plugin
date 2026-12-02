@@ -29,6 +29,8 @@ export interface Planner {
 	// One todo op through the core (`view` binds and reloads the plan first). Never throws: the result says `isError`.
 	// `job`: the batch the op runs in; without one it queues as a job of its own.
 	todo(op: string, params: Record<string, unknown>, job: Job): Promise<TodoResult>;
+	// The `Kata:` line a refused done of the item named `content` carries: what the lead's shell ran that it could cite, or undefined.
+	seen(content: string): string | undefined;
 }
 
 // What a lead knows of one of its child sessions. `record`: the lead tracks it as a delegate. `assignment` (ref, workspace,
@@ -123,6 +125,7 @@ export function createLead(deps: LeadDeps): Lead {
 				const result = await core.todo.apply(ctx, op, params, job);
 				return { text: todoText(result), kata: result.details.kata, isError: result.isError === true };
 			},
+			seen: content => core.todo.seen(content),
 		};
 	};
 	const core = createKataCore({
