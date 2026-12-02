@@ -303,7 +303,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			bus.releaseOthers(lead.id);
 			const index = event.index ?? 0;
 			void lead.delegates.start({
-				id: event.id, sessionId: event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : `${lead.id}:${event.id}`, leadSessionId: lead.id,
+				id: event.id, sessionId: event.id, leadSessionId: lead.id,
 				text: spawnText({ prompt: taskCalls.get(event.parentToolCallId)?.texts[index], description: event.description }), context: taskCalls.get(event.parentToolCallId)?.context,
 				agent: typeof event.agent === "string" && event.agent ? event.agent : undefined, parentAgentId: ctx.agent?.id, call: event.parentToolCallId, index,
 			}, NO_JOB);
