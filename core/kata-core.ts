@@ -1,5 +1,5 @@
 import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent, type ParentSources, type SavedParent } from "./plan-parent";
-import { countInbox, createInboxFollower, escapeMarkup, inboxRequests, knownProjectHead, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
+import { countInbox, createInboxFollower, createReplyStore, escapeMarkup, inboxRequests, knownProjectHead, replyLookups, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
 import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, type DelegateAssignment, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
 import { autoParentCloses, createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
 import { createKata, isKataCode, isUnusable, KataError, NO_JOB, type Job } from "./kata-cli";
@@ -3056,6 +3056,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	const inboxRecord = async (job: Job, cwd: string, address: string): Promise<unknown> => JSON.parse(await kata.run(job, ["inbox", "--for", address], cwd));
+	// Reply notices name the comment they answer: one `kata show` per notice, kept for the session.
+	const replyStore = createReplyStore();
+	const showFor = (job: Job, cwd: string) => (ref: string) => kata.run(job, ["show", ref, "--json"], cwd);
 	async function readInboxRequests(job: Job, cwd: string, address: string | ((actor: string) => string), ref?: string) {
 		const mine = await actor(job, cwd, ref);
 		const at = typeof address === "string" ? address : address(mine);
@@ -3069,7 +3072,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			entry.polledAt = performance.now();
 			const running: Promise<void> = (async () => {
 				const { mine, address, requests } = await readInboxRequests(job, cwd, who => entry.address = addressFor(who), ref);
-				entry.inbox = trustedInbox(requests, mine, address);
+				await Promise.all(replyLookups(requests, mine, LIMITS.replyLookups).map(r => replyStore.load(r.ref, r.re, showFor(job, cwd))));
+				entry.inbox = trustedInbox(requests, mine, address, undefined, replyStore.get);
 			})().catch(debug).finally(() => { if (entry.inboxPending === running) entry.inboxPending = undefined; });
 			return entry.inboxPending = running;
 		};
@@ -3106,6 +3110,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			setTimer: (fn, ms) => platform.setTimer(fn, ms),
 			clearTimer: handle => platform.clearTimer(handle),
 			debug,
+			replies: { get: replyStore.get, load: (ref, re) => replyStore.load(ref, re, showFor(job, cwd)) },
 		});
 		follower.start();
 	}
@@ -3198,10 +3203,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const native = opts.nativeInbox ? { native: true as const, ...supplies(hook) ? {} : { unsupplied: { kind: hook!.kind as "none" | "unknown", text: hookText(hook!, opts.harness!).replace(/^(none|unknown) — /, "") } } } : {};
 		if (!inbox.address) return { none: inbox.none };
 		// A live follower's snapshot is what the next prompt carries (its order, its fields); without one, a fresh read is.
-		if (main(ctx) && follower && liveRequests) return { address: inbox.address, text: trustedInbox(liveRequests.requests, liveRequests.mine, inbox.address, ""), counts: countInbox(liveRequests.requests, liveRequests.mine), ...native };
+		if (main(ctx) && follower && liveRequests) return { address: inbox.address, text: trustedInbox(liveRequests.requests, liveRequests.mine, inbox.address, "", replyStore.get), counts: countInbox(liveRequests.requests, liveRequests.mine), ...native };
 		try {
 			const { mine, requests } = await readInboxRequests(NO_JOB, ctx.cwd, inbox.address);
-			return { address: inbox.address, text: trustedInbox(requests, mine, inbox.address, ""), counts: countInbox(requests, mine), ...native };
+			return { address: inbox.address, text: trustedInbox(requests, mine, inbox.address, "", replyStore.get), counts: countInbox(requests, mine), ...native };
 		} catch (error) { return { address: inbox.address, failed: messageOf(error), ...native }; }
 	}
 	const agentHook = (ctx: HostContext, harness: string) => readAgentHook(args => kata.run(NO_JOB, args, ctx.cwd, { timeout: LIMITS.agentHookMs }), harness);

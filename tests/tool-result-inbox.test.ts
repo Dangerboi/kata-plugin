@@ -129,3 +129,40 @@ test("a personal inbox, an unrecorded advisor and the main session do not poll o
   expect(await lead.event("tool_result", event)).toBeUndefined();
   expect(lead.calls.filter((a: string[]) => a[0] === "inbox")).toHaveLength(reads);
 });
+
+test("a reply notice row names the comment it answers, with one lookup per notice however often the inbox is read", async () => {
+  process.env.KATA_INBOX_USER = "v2-builder/reply-row";
+  process.env.KATA_INBOX_POLL_SECONDS = "0";
+  const re = "01M8VDAEA424J9CDFC01Q452Q392";
+  let extra = false;
+  const comment = { uid: re, issue_short_id: "cq8s", project_name: "v2test", project_uid: "p1", reply: { handle: "xvfk:qnb1mp", issue_short_id: "xvfk", project_uid: "p1" } };
+  const answer = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+  const lead = host({ before: (args: string[]) => {
+    if (args[0] === "show" && args[1] === "v2test#cq8s") return answer(JSON.stringify({ kata_api_version: 1, comments: [comment] }));
+    if (args[0] !== "inbox") return undefined;
+    const requests: object[] = [{ ref: "v2test#cq8s", title: "t", from: "v2-builder", teammate: "verifier-1", message: "latest: refute c:52q392 by v2-builder/verifier-1", re, kind: "refute" }];
+    if (extra) requests.push({ ref: "v2test#other", title: "t", from: "v2-builder", message: "second" });
+    return answer(JSON.stringify({ kata_api_version: 1, requests }));
+  } });
+  await lead.event("session_start");
+  const facts = "v2-builder/verifier-1 refuted your comment c:qnb1mp on v2test#xvfk (reply cq8s:52q392 on v2test#cq8s).";
+  expect(JSON.stringify(await lead.event("before_agent_start", { systemPrompt: ["base"] }))).toContain(`${facts} Read it: kata show v2test#xvfk --thread c:qnb1mp`);
+  extra = true;
+  expect(JSON.stringify(await lead.event("before_agent_start", { systemPrompt: ["base"] }))).toContain("second");
+  expect(lead.calls.filter((a: string[]) => a[0] === "show" && a[1] === "v2test#cq8s")).toHaveLength(1);
+});
+
+test("a reply notice whose lookup fails keeps its plain row and the command that reads the reply, and is not looked up again", async () => {
+  process.env.KATA_INBOX_USER = "v2-builder/reply-down";
+  process.env.KATA_INBOX_POLL_SECONDS = "0";
+  const re = "01M8VDAEA424J9CDFC01Q452Q392";
+  const lead = host({ before: (args: string[]) => {
+    if (args[0] === "show" && args[1] === "v2test#cq8s") return { code: 1, stdout: "", stderr: "offline" };
+    if (args[0] !== "inbox") return undefined;
+    return { code: 0, stdout: JSON.stringify({ kata_api_version: 1, requests: [{ ref: "v2test#cq8s", title: "t", from: "v2-builder", message: "latest: refute c:52q392 by v2-builder", re, kind: "refute" }] }), stderr: "" };
+  } });
+  await lead.event("session_start");
+  expect(JSON.stringify(await lead.event("before_agent_start", { systemPrompt: ["base"] }))).toContain("latest: refute c:52q392 by v2-builder Read it: kata show v2test#cq8s --thread c:52q392");
+  await lead.event("before_agent_start", { systemPrompt: ["base"] });
+  expect(lead.calls.filter((a: string[]) => a[0] === "show" && a[1] === "v2test#cq8s")).toHaveLength(1);
+});
