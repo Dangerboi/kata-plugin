@@ -316,12 +316,20 @@ test("a subagent's kata call through a variable is refused with the way to write
 	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
 	for (const command of [
 		`K="kata --workspace /w --project p --teammate ${teammate}"; $K comment ${ref} --body-stdin <<'EOF'\nx\nEOF`,
-		`cd /w && K='kata --teammate ${teammate}'\n$K close ${ref} --done`
+		`cd /w && K='kata --teammate ${teammate}'\n$K close ${ref} --done`,
+		`export K="kata --teammate ${teammate}"; $K comment ${ref} --body x`,
+		`K="kata --teammate ${teammate}"; "$K" comment ${ref} --body x`,
+		`K=kata; \${K} comment ${ref} --body x`,
+		`declare -x K="/usr/bin/kata --teammate ${teammate}"; $K comment ${ref} --body x`,
+		`local K='kata --teammate ${teammate}'; $K comment ${ref} --body x`,
+		`echo start\nreadonly K="kata --teammate ${teammate}"\nls\n$K comment ${ref} --body x`
 	]) {
 		const refused = await h.agentCall("agent-var", "Bash", { command });
 		expect(refused.deny).toContain("Write each kata call out in full");
 	}
-	expect((await h.agentCall("agent-var", "Bash", { command: `K=value; echo $K` })).deny).toBeUndefined();
+	for (const command of [`K=value; echo $K`, `K=value; $K`, `export K=ls; $K -l`, `K="kata a"; K=ls; $K`, `K="kata a" env | head`, `echo $K; K="kata a"`]) {
+		expect((await h.agentCall("agent-var", "Bash", { command })).deny).toBeUndefined();
+	}
 	expect((await h.agentCall("agent-var", "Bash", { command: `kata comment ${ref} --body 'x'` })).deny).toBeUndefined();
 });
 
