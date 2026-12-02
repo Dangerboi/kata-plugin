@@ -17,6 +17,14 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - The first result under a parent nobody owns says it has no owner: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open item says the parent stays open for the agent to close.
 
+#### Delegates
+
+- The lead's next `todowrite` result names each subagent that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`. The handle is the subagent's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
+  - A subagent that failed or was aborted reads `<name> failed <issue>` or `<name> was aborted on <issue>`; a qualified ref gives `<project>#<issue>:<suffix>`.
+  - An untracked subagent's line names the plan parent its report went on.
+  - Each distinct handle is told once, also after a restart; a follow-up's new report is told again. A lead that never calls `todowrite` again sees nothing else.
+  - Settling reads the issue once more after posting a report; when that read fails there is no line.
+
 #### Status
 
 - A `/kata` command (`/kata status` and `/kata inbox`) for OpenCode versions that let a plugin register commands. The contract and inbox lines read `kata agent-hook status opencode --json` and show `kata hook (user)`, `kata hook (project)`, `none — run kata agent-hook install opencode` or `unknown — <reason>` (with no hook behind it the requests line no longer says Kata supplies the inbox); a `versions` row shows the plugin's, Kata's and OpenCode's versions, and the reply ends with `More: kata doctor`. The reply is posted as a synthetic message of the session that the model reads with the next prompt and that does not start a model turn. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).

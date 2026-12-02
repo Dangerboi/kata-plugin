@@ -123,6 +123,25 @@ test("a background spawn binds at the child's first context hook, and its last a
 	expect(comments).toContain("completed without closing its Kata issue");
 });
 
+test("the lead's next todowrite result names the finding of a subagent that settled: its ref and the handle of the comment holding its report", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	const { child } = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	let system = "";
+	await finish(host, child, async (_child, text) => {
+		system = text;
+		await useTool(host, child);
+		return "Half done: the parser module compiles.";
+	});
+	const ref = assignmentOf(system).ref;
+	const report = ((await show(ref)).comments as any[]).find(c => c.body.startsWith("Report from subagent"));
+	const next = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "in_progress"]));
+	const lines = next.text.split("\n").filter((line: string) => line.includes("its finding is"));
+	expect(lines).toEqual([expect.stringMatching(new RegExp(`^Kata: .+ finished ${ref}; its finding is ${ref}:${report.handle.replace("c:", "")}$`))]);
+	const again = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	expect(again.text).not.toContain("its finding is");
+});
+
 test("two parallel spawns work distinct items", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));

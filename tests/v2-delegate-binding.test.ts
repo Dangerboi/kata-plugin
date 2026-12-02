@@ -232,6 +232,24 @@ test("an untracked scout's run is recorded as a report comment on the plan paren
   expect((await show(ref)).children.map((c: any) => c.title)).toEqual(["Implement gadget"]);
 });
 
+test("the lead's next todo result names the finding of a scout that settled, once, and a view does not use it up", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement gadget", "Write gadget docs"]);
+  await app.event("tool_call", { toolName: "task", toolCallId: "survey-finding", input: { tasks: [{ name: "Survey", agent: "scout", task: "Survey the repository layout and report the top-level directories." }] } });
+  const sessionFile = `${scratch}/survey-finding.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "started", sessionFile, parentToolCallId: "survey-finding", index: 0 });
+  await app.call({ op: "view" });
+  app.emit("task:subagent:event", { id: "Survey", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Top level: core, docs, plugins." }] } } });
+  app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "completed", sessionFile });
+  await eventually(async () => (await reportsOn(ref)).length, 1);
+  const report = ((await show(ref)).comments as any[]).find(c => c.body.startsWith("Report from subagent"));
+  const textOf = (result: any) => result.content.map((c: any) => c.text).join("\n");
+  const line = `Kata: Survey finished ${ref}; its finding is ${ref}:${report.handle.replace("c:", "")}`;
+  expect(textOf(await app.call({ op: "view" }))).not.toContain("its finding is");
+  expect(textOf(await app.call({ op: "start", task: "Implement gadget" })).split("\n")).toContain(line);
+  expect(textOf(await app.call({ op: "start", task: "Write gadget docs" }))).not.toContain("its finding is");
+});
+
 test("a cancelled subagent lifecycle ends its delegate as aborted, like a cancelled job", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement widget"]);

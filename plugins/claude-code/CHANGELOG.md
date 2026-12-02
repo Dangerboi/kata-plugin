@@ -18,6 +18,14 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
   - A `/todo` command's result does not say them: the model's next result does.
 
+#### Delegates
+
+- The lead's next `todo` result names each subagent or teammate turn that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`. The handle is the agent's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
+  - An agent that failed or was aborted reads `<name> failed <issue>` or `<name> was aborted on <issue>`; a qualified ref gives `<project>#<issue>:<suffix>`.
+  - An untracked agent's line names the plan parent its report went on.
+  - Each distinct handle is told once, also after a resume; a teammate's later turn with a new report is told again. A lead that never calls `todo` again sees nothing else.
+  - Settling reads the issue once more after posting a report; when that read fails there is no line.
+
 #### Status
 
 - `/kata status` says what Kata's hook supplies instead of assuming it. With the contract left to Kata (the `contract` option off, or on with Kata's hook found), the contract line, and the inbox line when the live inbox is off, read `kata agent-hook status claude --json` and show `kata hook (user)`, `kata hook (project)`, `none — run kata agent setup claude` or `unknown — <reason>`. A `versions` row shows the plugin's, Claude Code's and Kata's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).

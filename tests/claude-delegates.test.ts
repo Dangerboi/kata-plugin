@@ -55,6 +55,19 @@ test("a spawn that names a plan item gets that item's issue in its prompt, and i
 	expect((await commentsOf(ref)).join("\n")).toContain("The parser module is implemented and verified.");
 });
 
+test("the lead's next todo result names the finding of a subagent that settled; the subagent's own todo result never does", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-finding");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-finding", "Read", { file_path: "src/parser.ts" });
+	await h.agentTurn("agent-finding", "The parser module is implemented and verified.");
+	const report = (await show(ref)).comments.find((c: any) => c.body.startsWith("Report from subagent"));
+	const line = `Parser work finished ${ref}; its finding is ${ref}:${report.handle.replace("c:", "")}`;
+	const next = await h.todo({ op: "start", task: "Document the parser output" });
+	expect(next.result.split("\n")).toContain(`Kata: ${line}`);
+	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("its finding is");
+});
+
 test("an assigned delegate's prompt tells it to leave its issue open and record an open PR in work.pr_url, not close on it", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-pr");

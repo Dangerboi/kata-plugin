@@ -67,10 +67,11 @@ export const nextRevision = (read: Pick<KataIssue, "revision">) => read.revision
 // Whether `after`, a write's output, shows that write alone changed the issue read as `read`: still `owner`'s, revision one higher.
 export const ownWriteLanded = (after: KataIssue, owner: string, read: KataIssue) => after.owner === owner && after.revision === nextRevision(read);
 
-type KataComment = { body: string; teammate?: string };
+// `uid` and `handle` (`c:<suffix>`, valid only on the comment's own issue) are what Kata answers for a comment read back with `show`.
+type KataComment = { body: string; teammate?: string; uid?: string; handle?: string };
 // What a delegate's report comment starts with, whether on its own issue or, for an untracked run, on the plan parent.
 export const REPORT_HEADING = "Report from subagent";
-export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: KataComment[] };
+export type KataShow = { issue: KataIssue; children?: KataIssue[]; comments?: KataComment[]; comments_truncated?: boolean };
 
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
