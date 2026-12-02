@@ -171,6 +171,8 @@ export const delegateKeys = (namespace: string) => ({
 // The id AgentsView lists a delegate's session under: the host's own session id behind the prefix AgentsView gives that host's sessions.
 const ARCHIVE_PREFIX: Record<string, string> = { claude: "agent-", omp: "omp:", pi: "pi:", opencode: "opencode:" };
 export const archiveId = (namespace: string, sessionId: string): string | undefined => namespace in ARCHIVE_PREFIX ? `${ARCHIVE_PREFIX[namespace]}${sessionId}` : undefined;
+// The id AgentsView lists a lead's session under: Claude Code's own session id as it is, the other hosts' behind their prefix.
+export const leadArchiveId = (namespace: string, sessionId: string): string | undefined => namespace === "claude" ? sessionId : archiveId(namespace, sessionId);
 
 // Every evidence type Kata's `close` takes. `field`: where the type's value sits on a recorded evidence item (a list for paths).
 // `flag`, `hint`, `note`: the types the model is told to supply, by close flag, by `<kind>:<value>` form and by what limits them.

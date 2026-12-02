@@ -47,6 +47,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 				platform,
 				contextTimers: ctx => ctx?.timers,
 				exec,
+				background: execOf($, env, () => rt.latest, false),
 				appendEntry: (type, data) => rt.bound?.writer.append(type, data),
 				// Runs inside the core's bind, before the new session's snapshot is restored. The leaving session's debts are read
 				// first: its delegates' records are looked up through `rt.bound`.

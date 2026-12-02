@@ -75,6 +75,9 @@ export const LIMITS = {
 	ticketStaleMs: 30_000,
 	ticketRetryMs: 5000,
 	ticketListMs: 5000,
+	// How long an `agentsview session label` run may take before it is killed: it runs in the background, so this bounds only the
+	// process (a daemon that is still starting makes it wait up to 30 s).
+	agentsviewLabelMs: 5000,
 	// A delegate's claim that is given back is re-timed to what is left of its deadline, between these two bounds, in seconds.
 	retimeMinS: 60,
 	retimeMaxS: 24 * 60 * 60,
