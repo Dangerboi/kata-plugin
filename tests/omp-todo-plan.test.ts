@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
+import { daemonUnavailable } from "./kata-errors";
 import { LIMITS } from "../core/limits";
 import type { TodoPhase } from "./omp-native-todo";
 
@@ -123,5 +124,20 @@ test("a mirror Kata refuses leaves the result without the plan, and reports once
   expect(textOf(appended)).not.toContain(PLAN);
   expect(app.mirrorFailures()).toHaveLength(1);
   expect(String(app.mirrorFailures()[0]![0])).toContain("create refused by the test");
+  await app.event("session_shutdown");
+});
+
+test("a result does not wait for the plan while Kata is down, and carries none", async () => {
+  let away = false;
+  const app = host({ before: () => away ? daemonUnavailable() : undefined });
+  await app.event("session_start"); await app.contractReady;
+  await app.init(["Plan one", "Plan two"]);
+  away = true;
+  await app.call({ op: "start", task: "Plan one" });
+  const began = performance.now();
+  const result = await app.call({ op: "start", task: "Plan two" });
+  expect(performance.now() - began).toBeLessThan(LIMITS.todoApplyMs / 2);
+  expect(textOf(result)).not.toContain(PLAN);
+  away = false;
   await app.event("session_shutdown");
 });

@@ -2400,7 +2400,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// A wait that runs out leaves the plan out and the stall rule above applies to the results that follow.
 	async function todoResult(ctx: HostContext, phases: NativePhase[], { applies = false, applied: queued }: { applies?: boolean; applied?: Promise<boolean> } = {}): Promise<{ notice?: string; plan?: string }> {
 		const deadline = now() - applyStalledAt < LIMITS.todoApplyMs ? 0 : now() + LIMITS.todoApplyMs, left = () => Math.max(0, deadline - now());
-		const arrived = queued && bounded(queued, left());
+		// A Kata known to be down answers no plan: the result does not wait for it.
+		const arrived = queued && state.scope !== "down" ? bounded(queued, left()) : undefined;
 		const open = nativeItems(phases).some(item => nativeOpen(item.status));
 		if (open) state.autoParentTold = false;
 		const dropped = droppedBy(phases).map(t => ({ ref: t.ticket ?? t.ref, content: t.content, ticket: !!t.ticket }));
@@ -2445,7 +2446,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		notices.push(...findingNotices(ctx), ...leadLines(ctx).map((line): TodoNotice => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
 		const lines = [...new Set(notices.map(todoNoticeLine))];
 		const notice = lines.length ? lines.join("\n") : undefined;
-		if (!queued) return { notice };
+		if (!queued || !(clean || arrived)) return { notice };
 		const took = clean || await arrived;
 		if (took === undefined) applyStalledAt = now();
 		return { notice, ...took && { plan: nativePlanSection(ctx) || undefined } };
