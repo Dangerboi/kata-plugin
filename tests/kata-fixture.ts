@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, setSystemTime } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -370,4 +371,33 @@ export function assignmentOf(system: string) {
 	const prefix = /Run Kata as: (.+?) <command>/.exec(system)?.[1];
 	const close = prefix && /close it: (close '[^']*' --done) --message '<[^']*>' --evidence '<[^']*>'/.exec(system)?.[1];
 	return { ...assignment, close: close ? `${prefix} ${close}` : undefined };
+}
+
+/**
+ * A `kata` wrapper for `docbank attachments link`, which the isolated store cannot run (no Docbank): it answers the link with an
+ * attachment id derived from the selector and records the reference on the issue as Kata would (`attachment.<id>` metadata, one
+ * revision), so a close citing `attachment:<id>` is checked by the real Kata. `fail` answers a selector with Kata's error envelope.
+ * `before` goes in a host's `before` option; `links` holds the argv of every link call.
+ */
+export const attachmentDescriptor = { name: "report.pdf", media_type: "application/pdf", size: 1234, docbank_version: "01234567-89ab-cdef-0123-456789abcdef" };
+export const attachmentIdOf = (selector: string) => createHash("sha256").update(selector).digest("hex").slice(0, 32);
+// The result shape of pi's and omp's exec (`code`) and of Claude Code's (`exitCode`).
+const answer = (code: number, stdout: string, stderr: string) => ({ code, exitCode: code, stdout, stderr, killed: false, isStdoutTruncated: false, isStderrTruncated: false });
+export function docbankLink(store: { kata(args: string[]): Promise<any> }, options: { fail?: (selector: string) => { code: string; message: string; exit?: number } | undefined; moves?: boolean } = {}) {
+  const links: string[][] = [];
+  return {
+    links,
+    before: async (argv: string[]) => {
+      // The host's argv starts at the verb (pi, omp) or at the executable (Claude Code).
+      const at = argv.indexOf("docbank"), args = argv.slice(at);
+      if (at < 0 || at > 1 || args[1] !== "attachments" || args[2] !== "link") return undefined;
+      links.push(args);
+      const [issue, selector] = [args[3], args[4]];
+      const failure = options.fail?.(selector);
+      if (failure) return answer(failure.exit ?? 1, "", JSON.stringify({ error: { kind: "internal", code: failure.code, message: failure.message, exit_code: failure.exit ?? 1 } }) + "\n");
+      const id = attachmentIdOf(selector);
+      if (options.moves !== false) await store.kata(["meta", "set", issue, `attachment.${id}`, JSON.stringify(attachmentDescriptor), "--json-value", "--json"]);
+      return answer(0, JSON.stringify({ attachment_id: id, attachment: attachmentDescriptor }) + "\n", "");
+    },
+  };
 }

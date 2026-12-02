@@ -4,7 +4,7 @@ import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { forkable } from "../plugins/claude-code/hooks/origin";
 import { runtime } from "../plugins/claude-code/hooks/lead";
-import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE } from "./kata-fixture";
+import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, holdKata, holdNext, MESSAGE } from "./kata-fixture";
 import { quote } from "../core/shell-lex";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
@@ -1031,4 +1031,21 @@ test("a later phase's task is blocked by the first phase's tasks in Kata, and th
 	const design = kids.filter(c => c.title.startsWith("Claude link design")).map(c => c.qualified_id).sort();
 	expect(build.blocked_by.map((b: any) => b.qualified_id).sort()).toEqual(design);
 	expect(kids.filter(c => c.title.startsWith("Claude link design")).every(c => !c.blocked_by?.length)).toBe(true);
+});
+
+test("a done citing docbank:<path> links the file to the task's issue and closes with the attachment; docbank evidence on a drop is ignored", async () => {
+	const link = docbankLink({ kata: async args => JSON.parse(await text(args)) });
+	const h = host({ before: link.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Deliver the report", "Dropped item"] });
+	const done = await h.todo({ op: "done", task: "Deliver the report", message: MESSAGE, evidence: ["docbank:/reports/r.pdf"] });
+	expect(done.isError, done.result).toBeUndefined();
+	const dropped = await h.todo({ op: "drop", task: "Dropped item", message: "Not needed any more because the work moved elsewhere.", evidence: ["docbank:/reports/r.pdf"] });
+	expect(dropped.isError, dropped.result).toBeUndefined();
+	const child = (await childrenOf(await parentOf(h.state.session))).find(c => c.title === "Deliver the report");
+	expect(link.links).toHaveLength(1);
+	expect(link.links[0][3]).toEndWith(child.short_id);
+	expect(link.links[0]).toContain("--reuse-existing");
+	const id = attachmentIdOf("/reports/r.pdf");
+	expect((await closesOf(child.short_id))[0].payload.evidence.some((e: any) => e.type === "attachment" && e.attachment_id === id)).toBe(true);
 });

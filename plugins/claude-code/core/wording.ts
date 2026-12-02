@@ -63,7 +63,8 @@ export const NATIVE_WORDING: ToolWording = {
 // The functions take the host's words: what an item is called, how its work is held, what a spawn's text is called.
 export const RULES = {
 	summary: "Track multi-step work as a todo list stored in Kata.",
-	evidence: EVIDENCE_FORMS,
+	// A Docbank file is not in `EVIDENCE`: omp's close command (`closeCommand`) runs Kata's own close, which takes no `docbank:` value; the plugin's `done` links it first.
+	evidence: `${EVIDENCE_FORMS}, docbank:<node-id|/absolute/path> (Docbank file)`,
 	proof: `a \`message\` of ${PROOF_MIN}+ characters: what changed and how it was verified (a shorter one gains the task title and evidence)`,
 	// Who does not get a done: `hold` is what the host's agent does with the item instead.
 	hold: (hold: string) => `Unverified work, an open PR, or a wait on the user, an agent or a service: ${hold}.`,
