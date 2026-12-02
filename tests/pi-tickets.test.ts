@@ -205,6 +205,7 @@ test("plan tasks carry the plan label, a ticket item's ticket does not, and the 
   const queue = (await kata(["ready", "--unowned", "--no-label", "kata-plan", "--json"])).issues.map((i: any) => i.title);
   expect(queue.some((title: string) => title.startsWith("Ticket beside plan label"))).toBe(true);
   expect(queue).not.toContain("Pi second task");
+});
 
 test("a ticket item done with a short message extends the note, and the item that closes the ticket sends the extended text to the close", async () => {
   const app = await start();

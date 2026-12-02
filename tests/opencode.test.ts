@@ -704,6 +704,7 @@ test("plan tasks carry the plan label and the automatic parent does not", async 
 	const labelsOf = async (issue: any): Promise<string[]> => ((await show(qref(issue))).labels ?? []).map((label: any) => label.label);
 	for (const child of await childrenOf(qref(parent))) expect(await labelsOf(child)).toContain("kata-plan");
 	expect(await labelsOf(parent)).not.toContain("kata-plan");
+});
 
 test("a completed item with a short message and evidence closes with the message, the evidence and the title; a blank message is refused", async () => {
 	const { host, id } = await startLead();

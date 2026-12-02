@@ -797,15 +797,6 @@ test("an item naming a ticket the session's own subagent already holds joins the
 	expect(String(done.result)).toMatch(/delegated/i);
 });
 
-test("plan tasks carry the plan label and the automatic parent does not", async () => {
-	const h = host();
-	await h.start();
-	await h.todo({ op: "init", items: ["Claude labelled one", "Claude labelled two"] });
-	const parent = await parentOf(h.state.session);
-	const labelsOf = async (ref: string) => ((await show(ref)).labels ?? []).map((l: any) => l.label);
-	for (const child of await childrenOf(parent)) expect(await labelsOf(child.short_id)).toContain("kata-plan");
-	expect(await labelsOf(parent.short_id)).not.toContain("kata-plan");
-
 // A message under 40 characters keeps the agent's words and gains the evidence; the task title is already in the wrapper.
 const sentMessage = async (ref: string) => (await closesOf(ref))[0].payload.message as string;
 const onlyChild = async (h: ClaudeHost) => (await childrenOf(await parentOf(h.state.session)))[0];
@@ -864,4 +855,14 @@ test("a drop with a short reason is unchanged", async () => {
 	expect(dropped.isError, dropped.result).toBeUndefined();
 	const child = await onlyChild(h);
 	expect(await sentMessage(child.short_id)).toContain("Reason: no.");
+});
+
+test("plan tasks carry the plan label and the automatic parent does not", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Claude labelled one", "Claude labelled two"] });
+	const parent = await parentOf(h.state.session);
+	const labelsOf = async (ref: string) => ((await show(ref)).labels ?? []).map((l: any) => l.label);
+	for (const child of await childrenOf(parent)) expect(await labelsOf(child.short_id)).toContain("kata-plan");
+	expect(await labelsOf(parent.short_id)).not.toContain("kata-plan");
 });
