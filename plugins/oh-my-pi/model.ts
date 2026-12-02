@@ -54,7 +54,7 @@ export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"
 export type KataIssue = {
 	uid: string; short_id: string; qualified_id?: string; project_id: number; title: string;
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
-	revision: number; owner?: string; assignment_expires_on?: string | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
+	revision: number; owner?: string; assignment_expires_on?: string | null; blocked_by?: { qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
 };
 // The teammate an issue carries in its metadata: a string, "" when it has none or holds anything else. Self-contained: a detached end's script embeds its source.
 export function teammateOf(issue: { metadata?: Record<string, unknown> }): string {

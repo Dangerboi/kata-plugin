@@ -53,6 +53,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - A drain stops retrying a parent's other tasks after the first refusal under that parent.
   - This covers task closes, held ticket closes and the automatic parent's close.
   - The `todo` result says the close is deferred under Kata's sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
+- A plan task of a later phase is blocked in Kata by the open plain tasks of the nearest earlier phase, written when the task is created from omp's list, so `kata ready` and `kata next` no longer list the second phase's tasks as ready beside the first's. A one-phase list, a ticket item and a task added to the first phase get no links; removing a task frees its dependants even when Kata defers its close. Asked for in [#161](https://github.com/Dangerboi/kata-plugin/issues/161).
 
 #### Delegates
 

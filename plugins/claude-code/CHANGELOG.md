@@ -68,6 +68,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A drain stops retrying a parent's other tasks after the first refusal under that parent.
   - This covers task closes, held ticket closes and the automatic parent's close.
   - The `todo` result says the close is deferred under Kata's sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
+- A plan task of a later phase is blocked in Kata by the open plain tasks of the nearest earlier phase, written when `todo` creates it, so `kata ready` and `kata next` no longer list the second phase's tasks as ready beside the first's. A one-phase plan, a ticket item and a task appended to the first phase get no links; `rm` frees a task's dependants even when Kata defers its close. Asked for in [#161](https://github.com/Dangerboi/kata-plugin/issues/161).
 
 #### Delegates
 

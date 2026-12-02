@@ -866,3 +866,16 @@ test("plan tasks carry the plan label and the automatic parent does not", async 
 	for (const child of await childrenOf(parent)) expect(await labelsOf(child.short_id)).toContain("kata-plan");
 	expect(await labelsOf(parent.short_id)).not.toContain("kata-plan");
 });
+
+test("a later phase's task is blocked by the first phase's tasks in Kata, and the ready queue lists only the first", async () => {
+	const h = host();
+	await h.start();
+	const made = await h.todo({ op: "init", list: [{ phase: "Design", items: ["Claude link design one", "Claude link design two"] }, { phase: "Build", items: ["Claude link build"] }] });
+	expect(made.isError, made.result).toBeUndefined();
+	const parent = await parentOf(h.state.session);
+	const kids = await childrenOf(parent);
+	const build = kids.find(c => c.title === "Claude link build");
+	const design = kids.filter(c => c.title.startsWith("Claude link design")).map(c => c.qualified_id).sort();
+	expect(build.blocked_by.map((b: any) => b.qualified_id).sort()).toEqual(design);
+	expect(kids.filter(c => c.title.startsWith("Claude link design")).every(c => !c.blocked_by?.length)).toBe(true);
+});

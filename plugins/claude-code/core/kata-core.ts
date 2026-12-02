@@ -267,6 +267,18 @@ function phasesOf(tasks: Task[]): { name: string; tasks: Task[] }[] {
 	return phases;
 }
 
+// The refs a task created in `phase` waits on: the open plain tasks of the nearest earlier phase that has one. Phases run in first-seen
+// order and a phase `tasks` does not hold yet follows them all. A ticket item is never a blocker (it is no plain task of this plan).
+function blockersFor(phase: string, tasks: Task[]): string[] {
+	const phases = phasesOf(tasks);
+	const at = phases.findIndex(p => p.name === phase);
+	for (let i = (at < 0 ? phases.length : at) - 1; i >= 0; i--) {
+		const open = phases[i]!.tasks.filter(t => !t.ticket && OPEN.has(t.status));
+		if (open.length) return open.map(t => t.ref);
+	}
+	return [];
+}
+
 // `delegation` returns the mark for a task its subagent holds (empty for any other).
 function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string): string {
 	if (plan.error) return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
@@ -778,6 +790,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 	}
 
+	// The plan parent's children as the last `load` read them.
+	let loaded: KataIssue[] = [];
 	const markPlanRead = () => { if (state.bound) state.planRead = true; };
 	async function load(job: Job, cwd: string): Promise<KataIssue[]> {
 		if (state.plan.local) { delete state.plan.error; state.plan.tasks = withNamed(state.plan.tasks); return []; }
@@ -787,6 +801,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const shown = await showParent(job, ref, cwd);
 			await rehome(job, shown, ref, cwd);
 			const children = shown.children ?? [];
+			loaded = children;
 			const done = new Set<string>();
 			const followed = await followTickets(job, cwd, children, done);
 			await tidyChildren(job, children, state.plan.parent, cwd, done);
@@ -902,7 +917,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			await ensureParent(job, { list: phases }, ctx);
 			if (state.plan.local) { restartPlan(withNamed(local), true); return; }
 			const cwd = state.plan.workspace;
-			for (const t of local) await create(job, t.phase, t.content, cwd);
+			// Only what the local plan holds blocks: a task completed or dropped while Kata was down is no open blocker.
+			const pool: Task[] = [];
+			for (const t of local) await create(job, t.phase, t.content, cwd, pool, t.status);
 			await load(job, cwd);
 			for (const t of local) {
 				const task = state.plan.tasks.find(x => itemKey(x) === itemKey(t));
@@ -1157,14 +1174,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return owned(job, ref, cwd, { mayClaim, revision: nextRevision(closed), who: { takeover: true } });
 	}
 
-	async function create(job: Job, phase: string, content: string, cwd: string): Promise<void> {
+	// `pool`: the plan's tasks as the caller sees them, whose open ones of the earlier phase block this task; the new task joins it
+	// as `status`, so the next create of the same call (the plan is not reloaded between them) waits on it too.
+	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending"): Promise<void> {
 		const created = await keyedCreate(job, `${namespace}-kata:${digest(state.plan.parent!, phase, content)}`, [
 			"--parent", state.plan.parent!, "--project", projectOf(state.plan.parent!), "--body", `Todo task in phase "${phase}".`,
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
-			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []), "--", content,
+			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []),
+			...blockersFor(phase, pool).flatMap(ref => ["--blocked-by", ref]), "--", content,
 		], cwd);
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
+		pool.push({ ref, content, phase, status });
 		// Replays may restore removed work, but never another writer's task.
 		if (issue.status === "closed" || issue.metadata?.[META.removed] === true) {
 			let decision = await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: issue.revision });
@@ -1425,11 +1446,24 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		if (state.plan.local) { state.plan.tasks = state.plan.tasks.filter(t => t !== task); return; }
 		if (OPEN.has(task.status)) {
-			await transition(job, task, "abandoned", { ...change, remove: true }, cwd);
+			try { await transition(job, task, "abandoned", { ...change, remove: true }, cwd); }
+			catch (error) {
+				// A close Kata defers leaves the task open for a while, and an open blocker holds its dependants: free them now. A close that lands frees them itself.
+				if (error instanceof ClosePending) await unblockDependants(job, task, cwd);
+				throw error;
+			}
 		}
 		const decision = await owned(job, task.ref, cwd, { mayClaim: "check", allowClosed: true, revision: task.revision });
 		await work(job, task.ref, META.removed, true, cwd, decision);
 		settlement.cancelTaskClose(task.ref);
+	}
+
+	// Takes `task` out of the blockers of the open tasks that wait on it, as the plan last read them from Kata. Best effort: a link left behind only holds the dependant back.
+	async function unblockDependants(job: Job, task: Task, cwd: string): Promise<void> {
+		for (const child of loaded) {
+			if (child.status !== "open" || !child.blocked_by?.some(b => b.qualified_id === task.ref)) continue;
+			await kata.run(job, ["edit", qualifiedRef(child, state.plan.parent!), "--remove-blocked-by", task.ref], cwd).catch(debug);
+		}
 	}
 
 	function nextTask(tasks: Task[]): Task | undefined {
@@ -1756,11 +1790,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (!wanted.has(itemKey(task))) await remove(job, task, { message: "replaced by a new todo plan" }, cwd);
 			}
 			const have = new Set(state.plan.tasks.map(itemKey));
+			// The tasks removed above no longer block, and the plan is not reloaded between these creates.
+			const pool = state.plan.tasks.filter(t => wanted.has(itemKey(t)));
 			for (const d of desired) if (!have.has(itemKey(d))) {
 				const ticket = resolved.get(itemKey(d));
 				if (ticket) addNamed(d.phase, d.content, ticket);
 				else if (state.plan.local) state.plan.tasks.push(localTask(d.phase, d.content));
-				else await create(job, d.phase, d.content, state.plan.workspace);
+				else await create(job, d.phase, d.content, state.plan.workspace, pool);
 				have.add(itemKey(d));
 			}
 			await load(job, cwd);
@@ -1798,6 +1834,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					}
 				}
 				if (creates) await reopenForChild(job);
+				const pool = [...state.plan.tasks];
 				for (const content of items) {
 					const key = itemKey({ phase, content }), ticket = resolved.get(key);
 					if (!ticket && itemTicket(content)) continue;
@@ -1809,7 +1846,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						if (existing.length > 1) throw new Error(`Ambiguous local task "${content}"; no task was appended.`);
 						if (!existing.length) state.plan.tasks.push(localTask(phase, content));
 					} else {
-						await create(job, phase, content, cwd);
+						await create(job, phase, content, cwd, pool);
 						for (const task of state.plan.tasks.filter(t => itemKey(t) === key)) settlement.cancelRemoval(task.ref);
 					}
 				}

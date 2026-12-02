@@ -736,3 +736,13 @@ test("a throttled close of a short message is retried with the same extended tex
 	expect(closes).toHaveLength(1);
 	expect(closes[0].payload.message).toBe(`Fixed it; verified by test:bun test (task: Throttled item; ${qref(child)})`);
 });
+
+test("a flat todowrite list is one phase, so no create is blocked by another", async () => {
+	const { host, id } = await startLead();
+	forgetCalls();
+	await write(host, id, todos(["Flat link one", "pending"], ["Flat link two", "pending"]));
+	const creates = kataCalls().filter(line => /^create\b/.test(line));
+	expect(creates.length).toBeGreaterThan(0);
+	expect(creates.some(line => line.includes("--blocked-by"))).toBe(false);
+	expect((await childrenOf(qref(await parentOf(id)))).every(c => !c.blocked_by?.length)).toBe(true);
+});

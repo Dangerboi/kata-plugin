@@ -56,6 +56,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - A drain stops retrying a parent's other tasks after the first refusal under that parent.
   - This covers task closes, held ticket closes and the automatic parent's close.
   - The `todowrite` result says the close is deferred under Kata's sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
+- Removing a plan item frees the tasks that wait on it in Kata even when Kata defers its close. A `todowrite` list is one phase, so its tasks are not blocked by each other; a plan another host made with phases keeps its links, each later-phase task blocked by the open tasks of the phase before it. Asked for in [#161](https://github.com/Dangerboi/kata-plugin/issues/161).
 
 #### Delegates
 
