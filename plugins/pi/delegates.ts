@@ -1,5 +1,5 @@
 // Generated from core/delegates.ts; edit there.
-import { namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
+import { namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import type { ToolWording } from "./wording";
 import { escapeRegExp, hasRef, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
@@ -916,7 +916,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		let posted: { out: string; replied?: string };
 		try {
 			posted = await commentOrReply(job, ref, cwd, ["--idempotency-key", `${ns}-settle:${r.leadSessionId}:${r.id}:${r.exited}`,
-				"--body", `Subagent ${nameOf(r)} ${r.exited} without closing its Kata issue. Review the work and supply evidence before closing.`], replyTarget(r, ref));
+				"--body", exitNoteBody(nameOf(r), r.exited!)], replyTarget(r, ref));
 		} catch (error) { if (isKataCode(error, "idempotency_mismatch")) return; throw error; }
 		if (!posted.replied) return;
 		let out: any;
