@@ -1501,7 +1501,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	async function ensureParent(job: Job, params: any, ctx: HostContext): Promise<string | undefined> {
 		const choice = await decidePlanParent({
 			...parentSources(ctx, params.ref),
-			// A Pi child may establish the session parent before the lead uses todo.
+			// A Pi child may establish the automatic parent before the lead uses todo.
 			session: () => probedSession(job, ctx),
 		});
 		if (choice.parent && isExplicitParent(choice) && (choice.provenance === "init" || !namesPlanParent(state.plan.parent, state.aliases, choice.parent))) {
