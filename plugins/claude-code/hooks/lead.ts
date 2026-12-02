@@ -30,8 +30,12 @@ async function create($: EngineInterface): Promise<Runtime> {
 	const settings = resolveSettings(options, env);
 	const state = { cwd: "" };
 	const platform = platformOf($, env, state);
+	const labeled = new Set<string>();
 	const labelSession = (id: string | undefined, ref: string, cwd: string) => {
 		if (!id || !shouldLabel(name => env.get(name))) return;
+		const key = `${id}\u0000${ref}`;
+		if (labeled.has(key)) return;
+		labeled.add(key);
 		void $.process.run(["agentsview", ...labelArgs(archiveIdFor(NAMESPACE, id), `kata=${ref}`)], { cwd: cwd || "." }).catch(rt.debug);
 	};
 	const exec = execOf($, env, () => rt.latest);

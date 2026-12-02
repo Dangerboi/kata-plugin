@@ -20,8 +20,12 @@ const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
 // pi also reads omp's names for the executable and the debug file; KATA_PI_LIVE_INBOX has no omp fallback.
 const ENV = { executable: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], debug: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], liveInbox: "KATA_PI_LIVE_INBOX" } as const;
 const firstSet = (names: readonly string[]) => names.map(name => process.env[name]).find(Boolean);
-	const labelSession = (agent: string, id: string | undefined, ref: string, cwd: string) => {
+	const labeled = new Set<string>();
+const labelSession = (agent: string, id: string | undefined, ref: string, cwd: string) => {
 	if (!id || !shouldLabel(name => process.env[name])) return;
+	const key = `${id}\u0000${ref}`;
+	if (labeled.has(key)) return;
+	labeled.add(key);
 	spawnDetached("agentsview", labelArgs(archiveIdFor(agent, id), `kata=${ref}`), { cwd: cwd || process.cwd() });
 };
 
@@ -76,7 +80,7 @@ export const launchesPi = (command: string) => PI_LAUNCH.test(command);
 // pi 1.2+ also starts a run from a custom message.
 function startingText(event: BeforeAgentStartEvent): string {
 	if ("prompt" in event && typeof event.prompt === "string") return event.prompt;
-	const content = "message" in event ? (event.message as any)?.content : undefined;
+	const content = "message" in event ? event.message?.content : undefined;
 	if (typeof content === "string") return content;
 	if (Array.isArray(content)) return content.filter((part) => part?.type === "text").map((part) => part.text).join("\n");
 	return "";

@@ -25,8 +25,12 @@ const EXECUTABLE_VARS = ["KATA_OMP_EXECUTABLE"];
 const OMP_MINIMUM = "19.3.0";
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
 const PLUGIN_VERSION = "4.1.1";
+const labeled = new Set<string>();
 const labelSession = (agent: string, id: string | undefined, ref: string, cwd: string) => {
 	if (!id || !shouldLabel(name => process.env[name])) return;
+	const key = `${id}\u0000${ref}`;
+	if (labeled.has(key)) return;
+	labeled.add(key);
 	spawnDetached("agentsview", labelArgs(archiveIdFor(agent, id), `kata=${ref}`), { cwd: cwd || process.cwd() });
 };
 const ompOlder = (version: string): boolean => {

@@ -102,6 +102,7 @@ export function createLead(deps: LeadDeps): Lead {
 	// A `kind` check the compiler does not narrow on, for code that awaits between checks.
 	const is = (kind: State["kind"]) => state.kind === kind;
 	const log = entryLog({ entries: deps.entries, save: entries => storage.saveEntries(id, entries), debug });
+	const labeled = new Set<string>();
 	let again: Promise<unknown> = Promise.resolve();
 	function appendEntry(customType: string, data: unknown) {
 		log.append(customType, data);
@@ -132,7 +133,11 @@ export function createLead(deps: LeadDeps): Lead {
 		delegateStore: delegates,
 		labelSession: (ctx, ref) => {
 			const sessionId = sessionIdOf(ctx);
-			if (sessionId && shouldLabel(name => process.env[name])) spawnDetached("agentsview", labelArgs(archiveIdFor(NAMESPACE, sessionId), `kata=${ref}`), { cwd: ctx?.cwd || directory || process.cwd() });
+			if (!sessionId || !shouldLabel(name => process.env[name])) return;
+			const key = `${sessionId}\u0000${ref}`;
+			if (labeled.has(key)) return;
+			labeled.add(key);
+			spawnDetached("agentsview", labelArgs(archiveIdFor(NAMESPACE, sessionId), `kata=${ref}`), { cwd: ctx?.cwd || directory || process.cwd() });
 		},
 	}, {
 		namespace: NAMESPACE,
