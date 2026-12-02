@@ -67,7 +67,20 @@ for (const [name, bareResult, pairedBin] of [
   });
 }
 
-test("the plugin's close of an automatic parent records the omp session as its transcript with no transcript config", async () => {
+test("with no switch in the launching environment the plugin sets none and Kata's config decides, so a close records no session", async () => {
+  const app = host({ sid: "transcript-config", transcript: true, execKata });
+  await app.event("session_start");
+  expect(process.env.KATA_CLOSE_TRANSCRIPT_ENABLED).toBeUndefined();
+  const parent = await app.init(["only step"]);
+  const done = await app.done("only step");
+  expect(done.isError, done.content?.[0]?.text).toBeUndefined();
+  await app.event("session_stop");
+  await eventually(async () => (await show(parent)).issue.status, "closed");
+  expect(await closeSessions(parent)).toEqual([undefined]);
+});
+
+test("the plugin's close of an automatic parent records the omp session as its transcript when the launching environment turns recording on", async () => {
+  process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "auto";
   // The real runtime spawns the close itself; the fake host exec must not see it.
   const app = host({ sid: "transcript-recorded", transcript: true, execKata });
   await app.event("session_start");
@@ -243,7 +256,7 @@ test("a delegate's close carries the transcript identity from its session file h
   const close = () => child.event("tool_call", { toolName: "bash", input: { command: `kata close v2test#${tracked.short_id} --done --message '${message}' --test 'header fixture'` } });
   expect((await close()).input.command).not.toContain("KATA_TRANSCRIPT");
   writeFileSync(sessionFile, '{"type":"session","version":3,"id":"delegate-header-id"}\n{"type":"message"}\n');
-  expect((await close()).input.command).toStartWith("env KATA_TRANSCRIPT_AGENT='omp' KATA_TRANSCRIPT_SESSION_ID='delegate-header-id' KATA_CLOSE_TRANSCRIPT_ENABLED='true' kata ");
+  expect((await close()).input.command).toStartWith("env KATA_TRANSCRIPT_AGENT='omp' KATA_TRANSCRIPT_SESSION_ID='delegate-header-id' kata ");
   await child.event("session_shutdown");
 });
 

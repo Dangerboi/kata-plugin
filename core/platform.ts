@@ -100,10 +100,11 @@ export async function waitAtMost<T>(promise: Promise<T>, ms: number, onError: (e
 
 export const TRANSCRIPT_ENV = ["KATA_TRANSCRIPT_AGENT", "KATA_TRANSCRIPT_SESSION_ID", "KATA_CLOSE_TRANSCRIPT_ENABLED"] as const;
 const [AGENT, SESSION, ENABLED] = TRANSCRIPT_ENV;
-// The environment that makes a close record `sessionId`. The switch stays as the launching environment set it (read from
-// `env`), so `KATA_CLOSE_TRANSCRIPT_ENABLED=false` opts out.
-export function transcriptEnv(env: Pick<Platform["env"], "get">, agent: string, sessionId: string): Record<(typeof TRANSCRIPT_ENV)[number], string> {
-	return { [AGENT]: agent, [SESSION]: sessionId, [ENABLED]: env.get(ENABLED) ?? "true" };
+// The environment that names `sessionId` for a close that records it. The switch is passed only when the launching
+// environment (read from `env`) set it, an empty value included; otherwise Kata's own `[close.transcript]` config decides.
+export function transcriptEnv(env: Pick<Platform["env"], "get">, agent: string, sessionId: string): Record<string, string> {
+	const enabled = env.get(ENABLED);
+	return { [AGENT]: agent, [SESSION]: sessionId, ...(enabled === undefined ? {} : { [ENABLED]: enabled }) };
 }
 // The environment a Kata call carries for a close to record the session that made it; undefined for any other call. With
 // no session id (a delegate whose own session is not known yet) recording is switched off: the process carries the lead's

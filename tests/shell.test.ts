@@ -107,7 +107,7 @@ function execute(command: string, extra: Record<string, string> = {}, envTool?: 
     return out.stdout.toString().trim().split("\n");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
-const own = { env: { get: () => undefined }, agent: "omp", id: "child-uuid" };
+const own = { env: { get: (name: string) => name === "KATA_CLOSE_TRANSCRIPT_ENABLED" ? "true" : undefined }, agent: "omp", id: "child-uuid" };
 const envWith = (option: string) => [Bun.which("genv"), Bun.which("env")].find(binary => {
   if (!binary) return false;
   const help = spawnSync([binary, "--help"], { stderr: "ignore" });

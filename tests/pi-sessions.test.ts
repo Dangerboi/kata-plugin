@@ -22,9 +22,9 @@ test("pi sets its transcript identity on start, a child replaces the inherited o
   expect([process.env.KATA_TRANSCRIPT_AGENT, process.env.KATA_TRANSCRIPT_SESSION_ID]).toEqual(["pi", child.sid]);
 });
 
-test("pi turns close transcripts on at session start and keeps a user's opt-out", async () => {
+test("pi leaves the close transcript switch to Kata's config at session start and keeps a value the user set", async () => {
   await (await host()).event("session_start", { reason: "startup" });
-  expect(process.env.KATA_CLOSE_TRANSCRIPT_ENABLED).toBe("true");
+  expect(process.env.KATA_CLOSE_TRANSCRIPT_ENABLED).toBeUndefined();
   process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "false";
   await (await host()).event("session_start", { reason: "startup" });
   expect(process.env.KATA_CLOSE_TRANSCRIPT_ENABLED).toBe("false");
@@ -50,6 +50,7 @@ test("pi keeps an empty KATA_CLOSE_TRANSCRIPT_ENABLED as '' and a close through 
 test("a close driven through pi's real exec records the pi session when close transcripts are on", async () => {
   const exec = realExec;
   await withKataHome(async () => {
+    process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "auto";
     const app = await host({ exec });
     await app.event("session_start", { reason: "startup" });
     await app.init(["Real exec transcript task"]);

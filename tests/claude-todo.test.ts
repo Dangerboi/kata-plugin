@@ -49,7 +49,7 @@ test("tool.list takes the task tools out, keeps TaskStop and adds todo with the 
 });
 
 test("todo init, start, done and view run against Kata; done closes from evidence recorded for the Claude session", async () => {
-	const h = host();
+	const h = host({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "auto" } });
 	await h.start();
 	const init = await h.todo({ op: "init", items: ["Write the parser", "Test the parser"] });
 	expect(init.isError, init.result).toBeUndefined();
@@ -73,7 +73,7 @@ test("todo init, start, done and view run against Kata; done closes from evidenc
 
 test("a Bash kata close of the lead records its session, also through the auto-mode refusal; the switch still turns it off", async () => {
 	const closeCommand = (ref: string) => `kata close ${ref} --done --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])} && ls`;
-	const h = host();
+	const h = host({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "true" } });
 	await h.start();
 	const ref = await issue("Closed from the lead's shell");
 	expect((await bash(h, `kata show ${ref}`)).command).toBe(`kata show ${ref}`);
@@ -91,6 +91,18 @@ test("a Bash kata close of the lead records its session, also through the auto-m
 	const ranQuiet = await sh((await bash(off, closeCommand(quiet))).command);
 	expect(ranQuiet.code, ranQuiet.stderr).toBe(0);
 	expect((await closesOf(quiet))[0].payload.transcript).toBeUndefined();
+});
+
+test("with no switch in Claude Code's environment a close names the session, passes no switch, and Kata's config decides", async () => {
+	const h = host();
+	await h.start();
+	const ref = await issue("Closed with no switch");
+	const rewritten = (await bash(h, `kata close ${ref} --done --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`)).command;
+	expect(rewritten).toContain("KATA_TRANSCRIPT_SESSION_ID=");
+	expect(rewritten).not.toContain("KATA_CLOSE_TRANSCRIPT_ENABLED");
+	const ran = await sh(rewritten);
+	expect(ran.code, ran.stderr).toBe(0);
+	expect((await closesOf(ref))[0].payload.transcript).toBeUndefined();
 });
 
 test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close and a Bash close rewrite as '', so Kata's config decides", async () => {

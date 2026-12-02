@@ -27,6 +27,7 @@ const shell = (host: OpenCodeInstance, id: string, command: string) => host.call
 const closeCommand = (ref: string) => `kata close ${ref} --done --message "Implemented the item and verified it in the shell suite." --test "bun test opencode shell"`;
 
 test("a delegate's kata close runs under its teammate with its own transcript pair", async () => {
+	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "auto";
 	const { host, id } = await startLead({ executable: binary });
 	await host.callTool(id, "todowrite", todos(["Implement shell routing", "in_progress"]));
 	let ref = "", teammate = "", childID = "", ran: any, out: { code: number; stderr: string } | undefined;
@@ -87,6 +88,7 @@ test("a child session the lead does not track runs Kata under a teammate derived
 });
 
 test("a lead's command is unchanged apart from the author and the close transcript pair", async () => {
+	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "true";
 	const { host, id } = await startLead({ executable: binary });
 	await host.callTool(id, "todowrite", todos(["Lead item", "pending"]));
 	const author = "KATA_AUTHOR='opencode-builder'";
@@ -170,6 +172,7 @@ test("commands that are not Kata are untouched", async () => {
 
 // The server's own environment holds neither setting: only the plugin options name the actor.
 test("shell kata commands carry the configured author and teammate when the server environment has none", async () => {
+	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "auto";
 	delete process.env.KATA_AUTHOR;
 	const host = await startHost({ executable: binary, author: "configured-author", teammate: "configured-mate" });
 	const id = host.createSession().id;

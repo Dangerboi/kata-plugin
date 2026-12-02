@@ -270,7 +270,7 @@ test("under auto mode the engine refuses a changed call: the subagent is told th
 
 test("a subagent's Bash kata close records the lead's session, also through the auto-mode refusal; the switch still turns it off", async () => {
 	const closeCommand = (ref: string) => `kata close ${ref} --done --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`;
-	const h = await started();
+	const h = await started({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "true" } });
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", permissionMode: "auto" }, "agent-closes");
 	const { ref } = assignmentOf(tagged(spawned.prompt));
 	const refused = await h.agentCall("agent-closes", "Bash", { command: closeCommand(ref) }, () => {

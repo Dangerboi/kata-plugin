@@ -70,6 +70,7 @@ test("the context hook shows the plan only while the history holds no todowrite 
 });
 
 test("a later list starts, completes and cancels items; the closes carry the evidence and the opencode transcript pair", async () => {
+	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "auto";
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Build it", "pending"], ["Check it", "pending"], ["Skip it", "pending"]));
 	const ref = qref(await parentOf(id));
@@ -183,6 +184,7 @@ for (const type of ["session.execution.succeeded", "session.execution.failed", "
 
 for (const type of ["session.deleted", "session.archived"]) {
 	test(`${type} closes the automatic parent from its children's evidence and forgets the session`, async () => {
+		process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "auto";
 		const { host, id } = await startLead();
 		await write(host, id, todos(["Only item", "in_progress"]));
 		const ref = qref(await parentOf(id));
