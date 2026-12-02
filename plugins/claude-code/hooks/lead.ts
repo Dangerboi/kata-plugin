@@ -9,6 +9,7 @@ import { cardQueue } from "./plan";
 import { liveInboxOf } from "./live-inbox";
 import { loadSession, pruneSessions, sessionWriter } from "./saved";
 import { EXECUTABLE_VARS, NAMESPACE, readEnv, resolveSettings } from "./settings";
+import { archiveIdFor, labelArgs, shouldLabel } from "../core/agentsview";
 
 // One core serves the process's one lead session. A hot reload starts a fresh module (and a fresh `session.start`), so
 // nothing here has to survive one; what must survive a restart is saved per session id (saved.ts).
@@ -29,6 +30,10 @@ async function create($: EngineInterface): Promise<Runtime> {
 	const settings = resolveSettings(options, env);
 	const state = { cwd: "" };
 	const platform = platformOf($, env, state);
+	const labelSession = (id: string | undefined, ref: string, cwd: string) => {
+		if (!id || !shouldLabel(name => env.get(name))) return;
+		void $.process.run(["agentsview", ...labelArgs(archiveIdFor(NAMESPACE, id), `kata=${ref}`)], { cwd }).catch(rt.debug);
+	};
 	const exec = execOf($, env, () => rt.latest);
 	// The core only calls back into `rt` once an event runs, after this literal is built.
 	const rt: Runtime = {
@@ -60,9 +65,11 @@ async function create($: EngineInterface): Promise<Runtime> {
 					() => (rt.bound ?? rt.latest!.held).records,
 					ctx => (ctx?.agent?.id ? (rt.bound ?? rt.latest!.held).records.get(ctx.agent.id) : undefined)
 				),
+				labelSession: (ctx, ref) => labelSession(ctx?.sessionManager?.getSessionId?.(), ref, ctx?.cwd ?? state.cwd),
 				liveInbox: settings.liveInbox ? liveInboxOf($, () => rt.busy) : undefined
 			},
-			{ env: settings.env, namespace: NAMESPACE, executable: settings.executable, executableVars: EXECUTABLE_VARS, debugFile: settings.debugFile, widget: (_line, view) => view }
+			{ env: settings.env, namespace: NAMESPACE, executable: settings.executable, executableVars: EXECUTABLE_VARS, debugFile: settings.debugFile, widget: (_line, view) => view,
+				delegateHost: { labelSession: (id, ref) => labelSession(id, ref, state.cwd) } }
 		)
 	};
 	return rt;

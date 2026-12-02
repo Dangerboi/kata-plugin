@@ -8,6 +8,7 @@ import { NO_JOB } from "./kata-cli";
 import { closeEnv, debugTo } from "./platform";
 import { isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
 import { delegateKeys, itemTicket, textOf } from "./model";
+import { archiveIdFor, labelArgs, shouldLabel } from "./agentsview";
 import { sessionIdOf as sessionId } from "./host-types";
 import { loadPluginSettings, resolveSettings } from "./settings";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
@@ -24,6 +25,10 @@ const EXECUTABLE_VARS = ["KATA_OMP_EXECUTABLE"];
 const OMP_MINIMUM = "19.3.0";
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
 const PLUGIN_VERSION = "4.1.1";
+const labelSession = (agent: string, id: string | undefined, ref: string, cwd: string) => {
+	if (!id || !shouldLabel(name => process.env[name])) return;
+	spawnDetached("agentsview", labelArgs(archiveIdFor(agent, id), `kata=${ref}`), { cwd });
+};
 const ompOlder = (version: string): boolean => {
 	const found = (text: string) => /^\D*(\d+)\.(\d+)\.(\d+)/.exec(text)?.slice(1).map(Number);
 	const have = found(version), need = found(OMP_MINIMUM)!;
@@ -90,12 +95,13 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		getSessionName: () => pi.getSessionName?.(),
 		isMain: main,
 		delegateStore: store,
+		labelSession: (ctx, ref) => labelSession(NAMESPACE, sessionId(ctx), ref, ctx?.cwd ?? process.cwd()),
 		get liveInbox() {
 			if (!resolved.liveInbox || typeof pi.sendUserMessage !== "function") return undefined;
 			return { spawn: spawnEvents, deliver: (text: string) => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }) };
 		},
 	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: process.env.KATA_OMP_DEBUG, attentionHarness: "pi", prefetch: true,
-		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status } });
+		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status, labelSession: (id, ref) => labelSession(NAMESPACE, id, ref, process.cwd()) } });
 	const taskCalls = new Map<string, TaskCall>();
 	let callsLead: string | undefined;
 	const over = (call: string) => { taskCalls.delete(call); core.delegates.release(call); };

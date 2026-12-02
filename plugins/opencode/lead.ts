@@ -1,6 +1,7 @@
 import { NO_JOB } from "./kata-cli";
 import { waitAtMost } from "./platform";
-import { nodePlatform } from "./node-host";
+import { nodePlatform, spawnDetached } from "./node-host";
+import { archiveIdFor, labelArgs, shouldLabel } from "./agentsview";
 import { createKataCore, todoText, type Job, type KataCore, type PlanView } from "./kata-core";
 import { sessionIdOf, type HostContext, type SavedEntry } from "./host-types";
 import { entryLog, hostContext } from "./host-session";
@@ -129,6 +130,10 @@ export function createLead(deps: LeadDeps): Lead {
 		exec: (file, args, { ctx, ...options }) => deps.exec(sessionIdOf(ctx) ?? id, file, args, options),
 		appendEntry,
 		delegateStore: delegates,
+		labelSession: (ctx, ref) => {
+			const sessionId = sessionIdOf(ctx);
+			if (sessionId && shouldLabel(name => process.env[name])) spawnDetached("agentsview", labelArgs(archiveIdFor(NAMESPACE, sessionId), `kata=${ref}`), { cwd: ctx?.cwd ?? directory });
+		},
 	}, {
 		namespace: NAMESPACE,
 		executable: deps.settings.executable,

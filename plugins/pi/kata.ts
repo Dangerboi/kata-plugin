@@ -6,7 +6,8 @@ import { DESCRIPTION } from "./wording";
 import type { ChildParent } from "./pi-child";
 import { NO_JOB } from "./kata-cli";
 import { debugTo, switchValue } from "./platform";
-import { exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host";
+import { exportTranscriptSession, nodePlatform, spawnDetached, spawnEvents } from "./node-host";
+import { archiveIdFor, labelArgs, shouldLabel } from "./agentsview";
 import { recordStore, type DelegateRecord } from "./delegates";
 import { delegateKeys, lastText } from "./model";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
@@ -19,6 +20,10 @@ const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
 // pi also reads omp's names for the executable and the debug file; KATA_PI_LIVE_INBOX has no omp fallback.
 const ENV = { executable: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], debug: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], liveInbox: "KATA_PI_LIVE_INBOX" } as const;
 const firstSet = (names: readonly string[]) => names.map(name => process.env[name]).find(Boolean);
+const labelSession = (agent: string, id: string | undefined, ref: string, cwd: string) => {
+	if (!id || !shouldLabel(name => process.env[name])) return;
+	spawnDetached("agentsview", labelArgs(archiveIdFor(agent, id), `kata=${ref}`), { cwd });
+};
 
 // Match the native adapter's capability/scope selection, including a project
 // root boundary. Recheck at prompt time: either factory can load first.
@@ -71,7 +76,7 @@ export const launchesPi = (command: string) => PI_LAUNCH.test(command);
 // pi 1.2+ also starts a run from a custom message.
 function startingText(event: BeforeAgentStartEvent): string {
 	if ("prompt" in event && typeof event.prompt === "string") return event.prompt;
-	const content = "message" in event ? event.message?.content : undefined;
+	const content = "message" in event ? (event.message as any)?.content : undefined;
 	if (typeof content === "string") return content;
 	if (Array.isArray(content)) return content.filter((part) => part?.type === "text").map((part) => part.text).join("\n");
 	return "";
@@ -126,7 +131,8 @@ export default async function piKata(pi: ExtensionAPI) {
 		allowUI: ctx => ctx.hasUI === true,
 		isMain: () => role.kind !== "child",
 		delegateStore: store,
-	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, explicitRef: () => childParent() ? undefined : explicit, debugFile: firstSet(ENV.debug), delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent] } });
+		labelSession: (ctx, ref) => labelSession(NAMESPACE, ctx?.sessionManager?.getSessionId?.(), ref, ctx?.cwd ?? process.cwd()),
+	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, explicitRef: () => childParent() ? undefined : explicit, debugFile: firstSet(ENV.debug), delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent], labelSession: (id, ref) => labelSession(NAMESPACE, id, ref, current?.binding?.workspace ?? process.cwd()) } });
 
 	let lead: Lead = { workspace: path.resolve(process.cwd()) };
 	// pi diffs the `kata_todo` section against the last one the conversation holds and appends a changed one. `placed`: the text

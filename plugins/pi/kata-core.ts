@@ -41,6 +41,8 @@ interface CoreHost {
 	isMain?(ctx: any): boolean;
 	allowUI?(ctx: any): boolean;
 	delegateStore: DelegateStore;
+	// Optional best-effort index for session-to-issue lookups (AgentsView and similar tools).
+	labelSession?(ctx: HostContext | undefined, ref: string): void;
 	// Present: the main session follows its session inbox live (the host spawns the event stream and delivers each request as an aside).
 	// Absent: the inbox is read once per turn.
 	liveInbox?: LiveInbox;
@@ -498,6 +500,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		retryLater: () => settlement.schedule(),
 		debug,
 		clock: now,
+		labelSession: (sessionId, ref) => options.delegateHost?.labelSession?.(sessionId, ref),
 	});
 	const snapshotNow = (): Snapshot => writeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.plan, named: state.named, deletedParent: state.deletedParent, planned: state.planned,
 		settlement: settlement.snapshot(), delegates: delegates.saved(), native: savedNative(state.native) });
@@ -1071,6 +1074,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (state.plan.parent === binding.parent && state.plan.workspace === binding.workspace && state.plan.auto === binding.auto && state.plan.label === binding.label) return;
 		if (state.plan.parent !== binding.parent) state.aliases.clear();
 		state.plan = { ...binding, tasks: withNamed(state.plan.parent === binding.parent ? state.plan.tasks : []) };
+		host.labelSession?.(currentCtx, binding.parent);
 		if (binding.auto) { settlement.addAutoParent(binding); boundHere.add(binding.parent); }
 		saveParent(binding);
 	}
@@ -1156,6 +1160,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		], cwd);
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
+		host.labelSession?.(job.ctx ?? currentCtx, ref);
 		// Replays may restore removed work, but never another writer's task.
 		if (issue.status === "closed" || issue.metadata?.[META.removed] === true) {
 			let decision = await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: issue.revision });

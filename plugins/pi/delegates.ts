@@ -88,7 +88,7 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 // What a host adds to the lifecycle's metadata. `status`: the key its delegates' observed run state is written under (running at
 // assignment, the exit outcome at settle and return). `parentAgent`: the key their parent agent id is written under at assignment.
 // `alsoHeldBy`: other hosts' subagent-id keys that also mark an issue as held, since both can run side by side.
-export type DelegateHost = { status?: string; parentAgent?: string; alsoHeldBy?: readonly string[] };
+export type DelegateHost = { status?: string; parentAgent?: string; alsoHeldBy?: readonly string[]; labelSession?(sessionId: string, ref: string): void };
 
 // A delegate's teammate. The salt (a session id) keeps reused agent names distinct across sessions.
 // A teammate is lowercase letters, digits and `._-`, starting with a letter or digit, at most TEAMMATE_LENGTH characters.
@@ -219,6 +219,7 @@ export const recordStore = (records: (lead?: string) => Map<string, DelegateReco
 interface DelegatesEnv {
 	namespace: string;
 	host: DelegateHost;
+	labelSession?(sessionId: string, ref: string): void;
 	clock(): number;
 	wording: ToolWording;
 	store: DelegateStore;
@@ -487,6 +488,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (r.followUp) await clearHandBack(job, ref, cwd, issue).catch(env.debug);
 		r.ref = ref;
 		r.state = "assigned";
+		env.labelSession?.(r.sessionId, ref);
 	}
 
 	async function assign(job: Job, r: DelegateRecord) {
