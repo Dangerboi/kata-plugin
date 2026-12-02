@@ -6,6 +6,7 @@ import { delegateTodo } from "./delegates";
 import { contextOf, todoAnswer, todoFailed, TODO_TOOL_NAME } from "./context";
 import { enter, runtime } from "./lead";
 import { rememberCard } from "./plan";
+import { remember } from "./sent";
 
 // The task tools Claude Code offers are replaced by one Kata-backed `todo`. TaskStop stays: it stops background tasks.
 const REPLACED = new Set(["TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "TodoWrite"]);
@@ -45,6 +46,9 @@ export async function onTodoCall($: EngineInterface, e: Record<string, unknown> 
 		const out = await rt.core.todo.apply(ctx, op, params, NO_JOB);
 		const { text, isError } = todoAnswer(out);
 		await rt.core.tools.result(ctx, { toolName: TODO_TOOL_NAME, isError });
+		// The result is the whole plan, the text the next prompt's plan section would carry: the model holds it now.
+		const section = rt.core.todo.section();
+		if (section && out.details.kata && "phases" in out.details.kata) await remember($, { todo: section }).catch(rt.debug);
 		if (isError) return failure(text);
 		await rememberCard($, rt.cards, String(callId), text, out.details.kata).catch(rt.debug);
 		return { result: text };

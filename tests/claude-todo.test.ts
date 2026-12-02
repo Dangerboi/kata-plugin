@@ -135,25 +135,68 @@ test("a call of a subagent the lead does not track is refused and never reaches 
 	expect((await h.todo({ op: "view" })).result).toContain("[/] Lead task");
 });
 
-test("the prompt carries the plan once, again when it changed or after compaction", async () => {
+test("the prompt carries the plan after a compaction, not after the model's own todo calls", async () => {
 	const h = host();
 	await h.start();
 	expect((await h.prompt()).context).toBeUndefined();
 	await h.todo({ op: "init", items: ["Carry the plan"] });
-	const first = await h.prompt();
-	expect(first.context).toHaveLength(1);
-	expect(first.context[0]).toContain("Carry the plan");
 	expect((await h.prompt()).context).toBeUndefined();
 	await h.todo({ op: "append", items: ["Second item"] });
-	expect((await h.prompt()).context[0]).toContain("Second item");
+	expect((await h.prompt()).context).toBeUndefined();
 	await h.fire("session.compact", { trigger: "auto", messages: [] });
-	expect((await h.prompt()).context[0]).toContain("Carry the plan");
+	const after = await h.prompt();
+	expect(after.context[0]).toContain("Carry the plan");
+	expect(after.context[0]).toContain("Second item");
+	expect((await h.prompt()).context).toBeUndefined();
+});
+
+test("a todo call's result counts as the plan sent: the next prompt carries a plan section only for a change made outside the model's calls", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	expect((await h.prompt()).context).toBeUndefined();
+	await h.todo({ op: "append", items: ["Second item"] });
+	expect((await h.prompt()).context).toBeUndefined();
+	await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-parser");
+	await h.agentCall("agent-parser", "Read", { file_path: "src/parser.ts" });
+	await h.agentTurn("agent-parser", "The parser module is implemented and verified.");
+	await h.stop();
+	const outside = await h.prompt();
+	expect(outside.context).toHaveLength(1);
+	expect(outside.context[0]).toContain("Implement parser module");
+	expect((await h.prompt()).context).toBeUndefined();
+});
+
+test("a subagent's compaction and a precompute leave what the lead holds, and the lead's own compaction resets it", async () => {
+	const h = host({ options: { kataExecutable: binary, contract: true } });
+	await h.start();
+	await h.todo({ op: "init", items: ["Carry the plan"] });
+	await h.fire("session.compact", { trigger: "auto", messages: [] }, () => ({ messages: [] }));
+	expect((await h.prompt()).context).toHaveLength(2);
+	await h.fire("session.compact", { trigger: "auto", agentId: "agent-7", messages: [] }, () => ({ messages: [] }));
+	await h.fire("session.compact", { trigger: "precompute", messages: [] }, () => ({ messages: [] }));
+	expect((await h.prompt()).context).toBeUndefined();
+	await h.fire("session.compact", { trigger: "auto", messages: [] }, () => ({ messages: [] }));
+	expect((await h.prompt()).context).toHaveLength(2);
+});
+
+test("a plugin reload does not send again what the model already holds", async () => {
+	const store = new Map<string, unknown>();
+	const first = host({ store });
+	await first.start();
+	await first.todo({ op: "init", items: ["Survives a reload"] });
+	await first.fire("session.compact", { trigger: "auto", messages: [] }, () => ({ messages: [] }));
+	expect((await first.prompt()).context).toHaveLength(1);
+	const reloaded = host({ store, held: first.held, session: first.state.session });
+	await reloaded.start();
+	expect((await reloaded.prompt()).context).toBeUndefined();
 });
 
 test("a prompt the engine drops leaves the plan to be sent with the next prompt", async () => {
 	const h = host();
 	await h.start();
 	await h.todo({ op: "init", items: ["Carry the plan"] });
+	await h.fire("session.compact", { trigger: "auto", messages: [] });
 	let offered: string[] | undefined;
 	const dropped = await h.fire("prompt.submit", { text: "go", wait: true, origin: { kind: "composer" } }, e => {
 		offered = e.context;
@@ -214,8 +257,8 @@ test("session state is saved per session id and a resumed session picks its plan
 
 	const resumed = host({ store, session: first.state.session });
 	await resumed.start();
-	expect((await resumed.todo({ op: "view" })).result).toContain("Survives a restart");
 	expect((await resumed.prompt()).context[0]).toContain("Survives a restart");
+	expect((await resumed.todo({ op: "view" })).result).toContain("Survives a restart");
 });
 
 test("a session id that changes without a start (resume, clear) rebinds the core and leaves the plan behind", async () => {

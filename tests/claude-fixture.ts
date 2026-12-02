@@ -79,6 +79,8 @@ function claudeHost(options: {
 	binary: string;
 	session?: string;
 	store?: Map<string, unknown>;
+	/** The engine's `$.state` values, kept per session across a reload: pass the previous host's `held` to start one over it. */
+	held?: Map<string, unknown>;
 	env?: Record<string, string>;
 	options?: Record<string, unknown>;
 	/** Runs before a Kata call (`holdKata(…).before`): the call waits for it, and an answer it returns stands in for Kata's. */
@@ -89,6 +91,8 @@ function claudeHost(options: {
 	reset();
 	const state = { session: options.session ?? crypto.randomUUID(), cwd: options.cwd };
 	const store = options.store ?? new Map<string, unknown>();
+	const held = options.held ?? new Map<string, unknown>();
+	const stateKey = (ref: any) => (ref.id === undefined ? ref.key : `${ref.key}#${ref.id}`);
 	const hooks: Hook[] = [];
 	const calls: { argv: readonly string[]; init: any }[] = [];
 	const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -126,6 +130,13 @@ function claudeHost(options: {
 			},
 			read: async (p: string) => readFileSync(p, "utf8"),
 			write: async (p: string, text: string) => writeFileSync(p, text)
+		},
+		state: {
+			get: async (ref: any) => ({ value: structuredClone(held.get(stateKey(ref))), version: 1 }),
+			set: async (ref: any, value: unknown) => {
+				held.set(stateKey(ref), structuredClone(value));
+				return { isSet: true, version: 2 };
+			}
 		},
 		store: {
 			get: async (k: string) => (store.has(k) ? structuredClone(store.get(k)) : undefined),
@@ -265,6 +276,7 @@ function claudeHost(options: {
 		$,
 		state,
 		store,
+		held,
 		calls,
 		hooks,
 		spawned,

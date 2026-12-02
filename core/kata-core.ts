@@ -1897,6 +1897,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}, { ...within, ctx });
 	}
 
+	// The plan section of a prompt (a host with its own todo tracker has `sections.plan` instead): "" when there is no plan. A
+	// `todo` call's result carries the same plan, so a host that records this text as sent after such a call does not send the plan again.
+	const todoSection = () => state.plan.parent || state.plan.tasks.some(t => t.ticket) ? `The ${wording.tool} tool is backed by Kata. Current plan:\n${render(state.plan, wording)}` : "";
+
 	async function execute(params: any, ctx: HostContext, within: Job) {
 		if (!(TODO_OPS as readonly string[]).includes(params.op)) {
 			const text = `todo needs op: one of ${TODO_OPS.join(", ")}.`;
@@ -3270,7 +3274,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					if (known && (state.plan.parent || state.plan.local || state.plan.tasks.some(t => t.ticket))) sections.plan = `Current plan (refs in parentheses):\n${render(state.plan, wording)}`;
 					else if (known) sections.plan = "";
 				}
-				else if (state.plan.parent || state.plan.tasks.some(t => t.ticket)) sections.todo = `The ${wording.tool} tool is backed by Kata. Current plan:\n${render(state.plan, wording)}`;
+				else { const todo = todoSection(); if (todo) sections.todo = todo; }
 				return { sections, lead: lead() };
 			},
 		},
@@ -3317,6 +3321,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		},
 		todo: {
 			apply: (ctx: HostContext, op: string, params: any, within: Job) => execute({ ...params, op }, ctx, within),
+			section: todoSection,
 			// Runs `fn` as one job of this session: the todo calls and delegate checks `fn` makes run in it one after another, share
 			// its Kata reads until a write, and no delegate event, timer or other call runs between them. For a host whose one tool
 			// call is several todo calls (OpenCode's todowrite).

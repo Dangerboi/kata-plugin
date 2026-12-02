@@ -11,7 +11,6 @@ export interface Session {
 	header?: { parentSession: string };
 	writer: ReturnType<typeof sessionWriter>;
 	records: Map<string, DelegateRecord>;
-	sent: Record<string, string>;
 	// Delegates whose spawn arrived under auto mode, which refuses a hook's rewrite of a tool call (see `runRewritten`).
 	autoMode: Set<string>;
 }

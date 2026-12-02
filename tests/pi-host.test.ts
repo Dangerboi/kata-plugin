@@ -186,6 +186,21 @@ test("pi uses structured prompt sections, preserves other extensions, and caches
   expect(app.calls.filter(a => a[0] === "inbox")).toHaveLength(3);
 });
 
+test("pi hands the plan section on only when the plan changed outside the model's todo calls", async () => {
+  process.env.KATA_PI_LIVE_INBOX = "0";
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const prompt = async () => { const event: any = { systemPromptOptions: { sections: {} } }; await app.event("before_agent_start", event); return event.systemPromptOptions.sections.kata_todo as string | undefined; };
+  expect(await prompt()).toBeUndefined();
+  await app.init(["Hold the plan"]);
+  expect(await prompt()).toBeUndefined();
+  await app.call({ op: "append", items: ["Second item"] });
+  expect(await prompt()).toBeUndefined();
+  await app.command("append Added by the person");
+  expect(await prompt()).toContain("Added by the person");
+  await app.event("session_compact", {});
+  expect(await prompt()).toContain("Second item");
+});
+
 for (const [scope, workspace, enabled, expected] of [
   ["user", "", true, true], ["project", cwd, true, true],
   ["project", path.dirname(cwd), true, true], ["project", cwd + "-sibling", true, false],

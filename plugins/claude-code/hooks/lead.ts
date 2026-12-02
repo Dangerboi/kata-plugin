@@ -105,7 +105,6 @@ async function attach($: EngineInterface, hint: { fork?: boolean }): Promise<Ent
 		header: source && { parentSession: source.id },
 		writer: sessionWriter($, id, () => $.clock.now(), rt.debug, await loadSession($, id), source?.writer.entries),
 		records: new Map(),
-		sent: {},
 		autoMode: new Set()
 	};
 	const ctx = (rt.latest = contextOf($, rt, session));
