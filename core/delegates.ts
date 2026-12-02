@@ -117,6 +117,9 @@ export interface DelegateRecord {
 	// What messages call it, when that is not its id: a pi child's name (see childName in pi-child.ts).
 	name?: string;
 	sessionId: string;
+	// The id AgentsView lists the delegate's own session under, once the host knows it; `archived` is where it last went: the issue and the id.
+	archiveId?: string;
+	archived?: { ref: string; id: string };
 	leadSessionId: string;
 	leadTeammate: string;
 	teammate: string;
@@ -185,8 +188,10 @@ export type DelegateEvent =
 	// (see Delegates.check), and what that spawn reserved is the record's. `untracked`: it is never matched and works no issue.
 	// A later one (a follow-up, a revival, a resumed child) goes on with the record there is: its issue when that is still open
 	// (a closed one is never reopened and only takes the run's report as a comment), or the plan parent its report went on.
-	| { type: "started"; id: string; sessionId: string; leadSessionId: string; leadTeammate: string; teammate: string; text: string; context?: string; agent?: string;
+	| { type: "started"; id: string; sessionId: string; archiveId?: string; leadSessionId: string; leadTeammate: string; teammate: string; text: string; context?: string; agent?: string;
 		name?: string; parentAgentId?: string; isTeammate?: boolean; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
+	// The id AgentsView lists the delegate's own session under became known, or changed.
+	| { type: "archived"; id: string; archiveId: string }
 	// The delegate ran a tool: blocks rollback at exit.
 	| { type: "ranTool"; id: string }
 	// Its next prompt or todo call: retries a failed assignment.
@@ -317,7 +322,7 @@ export const ownComment = (c: { teammate?: string; body?: string }, teammate: st
 
 export function createDelegates(env: DelegatesEnv): Delegates {
 	const ns = env.namespace;
-	const keys = delegateKeys(ns), keySubagent = keys.subagent, keySession = sessionParentKeys(ns).session;
+	const keys = delegateKeys(ns), keySubagent = keys.subagent, keyArchive = keys.archive, keySession = sessionParentKeys(ns).session;
 	const host = env.host;
 	// The metadata an assignment writes on its issue, in write order, with each value. `capture` and `rollback` read the same list.
 	const MARKS: (readonly [string, (r: DelegateRecord) => string])[] = [
@@ -328,7 +333,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	];
 	// What a rollback unsets or restores beside the status and teammate. The subagent id goes last: a partial rollback leaves the
 	// task marked delegated, and its absence marks a finished one.
-	const RELEASED = [...MARKS.map(([key]) => key).filter(key => key !== keySubagent && key !== META.status), keySubagent];
+	const RELEASED = [...MARKS.map(([key]) => key).filter(key => key !== keySubagent && key !== META.status), keyArchive, keySubagent];
 	const HELD = [keySubagent, ...(host.alsoHeldBy ?? [])];
 	const heldBy = (metadata: Record<string, unknown> | undefined) => HELD.some(key => !!metadata?.[key]);
 	const refOf = (r: DelegateRecord) => r.ref ?? r.planRef;
@@ -419,7 +424,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	function capture(issue: KataIssue): Restore {
-		const meta: Record<string, unknown> = Object.fromEntries([META.teammate, META.attention, ...MARKS.map(([key]) => key)].map(key => [key, issue.metadata?.[key]]));
+		const meta: Record<string, unknown> = Object.fromEntries([META.teammate, META.attention, keyArchive, ...MARKS.map(([key]) => key)].map(key => [key, issue.metadata?.[key]]));
 		// The sweep's message is saved only when there is one: `decide` may clear it, and a rollback must bring it back.
 		if (Object.hasOwn(issue.metadata ?? {}, META.attentionMsg)) meta[META.attentionMsg] = issue.metadata![META.attentionMsg];
 		return { claimed: !issue.owner, meta, ...(issue.owner && issue.assignment_expires_on ? { expires: issue.assignment_expires_on } : {}) };
@@ -493,6 +498,19 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		try { await decide(job, r); }
 		catch (error) { r.state = "failed"; r.error = messageOf(error); env.debug(error); }
 		save(job, r);
+		await writeArchive(job, r);
+	}
+
+	// Writes the id the delegate's own session has in AgentsView on the issue it holds, once it is known and not already there. It
+	// never fails the assignment or the settle that asks: a write that failed stays unwritten for the next settle or event.
+	async function writeArchive(job: Job, r: DelegateRecord) {
+		const ref = refOf(r), id = r.archiveId;
+		if (!id || !ref || !r.binding || r.state !== "assigned" || (r.archived?.ref === ref && r.archived.id === id)) return;
+		try {
+			await env.kata.run(job, ["meta", "set", ref, keyArchive, id], r.binding.workspace);
+			r.archived = { ref, id };
+			save(job, r);
+		} catch (error) { env.debug(error); }
 	}
 
 	// The issue a settle may write the delegate's attention to: the actor's own, or one the claim-expiry sweep took back (unowned, with
@@ -544,6 +562,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 		}
 		for (const key of RELEASED) await env.kata.run(job, set(key), cwd);
+		r.archived = undefined;
 	}
 
 	// Writes the teammate under the revision of the read it was checked against.
@@ -730,6 +749,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const settled = () => { r.state = "settled"; save(job, r); };
 		if (!r.binding) return settled();
 		const cwd = r.binding.workspace;
+		// Whatever the issue shows next, a delegate that worked it leaves its archive id there.
+		if (r.ranTool) await writeArchive(job, r);
 		let shown: KataShow;
 		try { shown = await env.kata.show(job, ref, cwd); }
 		catch (error) {
@@ -840,6 +861,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const told = leavesOpen(event) ? true : refusesOpen(event) ? undefined : r.leaveOpen;
 		if (told !== r.leaveOpen) { r.leaveOpen = told; save(job, r); }
 		if (undecided(r)) await assign(job, r);
+		else await writeArchive(job, r);
 	}
 
 	// A record's queued work, dropped once done: each record's assignment (its start or a retry), so its next use waits for that
@@ -857,6 +879,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (known && (!FINAL.has(known.state) || resumable(known))) {
 			// At once, so the delegate is found by its session before the queued wake runs.
 			if (known.sessionId !== event.sessionId) { known.sessionId = event.sessionId; save(job, known); }
+			if (event.archiveId && known.archiveId !== event.archiveId) { known.archiveId = event.archiveId; save(job, known); }
 			return track(waking, event.id, env.serial(queued => wake(queued, event), job).catch(env.debug));
 		}
 		const r = fresh(event);
@@ -867,6 +890,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	function note(job: Job, event: Exclude<DelegateEvent, Started>): DelegateRecord | undefined {
 		const r = env.store.get(event.id);
 		switch (event.type) {
+			case "archived":
+				if (r && r.archiveId !== event.archiveId) { r.archiveId = event.archiveId; save(job, r); }
+				return r;
 			case "ranTool":
 				if (r && !r.ranTool) { r.ranTool = true; save(job, r); }
 				return r;
@@ -896,6 +922,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (event.type === "started") return open(job, event);
 		const r = note(job, event);
 		if (!r || event.type === "ranTool" || event.type === "reported") return Promise.resolve();
+		if (event.type === "archived") return env.serial(queued => writeArchive(queued, r), job).catch(env.debug);
 		if (event.type === "nextUse") {
 			// A queued attempt that leaves a running delegate unassigned gets one retry before this use goes on.
 			const queued = assigning.get(r.id);

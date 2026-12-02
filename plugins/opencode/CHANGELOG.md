@@ -17,6 +17,11 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - The first result under a parent nobody owns says it has no owner: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open item says the parent stays open for the agent to close.
 
+#### Delegates
+
+- A subagent's issue carries `opencode.delegate_session_id`, the id AgentsView lists the subagent's own session under (`opencode:` and its session id). `opencode.session_id` stays the lead's. `kata list --meta opencode.delegate_session_id=<id>` finds the issue the subagent worked.
+  - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
+
 #### Status
 
 - A `/kata` command (`/kata status` and `/kata inbox`) for OpenCode versions that let a plugin register commands. The contract and inbox lines read `kata agent-hook status opencode --json` and show `kata hook (user)`, `kata hook (project)`, `none — run kata agent-hook install opencode` or `unknown — <reason>` (with no hook behind it the requests line no longer says Kata supplies the inbox); a `versions` row shows the plugin's, Kata's and OpenCode's versions, and the reply ends with `More: kata doctor`. The reply is posted as a synthetic message of the session that the model reads with the next prompt and that does not start a model turn. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).

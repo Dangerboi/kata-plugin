@@ -152,11 +152,14 @@ export const missionCloseArgs = (ref: string) => ["close", ref, "--wontfix", "--
 // What marks a session's automatic parent, the issue the plugin makes for a plan that serves no existing one: its metadata
 // keys (the flag, the session that owns it, the workspace it was made from) and its label.
 export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, workspace: `${namespace}.workspace`, label: `${namespace}-session` });
-// The metadata a delegate's issue carries under the host's namespace: the subagent that holds it and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
+// The metadata a delegate's issue carries under the host's namespace: the subagent that holds it, the id its own session has in AgentsView and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
 export const delegateKeys = (namespace: string) => ({
-	subagent: `${namespace}.subagent_id`,
+	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,
 	status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
 });
+// The id AgentsView lists a delegate's session under: the host's own session id behind the prefix AgentsView gives that host's sessions.
+const ARCHIVE_PREFIX: Record<string, string> = { claude: "agent-", omp: "omp:", pi: "pi:", opencode: "opencode:" };
+export const archiveId = (namespace: string, sessionId: string): string | undefined => namespace in ARCHIVE_PREFIX ? `${ARCHIVE_PREFIX[namespace]}${sessionId}` : undefined;
 
 // Every evidence type Kata's `close` takes. `field`: where the type's value sits on a recorded evidence item (a list for paths).
 // `flag`, `hint`, `note`: the types the model is told to supply, by close flag, by `<kind>:<value>` form and by what limits them.

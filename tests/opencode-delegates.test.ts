@@ -86,6 +86,7 @@ test("a foreground spawn is bound to its plan item before the child's first mode
 	expect(seen.system).toContain("You are subagent Parser work.");
 	expect(seen.meta["opencode.subagent_id"]).toBe(child.id);
 	expect(seen.meta["opencode.session_id"]).toBe(id);
+	expect(seen.meta["opencode.delegate_session_id"]).toBe(`opencode:${child.id}`);
 	expect(seen.meta.teammate).toBe(assignmentOf(seen.system).teammate);
 	expect(seen.meta["todo.status"]).toBe("in_progress");
 	const closed = await item(id, "Implement parser module");

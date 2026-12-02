@@ -18,6 +18,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
   - A `/todo` command's result does not say them: the model's next result does.
 
+#### Delegates
+
+- A subagent's issue carries `claude.delegate_session_id`, the id AgentsView lists the subagent's own session under (`agent-` and the engine's agent id), written once the spawn returns. `claude.session_id` stays the lead's. `kata list --meta claude.delegate_session_id=<id>` finds the issue the subagent worked. A teammate's issue gets none.
+  - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
+
 #### Status
 
 - `/kata status` says what Kata's hook supplies instead of assuming it. With the contract left to Kata (the `contract` option off, or on with Kata's hook found), the contract line, and the inbox line when the live inbox is off, read `kata agent-hook status claude --json` and show `kata hook (user)`, `kata hook (project)`, `none — run kata agent setup claude` or `unknown — <reason>`. A `versions` row shows the plugin's, Claude Code's and Kata's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
