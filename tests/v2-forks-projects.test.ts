@@ -256,6 +256,32 @@ test("plan tasks inherit the configured default while automatic parents stay unp
   expect((await show(`v2test#${await issue("Plain created")}`)).issue.priority).toBe(2);
 }));
 
+test("plan tasks carry lead ownership and phase dependency links", async () => {
+  const app = host(); await app.event("session_start");
+  const parentRef = await app.init(["Build the thing"]);
+  await app.call({ op: "append", phase: "Verify", items: ["Verify the thing"] });
+  const shown = await show(parentRef);
+  const build = shown.children.find((c: any) => c.title === "Build the thing");
+  const verify = shown.children.find((c: any) => c.title === "Verify the thing");
+  const verifyShown = await show(`v2test#${verify.short_id}`);
+  expect(build.owner).toBe(shown.issue.owner);
+  expect(verify.owner).toBe(shown.issue.owner);
+  expect(verifyShown.links.some((link: any) => link.type === "blocks" && link.from.uid === build.uid && link.to.uid === verify.uid)).toBe(true);
+
+  await app.call({ op: "append", phase: "Tasks", items: ["Build the extra thing"] });
+  const appended = await show(parentRef);
+  const extra = appended.children.find((c: any) => c.title === "Build the extra thing");
+  const verifyAgain = appended.children.find((c: any) => c.title === "Verify the thing");
+  const verifyAfterAppend = await show(`v2test#${verifyAgain.short_id}`);
+  expect(verifyAfterAppend.links.filter((link: any) => link.type === "blocks" && link.to.uid === verifyAgain.uid).map((link: any) => link.from.uid)).toEqual(expect.arrayContaining([build.uid, extra.uid]));
+
+  await app.call({ op: "drop", task: "Build the thing", message: "No longer needed" });
+  const dropped = await show(parentRef);
+  const verifyAfterDrop = dropped.children.find((c: any) => c.title === "Verify the thing");
+  const verifyDroppedShown = await show(`v2test#${verifyAfterDrop.short_id}`);
+  expect(verifyDroppedShown.links.some((link: any) => link.type === "blocks" && link.from.uid === build.uid && link.to.uid === verifyAfterDrop.uid)).toBe(false);
+});
+
 // Just before the plugin's first create that `matches`, runs that create as an earlier version did: without `--priority`,
 // so the issue takes the default. A person then changes its priority, as people may.
 function earlierVersion(matches: (args: string[]) => boolean) {

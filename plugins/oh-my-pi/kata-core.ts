@@ -1216,7 +1216,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			for (const task of phase.tasks) {
 				const child = (shown.children ?? []).find(issue => qualifiedRef(issue, state.plan.parent!) === task.ref);
 				if (!child) continue;
-				const current = (shown.links ?? []).filter(link => link.type === "blocks" && link.to?.uid === child.uid)
+				const childShown = await kata.show(job, task.ref, cwd);
+				const current = (childShown.links ?? []).filter(link => link.type === "blocks" && link.to?.uid === child.uid)
 					.map(link => linkRef(link.from ?? {}, state.plan.parent!)).filter((ref): ref is string => !!ref);
 				const add = desired.filter(ref => !current.some(existing => sameRef(existing, ref)));
 				const remove = current.filter(ref => planRefs.has(ref) && !desired.some(wanted => sameRef(wanted, ref)));
