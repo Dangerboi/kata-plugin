@@ -689,3 +689,23 @@ test("a substitution inside a double-quoted string is lexed like an unquoted one
     expect(execute(delegate(command)), command).toEqual(["// --teammate tm-1 close x"]);
   }
 });
+
+// A delegate's calls keep the plan's --workspace and --project only when they target the plan.
+const PLAN_FLAGS = ` --workspace '/work space' --project 'proj'`;
+const projects = (map: Record<string, string>) => (folder: string[]) => map[join(...folder)];
+test("a delegate's kata init, doctor, --daemon and own-store calls keep their own target", () => {
+  const where = { cwd: "/work space", projectAt: projects({}) };
+  for (const command of ["kata init --project scratch", "kata doctor", "kata --daemon x list", "KATA_HOME=/tmp/h kata list", "env KATA_SERVER=http://x kata list", "KATA_DSN=d kata list"]) {
+    const routed = shell.delegate(command, "tm-1", BINDING, undefined, {}, where);
+    expect(routed, command).not.toContain("--workspace");
+    expect(routed, command).not.toContain("--project 'proj'");
+    expect(routed, command).toContain("--teammate 'tm-1'");
+  }
+});
+test("a delegate's call in a folder of another project is not pinned; the plan's own project, a worktree or no .kata.toml keeps the pin", () => {
+  const where = { cwd: "/work space", projectAt: projects({ "/other": "scratch", "/work space-wt": "proj" }) };
+  expect(shell.delegate("cd /other && kata list", "tm-1", BINDING, undefined, {}, where)).toBe("cd /other && kata --teammate 'tm-1' list");
+  expect(shell.delegate("cd /work\\ space-wt && kata list", "tm-1", BINDING, undefined, {}, where)).toBe(`cd /work\\ space-wt && kata --teammate 'tm-1'${PLAN_FLAGS} list`);
+  expect(shell.delegate("cd /empty && kata list", "tm-1", BINDING, undefined, {}, where)).toBe(`cd /empty && kata --teammate 'tm-1'${PLAN_FLAGS} list`);
+  expect(shell.delegate("kata list", "tm-1", BINDING, undefined, {}, where)).toBe(`kata --teammate 'tm-1'${PLAN_FLAGS} list`);
+});

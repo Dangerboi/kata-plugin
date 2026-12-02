@@ -34,6 +34,11 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - A bound delegate's assignment states the `kata` command prefix once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
+### Fixed
+
+#### Delegates
+
+- A delegate's `kata` call keeps the plan's `--workspace` and `--project` only when it targets the plan. `kata init` and `kata doctor`, a call with `--daemon` or a `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` assignment, and a call run in a folder whose `.kata.toml` names another project are left as written, so a delegate's `kata init` in a scratch repository no longer binds the lead's workspace ([#169](https://github.com/Dangerboi/kata-plugin/issues/169)). `--teammate` is still added to every call.
 
 ## [4.1.1] - 2026-12-01
 

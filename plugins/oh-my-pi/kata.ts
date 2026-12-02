@@ -2,6 +2,7 @@
 
 import { closeSync, openSync, readSync } from "node:fs";
 import { createKataCore, NATIVE_TODO_COMMANDS, snapshotEntry } from "./kata-core";
+import { delegateWhere } from "./kata-toml";
 import { execKata, exportedTranscript, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
 import { NO_JOB } from "./kata-cli";
 import { closeEnv, debugTo } from "./platform";
@@ -358,12 +359,13 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 
 	// Every delegate bash call goes through the delegate rewrite: omp keeps one shell per session, so an identity variable set without
 	// a Kata call in the command still reaches the Kata calls after it.
-	function delegateBash(event: any, ctx: any, record: DelegateRecord | undefined) {
+	async function delegateBash(event: any, ctx: any, record: DelegateRecord | undefined) {
 		if (kindOf(ctx) !== "sub" || typeof event.input?.command !== "string") return;
 		const teammate = record?.teammate || teammateFor(ctx.agent.id, leadSession());
 		const pair = transcriptPairOf(ctx);
 		try {
-			const command = core.shell.delegate(event.input.command, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair });
+			const where = record?.binding ? await delegateWhere(nodePlatform, core.shell, event.input.command, ctx.cwd) : undefined;
+			const command = core.shell.delegate(event.input.command, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair }, {}, where);
 			return command === event.input.command ? undefined : { input: { ...event.input, command } };
 		}
 		catch (error) { return { block: true, reason: String(error) }; }
