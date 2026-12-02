@@ -145,6 +145,15 @@ test("the lead's next todowrite result names the finding of a subagent that sett
 	expect(again.text).not.toContain("its finding is");
 });
 
+test("a child whose prompt names a comment handle is told to answer it with a typed reply", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "in_progress"], ["Document the parser output", "pending"]));
+	let system = "";
+	const { result } = await spawn(host, id, { prompt: "Implement parser module and confirm c:52q392ab if it holds.", description: "Parser work" }, async (_child, text) => { system = text; await closeAs(text); return "Done."; });
+	expect(result.status, result.text).toBe("completed");
+	expect(system).toContain("--confirm|--refute <handle> --body-stdin");
+});
+
 test("the lead's next todowrite result says a subagent whose prompt named nothing ran untracked and which item it resembles, once", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
@@ -800,4 +809,25 @@ test("AgentsView labels: an OpenCode lead carries its plan parent and a child it
 		});
 		await eventually(async () => read().slice(1), [`session label opencode:${child.id} kata=${seen.ref}`]);
 	} finally { process.env.PATH = saved; }
+});
+
+test("a delegate's Kata MCP create and comment run under its teammate, direct or nested in Code Mode; claim, close and the lead's calls run as written, and an untracked child gets its derived teammate", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "in_progress"], ["Document the parser output", "pending"]));
+	const ran = async (sessionID: string, tool: string, input: object) => { let seen: any; await host.callTool(sessionID, tool, input, { execute: given => { seen = given; return "ok"; } }); return seen; };
+	const create = { title: "Found a bug", idempotency_key: "k1" };
+	expect(await ran(id, "kata_kata_create", create)).toEqual(create);
+	await spawn(host, id, { prompt: "Please implement parser module.", description: "Parser work" }, async (child, system) => {
+		const { ref, teammate } = assignmentOf(system);
+		expect(await ran(child.id, "kata_kata_create", { ...create, teammate: "somebody-else", project: "omptest" })).toEqual({ ...create, teammate, project: "omptest" });
+		const comment = { ref, body: "progress", idempotency_key: "k2", reply_to: "c:1", kind: "note" };
+		expect(await ran(child.id, "tracker_kata_comment", comment)).toEqual({ ...comment, teammate });
+		expect(await ran(child.id, "kata_kata_claim", { ref, idempotency_key: "k3" })).toEqual({ ref, idempotency_key: "k3" });
+		expect(await ran(child.id, "kata_kata_close", { ref, ...create })).toEqual({ ref, ...create });
+		await closeAs(system);
+		return "done";
+	});
+	// A child the lead does not track gets the teammate derived for it, as its shell commands do.
+	const untracked = host.createSession({ parentID: id });
+	expect((await ran(untracked.id, "kata_kata_create", create)).teammate).toMatch(/^[a-z0-9._-]+$/);
 });

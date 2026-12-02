@@ -9,10 +9,14 @@ import { NAMESPACE } from "./settings";
 // passes untouched. `refuse`: the call is known to run under auto mode.
 export async function runRewritten(rt: Runtime, e: ToolCallEvent, next: Next<"tool.call">, command: string, why: string, refuse: boolean): Promise<ToolCallResult> {
 	remember(rt.rewrites, command, e.command);
-	const exact = { deny: `${why} Run it again exactly like this: ${command}` };
-	if (refuse) return exact;
-	const done = await next({ ...e, command });
-	return done.deny !== undefined && /changed this call's input/i.test(done.deny) ? exact : done;
+	return runChanged(next, { ...e, command }, `${why} Run it again exactly like this: ${command}`, refuse);
+}
+
+// The same for any changed call: `exact` is the refusal that tells the model how to make the call itself.
+export async function runChanged(next: Next<"tool.call">, changed: ToolCallEvent, exact: string, refuse: boolean): Promise<ToolCallResult> {
+	if (refuse) return { deny: exact };
+	const done = await next(changed);
+	return done.deny !== undefined && /changed this call's input/i.test(done.deny) ? { deny: exact } : done;
 }
 
 // `Runtime.rewrites` keeps the command each rewrite started from, by the rewritten text, the latest MAX_REWRITES: the permission

@@ -390,6 +390,22 @@ test("a delegate whose batch context says to leave the Kata issue open is handed
   expect((await kata(["inbox", "--for", "v2-builder/lead-mate", "--json"])).requests.some((r: any) => r.ref.endsWith(task.short_id))).toBe(false);
 });
 
+test("a delegate whose batch context names a comment handle is told to answer it with a typed reply", async () => {
+  process.env.KATA_TEAMMATE = "lead-mate";
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement widget", "Write widget tests"]);
+  const brief = async (id: string, context: string) => {
+    await app.event("tool_call", { toolName: "task", toolCallId: id, input: { tasks: [{ name: "WriteTests", task: 'Complete "Write widget tests"' }], context } });
+    const sessionFile = `${scratch}/${id}.jsonl`;
+    app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, parentToolCallId: id, index: 0 });
+    await eventually(() => boundTo(ref, "Write widget tests"), id);
+    const worker = host({ sessionFile, agent: { kind: "sub", id, parentId: app.ctx.agent.id } });
+    await worker.event("session_start");
+    return ((await worker.event("before_agent_start", { systemPrompt: ["base"] }))?.systemPrompt ?? []).join("\n");
+  };
+  expect(await brief("ctx-handle", "Check comment kata-plugin#xvfk:52q392 first.")).toContain("--confirm|--refute <handle>");
+});
+
 test("a delegate whose assignment failed is handed back when it exits, and the automatic parent closes", async () => {
   process.env.KATA_TEAMMATE = "lead-mate";
   const app = host({ before: (args: string[]) => args[0] === "meta" && args[3] === "omp.subagent_id" ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : undefined });

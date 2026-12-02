@@ -1033,6 +1033,15 @@ test("a later phase's task is blocked by the first phase's tasks in Kata, and th
 	expect(kids.filter(c => c.title.startsWith("Claude link design")).every(c => !c.blocked_by?.length)).toBe(true);
 });
 
+test("a plan task that repeats an open backlog issue is created and the todo result names the issue", async () => {
+	const backlog = JSON.parse(await text(["create", "Tidy the claude cache", "--force-new", "--json"])).issue.short_id as string;
+	const h = host();
+	await h.start();
+	const result = await h.todo({ op: "init", items: ["Tidy the claude cache"] });
+	expect(result.result).toContain(`looks like open issue ${PROJECT}#${backlog} ("Tidy the claude cache")`);
+	expect((await h.todo({ op: "append", items: ["Next claude step"] })).result).not.toContain("looks like open issue");
+});
+
 test("a done citing docbank:<path> links the file to the task's issue and closes with the attachment; docbank evidence on a drop is ignored", async () => {
 	const link = docbankLink({ kata: async args => JSON.parse(await text(args)) });
 	const h = host({ before: link.before });
@@ -1048,4 +1057,217 @@ test("a done citing docbank:<path> links the file to the task's issue and closes
 	expect(link.links[0]).toContain("--reuse-existing");
 	const id = attachmentIdOf("/reports/r.pdf");
 	expect((await closesOf(child.short_id))[0].payload.evidence.some((e: any) => e.type === "attachment" && e.attachment_id === id)).toBe(true);
+});
+
+// A block that cites a PR parks the task on it; a later session start closes it once gh says the PR merged.
+const PR = "https://github.com/o/r/pull/9";
+const metaOf = async (ref: string) => (await show(ref)).issue.metadata as Record<string, unknown>;
+const childNamed = async (h: ClaudeHost, title: string) => (await childrenOf(await parentOf(h.state.session))).find(c => c.title === title);
+const ghAnswer = (stdout: string, exitCode = 0) => ({ exitCode, stdout, stderr: exitCode ? "gh: not logged in" : "", isStdoutTruncated: false, isStderrTruncated: false });
+// A gh that answers `gh pr view <url> --json state` from `states` (a url's state, `fail` for a nonzero exit, `missing` for no executable); every other call goes to Kata.
+function fakeGh(states: Record<string, string>) {
+	const asked: string[] = [];
+	return {
+		asked,
+		states,
+		before: async (argv: string[]) => {
+			if (argv[0] !== "gh") return undefined;
+			expect(argv.slice(1, 3)).toEqual(["pr", "view"]);
+			expect(argv.slice(4)).toEqual(["--json", "state"]);
+			asked.push(argv[3]);
+			const state = states[argv[3]] ?? "OPEN";
+			if (state === "missing") throw Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" });
+			return state === "fail" ? ghAnswer("", 1) : ghAnswer(JSON.stringify({ state }));
+		}
+	};
+}
+// A session that parks `titles` on `urls` and ends, and the store it leaves.
+async function parked(titles: string[], urls: string[]) {
+	const store = new Map<string, unknown>();
+	const first = host({ store });
+	await first.start();
+	await first.todo({ op: "init", items: titles });
+	for (const [i, title] of titles.entries()) {
+		const blocked = await first.todo({ op: "block", task: title, reason: "review", evidence: [`pr:${urls[i]}`] });
+		expect(blocked.isError, blocked.result).toBeUndefined();
+	}
+	await first.end("clear");
+	return { store, session: first.state.session };
+}
+
+test("block with pr:<url> parks the task: the PR is recorded, attention asks for review, the task is blocked", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Ship the change"] });
+	const blocked = await h.todo({ op: "block", task: "Ship the change", reason: "review", evidence: [`pr:${PR}`] });
+	expect(blocked.isError, blocked.result).toBeUndefined();
+	expect(blocked.result).toContain("Ship the change");
+	const meta = await metaOf((await childNamed(h, "Ship the change")).short_id);
+	expect(meta["work.pr_url"]).toBe(PR);
+	expect(meta["work.attention"]).toBe("needs-human");
+	expect(meta["work.attention_msg"]).toBe(`Waiting on review of ${PR}: review`);
+	expect(meta["todo.status"]).toBe("blocked");
+});
+
+test("block without pr: is unchanged; a block whose pr: is not one https URL is refused and changes nothing; other kinds on a block are ignored", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Plain wait", "Bad pr", "Mixed kinds", "Spaced"] });
+	const plain = await h.todo({ op: "block", task: "Plain wait", reason: "waiting" });
+	expect(plain.isError, plain.result).toBeUndefined();
+	const plainMeta = await metaOf((await childNamed(h, "Plain wait")).short_id);
+	expect(plainMeta["work.attention"]).toBe("stuck");
+	expect(plainMeta["work.pr_url"]).toBeUndefined();
+	for (const evidence of [["pr:not-a-url"], ["pr:http://github.com/o/r/pull/9"], [`pr:${PR}`, "pr:https://github.com/o/r/pull/10"], ["pr:"]]) {
+		const refused = await h.todo({ op: "block", task: "Bad pr", reason: "review", evidence });
+		expect(refused.isError).toBe(true);
+		expect(refused.result).toContain("pr:");
+		expect((await metaOf((await childNamed(h, "Bad pr")).short_id))["todo.status"]).not.toBe("blocked");
+	}
+	const mixed = await h.todo({ op: "block", task: "Mixed kinds", reason: "review", evidence: ["test:bun test", `pr:${PR}`] });
+	expect(mixed.isError, mixed.result).toBeUndefined();
+	expect((await metaOf((await childNamed(h, "Mixed kinds")).short_id))["work.pr_url"]).toBe(PR);
+	const spaced = await h.todo({ op: "block", task: "Spaced", evidence: [`pr: ${PR}`] });
+	expect(spaced.isError, spaced.result).toBeUndefined();
+	const spacedMeta = await metaOf((await childNamed(h, "Spaced")).short_id);
+	expect(spacedMeta["work.pr_url"]).toBe(PR);
+	expect(spacedMeta["work.attention_msg"]).toBe(`Waiting on review of ${PR}`);
+});
+
+test("unblock keeps work.pr_url and clears attention; a block without pr: after a parked one returns attention to stuck", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Parked then released", "Parked then stuck"] });
+	await h.todo({ op: "block", task: "Parked then released", reason: "review", evidence: [`pr:${PR}`] });
+	await h.todo({ op: "unblock", task: "Parked then released" });
+	const released = await metaOf((await childNamed(h, "Parked then released")).short_id);
+	expect(released["work.attention"]).toBe("ok");
+	expect(released["work.pr_url"]).toBe(PR);
+	await h.todo({ op: "block", task: "Parked then stuck", reason: "review", evidence: [`pr:${PR}`] });
+	await h.todo({ op: "block", task: "Parked then stuck", reason: "waiting on a person" });
+	const stuck = await metaOf((await childNamed(h, "Parked then stuck")).short_id);
+	expect(stuck["work.attention"]).toBe("stuck");
+	expect(stuck["work.attention_msg"]).toBe("waiting on a person");
+});
+
+test("a resumed session closes a task parked on a merged PR with pr:<url>, and tells the lead once; OPEN and CLOSED PRs stay parked", async () => {
+	const { store, session } = await parked(["Merged one", "Still open", "Closed unmerged"], [PR, "https://github.com/o/r/pull/10", "https://github.com/o/r/pull/11"]);
+	const gh = fakeGh({ [PR]: "MERGED", "https://github.com/o/r/pull/10": "OPEN", "https://github.com/o/r/pull/11": "CLOSED" });
+	const h = host({ store, session, before: gh.before });
+	await h.start();
+	const merged = await childNamed(h, "Merged one");
+	await eventually(async () => (await show(merged.short_id)).issue.status, "closed");
+	const close = (await closesOf(merged.short_id))[0];
+	expect(close.payload.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ type: "pr", url: PR })]));
+	expect(close.payload.message.length).toBeGreaterThanOrEqual(40);
+	expect(close.payload.message).toContain(PR);
+	expect(close.payload.message).toContain("Merged one");
+	const meta = await metaOf(merged.short_id);
+	expect(meta["todo.status"]).toBe("completed");
+	expect(meta["work.attention"]).not.toBe("needs-human");
+	const open = await childNamed(h, "Still open"), closed = await childNamed(h, "Closed unmerged");
+	for (const child of [open, closed]) {
+		expect((await show(child.short_id)).issue.status).toBe("open");
+		expect((await metaOf(child.short_id))["todo.status"]).toBe("blocked");
+	}
+	const next = await h.todo({ op: "append", items: ["The next job"] });
+	expect(next.result.split("\n").filter((l: string) => l.startsWith("Kata:") && l.includes(PR))).toEqual([`Kata: PR ${PR} is merged; the plugin closed ${merged.qualified_id} ("Merged one") as done.`]);
+	expect((await h.todo({ op: "append", items: ["The job after"] })).result).not.toMatch(/^Kata: PR /m);
+	expect(gh.asked.sort()).toEqual([PR, "https://github.com/o/r/pull/10", "https://github.com/o/r/pull/11"].sort());
+});
+
+test("a gh that is missing, fails or reports no state leaves the parked task alone, says nothing to the model, and is asked again at the next start", async () => {
+	const { store, session } = await parked(["Unknown PR"], [PR]);
+	for (const state of ["missing", "fail"]) {
+		const gh = fakeGh({ [PR]: state });
+		const h = host({ store, session, before: gh.before });
+		await h.start();
+		await eventually(async () => gh.asked.length, 1);
+		const child = await childNamed(h, "Unknown PR");
+		expect((await show(child.short_id)).issue.status).toBe("open");
+		const view = await h.todo({ op: "view" });
+		expect(view.isError).toBeUndefined();
+		expect(view.result).not.toMatch(/^Kata:/m);
+		await h.end("clear");
+	}
+	const gh = fakeGh({ [PR]: "MERGED" });
+	const h = host({ store, session, before: gh.before });
+	await h.start();
+	await eventually(async () => (await show((await childNamed(h, "Unknown PR")).short_id)).issue.status, "closed");
+});
+
+test("the sweep skips a task another session holds, and a plan task whose attention is not needs-human", async () => {
+	const { store, session } = await parked(["Held elsewhere", "Own wait", "Control"], [PR, "https://github.com/o/r/pull/10", "https://github.com/o/r/pull/11"]);
+	const gh = fakeGh({ [PR]: "MERGED", "https://github.com/o/r/pull/10": "MERGED", "https://github.com/o/r/pull/11": "MERGED" });
+	const probe = host({ store, session });
+	await probe.start();
+	const held = await childNamed(probe, "Held elsewhere"), own = await childNamed(probe, "Own wait");
+	await probe.end("clear");
+	await text(["meta", "set", held.short_id, "todo.session", JSON.stringify("another-session"), "--json-value"]);
+	await text(["meta", "set", own.short_id, "work.attention", JSON.stringify("stuck"), "--json-value"]);
+	const h = host({ store, session, before: gh.before });
+	await h.start();
+	await h.todo({ op: "view" });
+	await eventually(async () => (await show((await childNamed(h, "Control")).short_id)).issue.status, "closed");
+	expect(gh.asked).toEqual(["https://github.com/o/r/pull/11"]);
+	expect((await show(held.short_id)).issue.status).toBe("open");
+	expect((await show(own.short_id)).issue.status).toBe("open");
+});
+
+test("two tasks parked on one PR cost one gh call and both close; of 12 PRs only the first 10 are asked", async () => {
+	const shared = await parked(["Twin one", "Twin two"], [PR, PR]);
+	const gh = fakeGh({ [PR]: "MERGED" });
+	const h = host({ store: shared.store, session: shared.session, before: gh.before });
+	await h.start();
+	await eventually(async () => (await childrenOf(await parentOf(h.state.session))).map(c => c.status).sort(), ["closed", "closed"]);
+	expect(gh.asked).toEqual([PR]);
+
+	const titles = Array.from({ length: 12 }, (_, i) => `Many ${i}`), urls = titles.map((_, i) => `https://github.com/o/r/pull/${100 + i}`);
+	const many = await parked(titles, urls);
+	const manyGh = fakeGh({});
+	const m = host({ store: many.store, session: many.session, before: manyGh.before });
+	await m.start();
+	await eventually(async () => manyGh.asked.length, 10);
+	await Bun.sleep(200);
+	expect(manyGh.asked).toEqual(urls.slice(0, 10));
+});
+
+test("the same sweep run twice closes once, and a task the model closed itself is not checked again", async () => {
+	const { store, session } = await parked(["Twice swept"], [PR]);
+	const gh = fakeGh({ [PR]: "MERGED" });
+	const a = host({ store, session, before: gh.before }), b = host({ store, session, before: gh.before });
+	await Promise.all([a.start(), b.start()]);
+	const child = await childNamed(a, "Twice swept");
+	await eventually(async () => (await show(child.short_id)).issue.status, "closed");
+	await Bun.sleep(300);
+	expect(await closesOf(child.short_id)).toHaveLength(1);
+	const before = gh.asked.length;
+	const c = host({ store, session, before: gh.before });
+	await c.start();
+	await c.todo({ op: "view" });
+	await Bun.sleep(200);
+	expect(gh.asked.length).toBe(before);
+});
+
+test("a model's own done on a parked task goes the normal path, keeps work.pr_url and ends the wait", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Merged by me"] });
+	await h.todo({ op: "block", task: "Merged by me", reason: "review", evidence: [`pr:${PR}`] });
+	const done = await h.todo({ op: "done", task: "Merged by me", message: MESSAGE, evidence: [`pr:${PR}`] });
+	expect(done.isError, done.result).toBeUndefined();
+	const child = await childNamed(h, "Merged by me");
+	expect((await show(child.short_id)).issue.status).toBe("closed");
+	const meta = await metaOf(child.short_id);
+	expect(meta["work.pr_url"]).toBe(PR);
+	expect(meta["work.attention"]).toBe("ok");
+});
+
+test("a Kata that is down at the start skips the sweep: no gh call", async () => {
+	const { store, session } = await parked(["Waiting while down"], [PR]);
+	const gh = fakeGh({ [PR]: "MERGED" });
+	const h = host({ store, session, before: async (argv, init) => argv[0] === "gh" ? gh.before(argv) : (() => { throw Object.assign(new Error("spawn kata ENOENT"), { code: "ENOENT" }); })() });
+	await h.start();
+	await Bun.sleep(300);
+	expect(gh.asked).toEqual([]);
 });

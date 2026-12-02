@@ -481,3 +481,22 @@ describe("proofMessage and proofProblem", () => {
 		expect(wrapped({ message: emoji, evidence: ["e"] }, "(t)")).toBeDefined();
 	});
 });
+
+describe("a blocker with a pr: evidence", () => {
+	const PR = "pr:https://github.com/o/r/pull/9";
+	test("carries the evidence on the block op, for a started item, a pending one and a new one", () => {
+		const plan: PlanItem[] = [{ content: "a", status: "in_progress" }, { content: "b", status: "pending" }];
+		expect(ops(plan, [{ content: "a", status: "in_progress", blocker: "review", evidence: [PR, " "] }, { content: "b", status: "pending", blocker: "review", evidence: [PR] }, { content: "n", status: "in_progress", blocker: "review", evidence: [PR] }]))
+			.toEqual([{ op: "append", items: ["n"] }, { op: "block", task: "a", reason: "review", evidence: [PR] }, { op: "block", task: "b", reason: "review", evidence: [PR] }, { op: "block", task: "n", reason: "review", evidence: [PR] }]);
+	});
+	test("a blocker without evidence is the block it was", () => {
+		expect(ops([{ content: "a", status: "in_progress" }], [{ content: "a", status: "in_progress", blocker: "w", evidence: [] }])).toEqual([{ op: "block", task: "a", reason: "w" }]);
+	});
+	test("evidence on an item with no blocker is ignored", () => {
+		expect(ops([{ content: "a", status: "in_progress" }], [{ content: "a", status: "in_progress", evidence: [PR] }])).toEqual([]);
+	});
+	test("a blocked item sent back every turn with the same evidence gives no op", () => {
+		const plan: PlanItem[] = [{ content: "a", status: "blocked", blocker: "Waiting on review of https://github.com/o/r/pull/9: review" }];
+		expect(ops(plan, [{ content: "a", status: "in_progress", blocker: "Waiting on review of https://github.com/o/r/pull/9: review", evidence: [PR] }])).toEqual([]);
+	});
+});

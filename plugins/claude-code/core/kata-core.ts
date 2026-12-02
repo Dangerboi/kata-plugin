@@ -13,7 +13,7 @@ import { offendingRefs } from "./ref-guard";
 import { mcpBlocks, mcpOutcome, mcpVerb, type McpOutcome } from "./mcp";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { assignmentText, attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { assignmentText, attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, HANDLE_REPLY, itemTicket, LEAVE_OPEN, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
@@ -21,7 +21,7 @@ import { createPiChild } from "./pi-child";
 import { createLabels } from "./agentsview";
 import { LIMITS } from "./limits";
 import { expandHome, projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, todoNoticeLine, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
+import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHook, type AgentHook } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
@@ -243,9 +243,9 @@ export const TODO_SCHEMA = {
 	required: ["op"],
 };
 
-function delegateContext(executable: string, name: string, ref: string, teammate: string, binding: Binding, inbox?: string): string {
+function delegateContext(executable: string, name: string, ref: string, teammate: string, binding: Binding, inbox?: string, names?: boolean): string {
 	const command = `${quote(executable)} --workspace ${quote(binding.workspace)} --project ${quote(projectOf(binding.parent))} --teammate ${quote(teammate)}`;
-	return `You are subagent ${name}. ${assignmentText(ref, teammate)} Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>\nBefore you finish, whatever the outcome, comment what changed, how verified, what remains (others may continue): comment ${quote(ref)} --body-stdin <<'EOF'\n<report>\nEOF\nWhen verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). Set work.attention (meta set ${quote(ref)} work.attention <value>) to needs-human or stuck when you need someone, ok when you don't. Leave it open if unfinished, waits on an unmerged PR (record it: meta set ${quote(ref)} work.pr_url <url>) or your task says "${LEAVE_OPEN}".${inboxLine(inbox)}`;
+	return `You are subagent ${name}. ${assignmentText(ref, teammate)} Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>\nBefore you finish, whatever the outcome, comment what changed, how verified, what remains (others may continue): comment ${quote(ref)} --body-stdin <<'EOF'\n<report>\nEOF\nWhen verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). Set work.attention (meta set ${quote(ref)} work.attention <value>) to needs-human or stuck when you need someone, ok when you don't. Leave it open if unfinished, waits on an unmerged PR (record it: meta set ${quote(ref)} work.pr_url <url>) or your task says "${LEAVE_OPEN}".${names ? ` ${HANDLE_REPLY}` : ""}${inboxLine(inbox)}`;
 }
 
 const inboxLine = (address?: string) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
@@ -949,7 +949,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						// omp's list marked it completed with no Kata close and has no blocked status: flag it for review, as the mirror does.
 						if (options.native) await flagCompleted(job, task, false, cwd);
 						else await transition(job, task, "blocked", { reason: "Completed while Kata was unreachable; add evidence and close it." }, cwd);
-					} else await transition(job, task, t.status, { ...t.proof, reason: t.blocker }, cwd);
+					} else await transition(job, task, t.status, { ...t.proof, reason: t.blocker, pr: t.pr }, cwd);
 				} catch (error) {
 					debug(error);
 					const reason = `Replaying "${t.status}" from the local plan failed: ${messageOf(error)}`;
@@ -1107,6 +1107,51 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (replay) await drain(job);
 		state.bound = true; state.planRead = true;
 		refresh(ctx);
+		// Only a bind that starts a session looks at parked PRs (a resume, a fork or a new session); /tree and a branch switch do not.
+		if (isNew && main(ctx) && !options.native && id) void sweepParked(id).catch(debug);
+	}
+
+	// A session start's check of the PRs its parked tasks wait on: a task blocked with `pr:<url>` closes done, citing the PR, once `gh` says the PR is merged.
+	// Background work that never holds the prompt. `gh` runs outside the serialized queue (it may be slow); a close then re-reads the plan in a job and
+	// closes only a task that is still parked on a merged PR and that this session may close, so a second sweep, a task another session holds or one the model closed meanwhile leaves nothing to do.
+	// A `gh` that is missing, not logged in, offline, too slow or without an answer for the URL means the PR's state is unknown: the task stays parked and the next start asks again.
+	const sweepable = (t: Task) => t.status === "blocked" && !!t.pr && !delegatedTask(t) && !t.holder;
+	async function prState(url: string, cwd: string, timeout: number): Promise<string | undefined> {
+		try {
+			const out = await host.exec("gh", ["pr", "view", url, "--json", "state"], { cwd, timeout });
+			if (out.code !== 0 || out.killed) { debug(`gh pr view ${url} gave no state (exit ${out.code}): ${out.stderr ?? ""}`); return undefined; }
+			const found = JSON.parse(out.stdout)?.state;
+			return typeof found === "string" ? found : undefined;
+		} catch (error) { debug(error); return undefined; }
+	}
+	async function sweepParked(id: string): Promise<void> {
+		if (state.plan.local || state.scope === "down" || currentId !== id) return;
+		const urls = [...new Set(state.plan.tasks.filter(sweepable).map(t => t.pr!))].slice(0, LIMITS.parkedPrMax);
+		if (!urls.length) return;
+		const cwd = state.plan.workspace, deadline = now() + LIMITS.parkedPrSweepMs, merged = new Set<string>();
+		for (const url of urls) {
+			const left = deadline - now();
+			if (left <= 0) break;
+			if (await prState(url, cwd, Math.min(LIMITS.parkedPrViewMs, left)) === "MERGED") merged.add(url);
+		}
+		if (!merged.size) return;
+		await serial(async job => {
+			if (currentId !== id || state.plan.local) return;
+			await load(job, state.plan.workspace);
+			for (const task of state.plan.tasks.filter(t => sweepable(t) && merged.has(t.pr!))) await closeParked(job, task, task.pr!, state.plan.workspace).catch(debug);
+			await drain(job);
+		});
+	}
+	async function closeParked(job: Job, task: Task, url: string, cwd: string): Promise<void> {
+		const named = `${task.ticket ?? task.ref} ("${task.content.replace(/\s+/g, " ").trim()}")`;
+		const key = `pr-merged:${windowKey(task)}`;
+		try { await transition(job, task, "completed", { message: `Merged: ${task.content} (${url}); the session start found its PR merged`, evidence: [`pr:${url}`] }, cwd); }
+		catch (error) {
+			if (!(error instanceof ClosePending)) throw error;
+			state.lead.push({ key, line: `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.` });
+			return;
+		}
+		state.lead.push({ key, line: `Kata: PR ${url} is merged; the plugin closed ${named} as done.` });
 	}
 
 	function setParent(binding: Binding) {
@@ -1160,7 +1205,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// ------------------------------------------------------------- transitions
 
 	// `adopted`: the issue is one a create refused with `idempotency_mismatch`, and carries the labels `show` lists.
-	type Created = { ref: string; issue: KataIssue; adopted?: true };
+	// `candidates`: the issues Kata found alike when the create was made (a plan task's; a replay answers by key before Kata looks for look-alikes).
+	type Candidate = { short_id: string; qualified_id: string; title: string; uid: string };
+	type Created = { ref: string; issue: KataIssue; adopted?: true; candidates?: Candidate[] };
+	const candidatesOf = (error: unknown): Candidate[] => {
+		const list = (error as KataError).info?.data?.candidates;
+		return Array.isArray(list) ? list.filter((c): c is Candidate => !!c && typeof c.qualified_id === "string" && typeof c.title === "string") : [];
+	};
 	// What `kata create --json` prints: the new issue's event, or on a replay the first create's.
 	type CreateOutput = { issue?: KataIssue; event?: { project_name?: string } | null; original_event?: { project_name?: string } };
 
@@ -1172,11 +1223,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// whatever priority it carries (an earlier version pinned `--priority none`). No priority is passed, so a broken
 	// [create] section fails the create with Kata's own validation error. A deleted issue comes back as `deleted`: Kata
 	// refuses its key with `idempotency_deleted`, or with `idempotency_mismatch` naming an issue `show` no longer finds.
-	// `--force-new`: keyed issues are deliberate, e.g. sibling tasks that read alike ("write x" / "verify x"), so skip
-	// Kata's look-alike soft-block.
-	async function keyedCreate(job: Job, key: string, args: string[], cwd: string): Promise<Created | { deleted: string; error: unknown }> {
-		let out: CreateOutput;
-		try { out = JSON.parse(await kata.run(job, ["create", "--idempotency-key", key, "--force-new", ...args], cwd)); }
+	// `--force-new`: keyed issues are deliberate, e.g. sibling tasks that read alike ("write x" / "verify x"), so it skips Kata's
+	// look-alike soft-block. A plan task (`lookalikes`) is created without it first: on `duplicate_candidates` the same create is
+	// retried with it, and the candidates come back for the caller to weigh (a replay answers by key before Kata looks for look-alikes, so it has none).
+	async function keyedCreate(job: Job, key: string, args: string[], cwd: string, lookalikes = false): Promise<Created | { deleted: string; error: unknown }> {
+		let out: CreateOutput, candidates: Candidate[] | undefined;
+		const run = (force: boolean) => kata.run(job, ["create", "--idempotency-key", key, ...(force ? ["--force-new"] : []), ...args], cwd);
+		try {
+			try { out = JSON.parse(await run(!lookalikes)); }
+			catch (error) {
+				if (!lookalikes || !isKataCode(error, "duplicate_candidates")) throw error;
+				candidates = candidatesOf(error);
+				out = JSON.parse(await run(true));
+			}
+		}
 		catch (error) {
 			const { uid, qualified_id: qualified } = (error as KataError).info?.data ?? {};
 			if (typeof uid !== "string") throw error;
@@ -1187,7 +1247,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		const event = out?.event ?? out?.original_event;
 		if (typeof out?.issue?.short_id !== "string" || !event?.project_name) throw new Error("kata create returned no issue identity");
-		return { ref: qualify(out.issue.short_id, event.project_name), issue: out.issue };
+		return { ref: qualify(out.issue.short_id, event.project_name), issue: out.issue, ...(candidates?.length ? { candidates } : {}) };
 	}
 
 	// Reopens a closed issue and checks it again at the revision the reopen leaves, so any other change in between refuses.
@@ -1205,10 +1265,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
 			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []),
 			...blockersFor(phase, pool).flatMap(ref => ["--blocked-by", ref]), "--", content,
-		], cwd);
+		], cwd, true);
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
 		pool.push({ ref, content, phase, status });
+		if (created.candidates) await warnLookalikes(job, ref, issue.uid, content, created.candidates, pool);
 		// Replays may restore removed work, but never another writer's task.
 		if (issue.status === "closed" || issue.metadata?.[META.removed] === true) {
 			let decision = await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: issue.revision });
@@ -1218,6 +1279,24 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// A task an earlier version created has no plan label, and Kata's replay refusal adopted it as it is (a create's own output
 		// lists no labels, and an exact replay was made with the label). The write is best effort: the next adoption tries again.
 		if (created.adopted && !hasLabel(issue, PLAN_LABEL)) await kata.run(job, ["label", "add", ref, PLAN_LABEL], cwd).catch(debug);
+	}
+
+	// A new plan task whose title Kata found alike an issue: the lead is told, once, of each open one that is not the plan's own work.
+	// Candidates carry no status or labels, so the plan's tasks (the parent's children as `load` read them, with this call's earlier
+	// creates), its parent and the tickets its items name are told apart by ref, and up to LOOKALIKES_NAMED others are read, in
+	// parallel and bounded. A read that fails leaves its candidate out; the task stands either way.
+	async function warnLookalikes(job: Job, ref: string, uid: string | undefined, content: string, candidates: Candidate[], pool: Task[]): Promise<void> {
+		if (!isLeadCall(job) || state.plan.local || !state.plan.parent) return;
+		const own = new Set<string>([ref, state.plan.parent, ...state.aliases, ...pool.map(t => t.ref), ...state.named.flatMap(t => t.ticket ? [t.ticket] : [])]);
+		const uids = new Set<string>(uid ? [uid] : []);
+		for (const child of loaded) { own.add(qualifiedRef(child, state.plan.parent)); uids.add(child.uid); }
+		const outside = candidates.filter(c => !own.has(c.qualified_id) && !uids.has(c.uid)).slice(0, LOOKALIKES_NAMED);
+		if (!outside.length) return;
+		const cwd = state.plan.workspace;
+		const read = await Promise.all(outside.map(c => kata.show(job, c.qualified_id, cwd, { timeout: LIMITS.parentReadMs }).then(shown => ({ c, shown }), () => undefined)));
+		const alike = read.flatMap(r => r && r.shown.issue.status === "open" && !hasLabel({ labels: r.shown.labels }, PLAN_LABEL) && r.shown.issue.metadata?.[META.phase] === undefined && r.shown.issue.metadata?.[keys.auto] === undefined
+			? [{ ref: r.c.qualified_id, title: r.c.title }] : []);
+		if (alike.length) state.lead.push({ key: `lookalike:${ref}:${alike.map(a => a.ref).join(",")}`, line: lookalikeLine({ ref, content }, alike) });
 	}
 
 	async function clearAttention(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue> {
@@ -1230,10 +1309,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const session = markingSession(job);
 		if (session && !task.ticket && WORKING.has(to)) decision = await work(job, ref, SESSION_KEY, session, cwd, decision);
 		if (to === "blocked") {
-			const reason = change.reason || "Blocked in the todo plan.";
-			decision = await work(job, ref, META.attention, "stuck", cwd, decision);
+			// A block that cites a PR parks the task on its review: the PR is recorded and attention asks for it, until a session start finds the PR merged (see `sweepParked`).
+			const reason = change.pr ? `Waiting on review of ${change.pr}${change.reason ? `: ${change.reason}` : ""}` : change.reason || "Blocked in the todo plan.";
+			if (change.pr) decision = await work(job, ref, META.prUrl, change.pr, cwd, decision);
+			decision = await work(job, ref, META.attention, change.pr ? "needs-human" : "stuck", cwd, decision);
 			decision = await work(job, ref, META.attentionMsg, reason, cwd, decision);
 			task.blocker = reason;
+			task.pr = change.pr;
 		} else if (to === "in_progress" || from === "blocked") decision = await clearAttention(job, ref, cwd, decision);
 		return work(job, ref, META.status, to, cwd, decision);
 	}
@@ -1257,6 +1339,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (task.delegated || delegates.holds(ref)) throw new Error(delegatedMessage("task", ref, wording));
 		if (state.plan.local) {
 			task.status = to; task.blocker = to === "blocked" ? change.reason || "Blocked in the local plan." : undefined;
+			task.pr = to === "blocked" ? change.pr : undefined;
 			if (isClosing(to)) task.proof = { message: change.message, evidence: change.evidence };
 			if (to === "in_progress") state.seen.start(windowKey(task));
 			return;
@@ -1285,6 +1368,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				try { await closeTask(job, args, task, to, sent, cwd); }
 				catch (error) { throw withLinked(error, Object.keys(sent.linked ?? {}), ref); }
 				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "done"));
+				// A done on a blocked task ends its wait: attention no longer asks for anything.
+				if (from === "blocked") decision = await clearAttention(job, ref, cwd, decision).catch(error => { debug(error); return decision; });
 				if (task.review) await markReview(job, task, false, cwd, decision.revision);
 				break;
 			}
@@ -1304,7 +1389,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		task.status = to;
 		if (to === "in_progress") state.seen.start(windowKey(task));
 		if (!change.remove) settlement.cancelTaskClose(ref);
-		if (to !== "blocked") task.blocker = undefined;
+		if (to !== "blocked") { task.blocker = undefined; task.pr = undefined; }
 	}
 
 	// What the plugin sends after the agent's message: the task's title and ref (a ticket item names its ticket).
@@ -1371,7 +1456,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (!problem) return;
 		// Only missing evidence gets the suggestion: a task that has evidence is refused for its message alone.
 		const seen = change.evidence?.some(e => e.trim()) ? undefined : state.seen.line(windowKey(task));
-		throw new Error(`Kata needs ${problem} to close ${ref} ("${task.content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead. ${RULES.openPr("block it")}${seen ? `\n${seen}` : ""}`);
+		throw new Error(`Kata needs ${problem} to close ${ref} ("${task.content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead. ${options.native ? RULES.openPr("block it") : RULES.openPrBlock("block it")}${seen ? `\n${seen}` : ""}`);
 	}
 
 	// ------------------------------------------------- items naming a ticket
@@ -1418,12 +1503,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				let sent = change;
 				if (last) ({ change: sent, issue: decision } = await linkDocbank(job, ticket, change, cwd, decision, { mayClaim: "check", who: TICKET }));
 				await note(job, task, "done", `Todo item done: "${task.content}"\n${proofMessage({ message: sent.message, evidence: shownEvidence(sent) })}\nEvidence: ${shownEvidence(sent).join(", ")}`, cwd);
-				if (last) { try { await closeTicket(job, task, decision, sent, cwd); } catch (error) { throw withLinked(error, Object.keys(sent.linked ?? {}), ticket); } }
+				if (last) {
+					try { await closeTicket(job, task, decision, sent, cwd); } catch (error) { throw withLinked(error, Object.keys(sent.linked ?? {}), ticket); }
+					if (from === "blocked") await kata.show(job, ticket, cwd).then(shown => clearAttention(job, ticket, cwd, shown.issue)).catch(debug);
+				}
 				else if (WORKING.has(from)) await settleTicket(job, task, cwd);
 			}
 		}
 		task.status = to;
-		if (to !== "blocked") task.blocker = undefined;
+		if (to !== "blocked") { task.blocker = undefined; task.pr = undefined; }
 		if (OPEN.has(to)) unflag(task);
 	}
 
@@ -1976,9 +2064,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				await load(job, cwd);
 				break;
 			}
-			case "block":
+			case "block": {
+				// Refused before anything changes: a `pr:` that is not one https URL.
+				change.pr = parkedPr(change.evidence);
 				for (const task of await resolve(job, params.task, undefined, "active")) await transition(job, task, "blocked", change, cwd);
 				break;
+			}
 			case "unblock":
 				for (const task of await resolve(job, params.task, undefined, "none")) if (task.status === "blocked") await transition(job, task, "pending", change, cwd);
 				break;
@@ -3623,7 +3714,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const assigned = record ? delegates.assignment(ctx) : undefined;
 				// Known once the inbox read resolved it; a read still running leaves the line out.
 				const inboxAddress = record ? turnReads?.entry.address : undefined;
-				if (record && assigned) sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, inboxAddress);
+				if (record && assigned) sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, inboxAddress, record.names);
 				else if (isUntracked(record)) sections.assignment = untrackedDelegateContext(nameOf(record), inboxAddress);
 				if (options.native) {
 					sections.todoRules = nativeTodoRules(main(ctx));

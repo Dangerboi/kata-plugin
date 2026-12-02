@@ -6,8 +6,9 @@ import path from "node:path";
 import { Value } from "typebox/value";
 import { DESCRIPTION, TODO_PARAMS } from "../core/wording";
 import { LIMITS } from "../core/limits";
-import { finishes, holdKata } from "./kata-fixture";
-import { PR_URL } from "./open-pr";
+import { eventually, finishes, holdKata } from "./kata-fixture";
+import { PR_BLOCK } from "./open-pr";
+import { siblingThrottle } from "./kata-errors";
 import { piFixture } from "./pi-fixture";
 
 // The pi plugin's hooks and todo tool: plan creation and closing, prompt sections, native adapter coexistence and attention, stop reminders and Bash hooks.
@@ -44,11 +45,11 @@ test("pi's tool schema accepts valid todo calls and rejects malformed ones", asy
 
 const MERGED = "pr:<url> (a merged PR only)";
 
-test("a host with a todo tool says pr: is for a merged PR and blocks an open one; the evidence parameter says to record it in work.pr_url", () => {
+test("a host with a todo tool says pr: is for a merged PR and blocks an open one; the evidence parameter says to cite the PR in the block's evidence", () => {
   expect(DESCRIPTION).toContain(MERGED);
   expect(DESCRIPTION).toContain("an open PR, or a wait on the user, an agent or a service: block with a reason");
   expect(TODO_PARAMS.evidence).toContain(MERGED);
-  expect(TODO_PARAMS.evidence).toContain(PR_URL);
+  expect(TODO_PARAMS.evidence).toContain(PR_BLOCK);
 });
 
 // The description is in every request, so it holds only what no refusal or result line says when it matters; Kata's general rules are the contract's.
@@ -139,14 +140,15 @@ test("a /todo done that leaves no open task does not use up the parent's line: t
   expect(next).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open`);
 });
 
-test("a done without proof is refused with the open-PR wording: block it and record the PR in work.pr_url", async () => {
+test("a done without proof is refused with the open-PR wording: block it with the PR as evidence", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
   await app.init(["Open a PR"]);
   const refused = await app.call({ op: "done", task: "Open a PR", message: " ", evidence });
   expect(refused.isError).toBe(true);
   const text = refused.content[0].text;
-  expect(text).toContain("A PR that is not merged yet is not evidence: block it, and run");
-  expect(text).toContain(PR_URL);
+  expect(text).toContain("A PR that is not merged yet is not evidence: block it, ");
+  expect(text).toContain(PR_BLOCK);
+  expect(text).not.toContain("kata meta set");
 });
 
 test("pi plans close from real Kata evidence with a typed pi parent exactly once", async () => {
@@ -479,4 +481,135 @@ test("pi learns lone issue output", async () => {
   const call = (command: string) => app.event("tool_call", { toolName: "bash", input: { command } });
   await app.event("tool_result", { toolName: "bash", input: { command: "kata next --agent" }, content: [{ type: "text", text: "OK next issue=z7x2" }] });
   expect(await call('git commit -m "fix z7x2"')).toMatchObject({ block: true });
+});
+
+// A block that cites a PR parks the task on it; a resumed session closes it once gh reports the PR merged.
+const PR = "https://github.com/o/r/pull/9";
+const piGh = (states: Record<string, string>) => {
+  const asked: string[] = [];
+  const before = (args: string[]) => {
+    if (args[0] !== "pr") return undefined;
+    asked.push(args[2]);
+    const state = states[args[2]] ?? "OPEN";
+    if (state === "missing") throw Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" });
+    return { code: 0, stdout: JSON.stringify({ state }), stderr: "", killed: false };
+  };
+  return { asked, states, before };
+};
+const childOf = async (parent: string, title: string) => (await show(parent)).children.find((c: any) => c.title === title);
+const parkedSession = async (title = "Waiting on review") => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const parent = await app.init([title]);
+  const blocked = await app.call({ op: "block", task: title, reason: "review", evidence: [`pr:${PR}`] });
+  expect(blocked.isError, blocked.content?.[0]?.text).toBeUndefined();
+  return { app, parent, title, entries: () => JSON.parse(JSON.stringify(app.entries)) };
+};
+
+test("pi's block with pr: writes the PR and a review wait; a malformed pr: is refused whole and a block without one is the stuck block it was", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const parent = await app.init(["Park it", "Plain wait", "Refused"]);
+  expect((await app.call({ op: "block", task: "Park it", reason: "review", evidence: [`pr:${PR}`] })).isError).toBeUndefined();
+  expect((await app.call({ op: "block", task: "Plain wait", reason: "waiting" })).isError).toBeUndefined();
+  for (const bad of [["pr:not-a-url"], [`pr:${PR}`, `pr:${PR}0`]]) {
+    const refused = await app.call({ op: "block", task: "Refused", reason: "review", evidence: bad });
+    expect(refused.isError).toBe(true);
+  }
+  const parked = (await childOf(parent, "Park it")).metadata, plain = (await childOf(parent, "Plain wait")).metadata, refused = (await childOf(parent, "Refused")).metadata;
+  expect(parked).toMatchObject({ "work.pr_url": PR, "work.attention": "needs-human", "work.attention_msg": `Waiting on review of ${PR}: review`, "todo.status": "blocked" });
+  expect(plain).toMatchObject({ "work.attention": "stuck", "todo.status": "blocked" });
+  expect(plain["work.pr_url"]).toBeUndefined();
+  expect(refused["todo.status"]).not.toBe("blocked");
+});
+
+test("a block with pr: in a local plan keeps the PR on the task, writes nothing to Kata, and the replay records it", async () => {
+  const dir = path.join(scratch, "pi-local-pr"); mkdirSync(dir); execFileSync("git", ["init", "-q"], { cwd: dir }); execFileSync("git", ["remote", "add", "origin", "https://github.com/someone/pi-local-pr.git"], { cwd: dir });
+  let offline = true;
+  const app = await host({ cwd: dir, before: () => offline ? down() : undefined }); await app.event("session_start", { reason: "startup" });
+  await app.init(["Parked offline"]);
+  expect((await app.call({ op: "block", task: "Parked offline", reason: "review", evidence: [`pr:${PR}`] })).isError).toBeUndefined();
+  offline = false;
+  await app.call({ op: "append", items: ["Online again"] });
+  const parent = (await kata(["list", "--project", "pi-local-pr", "--status", "all", "--json"])).issues.find((i: any) => !["Parked offline", "Online again"].includes(i.title));
+  const child = (await show(`pi-local-pr#${parent.short_id}`)).children.find((c: any) => c.title === "Parked offline");
+  expect(child.metadata).toMatchObject({ "work.pr_url": PR, "work.attention": "needs-human", "todo.status": "blocked" });
+});
+
+test("a resumed pi session closes the parked task once gh says the PR merged; /tree and a new session do not ask gh", async () => {
+  const { app, parent, title, entries } = await parkedSession();
+  await app.event("session_shutdown", { reason: "quit" });
+  const gh = piGh({ [PR]: "OPEN" });
+  const resumed = await host({ sid: app.sid, entries: entries(), before: gh.before }); await resumed.event("session_start", { reason: "resume" });
+  await finishes(resumed.call({ op: "view" }));
+  await eventually(async () => gh.asked.length, 1);
+  expect((await childOf(parent, title)).status).toBe("open");
+  gh.states[PR] = "MERGED";
+  await resumed.event("session_tree"); await resumed.call({ op: "view" });
+  await Bun.sleep(300);
+  expect(gh.asked).toHaveLength(1);
+  expect((await childOf(parent, title)).status).toBe("open");
+  const fresh = await host({ before: gh.before }); await fresh.event("session_start", { reason: "startup" }); await fresh.call({ op: "view" });
+  await Bun.sleep(300);
+  expect(gh.asked).toHaveLength(1);
+  const again = await host({ sid: app.sid, entries: entries(), before: gh.before }); await again.event("session_start", { reason: "resume" });
+  await eventually(async () => (await childOf(parent, title)).status, "closed");
+  const closed = await childOf(parent, title);
+  const close = (await closesOf(closed.short_id))[0];
+  expect(close.payload.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ type: "pr", url: PR })]));
+  expect(close.payload.message.length).toBeGreaterThanOrEqual(40);
+  expect(closed.metadata["todo.status"]).toBe("completed");
+  const told = await again.call({ op: "append", items: ["Next"] });
+  expect(told.content[0].text).toContain(`Kata: PR ${PR} is merged; the plugin closed`);
+});
+
+test("a fork shares the parked PRs of its source and closes the merged one; the task another session holds is left", async () => {
+  const { app, parent, title, entries } = await parkedSession("Held after a crash");
+  const task = await childOf(parent, title);
+  await run(["meta", "set", task.short_id, "todo.session", JSON.stringify("crashed-session"), "--json-value"], cwd);
+  const gh = piGh({ [PR]: "MERGED" });
+  const resumed = await host({ sid: app.sid, entries: entries(), before: gh.before }); await resumed.event("session_start", { reason: "resume" });
+  await resumed.call({ op: "view" });
+  await Bun.sleep(300);
+  expect(gh.asked).toEqual([]);
+  expect((await childOf(parent, title)).status).toBe("open");
+  await run(["meta", "unset", task.short_id, "todo.session"], cwd);
+  const fork = await host({ header: { parentSession: app.sid }, entries: entries(), before: gh.before }); await fork.event("session_start", { reason: "fork" });
+  await eventually(async () => (await childOf(parent, title)).status, "closed");
+  expect(gh.asked).toEqual([PR]);
+});
+
+test("the sweep that closes the automatic parent's last parked task lets the parent audit close it with the PR as evidence", async () => {
+  const { app, parent, entries } = await parkedSession("Only task");
+  await app.event("session_shutdown", { reason: "quit" });
+  const gh = piGh({ [PR]: "MERGED" });
+  const resumed = await host({ sid: app.sid, entries: entries(), before: gh.before }); await resumed.event("session_start", { reason: "resume" });
+  await eventually(async () => (await show(parent)).issue.status, "closed");
+  const close = (await closesOf(parent.split("#")[1]))[0];
+  expect(close.payload.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ type: "pr", url: PR })]));
+});
+
+test("a close the sweep makes that hits Kata's close limit is deferred like a done, and the lead is told it is delayed", async () => {
+  const { app, parent, title, entries } = await parkedSession("Throttled close");
+  await app.event("session_shutdown", { reason: "quit" });
+  const gh = piGh({ [PR]: "MERGED" });
+  const resumed = await host({ sid: app.sid, entries: entries(), before: (args: string[]) => args[0] === "close" ? siblingThrottle() : gh.before(args) });
+  await resumed.event("session_start", { reason: "resume" });
+  await eventually(async () => gh.asked.length, 1);
+  await Bun.sleep(300);
+  expect((await childOf(parent, title)).status).toBe("open");
+  const told = await resumed.call({ op: "append", items: ["Meanwhile"] });
+  expect(told.content[0].text).toContain(`Kata: PR ${PR} is merged; closing`);
+  expect(told.content[0].text).toContain("delayed by Kata's close limit");
+});
+
+test("the sweep's gh call runs outside the job queue: a todo call is answered while gh is still thinking", async () => {
+  const { app, parent, title, entries } = await parkedSession("Slow gh");
+  await app.event("session_shutdown", { reason: "quit" });
+  const gate = Promise.withResolvers<void>(), asked: string[] = [];
+  const resumed = await host({ sid: app.sid, entries: entries(), before: async (args: string[]) => { if (args[0] !== "pr") return undefined; asked.push(args[2]); await gate.promise; return { code: 0, stdout: '{"state":"MERGED"}', stderr: "", killed: false }; } });
+  await resumed.event("session_start", { reason: "resume" });
+  await eventually(async () => asked.length, 1);
+  expect(await finishes(resumed.call({ op: "view" }))).toBe(true);
+  expect((await childOf(parent, title)).status).toBe("open");
+  gate.resolve();
+  await eventually(async () => (await childOf(parent, title)).status, "closed");
 });

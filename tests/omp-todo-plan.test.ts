@@ -141,3 +141,13 @@ test("a result does not wait for the plan while Kata is down, and carries none",
   away = false;
   await app.event("session_shutdown");
 });
+
+test("a todo result with a Kata notice and the plan section puts the Kata lines first and the plan last", async () => {
+  const app = host(); await app.event("session_start"); await app.contractReady;
+  await app.init(["Plan one", "Plan two"]);
+  const dropped = textOf(await app.call({ op: "drop", task: "Plan two" }));
+  expect(dropped).toContain("Kata: closed");
+  expect(dropped).toContain(PLAN);
+  expect(dropped.indexOf("Kata: closed")).toBeLessThan(dropped.indexOf(PLAN));
+  await app.event("session_shutdown");
+});
