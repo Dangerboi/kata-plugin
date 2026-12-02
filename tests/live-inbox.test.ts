@@ -548,6 +548,12 @@ test("a live reply notice is delivered with its target, once, and its section ro
 	t.follow.stop();
 });
 
+test("a reply notice names the reply by the handle Kata gives its comment, where Kata lengthened it", async () => {
+	const comment = { uid: RE, handle: "c:" + RE.toLowerCase().slice(-8), issue_short_id: "cq8s", project_name: "demo", project_uid: "p1", reply: { handle: "xvfk:qnb1mp", issue_short_id: "xvfk", project_uid: "p1" } };
+	const target = await createReplyStore().load("proj#cq8s", RE, async () => JSON.stringify({ comments: [comment] }));
+	expect(target?.replyHandle).toBe(`cq8s:${RE.toLowerCase().slice(-8)}`);
+});
+
 test("a live reply notice whose lookup fails is still delivered, in order after the notice before it", async () => {
 	const gate = Promise.withResolvers<null>();
 	const t = follower({ replies: { get: () => undefined, load: () => gate.promise } });

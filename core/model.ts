@@ -233,11 +233,11 @@ export function citedClose(evidence?: readonly string[]): { flag: string; ref: s
 export const doneCloseArgs = (ref: string, revision: number, message: string, evidence: readonly string[], extra: { key?: string; comment?: string } = {}) =>
 	["close", ref, evidence.some(e => e.startsWith("no-change-audit:")) ? "--audit-no-change" : "--done", "--if-match", String(revision), ...(extra.key ? ["--idempotency-key", extra.key] : []), "--message", message, ...(extra.comment ? ["--comment", extra.comment] : []), ...evidenceArgs(evidence)];
 
-// A handle of a comment as Kata prints it: `c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`. The suffix is exactly six characters of Kata's
+// A handle of a comment as Kata prints it: `c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`. The suffix is six or more characters (Kata starts at 6 and lengthens a handle until it is unique in the project) of Kata's
 // id alphabet (Crockford base32, lowercase: no i, l, o or u; the tail of the comment's ULID) and an issue is four or more of them, so an evidence form
 // (`commit:abc1234`, `sha256:e3b0c44298fc1c`, `head:a1b2c3d`, `attachment:01hx7k9m2q`, `test:vitest`) and a status word are not read as one; the evidence kinds
 // that are themselves spelled in the alphabet are named. Neither end touches a word character, a path or URL separator, or a `#`.
-const HANDLE = /(?<![\w/.:#@-])(?:[\w.-]+#)?(?:c|(?!(?:test|docbank|sha256|head|attachment):)[0-9a-hjkmnp-tv-z]{4,}):[0-9a-hjkmnp-tv-z]{6}(?![\w-])/;
+const HANDLE = /(?<![\w/.:#@-])(?:[\w.-]+#)?(?:c|(?!(?:test|docbank|sha256|head|attachment):)[0-9a-hjkmnp-tv-z]{4,}):[0-9a-hjkmnp-tv-z]{6,}(?![\w-])/;
 export const namesHandle = (text: string | undefined) => !!text && HANDLE.test(text);
 // Told to a delegate whose task names a comment handle: answer it with a typed reply, which links the two and notifies its author.
 export const HANDLE_REPLY = "Your task names a comment. Answer it with a typed reply on your own issue (comment <your ref> --confirm|--refute <handle> --body-stdin, with at least 40 characters of evidence; --supersede <handle> replaces it) instead of a plain comment. A bare c:<suffix> reads only on its own issue: qualify it with that issue as <issue>:<suffix>.";
