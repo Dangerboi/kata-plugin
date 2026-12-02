@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { eventually, fakeAgentsview, later } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
 import { launchesPi } from "../plugins/pi/kata";
 import { piFixture } from "./pi-fixture";
 
 // Child sessions: binding to a plan task or ticket, naming, reports, hand-back, models, throttled closes and automatic parents.
-const { cwd, run, kata, show, issue, closesOf, sessionParents, deleteIssue, host, asChild, evidence, message, unique } = piFixture();
+const { cwd, home, run, kata, show, issue, closesOf, sessionParents, deleteIssue, host, asChild, evidence, message, unique } = piFixture();
 
 async function childOf(options: any = {}) {
   asChild();
@@ -656,4 +658,48 @@ test("a pi child with no delegate record yet is blocked from a Kata MCP create, 
   expect(out.reason).toContain("Kata child binding is unavailable");
   expect(input).toEqual({ title: "Too early", idempotency_key: "k1" });
   leaveChild();
+});
+
+test("a child's own plan under its assigned issue is labelled and phase-linked like the lead's, raises no look-alike line, and its shell create is left as written", async () => {
+  await kata(["create", "Tune the child cache", "--force-new", "--json"]);
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Implement child plan fixture", "Write child plan fixture tests"]);
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: "Write child plan fixture tests", systemPromptOptions: { sections: {} } });
+  const made = await child.call({ op: "init", list: [{ phase: "First", items: ["Child plan first"] }, { phase: "Second", items: ["Tune the child cache"] }] });
+  expect(made.isError, made.content[0].text).toBeUndefined();
+  const ref = delegateRecord(child).ref as string;
+  const kids = (await show(ref)).children as any[];
+  const first = kids.find(c => c.title === "Child plan first"), second = kids.find(c => c.title === "Tune the child cache");
+  for (const kid of [first, second]) expect((await show(kid.qualified_id)).labels.map((l: any) => l.label)).toContain("kata-plan");
+  expect(second.blocked_by.map((b: any) => b.qualified_id)).toEqual([first.qualified_id]);
+  const shown = (r: any) => r.content[0].text as string;
+  expect(shown(made) + shown(await child.call({ op: "view" })) + shown(await parent.call({ op: "view" }))).not.toContain("looks like open issue");
+  const command = { command: `kata create 'Tune the child cache' --parent ${ref}` };
+  await child.event("tool_call", { toolName: "bash", input: command });
+  expect(command.command).not.toContain("--force-new");
+  expect(command.command).not.toContain("--idempotency-key");
+  leaveChild();
+});
+
+test("a child's automatic parent is adopted when the default priority changed between the lead's create and the child's", async () => {
+  const config = path.join(home, "config.toml");
+  const sessionId = `priority-lead-${unique()}`;
+  process.env.KATA_PI_PARENT = JSON.stringify({ pid: process.pid + 1, sessionId, workspace: cwd, teammate: "lead" });
+  writeFileSync(config, "[create]\ndefault_priority = 2\n");
+  try {
+    let first = true;
+    const child = await host({ before: async (args: string[], opts: any) => {
+      if (args[0] !== "create" || !args.includes("pi-session") || !first) return;
+      first = false;
+      const made = await run(args, opts.cwd); expect(made.code).toBe(0);
+      writeFileSync(config, "[create]\ndefault_priority = 3\n");
+    } });
+    await child.event("session_start", { reason: "startup" });
+    await child.event("before_agent_start", { prompt: "An independent priority child task", systemPromptOptions: { sections: {} } });
+    expect(delegateRecord(child)).toBeDefined();
+    const parents = await sessionParents("pi", sessionId, true);
+    expect(parents).toHaveLength(1);
+    expect((await show(parents[0].qualified_id)).issue.priority).toBe(2);
+  } finally { writeFileSync(config, ""); leaveChild(); }
 });

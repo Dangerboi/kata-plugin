@@ -853,6 +853,42 @@ test("a plan task and an automatic parent take the configured default priority",
 	} finally { writeFileSync(config, ""); }
 });
 
+test("a look-alike line queued by one op of a multi-op todowrite reaches the final result once, with the Kata prefix", async () => {
+	const backlog = (await kata(["create", "Tune the opencode ranking", "--force-new", "--json"])).issue.short_id as string;
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Alpha ops item", "pending"], ["Beta ops item", "pending"]));
+	const result = await write(host, id, todos(["Alpha ops item", "in_progress"], ["Beta ops item", "pending"], ["Tune the opencode ranking", "pending"]));
+	expect(result.status, result.text).toBe("completed");
+	const found = result.text.split("\n").filter(line => line.includes("looks like open issue"));
+	expect(found).toHaveLength(1);
+	expect(found[0]).toStartWith("Kata: ");
+	expect(found[0]).toContain(`${PROJECT}#${backlog}`);
+	expect((await write(host, id, todos(["Alpha ops item", "in_progress"], ["Beta ops item", "pending"], ["Tune the opencode ranking", "pending"]))).text).not.toContain("looks like open issue");
+});
+
+test("an issue that carries a plan phase but no plan label, and an automatic parent, raise no look-alike line", async () => {
+	await kata(["create", "Reindex the opencode archive", "--force-new", "--meta", "todo.phase=Old", "--json"]);
+	await kata(["create", "Compact the opencode shelf", "--force-new", "--meta", "pi.auto_parent=true", "--json"]);
+	const { host, id } = await startLead();
+	const result = await write(host, id, todos(["Reindex the opencode archive", "pending"], ["Compact the opencode shelf", "pending"]));
+	expect(result.status, result.text).toBe("completed");
+	expect(result.text).not.toContain("looks like open issue");
+});
+
+test("a [create] section Kata rejects fails the first list with Kata's message and no local plan", async () => {
+	const config = path.join(kataHome, "config.toml");
+	for (const [text, message] of [["[create]\ndefault_priority = 9\n", /default_priority must be an integer between 0 and 4/], ["[create]\ndefault_priorty = 2\n", /unknown create key/]] as const) {
+		writeFileSync(config, text);
+		try {
+			const { host, id } = await startLead();
+			const result = await write(host, id, todos(["Rejected config item", "pending"]));
+			expect(result.status).toBe("error");
+			expect(result.text).toMatch(message);
+			expect(result.text).not.toContain("Session-local plan");
+		} finally { writeFileSync(config, ""); }
+	}
+});
+
 test("a restarted OpenCode closes the item parked on a merged PR with pr:<url>, and tells the lead; an open PR stays parked", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Review pending", "in_progress"]));

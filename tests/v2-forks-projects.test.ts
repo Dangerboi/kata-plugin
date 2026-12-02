@@ -340,3 +340,41 @@ test("omp reports an old Kata as an upgrade notice, never a local plan", async (
   expect(app.list()[0].tasks.map(t => t.content)).toEqual(["Must upgrade first"]);
   await app.event("session_shutdown");
 });
+
+test("kata next ranks a plan task by the user's default priority", () => withConfig("[create]\ndefault_priority = 0\n", async () => {
+  const title = `Ranking plan task ${unique()}`;
+  const app = host(); await app.event("session_start");
+  await app.init([title]);
+  // Plan tasks of the other tests here carry priority 2 or none: only the configured 0 puts this one first among the plan's own.
+  expect((await kata(["next", "--label", "kata-plan", "--json"])).issue.title).toBe(title);
+}));
+
+// Kata's refusal of a key whose issue is gone, as the plugin reads it: a deleted key, or a mismatch naming an issue `show` no longer finds.
+const keyRefused = (code: string, data: object) => ({ code: 5, stdout: "", stderr: `${JSON.stringify({ error: { kind: "conflict", code, message: `${code}: the key names an issue that was deleted`, exit_code: 5, data } })}\n` });
+
+for (const [name, refusal] of [
+  ["a deleted key", keyRefused("idempotency_deleted", { uid: "01ZZZZZZZZZZZZZZZZZZZZZZZZ" })],
+  ["a mismatch that names an issue Kata no longer shows", keyRefused("idempotency_mismatch", { uid: "01ZZZZZZZZZZZZZZZZZZZZZZZY", qualified_id: "v2test#zzzz" })],
+] as const) {
+  test(`a plan task whose key was refused as ${name} is not adopted: the create fails and shows Kata's message`, async () => {
+    const title = `Deleted adoption ${unique()}`;
+    const app = host({ before: (args: string[]) => args[0] === "create" && args.includes(title) ? refusal : undefined }); await app.event("session_start");
+    await app.call({ op: "init", items: [title] });
+    await eventually(async () => app.mirrorFailures().some(args => /deleted/.test(String(args[0]))), true);
+    expect((await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title === title)).toEqual([]);
+  });
+}
+
+test("two sessions creating the same plan task at once end with one issue, and the second adopts it", () => withDefaultPriority(async () => {
+  const sid = `v2-concurrent-${unique()}`;
+  const first = host({ sid }), second = host({ sid });
+  await first.event("session_start"); await second.event("session_start");
+  const title = `Concurrent task ${unique()}`;
+  const [a, b] = await Promise.all([first.call({ op: "init", items: [title] }), second.call({ op: "init", items: [title] })]);
+  expect(a.isError, a.content?.[0]?.text).toBeUndefined();
+  expect(b.isError, b.content?.[0]?.text).toBeUndefined();
+  await first.settled(); await second.settled();
+  const made = (await kata(["list", "--all", "--status", "all", "--json"])).issues.filter((i: any) => i.title === title);
+  expect(made).toHaveLength(1);
+  expect((await show(`v2test#${made[0].short_id}`)).issue.priority).toBe(2);
+}));

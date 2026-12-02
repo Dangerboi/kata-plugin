@@ -197,3 +197,30 @@ test("a bare actor in KATA_INBOX_USER is a person's inbox: the session reads non
   expect(slashed.calls.filter(a => a[0] === "inbox")).toEqual([]);
   expect(slashed.notices).toHaveLength(1);
 });
+
+test("a delegate's own plan under its assigned issue is labelled and phase-linked like the lead's, raises no look-alike line, and its shell create is left as written", async () => {
+  const backlog = (await kata(["create", "Tune the delegate cache", "--force-new", "--json"])).issue.short_id as string;
+  const lead = host(); await lead.event("session_start");
+  const parent = await lead.init(["Delegated own plan task"]);
+  const sessionFile = `${scratch}/delegate-own-plan.jsonl`, id = "delegate-own-plan";
+  lead.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, description: "Delegated own plan task" });
+  const assigned = await assignedChild(parent, id);
+  const ref = `v2test#${assigned.short_id}`;
+  const worker = host({ sessionFile, agent: { kind: "sub", id, parentId: lead.ctx.agent.id } });
+  await worker.event("session_start");
+  const made = await worker.call({ op: "init", list: [{ phase: "First", items: ["Own plan first"] }, { phase: "Second", items: ["Tune the delegate cache"] }] });
+  expect(made.isError, made.content[0].text).toBeUndefined();
+  await eventually(async () => (await show(ref)).children?.length, 2);
+  const kids = (await show(ref)).children as any[];
+  const first = kids.find(c => c.title === "Own plan first"), second = kids.find(c => c.title === "Tune the delegate cache");
+  expect((await show(`v2test#${first.short_id}`)).labels.map((l: any) => l.label)).toContain("kata-plan");
+  expect((await show(`v2test#${second.short_id}`)).labels.map((l: any) => l.label)).toContain("kata-plan");
+  expect(second.blocked_by.map((b: any) => b.qualified_id)).toEqual([`v2test#${first.short_id}`]);
+  const seen = (r: any) => r.content.map((c: any) => c.text).join("\n");
+  const lead2 = await lead.call({ op: "view" });
+  expect(seen(made) + seen(lead2) + seen(await worker.call({ op: "view" }))).not.toContain("looks like open issue");
+  const shell = (await worker.event("tool_call", { toolName: "bash", input: { command: `kata create 'Tune the delegate cache' --parent ${ref}` } })).input.command as string;
+  expect(shell).not.toContain("--force-new");
+  expect(shell).not.toContain("--idempotency-key");
+  expect(backlog).toBeTruthy();
+});

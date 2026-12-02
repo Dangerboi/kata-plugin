@@ -153,3 +153,61 @@ test("pi: a plan task and an automatic parent take the configured default priori
     expect((await show(parent)).children[0].priority).toBe(2);
   } finally { writeFileSync(config, ""); }
 });
+
+// An init whose second create fails after the first made its task: the look-alike line of the first stays queued for the lead's next result.
+async function queuedByFailedInit(title: string, failing: { on: boolean }) {
+  const backlog = await seed(title);
+  const app = await start({ before: (args: string[]) => { if (failing.on && args[0] === "create" && args.includes("Second item of the failed call")) throw new Error("kata is down"); } });
+  const failed = await app.call({ op: "init", items: [title, "Second item of the failed call"] });
+  expect(failed.isError).toBe(true);
+  expect(lines(failed)).toEqual([]);
+  return { app, backlog };
+}
+
+test("pi: a line queued before a call failed is not shown by a view, is shown once by the next result that does something, and is not queued again by a replay", async () => {
+  const failing = { on: true };
+  const { app, backlog } = await queuedByFailedInit("Rebuild the pi search index", failing);
+  expect(lines(await app.call({ op: "view" }))).toEqual([]);
+  failing.on = false;
+  const retried = await app.call({ op: "init", items: ["Rebuild the pi search index", "Second item of the failed call"] });
+  expect(retried.isError, text(retried)).toBeUndefined();
+  expect(lines(retried)).toHaveLength(1);
+  expect(lines(retried)[0]).toContain(`pitest#${backlog}`);
+  expect(lines(await app.call({ op: "append", items: ["A later pi step"] }))).toEqual([]);
+});
+
+test("pi: a line queued before a reload is shown once by the reloaded session", async () => {
+  const failing = { on: true };
+  const { app, backlog } = await queuedByFailedInit("Vacuum the pi event store", failing);
+  await app.event("session_shutdown", { reason: "reload" });
+  failing.on = false;
+  const again = await host({ sid: app.sid, entries: structuredClone(app.entries) });
+  await again.event("session_start", { reason: "reload" });
+  const result = await again.call({ op: "append", items: ["Step after the reload"] });
+  expect(lines(result)).toHaveLength(1);
+  expect(lines(result)[0]).toContain(`pitest#${backlog}`);
+  expect(lines(await again.call({ op: "append", items: ["Another step after the reload"] }))).toEqual([]);
+});
+
+test("pi: an issue that carries a plan phase but no plan label, and an automatic parent, raise no line", async () => {
+  await seed("Reindex the pi archive", "--meta", "todo.phase=Old");
+  await seed("Compact the pi shelf", "--meta", "pi.auto_parent=true");
+  const app = await start();
+  const result = await app.call({ op: "init", items: ["Reindex the pi archive", "Compact the pi shelf"] });
+  expect(result.isError, text(result)).toBeUndefined();
+  expect(lines(result)).toEqual([]);
+});
+
+test("pi: a [create] section Kata rejects fails the first init with Kata's message and no local plan", async () => {
+  const config = path.join(home, "config.toml");
+  for (const [body, message] of [["[create]\ndefault_priority = 9\n", /default_priority must be an integer between 0 and 4/], ["[create]\ndefault_priorty = 2\n", /unknown create key/]] as const) {
+    writeFileSync(config, body);
+    try {
+      const app = await start();
+      const result = await app.call({ op: "init", items: ["Rejected pi config"] });
+      expect(result.isError).toBe(true);
+      expect(text(result)).toMatch(message);
+      expect(text(result)).not.toContain("Session-local plan");
+    } finally { writeFileSync(config, ""); }
+  }
+});
