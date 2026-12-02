@@ -1,8 +1,15 @@
 # Use with Kata agent hooks
 
-Kata's native hooks (Claude Code uses them directly: `kata agent-hook install claude --attention`, also with the Claude Code plugin) provide contract/inbox context and optional session attention. This repository adds delegated issue tracking or todo plans. Versions: see [compatibility](install.md#compatibility).
+Kata's hooks add the contract, the inbox and session attention. This plugin adds the plan and delegate tracking (versions: see [compatibility](install.md#compatibility)). Which hosts need the hook:
 
-`kata agent setup` installs hooks and ends with a readiness report; it installs hooks and ends with a readiness report; `kata doctor` checks them too. It supports only `claude` and `codex`: for any other name, such as `opencode` or `pi`, it installs nothing, reports the hooks as unknown and exits 1. Use `kata agent-hook install` for those hosts. `kata agent setup --check` reports readiness without installing.
+| Host | Hook | Command |
+| --- | --- | --- |
+| pi | Install it; the plugin supplies the contract and inbox when the hook does not cover the folder | `kata agent-hook install pi --attention` |
+| oh-my-pi | Nothing to install; the plugin writes attention itself | |
+| OpenCode | Install it | `kata agent-hook install opencode` |
+| Claude Code | Install it, also with the Claude Code plugin | `kata agent-hook install claude --attention` |
+
+`kata agent setup` installs hooks and ends with a readiness report; `kata doctor` checks them too. It supports only `claude` and `codex`: for any other name, such as `opencode` or `pi`, it installs nothing, reports the hooks as unknown and exits 1. Use `kata agent-hook install` for those hosts. `kata agent setup --check` reports readiness without installing.
 
 ## Pi
 

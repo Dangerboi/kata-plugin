@@ -1,6 +1,6 @@
 # kata-pi
 
-[Kata](https://github.com/kenn-io/kata) work tracking for [pi](https://pi.dev). Pi's todo plans, and the child pi processes that work their items or name a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic session parents close after their children finish.
+[Kata](https://github.com/kenn-io/kata) work tracking for [pi](https://pi.dev). Pi's todo plans, and the child pi processes that work their items or name a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
 
 ```sh
 pi install npm:@dangerboi/kata-pi
