@@ -1,7 +1,7 @@
 // Generated from core/kata-core.ts; edit there.
 import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent, type ParentSources, type SavedParent } from "./plan-parent";
 import { createVerdicts } from "./verdicts";
-import { countInbox, createInboxFollower, createReplyStore, escapeMarkup, inboxRequests, knownAllHead, knownProjectHead, replyLookups, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
+import { countInbox, createInboxFollower, createReplyStore, escapeMarkup, inboxRequests, knownProjectHead, projectHead, replyLookups, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
 import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, resemblanceOpen, type DelegateAssignment, type DelegateEvent, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
 import { createLeadNotices, type LeadNotices, type SavedLeadNotices } from "./lead-notices";
 import { createSeen, passingRuns, type Seen } from "./seen";
@@ -3506,7 +3506,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		intervalMs: inboxIntervalMs,
 		session: () => currentId,
 		// `--all` and `--workspace` exclude each other: the verdict reads name no workspace.
-		head: () => knownAllHead(args => kata.run(NO_JOB, args, path.resolve(currentCtx?.cwd ?? platform.cwd()), { workspace: false }), platform.env.get("KATA_HOME")),
+		// Paged from 0 each time, not remembered: a head kept for the process would start a different Kata store past its events.
+		head: () => projectHead(args => kata.run(NO_JOB, [...args, "--all"], path.resolve(currentCtx?.cwd ?? platform.cwd()), { workspace: false })),
 		cursor: { get: () => state.verdictCursor, set: id => { state.verdictCursor = id; } },
 		events: (after, limit) => kata.run(NO_JOB, ["events", "--all", "--json", "--after", String(after), "--limit", String(limit)], path.resolve(currentCtx?.cwd ?? platform.cwd()), { workspace: false }),
 		show: ref => kata.run(NO_JOB, ["show", ref, "--json"], path.resolve(currentCtx?.cwd ?? platform.cwd())),
