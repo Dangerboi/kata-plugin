@@ -112,6 +112,13 @@ export function createLead(deps: LeadDeps): Lead {
 
 	const records = new Map<string, DelegateRecord>();
 	const delegates = recordStore(() => records, ctx => records.get(sessionIdOf(ctx) ?? ""));
+	const labelSession = (sessionId: string | undefined, ref: string, cwd = directory) => {
+		if (!sessionId || !shouldLabel(name => process.env[name])) return;
+		const key = `${sessionId}\u0000${ref}`;
+		if (labeled.has(key)) return;
+		labeled.add(key);
+		spawnDetached("agentsview", labelArgs(archiveIdFor(NAMESPACE, sessionId), `kata=${ref}`), { cwd: cwd || process.cwd() });
+	};
 
 	const contextOf = (sessionID: string): HostContext =>
 		hostContext({ cwd: directory, id: sessionID, entries: () => log.entries, delegate: sessionID === id ? undefined : sessionID });
@@ -131,14 +138,7 @@ export function createLead(deps: LeadDeps): Lead {
 		exec: (file, args, { ctx, ...options }) => deps.exec(sessionIdOf(ctx) ?? id, file, args, options),
 		appendEntry,
 		delegateStore: delegates,
-		labelSession: (ctx, ref) => {
-			const sessionId = sessionIdOf(ctx);
-			if (!sessionId || !shouldLabel(name => process.env[name])) return;
-			const key = `${sessionId}\u0000${ref}`;
-			if (labeled.has(key)) return;
-			labeled.add(key);
-			spawnDetached("agentsview", labelArgs(archiveIdFor(NAMESPACE, sessionId), `kata=${ref}`), { cwd: ctx?.cwd || directory || process.cwd() });
-		},
+		labelSession: (ctx, ref) => labelSession(sessionIdOf(ctx), ref, ctx?.cwd || directory || process.cwd()),
 	}, {
 		namespace: NAMESPACE,
 		executable: deps.settings.executable,
@@ -148,6 +148,7 @@ export function createLead(deps: LeadDeps): Lead {
 		autoStart: false,
 		closeParent: "shutdown",
 		wording: WORDING,
+		delegateHost: { labelSession: (sessionId, ref) => labelSession(sessionId, ref) },
 	});
 	const ctx = contextOf(id);
 	const planner = plannerOf(core, id);

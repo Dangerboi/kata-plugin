@@ -609,6 +609,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		if (!Number.isInteger(issue.revision) || issue.revision < 0) throw new Error(`Kata issue ${ref} has no valid metadata revision; no work metadata was written.`);
 		if (mayClaim === true) issue = await keepClaim(job, ref, cwd, issue, claimedNow);
+		host.labelSession?.(job.ctx ?? currentCtx, ref);
 		return issue;
 	}
 

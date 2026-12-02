@@ -38,6 +38,8 @@ export async function readEnv($: EngineInterface): Promise<Map<string, string>> 
 	note("KATA_CLAUDE_EXECUTABLE", await $.env.get("KATA_CLAUDE_EXECUTABLE"));
 	note("KATA_CLAUDE_DEBUG", await $.env.get("KATA_CLAUDE_DEBUG"));
 	note("KATA_CLAUDE_LIVE_INBOX", await $.env.get("KATA_CLAUDE_LIVE_INBOX"));
+	note("KATA_AGENTSVIEW_LABELS", await $.env.get("KATA_AGENTSVIEW_LABELS"));
+	note("KATA_AGENTSVIEW", await $.env.get("KATA_AGENTSVIEW"));
 	return found;
 }
 
