@@ -25,21 +25,16 @@ const PLUGIN_VERSION = "1.5.1";
 
 const RESUBSCRIBE_MS = 1000;
 
-type Part = { type?: string; name?: string; state?: { status?: string } };
-type Message = { type?: string; content?: Part[] };
+// The `context` hook's messages are the request window OpenCode sends the model (`@opencode/ai` messages): history from the last
+// completed compaction on, which comes as a user checkpoint message, with each tool call's result in a `role: "tool"` message.
+type Part = { type?: string; name?: string; result?: { type?: string } };
+type Message = { role?: string; content?: string | Part[] };
 
-// Whether the model's context already holds a plan: a completed `todowrite` result after the last compaction (a failed call shows no plan).
-// A compaction replaces what came before it, so the history it summarized no longer counts.
+// Whether the model's context already holds a plan: a `todowrite` result in the request window (a failed call shows no plan).
+// What a compaction summarized is no longer in the window, so it does not count.
 function holdsPlan(messages: readonly Message[] | undefined, tool: string): boolean {
-	const list = messages ?? [];
-	let from = list.length;
-	while (from > 0 && list[from - 1]?.type !== "compaction") from--;
-	for (let i = from; i < list.length; i++) {
-		const message = list[i];
-		if (message?.type === "assistant" && Array.isArray(message.content)
-			&& message.content.some((part: Part) => part?.type === "tool" && part.name === tool && part.state?.status === "completed")) return true;
-	}
-	return false;
+	return (messages ?? []).some(message => message?.role === "tool" && Array.isArray(message.content)
+		&& message.content.some(part => part?.type === "tool-result" && part.name === tool && part.result?.type !== "error"));
 }
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {

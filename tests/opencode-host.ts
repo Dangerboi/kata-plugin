@@ -102,6 +102,26 @@ export function userMessage(text: string) {
 	return { type: "user", text };
 }
 
+/**
+ * The `context` hook's `messages`: the request window OpenCode builds from the stored messages (core `session/history.ts`, then
+ * `toLLMMessages`). History starts at the last completed compaction, which becomes a user checkpoint; an assistant's tool part
+ * becomes a `tool-call` part, and a finished one also a `role: "tool"` message with its `tool-result`.
+ */
+function requestWindow(messages: any[]): any[] {
+	const start = messages.findLastIndex(m => m?.type === "compaction" && m.status === "completed");
+	return messages.slice(Math.max(start, 0)).flatMap((m: any) => {
+		if (m?.type === "compaction") return m.status === "completed" ? [{ id: m.id, role: "user", content: [{ type: "text", text: `<conversation-checkpoint>\n<summary>\n${m.summary ?? ""}\n</summary>\n</conversation-checkpoint>` }] }] : [];
+		if (m?.type !== "assistant") return typeof m?.text === "string" ? [{ id: m.id, role: "user", content: [{ type: "text", text: m.text }] }] : [];
+		const parts: any[] = Array.isArray(m.content) ? m.content : [];
+		const results = parts.filter(p => p?.type === "tool" && (p.state?.status === "completed" || p.state?.status === "error")).map(p => ({
+			type: "tool-result", id: p.id, name: p.name,
+			result: p.state.status === "error" ? { type: "error", value: p.state.error } : { type: "text", value: (p.state.content ?? []).map((c: any) => c?.text ?? "").join("\n") },
+		}));
+		const content = parts.map(p => p?.type === "tool" ? { type: "tool-call", id: p.id, name: p.name, input: p.state?.input ?? {} } : p);
+		return [{ id: m.id, role: "assistant", content }, ...results.length ? [{ role: "tool", content: results }] : []];
+	});
+}
+
 /** Loads the plugin against a fresh fake host and runs its `setup`. */
 export async function openCodeHost(options: OpenCodeHostOptions): Promise<OpenCodeInstance> {
 	return start(options, { sessions: new Map(), kv: new Map(), counter: { next: 1 } });
@@ -379,7 +399,7 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 				tools: {},
 				options: {},
 				system: [],
-				messages: clone(session.messages),
+				messages: requestWindow(clone(session.messages)),
 			};
 			await trigger(hooks.context, event);
 			// system parts are { type: "text", text }; bare strings are tolerated.
