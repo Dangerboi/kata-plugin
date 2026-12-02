@@ -94,14 +94,14 @@ async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext) {
 // A call that finds another session id (/clear, /resume, /branch, which fire no `session.start`) switches the core to it, as
 // omp's session switch does. Calls queue, so parallel hooks bind once. The hint comes from Claude Code's classic `SessionStart`:
 // `fork` is the new session id of a /branch (that hook still reports the source's id, so the hint waits for the hook that shows
-// the new id and binds it as a fork of the source); `clear` drops a hint nobody used.
-export function enter($: EngineInterface, hint: { fork?: string; clear?: boolean } = {}): Promise<Entered> {
+// the new id and binds it as a fork of the source); any other id drops the hint.
+export function enter($: EngineInterface, hint: { fork?: string } = {}): Promise<Entered> {
 	const run = chain.then(() => attach($, hint));
 	chain = run.catch(() => undefined);
 	return run;
 }
 
-async function attach($: EngineInterface, hint: { fork?: string; clear?: boolean }): Promise<Entered> {
+async function attach($: EngineInterface, hint: { fork?: string }): Promise<Entered> {
 	const id = await $.session.id();
 	const folder = await $.session.cwd();
 	const rt = (current ??= await create($));
@@ -111,7 +111,6 @@ async function attach($: EngineInterface, hint: { fork?: string; clear?: boolean
 	// The classic hook of a /branch reports the source's id, whatever the plugin held: that id is bound as itself, and the
 	// fork's own id (the hook input's `session_id`) is awaited. A fork id equal to the reported one (`--fork-session`) is no hint.
 	const pending = hint.fork && hint.fork !== id ? { source: id, fork: hint.fork } : undefined;
-	if (hint.clear) rt.forking = undefined;
 	if (before?.id === id) {
 		if (hint.fork) rt.forking = pending;
 		const ctx = (rt.latest = contextOf($, rt, before));

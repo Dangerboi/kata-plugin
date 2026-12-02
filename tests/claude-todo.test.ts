@@ -429,8 +429,8 @@ test("with no Kata the plan stays session-local and the call is not an error", a
 });
 
 // Claude Code 2.1.334 runs a switch in this order. /branch and /resume: SessionEnd, the classic SessionStart (which still sees
-// the old id; a /branch's input names the new id in `session_id`), then the switch. /clear: the new id first, then SessionEnd
-// and the classic SessionStart.
+// the old id; a /branch's input names the new id in `session_id`), then the switch. /clear: SessionEnd, then the new id, then
+// the classic SessionStart.
 const branch = async (h: ClaudeHost) => {
 	const fork = crypto.randomUUID();
 	await h.end("resume");
@@ -516,11 +516,14 @@ test("a /branch after a /resume of a session with a plan gives the fork that ses
 });
 
 test("two /branches in a row each start from the session they were made in", async () => {
-	const running = host({ version: FORKS });
+	const store = new Map<string, unknown>();
+	const running = host({ store, version: FORKS });
 	await running.start();
 	await running.todo({ op: "init", items: ["Shared twice"] });
-	await running.fire("classic.SessionStart", { source: "fork", session_id: crypto.randomUUID() });
 	await branch(running);
+	const f1 = running.state.session;
+	await branch(running);
+	expect(entriesOf(store, f1).length).toBeGreaterThan(0);
 	expect(await viewOf(running)).toContain("Shared twice");
 });
 
