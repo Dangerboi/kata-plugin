@@ -302,8 +302,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			forLead(lead.id);
 			bus.releaseOthers(lead.id);
 			const index = event.index ?? 0;
+			// The task id is an internal coordinator key. AgentsView indexes the child by
+			// the session id in its transcript header; use it when the file is ready and
+			// retain the task id only for hosts that have not written a header yet.
+			const archiveSessionId = event.sessionFile ? childSession(event.sessionFile)?.id : undefined;
 			void lead.delegates.start({
-				id: event.id, sessionId: event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : `${lead.id}:${event.id}`, archiveSessionId: event.id, leadSessionId: lead.id,
+				id: event.id, sessionId: event.sessionFile ? sessionKey(event.sessionFile, ctx.cwd) : `${lead.id}:${event.id}`, archiveSessionId: archiveSessionId ?? event.id, leadSessionId: lead.id,
 				text: spawnText({ prompt: taskCalls.get(event.parentToolCallId)?.texts[index], description: event.description }), context: taskCalls.get(event.parentToolCallId)?.context,
 				agent: typeof event.agent === "string" && event.agent ? event.agent : undefined, parentAgentId: ctx.agent?.id, call: event.parentToolCallId, index,
 			}, NO_JOB);
