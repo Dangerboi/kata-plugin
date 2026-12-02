@@ -446,6 +446,17 @@ test("a subagent whose own plan is done is told its issue stays open and that it
 	expect((await h.todo({ op: "view" }, "agent-own")).result).not.toContain("stays open");
 });
 
+test("a subagent whose lead said to leave the issue open is not told to close it when its plan is done", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module. Leave the Kata issue open; the lead closes it.", description: "Parser" }, "agent-leave-open");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.todo({ op: "init", ref, items: ["Write the parser"] }, "agent-leave-open");
+	const done = await h.todo({ op: "done", task: "Write the parser", message: MESSAGE, evidence: EVIDENCE }, "agent-leave-open");
+	expect(done.isError, done.result).toBeUndefined();
+	expect(done.result).not.toContain("stays open");
+	expect(done.result).not.toContain("close it yourself");
+});
+
 test("a subagent's own plan under its issue is labelled and phase-linked like the lead's and raises no look-alike line, for it or the lead", async () => {
 	await text(["create", "Tune the claude subagent cache", "--force-new", "--json"]);
 	const h = await started();
