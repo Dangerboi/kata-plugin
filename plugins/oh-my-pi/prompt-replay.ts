@@ -8,6 +8,8 @@ type Details = { inbox: string; plan: string };
 export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 	// The inbox a delegate's tool result last showed, and where the branch stood then.
 	const toolShown = new Map<string | undefined, { inbox: string; at: number }>();
+	// The plan a lead's todo result carried, and the branch entry it was shown at: a /tree that leaves that leaf drops it.
+	const planShown = new Map<string | undefined, { plan: string; at: number; leaf: unknown }>();
 
 	// Only committed messages count: omp can retry or discard a hook result. Compaction and /clear can change context, so
 	// replay after crossing either boundary. /tree changes the branch inspected here. A tool result may have shown the inbox after the last snapshot.
@@ -23,6 +25,8 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 		}
 		const shown = toolShown.get(ctx.agent?.id);
 		if (shown && !crossed && shown.at > at) previous = { ...previous, inbox: shown.inbox };
+		const carried = planShown.get(ctx.agent?.id);
+		if (carried && !crossed && carried.at > at && branch[carried.at - 1] === carried.leaf) previous = { ...previous, plan: carried.plan };
 		return { previous, crossed };
 	}
 
@@ -31,7 +35,12 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 		shown(ctx: any, inbox: string | undefined) {
 			toolShown.set(ctx.agent?.id, { inbox: inbox ?? "", at: ctx.sessionManager?.getBranch?.()?.length ?? 0 });
 		},
-		forget(ctx: any) { toolShown.delete(ctx.agent?.id); },
+		/** A lead's todo result carried `plan`, so the next prompt need not send it again unless it changes. */
+		planShown(ctx: any, plan: string) {
+			const branch = ctx.sessionManager?.getBranch?.() ?? [];
+			planShown.set(ctx.agent?.id, { plan, at: branch.length, leaf: branch[branch.length - 1] });
+		},
+		forget(ctx: any) { toolShown.delete(ctx.agent?.id); planShown.delete(ctx.agent?.id); },
 		/** The prompt update for a turn: new system-prompt sections and the hidden message, or nothing when the model already holds them. */
 		build(event: any, ctx: any, sections: PromptSections, useTodo: boolean) {
 			const ours = new RegExp(`^<(${Object.values(PROMPT_TAGS).join("|")})>`);

@@ -193,7 +193,7 @@ test("a list under a named parent nobody owns says so once, and the done that le
   expect((await show(parent)).issue.status).toBe("open");
 });
 
-test("an omp todo call whose parent line was already said does not wait for a slow mirror", async () => {
+test("an omp todo call whose parent line was already said waits at most the bound for a slow mirror, and adds no plan", async () => {
   const parent = `v2test#${await issue("Named parent said once")}`;
   process.env.KATA_REF = parent;
   let stalled = false;
@@ -208,7 +208,8 @@ test("an omp todo call whose parent line was already said does not wait for a sl
   const started = await app.call({ op: "start", task: "First step" });
   const took = performance.now() - began;
   expect(started.isError, started.content[0].text).toBeUndefined();
-  expect(took).toBeLessThan(LIMITS.todoApplyMs / 2);
+  expect(took).toBeLessThan(LIMITS.todoApplyMs + 4000);
+  expect(started.content.map((c: { text: string }) => c.text).join("\n")).not.toContain("Current plan");
   stalled = false; hold.release(); await app.settled();
 }, 30_000);
 

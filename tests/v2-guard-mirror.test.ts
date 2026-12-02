@@ -738,6 +738,8 @@ test("on an omp older than 19.3.0 the plugin says once per session that it canno
 });
 
 const textOf = (result: { content: { text: string }[] }) => result.content.map(c => c.text).join("\n");
+// The Kata lines of a result: the plan section it carries names every task's ref.
+const kataLines = (text: string) => text.split("\n").filter(line => line.startsWith("Kata:")).join("\n");
 
 test("a drop and an rm of plan tasks end the result with a line naming each closed issue and its reopen command", async () => {
   const app = host(); await app.event("session_start");
@@ -745,10 +747,10 @@ test("a drop and an rm of plan tasks end the result with a line naming each clos
   const docs = await childRef(parent, "Write docs"), tests = await childRef(parent, "Write tests");
   const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
   expect(dropped).toContain(`Kata: closed ${docs} ("Write docs") as wontfix (reopen with kata reopen ${docs}).`);
-  expect(dropped).not.toContain(tests);
+  expect(kataLines(dropped)).not.toContain(tests);
   const removed = textOf(await app.call({ op: "rm", task: "Write tests" }));
   expect(removed).toContain(`Kata: closed ${tests} ("Write tests") as wontfix (reopen with kata reopen ${tests}).`);
-  expect(removed).not.toContain(docs);
+  expect(kataLines(removed)).not.toContain(docs);
   expect(await issueOf(docs)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
   expect(await issueOf(tests)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
   expect(textOf(await app.call({ op: "view" }))).not.toContain("Kata:");
