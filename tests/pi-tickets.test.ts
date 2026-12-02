@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { isRead } from "../core/kata-cli";
-import { attachmentIdOf, docbankLink } from "./kata-fixture";
+import { attachmentIdOf, docbankLink, eventually } from "./kata-fixture";
 import { revisionConflict } from "./kata-errors";
 import { piFixture } from "./pi-fixture";
 
@@ -309,4 +309,44 @@ test("a ticket close that fails after the link errors naming the attachment, and
   expect(second.isError, second.content[0].text).toBeUndefined();
   expect(link.links).toHaveLength(1);
   expect((await show(ticket)).issue.status).toBe("closed");
+});
+
+// A ticket item parked on a PR: the ticket carries the PR, the item keeps its own, and a resumed session's sweep closes the item once gh says the PR merged.
+const PR = "https://github.com/o/r/pull/9";
+const ghMerged = (asked: string[] = []) => (args: string[]) => args[0] === "pr" ? (asked.push(args[2]), { code: 0, stdout: JSON.stringify({ state: "MERGED" }), stderr: "", killed: false }) : undefined;
+
+test("a ticket item blocked with pr: parks the ticket's wait on the PR, and the sweep closes the item and the ticket it was the last item of", async () => {
+  const app = await start();
+  const t = await issue("Ticket parked on a PR");
+  await app.call({ op: "init", items: [`pitest#${t}: ship it`] });
+  const blocked = await app.call({ op: "block", task: `pitest#${t}: ship it`, reason: "review", evidence: [`pr:${PR}`] });
+  expect(blocked.isError, blocked.content?.[0]?.text).toBeUndefined();
+  expect((await show(t)).issue.metadata).toMatchObject({ "work.pr_url": PR, "work.attention": "needs-human", "todo.status": "blocked" });
+  await app.event("session_shutdown", { reason: "quit" });
+  const asked: string[] = [];
+  const resumed = await start({ sid: app.sid, entries: copy(app.entries), before: ghMerged(asked) });
+  await resumed.call({ op: "view" });
+  await eventually(async () => (await show(t)).issue.status, "closed");
+  expect(asked).toEqual([PR]);
+  expect((await closesOf(t))[0].payload.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ type: "pr", url: PR })]));
+  expect((await show(t)).issue.metadata["work.attention"]).toBe("ok");
+});
+
+test("another item of the ticket starting clears the parked item's mark, keeps work.pr_url, and the sweep still finds the item by its saved PR", async () => {
+  const app = await start();
+  const t = await issue("Ticket with two items");
+  await app.call({ op: "init", items: [`pitest#${t}: first`, `pitest#${t}: second`] });
+  await app.call({ op: "block", task: `pitest#${t}: first`, reason: "review", evidence: [`pr:${PR}`] });
+  const started = await app.call({ op: "start", task: `pitest#${t}: second` });
+  expect(started.isError, started.content?.[0]?.text).toBeUndefined();
+  const meta = (await show(t)).issue.metadata;
+  expect(meta["work.pr_url"]).toBe(PR);
+  expect(meta["work.attention"]).toBe("ok");
+  await app.event("session_shutdown", { reason: "quit" });
+  const asked: string[] = [];
+  const resumed = await start({ sid: app.sid, entries: copy(app.entries), before: ghMerged(asked) });
+  await resumed.call({ op: "view" });
+  await eventually(async () => (await commentsOf(t)).some(c => c.includes('Todo item done: "pitest#' + t + ': first"')), true);
+  expect(asked).toEqual([PR]);
+  expect((await show(t)).issue.status).toBe("open");
 });

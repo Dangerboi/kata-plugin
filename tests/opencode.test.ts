@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { attachmentIdOf, EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, until } from "./kata-fixture";
 import { currentList, openCodeKata, PROJECT, qref, SAVED, statusOf, todos, write } from "./opencode-fixture";
-import { PR_URL } from "./open-pr";
+import { PR_BLOCK } from "./open-pr";
 import { type OpenCodeInstance } from "./opencode-host";
 import opencode from "../plugins/opencode/kata";
 
@@ -611,12 +612,12 @@ test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close as '
 	expect(close.payload.transcript).toBeUndefined();
 });
 
-test("OpenCode's todowrite description carries the merged-only rule and holds an open PR; its evidence field says to record it in work.pr_url", async () => {
+test("OpenCode's todowrite description carries the merged-only rule and holds an open PR; its evidence field says to cite the PR in the blocker's evidence", async () => {
 	const host = await startHost();
 	const tool = host.tool("todowrite");
 	expect(tool.description).toContain("pr:<url> (a merged PR only)");
 	expect(tool.description).toContain("an open PR, or a wait on the user, an agent or a service: keep the item in_progress and set `blocker`");
-	expect(tool.input.properties.todos.items.properties.evidence.description).toContain(PR_URL);
+	expect(tool.input.properties.todos.items.properties.evidence.description).toContain(PR_BLOCK);
 });
 
 test("OpenCode's todowrite description stays short, leaves manual create/claim/close to the tool and the rest of Kata to the contract", async () => {
@@ -796,4 +797,58 @@ test("a completed item citing docbank:<path> links the file to its issue and clo
 	expect(closes.find(e => e.issue_uid === report.uid).payload.evidence.map((e: any) => e.type).sort()).toEqual(["attachment", "test"]);
 	expect(closes.find(e => e.issue_uid === report.uid).payload.evidence.some((e: any) => e.attachment_id === attachment)).toBe(true);
 	expect(closes.find(e => e.issue_uid === plain.uid).payload.evidence).toEqual([{ type: "test", command: "bun test fixture" }]);
+});
+
+// A blocker with pr: evidence parks the item on the PR; a restarted OpenCode closes it once gh says the PR merged. A fake gh stands first on PATH: it logs its arguments and prints the state named by KATA_FAKE_GH_STATE.
+const PR = "https://github.com/o/r/pull/9";
+function fakeGh(state: string) {
+	const dir = mkdtempSync(path.join(tmpdir(), "fake-gh-")), log = path.join(dir, "calls.log");
+	writeFileSync(path.join(dir, "gh"), `#!/bin/sh\necho "$@" >> "${log}"\nprintf '{"state":"%s"}\\n' "${state}"\n`);
+	chmodSync(path.join(dir, "gh"), 0o755);
+	const before = process.env.PATH;
+	process.env.PATH = `${dir}${path.delimiter}${before}`;
+	return { calls: () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []), restore: () => { process.env.PATH = before; } };
+}
+
+test("a blocker with evidence pr:<url> parks the item on the PR; a blocker alone is the stuck block it was; evidence without a blocker is ignored", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Parked item", "in_progress"], ["Plain item", "in_progress"], ["Evidence only", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	const result = await write(host, id, todos({ content: "Parked item", status: "in_progress", blocker: "review", evidence: [`pr:${PR}`] }, { content: "Plain item", status: "in_progress", blocker: "waiting" }, { content: "Evidence only", status: "in_progress", evidence: [`pr:${PR}`] }));
+	expect(result.status, result.text).toBe("completed");
+	const [parked, plain, only] = await childrenOf(ref);
+	expect(parked.metadata).toMatchObject({ "work.pr_url": PR, "work.attention": "needs-human", "work.attention_msg": `Waiting on review of ${PR}: review`, "todo.status": "blocked" });
+	expect(plain.metadata).toMatchObject({ "work.attention": "stuck", "todo.status": "blocked" });
+	expect(plain.metadata["work.pr_url"]).toBeUndefined();
+	expect(statusOf(only)).toBe("in_progress");
+	const resent = await write(host, id, todos({ content: "Parked item", status: "in_progress", blocker: `Waiting on review of ${PR}: review`, evidence: [`pr:${PR}`] }, { content: "Plain item", status: "in_progress", blocker: "waiting" }, ["Evidence only", "in_progress"]));
+	expect(resent.status, resent.text).toBe("completed");
+	expect((await childrenOf(ref))[0].revision).toBe(parked.revision);
+});
+
+test("a restarted OpenCode closes the item parked on a merged PR with pr:<url>, and tells the lead; an open PR stays parked", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Review pending", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	await write(host, id, todos({ content: "Review pending", status: "in_progress", blocker: "review", evidence: [`pr:${PR}`] }));
+	const gh = fakeGh("OPEN");
+	try {
+		const restarted = await restart(host);
+		await write(restarted, id, todos({ content: "Review pending", status: "in_progress", blocker: `Waiting on review of ${PR}: review` }));
+		await eventually(async () => gh.calls().length, 1);
+		expect(gh.calls()[0]).toBe(`pr view ${PR} --json state`);
+		expect(statusOf((await childrenOf(ref))[0])).toBe("blocked");
+	} finally { gh.restore(); }
+	const merged = fakeGh("MERGED");
+	try {
+		const again = await restart(host);
+		await write(again, id, todos({ content: "Review pending", status: "in_progress", blocker: `Waiting on review of ${PR}: review` }));
+		await eventually(async () => statusOf((await childrenOf(ref))[0]), "closed:done");
+		const [closed] = await childrenOf(ref);
+		const close = (await closeEvents()).find(e => e.issue_uid === closed.uid);
+		expect(close.payload.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ type: "pr", url: PR })]));
+		expect(close.payload.message.length).toBeGreaterThanOrEqual(40);
+		const next = await write(again, id, todos(["Review pending", "completed"], ["Another item", "pending"]));
+		expect(next.text).toContain(`Kata: PR ${PR} is merged; the plugin closed`);
+	} finally { merged.restore(); }
 });

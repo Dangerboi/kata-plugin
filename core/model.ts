@@ -12,11 +12,11 @@ export const NO_PROOF_REASONS: ReadonlySet<string> = new Set(["wontfix", "duplic
 export const closedTaskStatus = (closedReason?: string): "completed" | "abandoned" => NO_PROOF_REASONS.has(closedReason ?? "") ? "abandoned" : "completed";
 // `released`: started in Kata but marked by no session (its session released it).
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession).
-export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; revision?: number; proof?: { message?: string; evidence?: string[] } };
+export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string };
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
 // `linked`: the Docbank selector each `attachment:<id>` in `evidence` came from (a `docbank:` value the plugin linked before the close), kept so the record can show both.
-export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean; linked?: Record<string, string> };
+export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean; linked?: Record<string, string>; pr?: string };
 // What Kata's close as done needs: evidence, and a message of PROOF_MIN characters (whitespace runs count as one).
 // A short message is not refused for its length alone: the plugin appends the evidence (proofMessage), and the length is checked on what Kata receives.
 export const PROOF_MIN = 40;
@@ -88,7 +88,7 @@ export type KataShow = { issue: KataIssue; labels?: { label: string }[]; childre
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
 // The Kata metadata keys the plugin reads and writes on plan tasks, delegates and parents (`teammateOf` above spells the key `teammate` itself: a detached end embeds its source, with `ownedBy`'s).
-export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", teammate: "teammate" } as const;
+export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", teammate: "teammate" } as const;
 // The label every plan task carries, so a ready queue read with `--no-label kata-plan` leaves a lead's plan tasks out.
 export const PLAN_LABEL = "kata-plan";
 // The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
@@ -128,6 +128,20 @@ export const heldMessage = (ref: string, holder: string) => `Plan task ${ref} wa
 // Whether an issue carries `label`; Kata lists labels as strings or as `{ label }` objects.
 export const hasLabel = (issue: Pick<KataIssue, "labels">, label: string) => (issue.labels ?? []).some(l => (typeof l === "string" ? l : l?.label) === label);
 
+// The PR a plan task is parked on: its issue says it waits for review (`needs-human`) and names the PR. A `work.pr_url` alone, which the agent's own `kata meta set` may have written, parks nothing.
+const parkedOn = (meta: Record<string, unknown>): string | undefined => {
+	const url = meta[META.prUrl];
+	return meta[META.attention] === "needs-human" && typeof url === "string" && url ? url : undefined;
+};
+// What a block's `evidence` names as the PR the task waits on: the one `pr:<https URL>` entry (a space after `pr:` is dropped), undefined when there is none; other kinds are ignored.
+// More than one entry, or a value that is not an `https` URL, is refused.
+export function parkedPr(evidence?: readonly string[]): string | undefined {
+	const cited = (evidence ?? []).map(e => e.trim()).filter(e => e.startsWith("pr:")).map(e => e.slice("pr:".length).trim());
+	if (!cited.length) return undefined;
+	if (cited.length !== 1 || !/^https:\/\/[^\s/?#@]+(?:[/?#]\S*)?$/.test(cited[0])) throw new Error(`block takes at most one pr:<https URL> in evidence (got ${cited.map(c => `pr:${c}`).join(", ")}); nothing changed.`);
+	return cited[0];
+}
+
 // Kata children as plan tasks, oldest first. Which children are plan tasks is the caller's choice (a lead's plan holds those with
 // a phase; a pi child may also name any other open child). What only the asker knows is its own: whether a delegate of another
 // teammate holds a task, and which session started it.
@@ -151,6 +165,7 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 				review: hasLabel(c, NEEDS_REVIEW),
 				status,
 				blocker: status === "blocked" ? meta[META.attentionMsg] as string | undefined : undefined,
+				pr: status === "blocked" ? parkedOn(meta) : undefined,
 			};
 		});
 }

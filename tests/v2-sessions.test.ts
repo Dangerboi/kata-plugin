@@ -605,3 +605,18 @@ test("an omp list item added after a resume on a closed automatic parent goes un
   expect((await show(old)).issue).toMatchObject({ status: "closed", closed_reason: reason });
   expect((await sessionParents(app.sid, true)).map((p: any) => p.qualified_id).sort()).toEqual([old, fresh].sort());
 });
+
+test("omp spends no gh call on a task parked by hand: its list has no block, so its session start does not sweep", async () => {
+  const app = host(); await app.event("session_start");
+  const parent = await app.init(["Parked by hand"]);
+  const child = (await show(parent)).children[0];
+  const set = (key: string, value: string) => kata(["meta", "set", child.short_id, key, JSON.stringify(value), "--json-value", "--json"]);
+  await set("todo.status", "blocked"); await set("work.attention", "needs-human"); await set("work.pr_url", "https://github.com/o/r/pull/9");
+  const asked: string[] = [];
+  const resumed = host({ sid: app.sid, entries: app.entries, before: (a: string[]) => a[0] === "pr" ? (asked.push(a[2]), { code: 0, stdout: '{"state":"MERGED"}', stderr: "", killed: false }) : undefined });
+  await resumed.event("session_start");
+  await resumed.call({ op: "view" });
+  await Bun.sleep(300);
+  expect(asked).toEqual([]);
+  expect((await show(parent)).children[0].status).toBe("open");
+});

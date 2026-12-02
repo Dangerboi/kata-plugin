@@ -80,13 +80,15 @@ export const RULES = {
 	refusal: "A refusal says what to do next: follow it.",
 	// `hold` is what the host's agent does with the work while its PR is open.
 	openPr: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, and run \`kata meta set <ref> work.pr_url <url>\` yourself to record it.`,
+	// The same for a host whose tool has `block`: the plugin records the PR and closes the task once a later session start finds it merged.
+	openPrBlock: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, with \`evidence: ["pr:<url>"]\`; the plugin records it, and closes the task when gh reports the PR merged at the start of a resumed session (a new session on an automatic parent does not look at an earlier session's tasks).`,
 	// `how` follows the clause: a host whose tool has no `takeover` parameter gives "" and names the user's command in `repeat`.
 	takeover: (repeat: string, how = " with `takeover: true`") => `If that session crashed or was killed (or the user says so), ${repeat}${how}; never take over work another session may still be doing.`,
 	// When a ticket item's ticket is closed: the prompt rule, the todo result's line and the ticket comment all say it this way.
 	ticketClose: "once its work is reviewed and merged into the base branch",
 };
 
-const OPEN_PR_BLOCK = RULES.openPr("block the task instead of marking it done");
+const OPEN_PR_BLOCK = RULES.openPrBlock("block the task instead of marking it done");
 
 export const TODO_PARAMS = {
 	list: "phases for init",
