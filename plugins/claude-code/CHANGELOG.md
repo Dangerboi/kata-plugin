@@ -62,8 +62,6 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - The plugin no longer makes an issue for an `Agent` run that has no plan item or ticket: the closed `<namespace>.mission` issue it made as `done` with `external:subagent-run` evidence. Thanks to @salmonumbrella ([#167](https://github.com/Dangerboi/kata-plugin/issues/167)).
   - Sessions saved by an earlier version keep theirs, and the plugin still reads them.
 
-#### Delegates
-
 - A bound delegate's assignment states the `kata` command prefix once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 ### Fixed
