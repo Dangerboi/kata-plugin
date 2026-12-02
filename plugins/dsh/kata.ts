@@ -2,6 +2,7 @@ import { resolveSettings, type DshSettings } from "./settings";
 import { createTodoGate, type KataResult, type TodoGate } from "./todo-gate";
 import type { PlanItem } from "./plan-copies";
 import { qualify, wholeRef } from "./refs";
+import type { InboxCounts } from "./inbox";
 
 export const name = "kata";
 export const inject = ["tools", "sessionProjections", "commands"];
@@ -18,7 +19,7 @@ export interface DshContext {
 	system?: { add?: (text: string) => unknown; section?: (text: string) => unknown };
 }
 
-type SessionState = { plan: PlanItem[]; accepted: Set<string>; pending: PendingDelegate[]; delegates: Map<string, Delegate>; loaded: boolean; saved?: Promise<void>; inbox?: { at: number; pending?: Promise<string> } };
+type SessionState = { plan: PlanItem[]; accepted: Set<string>; pending: PendingDelegate[]; delegates: Map<string, Delegate>; loaded: boolean; saved?: Promise<void>; inbox?: { at: number; pending?: Promise<string>; view?: InboxCounts } };
 type PendingDelegate = { content: string; ref?: string; key?: string; createdAt: number };
 type Delegate = PendingDelegate & { id: string; runId?: string; parent: string; teammate: string };
 
