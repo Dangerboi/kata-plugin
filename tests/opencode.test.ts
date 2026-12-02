@@ -779,6 +779,7 @@ test("a todowrite item that repeats an open backlog issue is created and the res
 	expect(result.text).toContain(`looks like open issue ${PROJECT}#${backlog} ("Tune the opencode cache")`);
 	const again = await write(host, id, todos(["Tune the opencode cache", "pending"], ["Next opencode step", "pending"]));
 	expect(again.text).not.toContain("looks like open issue");
+});
 
 test("a completed item citing docbank:<path> links the file to its issue and closes with the attachment; an item without it makes no link", async () => {
 	const { host, id } = await startLead();

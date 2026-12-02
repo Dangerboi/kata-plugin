@@ -1040,6 +1040,7 @@ test("a plan task that repeats an open backlog issue is created and the todo res
 	const result = await h.todo({ op: "init", items: ["Tidy the claude cache"] });
 	expect(result.result).toContain(`looks like open issue ${PROJECT}#${backlog} ("Tidy the claude cache")`);
 	expect((await h.todo({ op: "append", items: ["Next claude step"] })).result).not.toContain("looks like open issue");
+});
 
 test("a done citing docbank:<path> links the file to the task's issue and closes with the attachment; docbank evidence on a drop is ignored", async () => {
 	const link = docbankLink({ kata: async args => JSON.parse(await text(args)) });
