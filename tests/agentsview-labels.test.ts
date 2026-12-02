@@ -4,10 +4,11 @@ import { NO_JOB } from "../core/kata-cli";
 import { LIMITS } from "../core/limits";
 import { eventually, finishes, planParent, settle } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
+import { kataMcp } from "./mcp-fixture";
 
 // AgentsView session labels: a delegate's own session carries its issue, the lead's carries the plan parent and the issues it
 // closes itself. `agentsview` is a recorded stand-in; nothing here needs the real one.
-const { PROJECT, cwd, kata, issue, fault, agentsview, lead, taskOf, qref, refOf, ticketRef, closeByDelegate } = delegatesFixture();
+const { PROJECT, binary, env, cwd, kata, issue, fault, agentsview, lead, taskOf, qref, refOf, ticketRef, closeByDelegate } = delegatesFixture();
 const labelsNow = () => agentsview.labels;
 const waitFor = (count: number) => eventually(async () => agentsview.runs.length >= count, true);
 
@@ -92,6 +93,28 @@ test("the lead is labelled with an issue it closes in its shell, by the qualifie
   await a.core.tools.result(a.ctx, { toolName: "bash", input: { command: `kata close ${qualified} --wontfix --message x`, cwd }, isError: false });
   await a.core.tools.result(a.ctx, { toolName: "bash", input: { command: `kata close ${bare} --wontfix --message x`, cwd }, isError: false });
   await eventually(async () => labelsNow().sort(), [`omp:${a.id} kata=${qualified}`, `omp:${a.id} kata=${PROJECT}#${bare}`].sort());
+});
+
+test("the lead is labelled with an issue it closes through MCP, once: a failed or a repeated MCP close labels nothing more", async () => {
+  const a = lead(), mcp = kataMcp({ binary, cwd, env });
+  try {
+    const ticket = await ticketRef("MCP ticket");
+    const close = { ref: ticket.split("#").pop()!, reason: "done", message: "Closed through MCP by the label fixture with enough words.", evidence: [{ type: "test", command: "bun test fixture" }] };
+    const failed = await mcp.call("close", { ...close, ref: "zzzz" });
+    expect(failed.isError).toBe(true);
+    await a.core.tools.result(a.ctx, { toolName: "mcp__kata__kata_close", input: close, isError: true, content: [{ type: "text", text: "404 issue_not_found: issue not found" }] });
+    await settle(150);
+    expect(labelsNow()).toEqual([]);
+    const closed = await mcp.call("close", close);
+    expect(closed.isError, JSON.stringify(closed)).toBeFalsy();
+    await a.core.tools.result(a.ctx, { toolName: "mcp__kata__kata_close", input: close, isError: false, structuredContent: closed.structuredContent });
+    await eventually(async () => labelsNow(), [`omp:${a.id} kata=${ticket}`]);
+    const repeated = await mcp.call("close", close);
+    expect(repeated.structuredContent.changed).toBe(false);
+    await a.core.tools.result(a.ctx, { toolName: "mcp__kata__kata_close", input: close, isError: false, structuredContent: repeated.structuredContent });
+    await settle(150);
+    expect(labelsNow()).toEqual([`omp:${a.id} kata=${ticket}`]);
+  } finally { mcp.stop(); }
 });
 
 test("a delegate that closes its own issue labels its own session; the lead is not labelled with it", async () => {

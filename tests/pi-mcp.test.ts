@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { eventually, MESSAGE, settle } from "./kata-fixture";
 import { kataMcp } from "./mcp-fixture";
 import { piFixture } from "./pi-fixture";
@@ -7,6 +7,7 @@ import { piFixture } from "./pi-fixture";
 const fixture = piFixture();
 const { issue, expiry, host, show } = fixture;
 const mcp = kataMcp(fixture);
+afterAll(() => mcp.stop());
 const started = async (options: any = {}) => { const app = await host(options); await app.event("session_start", { reason: "startup" }); return app; };
 const planned = async (app: Awaited<ReturnType<typeof started>>) => {
   const ticket = await issue("MCP ticket");

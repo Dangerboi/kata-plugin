@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { claudeKata, PROJECT } from "./claude-fixture";
 import { eventually, settle } from "./kata-fixture";
 import { kataMcp } from "./mcp-fixture";
@@ -7,6 +7,7 @@ import { kataMcp } from "./mcp-fixture";
 const fixture = claudeKata("claude-mcp");
 const { host, show, issue, expiry } = fixture;
 const mcp = kataMcp(fixture);
+afterAll(() => mcp.stop());
 const call = (h: any, tool: string, input: object, result: unknown, extra: object = {}) => h.fire("tool.call", { tool, tool_use_id: crypto.randomUUID(), ...input, ...extra }, () => result);
 const childTitles = async (ref: string) => ((await show(ref)).children ?? []).map((child: any) => child.title);
 

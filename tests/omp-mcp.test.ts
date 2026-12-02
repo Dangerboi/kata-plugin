@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { eventually, MESSAGE, settle } from "./kata-fixture";
@@ -9,6 +9,7 @@ import { v2Fixture } from "./v2-fixture";
 const fixture = v2Fixture();
 const { issue, expiry, host, show, cwd, scratch } = fixture;
 const mcp = kataMcp(fixture);
+afterAll(() => mcp.stop());
 const fenced = (value: unknown) => `\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\``;
 const begin = async (options: any = {}) => { const app = host(options); await app.event("session_start"); return app; };
 const planned = async (app: Awaited<ReturnType<typeof begin>>) => {
