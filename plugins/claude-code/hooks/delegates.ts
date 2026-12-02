@@ -1,6 +1,6 @@
 import type { AgentSpawnResult, EngineInterface, Hook, Next } from "claude-code";
 import { NO_JOB } from "../core/kata-cli";
-import { spawnText, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
+import { isUntracked, spawnText, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
 import type { Binding } from "../core/model";
 import { PROMPT_SECTIONS, tagged } from "../core/kata-core";
 import { contextOf, todoAnswer, TODO_TOOL_NAME, waitFor, type Entered, type Runtime } from "./context";
@@ -222,6 +222,13 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	const why = "Kata subagents run every kata command under their own teammate, and a close records the session.";
 	return runRewritten(rt, e, next, routed, why, record !== undefined && session.autoMode.has(record.id));
 };
+
+// Whether a subagent's loop is shown `todo`: not when the lead does not track it (or Kata is not bound, or no record is known).
+// A delegate whose assignment is still undecided keeps it, since it learns of its issue from its first `todo` call.
+export async function delegateOffered($: EngineInterface, agentId: string): Promise<boolean> {
+	const record = (await find($, agentId))?.record;
+	return record !== undefined && !isUntracked(record);
+}
 
 export async function delegateTodo($: EngineInterface, agentId: string, op: string, params: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
 	const found = await find($, agentId);

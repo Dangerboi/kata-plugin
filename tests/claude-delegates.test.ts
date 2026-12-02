@@ -316,6 +316,20 @@ test("an agent still running when the session ends is picked up by the resumed s
 	expect(bash.command).toContain("--teammate");
 });
 
+test("todo is offered to the lead and to an assigned delegate, not to a subagent the lead does not track or one it never saw", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-offered");
+	expect(tagged(spawned.prompt)).toContain("Kata issue");
+	await h.spawn({ prompt: "Survey the build scripts" }, "agent-loose");
+	await h.spawn({ prompt: "Implement parser module again", parentAgentId: "agent-offered" }, "agent-nested");
+	expect(await h.offer("todo")).toBe(true);
+	expect(await h.offer("todo", "agent-offered")).toBe(true);
+	expect(await h.offer("todo", "agent-loose")).toBe(false);
+	expect(await h.offer("todo", "agent-nested")).toBe(false);
+	expect(await h.offer("todo", "agent-never-spawned")).toBe(false);
+	expect(await h.offer("Bash", "agent-loose")).toBe(true);
+});
+
 test("a spawn whose Kata hangs still returns inside the hook's budget, with the agent started and no assignment", async () => {
 	let hanging = false;
 	const hang = holdKata(() => hanging);
@@ -348,6 +362,7 @@ test("a spawn whose Kata hangs still returns inside the hook's budget, with the 
 		return outcome !== undefined;
 	}, true);
 	await spawning;
+	expect(await h.offer("todo", "agent-hang")).toBe(true);
 	hang.release();
 	expect(outcome.agentId).toBe("agent-hang");
 	expect(outcome.prompt).toBe("Implement parser module");

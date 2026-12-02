@@ -286,6 +286,9 @@ function claudeHost(options: {
 		fire,
 		start: () => fire("session.start", { cwd: state.cwd, surface: null, isInteractive: false }),
 		toolList: () => fire("tool.list", {}, () => ({ value: base })),
+		/** The engine's `tool.offer` for `tool`, asked for a loop's first request: the main conversation's, or the subagent's with `agentId`. Resolves to `isOffered`. */
+		offer: async (tool: string, agentId?: string): Promise<boolean> =>
+			(await fire("tool.offer", { tool, provider: { plugin: "engine", tier: "core" }, for: "list", ...(agentId ? { agentId } : {}) }, () => ({ isOffered: true }))).isOffered,
 		/** A `todo` call; `agentId` makes it a subagent's, `callId` names the row its card is drawn for. */
 		todo: (params: Record<string, unknown>, agentId?: string, callId = `t-${unique()}`) =>
 			fire("tool.call", { tool: "todo", tool_use_id: callId, ...(agentId ? { agentId } : {}), ...params }, () => {

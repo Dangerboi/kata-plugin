@@ -2,7 +2,7 @@ import type { EngineInterface, Hook } from "claude-code";
 import { TODO_SCHEMA } from "../core/kata-core";
 import { DESCRIPTION } from "../core/wording";
 import { NO_JOB } from "../core/kata-cli";
-import { delegateTodo } from "./delegates";
+import { delegateOffered, delegateTodo } from "./delegates";
 import { contextOf, todoAnswer, todoFailed, TODO_TOOL_NAME } from "./context";
 import { enter, runtime } from "./lead";
 import { rememberCard } from "./plan";
@@ -22,6 +22,12 @@ export const onToolList: Hook<"tool.list"> = async ($, e, next) => {
 	const listed = await next(e);
 	if (listed.value === undefined) return listed;
 	return { value: [...listed.value.filter(tool => !REPLACED.has(tool.name) && tool.name !== TODO_TOOL.name), TODO_TOOL] };
+};
+
+// `todo` stays in the lead's loop, and in a tracked delegate's: an untracked subagent is only ever refused it, so its model is not shown it.
+export const onToolOffer: Hook<"tool.offer"> = async ($, e, next) => {
+	if (e.tool !== TODO_TOOL_NAME || e.agentId === undefined) return next(e);
+	return { isOffered: await delegateOffered($, e.agentId) };
 };
 
 const failure = (text: string) => ({ isError: true as const, result: text });

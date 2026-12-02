@@ -39,6 +39,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A `todo` result already holds the whole plan, so the next prompt carries a plan section only when the plan changed some other way: a delegate closed or handed back its task, the person used `/todo`, or Kata changed.
   - What the model holds is kept in the session's state, so a plugin reload or update sends neither the plan nor the contract again.
   - Only a compaction of the main conversation sends them again; a subagent's or fork's compaction, and one computed ahead of time that installs nothing, leave them alone.
+- A subagent the lead does not track is no longer shown the `todo` tool: the lead, a delegate with an assignment and one whose assignment is still undecided keep it. The tool could only be refused to the others, and its description was sent with each of their requests ([#160](https://github.com/Dangerboi/kata-plugin/issues/160)).
+
 - The `todo` tool's description is about 285 words, down from about 870: it is sent with every request, so it keeps task identity, evidence, blocking, ticket items and delegate binding. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The rarer rules (`replace: true`, `takeover: true`, the claims the plugin holds, hand-backs, the local plan) are said by the refusal or result line a call meets, and are in the reference.
   - For a plan item the description rules out the manual `kata create`, `kata claim` and `kata close` of the Kata contract, which `kata agent-hook install claude` or the `contract` option puts in the prompt, and points at the contract for the rest of Kata.
