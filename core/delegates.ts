@@ -284,7 +284,7 @@ interface DelegatesEnv {
 	retryLater(): void;
 	debug(error: unknown): void;
 	// Asks that AgentsView session `archiveId` be labelled with issue `ref`, in the background (see core/agentsview.ts).
-	label(archiveId: string, ref: string, cwd: string): void;
+	label(archiveId: string, ref: string): void;
 }
 
 // `leadSession`: the lead's session id; a plan task another session started is not the lead's to delegate.
@@ -557,7 +557,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// arrives, whichever is last; the core's label queue ignores a repeat.
 	function labelSession(r: DelegateRecord) {
 		const ref = refOf(r);
-		if (r.ranTool && r.archiveId && ref && r.binding && r.state === "assigned") env.label(r.archiveId, ref, r.binding.workspace);
+		if (r.ranTool && r.archiveId && ref && r.binding && r.state === "assigned") env.label(r.archiveId, ref);
 	}
 
 	// Writes the id the delegate's own session has in AgentsView on the issue it holds, once it is known and not already there. It

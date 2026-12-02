@@ -98,6 +98,9 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 				if (!blocker) {
 					for (const task of names(item, ofStatus("blocked"), all)) unblocks.push({ op: "unblock", task });
 					for (const task of names(item, ofStatus("blocked", "pending"), all)) starts.push({ op: "start", task });
+				// A blocked item sent with a PR it is not parked on yet is parked on it now; the same blocker alone changes nothing.
+				} else if (cited?.some(e => e.trim().startsWith("pr:")) && !cited.some(e => e.trim() === `pr:${current.pr}`)) {
+					for (const task of names(item, ofStatus("blocked"), all)) blocks.push({ op: "block", task, reason: blocker, ...parked });
 				}
 			} else if (!blocker) for (const task of names(item, ofStatus("blocked"), all)) unblocks.push({ op: "unblock", task });
 		} else if (blocker) {

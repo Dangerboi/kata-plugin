@@ -16,7 +16,7 @@ export type Task = { ref: string; content: string; phase: string; status: Status
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
 // `linked`: the Docbank selector each `attachment:<id>` in `evidence` came from (a `docbank:` value the plugin linked before the close), kept so the record can show both.
-export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean; linked?: Record<string, string>; pr?: string };
+export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean; linked?: Record<string, string>; pr?: string; quiet?: true };
 // What Kata's close as done needs: evidence, and a message of PROOF_MIN characters (whitespace runs count as one).
 // A short message is not refused for its length alone: the plugin appends the evidence (proofMessage), and the length is checked on what Kata receives.
 export const PROOF_MIN = 40;
@@ -245,6 +245,9 @@ export function parseAssignment(text: string): { ref: string; teammate: string }
 	const match = /Your Kata issue is ([^;\s]+); your teammate is (\S+?)\.(?:\s|$)/.exec(text);
 	return match ? { ref: match[1], teammate: match[2] } : undefined;
 }
+
+// Whether `issue` carries the automatic-parent mark of any host: a plan task's look-alike that the plugin made itself is not a duplicate of the work.
+export const hasAutoParentMark = (issue: Pick<KataIssue, "metadata">): boolean => Object.keys(issue.metadata ?? {}).some(key => key.endsWith(".auto_parent"));
 
 // Whether `issue` is the automatic parent of session `owner`: made for that session, and marked as automatic, or unmarked (the mark
 // lands after the issue exists) while `saved` says an earlier bind or the audit's own list holds it as one. `saved: false` overrides the mark.

@@ -496,7 +496,13 @@ describe("a blocker with a pr: evidence", () => {
 		expect(ops([{ content: "a", status: "in_progress" }], [{ content: "a", status: "in_progress", evidence: [PR] }])).toEqual([]);
 	});
 	test("a blocked item sent back every turn with the same evidence gives no op", () => {
-		const plan: PlanItem[] = [{ content: "a", status: "blocked", blocker: "Waiting on review of https://github.com/o/r/pull/9: review" }];
+		const plan: PlanItem[] = [{ content: "a", status: "blocked", blocker: "Waiting on review of https://github.com/o/r/pull/9: review", pr: "https://github.com/o/r/pull/9" }];
 		expect(ops(plan, [{ content: "a", status: "in_progress", blocker: "Waiting on review of https://github.com/o/r/pull/9: review", evidence: [PR] }])).toEqual([]);
+	});
+	test("a blocked item sent with a PR it is not parked on is blocked again with it, and one parked on another PR moves to the new one", () => {
+		const blocker = "review";
+		expect(ops([{ content: "a", status: "blocked", blocker: "waiting" }], [{ content: "a", status: "in_progress", blocker, evidence: [PR] }])).toEqual([{ op: "block", task: "a", reason: blocker, evidence: [PR] }]);
+		expect(ops([{ content: "a", status: "blocked", blocker, pr: "https://github.com/o/r/pull/3" }], [{ content: "a", status: "in_progress", blocker, evidence: [PR] }])).toEqual([{ op: "block", task: "a", reason: blocker, evidence: [PR] }]);
+		expect(ops([{ content: "a", status: "blocked", blocker: "waiting" }], [{ content: "a", status: "in_progress", blocker: "waiting" }])).toEqual([]);
 	});
 });

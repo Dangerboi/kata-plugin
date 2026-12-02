@@ -232,6 +232,33 @@ const shellResult = (app: any, command: string, text = "ok", extra: Record<strin
   app.event("tool_result", { toolName: "bash", input: { command }, isError: false, content: [{ type: "text", text }], ...extra });
 const seenLine = (refused: any) => (refused.content[0].text as string).split("\n").find(line => line.startsWith("Kata: seen since"));
 
+test("a task replayed from a local plan lists the passing runs the shell made while Kata was down", async () => {
+  const dir = path.join(scratch, "pi-seen-replay"); mkdirSync(dir); execFileSync("git", ["init", "-q"], { cwd: dir }); execFileSync("git", ["remote", "add", "origin", "https://github.com/someone/pi-seen-replay.git"], { cwd: dir });
+  let offline = true;
+  const app = await host({ cwd: dir, before: () => offline ? down() : undefined }); await app.event("session_start", { reason: "startup" });
+  await app.init(["Replayed started", "Replayed idle"]);
+  await app.call({ op: "start", task: "Replayed started" });
+  await shellResult(app, "bun test");
+  offline = false;
+  await app.call({ op: "append", items: ["Online again"] });
+  for (const task of ["Replayed started", "Replayed idle"]) {
+    const refused = await app.call({ op: "done", task, message: "Committed the change after checking the fixture end to end.", evidence: [] });
+    expect(refused.isError, task).toBe(true);
+    expect(seenLine(refused), task).toBe("Kata: seen since this task started: test:bun test (exit 0). Pass one as evidence if it proves the work.");
+  }
+});
+
+test("a shell result that comes in under another session's id is not recorded for the current session", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  await app.init(["Stray task"]);
+  await app.call({ op: "start", task: "Stray task" });
+  const stale = { ...app.ctx, sessionManager: { ...app.ctx.sessionManager, getSessionId: () => "an-earlier-session" } };
+  await app.event("tool_result", { toolName: "bash", input: { command: "bun test" }, isError: false, content: [{ type: "text", text: "ok" }] }, stale);
+  const refused = await app.call({ op: "done", task: "Stray task", message: "Committed the change after checking the fixture end to end.", evidence: [] });
+  expect(refused.isError).toBe(true);
+  expect(seenLine(refused)).toBeUndefined();
+});
+
 test("a refused done names the commit git printed and not a failed run, in the shapes git prints it", async () => {
   const app = await host(); await app.event("session_start", { reason: "startup" });
   await app.init(["Commit task"]);

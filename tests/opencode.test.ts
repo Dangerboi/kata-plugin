@@ -9,7 +9,7 @@ import { type OpenCodeInstance } from "./opencode-host";
 import opencode from "../plugins/opencode/kata";
 
 const {
-	kata, show, startHost, startLead, newSession, restart, parentOf, ticketRef, childrenOf, closeEvents, savedOf, forgotten,
+	kata, show, home: kataHome, startHost, startLead, newSession, restart, parentOf, ticketRef, childrenOf, closeEvents, savedOf, forgotten,
 	kataCalls, forgetCalls, throttleCloses, holdCalls, releaseCalls,
 } = openCodeKata("opencode");
 
@@ -824,6 +824,33 @@ test("a blocker with evidence pr:<url> parks the item on the PR; a blocker alone
 	const resent = await write(host, id, todos({ content: "Parked item", status: "in_progress", blocker: `Waiting on review of ${PR}: review`, evidence: [`pr:${PR}`] }, { content: "Plain item", status: "in_progress", blocker: "waiting" }, ["Evidence only", "in_progress"]));
 	expect(resent.status, resent.text).toBe("completed");
 	expect((await childrenOf(ref))[0].revision).toBe(parked.revision);
+});
+
+test("an item already blocked on something else is parked on a PR when it is sent again with pr: evidence, and the same blocker alone changes nothing", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Blocked first", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	await write(host, id, todos({ content: "Blocked first", status: "in_progress", blocker: "waiting on a reviewer" }));
+	const [plain] = await childrenOf(ref);
+	expect(plain.metadata).toMatchObject({ "work.attention": "stuck", "todo.status": "blocked" });
+	expect(plain.metadata["work.pr_url"]).toBeUndefined();
+	await write(host, id, todos({ content: "Blocked first", status: "in_progress", blocker: "waiting on a reviewer" }));
+	expect((await childrenOf(ref))[0].revision).toBe(plain.revision);
+	const parked = await write(host, id, todos({ content: "Blocked first", status: "in_progress", blocker: "review", evidence: [`pr:${PR}`] }));
+	expect(parked.status, parked.text).toBe("completed");
+	expect((await childrenOf(ref))[0].metadata).toMatchObject({ "work.pr_url": PR, "work.attention": "needs-human", "todo.status": "blocked" });
+});
+
+test("a plan task and an automatic parent take the configured default priority", async () => {
+	const config = path.join(kataHome, "config.toml");
+	writeFileSync(config, "[create]\ndefault_priority = 2\n");
+	try {
+		const { host, id } = await startLead();
+		await write(host, id, todos(["Prioritised item", "pending"]));
+		const parent = await parentOf(id);
+		expect((await show(qref(parent))).issue.priority).toBe(2);
+		expect((await childrenOf(qref(parent)))[0].priority).toBe(2);
+	} finally { writeFileSync(config, ""); }
 });
 
 test("a restarted OpenCode closes the item parked on a merged PR with pr:<url>, and tells the lead; an open PR stays parked", async () => {

@@ -87,6 +87,10 @@ export const LIMITS = {
 	parkedPrSweepMs: 60_000,
 	parkedPrViewMs: 10_000,
 	parkedPrMax: 10,
+	// What the lead's shell record keeps (see seen.ts): the newest runs, how many tests and commits a refusal names, and the longest test command it lists (a longer one is skipped, never cut).
+	seenItemsMax: 100,
+	seenShown: 3,
+	seenTextMax: 160,
 	// A delegate's claim that is given back is re-timed to what is left of its deadline, between these two bounds, in seconds.
 	retimeMinS: 60,
 	retimeMaxS: 24 * 60 * 60,

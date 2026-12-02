@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { piFixture } from "./pi-fixture";
 
 // A new plan task that repeats an open issue outside the plan is created, and the todo result names that issue (a warning, never a block).
-const { kata, host } = piFixture();
+const { kata, host, home, show } = piFixture();
 const start = async (options: { before?: (args: string[], opts: any) => unknown } = {}) => {
   const app = await host(options);
   await app.event("session_start", { reason: "startup" });
@@ -139,4 +141,15 @@ test("pi: the plan parent's own create keeps --force-new", async () => {
   const parent = app.calls.filter(a => a[0] === "create" && !a.includes("--parent"));
   expect(parent.length).toBeGreaterThan(0);
   for (const call of parent) expect(call).toContain("--force-new");
+});
+
+test("pi: a plan task and an automatic parent take the configured default priority", async () => {
+  const config = path.join(home, "config.toml");
+  writeFileSync(config, "[create]\ndefault_priority = 2\n");
+  try {
+    const app = await start();
+    const parent = await app.init(["Prioritised pi task"]);
+    expect((await show(parent)).issue.priority).toBe(2);
+    expect((await show(parent)).children[0].priority).toBe(2);
+  } finally { writeFileSync(config, ""); }
 });

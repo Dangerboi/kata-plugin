@@ -1,14 +1,15 @@
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { forkable } from "../plugins/claude-code/hooks/origin";
 import { runtime } from "../plugins/claude-code/hooks/lead";
-import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, holdKata, holdNext, MESSAGE } from "./kata-fixture";
+import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE } from "./kata-fixture";
 import { quote } from "../core/shell-lex";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
-const { host, show, text, closesOf, cwd, issue, binary, sessionParents, sh, expiry } = claudeKata("claude-todo");
+const { host, show, text, closesOf, cwd, issue, binary, sessionParents, sh, expiry, env } = claudeKata("claude-todo");
 
 const bash = (h: ClaudeHost, command: string, engine: (e: any) => any = e => e) => h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command }, engine);
 const parentOf = async (id: string) => (await sessionParents("claude", id, true))[0];
@@ -1270,4 +1271,121 @@ test("a Kata that is down at the start skips the sweep: no gh call", async () =>
 	await h.start();
 	await Bun.sleep(300);
 	expect(gh.asked).toEqual([]);
+});
+
+// What the lead's own session is labelled with, and what the sweep and a plan task's close leave out of it.
+const labelling = (gh: ReturnType<typeof fakeGh>) => {
+	const av = fakeAgentsview();
+	process.env.KATA_AGENTSVIEW_LABELS = "on";
+	const before = (argv: string[]) => argv[0] === "agentsview"
+		? av.run(argv.slice(1), { cwd: "", timeout: 0 }).then(r => ({ exitCode: r.code, stdout: r.stdout, stderr: r.stderr ?? "" }))
+		: gh.before(argv);
+	return { av, before };
+};
+
+test("the PR sweep closes a ticket item's ticket without labelling the lead with it; a ticket item that is not the last one only marks done and the notice says the ticket is open", async () => {
+	const [whole, shared] = [`${PROJECT}#${await issue("Sweep whole ticket")}`, `${PROJECT}#${await issue("Sweep shared ticket")}`];
+	const first = host();
+	await first.start();
+	const items = [`${whole}: ship the whole`, `${shared}: ship part one`, `${shared}: ship part two`];
+	await first.todo({ op: "init", items });
+	for (const item of items.slice(0, 2)) expect((await first.todo({ op: "block", task: item, reason: "review", evidence: [`pr:${PR}`] })).isError).toBeUndefined();
+	const [store, session] = [first.store, first.state.session];
+	await first.end("clear");
+	const gh = fakeGh({ [PR]: "MERGED" }), { av, before } = labelling(gh);
+	const h = host({ store, session, before });
+	await h.start();
+	await eventually(async () => (await show(whole)).issue.status, "closed");
+	const next = await h.todo({ op: "append", items: ["Something after"] });
+	const lines = next.result.split("\n").filter((l: string) => l.startsWith("Kata: PR "));
+	expect(lines).toContain(`Kata: PR ${PR} is merged; the plugin closed ${whole} ("${whole}: ship the whole") as done.`);
+	expect(lines).toContain(`Kata: PR ${PR} is merged; the plugin marked ${shared} ("${shared}: ship part one") done, and ${shared} is still open.`);
+	expect((await show(shared)).issue.status).toBe("open");
+	await Bun.sleep(200);
+	expect(av.labels.filter(l => l.includes(whole) || l.includes(shared))).toEqual([]);
+});
+
+test("a close of a plan task in the lead's shell does not label the lead; one of a ticket outside the plan does", async () => {
+	const { av, before } = labelling(fakeGh({}));
+	const h = host({ before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Shell closed task"] });
+	const task = await childNamed(h, "Shell closed task"), outside = await issue("Shell closed outside");
+	const parent = await parentOf(h.state.session);
+	await eventually(async () => av.labels, [`${h.state.session} kata=${parent.qualified_id}`]);
+	for (const ref of [task.short_id, outside]) {
+		await text(["close", ref, "--wontfix", "--message", "Closed by the shell fixture; no work was done on this at all.", "--json"]);
+		await bash(h, `kata close ${PROJECT}#${ref} --wontfix --message x`, () => ({ result: "ok" }));
+	}
+	await eventually(async () => av.labels.length, 2);
+	await Bun.sleep(200);
+	expect(av.labels).toEqual([`${h.state.session} kata=${parent.qualified_id}`, `${h.state.session} kata=${PROJECT}#${outside}`]);
+});
+
+test("a resumed session bound to an explicit parent sweeps the PRs it parked; a new session there leaves them to the session that holds them", async () => {
+	const parent = `${PROJECT}#${await issue("Explicit sweep parent")}`;
+	const first = host({ env: { KATA_REF: parent } });
+	await first.start();
+	await first.todo({ op: "init", items: ["Explicit parked"] });
+	expect((await first.todo({ op: "block", task: "Explicit parked", reason: "review", evidence: [`pr:${PR}`] })).isError).toBeUndefined();
+	const [store, session] = [first.store, first.state.session];
+	await first.end("clear");
+	const gh = fakeGh({ [PR]: "MERGED" });
+	const stranger = host({ env: { KATA_REF: parent }, before: gh.before });
+	await stranger.start();
+	await stranger.todo({ op: "view" });
+	await Bun.sleep(200);
+	const child = (await show(parent)).children.find((c: any) => c.title === "Explicit parked");
+	expect((await show(child.short_id)).issue.status).toBe("open");
+	expect(gh.asked).toEqual([]);
+	const second = host({ store, session, env: { KATA_REF: parent }, before: gh.before });
+	await second.start();
+	await eventually(async () => (await show(child.short_id)).issue.status, "closed");
+	expect(gh.asked).toEqual([PR]);
+});
+
+test("block with pr: and done with docbank: take a task by its ref, and a block with no task takes the current one", async () => {
+	const link = docbankLink({ kata: async args => JSON.parse(await text(args)) });
+	const h = host({ before: link.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["By ref block", "By ref done", "Current block", "Current done"] });
+	const kids = await childrenOf(await parentOf(h.state.session));
+	const ref = (title: string) => kids.find(c => c.title === title).qualified_id as string;
+	expect((await h.todo({ op: "block", task: ref("By ref block"), reason: "review", evidence: [`pr:${PR}`] })).isError).toBeUndefined();
+	expect((await metaOf(ref("By ref block")))["work.pr_url"]).toBe(PR);
+	await h.todo({ op: "start", task: "Current block" });
+	expect((await h.todo({ op: "block", reason: "review", evidence: [`pr:${PR}`] })).isError).toBeUndefined();
+	expect((await metaOf(ref("Current block")))["work.pr_url"]).toBe(PR);
+	const byRef = await h.todo({ op: "done", task: ref("By ref done"), message: MESSAGE, evidence: ["docbank:/reports/ref.pdf"] });
+	expect(byRef.isError, byRef.result).toBeUndefined();
+	await h.todo({ op: "start", task: "Current done" });
+	const current = await h.todo({ op: "done", message: MESSAGE, evidence: ["docbank:/reports/current.pdf"] });
+	expect(current.isError, current.result).toBeUndefined();
+	for (const title of ["By ref done", "Current done"]) {
+		const id = attachmentIdOf(title === "By ref done" ? "/reports/ref.pdf" : "/reports/current.pdf");
+		expect((await closesOf(kids.find(c => c.title === title).short_id))[0].payload.evidence.some((e: any) => e.type === "attachment" && e.attachment_id === id)).toBe(true);
+	}
+});
+
+test("a plan task and an automatic parent take the configured default priority", async () => {
+	const config = path.join(env.KATA_HOME!, "config.toml");
+	writeFileSync(config, "[create]\ndefault_priority = 2\n");
+	try {
+		const h = host();
+		await h.start();
+		await h.todo({ op: "init", items: ["Prioritised child"] });
+		const parent = await parentOf(h.state.session);
+		expect((await show(parent.short_id)).issue.priority).toBe(2);
+		expect((await childNamed(h, "Prioritised child")).priority).toBe(2);
+	} finally { writeFileSync(config, ""); }
+});
+
+test("a new task repeating an issue that another host's automatic parent is does not raise a look-alike line", async () => {
+	const other = JSON.parse(await text(["create", "Tidy the shared cache", "--force-new", "--meta", "pi.auto_parent=true", "--json"])).issue.short_id as string;
+	const real = JSON.parse(await text(["create", "Tidy the shared cache", "--force-new", "--json"])).issue.short_id as string;
+	const h = host();
+	await h.start();
+	const result = await h.todo({ op: "init", items: ["Tidy the shared cache"] });
+	expect(result.result).toContain(`${PROJECT}#${real}`);
+	expect(result.result).not.toContain(`${PROJECT}#${other}`);
 });

@@ -1,0 +1,55 @@
+import { expect, test } from "bun:test";
+import { LIMITS } from "../core/limits";
+import { createSeen, passingRuns } from "../core/seen";
+
+// The lead's shell record at its own seam: no Kata, no host.
+const test1 = (value: string) => ({ kind: "test" as const, value });
+
+test("the record keeps the newest runs only, and a refusal names at most the shown number of tests and commits, each command once", () => {
+  const seen = createSeen();
+  seen.start("task");
+  for (let i = 0; i < LIMITS.seenItemsMax + 20; i++) seen.record([test1(`bun test ${i}`)]);
+  const line = seen.line("task")!;
+  const named = [...line.matchAll(/test:bun test (\d+) \(exit 0\)/g)].map(m => Number(m[1]));
+  expect(named).toEqual([119, 118, 117].slice(0, LIMITS.seenShown));
+  seen.record([test1("bun test 119")]);
+  expect(seen.line("task")!.match(/test:bun test 119 /g)).toHaveLength(1);
+  // The oldest runs were dropped: a task whose window opened before them still lists only what is kept.
+  const late = createSeen();
+  for (let i = 0; i < LIMITS.seenItemsMax + 5; i++) late.record([{ kind: "commit", value: `c${i}` }]);
+  expect(late.line("never started")).toContain("commit:c104");
+});
+
+test("a test command longer than the limit is skipped, never cut", () => {
+  const long = `bun test ${"a".repeat(LIMITS.seenTextMax)}`;
+  expect(passingRuns(long, "")).toEqual([]);
+  const fits = `bun test ${"a".repeat(LIMITS.seenTextMax - "bun test ".length)}`;
+  expect(passingRuns(fits, "")).toEqual([{ kind: "test", value: fits }]);
+});
+
+test("a task that appears after the bind starts at its appearance; one present at the bind starts at the bind; a rebind keeps the record and moves the bind", () => {
+  const seen = createSeen();
+  seen.record([test1("before bind")]);
+  seen.rebind();
+  seen.record([test1("after bind")]);
+  seen.appear(["early"]);
+  seen.record([test1("mid")]);
+  seen.appear(["early", "late"]);
+  seen.record([test1("end")]);
+  expect(seen.line("early")).toContain("test:end (exit 0), test:mid (exit 0), test:after bind (exit 0)");
+  expect(seen.line("late")).toBe("Kata: seen since this task started: test:end (exit 0). Pass one as evidence if it proves the work.");
+  expect(seen.line("never seen")).toContain("test:after bind");
+});
+
+test("a task carried to a new key keeps its window, also over a start the new key had", () => {
+  const seen = createSeen();
+  seen.record([test1("one")]);
+  seen.start("local");
+  seen.record([test1("two")]);
+  seen.start("remote");
+  seen.carry("local", "remote");
+  expect(seen.line("remote")).toContain("test:two");
+  expect(seen.line("remote")).not.toContain("test:one");
+  seen.carry("unknown", "other");
+  expect(seen.line("other")).toContain("test:two");
+});
