@@ -23,7 +23,7 @@ const SCHEMA: Schema = {
 					content: { type: "string", description: "Exact task text; also the item's identity." },
 					status: { type: "string", enum: LIST_STATUSES },
 					message: { type: "string", description: `completed: what changed and how it was verified (${PROOF_MIN}+ characters).` },
-					evidence: { type: "array", items: { type: "string" }, description: `completed: ${RULES.evidence}. ${OPEN_PR_HOLD} cancelled: superseded-by:<ref> or duplicate-of:<ref> closes as that, not wontfix` },
+					evidence: { type: "array", items: { type: "string" }, description: `completed: ${RULES.evidence}. ${OPEN_PR_HOLD}` },
 					reason: { type: "string", description: "cancelled: why." },
 					blocker: { type: "string", description: "in_progress: what the item is waiting on." },
 				},

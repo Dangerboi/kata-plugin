@@ -415,7 +415,8 @@ for (const outcome of ["interrupted", "unrelated", "reassigned"]) test(`deferred
     newer = await issueOf(ref);
   }
   const b = app({ entries: a.entries, sid: a.ctx.sessionManager.getSessionId(), before: async (args: string[]) => {
-    if (args[0] === "close" && args[1] === ref && outcome !== "unrelated" && !interrupted) {
+    // The resumed session keeps the throttle backoff, so it probes with --dry first: the accepted close is the real one after it.
+    if (args[0] === "close" && args[1] === ref && !args.includes("--dry") && outcome !== "unrelated" && !interrupted) {
       const result = await run(args); expect(result.code).toBe(0); interrupted = true;
       if (outcome === "reassigned") {
         await kata(["meta", "set", ref, "teammate", "new-worker", "--json"]);

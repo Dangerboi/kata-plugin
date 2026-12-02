@@ -95,7 +95,7 @@ export const TODO_PARAMS = {
 	replace: "init: replace a plan that still has open tasks (they close as wontfix); without it init refuses",
 	takeover: "start/done/drop/rm/block/unblock: take over the named tasks from another session that started them and crashed or was killed (a session that ends normally releases its tasks); recorded on each issue",
 	message: `done: what changed and how it was verified (${PROOF_MIN}+ characters); drop/rm: reason; init without ref: title for the automatic parent`,
-	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK} drop/rm: superseded-by:<ref> or duplicate-of:<ref> closes as that, not wontfix`,
+	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
 
 export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its exact text or Kata ref, never a generated ID; lost it: view.
@@ -155,7 +155,7 @@ export function todoNoticeLine(n: TodoNotice): string {
 	}
 	const named = `${n.ref} ("${n.content.replace(/\s+/g, " ").trim()}")`, reopen = `kata reopen ${n.ref}`;
 	switch (n.kind) {
-		case "closed": return `Kata: closed ${named} as wontfix (reopen with ${reopen}).`;
+		case "closed": return `Kata: closed ${named} as wontfix (reopen with ${reopen}). To close one as superseded or duplicate instead, cite superseded-by:<ref> or duplicate-of:<ref> in the evidence.`;
 		case "ticket-open": return `Kata: ticket ${named} stays open; dropping its item only left a comment on it.`;
 		case "ticket-done": return `Kata: ${n.by ? `subagent ${n.by} marked ticket ${named} done, and it stays open` : `ticket ${named} stays open`}; close it with ${closeCommand(n.ref)} ${RULES.ticketClose}.`;
 		case "ticket-leave": return `Kata: ticket ${named} stays open: your done does not close it. Leave closing it to the lead, and say so in your report.`;

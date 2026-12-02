@@ -283,6 +283,41 @@ test("an unmarked parent the binding does not hold as automatic is left open", a
   expect((await show(parent)).issue.status).toBe("open");
 });
 
+test("a pended close due sooner than the armed timer arms the timer again for it", async () => {
+  const slow = await create("Backed off task"), soon = await create("Fresh task");
+  const s = build({ fail: args => args[0] === "close" && args[1] === slow ? throttled() : undefined });
+  const task = await taskOf(slow);
+  for (let i = 0; i < 2; i++) {
+    await s.settlement.close(NO_JOB, ["close", slow, "--done", "--message", message, "--evidence", EVIDENCE[0]], cwd).catch(() => {});
+    s.advance(LIMITS.retryMaxMs + 1);
+  }
+  await s.settlement.close(NO_JOB, ["close", slow, "--done", "--message", message, "--evidence", EVIDENCE[0]], cwd).catch(() => {});
+  s.settlement.pendTaskClose(task, "completed", change, cwd);
+  expect(s.delays).toEqual([4 * LIMITS.retryMs + 100]);
+  s.settlement.pendTaskClose(await taskOf(soon), "completed", change, cwd);
+  expect(s.delays).toEqual([4 * LIMITS.retryMs + 100, LIMITS.retryMs + 100]);
+  expect(s.timers.size).toBe(1);
+});
+
+test("a restored snapshot keeps each ref's backoff: no call inside the wait, a --dry probe first after it, and the wait goes on doubling", async () => {
+  const child = await create("Restored backoff");
+  const args = ["close", child, "--done", "--message", message, "--evidence", EVIDENCE[0]];
+  const before = build({ fail: a => a[0] === "close" ? throttled() : undefined });
+  await before.settlement.close(NO_JOB, args, cwd).catch(() => {});
+  const saved = JSON.parse(JSON.stringify(before.settlement.snapshot()));
+  expect(saved.throttled).toEqual([[child, { count: 1, until: 1_000_000 + LIMITS.retryMs }]]);
+  const after = build({ fail: a => a[0] === "close" && a.includes("--dry") ? throttled() : undefined });
+  after.settlement.restore(saved);
+  expect(after.timers.size).toBe(1);
+  await expect(after.settlement.close(NO_JOB, args, cwd)).rejects.toThrow();
+  expect(after.calls).toEqual([]);
+  after.advance(LIMITS.retryMs + 1);
+  await after.settlement.close(NO_JOB, args, cwd).catch(() => {});
+  expect(after.calls.map(call => call.includes("--dry"))).toEqual([true]);
+  expect(after.settlement.snapshot().throttled).toEqual([[child, { count: 2, until: 1_000_000 + LIMITS.retryMs + 1 + 2 * LIMITS.retryMs }]]);
+  expect((await show(child)).issue.status).toBe("open");
+});
+
 test("the timer is armed 100 ms after the earliest pending close is due", async () => {
   const child = await create("Margin task");
   const s = build();
@@ -290,7 +325,6 @@ test("the timer is armed 100 ms after the earliest pending close is due", async 
   expect(s.delays).toEqual([LIMITS.retryMs + 100]);
 });
 
-test("an automatic parent whose children are only earlier subagent-run issues and retired tasks closes as wontfix, with no evidence or done claim", async () => {
   const parent = await create("Plan", { auto: true });
   await closeMission(await create("Subagent scout run", { parent, mission: true }));
   await closeMission(await create("Subagent reviewer run", { parent, mission: true }));
@@ -298,6 +332,9 @@ test("an automatic parent whose children are only earlier subagent-run issues an
   const s = build();
   s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
   await s.settlement.drain(NO_JOB);
+  expect((await show(parent)).issue.status).toBe("open");
+  expect(s.settlement.owes()).toBe(false);
+  await s.settlement.drain(NO_JOB, { ending: true });
   const closed = await show(parent);
   expect(closed.issue.status).toBe("closed");
   expect(closed.issue.closed_reason).toBe("wontfix");
