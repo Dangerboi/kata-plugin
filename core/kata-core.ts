@@ -470,13 +470,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// Docbank evidence cannot be passed to a conditional or idempotent close. Link each
 	// requested node first, then cite the returned attachment reference on the close.
 	const docbankLinks = new Map<string, string>();
-	async function resolveDocbankEvidence(job: Job, ref: string, evidence: readonly string[], cwd: string): Promise<string[]> {
+	async function resolveDocbankEvidence(job: Job, ref: string, evidence: readonly string[], cwd: string, revision?: number): Promise<string[]> {
 		const resolved: string[] = [];
 		for (const value of evidence) {
 			if (!value.startsWith("docbank:")) { resolved.push(value); continue; }
 			const selector = value.slice("docbank:".length).trim();
 			if (!selector) throw new Error("docbank evidence needs a node ID or absolute path");
-			const key = `${ref}\u0000${selector}`;
+			const key = `${ref}\u0000${selector}\u0000${revision ?? ""}`;
 			let attachmentId = docbankLinks.get(key);
 			if (!attachmentId) {
 				const output = await kata.run(job, ["docbank", "attachments", "link", ref, selector], cwd);
@@ -1241,8 +1241,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				break;
 			case "completed": {
 				const message = `${change.message} (task: ${task.content}; ${task.ref})`;
-				change = { ...change, evidence: await resolveDocbankEvidence(job, ref, change.evidence!, cwd) };
-				decision = (await kata.show(job, ref, cwd)).issue;
+				change = { ...change, evidence: await resolveDocbankEvidence(job, ref, change.evidence!, cwd, decision.revision) };
+				decision = await owned(job, ref, cwd, { mayClaim: "check" });
 				task.proof = { message: change.message, evidence: change.evidence };
 				// The close message is only the close reason; the comment keeps it in the issue's activity.
 				const args = doneCloseArgs(ref, decision.revision, message, change.evidence!, { comment: `Done: ${change.message}\nEvidence: ${change.evidence!.join(", ")}` });
@@ -1363,8 +1363,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// as they close; an umbrella with children outside the plan stays open.
 	async function closeTicket(job: Job, task: Task, decision: KataIssue, change: Change, cwd: string) {
 		const ticket = task.ticket!;
-		const evidence = await resolveDocbankEvidence(job, ticket, change.evidence!, cwd);
-		decision = (await kata.show(job, ticket, cwd)).issue;
+		const evidence = await resolveDocbankEvidence(job, ticket, change.evidence!, cwd, decision.revision);
+		decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
 		const request: PendingClose = { key: noteKey(task, "close"), message: `${change.message} (item: ${task.content}; ${ticket})`, evidence, cwd };
 		try { await closeWith(job, ticket, decision, request); }
 		catch (error) {
