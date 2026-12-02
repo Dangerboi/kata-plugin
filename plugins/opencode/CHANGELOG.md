@@ -8,29 +8,48 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Kata MCP tools
 
-- A lookup, claim, close or create the agent makes through Kata's MCP tools (`<server>_kata_show`, `kata_claim`, `kata_close`, `kata_create`, `kata_search`, `kata_list`, `kata_next`, `kata_comment`, on any server name, also inside Code Mode) teaches the ref guard like the same shell `kata` command: the issue it names is a ref the guard refuses in the repository. OpenCode runs no result observer, so an MCP claim or close adopts no plan parent and tidies nothing, as a shell claim or close does not. A failed call, a delegate's call and a tool whose result is not Kata's teach nothing.
+- A lookup, claim, close or create the agent makes through Kata's MCP tools teaches the ref guard like the same shell `kata` command: the issue it names is a ref the guard refuses in the repository.
+  - The tools are `<server>_kata_show`, `kata_claim`, `kata_close`, `kata_create`, `kata_search`, `kata_list`, `kata_next` and `kata_comment`, on any server name, also inside Code Mode.
+  - OpenCode runs no result observer, so an MCP claim or close adopts no plan parent and tidies nothing, as a shell claim or close does not.
+  - A failed call, a delegate's call and a tool whose result is not Kata's teach nothing.
 - A child's `kata_create` and `kata_comment` MCP calls, direct or in Code Mode, carry its teammate (the input's `teammate` is set, overwriting another). `kata_claim` and `kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
 
 #### Plans
 
-- A `todowrite` item that is `in_progress` with a `blocker` and `evidence: ["pr:<url>"]` is parked on an open PR: the plugin writes `work.pr_url`, sets `work.attention=needs-human` and the message `Waiting on review of <url>` (then the blocker), and no longer leaves the `kata meta set` to the agent. When OpenCode starts the session again it asks `gh pr view <url> --json state` about each parked item's PR (at most 10 different PRs, in the background, never holding the prompt) and closes an item whose PR `gh` reports merged, citing `pr:<url>`; the lead's next `todowrite` result says so. A `gh` that is missing, not logged in, offline or slow leaves the item parked, and the next start asks again. A new session does not sweep, and an item another session holds, or one a delegate holds, is left alone. A `pr:` that is not one `https` URL, or two of them, refuses the call and changes nothing; a blocker without `pr:` is as before, and `evidence` on an item with no blocker is ignored. A `completed` item that was blocked now also clears its attention. A ticket item parked on a PR writes the PR on its ticket, and its sweep close can close the ticket when it was the last open item. The plugin still adds no `needs-review` label.
-- A new plan task `todowrite` makes whose title looks like an open issue outside the plan is still created, and the next `todowrite` result says so in a `Kata:` line naming up to three such issues and suggesting a ticket item (`<ref>: <action>`) if it is the same work. The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked. Kata's look-alike check used to be switched off for plan tasks (reported in [#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
-- Every plan task `todowrite` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work. A task an earlier version made gets the label the next time the plugin creates it again. The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.
+- A `todowrite` item that is `in_progress` with a `blocker` and `evidence: ["pr:<url>"]` is parked on an open PR: the plugin writes `work.pr_url`, sets `work.attention=needs-human` and the message `Waiting on review of <url>` (then the blocker), and no longer leaves the `kata meta set` to the agent.
+  - When OpenCode starts the session again the plugin asks `gh pr view <url> --json state` about each parked item's PR, at most 10 different PRs, in the background without holding the prompt. A new session does not sweep.
+  - It closes an item whose PR `gh` reports merged, citing `pr:<url>`, and the lead's next `todowrite` result says so. A `gh` that is missing, not logged in, offline or slow leaves the item parked, and the next start asks again.
+  - An item another session holds, or one a delegate holds, is left alone.
+  - A `pr:` that is not one `https` URL, or two of them, refuses the call and changes nothing; a blocker without `pr:` is as before, and `evidence` on an item with no blocker is ignored.
+  - A `completed` item that was blocked now also clears its attention.
+  - A ticket item parked on a PR writes the PR on its ticket, and its sweep close can close the ticket when it was the last open item. The plugin still adds no `needs-review` label.
+- A new plan task `todowrite` makes whose title looks like an open issue outside the plan is still created, and the next `todowrite` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work.
+  - The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked.
+  - Kata's look-alike check used to be switched off for plan tasks (reported in [#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
+- Every plan task `todowrite` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work.
+  - A task an earlier version made gets the label the next time the plugin creates it again. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.
+  - The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks.
 - `todowrite` closes a `cancelled` item as superseded or duplicate when its `evidence` holds `superseded-by:<ref>` or `duplicate-of:<ref>` (a ref or a plan item's content), instead of wontfix. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
   - A superseded or duplicate task shows as cancelled.
   - An item that names a ticket is refused with these forms: its `cancelled` only comments on the ticket, so the ticket is closed with `kata close`.
 - `todowrite` closes a `completed` item with `no-change-audit:<rationale>` evidence as an audit that found nothing to change. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
 - The evidence forms the tool names include `external:<where the work was done>`, for work whose result lives outside the repo. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
 - A `todowrite` result says what to do with a plan parent the plugin did not make, in a `Kata:` line after the list. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
-- A `todowrite` item marked `completed` without evidence is refused with the passing test commands (`bun test`, `npm test`, `pytest`, `go test`, `cargo test` and the like) and the commits the lead's `shell` calls ran since the item started, in a `Kata:` line the model may cite as evidence if it proves the work. A call with no exit code yet (still running, or in the background) is not listed. Thanks to @salmonumbrella ([#149](https://github.com/Dangerboi/kata-plugin/issues/149)).
   - The first result under a parent nobody owns says it has no owner: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open item says the parent stays open for the agent to close.
-- A `todowrite` item marked `completed` accepts `docbank:<node-id|/absolute/path>` in `evidence` and cites the Docbank file as an attachment. Kata's `close --docbank` refuses the revision guard and idempotency key every close here carries, so the plugin links the file to the closing issue first (the ticket, when the item's completion closes it) and closes with `attachment:<id>`. A failed link refuses the item with Kata's error code; a close that fails after a link names the attachment, and a retry reuses it. Thanks to @salmonumbrella ([#172](https://github.com/Dangerboi/kata-plugin/issues/172)).
+- A `todowrite` item marked `completed` without evidence is refused with the passing test commands and the commits the lead's `shell` calls ran since the item started, in a `Kata:` line the model may cite as evidence if they prove the work. Thanks to @salmonumbrella ([#149](https://github.com/Dangerboi/kata-plugin/issues/149)).
+  - The test commands are `bun test`, `npm test`, `pytest`, `go test`, `cargo test` and the like. A call with no exit code yet (still running, or in the background) is not listed.
+- A `todowrite` item marked `completed` accepts `docbank:<node-id|/absolute/path>` in `evidence` and cites the Docbank file as an attachment. Thanks to @salmonumbrella ([#172](https://github.com/Dangerboi/kata-plugin/issues/172)).
+  - Kata's `close --docbank` refuses the revision guard and idempotency key every close here carries, so the plugin links the file to the closing issue first (the ticket, when the item's completion closes it) and closes with `attachment:<id>`.
+  - A failed link refuses the item with Kata's error code; a close that fails after a link names the attachment, and a retry reuses it.
 
 #### Delegates
 
-- The lead's next `todowrite` result says when a subagent that exited ran untracked and names the open plan item its prompt most resembles: `Kata: subagent <name> ran untracked: its task text named no plan item or ticket. It looks like "<title>" (<ref>); name a plan item by its exact title or ref to track it.` Without one clear best match (at least two shared title words, at least half the title, strictly more than any other item) it says to name an item by its exact title or ref. It is told once and only advises: nothing is bound to the item.
-- The lead's next `todowrite` result names each subagent that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`. The handle is the subagent's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
+- The lead's next `todowrite` result says when a subagent that exited ran untracked and names the open plan item its prompt most resembles. It is told once and only advises: nothing is bound to the item.
+  - The line reads `Kata: subagent <name> ran untracked: its task text named no plan item or ticket. It looks like "<title>" (<ref>); name a plan item by its exact title or ref to track it.`
+  - Without one clear best match (at least two shared title words, at least half the title, strictly more than any other item) it says to name an item by its exact title or ref.
+- The lead's next `todowrite` result names each subagent that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`.
+  - The handle is the subagent's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
   - A subagent that failed or was aborted reads `<name> failed <issue>` or `<name> was aborted on <issue>`; a qualified ref gives `<project>#<issue>:<suffix>`.
   - An untracked subagent's line names the plan parent its report went on.
   - Each distinct handle is told once, also after a restart; a follow-up's new report is told again. A lead that never calls `todowrite` again sees nothing else.
@@ -42,7 +61,9 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - The lead's session (`opencode:<id>`) is labelled with its plan parent, and with the issues it closes itself: a ticket item that `todowrite` marks `completed`. Plan tasks, delegates' closes and the plugin's own closes at settlement are not labelled.
   - OpenCode runs no result observer, so a `kata close` in the lead's shell is not labelled.
   - The label runs in the background with a 5 s limit and never delays a tool result, a prompt or a turn end; a failed run is ignored (a session holds at most 64 labels), and a missing `agentsview` is tried once per process.
-- A `subagent` whose prompt names a comment (`c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`) is told to answer it with `kata comment <its issue> --confirm|--refute <handle> --body-stdin` (or `--supersede`) instead of a plain comment, so Kata links the reply and sends the verdict notice. A bare `c:<suffix>` is to be qualified with its issue. Delegates whose prompt names none get nothing extra. It is added when the delegate starts, or on a later run whose text names one, and stays with the delegate after that.
+- A `subagent` whose prompt names a comment (`c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`) is told to answer it with `kata comment <its issue> --confirm|--refute <handle> --body-stdin` (or `--supersede`) instead of a plain comment, so Kata links the reply and sends the verdict notice.
+  - A bare `c:<suffix>` is to be qualified with its issue. Delegates whose prompt names none get nothing extra.
+  - It is added when the delegate starts, or on a later run whose text names one, and stays with the delegate after that.
 
 #### Settings
 
@@ -50,7 +71,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Inbox and attention
 
-- A `todowrite` result tells the lead when someone replies to a comment one of its subagents left: a confirm, a refute or a supersede, or a plain reply from anyone but that subagent and the lead. The `Kata:` line names the subagent, the replier and the comment, quotes the reply as untrusted data and gives the `kata show … --thread` command that reads it.
+- A `todowrite` result tells the lead when someone replies to a comment one of its subagents left: a confirm, a refute or a supersede, or a plain reply from anyone but that subagent and the lead.
+  - The `Kata:` line names the subagent, the replier and the comment, quotes the reply as untrusted data and gives the `kata show … --thread` command that reads it.
   - It comes from Kata's event stream, so a verdict still arrives after the verifier closed its own issue, when Kata no longer lists the notice.
   - The plugin reads the stream when a prompt or a tool result finds a check due (15 seconds after the last one, `KATA_INBOX_POLL_SECONDS`), and only while the lead has subagents.
   - It sees only the project of the workspace, and a lead forked from another session reads none of its source's.
@@ -75,7 +97,9 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
-- `todowrite` `completed` item with a message under 40 characters keeps the message and gains the evidence (`; verified by <evidence>`) and the task title, instead of being refused. The text Kata receives must still reach 40 characters; a blank message or missing evidence is still refused. Applies to a ticket item's note and close, a retried close and a local plan replayed after an outage.
+- A `todowrite` `completed` item with a message under 40 characters keeps the message and gains the evidence (`; verified by <evidence>`) and the task title, instead of being refused.
+  - The text Kata receives must still reach 40 characters; a blank message or missing evidence is still refused.
+  - This applies to a ticket item's note and close, a retried close and a local plan replayed after an outage.
 - Plan tasks and the automatic plan parent take Kata's default priority (`[create].default_priority`) instead of none, so `kata next` ranks them with the user's other tickets. A `[create]` section Kata rejects now fails the create and `todowrite` reports Kata's message, where it used to pass unnoticed.
   - Plan tasks made by an earlier version stay unprioritized; replaying them still finds the same issue.
 - A `todowrite` plan marks a task delegated to a subagent with its name (`— delegated to <name>`), a ticket item its subagent holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
@@ -95,7 +119,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - A bound delegate's assignment states the `kata` command prefix once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
-- A subagent's follow-up report, and the note that it exited without closing its issue, are posted as replies to its earlier report, so `kata show --thread` reads them as one conversation. Kata refusing a reply (its target is gone, an equal reply is already there, the issue is closed) posts the same text as a plain comment; an outage is retried as before. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+- A subagent's follow-up report, and the note that it exited without closing its issue, are posted as replies to its earlier report, so `kata show --thread` reads them as one conversation. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+  - Kata refusing a reply (its target is gone, an equal reply is already there, the issue is closed) posts the same text as a plain comment; an outage is retried as before.
 
 #### Inbox and attention
 

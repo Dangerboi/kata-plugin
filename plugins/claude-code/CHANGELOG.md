@@ -8,42 +8,64 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Kata MCP tools
 
-- A claim, close, create or lookup the agent makes through Kata's MCP tools (`mcp__<server>__kata_claim`, `kata_close`, `kata_create`, `kata_show`, `kata_search`, `kata_list`, `kata_next`, `kata_comment`, on any server name, also inside Code Mode) counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository. A failed call, a delegate's call and a tool whose result is not Kata's change nothing. Kata's `kata mcp serve` is the only server this was run against; a claim by a lead with `KATA_TEAMMATE` set stays unadopted, as in the shell.
+- A claim, close, create or lookup the agent makes through Kata's MCP tools counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository.
+  - The tools are `mcp__<server>__kata_claim`, `kata_close`, `kata_create`, `kata_show`, `kata_search`, `kata_list`, `kata_next` and `kata_comment`, on any server name, also inside Code Mode.
+  - A failed call, a delegate's call and a tool whose result is not Kata's change nothing; a claim by a lead with `KATA_TEAMMATE` set stays unadopted, as in the shell.
+  - Kata's `kata mcp serve` is the only server this was run against.
 - A subagent's `kata_create` and `kata_comment` MCP calls carry its teammate: the call is rewritten with `teammate` set (overwriting another), and under auto mode refused with the call to make. `kata_claim` and `kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
 
 #### Plans
 
-- `todo` `block` with `evidence: ["pr:<url>"]` parks a task on an open PR: the plugin writes `work.pr_url`, sets `work.attention=needs-human` and the message `Waiting on review of <url>` (then the reason), and no longer leaves the `kata meta set` to the agent. At the start of a resumed session or a fork (also `--fork-session`) it asks `gh pr view <url> --json state` about each parked task's PR (at most 10 different PRs, in the background, never holding the prompt) and closes a task whose PR `gh` reports merged, citing `pr:<url>`; the lead's next `todo` result says so. A `gh` that is missing, not logged in, offline or slow leaves the task parked, and the next start asks again. A new session does not sweep, and a task another session holds, or one a subagent holds, is left alone. A `pr:` that is not one `https` URL, or two of them, refuses the `block` and changes nothing; a `block` without `pr:` is as before. A `done` on a blocked task now also clears its attention. A ticket item parked on a PR writes the PR on its ticket, and its sweep close can close the ticket when it was the last open item. The plugin still adds no `needs-review` label.
-- A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result says so in a `Kata:` line naming up to three such issues and suggesting a ticket item (`<ref>: <action>`) if it is the same work. The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked. Kata's look-alike check used to be switched off for plan tasks (reported in [#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
-- Every plan task `todo` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work. A task an earlier version made gets the label the next time the plugin creates it again. The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.
+- `todo` `block` with `evidence: ["pr:<url>"]` parks a task on an open PR: the plugin writes `work.pr_url`, sets `work.attention=needs-human` and the message `Waiting on review of <url>` (then the reason), and no longer leaves the `kata meta set` to the agent.
+  - At the start of a resumed session or a fork (also `--fork-session`) the plugin asks `gh pr view <url> --json state` about each parked task's PR, at most 10 different PRs, in the background without holding the prompt. A new session does not sweep.
+  - It closes a task whose PR `gh` reports merged, citing `pr:<url>`, and the lead's next `todo` result says so. A `gh` that is missing, not logged in, offline or slow leaves the task parked, and the next start asks again.
+  - A task another session holds, or one a subagent holds, is left alone.
+  - A `pr:` that is not one `https` URL, or two of them, refuses the `block` and changes nothing; a `block` without `pr:` is as before.
+  - A `done` on a blocked task now also clears its attention.
+  - A ticket item parked on a PR writes the PR on its ticket, and its sweep close can close the ticket when it was the last open item. The plugin still adds no `needs-review` label.
+- A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work.
+  - The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked.
+  - Kata's look-alike check used to be switched off for plan tasks (reported in [#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
+- Every plan task `todo` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work.
+  - A task an earlier version made gets the label the next time the plugin creates it again. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.
+  - The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks.
 - `todo` `drop` and `rm` close a task as superseded or duplicate when `evidence` holds `superseded-by:<ref>` or `duplicate-of:<ref>` (a ref or a plan item's text), instead of wontfix. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
   - A superseded or duplicate task shows as abandoned.
   - A ticket item is refused with these forms: its `drop` or `rm` only comments on the ticket, so the ticket is closed with `kata close`.
 - `todo` `done` with `no-change-audit:<rationale>` evidence closes the task as an audit that found nothing to change. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
 - The evidence forms the tool names include `external:<where the work was done>`, for work whose result lives outside the repo. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
 - A `todo` result says what to do with a plan parent the plugin did not make, in a `Kata:` line after the list. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
-- A `todo` `done` refused for missing evidence lists the passing test commands (`bun test`, `npm test`, `pytest`, `go test`, `cargo test` and the like) and the commits the session's Bash calls ran since the task started, in a `Kata:` line the model may cite as evidence if it proves the work. A background Bash call is not listed,, so a refusal with nothing seen reads as before. Thanks to @salmonumbrella ([#149](https://github.com/Dangerboi/kata-plugin/issues/149)).
   - The first result under a parent nobody owns says it has no owner and that `kata claim <ref>` owns it: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
   - A `/todo` command's result does not say them: the model's next result does.
-- `todo` `done` accepts `docbank:<node-id|/absolute/path>` in `evidence` and cites the Docbank file as an attachment. Kata's `close --docbank` refuses the revision guard and idempotency key every close here carries, so the plugin links the file to the closing issue first (the ticket, when the item's done closes it) and closes with `attachment:<id>`. A failed link refuses the `done` with Kata's error code; a close that fails after a link names the attachment, and a retry reuses it. Thanks to @salmonumbrella ([#172](https://github.com/Dangerboi/kata-plugin/issues/172)).
+- A `todo` `done` refused for missing evidence lists, in a `Kata:` line, the passing test commands and the commits the session's Bash calls ran since the task started, which the model may cite as evidence if they prove the work. Thanks to @salmonumbrella ([#149](https://github.com/Dangerboi/kata-plugin/issues/149)).
+  - The test commands are `bun test`, `npm test`, `pytest`, `go test`, `cargo test` and the like. A background Bash call is not listed, so a refusal with nothing seen reads as before.
+- `todo` `done` accepts `docbank:<node-id|/absolute/path>` in `evidence` and cites the Docbank file as an attachment. Thanks to @salmonumbrella ([#172](https://github.com/Dangerboi/kata-plugin/issues/172)).
+  - Kata's `close --docbank` refuses the revision guard and idempotency key every close here carries, so the plugin links the file to the closing issue first (the ticket, when the item's done closes it) and closes with `attachment:<id>`.
+  - A failed link refuses the `done` with Kata's error code; a close that fails after a link names the attachment, and a retry reuses it.
 
 #### Delegates
 
-- The lead's next `todo` result says when a subagent that exited ran untracked and names the open plan item its prompt most resembles: `Kata: subagent <name> ran untracked: its task text named no plan item or ticket. It looks like "<title>" (<ref>); name a plan item by its exact title or ref to track it.` Without one clear best match (at least two shared title words, at least half the title, strictly more than any other item) it says to name an item by its exact title or ref. It is told once and only advises: nothing is bound to the item.
-- The lead's next `todo` result names each subagent or teammate turn that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`. The handle is the agent's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
+- The lead's next `todo` result says when a subagent that exited ran untracked and names the open plan item its prompt most resembles. It is told once and only advises: nothing is bound to the item.
+  - The line reads `Kata: subagent <name> ran untracked: its task text named no plan item or ticket. It looks like "<title>" (<ref>); name a plan item by its exact title or ref to track it.`
+  - Without one clear best match (at least two shared title words, at least half the title, strictly more than any other item) it says to name an item by its exact title or ref.
+- The lead's next `todo` result names each subagent or teammate turn that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`.
+  - The handle is the agent's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
   - An agent that failed or was aborted reads `<name> failed <issue>` or `<name> was aborted on <issue>`; a qualified ref gives `<project>#<issue>:<suffix>`.
   - An untracked agent's line names the plan parent its report went on.
   - Each distinct handle is told once, also after a resume; a teammate's later turn with a new report is told again. A lead that never calls `todo` again sees nothing else.
   - Settling reads the issue once more after posting a report; when that read fails there is no line.
-- A subagent's issue carries `claude.delegate_session_id`, the id AgentsView lists the subagent's own session under (`agent-` and the engine's agent id), written once the spawn returns. `claude.session_id` stays the lead's. `kata list --meta claude.delegate_session_id=<id>` finds the issue the subagent worked. A teammate's issue gets none.
+- A subagent's issue carries `claude.delegate_session_id`, the id AgentsView lists the subagent's own session under (`agent-` and the engine's agent id), written once the spawn returns. A teammate's issue gets none.
+  - `claude.session_id` stays the lead's. `kata list --meta claude.delegate_session_id=<id>` finds the issue the subagent worked.
   - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
 - With [AgentsView](https://github.com/kenn-io/agentsview) on `PATH`, sessions carry the issues they work as a `kata` label (`agentsview session label <id> kata=<project>#<id>`), so `agentsview session list --label kata=<project>#<id>` finds the sessions that worked an issue.
   - A subagent's own session (`agent-<agent id>`) is labelled with its issue at its first tool use; a delegate that ran no tool, or holds no issue, is not.
   - The lead's session (its session id) is labelled with its plan parent, and with the issues it closes itself: a ticket item marked completed or a `kata close` in its `Bash` tool. Plan tasks, delegates' closes and the plugin's own closes at settlement are not labelled.
   - A Claude Code teammate has no known AgentsView id and is not labelled.
   - The label runs in the background with a 5 s limit and never delays a tool result, a prompt or a turn end; a failed run is ignored (a session holds at most 64 labels), and a missing `agentsview` is tried once per process.
-- A subagent whose spawn prompt names a comment (`c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`) is told to answer it with `kata comment <its issue> --confirm|--refute <handle> --body-stdin` (or `--supersede`) instead of a plain comment, so Kata links the reply and sends the verdict notice. A bare `c:<suffix>` is to be qualified with its issue. A resumed run's prompt cannot be rewritten, so a handle named only in a resume prompt is not told to it. Subagents whose prompt names none get nothing extra.
+- A subagent whose spawn prompt names a comment (`c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`) is told to answer it with `kata comment <its issue> --confirm|--refute <handle> --body-stdin` (or `--supersede`) instead of a plain comment, so Kata links the reply and sends the verdict notice.
+  - A bare `c:<suffix>` is to be qualified with its issue. Subagents whose prompt names none get nothing extra.
+  - A resumed run's prompt cannot be rewritten, so a handle named only in a resume prompt is not told to it.
 
 #### Settings
 
@@ -51,7 +73,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Inbox and attention
 
-- A `todo` result tells the lead when someone replies to a comment one of its subagents left: a confirm, a refute or a supersede, or a plain reply from anyone but that subagent and the lead. The `Kata:` line names the subagent, the replier and the comment, quotes the reply as untrusted data and gives the `kata show … --thread` command that reads it.
+- A `todo` result tells the lead when someone replies to a comment one of its subagents left: a confirm, a refute or a supersede, or a plain reply from anyone but that subagent and the lead.
+  - The `Kata:` line names the subagent, the replier and the comment, quotes the reply as untrusted data and gives the `kata show … --thread` command that reads it.
   - It comes from Kata's event stream, so a verdict still arrives after the verifier closed its own issue, when Kata no longer lists the notice.
   - With live inbox delivery on, the verdict is also appended to the conversation as soon as it happens, like an inbox request.
   - Without it, the plugin reads the stream when a prompt or a tool result finds a check due (15 seconds after the last one, `KATA_INBOX_POLL_SECONDS`), and only while the lead has subagents.
@@ -82,7 +105,9 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Plans
 
-- `todo` `done` with a message under 40 characters keeps the message and gains the evidence (`; verified by <evidence>`) and the task title, instead of being refused. The text Kata receives must still reach 40 characters; a blank message or missing evidence is still refused. Applies to a ticket item's note and close, a retried close and a local plan replayed after an outage.
+- `todo` `done` with a message under 40 characters keeps the message and gains the evidence (`; verified by <evidence>`) and the task title, instead of being refused.
+  - The text Kata receives must still reach 40 characters; a blank message or missing evidence is still refused.
+  - This applies to a ticket item's note and close, a retried close and a local plan replayed after an outage.
 - Plan tasks and the automatic plan parent take Kata's default priority (`[create].default_priority`) instead of none, so `kata next` ranks them with the user's other tickets. A `[create]` section Kata rejects now fails the create and `todo` reports Kata's message, where it used to pass unnoticed.
   - Plan tasks made by an earlier version stay unprioritized; replaying them still finds the same issue.
 - A `todo` plan marks a task delegated to an `Agent` with the delegate's name (`— delegated to <name>`), a ticket item it holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
@@ -102,17 +127,20 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A drain stops retrying a parent's other tasks after the first refusal under that parent.
   - This covers task closes, held ticket closes and the automatic parent's close.
   - The `todo` result says the close is deferred under Kata's sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
-- A plan task of a later phase is blocked in Kata by the open plain tasks of the nearest earlier phase, written when `todo` creates it, so `kata ready` and `kata next` no longer list the second phase's tasks as ready beside the first's. A one-phase plan, a ticket item and a task appended to the first phase get no links; `rm` frees a task's dependants even when Kata defers its close. Asked for in [#161](https://github.com/Dangerboi/kata-plugin/issues/161).
+- A plan task of a later phase is blocked in Kata by the open plain tasks of the nearest earlier phase, written when `todo` creates it, so `kata ready` and `kata next` no longer list the second phase's tasks as ready beside the first's. Asked for in [#161](https://github.com/Dangerboi/kata-plugin/issues/161).
+  - A one-phase plan, a ticket item and a task appended to the first phase get no links; `rm` frees a task's dependants even when Kata defers its close.
 
 #### Delegates
 
 - A bound delegate's assignment states the `kata` command prefix once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
-- A subagent's follow-up report, and the note that it exited without closing its issue, are posted as replies to its earlier report, so `kata show --thread` reads them as one conversation. Kata refusing a reply (its target is gone, an equal reply is already there, the issue is closed) posts the same text as a plain comment; an outage is retried as before. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+- A subagent's follow-up report, and the note that it exited without closing its issue, are posted as replies to its earlier report, so `kata show --thread` reads them as one conversation. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+  - Kata refusing a reply (its target is gone, an equal reply is already there, the issue is closed) posts the same text as a plain comment; an outage is retried as before.
 
 #### Inbox and attention
 
-- A reply notice says who confirmed, refuted or superseded which of the session's comments, or replied to it, in the turn it starts and in the `<kata_inbox>` row: `fleet/verifier-1 refuted your comment c:qnb1mp on demo#xvfk (reply cq8s:52q392 on demo#cq8s)`, then `Read it: kata show demo#xvfk --thread c:qnb1mp`. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+- A reply notice says who confirmed, refuted or superseded which of the session's comments, or replied to it, in the turn it starts and in the `<kata_inbox>` row. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+  - It reads `fleet/verifier-1 refuted your comment c:qnb1mp on demo#xvfk (reply cq8s:52q392 on demo#cq8s)`, then `Read it: kata show demo#xvfk --thread c:qnb1mp`.
   - The plugin reads the notice's issue once to find the comment; a failed read keeps the old text and adds `Read it: kata show <issue> --thread <reply handle>`.
   - The sender's teammate shows in the notice's header.
 
@@ -127,7 +155,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Plans
 
-- A `claude --resume <id> --fork-session` fork shares its source's plan: it binds as a fork of the session its transcript names, with the same plan parent and tasks, instead of starting a plan of its own. This needs Claude Code 2.1.333 or later, the source's saved record and a source that completed a turn; older versions and a missing record start a plan of their own as before. Reported in [#155](https://github.com/Dangerboi/kata-plugin/issues/155).
+- A `claude --resume <id> --fork-session` fork shares its source's plan: it binds as a fork of the session its transcript names, with the same plan parent and tasks, instead of starting a plan of its own. Reported in [#155](https://github.com/Dangerboi/kata-plugin/issues/155).
+  - This needs Claude Code 2.1.333 or later, the source's saved record and a source that completed a turn; older versions and a missing record start a plan of their own as before.
   - Claude Code's `classic.SessionStart` of source `fork` in a new process waits for the hook that binds first; a `/branch` in a running process binds there as before.
 - A fork that starts a process on a source's automatic parent that is already closed leaves it closed and starts a new automatic parent, as a resume does, instead of binding the closed one.
 - An automatic parent whose children include one closed as duplicate or superseded, or as an audit that found nothing to change, closes. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
