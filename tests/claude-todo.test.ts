@@ -131,7 +131,7 @@ test("a failed call is an error result carrying the plan, and a bad op is refuse
 	const h = host();
 	await h.start();
 	await h.todo({ op: "init", items: ["Only task"] });
-	const refused = await h.todo({ op: "done", task: "Only task", message: "short", evidence: EVIDENCE });
+	const refused = await h.todo({ op: "done", task: "Only task", message: "   ", evidence: EVIDENCE });
 	expect(refused.isError).toBe(true);
 	expect(refused.result).toContain("Only task");
 	const before = h.calls.length;
@@ -795,4 +795,64 @@ test("an item naming a ticket the session's own subagent already holds joins the
 	const done = await h.todo({ op: "done", task: item, message: MESSAGE, evidence: EVIDENCE });
 	expect(done.isError).toBe(true);
 	expect(String(done.result)).toMatch(/delegated/i);
+});
+
+// A message under 40 characters keeps the agent's words and gains the evidence; the task title is already in the wrapper.
+const sentMessage = async (ref: string) => (await closesOf(ref))[0].payload.message as string;
+const onlyChild = async (h: ClaudeHost) => (await childrenOf(await parentOf(h.state.session)))[0];
+
+test("a done with a short message and evidence closes with the message, the evidence and the task title, and the comment says the same", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Update README link"] });
+	const done = await h.todo({ op: "done", task: "Update README link", message: "Fixed link", evidence: ["test:bun test"] });
+	expect(done.isError, done.result).toBeUndefined();
+	const child = await onlyChild(h);
+	expect(await sentMessage(child.short_id)).toBe(`Fixed link; verified by test:bun test (task: Update README link; ${child.qualified_id ?? child.short_id})`);
+	expect((await show(child.short_id)).comments.map((c: any) => c.body).join("\n")).toContain("Done: Fixed link; verified by test:bun test\nEvidence: test:bun test");
+});
+
+test("a message of 40 characters or more goes to Kata as written, and several evidence entries are all listed in order, whitespace collapsed", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Long message", "Many proofs"] });
+	await h.todo({ op: "done", task: "Long message", message: MESSAGE, evidence: EVIDENCE });
+	const many = await h.todo({ op: "done", task: "Many proofs", message: "Done", evidence: ["commit:abc1234", "test:bun\ttest\nall"] });
+	expect(many.isError, many.result).toBeUndefined();
+	const children = await childrenOf(await parentOf(h.state.session));
+	const byTitle = (title: string) => children.find(c => c.title === title).short_id;
+	expect(await sentMessage(byTitle("Long message"))).toStartWith(`${MESSAGE} (task: Long message;`);
+	expect(await sentMessage(byTitle("Many proofs"))).toStartWith("Done; verified by commit:abc1234, test:bun test all (task: Many proofs;");
+});
+
+test("a short message is still refused without evidence, and when the evidence and title leave it under 40 characters nothing closes", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["x"] });
+	const bare = await h.todo({ op: "done", task: "x", message: "ok", evidence: [] });
+	expect(bare.isError).toBe(true);
+	expect(bare.result).toContain("evidence");
+	const child = await onlyChild(h);
+	expect((await closesOf(child.short_id)).length).toBe(0);
+	expect((await show(child.short_id)).issue.status).toBe("open");
+});
+
+test("a short message with a no-change audit still goes through the audit close with the extended text", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Check the config"] });
+	const done = await h.todo({ op: "done", task: "Check the config", message: "Nothing to do", evidence: ["no-change-audit:the config already had the value"] });
+	expect(done.isError, done.result).toBeUndefined();
+	const child = await onlyChild(h);
+	expect(await sentMessage(child.short_id)).toStartWith("Nothing to do; verified by no-change-audit:the config already had the value (task: Check the config;");
+});
+
+test("a drop with a short reason is unchanged", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Maybe later"] });
+	const dropped = await h.todo({ op: "drop", task: "Maybe later", message: "no" });
+	expect(dropped.isError, dropped.result).toBeUndefined();
+	const child = await onlyChild(h);
+	expect(await sentMessage(child.short_id)).toContain("Reason: no.");
 });

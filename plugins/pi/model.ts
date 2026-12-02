@@ -18,16 +18,27 @@ export type Binding = { parent: string; workspace: string; sessionId?: string; a
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
 export type Change = { message?: string; evidence?: string[]; reason?: string; remove?: boolean };
 // What Kata's close as done needs: evidence, and a message of PROOF_MIN characters (whitespace runs count as one).
+// A short message is not refused for its length alone: the plugin appends the evidence (proofMessage), and the length is checked on what Kata receives.
 export const PROOF_MIN = 40;
 // What Kata's close as wontfix needs: a message of WONTFIX_MIN characters.
 export const WONTFIX_MIN = 60;
+const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
+// The agent's message as recorded: as written from PROOF_MIN characters, else its words followed by the evidence it cites.
+export function proofMessage(change: { message?: string; evidence?: string[] }): string {
+	const said = squeeze(change.message || "");
+	if (said.length >= PROOF_MIN) return change.message!;
+	const cited = (change.evidence ?? []).filter(e => e.trim()).map(squeeze);
+	return cited.length ? `${said}; verified by ${cited.join(", ")}` : said;
+}
 // What `change` lacks of that, as the clause that finishes "cannot be completed without"; undefined when it has proof.
-export function proofProblem(change: { message?: string; evidence?: string[] }): string | undefined {
-	const message = (change.message || "").replace(/\s+/g, " ").trim().length < PROOF_MIN;
+// `tail`: the text the plugin sends after the message (the task wrapper); given, the message as sent must reach PROOF_MIN. Kata counts bytes, this counts UTF-16 units, so the plugin is never looser.
+export function proofProblem(change: { message?: string; evidence?: string[] }, tail?: string): string | undefined {
+	const blank = !squeeze(change.message || "");
 	const evidence = !change.evidence?.some(e => e.trim());
-	if (message && evidence) return `a message (${PROOF_MIN}+ characters saying what changed and how it was verified) and evidence`;
-	if (message) return `a message of ${PROOF_MIN}+ characters saying what changed and how it was verified`;
+	if (blank && evidence) return `a message (saying what changed and how it was verified) and evidence`;
+	if (blank) return "a message saying what changed and how it was verified";
 	if (evidence) return "evidence";
+	if (tail !== undefined && squeeze(`${proofMessage(change)} ${tail}`).length < PROOF_MIN) return `a message that, with the evidence and task the plugin adds, reaches ${PROOF_MIN} characters`;
 }
 // The message Kata's claim-expiry sweep writes to `work.attention_msg` beside `work.attention: needs-human`.
 export const CLAIM_EXPIRED = "claim expired without hand-off";
