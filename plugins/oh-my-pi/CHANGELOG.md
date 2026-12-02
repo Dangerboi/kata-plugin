@@ -51,6 +51,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Changed
 
+#### Plans
+
+- The lead's `todo` result carries the plan section, with each task's Kata ref, once Kata has applied that result's own list, and the next prompt does not send the plan again unless it changed, the conversation was compacted or reset, or the branch moved. The result waits for the mirror at most the 9 seconds a drop already waited; past that, or when Kata fails or refuses the list, it carries no plan and the next prompt sends it. Thanks to @salmonumbrella ([#151](https://github.com/Dangerboi/kata-plugin/issues/151)).
+  - A result that waited and ran out spares the next result its own wait.
+  - Without a plan (a local plan, Kata not selected, an unread plan) the result carries none. The `Kata:` lines still end the result.
+
 #### Requirements
 
 - **Breaking:** the minimum Kata is 0.24.0, the release every plugin was tested with. Upgrade Kata to 0.24.0 or later; an older Kata now gets the upgrade message (`unsupported_version`). The install guide holds one table of the host and Kata versions.

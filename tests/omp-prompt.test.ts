@@ -4,6 +4,9 @@ import { eventually, holdKata } from "./kata-fixture";
 import { daemonUnavailable } from "./kata-errors";
 import { PR_URL } from "./open-pr";
 import { nativeTodoRules } from "../core/wording";
+import type { TodoPhase } from "./omp-native-todo";
+
+type Status = TodoPhase["tasks"][number]["status"];
 
 const { host, issue, kata, run } = v2Fixture();
 const prompt = (app: ReturnType<typeof host>) => app.event("before_agent_start", { systemPrompt: ["base"] });
@@ -11,9 +14,13 @@ const commit = (app: ReturnType<typeof host>, result: any) => {
   if (result?.message) app.ctx.sessionManager.getBranch().push({ type: "custom_message", ...result.message });
 };
 
+// A list change the model's own todo result did not carry (the user's /todo, an RPC set_todos): the plan the model last read is then behind.
+const outside = (app: ReturnType<typeof host>, items: [string, Status][]) => app.edit([{ name: "Tasks", tasks: items.map(([content, status]) => ({ content, status })) }]);
+
 test("plan updates leave the system prompt stable and are delivered from committed branch state", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Implement fixture", "Verify fixture"]);
+  await outside(app, [["Implement fixture", "pending"], ["Verify fixture", "pending"], ["Extra fixture", "pending"]]);
   const first = await prompt(app);
   expect(first.message.content).toContain("Current plan");
   expect(first.message.attribution).toBe("agent");
@@ -25,7 +32,7 @@ test("plan updates leave the system prompt stable and are delivered from committ
   expect((await prompt(app)).message).toEqual(first.message);
   commit(app, first);
   expect((await prompt(app)).message).toBeUndefined();
-  await app.done("Implement fixture");
+  await outside(app, [["Implement fixture", "pending"], ["Verify fixture", "pending"], ["Extra fixture", "pending"], ["Later fixture", "pending"]]);
   const next = await prompt(app);
   expect(next.systemPrompt).toEqual(first.systemPrompt);
   expect(next.message.content).toContain("Current plan");
@@ -40,6 +47,7 @@ test("plan updates leave the system prompt stable and are delivered from committ
 test("a resumed session whose plan Kata cannot read yet keeps the plan the model was told, and a clear is announced only once known", async () => {
   const a = host(); await a.event("session_start"); await a.contractReady;
   await a.init(["Resumed plan item", "Verify resumed plan"]);
+  await outside(a, [["Resumed plan item", "pending"], ["Verify resumed plan", "pending"], ["Extra resumed item", "pending"]]);
   const told = await prompt(a); expect(told.message.content).toContain("Resumed plan item"); commit(a, told);
   const entries = structuredClone(a.ctx.sessionManager.getBranch());
   await a.event("session_shutdown");
@@ -61,6 +69,7 @@ test("inbox updates and clearing are sent once, and branch changes replay them",
   process.env.KATA_OMP_LIVE_INBOX = "0";
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Inbox plan fixture", "Verify inbox fixture"]);
+  await outside(app, [["Inbox plan fixture", "pending"], ["Verify inbox fixture", "pending"], ["Extra inbox fixture", "pending"]]);
   const initialPlan = await prompt(app); commit(app, initialPlan);
   const ref = await issue(), other = await issue();
   await kata(["notify", ref, "--to", "v2-builder/prompt-test", "--message", "prompt-inbox-fixture", "--json"]);
@@ -73,7 +82,7 @@ test("inbox updates and clearing are sent once, and branch changes replay them",
   expect(first.systemPrompt.join("\n")).not.toContain("prompt-inbox-fixture");
   commit(app, first);
   expect((await prompt(app)).message).toBeUndefined();
-  await app.done("Inbox plan fixture");
+  await outside(app, [["Inbox plan fixture", "pending"], ["Verify inbox fixture", "pending"], ["Extra inbox fixture", "pending"], ["Later inbox fixture", "pending"]]);
   const changedPlan = await prompt(app);
   expect(changedPlan.message.content).toContain("Current plan");
   expect(changedPlan.message.content).not.toContain("prompt-inbox-fixture");
@@ -164,6 +173,7 @@ test("reset boundary replays the plan and inbox once", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   try {
     await app.init(["keep first", "keep second"]);
+    await outside(app, [["keep first", "pending"], ["keep second", "pending"], ["keep third", "pending"]]);
     const ref = await issue("reset request");
     await kata(["notify", ref, "--to", "v2-builder/r4-reset", "--message", "reset request", "--json"]);
     await prompt(app); const before = await prompt(app);
@@ -188,11 +198,12 @@ test("a session that started while Kata was down sends the plan with refs once K
     down = false;
     const parent = await app.init(["Late plan item", "Verify late plan"]);
     expect(parent).toMatch(/#/);
+    await outside(app, [["Late plan item", "pending"], ["Verify late plan", "pending"], ["Extra late item", "pending"]]);
     const sent = await prompt(app);
     expect(sent.message.content).toContain("Current plan (refs in parentheses)");
     expect(sent.message.content).toMatch(/Late plan item \(\S+#\w+\)/);
     commit(app, sent);
-    await app.done("Late plan item");
+    await outside(app, [["Late plan item", "pending"], ["Verify late plan", "pending"], ["Extra late item", "pending"], ["Later item", "pending"]]);
     const next = await prompt(app);
     expect(next.message.content).toContain("Current plan");
     expect(next.message.content).not.toEqual(sent.message.content);
@@ -208,6 +219,7 @@ test("a session that started while Kata was down sends a plan of only ticket ite
     expect((await prompt(app))?.message?.content ?? "").not.toContain("Current plan");
     down = false;
     await app.init([`v2test#${ticket}: Ticket only plan item`]);
+    await outside(app, [[`v2test#${ticket}: Ticket only plan item`, "pending"], ["Extra ticket plan item", "pending"]]);
     const sent = await prompt(app);
     expect(sent.message.content).toContain("Current plan (refs in parentheses)");
     expect(sent.message.content).toContain(`v2test#${ticket}`);
