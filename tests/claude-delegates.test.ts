@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, pausedClock, type ClaudeHost } from "./claude-fixture";
-import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE } from "./kata-fixture";
+import { assignmentOf, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE } from "./kata-fixture";
+import { execOf } from "../plugins/claude-code/hooks/host";
 import { quote } from "../core/shell-lex";
 
 // Subagents and Workflow agents on the Claude mod, against a real Kata: a hand-made `$` stands in for the engine.
@@ -66,6 +67,17 @@ test("the lead's next todo result names the finding of a subagent that settled; 
 	const next = await h.todo({ op: "start", task: "Document the parser output" });
 	expect(next.result.split("\n")).toContain(`Kata: ${line}`);
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("its finding is");
+});
+
+test("the lead's next todo result says a subagent whose prompt named nothing ran untracked and which item it resembles, once", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Please implement the parsing module carefully.", description: "Parser scan" }, "agent-untracked");
+	expect(tagged(spawned.prompt)).toContain("you have no Kata issue");
+	await h.agentCall("agent-untracked", "Read", { file_path: "src/parser.ts" });
+	await h.agentTurn("agent-untracked", "The parsing module reads fine.");
+	const next = await h.todo({ op: "start", task: "Document the parser output" });
+	expect(next.result.split("\n").filter((line: string) => line.includes("ran untracked"))).toEqual([expect.stringMatching(/^Kata: subagent Parser scan ran untracked: its task text named no plan item or ticket\. It looks like "Implement parser module" \(\S+#\w+\); name a plan item by its exact title or ref to track it\.$/)]);
+	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("ran untracked");
 });
 
 test("an assigned delegate's prompt tells it to leave its issue open and record an open PR in work.pr_url, not close on it", async () => {
@@ -721,4 +733,26 @@ test("a subagent's issue gets its archive id once the spawn returns; a teammate'
 	await h.agentCall("team01", "Read", { file_path: "README.md" });
 	expect((await show(teamRef)).issue.metadata["claude.subagent_id"]).toBeDefined();
 	expect((await show(teamRef)).issue.metadata["claude.delegate_session_id"]).toBeUndefined();
+});
+
+test("AgentsView labels: the lead's bare session id carries its plan parent, a subagent's agent-<id> its issue at its first tool use, and the run is not tied to the event's own run", async () => {
+	const av = fakeAgentsview();
+	const h = await started({ before: argv => argv[0] === "agentsview" ? av.run(argv.slice(1), { cwd: "", timeout: 0 }).then(r => ({ exitCode: r.code, stdout: r.stdout, stderr: r.stderr ?? "" })) : undefined });
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	await eventually(async () => av.labels, [`${h.state.session} kata=${parent.qualified_id}`]);
+	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "ab12cd");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await new Promise(resolve => setTimeout(resolve, 150));
+	expect(av.labels).toHaveLength(1);
+	await h.agentCall("ab12cd", "Read", { file_path: "src/parser.ts" });
+	await eventually(async () => av.labels.slice(1), [`agent-ab12cd kata=${ref}`]);
+});
+
+test("the unbound exec runs through the engine's own runner, not the event's", async () => {
+	const used: string[] = [];
+	const engine = { process: { run: async () => { used.push("engine"); return { exitCode: 0, stdout: "", stderr: "" }; } }, clock: { now: async () => 0 } } as any;
+	const ctx = { run: async () => { used.push("event"); return { exitCode: 0, stdout: "", stderr: "" }; } } as any;
+	await execOf(engine, new Map(), () => ctx, false)("agentsview", ["session", "label", "x", "kata=a#b"], { cwd: "/", timeout: 5000 });
+	await execOf(engine, new Map(), () => ctx)("kata", ["show"], { cwd: "/", timeout: 5000 });
+	expect(used).toEqual(["engine", "event"]);
 });

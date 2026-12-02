@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect } from "bun:test";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
-import { assignmentOf, EVIDENCE, MESSAGE, realKata, unique } from "./kata-fixture";
+import { assignmentOf, attachmentDescriptor, EVIDENCE, MESSAGE, realKata, unique } from "./kata-fixture";
 import { quote } from "../core/shell-lex";
 import { parseRefusal } from "../scripts/smoke-records";
 import { openCodeHost, type FakeSession, type OpenCodePlugin, type OpenCodeInstance } from "./opencode-host";
@@ -26,7 +26,7 @@ export const currentList = parseRefusal;
 /**
  * A real Kata for OpenCode adapter tests (`realKata`, adopted, one project) and the pieces they share. The adapter's
  * executable is a wrapper that records every call, and the files below switch its behaviour (all removed before each test):
- * `throttleCloses` makes `kata close` fail with the sibling throttle, as Kata does after a burst of closes; `kataDown`
+ * `docbank attachments link` is answered here, as the docbank test wrapper does (the store has no Docbank); `throttleCloses` makes `kata close` fail with the sibling throttle, as Kata does after a burst of closes; `kataDown`
  * makes every call fail as when Kata's daemon is unavailable; `holdCalls`
  * makes the calls of one verb (or all) wait until `releaseCalls`. Everything else goes to the real binary. Hosts a test
  * starts are shut down after it.
@@ -49,6 +49,12 @@ fi
 if [ "$1" = close ] && [ -e "${throttle}" ]; then
 	printf '%s\\n' '${siblingThrottle().stderr.trim()}' >&2
 	exit 1
+fi
+if [ "$1 $2 $3" = "docbank attachments link" ]; then
+	id="$(printf '%s' "$5" | sha256sum | cut -c1-32)"
+	"${binary}" meta set "$4" "attachment.$id" '${JSON.stringify(attachmentDescriptor)}' --json-value --json > /dev/null || exit 1
+	printf '{"attachment_id":"%s","attachment":%s}\\n' "$id" '${JSON.stringify(attachmentDescriptor)}'
+	exit 0
 fi
 exec "${binary}" "$@"
 `);

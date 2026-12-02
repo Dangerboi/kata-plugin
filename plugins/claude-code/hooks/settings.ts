@@ -27,7 +27,8 @@ export async function readEnv($: EngineInterface): Promise<Map<string, string>> 
 		KATA_ATTENTION_HOST: await $.env.get("KATA_ATTENTION_HOST"),
 		KATA_CLOSE_TRANSCRIPT_ENABLED: await $.env.get("KATA_CLOSE_TRANSCRIPT_ENABLED"),
 		KATA_REF_GUARD: await $.env.get("KATA_REF_GUARD"),
-		KATA_CONTRACT_SOURCE: await $.env.get("KATA_CONTRACT_SOURCE")
+		KATA_CONTRACT_SOURCE: await $.env.get("KATA_CONTRACT_SOURCE"),
+		KATA_AGENTSVIEW_LABELS: await $.env.get("KATA_AGENTSVIEW_LABELS")
 	};
 	for (const name of CORE_ENV) {
 		// An empty close switch is kept: Kata reads it as "let the config decide", which the plugin must pass through.

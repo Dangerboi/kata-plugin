@@ -6,6 +6,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Added
 
+#### Kata MCP tools
+
+- A claim, close, create or lookup the agent makes through Kata's MCP tools (`mcp__<server>__kata_claim`, `kata_close`, `kata_create`, `kata_show`, `kata_search`, `kata_list`, `kata_next`, `kata_comment`, on any server name, also nested in Code Mode) counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository. A failed call, a delegate's call and a tool whose result is not Kata's change nothing.
+
 #### Plans
 
 - A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result says so in a `Kata:` line naming up to three such issues and suggesting a ticket item (`<ref>: <action>`) if it is the same work. The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked. Kata's look-alike check used to be switched off for plan tasks (reported in [#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
@@ -20,11 +24,20 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - The first result under a parent nobody owns says it has no owner and that `kata claim <ref>` owns it: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
   - A `/todo` command's result does not say them: the model's next result does.
+- `todo` `done` accepts `docbank:<node-id|/absolute/path>` in `evidence` and cites the Docbank file as an attachment. Kata's `close --docbank` refuses the revision guard and idempotency key every close here carries, so the plugin links the file to the closing issue first (the ticket, when the item's done closes it) and closes with `attachment:<id>`. A failed link refuses the `done` with Kata's error code; a close that fails after a link names the attachment, and a retry reuses it. Thanks to @salmonumbrella ([#172](https://github.com/Dangerboi/kata-plugin/issues/172)).
 
 #### Delegates
 
 - A pi child's issue carries `pi.delegate_session_id`, the id AgentsView lists the child's own session under (`pi:` and its session id). `pi.session_id` stays the lead's. `kata list --meta pi.delegate_session_id=<id>` finds the issue the child worked.
   - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
+- With [AgentsView](https://github.com/kenn-io/agentsview) on `PATH`, sessions carry the issues they work as a `kata` label (`agentsview session label <id> kata=<project>#<id>`), so `agentsview session list --label kata=<project>#<id>` finds the sessions that worked an issue.
+  - A pi child's own session (`pi:<its session id>`) is labelled with its issue at its first tool use; a delegate that ran no tool, or holds no issue, is not.
+  - The lead's session (`pi:<id>`) is labelled with its plan parent, and with the issues it closes itself: `todo done` of a ticket item or a `kata close` in its `bash` tool. Plan tasks, delegates' closes and the plugin's own closes at settlement are not labelled.
+  - The label runs in the background with a 5 s limit and never delays a tool result, a prompt or a turn end; a failed run is ignored (a session holds at most 64 labels), and a missing `agentsview` is tried once per process.
+
+#### Settings
+
+- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops these labels; the default is on. It is a variable only, with no plugin option.
 
 #### Status
 

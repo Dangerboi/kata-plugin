@@ -1,3 +1,4 @@
+import { mcpVerb } from "./mcp";
 import { nodePlatform } from "./node-host";
 import { delegateWhere } from "./kata-toml";
 import { NAMESPACE } from "./settings";
@@ -11,6 +12,14 @@ import { CallRefused, type Seam } from "./seam";
 // runs its own Kata calls. Registered after the write guard (kata.ts), which sees the command as the agent wrote it.
 export function install(seam: Seam): void {
 	seam.after(async event => {
+		if (mcpVerb(event.tool)) {
+			// Kata's MCP tool, direct or nested in Code Mode: its result's `output` is the structured content; a failed call has an `error` and no result.
+			const role = await seam.roleOf(event.sessionID);
+			if (role.kind !== "lead") return;
+			const result = typeof event.result === "string" ? undefined : event.result;
+			await role.lead.core.tools.learn(role.lead.contextOf(event.sessionID), { toolName: event.tool, input: event.input, content: typeof event.result === "string" ? event.result : result?.content, structuredContent: result?.output, isError: event.status === "error" || !!event.error });
+			return;
+		}
 		if (event.tool !== "shell") return;
 		const role = await seam.roleOf(event.sessionID);
 		if (role.kind !== "lead") return;

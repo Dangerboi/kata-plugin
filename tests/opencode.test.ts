@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import path from "node:path";
-import { EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, until } from "./kata-fixture";
+import { attachmentIdOf, EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, until } from "./kata-fixture";
 import { currentList, openCodeKata, PROJECT, qref, SAVED, statusOf, todos, write } from "./opencode-fixture";
 import { PR_URL } from "./open-pr";
 import { type OpenCodeInstance } from "./opencode-host";
@@ -779,4 +779,20 @@ test("a todowrite item that repeats an open backlog issue is created and the res
 	expect(result.text).toContain(`looks like open issue ${PROJECT}#${backlog} ("Tune the opencode cache")`);
 	const again = await write(host, id, todos(["Tune the opencode cache", "pending"], ["Next opencode step", "pending"]));
 	expect(again.text).not.toContain("looks like open issue");
+
+test("a completed item citing docbank:<path> links the file to its issue and closes with the attachment; an item without it makes no link", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Deliver the report", "in_progress"], ["Plain item", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	const result = await write(host, id, todos({ content: "Deliver the report", status: "completed", message, evidence: ["test:bun test fixture", "docbank:/reports/r.pdf"] }, { content: "Plain item", status: "completed", message, evidence }));
+	expect(result.status, result.text).toBe("completed");
+	const [report, plain] = await childrenOf(ref);
+	const linkCalls = kataCalls().filter(call => call.startsWith("docbank attachments link"));
+	expect(linkCalls).toHaveLength(1);
+	expect(linkCalls[0]).toContain(`${report.short_id} /reports/r.pdf --reuse-existing`);
+	const closes = await closeEvents();
+	const attachment = attachmentIdOf("/reports/r.pdf");
+	expect(closes.find(e => e.issue_uid === report.uid).payload.evidence.map((e: any) => e.type).sort()).toEqual(["attachment", "test"]);
+	expect(closes.find(e => e.issue_uid === report.uid).payload.evidence.some((e: any) => e.attachment_id === attachment)).toBe(true);
+	expect(closes.find(e => e.issue_uid === plain.uid).payload.evidence).toEqual([{ type: "test", command: "bun test fixture" }]);
 });

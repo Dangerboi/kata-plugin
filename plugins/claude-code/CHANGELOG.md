@@ -6,6 +6,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Added
 
+#### Kata MCP tools
+
+- A claim, close, create or lookup the agent makes through Kata's MCP tools (`mcp__<server>__kata_claim`, `kata_close`, `kata_create`, `kata_show`, `kata_search`, `kata_list`, `kata_next`, `kata_comment`, on any server name, also inside Code Mode) counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository. A failed call, a delegate's call and a tool whose result is not Kata's change nothing. Kata's `kata mcp serve` is the only server this was run against; a claim by a lead with `KATA_TEAMMATE` set stays unadopted, as in the shell.
+
 #### Plans
 
 - A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result says so in a `Kata:` line naming up to three such issues and suggesting a ticket item (`<ref>: <action>`) if it is the same work. The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked. Kata's look-alike check used to be switched off for plan tasks (reported in [#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
@@ -20,9 +24,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - The first result under a parent nobody owns says it has no owner and that `kata claim <ref>` owns it: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
   - A `/todo` command's result does not say them: the model's next result does.
+- `todo` `done` accepts `docbank:<node-id|/absolute/path>` in `evidence` and cites the Docbank file as an attachment. Kata's `close --docbank` refuses the revision guard and idempotency key every close here carries, so the plugin links the file to the closing issue first (the ticket, when the item's done closes it) and closes with `attachment:<id>`. A failed link refuses the `done` with Kata's error code; a close that fails after a link names the attachment, and a retry reuses it. Thanks to @salmonumbrella ([#172](https://github.com/Dangerboi/kata-plugin/issues/172)).
 
 #### Delegates
 
+- The lead's next `todo` result says when a subagent that exited ran untracked and names the open plan item its prompt most resembles: `Kata: subagent <name> ran untracked: its task text named no plan item or ticket. It looks like "<title>" (<ref>); name a plan item by its exact title or ref to track it.` Without one clear best match (at least two shared title words, at least half the title, strictly more than any other item) it says to name an item by its exact title or ref. It is told once and only advises: nothing is bound to the item.
 - The lead's next `todo` result names each subagent or teammate turn that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`. The handle is the agent's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
   - An agent that failed or was aborted reads `<name> failed <issue>` or `<name> was aborted on <issue>`; a qualified ref gives `<project>#<issue>:<suffix>`.
   - An untracked agent's line names the plan parent its report went on.
@@ -30,6 +36,23 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - Settling reads the issue once more after posting a report; when that read fails there is no line.
 - A subagent's issue carries `claude.delegate_session_id`, the id AgentsView lists the subagent's own session under (`agent-` and the engine's agent id), written once the spawn returns. `claude.session_id` stays the lead's. `kata list --meta claude.delegate_session_id=<id>` finds the issue the subagent worked. A teammate's issue gets none.
   - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
+- With [AgentsView](https://github.com/kenn-io/agentsview) on `PATH`, sessions carry the issues they work as a `kata` label (`agentsview session label <id> kata=<project>#<id>`), so `agentsview session list --label kata=<project>#<id>` finds the sessions that worked an issue.
+  - A subagent's own session (`agent-<agent id>`) is labelled with its issue at its first tool use; a delegate that ran no tool, or holds no issue, is not.
+  - The lead's session (its session id) is labelled with its plan parent, and with the issues it closes itself: a ticket item marked completed or a `kata close` in its `Bash` tool. Plan tasks, delegates' closes and the plugin's own closes at settlement are not labelled.
+  - A Claude Code teammate has no known AgentsView id and is not labelled.
+  - The label runs in the background with a 5 s limit and never delays a tool result, a prompt or a turn end; a failed run is ignored (a session holds at most 64 labels), and a missing `agentsview` is tried once per process.
+
+#### Settings
+
+- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops these labels; the default is on. It is a variable only, with no plugin option, read from Claude Code's environment when the mod starts.
+
+#### Inbox and attention
+
+- A `todo` result tells the lead when someone replies to a comment one of its subagents left: a confirm, a refute or a supersede, or a plain reply from anyone but that subagent and the lead. The `Kata:` line names the subagent, the replier and the comment, quotes the reply as untrusted data and gives the `kata show … --thread` command that reads it.
+  - It comes from Kata's event stream, so a verdict still arrives after the verifier closed its own issue, when Kata no longer lists the notice.
+  - With live inbox delivery on, the verdict is also appended to the conversation as soon as it happens, like an inbox request.
+  - Without it, the plugin reads the stream when a prompt or a tool result finds a check due (15 seconds after the last one, `KATA_INBOX_POLL_SECONDS`), and only while the lead has subagents.
+  - It sees only the project of the workspace, and a lead forked from another session reads none of its source's.
 
 #### Status
 

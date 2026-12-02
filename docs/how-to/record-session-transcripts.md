@@ -64,3 +64,11 @@ kata events --project <project> --limit 100 --json \
 ```
 
 A recorded close shows `{"agent": "omp", "session_id": "<id>"}`, plus a `url` ending in `/sessions/omp/<id>` when `agentsview_url` is set.
+
+## Find the sessions that worked an issue
+
+Going from an issue to its sessions, or from a session to its issues, you have these lookups:
+
+- `agentsview session list --label kata=<project>#<id>` lists the sessions the plugin labelled with the issue: a delegate's own session and, for the lead, the plan parent and the issues it closed itself. It needs [AgentsView](https://github.com/kenn-io/agentsview) installed. The plugin sets the labels in the background when `agentsview` is on `PATH` and stops when `KATA_AGENTSVIEW_LABELS` is `off`; see your host's reference (for example [oh-my-pi](../reference/oh-my-pi.md#agentsview-labels)).
+- `kata list --meta <host>.delegate_session_id=<id>` (`omp`, `pi`, `opencode` or `claude`) finds the issue a delegate's session worked, from the id AgentsView lists the session under.
+- `kata audit closes --issue <ref>` and `--session <id>` would answer both for closes. Kata does not ship that command yet (kenn-io/kata#1399 is open; nothing in Kata 0.24.0), so use the two lookups above.

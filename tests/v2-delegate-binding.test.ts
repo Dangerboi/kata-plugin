@@ -250,6 +250,25 @@ test("the lead's next todo result names the finding of a scout that settled, onc
   expect(textOf(await app.call({ op: "start", task: "Write gadget docs" }))).not.toContain("its finding is");
 });
 
+test("the lead's next todo result says a scout whose task named nothing ran untracked and which item it resembles, once; a view does not use it up", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement gadget", "Write gadget docs"]);
+  await app.event("tool_call", { toolName: "task", toolCallId: "survey-untracked", input: { tasks: [{ name: "Survey", agent: "scout", task: "Please write the docs for gadget usage, nothing else." }] } });
+  const sessionFile = `${scratch}/survey-untracked.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "started", sessionFile, parentToolCallId: "survey-untracked", index: 0 });
+  await app.call({ op: "view" });
+  app.emit("task:subagent:event", { id: "Survey", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Docs outlined." }] } } });
+  app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "completed", sessionFile });
+  await eventually(async () => (await reportsOn(ref)).length, 1);
+  const textOf = (result: any) => result.content.map((c: any) => c.text).join("\n");
+  const docs = (await show(ref)).children.find((c: any) => c.title === "Write gadget docs");
+  expect(textOf(await app.call({ op: "view" }))).not.toContain("ran untracked");
+  const told = textOf(await app.call({ op: "start", task: "Implement gadget" })).split("\n").filter((line: string) => line.includes("ran untracked"));
+  expect(told).toEqual([expect.stringMatching(/^Kata: subagent Survey ran untracked: its task text named no plan item or ticket\. It looks like "Write gadget docs" \(\S+#\w+\); name a plan item by its exact title or ref to track it\.$/)]);
+  expect(docs).toBeDefined();
+  expect(textOf(await app.call({ op: "start", task: "Write gadget docs" }))).not.toContain("ran untracked");
+});
+
 test("a cancelled subagent lifecycle ends its delegate as aborted, like a cancelled job", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement widget"]);
@@ -415,7 +434,7 @@ async function delegateStepCloseSessions(name: string, midCall?: (delegate: Retu
   return await closeSessions(step.short_id);
 }
 
-test("a delegate's bash call runs its Kata calls in the folder the call names, so another project's folder is not pinned to the plan", async () => {
+test("a delegate's bash call is pinned from the session's folder: omp's bash input has no cwd or workdir to read", async () => {
   const lead = host({ sid: "folder-lead" });
   await lead.event("session_start");
   const ref = await lead.init(["Delegated folder task"]);
@@ -429,8 +448,7 @@ test("a delegate's bash call runs its Kata calls in the folder the call names, s
   mkdirSync(other);
   writeFileSync(`${other}/.kata.toml`, 'version = 1\n[project]\nname = "elsewhere"\n');
   const routed = async (input: object) => (await delegate.event("tool_call", { toolName: "bash", input: { command: "kata list", ...input } })).input.command as string;
-  expect(await routed({})).toContain("--project 'v2test'");
-  for (const input of [{ cwd: other }, { workdir: other }]) expect(await routed(input), JSON.stringify(input)).not.toContain("--project");
+  for (const input of [{}, { cwd: other }, { workdir: other }]) expect(await routed(input), JSON.stringify(input)).toContain("--project 'v2test'");
 });
 
 test("an assigned delegate's shell close of its own step records the delegate's session, not the lead's", async () => {

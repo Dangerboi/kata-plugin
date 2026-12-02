@@ -17,7 +17,7 @@ The issue a delegate works and the teammate it works it as.
 _Avoid_: binding, worker binding (`Binding` is the stored plan parent and workspace pair, not the assignment)
 
 **Untracked delegate**:
-A delegate with no assignment, because its task named no plan task it could take and no ticket, or (a pi child) the plugin refused its assignment; the lead tracks its work. When it exits with a report, the plugin posts the report as a comment on the plan parent, with no issue and no close of its own; a refused pi child's report is not posted there, and goes on the tickets or plan items it named only when it named several.
+A delegate with no assignment, because its task named no plan task it could take and no ticket, or (a pi child) the plugin refused its assignment; the lead tracks its work. When it exits with a report, the plugin posts the report as a comment on the plan parent, with no issue and no close of its own; a refused pi child's report is not posted there, and goes on the tickets or plan items it named only when it named several. When its task text named nothing, the lead's next todo result says so and names the open plan item the text most resembles, as advice only.
 
 **Lead notice**:
 A one-time `Kata:` line the plugin queues for the lead's next todo result, on every host, keyed so each is told once per session. A todo `view` and the user's `/todo` do not use it up, and a delegate never sees one. Lines a host builds itself from the plan stay that host's.
@@ -120,6 +120,10 @@ An inbox addressed to `<actor>/<name>`; its requests steer the session that read
 **Personal inbox**:
 An inbox addressed to a bare `<actor>`, holding requests for a person; no session reads it.
 _Avoid_: person's inbox, user inbox
+
+**Verdict**:
+A reply (confirm, refute, supersede, or a plain reply from someone other than the comment's author and the lead) to a comment one of the lead's delegates left. The lead is told of it by a lead notice, read from Kata's event stream rather than the delegate's inbox slot, which Kata hides once the verifier closes its issue.
+_Avoid_: review result, refutation notice
 
 **Trusted request**:
 An inbox request whose sender is the session's own actor; only these reach the agent.
