@@ -93,3 +93,16 @@ export function mcpOutcome(verb: McpVerb, source: McpSource): McpOutcome | undef
 export function mcpBlocks(verb: McpVerb, text: string): McpOutcome[] {
 	return jsonBlocks(text).flatMap(block => { const outcome = mcpShape(verb, block); return outcome ? [outcome] : []; });
 }
+
+// The Kata calls omp's bash tool reports it ran (`details.toolCommands`, omp 19.4+: `{ tool, mode, exitCode, args? }` per builtin call, `args` the parsed
+// input): each executed call that succeeded, with the issue it named (`ref`) when it names one. Undefined when the result carries no record, so the
+// caller falls back to reading the command text. Help calls and failed calls print no result.
+export function mcpToolCommands(details: unknown): { verb: McpVerb; ref: string | undefined }[] | undefined {
+	const record = isObject(details) ? details.toolCommands : undefined;
+	if (!Array.isArray(record)) return undefined;
+	return record.flatMap(entry => {
+		const verb = isObject(entry) && entry.mode === "execute" && entry.exitCode === 0 && typeof entry.tool === "string" && /^mcp__/.test(entry.tool) ? mcpVerb(entry.tool) : undefined;
+		const ref = verb && isObject(entry) && isObject(entry.args) && typeof entry.args.ref === "string" && entry.args.ref ? entry.args.ref : undefined;
+		return verb ? [{ verb, ref }] : [];
+	});
+}
