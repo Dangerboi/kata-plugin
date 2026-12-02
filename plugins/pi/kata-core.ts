@@ -1158,6 +1158,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	async function create(job: Job, phase: string, content: string, cwd: string, planRefs = new Set(state.plan.tasks.map(task => task.ref))): Promise<void> {
+		planRefs.add(state.plan.parent!);
 		const key = `${namespace}-kata:${digest(state.plan.parent!, phase, content)}`;
 		const owner = await actor(job, cwd, state.plan.parent);
 		const args = [
@@ -1214,6 +1215,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const previous = phaseIndex === 0 ? [] : phases[phaseIndex - 1].tasks.filter(task => OPEN.has(task.status));
 			const desired = previous.map(task => task.ref);
 			for (const task of phase.tasks) {
+				if (!OPEN.has(task.status)) continue;
 				const child = (shown.children ?? []).find(issue => qualifiedRef(issue, state.plan.parent!) === task.ref);
 				if (!child) continue;
 				const childShown = await kata.show(job, task.ref, cwd);
@@ -1222,7 +1224,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const add = desired.filter(ref => !current.some(existing => sameRef(existing, ref)));
 				const remove = current.filter(ref => planRefs.has(ref) && !desired.some(wanted => sameRef(wanted, ref)));
 				if (!add.length && !remove.length) continue;
-				await kata.run(job, ["edit", task.ref, ...add.flatMap(ref => ["--blocked-by", ref]), ...remove.flatMap(ref => ["--remove-blocked-by", ref])], cwd);
+				await kata.run(job, ["edit", task.ref, ...add.flatMap(ref => ["--blocked-by", ref]), ...remove.flatMap(ref => ["--remove-blocked-by", ref])], cwd).catch(debug);
 			}
 		}
 	}
