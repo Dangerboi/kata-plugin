@@ -165,7 +165,7 @@ declare module "claude-code" {
 			set<P extends keyof PluginState, K extends keyof PluginState[P]>(
 				address: StateAddress<P, K>,
 				value: StateValue<P, K>,
-				options?: { ifVersion?: number }
+				options?: { ifVersion?: number; lasts?: "transcript" }
 			): Promise<{ isSet: boolean; version: number }>;
 		};
 		store: {

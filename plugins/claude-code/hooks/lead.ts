@@ -24,6 +24,8 @@ export const configure = (given: Record<string, unknown> | undefined) => {
 };
 export const runtime = () => current;
 
+export type ForkSource = { sessionId: string; parent?: string; workspace?: string };
+
 async function create($: EngineInterface): Promise<Runtime> {
 	const env = await readEnv($);
 	const settings = resolveSettings(options, env);
@@ -90,34 +92,43 @@ async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext) {
 
 // A call that finds another session id (/clear, /resume, /branch, which fire no `session.start`) switches the core to it, as
 // omp's session switch does. `fork`: the new session shares the plan of the one it replaces. Calls queue, so parallel hooks bind once.
-export function enter($: EngineInterface, hint: { fork?: boolean } = {}): Promise<Entered> {
+export function enter($: EngineInterface, hint: { fork?: boolean; source?: ForkSource } = {}): Promise<Entered> {
 	const run = chain.then(() => attach($, hint));
 	chain = run.catch(() => undefined);
 	return run;
 }
 
-async function attach($: EngineInterface, hint: { fork?: boolean }): Promise<Entered> {
+async function attach($: EngineInterface, hint: { fork?: boolean; source?: ForkSource }): Promise<Entered> {
 	const id = await $.session.id();
 	const folder = await $.session.cwd();
 	const rt = (current ??= await create($));
 	const cwd = await canonicalPath(rt.platform, folder, folder);
 	rt.state.cwd = cwd;
 	const before = rt.latest?.held;
-	if (before?.id === id) {
+	const external = hint.source && hint.source.sessionId !== id ? await loadSession($, hint.source.sessionId) : undefined;
+	if (before?.id === id && !hint.source) {
 		const ctx = (rt.latest = contextOf($, rt, before));
 		return { rt, ctx };
 	}
 	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot
 	// through the header).
 	const source = hint.fork ? before : undefined;
+	const sourceId = source?.id ?? hint.source?.sessionId;
+	const seed = source?.writer.entries ?? external?.entries ?? (hint.source?.parent ? [{ type: "custom" as const, customType: "io.kata.claude.parent", data: { parent: hint.source.parent, workspace: hint.source.workspace, sessionId: hint.source.sessionId } }] : undefined);
+	const saved = hint.source && before?.id === id ? undefined : await loadSession($, id);
 	const session: Session = {
 		id,
-		header: source && { parentSession: source.id },
-		writer: sessionWriter($, id, () => $.clock.now(), rt.debug, await loadSession($, id), source?.writer.entries),
+		header: sourceId ? { parentSession: sourceId } : undefined,
+		writer: sessionWriter($, id, () => $.clock.now(), rt.debug, saved, seed),
 		records: new Map(),
 		autoMode: new Set()
 	};
 	const ctx = (rt.latest = contextOf($, rt, session));
+	if (before?.id === id && hint.source) {
+		rt.bound = session;
+		await rt.core.session.branch(ctx);
+		return { rt, ctx };
+	}
 	// The saved plan, pending closes and unfinished delegates of a resumed session are picked up by the core's bind.
 	await bindWith($, rt, ctx);
 	void $.clock.now().then(now => pruneSessions($, now, id)).catch(rt.debug);

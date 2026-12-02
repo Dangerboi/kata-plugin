@@ -9,6 +9,29 @@ export const PLUGIN = "kata-cc";
 const plan = { plugin: "kata-cc", key: "plan" } as const;
 const cards = { plugin: "kata-cc", key: "cards" } as const;
 const cardIds = { plugin: "kata-cc", key: "cardIds" } as const;
+const forkSource = { plugin: "kata-cc", key: "forkSource" } as const;
+
+type ForkSource = { sessionId: string; parent?: string; workspace?: string };
+
+const transcriptStateOptions = async ($: EngineInterface): Promise<{ lasts: "transcript" } | undefined> => {
+	try {
+		const version = await $.session.version();
+		const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version.version);
+		if (!match) return undefined;
+		const current = match.slice(1).map(Number), minimum = [2, 1, 333];
+		return current[0]! > minimum[0]! || (current[0] === minimum[0] && (current[1]! > minimum[1]! || (current[1] === minimum[1] && current[2]! >= minimum[2]!)))
+			? { lasts: "transcript" }
+			: undefined;
+	} catch {
+		return undefined;
+	}
+};
+
+export async function forkSourceOf($: EngineInterface): Promise<ForkSource | undefined> {
+	const id = await $.session.id();
+	const value = (await $.state.get(forkSource)).value;
+	return value && value.sessionId !== id && typeof value.sessionId === "string" ? value : undefined;
+}
 
 // The contract in types/index.d.ts must be self-contained, so it restates the core's `PlanView`: this fails to compile when the two differ.
 type Agree<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -30,12 +53,14 @@ export function cardOf($: EngineInterface, id: string) {
 export function planUi($: EngineInterface, debug: (error: unknown) => void) {
 	return {
 		setWidget(_key: string, content: unknown) {
-			const shown = content === undefined ? null : Array.isArray(content) ? { phases: [], error: String(content[0] ?? "") } : (content as PlanView);
-			try {
-				$.state.set(plan, shown).catch(debug);
-			} catch (error) {
-				debug(error);
-			}
+			const shown = (content === undefined ? null : Array.isArray(content) ? { phases: [], error: String(content[0] ?? "") } : content) as PlanView | null;
+			void (async () => {
+				await $.state.set(plan, shown);
+				if (!shown?.parent) return;
+				const sessionId = await $.session.id();
+				const options = await transcriptStateOptions($);
+				await $.state.set(forkSource, { sessionId, parent: shown.parent, workspace: shown.workspace }, options);
+			})().catch(debug);
 		},
 		notify(message: string) {
 			try {

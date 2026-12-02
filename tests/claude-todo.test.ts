@@ -424,6 +424,32 @@ test("a fork starts with its source's plan and leaves the source resumable", asy
 	expect(store.has(`session/${source.state.session}`)).toBe(true);
 });
 
+test("a resumed fork session adopts the source plan from transcript state", async () => {
+	const store = new Map<string, unknown>();
+	const source = host({ store });
+	await source.start();
+	await source.todo({ op: "init", items: ["Shared across a resumed fork"] });
+	const fork = host({ store, held: source.held });
+	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.start();
+	expect((await fork.todo({ op: "view" })).result).toContain("Shared across a resumed fork");
+	expect(await sessionParents("claude", fork.state.session, true)).toEqual([]);
+});
+
+test("a resumed fork session falls back to the transcript parent when its source record is gone", async () => {
+	const store = new Map<string, unknown>();
+	const source = host({ store });
+	await source.start();
+	await source.todo({ op: "init", items: ["Parent survives without source record"] });
+	const sourceId = source.state.session;
+	store.delete(`session/${sourceId}`);
+	const fork = host({ store, held: source.held });
+	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.start();
+	expect((await fork.todo({ op: "view" })).result).toContain("Parent survives without source record");
+	expect(await sessionParents("claude", fork.state.session, true)).toEqual([]);
+});
+
 test.each([
 	["with an explicit parent", undefined, async () => ({ ref: `${PROJECT}#${await issue("Explicit parent")}` })],
 	["that is session-local", { kataExecutable: "/nonexistent/kata" }, async () => ({})]

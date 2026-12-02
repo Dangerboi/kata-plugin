@@ -3,6 +3,7 @@ import { TODO_COMMANDS } from "../core/kata-core";
 import { KATA_DESCRIPTION, KATA_SUBCOMMANDS } from "../core/session-status";
 import { contextOf, waitFor } from "./context";
 import { enter, runtime } from "./lead";
+import { forkSourceOf } from "./plan";
 
 async function registerCommands($: EngineInterface) {
 	try {
@@ -19,7 +20,11 @@ async function registerCommands($: EngineInterface) {
 
 export const onStart: Hook<"session.start"> = async ($, e, next) => {
 	try {
-		await enter($);
+		const source = await forkSourceOf($).catch(error => {
+			runtime()?.debug(error);
+			return undefined;
+		});
+		await enter($, { source });
 	} catch (error) {
 		runtime()?.debug(error);
 	}

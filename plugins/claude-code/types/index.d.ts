@@ -17,6 +17,11 @@ declare module "claude-code" {
 		notice?: string;
 		view?: KataPlan;
 	}
+	interface KataForkSource {
+		sessionId: string;
+		parent?: string;
+		workspace?: string;
+	}
 	interface PluginState {
 		"kata-cc": {
 			// The lead's plan as the core last pushed it to its widget; the band above the prompt draws from it. `error`: the core
@@ -28,6 +33,8 @@ declare module "claude-code" {
 			cardIds: string[];
 			// What the model holds of each prompt section, by section name: a hash of the text its last prompt or `todo` result carried.
 			sent: Record<string, string>;
+			// The source session and its plan parent, kept in the transcript so an external --fork-session can adopt it.
+			forkSource?: KataForkSource;
 		};
 	}
 }
