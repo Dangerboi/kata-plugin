@@ -99,9 +99,9 @@ export const TODO_PARAMS = {
 	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
 
-export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its verbatim text (or Kata ref), never a generated ID; lost the text: view.
-Init before work with 3+ steps or several requests, one item per request, and ${RULES.parent("pass `ref` for")} Call todo alongside the next piece of work, never alone.
-- done closes the task's issue. It needs \`evidence\` (${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("block with a reason")}
+export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its exact text or Kata ref, never a generated ID; lost it: view.
+Init before work with 3+ steps or several requests (one item each), and ${RULES.parent("pass `ref` for")} Call todo alongside other work, never alone.
+- done closes the task's issue. It needs \`evidence\` (${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("block with a reason; none if delegated")}
 - drop/rm close the issue as wontfix (a ticket item: only a comment); reason in \`message\`.
 - ${RULES.contract("a plan item")}
 - ${RULES.ticketItem("done")}
@@ -109,6 +109,10 @@ Init before work with 3+ steps or several requests, one item per request, and ${
 ${RULES.refusal}`;
 
 export const closeCommand = (ref: string) => `kata close ${ref} --done --message '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${CLOSE_EVIDENCE_FLAGS}`;
+// The line a drop or rm result adds when it closed a plan task as wontfix: the other reasons Kata has for it.
+export const WONTFIX_OPTION = "Kata: closed as wontfix. To close a task as superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` (a ref, or a plan item's text).";
+// The same pointer for a drop or rm whose wontfix close Kata deferred: nothing is closed yet.
+export const WONTFIX_DEFERRED_OPTION = "Kata: to close it as superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` and send it again (a ref, or a plan item's text).";
 export const wontfixCommand = (ref: string) => `kata close ${ref} --wontfix --message '<${WONTFIX_MIN}+ characters>'`;
 
 // How a `kata claim` runs for the plugin to read it as the plan parent (core/shell.ts `proven`: its success decides the command's exit).

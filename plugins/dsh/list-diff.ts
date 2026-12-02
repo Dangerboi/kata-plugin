@@ -11,7 +11,7 @@ export type ListOp =
 	| { op: "append"; items: string[] }
 	| { op: "start"; task: string }
 	| { op: "done"; task: string; message: string; evidence: string[] }
-	| { op: "drop"; task: string; message: string }
+	| { op: "drop"; task: string; message: string; evidence?: string[] }
 	| { op: "block"; task: string; reason: string }
 	| { op: "unblock"; task: string };
 type ListView = { content: string; status: ListStatus; blocker?: string };
@@ -52,7 +52,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 	};
 	const cancel = (item: ListItem, copies: readonly PlanItem[], all: readonly PlanItem[]) => {
 		if (!item.reason?.trim()) problems.push(`"${item.content}" cannot be cancelled without a reason`);
-		else for (const task of names(item, copies, all)) closes.push({ op: "drop", task, message: item.reason });
+		else for (const task of names(item, copies, all)) closes.push({ op: "drop", task, message: item.reason, ...(item.evidence?.length ? { evidence: item.evidence } : {}) });
 	};
 
 	for (const item of incoming) {
