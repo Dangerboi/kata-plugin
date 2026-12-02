@@ -37,11 +37,14 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - An `Agent` the lead does not track is no longer shown the `todo` tool: the lead, a delegate with an assignment and one whose assignment is still undecided keep it. The tool could only be refused to the others, and its description was sent with each of their requests. Thanks to @salmonumbrella ([#160](https://github.com/Dangerboi/kata-plugin/issues/160)).
 - The `todo` tool's description is about 295 words, down from about 870: it is sent with every request, so it keeps task identity, evidence, blocking, ticket items and the issue an `Agent` is assigned. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
 - The `todo` tool's description is about 290 words, down from about 870: it is sent with every request, so it keeps task identity, evidence, blocking, ticket items and the issue an `Agent` is assigned. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
-- An automatic parent now carries a child's attachment evidence into its own close instead of staying open for review. It copies the child's recorded attachment to the parent and cites it, or for a child in another project cites it by child issue, id and name. ([#170](https://github.com/Dangerboi/kata-plugin/issues/170))
-- A close Kata's sibling throttle refused is retried with `--dry` first, so a refused retry writes no `close.throttled` event, and the plugin sends the real close only when the dry run passes. The wait before each retry starts at 60 seconds, doubles after every refusal up to 15 minutes, and a drain stops retrying a parent's other tasks after the first refusal under that parent. This covers task closes, held ticket closes, the automatic parent's close and mission closes. The `todo` result now says Kata deferred the close under its sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
-- The `todo` tool's description is about 285 words, down from about 870: it is sent with every request, so it keeps task identity, evidence, blocking, ticket items and delegate binding. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The rarer rules (`replace: true`, `takeover: true`, the claims the plugin holds, hand-backs, the local plan) are said by the refusal or result line a call meets, and are in the reference.
   - For a plan item the description rules out the manual `kata create`, `kata claim` and `kata close` of the Kata contract, which `kata agent-hook install claude` or the `contract` option puts in the prompt, and points at the contract for the rest of Kata.
+- An automatic parent now carries a child's attachment evidence into its own close instead of staying open for review. It copies the child's recorded attachment to the parent and cites it, or for a child in another project cites it by child issue, id and name. ([#170](https://github.com/Dangerboi/kata-plugin/issues/170))
+- A close Kata's sibling throttle refused is retried with `--dry` first, so a refused retry writes no `close.throttled` event, and the plugin sends the real close only when the dry run passes. The wait before each retry starts at 60 seconds, doubles after every refusal up to 15 minutes, and a drain stops retrying a parent's other tasks after the first refusal under that parent. This covers task closes, held ticket closes, the automatic parent's close and mission closes. The `todo` result now says Kata deferred the close under its sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
+
+### Removed
+
+- The `<namespace>.mission` issues for untracked subagent runs are no longer made.
 
 #### Delegates
 
@@ -55,24 +58,21 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A teammate that goes idle between turns keeps its issue ([#157](https://github.com/Dangerboi/kata-plugin/issues/157)).
   - Its turn end posts the turn's report but no longer raises the "exited without closing" comment, `needs-review` or `needs-human`, and the issue stays assigned to it until it is stopped, the session ends or the issue closes.
   - A delegate whose issue was handed back or settled and that then starts a turn or calls a tool is taken up again the way a resume does: its issue is re-assigned, its `todo` works again, and its next turn end is reported.
+- A subagent that runs without a plan item or ticket now has its report posted as a comment on the plan parent, headed `Report from subagent <name>`, instead of becoming a child issue closed as `done` with `external:subagent-run` ([#167](https://github.com/Dangerboi/kata-plugin/issues/167)). The plugin makes no completion claim for a run it cannot vouch for. A plan with no parent still gets its automatic parent for the comment, which closes as `wontfix` when the session ends if no plan task was added under it.
+- An automatic parent whose only closed children are wontfix tasks and issues an earlier version made for subagent runs now closes as `wontfix` with a message that it held no proven work, not as `done`. Such issues are still read; an open one is closed as `wontfix`.
+
 #### Plans
 
 - An automatic parent whose children include one closed as duplicate or superseded, or as an audit that found nothing to change, now closes: duplicate and superseded children count as retired like wontfix ones, and the parent no longer carries their evidence kinds, which Kata rejects under `done`. A parent whose children are all audits closes as an audit, with their reviewed paths. Before, such a parent was left `needs-review` ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+
 #### Inbox
 
 - The live inbox asks for the session's actor again with each read and each event, instead of keeping the first answer for the whole session. A daemon that takes the actor from the token no longer makes the session drop every request once a plan exists ([#171](https://github.com/Dangerboi/kata-plugin/issues/171)).
 - `/kata status` marks the actor as the local fallback (`KATA_AUTHOR`, `USER` or git) when no plan exists yet, because Kata has not reported it.
+
 #### Transcripts
 
 - Close transcripts follow Kata's `[close.transcript]` config. The plugin no longer sets `KATA_CLOSE_TRANSCRIPT_ENABLED=true`, so `enabled = false` in Kata's config, global or per project, now stops it recording a session on a close. It still passes the session's agent and id, and passes `KATA_CLOSE_TRANSCRIPT_ENABLED` on only when the environment that launches Claude Code sets it. Users who never configured transcripts stop getting them; set `enabled = "auto"` under `[close.transcript]` in Kata's config to keep them ([Record agent sessions on closes](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/record-session-transcripts.md)). ([#156](https://github.com/Dangerboi/kata-plugin/issues/156)).
-#### Delegates
-
-- A subagent that runs without a plan item or ticket now has its report posted as a comment on the plan parent, headed `Report from subagent <name>`, instead of becoming a child issue closed as `done` with `external:subagent-run` ([#167](https://github.com/Dangerboi/kata-plugin/issues/167)). The plugin makes no completion claim for a run it cannot vouch for. A plan with no parent still gets its automatic parent for the comment, which closes as `wontfix` when the session ends if no plan task was added under it.
-- An automatic parent whose only closed children are wontfix tasks and issues an earlier version made for subagent runs now closes as `wontfix` with a message that it held no proven work, not as `done`. Such issues are still read; an open one is closed as `wontfix`.
-
-### Removed
-
-- The `<namespace>.mission` issues for untracked subagent runs are no longer made.
 
 ## [1.4.1] - 2026-12-01
 
