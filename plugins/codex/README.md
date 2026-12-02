@@ -11,4 +11,5 @@ kata agent-hook install codex
 ```
 
 Hook state is stored below `PLUGIN_DATA/session/<session_id>.json`, so a
-resume continues with the same plan and pending settlement work.
+resume continues with the same plan and pending settlement work. The command
+hooks require Bun 1.4 or later.

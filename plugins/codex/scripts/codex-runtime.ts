@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createKataCore, type KataCore } from "../core/kata-core";
 import { recordStore, type DelegateRecord } from "../core/delegates";
@@ -10,12 +10,24 @@ import { NATIVE_WORDING } from "../core/wording";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
 export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; agentId?: string; started?: boolean };
-export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; compacted?: boolean };
+export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; compacted?: boolean; stopAttempts?: number };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_output?: any };
 
 const namespace = "codex";
 const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || ".", ".local", "state"), "kata-codex");
-const fileOf = (id: string) => path.join(dataRoot(), "session", `${id}.json`);
+const safeId = (id: string) => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown";
+const fileOf = (id: string) => path.join(dataRoot(), "session", `${safeId(id)}.json`);
+const lockOf = (id: string) => `${fileOf(id)}.lock`;
+
+async function acquire(id: string): Promise<void> {
+  await mkdir(path.dirname(fileOf(id)), { recursive: true });
+  for (let attempt = 0; attempt < 240; attempt++) {
+    try { await mkdir(lockOf(id)); return; } catch { await new Promise(resolve => setTimeout(resolve, 25)); }
+  }
+  throw new Error(`Timed out acquiring Codex state lock for ${safeId(id)}`);
+}
+
+async function releaseFile(id: string): Promise<void> { await rm(lockOf(id), { recursive: true, force: true }).catch(() => undefined); }
 
 async function load(id: string): Promise<CodexState> {
   try {
@@ -45,6 +57,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
   const current = new Promise<void>(resolve => { release = resolve; });
   locks.set(id, previous.then(() => current));
   await previous;
+  await acquire(id);
   try {
     const state = await load(id);
     const records = new Map(state.delegates.map(record => [record.id, record]));
@@ -79,6 +92,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
   } finally {
     release();
     locks.delete(id);
+    await releaseFile(id);
   }
 }
 

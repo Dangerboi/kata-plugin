@@ -14,7 +14,7 @@ const event = JSON.parse(input || "{}") as CodexEvent;
 const name = String(event.hook_event_name || event.event || "");
 const tool = String(event.tool_name || event.tool || "");
 const rootId = String(event.session_id || event.thread_id || "unknown");
-const agentId = typeof event.agent_id === "string" ? event.agent_id : undefined;
+const agentId = typeof event.agent_id === "string" ? event.agent_id : typeof event.agentId === "string" ? event.agentId : undefined;
 
 const specific = (hookEventName: string, fields: Record<string, unknown> = {}) => ({ hookSpecificOutput: { hookEventName, ...fields } });
 const deny = (reason: string) => process.stdout.write(JSON.stringify(specific("PreToolUse", { permissionDecision: "deny", permissionDecisionReason: reason })));
@@ -23,10 +23,11 @@ const context = (hookEventName: string, text: string) => { if (text.trim()) proc
 const asObject = (value: unknown): Record<string, any> => value && typeof value === "object" ? value as Record<string, any> : {};
 const inputOf = asObject(event.tool_input);
 const outputOf = (() => {
-  if (typeof event.tool_output !== "string") return asObject(event.tool_output);
-  try { return asObject(JSON.parse(event.tool_output)); } catch { return {}; }
+  const raw = event.tool_response ?? event.tool_output ?? event.tool_result;
+  if (typeof raw !== "string") return asObject(raw);
+  try { return asObject(JSON.parse(raw)); } catch { return {}; }
 })();
-const callId = String(event.tool_call_id || event.call_id || event.id || `${name}:${Date.now()}`);
+const callId = String(event.tool_use_id || event.tool_call_id || event.call_id || event.id || `${name}:${Date.now()}`);
 const eventAgent = (value: unknown) => typeof value === "string" && value ? value : undefined;
 const agentFromOutput = eventAgent(outputOf.agent_id) || eventAgent(outputOf.agentId) || eventAgent(outputOf.agent?.id) || eventAgent(event.agent_id);
 const textFrom = (value: Record<string, any>) => String(value.message || value.prompt || value.task_name || value.task || value.description || "").trim();
@@ -147,6 +148,7 @@ async function run() {
   }
 
   if (name === "PreToolUse" && tool === "update_plan") {
+    if (agentId) return deny("Only the lead Codex session can replace the shared Kata plan.");
     await withCore(event, async (core, ctx, state, _save) => {
       const next = codexPlan(inputOf.plan);
       const refusal = await planUpdate(core, ctx, state, next);
@@ -168,7 +170,10 @@ async function run() {
   if (name === "PreToolUse" && (tool === "Bash" || tool === "apply_patch")) {
     await withCore(event, async (core, ctx, _state, _save, root) => {
       if (agentId) await root.delegates.used(agentId, NO_JOB);
-      const reason = await core.tools.refGuard(ctx, { tool, input: inputOf });
+      const guardInput = tool === "apply_patch" && typeof inputOf.command === "string" && !inputOf.patchText
+        ? { ...inputOf, patchText: inputOf.command }
+        : inputOf;
+      const reason = await core.tools.refGuard(ctx, { tool, input: guardInput });
       if (reason) return deny(reason);
       if (tool === "apply_patch") return;
       const command = typeof inputOf.command === "string" ? inputOf.command : undefined;
@@ -186,7 +191,7 @@ async function run() {
 
   if (name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch")) {
     await withCore(event, async (core, ctx) => {
-      if (agentId) await core.tools.result(ctx, { toolName: tool, input: inputOf, content: event.tool_output, isError: event.is_error === true || event.error !== undefined });
+      await core.tools.result(ctx, { toolName: tool, input: inputOf, content: event.tool_response ?? event.tool_output, isError: event.is_error === true || event.error !== undefined });
       const notice = core.tools.inbox(ctx);
       if (notice) context("PostToolUse", notice);
     });
@@ -199,10 +204,13 @@ async function run() {
   }
 
   if (name === "Stop") {
-    await withCore(event, async (core, ctx) => {
-      const reminder = await core.session.stop(ctx, []);
+    if (event.stop_hook_active === true) return;
+    await withCore(event, async (core, ctx, state, save) => {
+      const last = String(event.last_assistant_message ?? event.lastAssistantMessage ?? "");
+      const reminder = await core.session.stop(ctx, last ? [last] : []);
       if (reminder) process.stdout.write(JSON.stringify({ decision: "block", reason: reminder }));
-      else { const notice = core.tools.inbox(ctx); if (notice) context("Stop", notice); }
+      if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; await save(); }
+      else { state.stopAttempts = 0; await save(); const notice = core.tools.inbox(ctx); if (notice) context("Stop", notice); }
     });
     return;
   }

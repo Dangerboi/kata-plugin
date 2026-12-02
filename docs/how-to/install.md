@@ -1,22 +1,16 @@
----
-type: Guide
-title: Install the Kata plugin for your host
-description: How to install the Kata plugin for oh-my-pi, pi, OpenCode and Claude Code, with the Kata and host versions each release was tested against.
-generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
----
-
 # Install
 
-Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode and Claude Code need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
+Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode, Claude Code and Codex need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
 
 ## Compatibility
 
 | Host | Minimum host | Tested host | Minimum Kata | Tested Kata | Notes |
 | --- | --- | --- | --- | --- | --- |
-| oh-my-pi | 19.3.0 | 19.4.4 | 0.24.0 | 0.24.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
-| pi | 1.2.0 (the declared peer range; not checked at run time) | 1.8.0 | 0.24.0 | 0.24.0 | Optional: pi-subagents 0.90.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
+| oh-my-pi | 19.3.0 | 19.4.0 | 0.24.0 | 0.24.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
+| pi | 1.2.0 (the declared peer range; not checked at run time) | 1.6.1 | 0.24.0 | 0.24.0 | |
 | OpenCode | 2.2.7 | 2.4.2 | 0.24.0 | 0.24.0 | |
-| Claude Code | 2.1.334 | 2.1.336 | 0.24.0 | 0.24.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
+| Claude Code | 2.1.332 | 2.1.332 | 0.24.0 | 0.24.0 | The mod API is early access: a later Claude Code release can need a plugin update. |
+| Codex | 0.172.0 | 0.172.0 | 0.24.0 | 0.24.0 | Requires Bun 1.4+ for command hooks. |
 
 To check another host release, see the smoke tests in [development](../development.md).
 
@@ -92,7 +86,7 @@ pi install /path/to/kata-plugin/plugins/pi
 
 The root manifest supports `pi install git:github.com/Dangerboi/kata-plugin`. Pi still cannot select a repository subdirectory through a Git URL; appending `/plugins/pi` changes the clone URL. Use the root shim or a local plugin directory.
 
-To run a checkout for one session: `pi -ne -e /path/to/kata-plugin/plugins/pi` (`-ne` is `--no-extensions`). Without `-ne`, pi also loads an installed copy of the plugin, and the run stops with `Tool "todo" conflicts with …`. `-ne` leaves out every discovered extension and package for that run, so nothing needs uninstalling; the `-e` path still loads. It leaves out Kata's native adapter too; add `-e ~/.pi/agent/extensions/kata.js` when the run needs it. Keep each plugin directory intact: every `.ts` file next to its `kata.ts` is a required core module. Do not overwrite the native adapter at the user extension path `kata agent-hook install pi` writes (`~/.pi/agent/extensions/kata.js`).
+For one run: `pi --no-extensions -e /path/to/kata-plugin/plugins/pi/kata.ts`. Remove any other todo extension first. Keep each plugin directory intact: every `.ts` file next to its `kata.ts` is a required core module. Do not overwrite the native adapter at the user extension path `kata agent-hook install pi` writes (`~/.pi/agent/extensions/kata.js`).
 
 The omp marketplace identifies the plugin as `kata@kata-plugin`. The same catalog lists `kata-pi` (source `plugins/pi`) so tools that read the catalog, such as Skillshare, can install the pi build from the Git URL; it is for pi, and under omp its entry exits without loading. On npm the pi build is `@dangerboi/kata-pi` and the omp build is `@dangerboi/kata-omp`. omp packages lists the pi build too, as untested on omp; installed into omp it registers nothing, so install `@dangerboi/kata-omp` there. The root pi shim does not make the OMP package a pi extension.
 
@@ -124,7 +118,7 @@ Plugin options (all optional) go in the `options` object: `executable`, `ref`, `
 
 Variables you export in the shell that starts a client reach the plugin only with `opencode run --standalone`. The default background service does not see them, and a second client on the same server does not change them. Use plugin options, or set the variable in the service's environment.
 
-The plugin does not inject Kata's contract, inbox or attention, so Kata's hook is required. Kata's hook starts session attention at the first prompt of a root session and never ends it; the end comes from a launcher that runs `kata attention-hook end` in an `EXIT` trap ([Kata's recipe](https://github.com/kenn-io/kata/blob/main/docs/operations/agent-orchestration.md#keep-attention-truthful-with-hooks)), and the plugin writes none. Install it:
+The plugin does not inject Kata's contract, inbox or attention, so Kata's hook is required. Install it:
 
 ```sh
 kata agent-hook install opencode
@@ -181,6 +175,6 @@ Then run `/reload-plugins` in a running session. A change reaches an installed c
 
 For one run without installing, load the folder: `claude --plugin-dir /path/to/kata-plugin/plugins/claude-code`.
 
-Run `kata agent setup claude` for Kata's contract and attention; it is required unless the plugin's `contract` option is on. The option replaces the contract; the inbox is always the plugin's. With it on, the plugin writes session attention itself unless Kata's attention hooks are installed. Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#claude-code). Options (`liveInbox`, `refGuard`, `contract`, `kataExecutable`, `debugFile`) are listed in the [reference](../reference/claude-code.md#settings). Optional: send the plans of repos that have no Kata project to one Kata project by exporting `KATA_DEFAULT_PROJECT` where Claude Code runs. The close of each task records the Claude Code session ([Record agent sessions on closes](record-session-transcripts.md)).
+Run `kata agent setup claude` for Kata's contract, inbox and attention; it is required unless the plugin's `contract` option is on. Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#claude-code). Options (`liveInbox`, `refGuard`, `contract`, `kataExecutable`, `debugFile`) are listed in the [reference](../reference/claude-code.md#settings). Optional: send the plans of repos that have no Kata project to one Kata project by exporting `KATA_DEFAULT_PROJECT` where Claude Code runs. The close of each task records the Claude Code session ([Record agent sessions on closes](record-session-transcripts.md)).
 
 To check another release, run `bun run validate:claude` and `bun run test:claude`, and, when a login and a few cents of spend are acceptable, `bun run smoke:claude` from a checkout (see [development](../development.md#smoke-test-against-a-real-claude-code)).
