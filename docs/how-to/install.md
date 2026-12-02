@@ -19,6 +19,8 @@ Every plugin checks `kata version --json` before using the CLI. It must report J
 
 ## Oh-my-pi
 
+No Kata hook step: the plugin supplies the contract and attention itself. Check the install with `/kata status`.
+
 Needs oh-my-pi 19.3.0 or later (see [Compatibility](#compatibility)): the plugin registers a todo backend whose `apply` omp asks before a `todo` call commits, and 19.3.0 also fixes omp crashing when it resumes a session that holds a refused `task` delegation. On an older omp the plugin shows a notice once per session, and only the main session's `todo` calls go unchecked; the delegate guard, the ref guard and the `task` reservation still refuse.
 
 ```sh
@@ -73,7 +75,7 @@ To check another omp release, run `bun run smoke:omp` from a checkout (see [deve
 
 ## Pi
 
-Needs pi 1.2.0 or later (see [Compatibility](#compatibility)).
+Needs pi 1.2.0 or later (see [Compatibility](#compatibility)). Kata's hook is optional: `kata agent-hook install pi` adds Kata's native contract and attention ([Use with Kata agent hooks](use-with-kata-agent-hooks.md#pi)). Check the install with `/kata status`.
 
 ```sh
 pi install npm:@dangerboi/kata-pi
@@ -115,13 +117,13 @@ Plugin options (all optional) go in the `options` object: `executable`, `ref`, `
 
 Variables you export in the shell that starts a client reach the plugin only with `opencode run --standalone`. The default background service does not see them, and a second client on the same server does not change them. Use plugin options, or set the variable in the service's environment.
 
-The plugin does not inject Kata's contract, inbox or attention. Install them with Kata's own hook:
+The plugin does not inject Kata's contract, inbox or attention, so Kata's hook is required. Install it:
 
 ```sh
 kata agent-hook install opencode
 ```
 
-See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#opencode). Optional: record the agent session on each close; the plugin sets agent `opencode` and the session id ([Record agent sessions on closes](record-session-transcripts.md)).
+Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#opencode). Optional: record the agent session on each close; the plugin sets agent `opencode` and the session id ([Record agent sessions on closes](record-session-transcripts.md)).
 
 To check another release, run `bun run smoke:opencode` from a checkout (see [development](../development.md#smoke-test-against-a-real-opencode)).
 
@@ -170,6 +172,6 @@ Then run `/reload-plugins` in a running session. A change reaches an installed c
 
 For one run without installing, load the folder: `claude --plugin-dir /path/to/kata-plugin/plugins/claude-code`.
 
-Run `kata agent-hook install claude --attention` for Kata's contract, inbox and attention; the plugin does not add them unless its `contract` option is on. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#claude-code). Options (`liveInbox`, `refGuard`, `contract`, `kataExecutable`, `debugFile`) are listed in the [reference](../reference/claude-code.md#settings). Optional: send the plans of repos that have no Kata project to one Kata project by exporting `KATA_DEFAULT_PROJECT` where Claude Code runs. The close of each task records the Claude Code session ([Record agent sessions on closes](record-session-transcripts.md)).
+Run `kata agent setup claude` for Kata's contract, inbox and attention; it is required unless the plugin's `contract` option is on. Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#claude-code). Options (`liveInbox`, `refGuard`, `contract`, `kataExecutable`, `debugFile`) are listed in the [reference](../reference/claude-code.md#settings). Optional: send the plans of repos that have no Kata project to one Kata project by exporting `KATA_DEFAULT_PROJECT` where Claude Code runs. The close of each task records the Claude Code session ([Record agent sessions on closes](record-session-transcripts.md)).
 
 To check another release, run `bun run validate:claude` and `bun run test:claude`, and, when a login and a few cents of spend are acceptable, `bun run smoke:claude` from a checkout (see [development](../development.md#smoke-test-against-a-real-claude-code)).

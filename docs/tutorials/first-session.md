@@ -16,15 +16,39 @@ Set a Git identity if one is not already configured. Keep this environment in th
 
 ## Oh-my-pi
 
-Start OMP (versions: [compatibility](../how-to/install.md#compatibility)) and pick Kata under `/settings` → Tools → Todos → Todo Backend; nothing else needs configuring. To see the default-project behavior, run it in a folder with no Kata project: the plan lands in the project registered for the folder, or in `KATA_DEFAULT_PROJECT` labeled with the folder name. Ask: “Use todo to plan two tasks: implement a small function, then test it. Before marking each task done, close its Kata issue with `kata close` and a substantive message and passing test or commit evidence. Let the plugin close the automatic parent.”
+Start OMP (versions: [compatibility](../how-to/install.md#compatibility)) and pick Kata under `/settings` → Tools → Todos → Todo Backend; nothing else needs configuring, and there is no Kata hook step. Run `/kata status` to check it worked. To see the default-project behavior, run it in a folder with no Kata project: the plan lands in the project registered for the folder, or in `KATA_DEFAULT_PROJECT` labeled with the folder name. Ask: “Use todo to plan two tasks: implement a small function, then test it. Before marking each task done, close its Kata issue with `kata close` and a substantive message and passing test or commit evidence. Let the plugin close the automatic parent.”
 
 Use `/todo` to see omp's list. A `todo done` on a task whose Kata issue is still open is refused with the `kata close` command to run, so a task stays unfinished until Kata accepts its close. Once both children are closed, inspect `kata list --status all` and `kata show <parent-ref>`.
 
 ## Pi
 
-Start pi with the package loaded. Ask: “Use todo to plan two tasks: implement a small function, then test it. Complete each task with a substantive message and passing test or commit evidence. Let the plugin close the automatic parent.” `/todo` is supplied by this plugin. If the assistant stops with actionable work remaining, a bounded hidden reminder can request continuation. Pi tracks the child pi processes it starts; it has no other subagent concept.
+Start pi with the package loaded. Kata's hook is optional on pi (`kata agent-hook install pi`); skip it for this exercise. Run `/kata status` to check it worked. Ask: “Use todo to plan two tasks: implement a small function, then test it. Complete each task with a substantive message and passing test or commit evidence. Let the plugin close the automatic parent.” `/todo` is supplied by this plugin. If the assistant stops with actionable work remaining, a bounded hidden reminder can request continuation. Pi tracks the child pi processes it starts; it has no other subagent concept.
 
 Inspect the closed children and automatic parent with `kata list --status all`. Explicit `KATA_REF` parents remain manually managed in every harness.
+
+## OpenCode
+
+Add the plugin to `opencode.json` as the [installation guide](../how-to/install.md#opencode) shows, then install Kata's hook, which OpenCode needs for the contract and inbox:
+
+```sh
+kata agent-hook install opencode
+```
+
+Start OpenCode in the exercise folder and run `/kata status`: it shows the Kata and OpenCode versions and `kata hook (user)`; `none - run <command>` means the hook step did not take. Ask: “Use todowrite to plan two tasks: implement a small function, then test it. Mark each task completed with a substantive message and passing test or commit evidence. Let the plugin close the automatic parent.” The whole list goes in on every call; Kata validates each `completed` item against its closing rules and refuses one without that message and evidence.
+
+Once both tasks are completed, inspect the closed children and automatic parent with `kata list --status all`.
+
+## Claude Code
+
+Install `kata-cc` as the [installation guide](../how-to/install.md#claude-code) shows, then install Kata's hook, which Claude Code needs for the contract and inbox unless the plugin's `contract` option is on:
+
+```sh
+kata agent setup claude
+```
+
+Start Claude Code in the exercise folder and run `/kata status`: it shows the Kata and Claude Code versions and `kata hook (user)`; `none - run <command>` means the hook step did not take. Ask: “Use todo to plan two tasks: implement a small function, then test it. Complete each task with a substantive message and passing test or commit evidence. Let the plugin close the automatic parent.” The plugin's `todo` replaces Claude Code's task tools.
+
+Inspect the closed children and automatic parent with `kata list --status all`.
 
 ## Finish
 
