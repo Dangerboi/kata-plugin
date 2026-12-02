@@ -2,11 +2,13 @@ import { expect, test } from "bun:test";
 import path from "node:path";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
+import { forkable } from "../plugins/claude-code/hooks/origin";
+import { runtime } from "../plugins/claude-code/hooks/lead";
 import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE } from "./kata-fixture";
 import { quote } from "../core/shell-lex";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
-const { host, show, closesOf, cwd, issue, binary, sessionParents, sh, expiry } = claudeKata("claude-todo");
+const { host, show, text, closesOf, cwd, issue, binary, sessionParents, sh, expiry } = claudeKata("claude-todo");
 
 const bash = (h: ClaudeHost, command: string, engine: (e: any) => any = e => e) => h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command }, engine);
 const parentOf = async (id: string) => (await sessionParents("claude", id, true))[0];
@@ -422,6 +424,170 @@ test("a fork starts with its source's plan and leaves the source resumable", asy
 	expect((await source.todo({ op: "view" })).result).toContain("Shared by the fork");
 	expect(store.has(`session/${origin}`)).toBe(true);
 	expect(store.has(`session/${source.state.session}`)).toBe(true);
+});
+
+// `claude --resume <source> --fork-session`: a new process under a new id, over the values the source's transcript kept. Claude Code's
+// `classic.SessionStart` of source `fork` runs first, then `session.start`.
+const FORKS = "2.1.334";
+const originWrites = (h: ClaudeHost) => h.writes.filter(w => w.key === "origin");
+const processOver = (source: ClaudeHost, extra: Partial<Parameters<typeof host>[0]> = {}) =>
+	host({ store: source.store, held: source.kept(), version: FORKS, ...extra });
+async function sourceWithPlan(...items: string[]) {
+	const source = host({ version: FORKS });
+	await source.start();
+	await source.todo({ op: "init", items });
+	return source;
+}
+const viewOf = async (h: ClaudeHost) => (await h.todo({ op: "view" })).result as string;
+
+test.each([["2.1.333", true], ["2.1.334", true], ["2.1.334-dev", true], ["2.2.0", true], ["3.0.0", true], ["2.1.332", false], ["2.0.999", false], ["abc", false], ["", false]])(
+	"Claude Code %p shares a fork's plan: %p",
+	(version, shares) => expect(forkable(version)).toBe(shares)
+);
+
+test("a --fork-session process binds as a fork of the session its transcript names: same plan and parent, no new automatic parent", async () => {
+	const source = await sourceWithPlan("Shared by the new process");
+	const parent = await parentOf(source.state.session);
+	const fork = processOver(source);
+	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.start();
+	expect(await viewOf(fork)).toContain("Shared by the new process");
+	expect(fork.state.session).not.toBe(source.state.session);
+	expect(await parentOf(fork.state.session)).toBeUndefined();
+	expect((await sessionParents("claude", source.state.session, true)).map((p: any) => p.short_id)).toEqual([parent.short_id]);
+	expect(entriesOf(fork.store, fork.state.session).length).toBeGreaterThan(0);
+	expect(originWrites(fork)).toEqual([{ key: "origin", value: fork.state.session, lasts: "transcript" }]);
+});
+
+test("a fork whose source record is gone, or whose transcript value names an unknown session, starts fresh without failing", async () => {
+	const source = await sourceWithPlan("Left with the pruned record");
+	const gone = processOver(source);
+	source.store.delete(`session/${source.state.session}`);
+	await gone.start();
+	expect(await viewOf(gone)).not.toContain("Left with the pruned record");
+	const edited = host({ version: FORKS, held: new Map([["origin", crypto.randomUUID()]]), store: gone.store });
+	await edited.start();
+	expect((await edited.todo({ op: "view" })).isError).toBeUndefined();
+	expect(await viewOf(edited)).not.toContain("Left with the pruned record");
+});
+
+test("a resume (the value names the session itself) is not a fork", async () => {
+	const source = await sourceWithPlan("Resumed in place");
+	const resumed = processOver(source, { session: source.state.session });
+	await resumed.start();
+	expect(await viewOf(resumed)).toContain("Resumed in place");
+	expect([...resumed.store.keys()].filter(k => k.startsWith("session/"))).toEqual([`session/${source.state.session}`]);
+});
+
+test("a fork of a fork shares the plan through the intermediate session, and not the first one's when that record is gone", async () => {
+	const a = await sourceWithPlan("Passed down the chain");
+	const b = processOver(a);
+	await b.start();
+	const c = processOver(b);
+	await c.start();
+	expect(await viewOf(c)).toContain("Passed down the chain");
+	const d = processOver(c);
+	c.store.delete(`session/${c.state.session}`);
+	await d.start();
+	expect(await viewOf(d)).not.toContain("Passed down the chain");
+});
+
+test("below Claude Code 2.1.333, or when the version cannot be read, nothing is kept and a fork starts fresh", async () => {
+	for (const version of ["2.1.332", null] as const) {
+		const source = await sourceWithPlan("Not shared below the gate");
+		const fork = processOver(source, { version });
+		await fork.start();
+		expect(await viewOf(fork)).not.toContain("Not shared below the gate");
+		expect(fork.writes.filter(w => w.lasts !== undefined)).toEqual([]);
+	}
+	const old = host({ version: "2.1.332" });
+	await old.start();
+	await old.todo({ op: "init", items: ["Plain"] });
+	expect(old.writes.filter(w => w.lasts !== undefined)).toEqual([]);
+});
+
+test("the classic fork hook of a new process waits for the hook that binds it; /branch in a running process still binds at the hook", async () => {
+	const source = await sourceWithPlan("Shared after the defer");
+	const fork = processOver(source);
+	await fork.fire("classic.SessionStart", { source: "fork" });
+	expect(runtime()?.latest).toBeUndefined();
+	await fork.start();
+	expect(runtime()?.latest?.held.id).toBe(fork.state.session);
+	expect(await viewOf(fork)).toContain("Shared after the defer");
+	expect(originWrites(fork)).toHaveLength(1);
+
+	const running = host({ version: FORKS });
+	await running.start();
+	await running.todo({ op: "init", items: ["Branched in place"] });
+	running.state.session = crypto.randomUUID();
+	await running.fire("classic.SessionStart", { source: "fork" });
+	expect(runtime()?.latest?.held.id).toBe(running.state.session);
+	expect(await viewOf(running)).toContain("Branched in place");
+});
+
+test("a fork binds from the value at whichever hook runs first, and under the managed-settings guard (no classic hook)", async () => {
+	const source = await sourceWithPlan("Shared at the first hook");
+	const early = processOver(source);
+	expect(await viewOf(early)).toContain("Shared at the first hook");
+	await early.start();
+	expect(originWrites(early)).toHaveLength(1);
+	const guarded = processOver(source);
+	await guarded.start();
+	expect(await viewOf(guarded)).toContain("Shared at the first hook");
+});
+
+test("a fork of a session whose automatic parent is closed leaves it closed and starts a new automatic parent", async () => {
+	const source = await sourceWithPlan("Finished before the fork");
+	const parent = await parentOf(source.state.session);
+	await source.todo({ op: "done", task: "Finished before the fork", message: MESSAGE, evidence: EVIDENCE });
+	await text(["close", `${PROJECT}#${parent.short_id}`, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0]]);
+	const fork = processOver(source);
+	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.start();
+	await fork.todo({ op: "init", items: ["Next plan of the fork"] });
+	const own = await parentOf(fork.state.session);
+	expect(own).toBeDefined();
+	expect(own.short_id).not.toBe(parent.short_id);
+	expect((await show(parent.short_id)).issue.status).toBe("closed");
+});
+
+test("a fork acts on the tasks its source holds, and a session that already has its own record binds as itself", async () => {
+	const source = await sourceWithPlan("Held by the source", "Other");
+	await source.todo({ op: "start", task: "Held by the source" });
+	const fork = processOver(source);
+	await fork.start();
+	const done = await fork.todo({ op: "done", task: "Held by the source", message: MESSAGE, evidence: EVIDENCE });
+	expect(done.isError, done.result).toBeUndefined();
+	// A reload of the fork's process, the live value still naming the source: the fork's own record exists, so it is no fork again.
+	const reloaded = host({ store: fork.store, held: source.kept(), version: FORKS, session: fork.state.session });
+	await reloaded.start();
+	expect(await viewOf(reloaded)).toContain("Other");
+	expect(originWrites(reloaded)).toEqual([{ key: "origin", value: fork.state.session, lasts: "transcript" }]);
+});
+
+test("with Kata down at a fork's start the fork binds locally, still writes its own id and throws nothing", async () => {
+	const source = await sourceWithPlan("Shared while Kata is down");
+	const down = processOver(source, {
+		before: async () => {
+			throw new Error("Kata went away");
+		}
+	});
+	await down.fire("classic.SessionStart", { source: "fork" });
+	await down.start();
+	expect(originWrites(down)).toEqual([{ key: "origin", value: down.state.session, lasts: "transcript" }]);
+});
+
+test("a /clear in the process starts fresh and every session writes its own id once per bind, a parent change alone writing nothing", async () => {
+	const h = host({ version: FORKS });
+	await h.start();
+	await h.todo({ op: "init", items: ["Before the clear"] });
+	await h.todo({ op: "append", items: ["More"] });
+	expect(originWrites(h)).toHaveLength(1);
+	h.state.session = crypto.randomUUID();
+	h.writes.length = 0;
+	expect(await viewOf(h)).not.toContain("Before the clear");
+	expect(originWrites(h)).toEqual([{ key: "origin", value: h.state.session, lasts: "transcript" }]);
+	expect(h.writes.every(w => w.key === "origin" || w.lasts === undefined)).toBe(true);
 });
 
 test.each([

@@ -28,10 +28,12 @@ export const onStart: Hook<"session.start"> = async ($, e, next) => {
 };
 
 // /resume, /branch and /clear fire no `session.start`, but this settings event does (unless a managed-settings guard skips
-// it: then the next hook finds the new session id, `enter`). A fork shares its source's plan.
+// it: then the next hook finds the new session id, `enter`). A fork shares its source's plan. A fork in a process that holds no
+// session yet (`--fork-session`) is left to the hook that binds first: the value its transcript kept names its source, and
+// a bind here would be the fresh one that `session.start` then finds done.
 export const onSessionSwitch: Hook<"classic.SessionStart"> = async ($, e, next) => {
 	try {
-		await enter($, { fork: e.source === "fork" });
+		if (e.source !== "fork" || runtime()?.latest) await enter($, { fork: e.source === "fork" });
 	} catch (error) {
 		runtime()?.debug(error);
 	}

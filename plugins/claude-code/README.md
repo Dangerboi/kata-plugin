@@ -6,7 +6,7 @@ It is a Claude Code mod (a hooks module, `hooks/register.ts`), so it runs inside
 
 ## Requirements
 
-- Claude Code 2.1.332, the tested version. The mod API is early access, so a later Claude Code release can need a plugin update.
+- Claude Code 2.1.334, the tested version (2.1.332 is the minimum; a `--fork-session` fork shares its source's plan from 2.1.333). The mod API is early access, so a later Claude Code release can need a plugin update.
 - Kata 0.24.0 or later (see [compatibility](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/install.md#compatibility)), with `kata` on `PATH` (or set `kataExecutable`). The plugin does nothing useful without it.
 - Required unless you turn on `contract`: `kata agent setup claude`, which adds Kata's contract, inbox and session attention. Check it with `/kata status`.
 
