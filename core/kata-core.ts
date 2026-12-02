@@ -3131,6 +3131,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				}
 				await sweep(job, options.closeParent !== "shutdown" || ends, ends);
 				const ending = ends ? leaving() : undefined;
+				if (main(ctx) && reason.kind === "end") delegates.endTeammates(job);
 				await endAttention(job);
 				await moveMarks(job, ending, undefined);
 			});

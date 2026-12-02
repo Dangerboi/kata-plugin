@@ -252,3 +252,35 @@ test("a delegate that closed its issue gets its report posted only when it left 
   expect((await reportsOf(mu)).map(c => c.body)).toEqual(["Report from subagent mu (it left no comment of its own):\n\nThe mu gadget is built and verified."]);
   expect(await reportsOf(xi)).toHaveLength(0);
 });
+
+test("a report whose post failed is retried on the parent it was first sent to, even when the resumed session names another", async () => {
+  const explicit = await ticketRef("Omega epic");
+  const a = lead(); await a.view();
+  fault.failing = args => args[0] === "comment";
+  await a.scout("omega-scout", "The layout is flat.");
+  fault.failing = undefined;
+  const [auto] = await sessionParents("omp", a.id, true);
+  process.env.KATA_REF = explicit;
+  try {
+    const b = await resume(a);
+    await b.view();
+    await b.core.session.stop(b.ctx, []);
+  } finally { delete process.env.KATA_REF; }
+  expect((await reportsOf(auto.qualified_id)).map(c => c.body)).toEqual(["Report from subagent omega-scout:\n\nThe layout is flat."]);
+  expect(await reportsOf(explicit)).toEqual([]);
+});
+
+test("a saved record an earlier version kept with a mission is taken as recorded: its report is not posted again", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma-two widget"]);
+  await a.scout("legacy-scout", "Already recorded.");
+  const saved = (a.entries.filter(e => e.type === "custom").at(-1)?.data) as any;
+  const record = saved.delegates.find((d: any) => d.id === "legacy-scout");
+  const { reportedOn, ...rest } = record;
+  const old = structuredClone(saved);
+  old.delegates = [{ ...rest, state: "untracked", exited: "completed", report: "Not posted a second time.", mission: reportedOn }];
+  const before = (await reportsOf(parent)).length;
+  const b = lead({ entries: [{ type: "custom", customType: a.entries.filter(e => e.type === "custom").at(-1)!.customType, data: old }], id: a.id });
+  await b.view();
+  await b.core.session.stop(b.ctx, []);
+  expect((await reportsOf(parent)).length).toBe(before);
+});
