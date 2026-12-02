@@ -674,3 +674,23 @@ test("a drop of a phase that holds a delegated task changes none of the phase's 
 	expect((await issueOf(h, "Implement parser module")).status).toBe("open");
 	expect((await show(delegated)).issue.status).toBe("open");
 }, 30_000);
+
+test("a held report trimmed to make room for the next turn's report carries the cut marker, and the newer report stays whole", async () => {
+	let failFor = "";
+	const h = host({ before: async (argv: string[]) => failFor && argv.includes("show") && argv.includes(failFor) ? { exitCode: 1, stdout: "", stderr: "kata is busy", isStdoutTruncated: false, isStderrTruncated: false } : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", isTeammate: true }, "agent-held-cut");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held-cut", "Read");
+	failFor = ref;
+	await h.agentTurn("agent-held-cut", `FIRST ${"a".repeat(3500)}`);
+	await h.turnStart("agent-held-cut");
+	failFor = "";
+	const second = `SECOND ${"b".repeat(3000)}`;
+	await h.agentTurn("agent-held-cut", second);
+	const comments = (await commentsOf(ref)).join("\n");
+	expect(comments).toContain("(cut at 4000 characters)");
+	expect(comments).toContain(second);
+	expect(comments).toContain("FIRST");
+}, 30_000);
