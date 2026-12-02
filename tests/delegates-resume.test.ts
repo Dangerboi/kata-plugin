@@ -202,10 +202,11 @@ test("an assignment saves its restore point before its first write", async () =>
   await start;
 });
 
-// A session that starts on an automatic parent that is already closed: the closed one stays closed, new work goes under a new one.
+// A session whose automatic parent holds only an untracked delegate's report and closed when the session ended (a report-only parent closes at session end only): the closed one stays closed, new work goes under a new one.
 async function closedLead() {
   const a = lead(); await a.view();
   await a.scout("kappa-scout", "core, docs, plugins, scripts and tests.");
+  await a.core.session.shutdown(a.ctx);
   const [old] = await sessionParents("omp", a.id, true);
   expect((await show(old.qualified_id)).issue.status).toBe("closed");
   return { a, old: old.qualified_id as string };
@@ -340,6 +341,7 @@ test("a parent the session made after the resume and then closed is reopened aft
   const { a, old } = await closedLead();
   const b = await resume(a);
   await b.scout("chi-scout", "tests only.");
+  await b.core.session.shutdown(b.ctx);
   const [next] = (await sessionParents("omp", a.id, true)).filter((p: any) => p.qualified_id !== old);
   expect((await show(next.qualified_id)).issue.status).toBe("closed");
   await b.core.session.start(b.ctx);
@@ -365,6 +367,7 @@ test("a /tree to before the resume reopens the closed parent the session made si
   const before = a.entries.length;
   const b = await resume(a);
   await b.scout("psi-scout", "tests only.");
+  await b.core.session.shutdown(b.ctx);
   const [next] = (await sessionParents("omp", a.id, true)).filter((p: any) => p.qualified_id !== old);
   expect((await show(next.qualified_id)).issue.status).toBe("closed");
   b.entries.splice(before);
@@ -383,6 +386,7 @@ test("a resume from a branch point whose stored parent is the first one, with a 
   const before = a.entries.length;
   const b = await resume(a);
   await b.scout("omega-scout", "tests only.");
+  await b.core.session.shutdown(b.ctx);
   const [second] = (await sessionParents("omp", a.id, true)).filter((p: any) => p.qualified_id !== old);
   const cut = await resume(b, { entries: b.entries.slice(0, before) });
   const parent = await cut.plan(["After resuming from the earlier point"]);
@@ -410,6 +414,7 @@ test("a /tree after resuming from before a closed second parent starts a new par
   const before = a.entries.length;
   const b = await resume(a);
   await b.scout("tau-scout", "tests only.");
+  await b.core.session.shutdown(b.ctx);
   const [second] = (await sessionParents("omp", a.id, true)).filter((p: any) => p.qualified_id !== old);
   const cut = await resume(b, { entries: b.entries.slice(0, before) });
   await cut.core.session.start(cut.ctx);
