@@ -268,12 +268,13 @@ test("a running session reopens its own closed automatic parent for a plan task"
   expect(await reopenings(old)).toBe(1);
 });
 
-test("a fork of a session whose automatic parent is closed shares it: it makes no parent of its own and a plan task reopens the shared one", async () => {
+test("a fork made in a new process of a session whose automatic parent is closed leaves it closed and starts a new automatic parent", async () => {
   const { a, old } = await closedLead();
   const f = await resume(a, { fork: true });
-  expect(await f.plan(["Fork work"])).toBe(old);
-  expect(await sessionParents("omp", f.id, true)).toEqual([]);
-  expect((await show(old)).issue.status).toBe("open");
+  const parent = await f.plan(["Fork work"]);
+  expect(parent).not.toBe(old);
+  expect((await show(old)).issue.status).toBe("closed");
+  expect(await reopenings(old)).toBe(0);
 });
 
 test("a spawn that delegates a ticket does not reopen a closed automatic parent", async () => {
@@ -317,12 +318,14 @@ test("an append after two resumes on a closed automatic parent starts the new pa
   expect(await reopenings(old)).toBe(0);
 });
 
-test("a fork made in another process of a resumed session that has done no work shares the closed parent: a plan task reopens it", async () => {
+test("a fork made in another process of a resumed session that has done no work leaves the closed parent closed and starts a new one", async () => {
   const { a, old } = await closedLead();
   const b = await resume(a);
   const f = await resume(b, { fork: true });
-  expect(await f.plan(["Fork work after a resume"])).toBe(old);
-  expect(await sessionParents("omp", f.id, true)).toEqual([]);
+  const parent = await f.plan(["Fork work after a resume"]);
+  expect(parent).not.toBe(old);
+  expect((await show(old)).issue.status).toBe("closed");
+  expect(await reopenings(old)).toBe(0);
 });
 
 test("a fork made in the resumed session's own process leaves the closed parent closed and starts a new one", async () => {
