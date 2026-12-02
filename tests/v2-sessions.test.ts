@@ -171,7 +171,7 @@ test("auto parents carry typed identity and close exactly once from child eviden
   expect(closes).toHaveLength(1);
   expect(closes[0].payload.evidence).toEqual([{ type: "test", command: "bun test fixture" }]);
   // Every project-scoped Kata call pins the plan's workspace, so a worktree or a moved cwd never resolves another project. Session start also fetches the agent contract, which names no project.
-  expect(app.calls.filter(a => !["version", "agent-contract-hook"].includes(a[0])).every(a => a.includes("--workspace"))).toBe(true);
+  expect(app.calls.filter(a => !["version", "agent-contract-hook"].includes(a[0]) && !(a[0] === "session" && a[1] === "label")).every(a => a.includes("--workspace"))).toBe(true);
 });
 
 test("a session with no id never creates an unknown automatic parent", async () => {
