@@ -272,7 +272,7 @@ const tmp = scratchRoot("opencode-kata-smoke-");
 function sandbox(name: string, extra: NodeJS.ProcessEnv = {}) {
 	const dir = path.join(tmp, name), work = path.join(dir, "repo"), kataHome = path.join(dir, "kata"), home = path.join(dir, "home");
 	for (const d of [work, kataHome, home]) mkdirSync(d, { recursive: true });
-	const env: NodeJS.ProcessEnv = { ...base, ...extra, ...syntheticHome(home), KATA_HOME: kataHome, PWD: work };
+	const env: NodeJS.ProcessEnv = { ...base, ...extra, ...syntheticHome(home), KATA_HOME: kataHome, KATA_CLOSE_TRANSCRIPT_ENABLED: "true", PWD: work };
 	return { dir, work, env };
 }
 

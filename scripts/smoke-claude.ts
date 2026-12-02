@@ -60,7 +60,7 @@ const work = path.join(tmp, "repo"),
 mkdirSync(work);
 mkdirSync(kataHome);
 // Also drop the session id of an outer Claude Code: a smoke started from inside a session must not inherit its identity.
-const env: NodeJS.ProcessEnv = { ...cleanEnv(/^CLAUDE_CODE_SESSION_ID$/), KATA_HOME: kataHome };
+const env: NodeJS.ProcessEnv = { ...cleanEnv(/^CLAUDE_CODE_SESSION_ID$/), KATA_HOME: kataHome, KATA_CLOSE_TRANSCRIPT_ENABLED: "true" };
 const sessionId = randomUUID();
 const project = kataProject(env, work, PROJECT);
 
