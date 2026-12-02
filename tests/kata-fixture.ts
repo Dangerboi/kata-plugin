@@ -273,7 +273,7 @@ export async function later<T>(fn: () => Promise<T>): Promise<T> {
 
 // Reads until `done` accepts the value or `ms` pass; returns the last value read. The deadline uses `performance.now()`
 // because tests that pin the clock with `setSystemTime` freeze `Date.now()`.
-async function poll<T>(read: () => T | Promise<T>, done: (value: T) => boolean, ms: number): Promise<T> {
+export async function poll<T>(read: () => T | Promise<T>, done: (value: T) => boolean, ms: number): Promise<T> {
   const end = performance.now() + ms;
   let value = await read();
   while (!done(value) && performance.now() < end) {

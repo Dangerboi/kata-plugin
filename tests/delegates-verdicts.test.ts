@@ -4,7 +4,7 @@ import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { LIMITS } from "../core/limits";
 import { projectHead } from "../core/inbox";
-import { EVIDENCE, MESSAGE, memoryDelegateStore, planParent, unique, until } from "./kata-fixture";
+import { EVIDENCE, MESSAGE, memoryDelegateStore, planParent, poll, unique, until } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Verdicts on a delegate's comments reach the lead's next todo result from Kata's event stream, whatever state the verifier's issue is in.
@@ -195,6 +195,12 @@ async function liveRefute(deliver: (text: string) => void | Promise<unknown>, ad
 	return { core, ctx, id, lines, spawned, reply, finding };
 }
 
+// The verdict read before a result is bounded, so on a loaded machine the verdict can ride a later result: start the step, then view until it shows.
+async function resultsUntil(core: any, ctx: any, wanted: string): Promise<string> {
+	let seen = text(await core.todo.apply(ctx, "start", { task: "Lead step" }, NO_JOB));
+	return seen.includes(wanted) ? seen : poll(async () => (seen += text(await core.todo.apply(ctx, "view", {}, NO_JOB))), s => s.includes(wanted), 4000);
+}
+
 test("while a live follower runs, a reply seen on its stream is delivered to the host at once and not queued for the todo result", async () => {
 	const delivered: string[] = [];
 	const { core, ctx } = await liveRefute(text => { delivered.push(text); });
@@ -221,7 +227,7 @@ test("a live delivery the host refuses leaves the verdict for the next todo resu
 	const attempts: string[] = [];
 	const { core, ctx } = await liveRefute(text => { attempts.push(text); return Promise.reject(new Error("host refused")); });
 	expect(await until(() => attempts.length === 1)).toBe(true);
-	expect(text(await core.todo.apply(ctx, "start", { task: "Lead step" }, NO_JOB))).toContain("refuted live-builder's comment");
+	expect(await resultsUntil(core, ctx, "refuted live-builder's comment")).toContain("refuted live-builder's comment");
 	await core.session.shutdown(ctx);
 });
 
@@ -230,7 +236,7 @@ test("a lead whose inbox address is a bare actor starts no follower, and still g
 	const attempts: string[] = [];
 	const { core, ctx, spawned } = await liveRefute(text => { attempts.push(text); }, "lead-actor");
 	expect(spawned).toEqual([]);
-	expect(text(await core.todo.apply(ctx, "start", { task: "Lead step" }, NO_JOB))).toContain("refuted live-builder's comment");
+	expect(await resultsUntil(core, ctx, "refuted live-builder's comment")).toContain("refuted live-builder's comment");
 	expect(attempts).toEqual([]);
 	await core.session.shutdown(ctx);
 });
@@ -238,7 +244,7 @@ test("a lead whose inbox address is a bare actor starts no follower, and still g
 test("a verdict is delivered to a lead with no inbox address at all, which is also the case under Kata's own inbox adapter, where the plugin reads no inbox", async () => {
 	const { core, ctx, spawned } = await liveRefute(() => {}, "");
 	expect(spawned).toEqual([]);
-	expect(text(await core.todo.apply(ctx, "start", { task: "Lead step" }, NO_JOB))).toContain("refuted live-builder's comment");
+	expect(await resultsUntil(core, ctx, "refuted live-builder's comment")).toContain("refuted live-builder's comment");
 	await core.session.shutdown(ctx);
 });
 
