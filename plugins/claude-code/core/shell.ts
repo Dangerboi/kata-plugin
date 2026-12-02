@@ -168,11 +168,11 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	// names a project that is neither the binding's nor the one its workspace names; a folder without one keeps the pin.
 	// `inited`: the folders an `init` earlier in the command ran in.
 	function pinsToPlan(invocation: Invocation, parsed: ReturnType<typeof shellOptions>, binding: Binding, where: Where | undefined, inited: Set<string>): boolean {
-		const folder = where && folderOf(invocation, parsed, where.cwd), key = folder && JSON.stringify(folder);
+		const folder = where && folderOf(invocation, parsed, where.cwd), key = folder && (folder.at(-1) === "." ? folder.slice(0, -1) : folder).join("/");
 		if (key && parsed.args[0] === "init") inited.add(key);
 		if (FOLDER_COMMANDS.has(parsed.args[0]) || parsed.options.has("--daemon")) return false;
 		if (invocation.assignments.some(word => OWN_STORE.has(assignedName(word.value)))) return false;
-		if (key && inited.has(key)) return false;
+		if (key && [...inited].some(made => key === made || key.startsWith(`${made}/`))) return false;
 		const project = folder && where!.projectAt(folder);
 		return !project || project === projectOf(binding.parent) || project === where!.workspaceProject;
 	}

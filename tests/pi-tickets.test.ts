@@ -22,6 +22,29 @@ const claimed = async (app: { event: (name: string, data?: unknown) => Promise<u
   return ticket;
 };
 
+test("a drop that cites superseded-by is refused whole when a ticket item is among the tasks, and quotes a plan item's ref", async () => {
+  const app = await start();
+  const t = await issue("Ticket for drop");
+  await app.call({ op: "init", items: ["Plain one", `pitest#${t}: ticket step`] });
+  const refused = await app.call({ op: "drop", phase: "Tasks", message: "Replaced by other work.", evidence: ["superseded-by:Plain one"] });
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain(`kata close pitest#${t} --superseded-by pitest#`);
+  expect(refused.content[0].text).not.toContain("superseded-by Plain one");
+  const view = await app.call({ op: "view" });
+  expect(view.content[0].text).toMatch(/\[[ \/]\] Plain one/);
+  expect(view.content[0].text).not.toContain("[x] Plain one");
+});
+
+test("a drop or rm that closes a task as wontfix points at the other close reasons; one that cites a reason does not", async () => {
+  const app = await start();
+  await app.call({ op: "init", items: ["Keep", "Gone one", "Gone two", "Gone three"] });
+  const wontfix = await app.call({ op: "drop", task: "Gone one", message: "Not needed any more." });
+  expect(wontfix.content[0].text).toContain("superseded-by:<ref> or duplicate-of:<ref>");
+  expect((await app.call({ op: "rm", task: "Gone two", message: "Not needed any more." })).content[0].text).toContain("superseded-by:<ref> or duplicate-of:<ref>");
+  const cited = await app.call({ op: "drop", task: "Gone three", message: "Same as Keep.", evidence: ["duplicate-of:Keep"] });
+  expect(cited.content[0].text).not.toContain("superseded-by:<ref>");
+});
+
 test("done on an item of a ticket whose first step was blocked clears the ticket's attention", async () => {
   const app = await start();
   const b = await issue("Ticket B");

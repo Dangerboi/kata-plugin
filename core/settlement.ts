@@ -131,6 +131,9 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	let cancelTimer: (() => void) | undefined, armedFor = 0;
 	// Refs whose close Kata's sibling throttle refused: how many times in a row, and when the next try may run.
 	const throttled = new Map<string, { count: number; until: number }>();
+	// A backoff is kept only for a ref whose close is still owed: a close someone else made, or one nobody retries, leaves none behind.
+	const owed = (ref: string) => retries.has(ref) || pendingCloses.has(ref) || autoParents.has(ref);
+	const prune = () => { for (const ref of throttled.keys()) if (!owed(ref)) throttled.delete(ref); };
 	const refused = (ref: string) => {
 		const count = (throttled.get(ref)?.count ?? 0) + 1;
 		throttled.set(ref, { count, until: clock() + Math.min(LIMITS.retryMs * 2 ** (count - 1), LIMITS.retryMaxMs) });
@@ -153,7 +156,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	// An armed timer that fires later than that wait is armed again for it.
 	function schedule() {
 		const now = clock(), waits = [...retries.values()].map(pending => pending.at > now ? pending.at - now : LIMITS.retryMs);
-		for (const { until } of throttled.values()) if (until > now) waits.push(until - now);
+		for (const [ref, { until }] of throttled) if (until > now && owed(ref)) waits.push(until - now);
 		const at = now + (waits.length ? Math.min(...waits) : LIMITS.retryMs) + TIMER_MARGIN_MS;
 		if (cancelTimer && armedFor <= at) return;
 		cancelTimer?.();
@@ -217,7 +220,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			try {
 				if (deps.delegatesRunning()) return;
 				initial = await kata.show(job, parent, workspace);
-				if (initial.issue.status === "closed" || !isAutomaticParent(namespace, initial.issue, binding.sessionId, binding.auto)) { parentDone.add(parent); continue; }
+				if (initial.issue.status === "closed" || !isAutomaticParent(namespace, initial.issue, binding.sessionId, binding.auto)) { parentDone.add(parent); throttled.delete(parent); continue; }
 				// A mission an earlier version left open (its delegate's settle was cut off at shutdown, killed, throttled) would hold the
 				// parent open for good: the audit closes it once nothing else is open. No revision guard: the close decides nothing, and
 				// one that lands after the delegate's own close (a pi child settling in its own process) changes nothing.
@@ -295,7 +298,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				// Read again past the operation's earlier reads: the children may have changed while the evidence was gathered.
 				const final: KataShow = await kata.show(kata.fresh(job), parent, workspace);
 				const finalChildren = final.children ?? [];
-				if (final.issue.status === "closed") { parentDone.add(parent); continue; }
+				if (final.issue.status === "closed") { parentDone.add(parent); throttled.delete(parent); continue; }
 				if (deps.delegatesRunning()) continue;
 				if (final.issue.revision !== revision || finalChildren.length !== children.length || finalChildren.some(c => c.status !== "closed" || !children.some(old => old.uid === c.uid && old.revision === c.revision))) continue;
 				await close(job, ["close", parent, "--if-match", String(final.issue.revision), "--idempotency-key", `${namespace}-parent-close:${parent}:${final.issue.revision}`, "--message", `${namespace.toUpperCase()} session ${binding.sessionId}: ${finalChildren.length ? `all ${finalChildren.length} child issues are closed in Kata` : "it has no child issues"} and delegated work has settled. ${basis}`, ...verdict], workspace);
@@ -319,6 +322,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		}
 	}
 
+	const owedBackoffs = () => [...throttled.entries()].filter(([ref]) => owed(ref));
 	return {
 		close,
 		pendTaskClose(task, to, change, cwd, parent) {
@@ -352,12 +356,13 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				await drainTickets(job);
 				if (parents) await auditAutoParents(job, ending);
 			} catch (error) { debug(error); }
+			prune();
 			if (retries.size) schedule();
 		},
 		snapshot: () => ({
 			autoParents: [...autoParents.values()], retries: [...retries.entries()],
 			...(pendingCloses.size ? { pendingCloses: [...pendingCloses.entries()] } : {}),
-			...(throttled.size ? { throttled: [...throttled.entries()] } : {}),
+			...(owedBackoffs().length ? { throttled: owedBackoffs() } : {}),
 		}),
 		owes: () => retries.size > 0 || pendingCloses.size > 0 || [...autoParents.keys()].some(parent => !parentDone.has(parent)),
 		restore(saved) {
@@ -368,6 +373,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			for (const [ref, pending] of saved.retries ?? []) retries.set(ref, pending);
 			for (const [ticket, pending] of saved.pendingCloses ?? []) pendingCloses.set(ticket, pending);
 			for (const [ref, backoff] of saved.throttled ?? []) throttled.set(ref, backoff);
+			prune();
 			if (retries.size || throttled.size) schedule();
 		},
 	};

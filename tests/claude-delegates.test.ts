@@ -590,16 +590,16 @@ test("a delegate that takes its issue back after a hand back clears the review l
 	await h.turnStart("agent-clear");
 	const back = await show(ref);
 	expect(back.issue.metadata.teammate).toBe(teammate);
-	expect(back.issue.metadata["work.attention"]).not.toBe("needs-human");
+	expect(back.issue.metadata["work.attention"]).toBe("ok");
 	expect(back.issue.metadata["work.attention_msg"]).toBeUndefined();
 	expect(await labelsOf(ref)).not.toContain("needs-review");
 	expect(Object.keys(back.issue.metadata).filter(key => key.startsWith("notify"))).toEqual([]);
 });
 
-test("an ended teammate whose issue is closed is not taken back, and its later idle posts nothing on the closed issue", async () => {
+test("an ended teammate whose issue is closed is not taken back, and its later idle report is posted on the closed issue as a follow-up", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", isTeammate: true }, "agent-closed");
-	const { ref, close } = assignmentOf(tagged(spawned.prompt));
+	const { ref, close, teammate } = assignmentOf(tagged(spawned.prompt));
 	await h.agentCall("agent-closed", "Bash", { command: "ls" });
 	const closed = await sh(`${close} --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`);
 	expect(closed.code, closed.stderr).toBe(0);
@@ -607,6 +607,44 @@ test("an ended teammate whose issue is closed is not taken back, and its later i
 	await h.turnStart("agent-closed");
 	await h.agentCall("agent-closed", "Read");
 	await h.agentTurn("agent-closed", "Later words after the close.");
-	expect((await show(ref)).issue.status).toBe("closed");
-	expect((await commentsOf(ref)).join("\n")).not.toContain("Later words after the close.");
+	expect((await show(ref)).issue).toMatchObject({ status: "closed" });
+	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+	expect((await commentsOf(ref)).join("\n")).toContain("Report from subagent Parser (after a follow-up):\n\nLater words after the close.");
 });
+
+test("an idle settle that Kata refused is finished by the session end, which hands the teammate's issue back", async () => {
+	let failFor = "";
+	const h = host({ before: async (argv: string[]) => failFor && argv.includes("show") && argv.includes(failFor) ? { exitCode: 1, stdout: "", stderr: "kata is busy", isStdoutTruncated: false, isStderrTruncated: false } : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", isTeammate: true }, "agent-pending-end");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-pending-end", "Read");
+	failFor = ref;
+	await h.agentTurn("agent-pending-end", "Idle while Kata is busy.");
+	failFor = "";
+	await h.end();
+	const after = await show(ref);
+	expect(after.issue.metadata.teammate).not.toBe(teammate);
+	expect(after.issue.metadata["claude.subagent_id"]).toBeUndefined();
+	expect(await labelsOf(ref)).toContain("needs-review");
+	expect((await commentsOf(ref)).join("\n")).toContain("Idle while Kata is busy.");
+}, 30_000);
+
+test("a teammate's report whose idle settle kept failing is posted with the report of the turn that follows", async () => {
+	let failFor = "";
+	const h = host({ before: async (argv: string[]) => failFor && argv.includes("show") && argv.includes(failFor) ? { exitCode: 1, stdout: "", stderr: "kata is busy", isStdoutTruncated: false, isStderrTruncated: false } : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", isTeammate: true }, "agent-held");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-held", "Read");
+	failFor = ref;
+	await h.agentTurn("agent-held", "First turn words.");
+	await h.turnStart("agent-held");
+	failFor = "";
+	await h.agentTurn("agent-held", "Second turn words.");
+	const comments = (await commentsOf(ref)).join("\n");
+	expect(comments).toContain("First turn words.");
+	expect(comments).toContain("Second turn words.");
+}, 30_000);

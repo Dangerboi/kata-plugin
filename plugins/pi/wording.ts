@@ -109,6 +109,8 @@ Init before work with 3+ steps or several requests (one item each), and ${RULES.
 ${RULES.refusal}`;
 
 export const closeCommand = (ref: string) => `kata close ${ref} --done --message '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${CLOSE_EVIDENCE_FLAGS}`;
+// The line a drop or rm result adds when it closed a plan task as wontfix: the other reasons Kata has for it.
+export const WONTFIX_OPTION = "Kata: closed as wontfix. To close a task as superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` (a ref, or a plan item's text).";
 export const wontfixCommand = (ref: string) => `kata close ${ref} --wontfix --message '<${WONTFIX_MIN}+ characters>'`;
 
 // How a `kata claim` runs for the plugin to read it as the plan parent (core/shell.ts `proven`: its success decides the command's exit).
@@ -156,7 +158,7 @@ export function todoNoticeLine(n: TodoNotice): string {
 	}
 	const named = `${n.ref} ("${n.content.replace(/\s+/g, " ").trim()}")`, reopen = `kata reopen ${n.ref}`;
 	switch (n.kind) {
-		case "closed": return `Kata: closed ${named} as wontfix (reopen with ${reopen}). To close one as superseded or duplicate instead, cite superseded-by:<ref> or duplicate-of:<ref> in the evidence.`;
+		case "closed": return `Kata: closed ${named} as wontfix (reopen with ${reopen}).`;
 		case "ticket-open": return `Kata: ticket ${named} stays open; dropping its item only left a comment on it.`;
 		case "ticket-done": return `Kata: ${n.by ? `subagent ${n.by} marked ticket ${named} done, and it stays open` : `ticket ${named} stays open`}; close it with ${closeCommand(n.ref)} ${RULES.ticketClose}.`;
 		case "ticket-leave": return `Kata: ticket ${named} stays open: your done does not close it. Leave closing it to the lead, and say so in your report.`;

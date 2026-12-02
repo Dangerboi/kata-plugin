@@ -146,6 +146,8 @@ export interface DelegateRecord {
 	exited?: DelegateOutcome;
 	// Its latest report (its last assistant text, or what it yielded), posted for a delegate that left no comment of its own.
 	report?: string;
+	// The report of an earlier turn whose post failed; it goes ahead of the next exit's report.
+	held?: string;
 	// Tickets it marked done in its todo list that it was not assigned, so they stay open for the lead to close; `delegateTold` and `leadTold`: the todo result that told each side.
 	doneTickets?: { ref: string; content: string; delegateTold?: boolean; leadTold?: boolean }[];
 	// It ran again after an earlier run ended: its report is posted even when it commented before, and a closed issue is no error.
@@ -481,7 +483,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		for (const [key, value] of MARKS) await env.kata.run(job, ["meta", "set", ref, key, value(r)], cwd);
 		issue = await env.owned(job, ref, cwd, { who: { teammate: r.teammate, delegate: true } });
 		issue = await env.clearExpiryFlag(job, ref, cwd, issue);
-		if (r.followUp) await clearHandBack(job, ref, cwd, issue);
+		if (r.followUp) await clearHandBack(job, ref, cwd, issue).catch(env.debug);
 		r.ref = ref;
 		r.state = "assigned";
 	}
@@ -612,7 +614,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (hasLabel(issue, NEEDS_REVIEW)) await env.kata.run(job, reviewLabelArgs(ref, false), cwd);
 		if (marked) {
 			let current = issue;
-			if (meta[META.attention] === "needs-human" || meta[META.attention] === "stuck") current = await env.work(job, ref, META.attention, undefined, cwd, current);
+			if (meta[META.attention] === "needs-human" || meta[META.attention] === "stuck") current = await env.work(job, ref, META.attention, "ok", cwd, current);
 			await env.work(job, ref, META.attentionMsg, undefined, cwd, current);
 		}
 		for (const to of notices) await env.kata.run(job, ["notify", ref, "--to", to, "--clear"], cwd);
@@ -803,25 +805,28 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// An exit not yet settled is taken back. A teammate's idle first posts its report: no wake drops a turn's.
 	async function takeBackExit(job: Job, r: DelegateRecord) {
 		if (!r.exited) return;
-		if (idleTeammate(r)) { try { await settleOne(job, r); } catch (error) { env.debug(error); } return; }
+		if (idleTeammate(r)) {
+			try { await settleOne(job, r); }
+			catch (error) {
+				// The report stays queued for the exit of the run that starts now, and the exit is cleared so that exit is noted.
+				env.debug(error);
+				r.held = [r.held, r.report].filter(Boolean).join("\n\n") || undefined; r.report = undefined; r.exited = undefined; save(job, r);
+			}
+			return;
+		}
 		r.exited = undefined; save(job, r);
-	}
-	async function stillOpen(job: Job, r: DelegateRecord): Promise<boolean> {
-		try { return (await env.kata.show(job, r.ref!, r.binding!.workspace)).issue.status === "open"; }
-		catch (error) { if (isKataCode(error, "issue_not_found")) return false; throw error; }
 	}
 
 	// A run began for a delegate whose record goes on. It runs in the serial queue, after the settle of the earlier exit, so a
 	// settle running or queued is not undone half way. An exit that never settled is taken back and the delegate keeps what it
 	// holds; an ended record starts again on its issue, or as untracked again with the parent its report went on. One the settle left with
-	// nothing to resume starts over. `onlyOpen`: a wake no spawn asked for, which leaves an ended record whose issue was closed since alone.
-	async function wake(job: Job, event: Started, onlyOpen = false) {
+	// nothing to resume starts over.
+	async function wake(job: Job, event: Started) {
 		let r = env.store.get(event.id);
 		if (r && !FINAL.has(r.state)) await takeBackExit(job, r);
 		else {
 			if (r && resumable(r)) {
-				if (onlyOpen && r.ref && r.binding && !await stillOpen(job, r)) return;
-				Object.assign(r, { exited: undefined, report: undefined, followUp: true }, r.reportedOn ? { state: "untracked" } : { state: "started", ranTool: false, restore: undefined, error: undefined });
+				Object.assign(r, { exited: undefined, report: undefined, held: undefined, followUp: true }, r.reportedOn ? { state: "untracked" } : { state: "started", ranTool: false, restore: undefined, error: undefined });
 			} else r = fresh(event);
 			save(job, r);
 		}
@@ -841,12 +846,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return work;
 	}
 
-	function open(job: Job, event: Started, onlyOpen = false): Promise<void> {
+	function open(job: Job, event: Started): Promise<void> {
 		const known = env.store.get(event.id);
 		if (known && (!FINAL.has(known.state) || resumable(known))) {
 			// At once, so the delegate is found by its session before the queued wake runs.
 			if (known.sessionId !== event.sessionId) { known.sessionId = event.sessionId; save(job, known); }
-			return track(waking, event.id, env.serial(queued => wake(queued, event, onlyOpen), job).catch(env.debug));
+			return track(waking, event.id, env.serial(queued => wake(queued, event), job).catch(env.debug));
 		}
 		const r = fresh(event);
 		save(job, r);
@@ -860,7 +865,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (r && !r.ranTool) { r.ranTool = true; save(job, r); }
 				return r;
 			case "exited":
-				if (r && !r.exited) { r.exited = event.outcome; save(job, r); }
+				if (r && !r.exited) {
+					r.exited = event.outcome;
+					if (r.held) { r.report = cut([r.held, r.report].filter(Boolean).join("\n\n")); r.held = undefined; }
+					save(job, r);
+				}
 				return r;
 			case "reported": {
 				const report = cut(event.text.trim());
@@ -896,13 +905,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	// A delegate that acts after its issue was handed back or settled, with no spawn between (a teammate woken by a message), goes on
-	// as a resume does. A closed issue is left alone, and the report of an untracked one goes on the parent it went on before.
+	// as a resume does. A closed issue is not taken again: the delegate's next report is posted on it, after a follow-up, and an untracked one's goes on the parent it went on before.
 	function wakeSettled(id: string, within: Job): Promise<void> {
 		const pending = waking.get(id);
 		if (pending) return pending.then(() => wakeSettled(id, within));
 		const r = env.store.get(id);
 		if (!r || !FINAL.has(r.state) || !resumable(r)) return Promise.resolve();
-		return open(within, { type: "started", id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, leadTeammate: r.leadTeammate, teammate: r.teammate, text: "" }, true);
+		return open(within, { type: "started", id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, leadTeammate: r.leadTeammate, teammate: r.teammate, text: "" });
 	}
 
 	function used(id: string, within: Job): Promise<void> {
@@ -991,7 +1000,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}, within).catch(env.debug);
 		},
 		endTeammates(job) {
-			for (const r of unfinished()) if (r.isTeammate && !r.exited) { r.exited = "ended"; save(job, r); }
+			// A turn's exit still waiting to settle becomes the end too: the ended settle posts that report and returns the issue.
+			for (const r of unfinished()) if (r.isTeammate && (!r.exited || r.exited === "completed")) { r.exited = "ended"; save(job, r); }
 		},
 		settle,
 	};

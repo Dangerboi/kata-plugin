@@ -304,6 +304,7 @@ test("a restored snapshot keeps each ref's backoff: no call inside the wait, a -
   const args = ["close", child, "--done", "--message", message, "--evidence", EVIDENCE[0]];
   const before = build({ fail: a => a[0] === "close" ? throttled() : undefined });
   await before.settlement.close(NO_JOB, args, cwd).catch(() => {});
+  before.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
   const saved = JSON.parse(JSON.stringify(before.settlement.snapshot()));
   expect(saved.throttled).toEqual([[child, { count: 1, until: 1_000_000 + LIMITS.retryMs }]]);
   const after = build({ fail: a => a[0] === "close" && a.includes("--dry") ? throttled() : undefined });
@@ -316,6 +317,22 @@ test("a restored snapshot keeps each ref's backoff: no call inside the wait, a -
   expect(after.calls.map(call => call.includes("--dry"))).toEqual([true]);
   expect(after.settlement.snapshot().throttled).toEqual([[child, { count: 2, until: 1_000_000 + LIMITS.retryMs + 1 + 2 * LIMITS.retryMs }]]);
   expect((await show(child)).issue.status).toBe("open");
+});
+
+test("a backoff is neither saved nor armed for a ref whose close nobody owes any more", async () => {
+  const child = await create("Closed by someone else");
+  const s = build({ fail: args => args[0] === "close" ? throttled() : undefined });
+  await s.settlement.close(NO_JOB, ["close", child, "--done", "--message", message, "--evidence", EVIDENCE[0]], cwd).catch(() => {});
+  expect(s.settlement.snapshot().throttled).toBeUndefined();
+  s.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
+  expect(s.settlement.snapshot().throttled).toHaveLength(1);
+  await closeDone(child);
+  s.advance(LIMITS.retryMs + 1);
+  await s.settlement.drain(NO_JOB);
+  expect(s.settlement.snapshot().throttled).toBeUndefined();
+  const after = build();
+  after.settlement.restore(s.settlement.snapshot());
+  expect(after.timers.size).toBe(0);
 });
 
 test("the timer is armed 100 ms after the earliest pending close is due", async () => {

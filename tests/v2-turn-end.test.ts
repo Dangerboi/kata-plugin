@@ -274,6 +274,17 @@ test("auto parent changed by someone else while its children's attachments are l
   expect((await show(parent)).issue.status).toBe("open");
 });
 
+test("an auto parent whose close fails after its own attachment write moved its revision is still flagged for review", async () => {
+  const app = host({ before: (args: string[]) => args[0] === "close" && args[1].endsWith(parentRef) ? { code: 1, stdout: "", stderr: "close refused for a reason of its own" } : undefined });
+  let parentRef = "";
+  await app.event("session_start"); const parent = await app.init(["Attachment then refused close"]);
+  parentRef = parent.split("#")[1];
+  await closeWithAttachment((await show(parent)).children[0].short_id);
+  await app.event("session_stop", { messages: [] });
+  await eventually(async () => (await show(parent)).labels.some((l: any) => l.label === "needs-review"), true);
+  expect((await show(parent)).issue.status).toBe("open");
+});
+
 test("auto parent whose children carry only attachment evidence closes citing the attachment", async () => {
   const app = host(); await app.event("session_start"); const parent = await app.init(["Attachment only evidence"]);
   await closeWithAttachment((await show(parent)).children[0].short_id);

@@ -15,7 +15,7 @@ import { createAttention, type ParentStart } from "./attention";
 import { createPiChild } from "./pi-child";
 import { LIMITS } from "./limits";
 import { expandHome, projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, todoNoticeLine, wontfixCommand, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
+import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, todoNoticeLine, wontfixCommand, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHook, type AgentHook } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
@@ -1233,6 +1233,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const by = cited && (state.plan.tasks.find(t => t.content === cited.ref)?.ref ?? cited.ref);
 				await closeTask(job, ["close", ref, ...(cited ? [cited.flag, by!] : ["--wontfix"]), "--if-match", String(decision.revision), "--message", wontfix("Dropped", task, change)], task, to, change, cwd);
 				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, cited?.reason ?? "wontfix"));
+				if (!cited) wontfixClosed++;
 				break;
 			}
 		}
@@ -1367,7 +1368,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// A ticket item's drop or rm only comments on its ticket, so a close reason it cites cannot take effect: refused, nothing changed.
 	function refuseTicketClose(task: Task, change: Change): void {
 		const cited = citedClose(change.evidence);
-		if (cited) throw new Error(`A ticket item's drop or rm only comments on its ticket, so it cannot close ${task.ticket} as ${cited.reason}. Close the ticket yourself with \`kata close ${task.ticket} ${cited.flag} ${cited.ref} --message '<reason>'\`; nothing changed.`);
+		if (!cited) return;
+		// A plan item's text names its issue as a ref does.
+		const by = state.plan.tasks.find(t => t.content === cited.ref)?.ref ?? cited.ref;
+		throw new Error(`A ticket item's drop or rm only comments on its ticket, so it cannot close ${task.ticket} as ${cited.reason}. Close the ticket yourself with \`kata close ${task.ticket} ${cited.flag} ${quoteIfNeeded(by, /^[\w.#:-]+$/)} --message '<reason>'\`; nothing changed.`);
 	}
 
 	const delegatedTask = (t: Task) => t.delegated || delegates.holds(t.ticket ?? t.ref);
@@ -1531,6 +1535,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return decision.status === "closed" ? reopen(job, state.plan.parent, state.plan.workspace, decision) : decision;
 	}
 
+	// How many plan tasks the call being applied closed as wontfix, for the result of a drop or rm.
+	let wontfixClosed = 0;
 	class ClosePending extends Error {}
 	async function closeTask(job: Job, args: string[], task: Task, to: Status, change: Change, cwd: string) {
 		try { await settlement.close(job, args, cwd); }
@@ -1796,13 +1802,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			case "done":
 			case "drop": {
 				const tasks = (await resolve(job, params.task, params.phase, "active")).filter(t => OPEN.has(t.status));
+				// Every task is checked before the first changes, so a refusal leaves the plan as it was.
+				if (op === "drop") for (const task of tasks) if (task.ticket) refuseTicketClose(task, change); else citedClose(change.evidence);
 				for (const task of tasks) await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd);
 				break;
 			}
-			case "rm":
-				for (const task of await resolve(job, params.task, params.phase, "none")) await remove(job, task, change, cwd);
+			case "rm": {
+				const tasks = await resolve(job, params.task, params.phase, "none");
+				for (const task of tasks) if (task.ticket) refuseTicketClose(task, change); else citedClose(change.evidence);
+				for (const task of tasks) await remove(job, task, change, cwd);
 				await load(job, cwd);
 				break;
+			}
 			case "block":
 				for (const task of await resolve(job, params.task, undefined, "active")) await transition(job, task, "blocked", change, cwd);
 				break;
@@ -1889,10 +1900,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			}
 			try {
 				if (refusal === "unassigned") throw new Error(delegates.unassigned(ctx));
+				wontfixClosed = 0;
 				const planText = await apply(job, params, ctx);
 				// A view is also what a host reads the plan with, so a view and a /todo command neither say the parent's lines nor use them up.
 				const notices = params.op === "view" || command ? [] : await namedParentNotices(job, ctx);
-				return withNotice(deletionNotice(params.op === "init"), [planText, ...notices.map(todoNoticeLine)].join("\n"));
+				const option = !command && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
+				return withNotice(deletionNotice(params.op === "init"), [planText, ...notices.map(todoNoticeLine), ...option].join("\n"));
 			} catch (err) {
 				// A failed initial binding has no authoritative plan to render yet; a deleted parent's notice is one.
 				if (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent) state.plan.error = messageOf(err);

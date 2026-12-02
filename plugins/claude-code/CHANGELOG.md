@@ -88,7 +88,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - `--teammate` is still added to every call.
 - A teammate that goes idle between turns keeps its issue. Thanks to @salmonumbrella ([#157](https://github.com/Dangerboi/kata-plugin/issues/157)).
   - Its turn end posts the turn's report but no longer raises the "exited without closing" comment, `needs-review` or `needs-human`, and the issue stays assigned to it until it is stopped, the session ends or the issue closes.
-  - A delegate whose issue was handed back or settled and that then starts a turn or calls a tool is taken up again the way a resume does: its issue is re-assigned, its `todo` works again, and its next turn end is reported.
+  - A delegate whose issue was handed back or settled and that then starts a turn or calls a tool is taken up again the way a resume does: its issue is re-assigned unless it closed meanwhile (the report then goes on it as a comment), the hand-back's `needs-review` label, flag and notice are cleared, its `todo` works again, and its next turn end is reported.
 - An `Agent` delegate that runs without a plan item or ticket has its report posted as a comment on the plan parent, headed `Report from subagent <name>`. Thanks to @salmonumbrella ([#167](https://github.com/Dangerboi/kata-plugin/issues/167)).
   - The plugin makes no completion claim for a run it cannot vouch for.
   - A plan with no parent still gets its automatic parent for the comment, which closes as `wontfix` at the session end if no plan task was added under it.

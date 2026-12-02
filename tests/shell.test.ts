@@ -742,6 +742,9 @@ test("a call after a kata init in the same command and folder is not pinned to t
     const routed = shell.delegate(command, "tm-1", BINDING, undefined, {}, where);
     expect(routed).not.toContain("--project 'proj'");
     expect(routed).toContain("kata --teammate 'tm-1' create x");
+    // A folder under the one an init made is its own project too.
+    const nested = "mkdir -p /tmp/s/sub && cd /tmp/s && kata init --project s && cd sub && kata create x";
+    expect(shell.delegate(nested, "tm-1", BINDING, undefined, {}, await delegateWhere(host, shell, nested, "/work space", BINDING.workspace))).not.toContain("--project 'proj'");
     // A folder no init touched keeps the pin.
     expect(shell.delegate("cd /tmp/t && kata create x", "tm-1", BINDING, undefined, {}, await delegateWhere(host, shell, "cd /tmp/t && kata create x", "/work space", BINDING.workspace))).toContain("--project 'proj'");
   });
