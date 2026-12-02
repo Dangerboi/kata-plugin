@@ -58,6 +58,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Status
 
+- `/kata status` adds a note to the inbox line when the address is `<actor>/<name>` and `KATA_TEAMMATE` is unset or differs from `<name>`: Kata sends replies to a comment's `<actor>/<teammate>`, so the lead needs `KATA_TEAMMATE=<name>` to receive them. Shown under Kata's own hook too.
 - `/kata status` says what Kata's hook supplies instead of assuming it. With the contract left to Kata (the `contract` option off, or on with Kata's hook found), the contract line, and the inbox line when the live inbox is off, read `kata agent-hook status claude --json` and show `kata hook (user)`, `kata hook (project)`, `none — run kata agent setup claude` or `unknown — <reason>`. A `versions` row shows the plugin's, Claude Code's and Kata's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
 
 ### Changed
