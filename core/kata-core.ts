@@ -1693,14 +1693,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 	}
 
-	function nextTask(tasks: Task[]): Task | undefined {
+	// `plainOnly`: a ticket item is never the one started (a block that parked a task on its PR).
+	function nextTask(tasks: Task[], plainOnly = false): Task | undefined {
 		if (!autoStart || tasks.some(t => t.status === "in_progress" && leads(t))) return;
-		return phasesOf(tasks).flatMap(p => p.tasks).find(t => t.status === "pending" && leads(t));
+		return phasesOf(tasks).flatMap(p => p.tasks).find(t => t.status === "pending" && leads(t) && !(plainOnly && t.ticket));
 	}
 
-	async function advance(job: Job, cwd: string): Promise<void> {
-		const next = nextTask(state.plan.tasks);
+	async function advance(job: Job, cwd: string, plainOnly = false): Promise<Task | undefined> {
+		const next = nextTask(state.plan.tasks, plainOnly);
 		if (next) await transition(job, next, "in_progress", {}, cwd);
+		return next;
 	}
 
 	async function resolve(job: Job, target: string | undefined, phase: string | undefined, fallback: "active" | "none"): Promise<Task[]> {
@@ -2125,9 +2127,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				throw new Error(`Unknown op ${unknown}.`);
 			}
 		}
-		await advance(job, cwd);
+		const started = await advance(job, cwd, op === "block" && change.pr !== undefined);
 		await drain(job);
-		return render(state.plan, wording, delegation);
+		const text = render(state.plan, wording, delegation);
+		return op === "block" && started ? `${text}\nStarted "${started.content}" next.` : text;
 	}
 
 	function view(): PlanView {

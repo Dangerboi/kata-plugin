@@ -1233,6 +1233,21 @@ test("block with pr:<url> parks the task: the PR is recorded, attention asks for
 	expect(meta["todo.status"]).toBe("blocked");
 });
 
+test("a block that parks a task on its PR leaves a pending ticket item pending and starts a pending plain task, naming it", async () => {
+	const h = host();
+	await h.start();
+	const ticket = `${PROJECT}#${await issue("Ticket after a parked block")}: next step`;
+	await h.todo({ op: "init", items: ["Ship it", ticket] });
+	const held = await h.todo({ op: "block", task: "Ship it", reason: "review", evidence: [`pr:${PR}`] });
+	expect(held.isError, held.result).toBeUndefined();
+	expect(held.result).toMatch(/\[ \] .*next step/);
+	expect(held.result).not.toContain("Started");
+	await h.todo({ op: "init", items: ["Ship two", "Plain follow-up"], replace: true });
+	const plain = await h.todo({ op: "block", task: "Ship two", reason: "review", evidence: [`pr:${PR}`] });
+	expect(plain.result).toMatch(/\[\/\] Plain follow-up/);
+	expect(plain.result).toContain('Started "Plain follow-up" next.');
+});
+
 test("block without pr: is unchanged; a block whose pr: is not one https URL is refused and changes nothing; other kinds on a block are ignored", async () => {
 	const h = host();
 	await h.start();
