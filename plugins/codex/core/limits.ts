@@ -52,6 +52,8 @@ export const LIMITS = {
 	// What the probe and `/kata status` give `kata list --limit 1`, and what `git config user.name` gets for an actor with no ref.
 	probeMs: 15_000,
 	gitUserMs: 1000,
+	// What `kata agent-hook status` is given (an offline read of Kata's own configuration), and how long a session start waits for it.
+	agentHookMs: 3000,
 	// The per-turn inbox read's default interval (KATA_INBOX_POLL_SECONDS overrides it).
 	inboxPollMs: 15_000,
 	// Stop reminders a turn end may add before the model has made progress.
@@ -60,8 +62,10 @@ export const LIMITS = {
 	kataCallMs: 120_000,
 	versionProbeMs: 3000,
 	projectCreateMs: 20_000,
-	// How long a throttled task close waits before it is tried again; a close that failed for another reason waits the same.
+	// How long a throttled close waits before it is tried again (a close that failed for another reason waits the same), doubled after
+	// each refusal up to retryMaxMs.
 	retryMs: 60_000,
+	retryMaxMs: 15 * 60_000,
 	// The live inbox's stream restart backoff, from the first to the longest wait, and how long a stream must stay up to count as healthy.
 	streamBackoffMinMs: 1000,
 	streamBackoffMaxMs: 30_000,
