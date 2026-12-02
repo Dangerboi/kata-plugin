@@ -467,6 +467,23 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const delegateReads = new Map<string, PromptReads>();
 	const leadKey = (id: string | undefined) => id ?? "";
 	const kata = createKata({ path, exec: (...args) => host.exec(...args), executable: options.executable, teammate: () => state.sessionTeammate, ctx: () => currentCtx, session: () => currentId, debug });
+	// Docbank evidence cannot be passed to a conditional or idempotent close. Link each
+	// requested node first, then cite the returned attachment reference on the close.
+	async function resolveDocbankEvidence(job: Job, ref: string, evidence: readonly string[], cwd: string): Promise<string[]> {
+		const resolved: string[] = [];
+		for (const value of evidence) {
+			if (!value.startsWith("docbank:")) { resolved.push(value); continue; }
+			const selector = value.slice("docbank:".length).trim();
+			if (!selector) throw new Error("docbank evidence needs a node ID or absolute path");
+			const output = await kata.run(job, ["docbank", "attachments", "link", ref, selector, "--reuse-existing"], cwd);
+			let parsed: any;
+			try { parsed = JSON.parse(output); } catch { throw new Error("Kata docbank link returned invalid JSON"); }
+			const attachmentId = parsed?.attachment_id ?? parsed?.attachment?.attachment_id ?? parsed?.attachment?.id;
+			if (typeof attachmentId !== "string" || !attachmentId.trim()) throw new Error("Kata docbank link returned no attachment_id");
+			resolved.push(`attachment:${attachmentId}`);
+		}
+		return resolved;
+	}
 	// The timer is omp's ctx timer (contained, cleared on session_shutdown) when the host has one; pi has none.
 	const settlement = createSettlement({
 		namespace, kata, owned,
@@ -1200,7 +1217,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (task.delegated || delegates.holds(ref)) throw new Error(delegatedMessage("task", ref, wording));
 		if (state.plan.local) {
 			task.status = to; task.blocker = to === "blocked" ? change.reason || "Blocked in the local plan." : undefined;
-			if (isClosing(to)) task.proof = { message: change.message, evidence: change.evidence };
 			return;
 		}
 		if (to === "completed") requireProof(task, ref, change);
@@ -1218,6 +1234,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				break;
 			case "completed": {
 				const message = `${change.message} (task: ${task.content}; ${task.ref})`;
+				change = { ...change, evidence: await resolveDocbankEvidence(job, ref, change.evidence!, cwd) };
+				task.proof = { message: change.message, evidence: change.evidence };
 				// The close message is only the close reason; the comment keeps it in the issue's activity.
 				const args = doneCloseArgs(ref, decision.revision, message, change.evidence!, { comment: `Done: ${change.message}\nEvidence: ${change.evidence!.join(", ")}` });
 				task.revision = decision.revision;
@@ -1337,7 +1355,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// as they close; an umbrella with children outside the plan stays open.
 	async function closeTicket(job: Job, task: Task, decision: KataIssue, change: Change, cwd: string) {
 		const ticket = task.ticket!;
-		const request: PendingClose = { key: noteKey(task, "close"), message: `${change.message} (item: ${task.content}; ${ticket})`, evidence: change.evidence!, cwd };
+		const evidence = await resolveDocbankEvidence(job, ticket, change.evidence!, cwd);
+		const request: PendingClose = { key: noteKey(task, "close"), message: `${change.message} (item: ${task.content}; ${ticket})`, evidence, cwd };
 		try { await closeWith(job, ticket, decision, request); }
 		catch (error) {
 			if (!isKataCode(error, "parent_has_open_children")) throw error;

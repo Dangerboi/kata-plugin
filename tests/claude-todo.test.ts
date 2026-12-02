@@ -71,6 +71,38 @@ test("todo init, start, done and view run against Kata; done closes from evidenc
 	expect((await h.todo({ op: "view" })).result).toContain("[/] Test the parser");
 });
 
+test("todo done links docbank evidence before closing the task", async () => {
+	const links: string[][] = [];
+	const attachment = {
+		name: "report.md",
+		media_type: "text/markdown",
+		size: 1,
+		docbank_version: "01234567-89ab-cdef-0123-456789abcdef",
+	};
+	const h = host({
+		before: async argv => {
+			if (argv[1] !== "docbank") return undefined;
+			links.push(argv);
+			return { exitCode: 0, stdout: JSON.stringify({ attachment_id: "att-1" }), stderr: "", isStdoutTruncated: false, isStderrTruncated: false };
+		},
+	});
+	await h.start();
+	await h.todo({ op: "init", items: ["Write the report"] });
+	const parent = await parentOf(h.state.session);
+	const [child] = await childrenOf(parent);
+	const linked = await sh(`kata meta set ${quote(child.qualified_id ?? child.short_id)} attachment.att-1 ${quote(JSON.stringify(attachment))} --json-value`);
+	expect(linked.code, linked.stderr).toBe(0);
+	const done = await h.todo({ op: "done", task: "Write the report", message: MESSAGE, evidence: ["docbank:/reports/report.md"] });
+	expect(done.isError, done.result).toBeUndefined();
+	expect(links).toHaveLength(1);
+	expect(links[0]).toContain("attachments");
+	expect(links[0]).toContain("link");
+	expect(links[0]).toContain("/reports/report.md");
+	expect(links[0]).toContain("--reuse-existing");
+	const close = (await closesOf(child.short_id))[0];
+	expect(close.payload.evidence).toContainEqual({ type: "attachment", attachment_id: "att-1", attachment });
+});
+
 test("a Bash kata close of the lead records its session, also through the auto-mode refusal; the switch still turns it off", async () => {
 	const closeCommand = (ref: string) => `kata close ${ref} --done --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])} && ls`;
 	const h = host({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "true" } });
