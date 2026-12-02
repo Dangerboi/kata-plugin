@@ -33,7 +33,10 @@ export type VerdictDeps = {
 	/** The teammate of the lead's delegate whose saved finding is the comment `uid`, when one is, and the handle Kata gave it: no `kata show` is needed to know whose comment it is or how to name it. */
 	finding(uid: string): { teammate: string; handle?: string } | undefined;
 	leadTeammate(): string;
-	/** Takes a verdict read by `poll`; `live` says a stream line asked for the read. */
+	/** The session's timers (what `setTimer` returns goes to `clearTimer`): a read that failed or was cut short is read again from one, so an idle lead is told without a prompt or tool result. */
+	setTimer(fire: () => void, ms: number): unknown;
+	clearTimer(handle: unknown): void;
+	/** Takes a verdict read by `poll`; `live` says a stream line or a re-read asked for the delivery. */
 	deliver(verdict: Verdict, live: boolean): void;
 	debug(error: unknown): void;
 };
@@ -67,6 +70,9 @@ export function createVerdicts(deps: VerdictDeps) {
 	// Who wrote each comment seen, by uid: one `kata show` of the target's issue fills every comment of it.
 	const authors = new Map<string, Author>(), handles = new Map<string, string>(), failures = new Map<number, number>();
 	// `running` is the read in flight and the session it is for; `queued` the one forced read waiting behind it (a stream line asked for it, and the running read may have fetched its page before that event).
+	// Verdicts handed over past a reply that is still being retried: the cursor stays before it, so a re-read meets them again.
+	const handed = new Set<number>();
+	let timer: unknown, misses = 0;
 	let polledAt: { at: number; session: string | undefined } | undefined, running: { session: string | undefined; done: Promise<void> } | undefined, queued: { session: string | undefined; live: boolean; done: Promise<void> } | undefined, head: { session: string | undefined; ready: Promise<void> } | undefined;
 
 	// The cursor starts at the project head of the moment the first delegate began; a head that could not be read is asked for again.
@@ -103,21 +109,23 @@ export function createVerdicts(deps: VerdictDeps) {
 	}
 
 	// A read belongs to the session it started for: a switch to another session ends it at its next step, so it neither delivers into the new session nor moves its cursor.
-	async function read(live: boolean, session: string | undefined): Promise<void> {
+	// Resolves to whether the read stopped short of the newest event for a reason a later read can mend (the lookup cap, a reply whose target could not be read).
+	async function read(live: boolean, session: string | undefined): Promise<boolean> {
 		const names = deps.delegates();
-		if (!names.size) return;
+		if (!names.size) return false;
 		arm();
 		await head?.ready;
-		if (deps.session() !== session) return;
+		if (deps.session() !== session) return false;
 		let cursor = deps.cursor.get();
-		if (cursor === undefined) return;
+		if (cursor === undefined) return false;
 		const mine = await deps.actor();
-		if (deps.session() !== session) return;
-		let lookups = 0;
-		const advance = (id: number) => { if (id > cursor!) { cursor = id; if (deps.session() === session) deps.cursor.set(id); } };
+		if (deps.session() !== session) return false;
+		let lookups = 0, again = false, pos = cursor;
+		// The saved cursor stops before a reply that could not be looked up, so it is retried; the scan goes on past it, and the verdicts after it are handed over now.
+		const advance = (id: number) => { if (!again && id > cursor!) { cursor = id; if (deps.session() === session) deps.cursor.set(id); } };
 		for (;;) {
-			const from = cursor, raw = await deps.events(from, LIMITS.verdictPage);
-			if (deps.session() !== session) return;
+			const from = pos, raw = await deps.events(from, LIMITS.verdictPage);
+			if (deps.session() !== session) return false;
 			const page = asRecord(JSON.parse(raw));
 			const events = Array.isArray(page?.events) ? page.events : [], next = page?.next_after_id;
 			if (typeof next !== "number") throw new Error("kata events returned no page");
@@ -132,7 +140,7 @@ export function createVerdicts(deps: VerdictDeps) {
 					let target: Author | undefined;
 					try {
 						const asked = deps.finding(reply.targetUid) === undefined && !authors.has(reply.targetUid);
-						if (asked && lookups >= LIMITS.verdictLookups) return;
+						if (asked && lookups >= LIMITS.verdictLookups) { again = true; return true; }
 						if (asked) lookups++;
 						target = await authorOf(reply);
 					} catch (error) {
@@ -140,28 +148,47 @@ export function createVerdicts(deps: VerdictDeps) {
 						// A reply whose target cannot be read is retried at the next read, and let go after a few.
 						const tried = (failures.get(reply.id) ?? 0) + 1;
 						failures.set(reply.id, tried);
-						if (tried < LIMITS.verdictAttempts) return;
+						if (tried < LIMITS.verdictAttempts) { again = true; continue; }
 						target = null;
 					}
-					if (deps.session() !== session) return;
+					if (deps.session() !== session) return false;
 					const delegate = target && target.author === mine ? names.get(target.teammate) : undefined;
-					if (delegate && isVerdict(reply, target!, deps.leadTeammate())) {
+					if (delegate && !handed.has(reply.id) && isVerdict(reply, target!, deps.leadTeammate())) {
 						const targetHandle = handleOf(reply.targetIssue, reply.targetUid, handles.get(reply.targetUid)), replyHandle = handleOf(reply.replyIssue, reply.replyUid, handles.get(reply.replyUid));
 						const text = verdictText({ of: delegate, replier: reply.teammate ? `${reply.actor}/${reply.teammate}` : reply.actor, kind: reply.kind,
 							targetHandle, targetIssue: reply.targetIssue, replyHandle, replyIssue: reply.replyIssue }, reply.body);
+						if (again) handed.add(reply.id);
 						deps.deliver({ id: reply.id, text }, live);
 					}
 				}
 				advance(reply.id);
 			}
 			advance(next);
-			if (next <= from || events.length < LIMITS.verdictPage && page?.reset_required !== true) return;
+			pos = next;
+			if (next <= from || events.length < LIMITS.verdictPage && page?.reset_required !== true) break;
 		}
+		for (const id of handed) if (id <= cursor) handed.delete(id);
+		return again;
+	}
+
+	function stop(): void {
+		if (timer !== undefined) deps.clearTimer(timer);
+		timer = undefined;
+	}
+
+	// A read that failed or stopped short is read again after one interval, live, up to `verdictRetries` times in a row with no progress; one that moved the cursor starts the count over.
+	function settle(again: boolean, progressed: boolean, session: string | undefined): void {
+		misses = again && !progressed ? misses + 1 : 0;
+		if (!again || misses > LIMITS.verdictRetries || deps.session() !== session) return;
+		timer = deps.setTimer(() => { timer = undefined; if (deps.session() === session) void poll({ live: true, force: true }, true); }, deps.intervalMs());
 	}
 
 	function start(live: boolean, session: string | undefined): Promise<void> {
+		stop();
 		polledAt = { at: deps.now(), session };
-		const current: { session: string | undefined; done: Promise<void> } = { session, done: read(live, session).catch(deps.debug).finally(() => { if (running === current) running = undefined; }) };
+		const before = deps.cursor.get();
+		const done = read(live, session).catch(error => { deps.debug(error); return true; }).then(again => settle(again, before !== undefined && deps.cursor.get() !== before, session));
+		const current: { session: string | undefined; done: Promise<void> } = { session, done: done.finally(() => { if (running === current) running = undefined; }) };
 		running = current;
 		return current.done;
 	}
@@ -170,8 +197,9 @@ export function createVerdicts(deps: VerdictDeps) {
 	 * Reads the events after the cursor and hands over each verdict in them. Nothing while the lead has no delegate; reads are `intervalMs` apart unless `force`; one runs at a time.
 	 * A forced read that finds one running waits for it and then reads again, live if any of the forced reads asked for it.
 	 */
-	function poll({ live = false, force = false }: { live?: boolean; force?: boolean } = {}): Promise<void> {
+	function poll({ live = false, force = false }: { live?: boolean; force?: boolean } = {}, retry = false): Promise<void> {
 		const session = deps.session();
+		if (!retry) misses = 0;
 		if (!deps.delegates().size) return Promise.resolve();
 		const current = running, waiting = queued, last = polledAt;
 		if (current && current.session === session) {
@@ -183,6 +211,6 @@ export function createVerdicts(deps: VerdictDeps) {
 		if (!force && last && last.session === session && deps.now() - last.at < deps.intervalMs()) return Promise.resolve();
 		return start(live, session);
 	}
-	return { arm, poll };
+	return { arm, poll, stop };
 }
 export type Verdicts = ReturnType<typeof createVerdicts>;

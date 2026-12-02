@@ -163,16 +163,16 @@ test("a Kata that cannot answer the event read leaves the cursor, and the verdic
 });
 
 // A lead with a live follower whose host takes `deliver`, a delegate and its finding, and a refute of it seen on the stream.
-async function liveRefute(deliver: (text: string) => void | Promise<unknown>, address = "lead-actor/live-lead") {
+async function liveRefute(deliver: (text: string) => void | Promise<unknown>, address = "lead-actor/live-lead", o: { pollSeconds?: string; beforeLine?: () => void } = {}) {
 	const lines: string[] = [], spawned: number[] = [];
 	let wake: (() => void) | undefined, finish!: () => void;
 	const exited = new Promise<void>(resolve => { finish = resolve; });
 	const entries: any[] = [], store = memoryDelegateStore();
 	const core = createKataCore({
-		platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }), exec: async (_file, args, opts) => run(args, opts.cwd),
+		platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }), exec: async (_file, args, opts) => fault.failing?.(args) ? { code: 1, stdout: "", stderr: "kata is down" } : run(args, opts.cwd),
 		isMain: ctx => ctx.agent?.kind === "main", delegateStore: store,
 		liveInbox: { spawn: () => (spawned.push(1), { exited, kill: finish, lines: (async function* () { for (;;) { if (lines.length) { yield lines.shift()!; continue; } await new Promise<void>(resolve => { wake = resolve; }); } })() }), deliver },
-	}, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], env: name => name === "KATA_INBOX_USER" ? address : undefined, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" } });
+	}, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], env: name => name === "KATA_INBOX_USER" ? address : name === "KATA_INBOX_POLL_SECONDS" ? o.pollSeconds : undefined, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" } });
 	const id = `live-verdicts-${Math.random()}`;
 	const ctx = { cwd, agent: { kind: "main", id: "lead" }, sessionManager: { getSessionId: () => id, getBranch: () => entries, getHeader: () => ({}) } };
 	await core.session.start(ctx);
@@ -181,6 +181,7 @@ async function liveRefute(deliver: (text: string) => void | Promise<unknown>, ad
 	await core.delegates.apply({ type: "started", id: "live-builder", sessionId: "live-builder", leadSessionId: id, leadTeammate: "live-lead", teammate: "mate-live-builder", text: "Build the live widget" }, NO_JOB);
 	const finding = (await kata(["comment", ref, "-m", "live finding", "--teammate", "mate-live-builder", "--json"])).comment;
 	const { reply } = await answer("refute", handleOf(ref, finding), "mate-verifier");
+	o.beforeLine?.();
 	lines.push(JSON.stringify({ event_id: 10_000_000, type: "issue.commented", project_name: "p", issue_short_id: "vrfy", actor: "lead-actor", payload: { reply_to_uid: finding.uid, reply_kind: "refute", comment_uid: reply.uid } })); wake?.();
 	return { core, ctx, id, lines, spawned, reply, finding };
 }
@@ -192,6 +193,18 @@ test("while a live follower runs, a reply seen on its stream is delivered to the
 	expect(delivered[0]).toContain("refuted live-builder's comment");
 	const result = text(await core.todo.apply(ctx, "start", { task: "Lead step" }, NO_JOB));
 	expect(result).not.toContain("refuted");
+	await core.session.shutdown(ctx);
+});
+
+test("a verdict read that failed is read again by the lead's own timer and delivered live, with no prompt or tool result", async () => {
+	const delivered: string[] = [];
+	let down = true;
+	const { core, ctx } = await liveRefute(text => { delivered.push(text); }, "lead-actor/live-lead", { pollSeconds: "0.05", beforeLine: () => { fault.failing = args => down && args[0] === "events" && args.includes(String(LIMITS.verdictPage)); } });
+	await new Promise(resolve => setTimeout(resolve, 100));
+	expect(delivered).toEqual([]);
+	down = false;
+	expect(await until(() => delivered.length === 1)).toBe(true);
+	expect(delivered[0]).toContain("refuted live-builder's comment");
 	await core.session.shutdown(ctx);
 });
 

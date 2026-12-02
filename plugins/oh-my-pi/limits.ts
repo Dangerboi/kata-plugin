@@ -65,6 +65,8 @@ export const LIMITS = {
 	// How many events one `kata events` read of the verdict reader returns, and how often a failing lookup of one reply is tried before the reply is let go.
 	verdictPage: 500,
 	verdictAttempts: 3,
+	// How many times in a row a verdict read that failed or stopped short is read again by its own timer (one poll interval apart) without moving the cursor, before it waits for the next prompt or tool result.
+	verdictRetries: 3,
 	// Stop reminders a turn end may add before the model has made progress.
 	maxReminders: 3,
 	// What a Kata call is given when its caller names no budget, the version probe, and `projects create`.
