@@ -53,13 +53,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - An `Agent` the lead does not track is no longer shown the `todo` tool: the lead, a delegate with an assignment and one whose assignment is still undecided keep it. The tool could only be refused to the others, and its description was sent with each of their requests. Thanks to @salmonumbrella ([#160](https://github.com/Dangerboi/kata-plugin/issues/160)).
 - The `todo` tool's description is about 295 words, down from about 870: it is sent with every request, so it keeps task identity, evidence, blocking, ticket items and the issue an `Agent` is assigned. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The rarer rules (`replace: true`, `takeover: true`, the claims the plugin holds, hand-backs, the local plan) are said by the refusal or result line a call meets, and are in the reference.
-  - For a plan item the description rules out the manual `kata create`, `kata claim` and `kata close` of the Kata contract, which `kata agent-hook install claude` or the `contract` option puts in the prompt, and points at the contract for the rest of Kata.
+  - For a plan item the description rules out the manual `kata create`, `kata claim` and `kata close` of the Kata contract, which `kata agent setup claude` or the `contract` option puts in the prompt, and points at the contract for the rest of Kata.
 - A close Kata's sibling throttle refused is retried with `--dry` first, so a refused retry writes no `close.throttled` event, and the plugin sends the real close only when the dry run passes. Thanks to @salmonumbrella ([#168](https://github.com/Dangerboi/kata-plugin/issues/168)).
   - The wait before each retry starts at 60 seconds, doubles after every refusal up to 15 minutes, and survives a restart; a close due sooner is not held up by a longer wait.
   - A drain stops retrying a parent's other tasks after the first refusal under that parent.
   - This covers task closes, held ticket closes and the automatic parent's close.
   - The `todo` result says the close is deferred under Kata's sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
-  - For a plan item the description rules out the manual `kata create`, `kata claim` and `kata close` of the Kata contract, which `kata agent setup claude` or the `contract` option puts in the prompt, and points at the contract for the rest of Kata.
 
 #### Delegates
 
