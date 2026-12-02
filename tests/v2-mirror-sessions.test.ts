@@ -592,3 +592,24 @@ test("a fork made at an earlier entry, where a ticket item was in progress, does
   expect(mirrorFailures(app.notices)).toEqual([]);
   expect((await show(a)).issue.metadata?.["todo.status"]).toBe("in_progress");
 });
+
+// Driven on the core itself, as omp's native-list notice reads it: a queued lead notice ends the notice of the next list result once, and is kept for
+// the next one when it was queued for another session.
+test("omp's list notice carries a queued lead notice once, and never another session's", async () => {
+  const { parser: parserTask, docs: docsTask } = names();
+  const sessionA = `v2-notice-a-${unique()}`, sessionB = `v2-notice-b-${unique()}`;
+  const entries: any[] = [];
+  const ctxOf = (id: string) => ({ cwd, sessionManager: { getSessionId: () => id, getBranch: () => entries } });
+  const core = createKataCore({ platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+    exec: async (_file, args, opts) => run(args, opts.cwd, opts.timeout), delegateStore: memoryDelegateStore() },
+    { namespace: "omp", executable: kataBinary, executableVars: ["KATA_OMP_EXECUTABLE"], native: true });
+  const phases = [{ name: "Tasks", tasks: [parserTask, docsTask].map(content => ({ content, status: "pending" as const })) }];
+  const a = ctxOf(sessionA), b = ctxOf(sessionB);
+  await core.todo.mirror(a, phases);
+  core.todo.tell(b, "demo:other", "Kata: for session B.");
+  core.todo.tell(a, "demo:mine", "Kata: for session A.");
+  core.todo.tell(a, "demo:mine", "Kata: for session A.");
+  const first = await core.todo.notice(a, phases);
+  expect(first).toBe("Kata: for session A.");
+  expect(await core.todo.notice(a, phases)).toBeUndefined();
+});
