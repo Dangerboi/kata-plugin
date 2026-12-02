@@ -61,7 +61,7 @@ test("the context hook shows the plan only while the history holds no todowrite 
 	expect((await host.context(id)).system).toEqual([]);
 	await write(host, id, todos(["Show the plan", "in_progress"]));
 	expect((await host.context(id)).system).toEqual([]);
-	// A failed call shows no plan, and a compaction drops the result it summarized.
+	// A compaction drops the result it summarized, and an error result does not count.
 	host.addMessage(id, compaction);
 	expect((await host.context(id)).system).toHaveLength(1);
 	host.addMessage(id, { type: "assistant", agent: "build", content: [{ ...call, state: { status: "error", input: {}, error: { message: "x" } } }], time: { created: 0 } });

@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Settings
 
-- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops the AgentsView session labels (see Delegates); the default is on. It is a variable only, with no plugin option.
+- `KATA_AGENTSVIEW_LABELS` set to `off`, `0`, `false` or `no` stops the AgentsView session labels (see Delegates); the default is on. It is a variable only, with no plugin option. Thanks to @salmonumbrella ([#174](https://github.com/Dangerboi/kata-plugin/issues/174)).
 
 #### Plans
 
@@ -72,7 +72,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Repository content
 
-- A lookup, claim, close or create the agent makes through Kata's MCP tools teaches the ref guard like the same shell `kata` command: the issue it names is a ref the guard refuses in the repository.
+- A lookup, claim, close or create the agent makes through Kata's MCP tools teaches the ref guard like the same shell `kata` command: the issue it names is a ref the guard refuses in the repository. Thanks to @salmonumbrella ([#173](https://github.com/Dangerboi/kata-plugin/issues/173)).
   - The tools are `<server>_kata_show`, `kata_claim`, `kata_close`, `kata_create`, `kata_search`, `kata_list`, `kata_next` and `kata_comment`, on any server name, also inside Code Mode.
   - OpenCode runs no result observer, so an MCP claim or close adopts no plan parent and tidies nothing, as a shell claim or close does not.
   - A failed call, a delegate's call and a tool whose result is not Kata's teach nothing.
@@ -103,7 +103,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - Plan tasks and the automatic plan parent take Kata's default priority (`[create].default_priority`) instead of none, so `kata next` ranks them with the user's other tickets. A `[create]` section Kata rejects now fails the create and `todowrite` reports Kata's message, where it used to pass unnoticed.
   - Plan tasks made by an earlier version stay unprioritized; replaying them still finds the same issue.
 - A `todowrite` plan marks a task delegated to a subagent with its name (`— delegated to <name>`), a ticket item its subagent holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
-- The lead's system prompt no longer carries the plan section on a request whose history holds a completed `todowrite` result since the last compaction. The section changed with almost every plan change and broke the provider's prompt cache for the whole history after it; the model already holds the plan in its own call and the result. The section still comes on the first request after a compaction, unless the provider's own compacted window still holds a `todowrite` result. A resumed session's history still holds its `todowrite` results, so a resume shows the plan with its next `todowrite` result. Thanks to @salmonumbrella ([#159](https://github.com/Dangerboi/kata-plugin/issues/159)).
+- The lead's system prompt no longer carries the plan section on a request whose window holds a completed `todowrite` result. The section changed with almost every plan change and broke the provider's prompt cache for the whole history after it; the model already holds the plan in its own call and the result. The section comes on a request whose window holds none, such as the first one after a compaction that summarized them. A resumed session's history still holds its `todowrite` results, so a resume shows the plan with its next `todowrite` result. Thanks to @salmonumbrella ([#159](https://github.com/Dangerboi/kata-plugin/issues/159)).
   - A change made outside the lead's `todowrite` calls (a delegate closing its item, another tool, another session) reaches the model with its next `todowrite` result or after the next compaction.
 - The `todowrite` tool's description is about 335 words, down from about 875: it is sent with every request, so it keeps the list shape, evidence, pausing with `blocker`, ticket items and subagent assignments. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The rarer rules (an item left out or sent back to pending, a new item cancelled, `takeover: true`, duplicate contents, the claims the plugin holds, hand-backs) are said by the refusal or result line a call meets, and are in the reference.
