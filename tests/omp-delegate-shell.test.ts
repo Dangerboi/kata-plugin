@@ -44,7 +44,7 @@ test("a delegate's direct mcp__kata_create and mcp__kata_comment carry its teamm
   expect(await direct("x_kata_create", { name: "widget" })).toBeUndefined();
 });
 
-test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing another; claim, close and an env-prefixed call stay as written", async () => {
+test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing another; claim, close and a call behind a program prefix stay as written", async () => {
   const { teammate, bash } = await mcpCalls("omp-mcp-bash");
   const once = await bash("mcp__kata_comment ab12 --body hi");
   expect(once).toBe(`mcp__kata_comment --teammate '${teammate}' ab12 --body hi`);
@@ -54,7 +54,27 @@ test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing an
   // Checked live on omp 19.4.1: the builtin merges `--teammate` with `-j` and `@file` input, and the issue or comment carries it.
   expect(await bash("mcp__kata_comment @body.json")).toBe(`mcp__kata_comment --teammate '${teammate}' @body.json`);
   expect(await bash("mcp__kata_create @c.json --teammate somebody-else")).toBe(`mcp__kata_create --teammate '${teammate}' @c.json `);
-  for (const command of ["mcp__kata_claim ab12", "mcp__kata_close ab12 --reason done", "KATA_TEAMMATE=x mcp__kata_create 'T'"]) expect(await bash(command)).toBe(command);
+  for (const command of ["mcp__kata_claim ab12", "mcp__kata_close ab12 --reason done", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "nohup mcp__kata_comment ab12 --body hi"]) expect(await bash(command)).toBe(command);
+  // omp runs the builtin behind assignments, `!`, `time`, `command` and reserved words, so each gets the pin.
+  const pinned = (rest: string) => `mcp__kata_comment --teammate '${teammate}' ${rest}`;
+  expect(await bash("FOO=1 mcp__kata_comment ab12 --body hi")).toBe(`FOO=1 ${pinned("ab12 --body hi")}`);
+  expect(await bash("time mcp__kata_comment ab12 --body hi")).toBe(`time ${pinned("ab12 --body hi")}`);
+  expect(await bash("command mcp__kata_comment ab12 --body hi")).toBe(`command ${pinned("ab12 --body hi")}`);
+  expect(await bash("if mcp__kata_comment ab12 --body hi; then echo ok; fi")).toBe(`if ${pinned("ab12 --body hi")}; then echo ok; fi`);
+  expect(await bash("for i in 1; do mcp__kata_create 'T' --idempotency-key k; done")).toBe(`for i in 1; do mcp__kata_create --teammate '${teammate}' 'T' --idempotency-key k; done`);
+});
+
+test("a delegate's MCP pin is local: it still applies when every Kata call fails", async () => {
+  const app = ompHost({ run: () => { throw new Error("Kata is down"); }, cwd, sid: "omp-mcp-down" });
+  await app.event("session_start");
+  const sub = { ...app.ctx, agent: { kind: "sub", id: "scout-down" } };
+  const out = await app.event("tool_call", { toolName: "mcp__kata_create", input: create }, sub);
+  expect(out?.input?.teammate).toMatch(/^[a-z0-9._-]+$/);
+});
+
+test("a delegate's shell `kata create` carries its teammate, as its MCP create does", async () => {
+  const out = await rewrite("kata create 'Found a bug' --json", "scout-create", "omp-shell-create");
+  expect(out).toMatch(/kata --teammate '[^']+' create /);
 });
 
 test("the lead's mcp__kata_create and mcp__kata_comment are untouched", async () => {

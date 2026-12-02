@@ -5,7 +5,7 @@ import { recordStore } from "../core/delegates";
 import type { SavedEntry } from "../core/host-types";
 import { canonicalPath, createKataCore } from "../core/kata-core";
 import { contextOf, waitFor, type Entered, type Runtime } from "./context";
-import { execOf, platformOf, type RunContext, type Session } from "./host";
+import { backgroundOf, execOf, platformOf, type RunContext, type Session } from "./host";
 import { originOf, rememberOrigin } from "./origin";
 import { cardQueue } from "./plan";
 import { liveInboxOf } from "./live-inbox";
@@ -47,7 +47,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 				platform,
 				contextTimers: ctx => ctx?.timers,
 				exec,
-				background: execOf($, env, () => rt.latest, false),
+				background: backgroundOf($, env, () => rt.latest),
 				appendEntry: (type, data) => rt.bound?.writer.append(type, data),
 				// Runs inside the core's bind, before the new session's snapshot is restored. The leaving session's debts are read
 				// first: its delegates' records are looked up through `rt.bound`.

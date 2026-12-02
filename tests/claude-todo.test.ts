@@ -383,6 +383,21 @@ test("an unknown op is refused with the ops there are and changes nothing", asyn
 	expect((await h.todo({ op: "view" })).result).toBe(before);
 });
 
+// Claude Code does not check a plugin tool's input against its schema, and a model sometimes sends `items: [["a"], ["b"]]`.
+test("an init whose items are not strings is refused naming the field, and the plan stays usable", async () => {
+	const h = host();
+	await h.start();
+	for (const bad of [{ items: [["Write notes"], ["Verify notes"]] }, { list: [{ phase: "Smoke", items: [["Write notes"]] }] }]) {
+		const refused = await h.todo({ op: "init", ...bad });
+		expect(refused.isError).toBe(true);
+		expect(refused.result).toMatch(/items\[0\] must be a string/);
+		expect(refused.result).not.toContain("trim is not a function");
+	}
+	const ok = await h.todo({ op: "init", items: ["Write notes", "Verify notes"] });
+	expect(ok.isError, ok.result).toBeUndefined();
+	expect(ok.result).toContain("Verify notes");
+});
+
 test("a switch whose saved record fails to load is retried at the next hook instead of staying on the previous session", async () => {
 	let failing: string | undefined;
 	const store = new (class extends Map<string, unknown> {
@@ -551,6 +566,21 @@ test("a fork of a session whose automatic parent is closed leaves it closed and 
 	expect((await show(parent.short_id)).issue.status).toBe("closed");
 });
 
+test("a --fork-session process on a closed automatic parent is a full new start: a ticket it then claims becomes its plan's parent", async () => {
+	const source = await sourceWithPlan("Finished before the claim");
+	const parent = await parentOf(source.state.session);
+	await source.todo({ op: "done", task: "Finished before the claim", message: MESSAGE, evidence: EVIDENCE });
+	await text(["close", `${PROJECT}#${parent.short_id}`, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0]]);
+	const fork = processOver(source);
+	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.start();
+	const ref = await issue("Claimed by the fork");
+	const command = `true; kata claim ${ref}`;
+	await fork.fire("tool.call", { tool: "Bash", tool_use_id: crypto.randomUUID(), command }, runs(command));
+	await fork.todo({ op: "init", items: ["Under the claimed ticket"] });
+	expect((await show(ref)).children?.some((child: any) => child.title === "Under the claimed ticket") ?? false).toBe(true);
+});
+
 test("a fork acts on the tasks its source holds, and a session that already has its own record binds as itself", async () => {
 	const source = await sourceWithPlan("Held by the source", "Other");
 	await source.todo({ op: "start", task: "Held by the source" });
@@ -575,6 +605,83 @@ test("with Kata down at a fork's start the fork binds locally, still writes its 
 	await down.fire("classic.SessionStart", { source: "fork" });
 	await down.start();
 	expect(originWrites(down)).toEqual([{ key: "origin", value: down.state.session, lasts: "transcript" }]);
+});
+
+test("a fork of a session on an explicit parent binds that parent as for any fork: same parent, its items, no automatic parent of its own", async () => {
+	const ref = `${PROJECT}#${await issue("Explicit parent of the source")}`;
+	const source = host({ version: FORKS });
+	await source.start();
+	expect((await source.todo({ op: "init", items: ["Under the explicit parent"], ref })).isError).toBeUndefined();
+	const fork = processOver(source);
+	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.start();
+	expect(await viewOf(fork)).toContain("Under the explicit parent");
+	expect(await parentOf(fork.state.session)).toBeUndefined();
+	expect(snapshotOf(fork.store, fork.state.session).plan.parent).toBe(ref);
+	expect((await fork.todo({ op: "append", items: ["Added by the fork"] })).isError).toBeUndefined();
+	expect((await childrenOf({ short_id: ref.split("#")[1] })).map(c => c.title)).toEqual(expect.arrayContaining(["Under the explicit parent", "Added by the fork"]));
+});
+
+test("a fork does not inherit its source's unfinished delegates or pending closes: the source's record keeps them", async () => {
+	const source = host({ version: FORKS });
+	await source.start();
+	await source.todo({ op: "init", items: ["Implement parser module"] });
+	await source.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-survivor");
+	await source.agentCall("agent-survivor", "Read");
+	await source.end();
+	const owed = (id: string) => snapshotOf(source.store, id);
+	expect(owed(source.state.session).delegates?.length).toBeGreaterThan(0);
+	const fork = processOver(source);
+	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.start();
+	await fork.todo({ op: "view" });
+	await fork.end("clear");
+	const forked = owed(fork.state.session);
+	expect(forked.delegates ?? []).toEqual([]);
+	expect(forked.pendingCloses ?? []).toEqual([]);
+	expect(forked.retries ?? []).toEqual([]);
+	expect(owed(source.state.session).delegates?.length).toBeGreaterThan(0);
+});
+
+test("a fork's own sessions grow along the chain: C counts B and A as its source, so it can act on a task A holds", async () => {
+	const a = await sourceWithPlan("Held by the first session", "Other");
+	await a.todo({ op: "start", task: "Held by the first session" });
+	const b = processOver(a);
+	await b.start();
+	const c = processOver(b);
+	await c.start();
+	expect(snapshotOf(c.store, c.state.session).ownSessions).toEqual(expect.arrayContaining([c.state.session, b.state.session, a.state.session]));
+	const done = await c.todo({ op: "done", task: "Held by the first session", message: MESSAGE, evidence: EVIDENCE });
+	expect(done.isError, done.result).toBeUndefined();
+});
+
+test("a start costs one version read, one state read and one origin write, however many sessions follow in the process", async () => {
+	const h = host({ version: FORKS });
+	let versions = 0, gets = 0;
+	const { version, state } = h.$.session && { version: h.$.session.version, state: h.$.state.get };
+	h.$.session.version = async () => (versions++, version());
+	h.$.state.get = async (ref: any) => (gets++, state(ref));
+	await h.start();
+	expect([versions, gets, originWrites(h).length]).toEqual([1, 1, 1]);
+	h.state.session = crypto.randomUUID();
+	await viewOf(h);
+	expect(versions).toBe(1);
+	expect(originWrites(h)).toHaveLength(2);
+});
+
+test("a fork's start sweeps the parked PRs it shares, once, on the background runner, and closes the one gh reports merged", async () => {
+	const source = host({ version: FORKS });
+	await source.start();
+	await source.todo({ op: "init", items: ["Parked in the source"] });
+	expect((await source.todo({ op: "block", task: "Parked in the source", reason: "review", evidence: [`pr:${PR}`] })).isError).toBeUndefined();
+	const gh = fakeGh({ [PR]: "MERGED" });
+	const fork = processOver(source, { before: gh.before });
+	await fork.fire("classic.SessionStart", { source: "fork" });
+	await fork.start();
+	await eventually(async () => (await show((await childNamed(source, "Parked in the source")).short_id)).issue.status, "closed");
+	expect(gh.asked).toEqual([PR]);
+	expect(fork.background.filter(argv => argv[0] === "gh")).toHaveLength(1);
+	expect(fork.calls.filter(c => c.argv[0] === "gh")).toEqual([]);
 });
 
 test("a /clear in the process starts fresh and every session writes its own id once per bind, a parent change alone writing nothing", async () => {
@@ -1174,6 +1281,9 @@ test("a resumed session closes a task parked on a merged PR with pr:<url>, and t
 	expect(next.result.split("\n").filter((l: string) => l.startsWith("Kata:") && l.includes(PR))).toEqual([`Kata: PR ${PR} is merged; the plugin closed ${merged.qualified_id} ("Merged one") as done.`]);
 	expect((await h.todo({ op: "append", items: ["The job after"] })).result).not.toMatch(/^Kata: PR /m);
 	expect(gh.asked.sort()).toEqual([PR, "https://github.com/o/r/pull/10", "https://github.com/o/r/pull/11"].sort());
+	// gh runs on the spawn a hook's end does not cancel, never on the start event's own run.
+	expect(h.background.filter(argv => argv[0] === "gh")).toHaveLength(3);
+	expect(h.calls.filter(c => c.argv[0] === "gh")).toEqual([]);
 });
 
 test("a gh that is missing, fails or reports no state leaves the parked task alone, says nothing to the model, and is asked again at the next start", async () => {

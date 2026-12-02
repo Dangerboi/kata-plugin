@@ -172,9 +172,12 @@ export default async function piKata(pi: ExtensionAPI) {
 	pi.registerCommand("todo", {
 		description: "View or update the Kata plan: start, done, drop, rm, append, block, unblock",
 		async handler(args, ctx) {
-			const text = await core.todo.command(ctx, args);
-			// Custom messages remain observable in print/JSON as well as the TUI.
+			const { text, changed } = await core.todo.command(ctx, args);
+			// A custom message reaches the model, so a view answers the person through notify, as /kata does. A change the person made is
+			// what the model should hear of, and the plan section that message carried counts as delivered.
+			if (!changed) { ctx.ui.notify(text, "info"); return; }
 			pi.sendMessage({ customType: "kata.todo.command", content: text, display: true }, { triggerTurn: false });
+			if (role.kind !== "child") held = core.todo.section();
 		},
 	});
 	// /kata answers the person through notify: sendMessage would hand the text to the model as a user message.

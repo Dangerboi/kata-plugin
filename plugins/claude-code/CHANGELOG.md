@@ -24,9 +24,9 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A `pr:` that is not one `https` URL, or two of them, refuses the `block` and changes nothing; a `block` without `pr:` is as before.
   - A `done` on a blocked task now also clears its attention.
   - A ticket item parked on a PR writes the PR on its ticket, and its sweep close can close the ticket when it was the last open item. The plugin still adds no `needs-review` label.
-- A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work.
+- A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result names up to three such issues in a `Kata:` line, suggesting a ticket item (`<ref>: <action>`) if it is the same work. Thanks to @salmonumbrella ([#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
   - The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked.
-  - Kata's look-alike check used to be switched off for plan tasks (reported in [#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
+  - Kata's look-alike check used to be switched off for plan tasks.
 - Every plan task `todo` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work.
   - A task an earlier version made gets the label the next time the plugin creates it again. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.
   - The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks.
@@ -75,7 +75,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - It comes from Kata's event stream, so a verdict still arrives after the verifier closed its own issue, when Kata no longer lists the notice.
   - With live inbox delivery on, the verdict is also appended to the conversation as soon as it happens, like an inbox request.
   - Without it, the plugin reads the stream when a prompt or a tool result finds a check due (15 seconds after the last one, `KATA_INBOX_POLL_SECONDS`), and only while the lead has subagents.
-  - It sees only the project of the workspace, and a lead forked from another session reads none of its source's.
+  - It reads the events of every project and keeps the replies to comments on its delegates' issues, so a delegate in another project is covered; it also arrives under Kata's own inbox adapter. A lead forked from another session reads none of its source's.
 
 #### Status
 
@@ -124,7 +124,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A drain stops retrying a parent's other tasks after the first refusal under that parent.
   - This covers task closes, held ticket closes and the automatic parent's close.
   - The `todo` result says the close is deferred under Kata's sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
-- A plan task of a later phase is blocked in Kata by the open plain tasks of the nearest earlier phase, written when `todo` creates it, so `kata ready` and `kata next` no longer list the second phase's tasks as ready beside the first's. Asked for in [#161](https://github.com/Dangerboi/kata-plugin/issues/161).
+- A plan task of a later phase is blocked in Kata by the open plain tasks of the nearest earlier phase, written when `todo` creates it, so `kata ready` and `kata next` no longer list the second phase's tasks as ready beside the first's. Thanks to @salmonumbrella ([#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
   - A one-phase plan, a ticket item and a task appended to the first phase get no links; `rm` frees a task's dependants even when Kata defers its close.
 
 #### Delegates
@@ -152,7 +152,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Plans
 
-- A `claude --resume <id> --fork-session` fork shares its source's plan: it binds as a fork of the session its transcript names, with the same plan parent and tasks, instead of starting a plan of its own. Reported in [#155](https://github.com/Dangerboi/kata-plugin/issues/155).
+- A `todo` call whose input does not match the tool's schema (for example `items` sent as `[["a"], ["b"]]`) is refused with the field named and nothing changed. Claude Code does not check a plugin tool's input, and the call used to fail inside the plugin with `content.trim is not a function` and leave the plan unavailable for the rest of the session.
+- A `claude --resume <id> --fork-session` fork shares its source's plan: it binds as a fork of the session its transcript names, with the same plan parent and tasks, instead of starting a plan of its own. Thanks to @salmonumbrella ([#155](https://github.com/Dangerboi/kata-plugin/issues/155)).
   - This needs Claude Code 2.1.333 or later, the source's saved record and a source that completed a turn; older versions and a missing record start a plan of their own as before.
   - Claude Code's `classic.SessionStart` of source `fork` in a new process waits for the hook that binds first; a `/branch` in a running process binds there as before.
 - A fork that starts a process on a source's automatic parent that is already closed leaves it closed and starts a new automatic parent, as a resume does, instead of binding the closed one.
