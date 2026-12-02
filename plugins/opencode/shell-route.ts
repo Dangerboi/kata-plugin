@@ -1,4 +1,4 @@
-import { mcpVerb } from "./mcp";
+import { mcpCarriesTeammate, mcpDelegateInput, mcpVerb } from "./mcp";
 import { nodePlatform } from "./node-host";
 import { delegateWhere } from "./kata-toml";
 import { NAMESPACE } from "./settings";
@@ -33,6 +33,13 @@ export function install(seam: Seam): void {
 	});
 
 	seam.before(async event => {
+		// A child's Kata MCP create or comment, direct or nested in Code Mode, carries its teammate; the input is replaced, as for `shell`.
+		if (mcpCarriesTeammate(event.tool, event.input)) {
+			const role = await seam.roleOf(event.sessionID);
+			const input = role.kind === "delegate" ? mcpDelegateInput(event.tool, event.input, role.teammate) : undefined;
+			if (input) event.input = input;
+			return;
+		}
 		if (event.tool !== "shell" || typeof event.input?.command !== "string") return;
 		const role = await seam.roleOf(event.sessionID);
 		// A session that cannot be read runs the command as written: a failed lookup never refuses a call.

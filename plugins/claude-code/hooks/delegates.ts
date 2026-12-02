@@ -7,7 +7,8 @@ import { PROMPT_SECTIONS, tagged } from "../core/kata-core";
 import { contextOf, todoAnswer, TODO_TOOL_NAME, waitFor, type Entered, type Runtime } from "./context";
 import type { Session } from "./host";
 import { enter, runtime } from "./lead";
-import { runRewritten } from "./shell";
+import { runChanged, runRewritten } from "./shell";
+import { mcpCarriesTeammate } from "../core/mcp";
 import { NAMESPACE } from "./settings";
 
 // A record is made before the agent exists, because its assignment goes in the prompt: it is keyed by the spawn (its call id,
@@ -223,10 +224,18 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	} catch (error) {
 		runtime()?.debug(error);
 	}
-	if (e.tool !== "Bash" || !("command" in e) || typeof e.command !== "string" || !found) return next(e);
+	const mcp = mcpCarriesTeammate(e.tool, e);
+	if (!found || (!mcp && (e.tool !== "Bash" || !("command" in e) || typeof e.command !== "string"))) return next(e);
 	const { rt, record, session } = found;
 	// An agent the lead does not track (an engine fork, a Workflow Code Review agent) keeps the teammate a record would give it.
 	const teammate = record?.teammate ?? teammateFor(e.agentId, session.id);
+	if (mcp) {
+		if (e.teammate === teammate) return next(e);
+		// Only `teammate` is added: `tool`, `tool_use_id` and `agentId` are the engine's, and a rewrite of any is refused.
+		const { tool, tool_use_id, agentId, ...input } = { ...e, teammate };
+		const exact = `Kata subagents create and comment under their own teammate. Call ${tool} again exactly like this: ${JSON.stringify(input)}`;
+		return runChanged(next, { ...e, teammate }, exact, record !== undefined && session.autoMode.has(record.id));
+	}
 	let routed: string;
 	try {
 		routed = await shellRoute(rt, session, e.command, teammate, record?.binding);

@@ -611,3 +611,38 @@ test("AgentsView labels: a pi lead carries its plan parent as pi:<id> and its ch
   await eventually(async () => av.labels.filter(l => l.startsWith(`pi:${child.sid} `)), [`pi:${child.sid} kata=pitest#${task.short_id}`]);
   leaveChild();
 });
+
+test("a pi child's Kata MCP create and comment run under its teammate, also nested in Code Mode; claim, close and the lead's calls are untouched", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Delegated mcp work", "Remaining lead work"]);
+  const lead = { title: "From the lead", idempotency_key: "k0" };
+  await parent.event("tool_call", { toolName: "mcp__kata__kata_create", input: lead });
+  expect(lead).toEqual({ title: "From the lead", idempotency_key: "k0" });
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: "Complete Delegated mcp work", systemPromptOptions: { sections: {} } });
+  const { teammate, ref } = delegateRecord(child);
+  const create: any = { title: "Found a bug", idempotency_key: "k1", teammate: "somebody-else", project: "omptest" };
+  await child.event("tool_call", { toolName: "mcp__kata__kata_create", input: create });
+  expect(create).toEqual({ title: "Found a bug", idempotency_key: "k1", teammate, project: "omptest" });
+  const nested: any = { ref, body: "progress", idempotency_key: "k2", reply_to: "c:1", kind: "note" };
+  await child.event("tool_call", { toolName: "mcp__kata__kata_comment", parentToolCallId: "outer", input: nested });
+  expect(nested).toEqual({ ref, body: "progress", idempotency_key: "k2", reply_to: "c:1", kind: "note", teammate });
+  for (const toolName of ["mcp__kata__kata_claim", "mcp__kata__kata_close"]) {
+    const input: any = { ref, idempotency_key: "k3" };
+    await child.event("tool_call", { toolName, input });
+    expect(input).toEqual({ ref, idempotency_key: "k3" });
+  }
+  leaveChild();
+});
+
+test("a pi child with no delegate record yet is blocked from a Kata MCP create, as from a shell command", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Unrecorded mcp work"]);
+  const child = await childOf();
+  const input = { title: "Too early", idempotency_key: "k1" };
+  const out = await child.event("tool_call", { toolName: "mcp__kata__kata_create", input });
+  expect(out.block).toBe(true);
+  expect(out.reason).toContain("Kata child binding is unavailable");
+  expect(input).toEqual({ title: "Too early", idempotency_key: "k1" });
+  leaveChild();
+});

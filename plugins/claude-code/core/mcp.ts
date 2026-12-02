@@ -14,6 +14,20 @@ export function mcpVerb(tool: string): McpVerb | undefined {
 	return MCP_VERBS.find(known => known === verb);
 }
 
+// Whether a call is a `kata_create` or `kata_comment` a delegate's teammate goes on. The call has no result yet, so the name's ending and the
+// input's fit stand in for the result shape: create takes `title` and `idempotency_key`, comment `ref`, `body` and `idempotency_key`. Kata's claim
+// and close take no teammate.
+export function mcpCarriesTeammate(tool: string, input: unknown): boolean {
+	const verb = mcpVerb(tool), fields = verb === "create" ? ["title", "idempotency_key"] : verb === "comment" ? ["ref", "body", "idempotency_key"] : undefined;
+	return !!fields && isObject(input) && fields.every(field => typeof input[field] === "string");
+}
+
+// A delegate's `kata_create` or `kata_comment` input under its teammate (every other field as the agent set it), or undefined when the call
+// is neither or already carries it.
+export function mcpDelegateInput<T extends object>(tool: string, input: T, teammate: string): (T & { teammate: string }) | undefined {
+	return mcpCarriesTeammate(tool, input) && (input as { teammate?: unknown }).teammate !== teammate ? { ...input, teammate } : undefined;
+}
+
 // What a recognised result tells: the issue it names (`issue`, qualified), every issue it lists, the projects it names, and
 // whether the call changed anything (a repeated close or claim reports `changed: false`).
 export type McpOutcome = { verb: McpVerb; issue: string | undefined; issues: string[]; projects: string[]; changed: boolean };

@@ -145,6 +145,20 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return found;
 	}
 
+	// A delegate's omp bash-form `mcp__kata_create` / `mcp__kata_comment` under its teammate: exactly one `--teammate` (the builtin takes the field
+	// as a flag). Claim and close take none, and the other verbs write nothing; a prefix word or assignment makes the command no call of the builtin.
+	function mcpDelegate(command: string, teammate: string): string {
+		const edits: Edit[] = [];
+		for (const { words, context } of provenSegments(command)) {
+			const verb = context.index === 0 && !context.assignments.length ? mcpVerb(words[0].value) : undefined;
+			if (!/^mcp__/.test(words[0]?.value ?? "") || (verb !== "create" && verb !== "comment")) continue;
+			const pin = teammateEdits(command, shellOptions(words.slice(1)), teammate);
+			edits.push(...pin.edits);
+			if (pin.flag) edits.push({ start: words[0].end, end: words[0].end, value: pin.flag });
+		}
+		return splice(command, edits);
+	}
+
 	function prefixEdit(invocation: Invocation, vars: Record<string, string>): Edit[] {
 		const assignments = Object.entries(vars).map(([name, value]) => `${name}=${quote(value)}`).join(" ");
 		if (!assignments) return [];
@@ -204,6 +218,23 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return !project || project === projectOf(binding.parent) || project === where!.workspaceProject;
 	}
 
+	// Exactly one `--teammate <teammate>` on a call: the edits that remove every other `--teammate` the call carries, and the flag to
+	// add after its command word (empty when the call already has exactly that one).
+	function teammateEdits(command: string, parsed: ReturnType<typeof shellOptions>, teammate: string): { edits: Edit[]; flag: string } {
+		const own = parsed.occurrences.get("--teammate") ?? [], edits: Edit[] = [];
+		if (own.length === 1 && parsed.value("--teammate") === teammate) return { edits, flag: "" };
+		// Each word of the pair goes on its own, so a redirection between them stays; words separated only by blanks go as one cut.
+		for (const previous of own) {
+			let start = previous[0].start, end = previous[0].end;
+			for (const word of previous.slice(1)) {
+				if (command.slice(end, word.start).trim()) { edits.push({ start, end, value: "" }); start = word.start; }
+				end = word.end;
+			}
+			edits.push({ start, end, value: "" });
+		}
+		return { edits, flag: ` --teammate ${quote(teammate)}` };
+	}
+
 	// What pins a delegate's Kata calls to its teammate: exactly one `--teammate`, `--workspace` and `--project` when it has a binding and the call's
 	// target is the plan's (`pinsToPlan`), a close's transcript pair, and `extraEnv`. Refuses `--as` and an identity assignment.
 	function delegateEdits(command: string, teammate: string, binding: Binding | undefined, transcript: Transcript | undefined, extraEnv: Record<string, string>, where?: Where): Edit[] {
@@ -213,20 +244,9 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		for (const invocation of commands(command, where?.cwd)) {
 			const parsed = shellOptions(invocation.words);
 			if (parsed.options.has("--as")) throw new Error("Kata subagents keep the current actor. Use your assigned --teammate; --as is not permitted.");
-			const own = parsed.occurrences.get("--teammate") ?? [];
-			let flags = "";
-			if (own.length !== 1 || parsed.value("--teammate") !== teammate) {
-				// Each word of the pair goes on its own, so a redirection between them stays; words separated only by blanks go as one cut.
-				for (const previous of own) {
-					let start = previous[0].start, end = previous[0].end;
-					for (const word of previous.slice(1)) {
-						if (command.slice(end, word.start).trim()) { edits.push({ start, end, value: "" }); start = word.start; }
-						end = word.end;
-					}
-					edits.push({ start, end, value: "" });
-				}
-				flags += ` --teammate ${quote(teammate)}`;
-			}
+			const pin = teammateEdits(command, parsed, teammate);
+			edits.push(...pin.edits);
+			let flags = pin.flag;
 			if (binding && pinsToPlan(invocation, parsed, binding, where, inited)) {
 				if (!parsed.options.has("--workspace")) flags += ` --workspace ${quote(binding.workspace)}`;
 				if (!parsed.options.has("--project")) flags += ` --project ${quote(projectOf(binding.parent))}`;
@@ -240,7 +260,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	}
 
 	return {
-		commands, call, folders, withTranscript, mcpCommands,
+		commands, call, folders, withTranscript, mcpCommands, mcpDelegate,
 		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}, where?: Where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where)),
 		// Each bare `kata` word that runs Kata, as the configured executable.
 		useExecutable: (command: string) => executable === "kata" ? command : splice(command, commands(command).filter(invocation => invocation.executable.value === "kata").map(invocation => ({ start: invocation.executable.start, end: invocation.executable.end, value: quote(executable) }))),
