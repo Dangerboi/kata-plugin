@@ -6,7 +6,7 @@ import type { SavedEntry } from "../core/host-types";
 import { canonicalPath, createKataCore } from "../core/kata-core";
 import { contextOf, waitFor, type Entered, type Runtime } from "./context";
 import { backgroundOf, execOf, platformOf, type RunContext, type Session } from "./host";
-import { originOf, rememberOrigin } from "./origin";
+import { forgetGate, originOf, rememberOrigin } from "./origin";
 import { cardQueue } from "./plan";
 import { liveInboxOf } from "./live-inbox";
 import { loadSession, pruneSessions, sessionWriter } from "./saved";
@@ -138,5 +138,6 @@ async function attach($: EngineInterface, hint: { fork?: boolean }): Promise<Ent
 // For tests: forget the module's runtime, as a reload does.
 export function reset() {
 	current = undefined;
+	forgetGate();
 	chain = Promise.resolve();
 }

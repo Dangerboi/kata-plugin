@@ -19,15 +19,14 @@ export function forkable(version: unknown): boolean {
 	return true;
 }
 
-// A version that cannot be read counts as below the gate. The version is fixed for the process, so it is read once per `$`.
-const gates = new WeakMap<EngineInterface, Promise<boolean>>();
+// A version that cannot be read counts as below the gate. The version is fixed for the process, so it is read once; a reload
+// starts a fresh module, and `forgetGate` is the test seam. (The engine refuses `$` itself as an argument or a key, so no per-`$` map.)
+let gate: Promise<boolean> | undefined;
+export function forgetGate() {
+	gate = undefined;
+}
 function gated($: EngineInterface): Promise<boolean> {
-	let known = gates.get($);
-	if (!known) {
-		known = $.session.version().then(read => forkable(read.version), () => false);
-		gates.set($, known);
-	}
-	return known;
+	return (gate ??= $.session.version().then(read => forkable(read.version), () => false));
 }
 
 // The session this process's transcript says it was forked from, or the session's own id; undefined below the gate or when none was kept.
