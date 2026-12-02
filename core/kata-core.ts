@@ -1217,6 +1217,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (task.delegated || delegates.holds(ref)) throw new Error(delegatedMessage("task", ref, wording));
 		if (state.plan.local) {
 			task.status = to; task.blocker = to === "blocked" ? change.reason || "Blocked in the local plan." : undefined;
+			if (isClosing(to)) task.proof = { message: change.message, evidence: change.evidence };
 			return;
 		}
 		if (to === "completed") requireProof(task, ref, change);
