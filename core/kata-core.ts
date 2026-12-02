@@ -9,7 +9,7 @@ import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { assignmentText, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { assignmentText, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
@@ -1118,7 +1118,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// ------------------------------------------------------------- transitions
 
-	type Created = { ref: string; issue: KataIssue };
+	// `adopted`: the issue is one a create refused with `idempotency_mismatch`, and carries the labels `show` lists.
+	type Created = { ref: string; issue: KataIssue; adopted?: true };
 	// What `kata create --json` prints: the new issue's event, or on a replay the first create's.
 	type CreateOutput = { issue?: KataIssue; event?: { project_name?: string } | null; original_event?: { project_name?: string } };
 
@@ -1140,7 +1141,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (typeof uid !== "string") throw error;
 			if (isKataCode(error, "idempotency_deleted")) return { deleted: uid, error };
 			if (!isKataCode(error, "idempotency_mismatch") || typeof qualified !== "string") throw error;
-			try { return { ref: qualified, issue: (await kata.show(job, qualified, cwd)).issue }; }
+			try { const shown = await kata.show(job, qualified, cwd); return { ref: qualified, issue: { ...shown.issue, labels: shown.labels }, adopted: true }; }
 			catch (showError) { if (isKataCode(showError, "issue_not_found")) return { deleted: uid, error }; throw showError; }
 		}
 		const event = out?.event ?? out?.original_event;
@@ -1159,7 +1160,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const created = await keyedCreate(job, `${namespace}-kata:${digest(state.plan.parent!, phase, content)}`, [
 			"--parent", state.plan.parent!, "--project", projectOf(state.plan.parent!), "--body", `Todo task in phase "${phase}".`,
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
-			...(state.plan.label ? ["--label", state.plan.label] : []), "--", content,
+			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []), "--", content,
 		], cwd);
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
@@ -1169,6 +1170,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (decision.status === "closed") decision = await work(job, ref, META.status, "pending", cwd, await reopen(job, ref, cwd, decision, "check"));
 			await work(job, ref, META.removed, undefined, cwd, decision);
 		}
+		// A task an earlier version created has no plan label, and Kata's replay refusal adopted it as it is (a create's own output
+		// lists no labels, and an exact replay was made with the label). The write is best effort: the next adoption tries again.
+		if (created.adopted && !hasLabel(issue, PLAN_LABEL)) await kata.run(job, ["label", "add", ref, PLAN_LABEL], cwd).catch(debug);
 	}
 
 	async function clearAttention(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue> {

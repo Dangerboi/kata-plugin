@@ -194,6 +194,19 @@ test("init with a bare short id that resolves in the session project refuses to 
   expect((await show(beta)).children.map((c: any) => c.status)).toEqual(["open"]);
 });
 
+test("plan tasks carry the plan label, a ticket item's ticket does not, and the ready queue without the label leaves the tasks out", async () => {
+  const app = await start();
+  const t = await issue("Ticket beside plan label");
+  await app.call({ op: "init", items: ["Pi labelled task", "Pi second task", `pitest#${t}: ticket step`] });
+  const labelsOf = async (ref: string) => ((await show(ref)).labels ?? []).map((l: any) => l.label);
+  const all = (await kata(["list", "--status", "all", "--limit", "0", "--json"])).issues;
+  for (const title of ["Pi labelled task", "Pi second task"]) expect(await labelsOf(`pitest#${all.find((i: any) => i.title === title).short_id}`)).toContain("kata-plan");
+  expect(await labelsOf(`pitest#${t}`)).not.toContain("kata-plan");
+  const queue = (await kata(["ready", "--unowned", "--no-label", "kata-plan", "--json"])).issues.map((i: any) => i.title);
+  expect(queue.some((title: string) => title.startsWith("Ticket beside plan label"))).toBe(true);
+  expect(queue).not.toContain("Pi second task");
+});
+
 test("a ticket item done with a short message extends the note, and the item that closes the ticket sends the extended text to the close", async () => {
   const app = await start();
   const ticket = await claimed(app, "Short message ticket");
