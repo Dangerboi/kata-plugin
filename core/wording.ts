@@ -63,7 +63,7 @@ export const NATIVE_WORDING: ToolWording = {
 export const RULES = {
 	summary: "Track multi-step work as a todo list stored in Kata.",
 	evidence: EVIDENCE_FORMS,
-	proof: `a \`message\` of ${PROOF_MIN}+ characters: what changed and how it was verified`,
+	proof: `a \`message\` of ${PROOF_MIN}+ characters: what changed and how it was verified (a shorter one gains the task title and evidence)`,
 	// Who does not get a done: `hold` is what the host's agent does with the item instead.
 	hold: (hold: string) => `Unverified work, an open PR, or a wait on the user, an agent or a service: ${hold}.`,
 	// `named`: how the host's agent names the issue its plan serves.
@@ -94,7 +94,7 @@ export const TODO_PARAMS = {
 	ref: "existing Kata issue this plan serves (init)",
 	replace: "init: replace a plan that still has open tasks (they close as wontfix); without it init refuses",
 	takeover: "start/done/drop/rm/block/unblock: take over the named tasks from another session that started them and crashed or was killed (a session that ends normally releases its tasks); recorded on each issue",
-	message: `done: what changed and how it was verified (${PROOF_MIN}+ characters); drop/rm: reason; init without ref: title for the automatic parent`,
+	message: `done: what changed and how it was verified (${PROOF_MIN}+ characters; a shorter message gains the task title and evidence); drop/rm: reason; init without ref: title for the automatic parent`,
 	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
 
@@ -134,6 +134,8 @@ export type TodoNotice =
 	| { kind: "parent-unowned"; ref: string; claim: boolean }
 	| { kind: "parent-open"; ref: string }
 	// `itemRef`: the qualified ref a list item can name, when the claimed id is known well enough to qualify it.
+	// A line queued through the lead notice channel (`./lead-notices`), worded by its feature.
+	| { kind: "lead"; line: string }
 	| { kind: "claim"; ref: string; itemRef?: string; parent?: string; auto: boolean; why: ClaimWhy; reason?: string };
 
 function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
@@ -153,6 +155,7 @@ function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 export function todoNoticeLine(n: TodoNotice): string {
 	switch (n.kind) {
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it, so there is nothing for you to close.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
+		case "lead": return n.line;
 		case "claim": return claimLine(n);
 		case "parent-unowned": return `Kata: parent ${n.ref} has no owner, and the plugin claims only the issues it makes${n.claim ? `: run \`kata claim ${n.ref}\` to own it` : ""}.`;
 		case "parent-open": return `Kata: the plan has no open task left. Parent ${n.ref} is not the plugin's, so it stays open: close it yourself once its own work is done and verified.`;

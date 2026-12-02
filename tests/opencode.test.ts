@@ -622,7 +622,7 @@ test("OpenCode's todowrite description carries the merged-only rule and holds an
 test("OpenCode's todowrite description stays short, leaves manual create/claim/close to the tool and the rest of Kata to the contract", async () => {
 	const host = await startHost();
 	const text = host.tool("todowrite").description;
-	expect(text.trim().split(/\s+/).length).toBeLessThan(340);
+	expect(text.trim().split(/\s+/).length).toBeLessThan(345);
 	expect(text).toContain("never run `kata create`, `kata claim` or `kata close` for an item");
 	expect(text).toContain("Everything else in Kata follows the contract");
 	expect(text).toContain('unless the `subagent` prompt says "leave the Kata issue open"');
@@ -704,4 +704,34 @@ test("plan tasks carry the plan label and the automatic parent does not", async 
 	const labelsOf = async (issue: any): Promise<string[]> => ((await show(qref(issue))).labels ?? []).map((label: any) => label.label);
 	for (const child of await childrenOf(qref(parent))) expect(await labelsOf(child)).toContain("kata-plan");
 	expect(await labelsOf(parent)).not.toContain("kata-plan");
+
+test("a completed item with a short message and evidence closes with the message, the evidence and the title; a blank message is refused", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Update README link", "in_progress"], ["Later item", "pending"]));
+	const blank = await write(host, id, todos({ content: "Update README link", status: "completed", message: "  ", evidence }, ["Later item", "pending"]));
+	expect(blank.status).toBe("error");
+	expect(blank.text).toContain("without a message");
+	const done = await write(host, id, todos({ content: "Update README link", status: "completed", message: "Fixed link", evidence: ["test:bun test"] }, ["Later item", "pending"]));
+	expect(done.status, done.text).toBe("completed");
+	const [child] = await childrenOf(qref(await parentOf(id)));
+	const close = (await closeEvents()).find(e => e.issue_uid === child.uid);
+	expect(close?.payload.message).toBe(`Fixed link; verified by test:bun test (task: Update README link; ${qref(child)})`);
+});
+
+test("a throttled close of a short message is retried with the same extended text, once", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Throttled item", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	throttleCloses();
+	const deferred = await write(host, id, todos({ content: "Throttled item", status: "completed", message: "Fixed it", evidence: ["test:bun test"] }));
+	expect(deferred.text).toContain("deferred");
+	throttleCloses(false);
+	await later(async () => {
+		await host.emit("session.execution.succeeded", { sessionID: id });
+		await eventually(async () => (await childrenOf(ref)).map(statusOf), ["closed:done"]);
+	});
+	const [child] = await childrenOf(ref);
+	const closes = (await closeEvents()).filter(e => e.issue_uid === child.uid);
+	expect(closes).toHaveLength(1);
+	expect(closes[0].payload.message).toBe(`Fixed it; verified by test:bun test (task: Throttled item; ${qref(child)})`);
 });

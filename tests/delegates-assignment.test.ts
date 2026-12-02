@@ -287,3 +287,37 @@ test("a delegate's ticket item whose ticket still carries another delegate's key
   expect(metadata["omp.status"]).toBe("running");
   expect(metadata["omp.subagent_id"]).toBe("other");
 });
+
+test("each delegate's own archive id lands on its own issue, beside the lead's session id", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma widget", "Build the tau widget"]);
+  const sigma = await refOf(parent, "Build the sigma widget"), tau = await refOf(parent, "Build the tau widget");
+  await a.delegates.apply(a.started("sigma", "Build the sigma widget", { archiveId: "omp:sigma-header" }), NO_JOB);
+  await a.delegates.apply(a.started("tau", "Build the tau widget", { archiveId: "omp:tau-header" }), NO_JOB);
+  expect((await show(sigma)).issue.metadata).toMatchObject({ "omp.delegate_session_id": "omp:sigma-header", "omp.session_id": a.id });
+  expect((await show(tau)).issue.metadata).toMatchObject({ "omp.delegate_session_id": "omp:tau-header", "omp.session_id": a.id });
+});
+
+test("a delegate that starts without an archive id leaves the key off until an archived event brings it, and the same id again writes nothing", async () => {
+  const a = lead(); const parent = await a.plan(["Build the upsilon widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the upsilon widget");
+  await a.delegates.apply(a.started("upsilon", "Build the upsilon widget"), NO_JOB);
+  expect((await show(ref)).issue.metadata["omp.delegate_session_id"]).toBeUndefined();
+  let writes = 0;
+  fault.failing = args => { if (args[0] === "meta" && args[1] === "set" && args[3] === "omp.delegate_session_id") writes++; return false; };
+  await a.delegates.apply({ type: "archived", id: "upsilon", archiveId: "omp:upsilon-header" }, NO_JOB);
+  await a.delegates.apply({ type: "archived", id: "upsilon", archiveId: "omp:upsilon-header" }, NO_JOB);
+  expect(writes).toBe(1);
+  expect((await show(ref)).issue.metadata["omp.delegate_session_id"]).toBe("omp:upsilon-header");
+  await a.delegates.apply({ type: "archived", id: "upsilon", archiveId: "omp:upsilon-second" }, NO_JOB);
+  expect(writes).toBe(2);
+  expect((await show(ref)).issue.metadata["omp.delegate_session_id"]).toBe("omp:upsilon-second");
+});
+
+test("a delegate with no issue gets no archive key anywhere", async () => {
+  const a = lead(); const parent = await a.plan(["Build the phi widget"]);
+  const before = await show(parent);
+  await a.delegates.apply(a.started("phi-scout", "Survey the unrelated build system", { archiveId: "omp:phi-header" }), NO_JOB);
+  await a.delegates.apply({ type: "archived", id: "phi-scout", archiveId: "omp:phi-second" }, NO_JOB);
+  expect((await show(parent)).children).toEqual(before.children);
+  expect((await show(parent)).issue.metadata["omp.delegate_session_id"]).toBeUndefined();
+});

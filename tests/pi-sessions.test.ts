@@ -4,7 +4,7 @@ import { eventually, holdKata, until } from "./kata-fixture";
 import { piFixture } from "./pi-fixture";
 
 // Close transcripts and ownership of tasks across leads, reloads and forks.
-const { home, events, show, closesOf, host, evidence, message } = piFixture();
+const { home, events, show, text, closesOf, host, evidence, message } = piFixture();
 
 // KATA_HOME is the one routing variable the fixture does not scrub, so a test that reaches the store through pi's real exec sets it and puts it back.
 const withKataHome = async (body: () => Promise<void>) => {
@@ -102,6 +102,20 @@ test("a pi /fork inherits the tasks its source held; quitting the fork releases 
   await eventually(async () => (await show(task.qualified_id)).issue.metadata["todo.session"], fork.sid);
   await fork.event("session_shutdown", { reason: "quit" });
   expect((await show(task.qualified_id)).issue.metadata["todo.session"]).toBeUndefined();
+});
+
+test("a pi fork in a new instance of a source whose automatic parent is closed leaves it closed and starts a new parent", async () => {
+  delete process.env.KATA_REF;
+  const source = await host(); await source.event("session_start", { reason: "startup" });
+  const parent = await source.init(["Finished before the fork"]);
+  const task = (await show(parent)).children.find((c: any) => c.title === "Finished before the fork");
+  await text(["close", task.qualified_id, "--done", "--message", message, ...evidence.flatMap(e => ["--evidence", e])]);
+  await text(["close", parent, "--done", "--message", message, ...evidence.flatMap(e => ["--evidence", e])]);
+  const fork = await host({ header: { parentSession: source.sid }, entries: structuredClone(source.entries) }); await fork.event("session_start", { reason: "fork" });
+  const next = await fork.init(["Next plan of the fork"]);
+  expect(next).not.toBe(parent);
+  expect((await show(parent)).issue.status).toBe("closed");
+  await fork.event("session_shutdown", { reason: "quit" });
 });
 
 test("a pi fork into an in-memory session releases the source's tasks, since no header names the source", async () => {

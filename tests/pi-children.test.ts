@@ -323,11 +323,13 @@ test("a child that closed its plan task leaves it closed and returned to the lea
   await child.event("tool_call", { toolName: "bash", input: { command: "ls" } });
   const task = (await show(ref)).children.find((c: any) => c.title === "Write closed fixture tests"), taskRef = `pitest#${task.short_id}`;
   expect((await show(taskRef)).issue.metadata["pi.subagent_id"]).toBe(child.sid);
+  expect((await show(taskRef)).issue.metadata["pi.delegate_session_id"]).toBe(`pi:${child.sid}`);
   await kata(["close", taskRef, "--done", "--message", message, "--evidence", evidence[0], "--teammate", delegateRecord(child).teammate, "--json"]);
   await child.event("session_shutdown");
   leaveChild();
   const view = await show(taskRef);
   expect(view.issue.status).toBe("closed");
+  expect(view.issue.metadata["pi.delegate_session_id"]).toBe(`pi:${child.sid}`);
   expect(view.labels.some((l: any) => l.label === "needs-review")).toBe(false);
   expect(view.issue.metadata["pi.subagent_id"]).toBeUndefined();
   expect(view.issue.metadata.teammate).toBeUndefined();

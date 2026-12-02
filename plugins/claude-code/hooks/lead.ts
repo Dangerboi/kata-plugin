@@ -2,9 +2,11 @@ import type { EngineInterface } from "claude-code";
 import { debugTo } from "../core/platform";
 import { LIMITS } from "../core/limits";
 import { recordStore } from "../core/delegates";
+import type { SavedEntry } from "../core/host-types";
 import { canonicalPath, createKataCore } from "../core/kata-core";
 import { contextOf, waitFor, type Entered, type Runtime } from "./context";
 import { execOf, platformOf, type RunContext, type Session } from "./host";
+import { originOf, rememberOrigin } from "./origin";
 import { cardQueue } from "./plan";
 import { liveInboxOf } from "./live-inbox";
 import { loadSession, pruneSessions, sessionWriter } from "./saved";
@@ -107,19 +109,27 @@ async function attach($: EngineInterface, hint: { fork?: boolean }): Promise<Ent
 		const ctx = (rt.latest = contextOf($, rt, before));
 		return { rt, ctx };
 	}
+	const own = await loadSession($, id);
 	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot
-	// through the header).
-	const source = hint.fork ? before : undefined;
+	// through the header). In a running process the source is the session the process held. A new process (`--fork-session`)
+	// finds it in the value its transcript kept, when it has no record of its own and the named session's record is still saved.
+	let source: { id: string; entries?: readonly SavedEntry[] } | undefined = hint.fork && before ? { id: before.id, entries: before.writer.entries } : undefined;
+	if (!before && !own) {
+		const named = await originOf($).catch(rt.debug);
+		const saved = named && named !== id ? await loadSession($, named) : undefined;
+		if (named && saved) source = { id: named, entries: saved.entries };
+	}
 	const session: Session = {
 		id,
 		header: source && { parentSession: source.id },
-		writer: sessionWriter($, id, () => $.clock.now(), rt.debug, await loadSession($, id), source?.writer.entries),
+		writer: sessionWriter($, id, () => $.clock.now(), rt.debug, own, source?.entries),
 		records: new Map(),
 		autoMode: new Set()
 	};
 	const ctx = (rt.latest = contextOf($, rt, session));
 	// The saved plan, pending closes and unfinished delegates of a resumed session are picked up by the core's bind.
 	await bindWith($, rt, ctx);
+	await rememberOrigin($, id).catch(rt.debug);
 	void $.clock.now().then(now => pruneSessions($, now, id)).catch(rt.debug);
 	return { rt, ctx };
 }

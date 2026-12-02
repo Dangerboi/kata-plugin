@@ -1,7 +1,7 @@
 import { Refusal, teammateFor, TEAMMATE, type DelegateEvent, type DelegateStore, type Delegates, type Refused, type Reservation } from "./delegates";
 import { isUnusable, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
-import { slug, type Binding, type KataIssue } from "./model";
+import { archiveId, slug, type Binding, type KataIssue } from "./model";
 import type { CoreEnvName, Platform } from "./platform";
 
 export type ChildParent = { sessionId: string; ref?: string; workspace: string; label?: string; teammate: string;
@@ -96,7 +96,7 @@ export function createPiChild(deps: PiChildDeps) {
 		catch (error) { deps.debug(error); if (error instanceof Refusal) refused = { targets: error.targets }; else if (!isUnusable(error)) untracked = true; }
 		const name = childName(deps.sessionName(), reserved, id);
 		const teammate = kept ?? teammateFor(name, salt);
-		await start(ctx, teammate, { cwd: binding.workspace, ref: binding.parent }, { type: "started", id, sessionId: id, leadSessionId: parent.sessionId, leadTeammate: parent.teammate, teammate, text: prompt,
+		await start(ctx, teammate, { cwd: binding.workspace, ref: binding.parent }, { type: "started", id, sessionId: id, archiveId: archiveId(deps.namespace, id), leadSessionId: parent.sessionId, leadTeammate: parent.teammate, teammate, text: prompt,
 			name, parent: binding.parent, workspace: binding.workspace, parentLabel: binding.label, call: id, untracked, refused });
 	}
 
