@@ -78,6 +78,7 @@ export const onToolCall: Hook<"tool.call"> = async ($, e, next) => {
 			isError: done?.isError === true || done?.deny !== undefined,
 			input: e,
 			content: typeof done?.result === "string" ? done.result : (done?.result as { stdout?: string } | undefined)?.stdout,
+			result: done?.result,
 		});
 	} catch (error) {
 		rt.debug(error);

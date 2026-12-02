@@ -415,7 +415,7 @@ async function delegateStepCloseSessions(name: string, midCall?: (delegate: Retu
   return await closeSessions(step.short_id);
 }
 
-test("a delegate's bash call runs its Kata calls in the folder the call names, so another project's folder is not pinned to the plan", async () => {
+test("a delegate's bash call is pinned from the session's folder: omp's bash input has no cwd or workdir to read", async () => {
   const lead = host({ sid: "folder-lead" });
   await lead.event("session_start");
   const ref = await lead.init(["Delegated folder task"]);
@@ -429,8 +429,7 @@ test("a delegate's bash call runs its Kata calls in the folder the call names, s
   mkdirSync(other);
   writeFileSync(`${other}/.kata.toml`, 'version = 1\n[project]\nname = "elsewhere"\n');
   const routed = async (input: object) => (await delegate.event("tool_call", { toolName: "bash", input: { command: "kata list", ...input } })).input.command as string;
-  expect(await routed({})).toContain("--project 'v2test'");
-  for (const input of [{ cwd: other }, { workdir: other }]) expect(await routed(input), JSON.stringify(input)).not.toContain("--project");
+  for (const input of [{}, { cwd: other }, { workdir: other }]) expect(await routed(input), JSON.stringify(input)).toContain("--project 'v2test'");
 });
 
 test("an assigned delegate's shell close of its own step records the delegate's session, not the lead's", async () => {

@@ -6,6 +6,10 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ### Added
 
+#### Kata MCP tools
+
+- A lookup, claim, close or create the agent makes through Kata's MCP tools (`<server>_kata_show`, `kata_claim`, `kata_close`, `kata_create`, `kata_search`, `kata_list`, `kata_next`, `kata_comment`, on any server name, also inside Code Mode) teaches the ref guard like the same shell `kata` command: the issue it names is a ref the guard refuses in the repository. OpenCode runs no result observer, so an MCP claim or close adopts no plan parent and tidies nothing, as a shell claim or close does not. A failed call, a delegate's call and a tool whose result is not Kata's teach nothing.
+
 #### Plans
 
 - Every plan task `todowrite` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work. A task an earlier version made gets the label the next time the plugin creates it again. The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.
