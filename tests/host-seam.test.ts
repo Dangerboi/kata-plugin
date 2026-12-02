@@ -132,11 +132,14 @@ test("the Claude Code adapter asks its host for every variable the core reads", 
   for (const name of CORE_ENV) expect(asked).toContain(name);
 });
 
-test("CORE_ENV lists every KATA_ variable the core names, except the transcript variables it only sets", () => {
+// Named only to recognise them in a shell command's text (core/shell.ts OWN_STORE); the core never reads them from its environment.
+const NAMED_IN_COMMANDS = ["KATA_SERVER", "KATA_DSN"];
+
+test("CORE_ENV lists every KATA_ variable the core names, except the transcript variables it only sets and the store variables it only spots in commands", () => {
   const coreDir = path.resolve(import.meta.dir, "../core");
   const named = new Set<string>();
   for (const name of readdirSync(coreDir).filter(n => n.endsWith(".ts"))) {
     for (const match of readFileSync(path.join(coreDir, name), "utf8").matchAll(/"(KATA_[A-Z_]+)"/g)) named.add(match[1]);
   }
-  expect([...named].filter(name => !(CORE_ENV as readonly string[]).includes(name) && !(TRANSCRIPT_ENV as readonly string[]).includes(name))).toEqual([]);
+  expect([...named].filter(name => !(CORE_ENV as readonly string[]).includes(name) && !(TRANSCRIPT_ENV as readonly string[]).includes(name) && !NAMED_IN_COMMANDS.includes(name))).toEqual([]);
 });

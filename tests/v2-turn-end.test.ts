@@ -282,15 +282,15 @@ test("auto parent whose children carry only attachment evidence closes citing th
 
 test("auto parent cites a cross-project child's attachment by name instead of linking it", async () => {
   const other = path.join(scratch, `attach-${unique()}`); mkdirSync(other);
-  await kata(["init", "--project", "v2attach", "--json"], other);
+  await kata(["init", "--project", "v2other", "--json"], other);
   const app = host(); await app.event("session_start"); const parent = await app.init(["Local attachment task"]);
   const extra = await issue("Cross-project report", { parent, workspace: other });
-  await closeWithAttachment(`v2attach#${extra}`, [], other);
+  await closeWithAttachment(`v2other#${extra}`, [], other);
   await app.done("Local attachment task");
   await app.event("session_stop", { messages: [] });
   await eventually(async () => (await show(parent)).issue.status, "closed");
   const [close] = await closesOf(parent);
-  expect(close.payload.evidence).toContainEqual({ type: "external", account: `attachment v2attach#${extra}/${ATTACHMENT_ID} (report.pdf)` });
+  expect(close.payload.evidence).toContainEqual({ type: "external", account: `attachment v2other#${extra}/${ATTACHMENT_ID} (report.pdf)` });
   expect((await show(parent)).issue.metadata[`attachment.${ATTACHMENT_ID}`]).toBeUndefined();
 });
 
