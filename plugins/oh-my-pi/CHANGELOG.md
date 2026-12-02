@@ -15,7 +15,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Status
 
-- `/kata status` has a `versions` row with the plugin's, Kata's (with `below the minimum` or `unproven` when its check fails) and omp's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
+- `/kata status` has a `versions` row with the plugin's, Kata's (as `<version> (below <minimum>)` or `unproven` when its check fails) and omp's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
 
 ### Changed
 

@@ -1,13 +1,13 @@
 # Kata Plugin
 
-Kata work tracking for oh-my-pi, pi, OpenCode and Claude Code. Todo plans, and the delegations that name their items or a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
+Kata work tracking for oh-my-pi, pi, OpenCode and Claude Code. Plans, and the delegations that name their items or a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
 
 | Plugin | Tracks |
 | --- | --- |
-| [oh-my-pi](docs/reference/oh-my-pi.md) | Todo plans and the task subagents that work them |
-| [pi](docs/reference/pi.md) | Todo plans and child Pi processes |
-| [OpenCode](docs/reference/opencode.md) | Todo plans, as one whole-list `todowrite` tool checked against Kata, and the `subagent` delegates that work them |
-| [Claude Code](docs/reference/claude-code.md) | Todo plans, as one `todo` tool in place of the task tools, and the agents that work them: `Agent` subagents, Workflow agents and teammates |
+| [oh-my-pi](docs/reference/oh-my-pi.md) | Plans and the task subagents that work them |
+| [pi](docs/reference/pi.md) | Plans and delegate Pi processes |
+| [OpenCode](docs/reference/opencode.md) | Plans, as one whole-list `todowrite` tool checked against Kata, and the `subagent` delegates that work them |
+| [Claude Code](docs/reference/claude-code.md) | Plans, as one `todo` tool in place of the task tools, and the agents that work them: `Agent` subagents, Workflow agents and teammates |
 
 ## Quick start
 

@@ -1,6 +1,6 @@
 # kata-omp
 
-[Kata](https://github.com/kenn-io/kata) work tracking for [oh-my-pi](https://github.com/can1357/oh-my-pi). omp's todo plans, and the `task` subagents that work their items or name a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
+[Kata](https://github.com/kenn-io/kata) work tracking for [oh-my-pi](https://github.com/can1357/oh-my-pi). omp's plans, and the `task` subagents that work their items or name a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
 
 ```sh
 omp plugin install @dangerboi/kata-omp

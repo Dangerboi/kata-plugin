@@ -20,7 +20,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Status
 
-- `/kata status` has a `versions` row with the plugin's, Kata's (with `below the minimum` or `unproven` when its check fails) and pi's versions, and the reply ends with `More: kata doctor`. Under Kata's native adapter the contract and inbox lines read `kata agent-hook status pi --json` and show `kata hook (user)` or `kata hook (project)` (a project-scope install) as Kata reports it, else `kata adapter (loaded)`. Where Kata's adapter does not cover the folder, the plugin supplies the contract and inbox and shows no hook line. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
+- `/kata status` has a `versions` row with the plugin's, Kata's (as `<version> (below <minimum>)` or `unproven` when its check fails) and pi's versions, and the reply ends with `More: kata doctor`. Under Kata's native adapter the contract and inbox lines read `kata agent-hook status pi --json` and show `kata hook (user)` or `kata hook (project)` (a project-scope install) as Kata reports it, else `kata adapter (loaded)`. Where Kata's adapter does not cover the folder, the plugin supplies the contract and inbox and shows no hook line. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
 
 ### Changed
 
