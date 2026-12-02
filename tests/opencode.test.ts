@@ -111,6 +111,26 @@ test("a blocker pauses an item and its removal resumes it; the list shows the bl
 	expect((result.metadata as any).todos).toEqual([{ content: "Wait for the review", status: "in_progress" }]);
 });
 
+test("an open PR field blocks an item and records work.pr_url", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Wait for the PR", "pending"]));
+	await write(host, id, todos({ content: "Wait for the PR", status: "in_progress", pr: PR_URL }));
+	const [child] = await childrenOf(qref(await parentOf(id)));
+	expect(statusOf(child)).toBe("blocked");
+	expect(child.metadata).toMatchObject({ "work.pr_url": PR_URL, "work.attention": "needs-human", "work.attention_msg": "waiting on review" });
+});
+
+test("todowrite defaults a short completion message from the item and evidence", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Document the parser", "pending"]));
+	const result = await write(host, id, todos({ content: "Document the parser", status: "completed", message: "short", evidence }));
+	expect(result.status, result.text).toBe("completed");
+	const [child] = await childrenOf(qref(await parentOf(id)));
+	expect(statusOf(child)).toBe("closed:done");
+	const close = (await closeEvents()).find(event => event.issue_uid === child.uid);
+	expect(close.payload.message).toContain("Document the parser — verified by test:bun test fixture");
+});
+
 test("a refused list leaves Kata unchanged and ends with the current list", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Alpha item", "in_progress"], ["Beta item", "pending"], ["Gamma item", "pending"]));
@@ -611,11 +631,12 @@ test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close as '
 	expect(close.payload.transcript).toBeUndefined();
 });
 
-test("OpenCode's todowrite description carries the merged-only rule and holds an open PR; its evidence field says to record it in work.pr_url", async () => {
+test("OpenCode's todowrite description carries the merged-only rule and its open-PR field", async () => {
 	const host = await startHost();
 	const tool = host.tool("todowrite");
 	expect(tool.description).toContain("pr:<url> (a merged PR only)");
-	expect(tool.description).toContain("an open PR, or a wait on the user, an agent or a service: keep the item in_progress and set `blocker`");
+	expect(tool.input.properties.todos.items.properties.evidence.description).toContain("provide its `pr` URL");
+	expect(tool.input.properties.todos.items.properties.pr.description).toContain("records work.pr_url");
 	expect(tool.input.properties.todos.items.properties.evidence.description).toContain(PR_URL);
 });
 

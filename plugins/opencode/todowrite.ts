@@ -7,7 +7,7 @@ import type { Seam } from "./seam";
 import { WORDING } from "./host-wording";
 
 // What an item with an open PR does, in the words of the tool's description and of its `evidence` parameter.
-const OPEN_PR_HOLD = RULES.openPr("keep the item in_progress and set `blocker`");
+const OPEN_PR_HOLD = RULES.openPr("keep the item in_progress and provide its `pr` URL");
 
 type Schema = { type?: string; enum?: readonly string[]; properties?: Record<string, Schema>; required?: readonly string[]; items?: Schema; description?: string };
 
@@ -26,6 +26,7 @@ const SCHEMA: Schema = {
 					evidence: { type: "array", items: { type: "string" }, description: `completed: ${RULES.evidence}. ${OPEN_PR_HOLD}` },
 					reason: { type: "string", description: "cancelled: why." },
 					blocker: { type: "string", description: "in_progress: what the item is waiting on." },
+					pr: { type: "string", description: "in_progress: URL of an open PR; records work.pr_url and waits on review." },
 				},
 				required: ["content", "status"],
 			},
@@ -78,7 +79,7 @@ function coreOp(op: ListOp, init: { ref?: string } | undefined, takeover: boolea
 		case "start": return ["start", { task: op.task, ...taken }];
 		case "done": return ["done", { task: op.task, message: op.message, evidence: op.evidence, ...taken }];
 		case "drop": return ["drop", { task: op.task, message: op.message, evidence: op.evidence, ...taken }];
-		case "block": return ["block", { task: op.task, reason: op.reason, ...taken }];
+		case "block": return ["block", { task: op.task, reason: op.reason, ...(op.pr ? { pr: op.pr } : {}), ...taken }];
 		case "unblock": return ["unblock", { task: op.task, ...taken }];
 	}
 }

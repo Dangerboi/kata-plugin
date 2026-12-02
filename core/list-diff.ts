@@ -1,17 +1,17 @@
 // A whole todo list against the Kata plan, as OpenCode's `todowrite` sends it: pure, no Kata, no host, no I/O.
-import { proofProblem, OPEN, type Status } from "./model";
+import { proofProblem, PROOF_MIN, OPEN, type Status } from "./model";
 import type { ToolWording } from "./wording";
 import { groupsOf, representative, type PlanItem } from "./plan-copies";
 
 export const LIST_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
 export type ListStatus = (typeof LIST_STATUSES)[number];
-export type ListItem = { content: string; status: ListStatus; message?: string; evidence?: string[]; reason?: string; blocker?: string };
+export type ListItem = { content: string; status: ListStatus; message?: string; evidence?: string[]; reason?: string; blocker?: string; pr?: string };
 export type ListOp =
 	| { op: "append"; items: string[] }
 	| { op: "start"; task: string }
 	| { op: "done"; task: string; message: string; evidence: string[] }
 	| { op: "drop"; task: string; message: string; evidence?: string[] }
-	| { op: "block"; task: string; reason: string }
+	| { op: "block"; task: string; reason: string; pr?: string }
 	| { op: "unblock"; task: string };
 type ListView = { content: string; status: ListStatus; blocker?: string };
 
@@ -25,6 +25,13 @@ export const planTail = (plan: readonly PlanItem[]) => `The current Kata plan is
 const proofMissing = (item: ListItem): string | undefined => {
 	const problem = proofProblem(item);
 	if (problem) return `"${item.content}" cannot be completed without ${problem}`;
+};
+
+const proofMessage = (item: ListItem, evidence: readonly string[]): string => {
+	const message = item.message?.trim();
+	if (message && message.replace(/\s+/g, " ").length >= PROOF_MIN) return item.message!;
+	const base = `${item.content} — verified by ${evidence.join(", ")}`;
+	return base.length >= PROOF_MIN ? base : `${base}; verification recorded in Kata.`;
 };
 
 export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[], wording: Pick<ToolWording, "tool">): { ops: ListOp[] } | { refusal: string; problems: string[] } {
@@ -45,9 +52,11 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		return [...new Set(copies.map(c => all.length > 1 && c.ref ? c.ref : c.content))];
 	};
 	const finish = (item: ListItem, copies: readonly PlanItem[], all: readonly PlanItem[]) => {
-		const missing = proofMissing(item);
+		const evidence = item.evidence?.filter(e => e.trim()) ?? [];
+		const message = proofMessage(item, evidence);
+		const missing = proofMissing({ ...item, message, evidence });
 		if (missing) problems.push(missing);
-		else for (const task of names(item, copies, all)) closes.push({ op: "done", task, message: item.message!, evidence: item.evidence!.filter(e => e.trim()) });
+		else for (const task of names(item, copies, all)) closes.push({ op: "done", task, message, evidence });
 	};
 	const cancel = (item: ListItem, copies: readonly PlanItem[], all: readonly PlanItem[]) => {
 		if (!item.reason?.trim()) problems.push(`"${item.content}" cannot be cancelled without a reason`);
@@ -59,6 +68,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		if (seen.has(item.content)) { problems.push(`"${item.content}" appears more than once`); continue; }
 		seen.add(item.content);
 		const blocker = item.blocker?.trim() ? item.blocker : undefined;
+		const pr = item.pr?.trim() ? item.pr.trim() : undefined;
 		const all = known.get(item.content);
 
 		if (!all) {
@@ -66,7 +76,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 			appended.push(item.content);
 			const fresh = [{ content: item.content, status: "pending" as Status }];
 			if (item.status === "completed") finish(item, fresh, fresh);
-			else if (blocker) blocks.push({ op: "block", task: item.content, reason: blocker });
+			else if (blocker || pr) blocks.push({ op: "block", task: item.content, reason: blocker || "waiting on review", ...(pr ? { pr } : {}) });
 			else if (item.status === "in_progress") starts.push({ op: "start", task: item.content });
 			continue;
 		}
@@ -89,13 +99,13 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		const ofStatus = (...statuses: Status[]) => copies.filter(t => statuses.includes(t.status));
 		if (current.status === "blocked") {
 			if (item.status === "in_progress") {
-				if (!blocker) {
+				if (!blocker && !pr) {
 					for (const task of names(item, ofStatus("blocked"), all)) unblocks.push({ op: "unblock", task });
 					for (const task of names(item, ofStatus("blocked", "pending"), all)) starts.push({ op: "start", task });
-				}
+				} else for (const task of names(item, ofStatus("blocked"), all)) blocks.push({ op: "block", task, reason: blocker || "waiting on review", ...(pr ? { pr } : {}) });
 			} else if (!blocker) for (const task of names(item, ofStatus("blocked"), all)) unblocks.push({ op: "unblock", task });
-		} else if (blocker) {
-			for (const task of names(item, ofStatus("pending", "in_progress"), all)) blocks.push({ op: "block", task, reason: blocker });
+		} else if (blocker || pr) {
+			for (const task of names(item, ofStatus("pending", "in_progress"), all)) blocks.push({ op: "block", task, reason: blocker || "waiting on review", ...(pr ? { pr } : {}) });
 		} else if (current.status === "pending") {
 			if (item.status === "in_progress") for (const task of names(item, copies, all)) starts.push({ op: "start", task });
 		} else if (item.status === "pending") {

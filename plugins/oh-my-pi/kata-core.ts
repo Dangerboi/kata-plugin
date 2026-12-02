@@ -208,7 +208,7 @@ const itemKey = (item: { phase: string; content: string }) => `${item.phase}\u00
 const TODO_OPS = ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "view"] as const;
 export const TODO_COMMANDS = ["start", "done", "drop", "rm", "append", "block", "unblock", "takeover"] as const;
 // The `/todo` subcommands a native host routes to `todo.command`; its own `/todo` handles the rest.
-export const NATIVE_TODO_COMMANDS = ["takeover", "ref"] as const;
+export const NATIVE_TODO_COMMANDS = ["takeover", "ref", "block", "unblock"] as const;
 
 const strings = (description?: string) => ({ type: "array", items: { type: "string" }, ...(description ? { description } : {}) });
 /** The `todo` tool's input as one JSON Schema object; every host that takes ops passes it on as it is. */
@@ -465,16 +465,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// Fresh proof signals are observed from successful shell results. A signal remains usable only until a later edit,
 	// and only for a task that was already in progress when the signal arrived.
 	type ProofSignal = { value: string; sequence: number };
+	type TaskProofSignals = { test?: ProofSignal; commit?: ProofSignal };
 	let proofSequence = 0, lastEditSequence = 0;
-	let lastTestSignal: ProofSignal | undefined, lastCommitSignal: ProofSignal | undefined;
+	const proofSignalsByTask = new Map<string, TaskProofSignals>();
 	const taskProofStarts = new Map<string, number>();
 	const successfulTest = /(?:^|[;&|]\s*)(?:(?:bun|npm|pnpm|yarn|deno|cargo|go|mix|mvn|gradle|make|uv|python(?:3)?|pytest)\s+[^;&|]*\btest\b|pytest\b|(?:npm|pnpm|yarn)\s+run\s+test\b)/i;
 	const editCommand = /(?:\b(?:apply_patch|git\s+(?:apply|checkout|switch|merge|cherry-pick|rebase|reset)|(?:sed|perl|python(?:3)?|ruby|ed)\s+[^;&|]*\s-i(?:\s|$)|(?:cat|tee)\s+[^;&|]*>|(?:mv|cp|rm|touch|mkdir)\s+))|(?:>\s*[^>])/i;
 	const proofSignals = (task: Task): string[] => {
 		const started = taskProofStarts.get(task.ref);
 		if (started === undefined) return [];
+		const signals = proofSignalsByTask.get(task.ref);
 		const fresh = (signal: ProofSignal | undefined) => signal && signal.sequence > started && signal.sequence > lastEditSequence ? signal.value : undefined;
-		return [fresh(lastTestSignal) && `test:${fresh(lastTestSignal)}`, fresh(lastCommitSignal) && `commit:${fresh(lastCommitSignal)}`].filter((value): value is string => !!value);
+		return [fresh(signals?.test) && `test:${fresh(signals?.test)}`, fresh(signals?.commit) && `commit:${fresh(signals?.commit)}`].filter((value): value is string => !!value);
 	};
 	const defaultProofMessage = (task: Task, evidence: readonly string[]) => {
 		const base = `${task.content} — verified by ${evidence.join(", ")}`;
@@ -1007,7 +1009,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// Only a bind that starts a session this core did not already hold restores delegates: /tree and a branch switch keep the same one.
 		const isNew = currentId !== id, previous = currentId;
 		currentId = id;
-		if (isNew && main(ctx)) { proofSequence = 0; lastEditSequence = 0; lastTestSignal = undefined; lastCommitSignal = undefined; taskProofStarts.clear(); host.switched?.(ctx); newSession(); }
+		if (isNew && main(ctx)) { proofSequence = 0; lastEditSequence = 0; proofSignalsByTask.clear(); taskProofStarts.clear(); host.switched?.(ctx); newSession(); }
 		else { state.notices = prior.notices; state.endedParent = prior.endedParent; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.autoParentTold = prior.autoParentTold; state.ownerChecked = prior.ownerChecked; state.namedParentTold = prior.namedParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; state.planned = prior.planned; }
 		currentCtx = ctx;
 		const branch: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
@@ -2767,15 +2769,30 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// Only the issue the command prints is this session's work; every other ref in its text (links, children, parent, prose) teaches its project.
 		for (const ref of output.refs) state.learnedProjects.add(projectOf(ref));
 	}
+	const activeProofTask = (): Task | undefined => state.plan.tasks
+		.filter(task => task.status === "in_progress" && taskProofStarts.has(task.ref))
+		.sort((a, b) => taskProofStarts.get(a.ref)! - taskProofStarts.get(b.ref)!).at(-1);
+	const rememberProof = (task: Task | undefined, kind: keyof TaskProofSignals, signal: ProofSignal) => {
+		if (!task) return;
+		const signals = proofSignalsByTask.get(task.ref) ?? {};
+		signals[kind] = signal;
+		proofSignalsByTask.set(task.ref, signals);
+	};
 	function recordProofSignal(event: { toolName: string; input?: unknown; content?: unknown; isError?: boolean; details?: { exitCode?: number } }, invocation: { command: string }): void {
 		if (failedResult(event)) return;
 		const command = invocation.command;
 		if (editCommand.test(command)) { proofSequence++; lastEditSequence = proofSequence; }
-		if (successfulTest.test(command)) { proofSequence++; lastTestSignal = { value: command.trim(), sequence: proofSequence }; }
+		if (successfulTest.test(command)) {
+			proofSequence++;
+			rememberProof(activeProofTask(), "test", { value: command.trim(), sequence: proofSequence });
+		}
 		if (/\bgit\s+commit(?:\s|$)/i.test(command)) {
 			const output = textOf(event.content);
 			const sha = /\[[^\]]+\s+([0-9a-f]{7,40})\]/i.exec(output)?.[1] ?? /\bcommit\s+([0-9a-f]{7,40})\b/i.exec(output)?.[1];
-			if (sha) { proofSequence++; lastCommitSignal = { value: sha, sequence: proofSequence }; }
+			if (sha) {
+				proofSequence++;
+				rememberProof(activeProofTask(), "commit", { value: sha, sequence: proofSequence });
+			}
 		}
 	}
 	const editTool = /^(?:write|edit|apply[_-]?patch|file[_-]?write|str[_-]?replace)$/i;
@@ -2859,7 +2876,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			drop: { op: "drop", task: arg, message: `dropped by ${user} through /todo` },
 			rm: { op: "rm", task: arg, message: `removed by ${user} through /todo` },
 			append: { op: "append", items: arg ? [arg] : [] },
-			block: { op: "block", reason: arg },
+			block: /^pr:\s*\S/i.test(arg ?? "") ? { op: "block", pr: arg!.replace(/^pr:\s*/i, "") } : { op: "block", reason: arg },
 			unblock: { op: "unblock", task: arg },
 			// The user takes a task over from a session that crashed, and continues it here.
 			takeover: { op: "start", task: arg, takeover: true },

@@ -78,7 +78,7 @@ export const RULES = {
 	delegate: (host: { list: string; where: string; title: string; agent: string }) => `Delegate: put the work in the ${host.list} and name the item in ${host.where}, by its exact ${host.title} in quotes or its ref; otherwise the ${host.agent} is untracked. A bound ${host.agent} closes its own issue unless ${host.where} says "${LEAVE_OPEN}".`,
 	refusal: "A refusal says what to do next: follow it.",
 	// `hold` is what the host's agent does with the work while its PR is open.
-	openPr: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}. Use \`block\` with \`pr: <url>\` to record work.pr_url and wait on review. A manual record uses \`kata meta set <ref> work.pr_url <url>\`.`,
+	openPr: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}. Record its URL in work.pr_url with the host's PR field or \`/todo block pr: <url>\`, and wait on review. A manual record uses \`kata meta set <ref> work.pr_url <url>\`.`,
 	// `how` follows the clause: a host whose tool has no `takeover` parameter gives "" and names the user's command in `repeat`.
 	takeover: (repeat: string, how = " with `takeover: true`") => `If that session crashed or was killed (or the user says so), ${repeat}${how}; never take over work another session may still be doing.`,
 	// When a ticket item's ticket is closed: the prompt rule, the todo result's line and the ticket comment all say it this way.
