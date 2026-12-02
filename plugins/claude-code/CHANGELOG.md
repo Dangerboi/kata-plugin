@@ -168,7 +168,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Delegates
 
-- A delegate that plans under its own issue with `todo` and finishes the plan is told in the result that the issue stays open and that it closes it itself; the plan tool never closes it, and the delegate used to finish with the issue open and no word of it.
+- A delegate that plans under its own issue with `todo` and finishes the plan is told in the result that the issue stays open and that it closes it itself, unless its lead told it to leave the issue open; the plan tool never closes it, and the delegate used to finish with the issue open and no word of it.
 - A subagent that runs Kata through a variable (`K="kata --teammate …"; $K comment …`) is refused with a message to write the call out in full. The engine matched no `Bash(kata *)` rule against it and denied it with a bare "permission denied", after which the subagent gave up without commenting on or closing its issue.
 - An `Agent` delegate's `kata` call keeps the plan's `--workspace` and `--project` only when it targets the plan. Thanks to @salmonumbrella ([#169](https://github.com/Dangerboi/kata-plugin/issues/169)).
   - `kata init` and `kata doctor`, a call with `--daemon` or a `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` assignment, and a call run in a folder whose `.kata.toml` names another project are left as written, so a delegate's `kata init` in a scratch repository no longer binds the lead's workspace.
