@@ -68,6 +68,11 @@ test("the context hook shows the plan only while the history holds no todowrite 
 	expect((await host.context(id)).system).toHaveLength(1);
 	host.addMessage(id, { type: "assistant", agent: "build", content: [call], time: { created: 0 } });
 	expect((await host.context(id)).system).toEqual([]);
+	// A resume keeps the history and its result, so the plan is not sent again until a compaction summarizes it.
+	const resumed = await restart(host);
+	expect((await resumed.context(id)).system).toEqual([]);
+	resumed.addMessage(id, compaction);
+	expect((await resumed.context(id)).system).toHaveLength(1);
 });
 
 test("a later list starts, completes and cancels items; the closes carry the evidence and the opencode transcript pair", async () => {

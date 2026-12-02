@@ -15,7 +15,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - A claim, close, create or lookup the agent makes through Kata's MCP tools counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository. Thanks to @salmonumbrella ([#173](https://github.com/Dangerboi/kata-plugin/issues/173)).
   - The tools are `mcp__<server>__kata_claim`, `kata_close`, `kata_create`, `kata_show`, `kata_search`, `kata_list`, `kata_next` and `kata_comment`, on any server name, also nested in Code Mode.
   - A failed call, a delegate's call and a tool whose result is not Kata's change nothing.
-- A child's `kata_create` and `kata_comment` MCP calls, direct or nested in Code Mode, carry its teammate (`teammate` is set in the call's input, overwriting another; a look-alike whose listed schema has no `teammate` is left alone); with no child record yet the call is refused as a shell command is.
+- A child's `kata_create` and `kata_comment` MCP calls, direct or nested in Code Mode, carry its teammate (`teammate` is set in the call's input, overwriting another; a look-alike whose listed schema has no `teammate` is left alone); with no child record yet the call is refused as a shell command is. Thanks to @salmonumbrella ([#173](https://github.com/Dangerboi/kata-plugin/issues/173)).
   - `kata_claim` and `kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
 - `todo` `block` with `evidence: ["pr:<url>"]` parks a task on an open PR: the plugin writes `work.pr_url`, sets `work.attention=needs-human` and the message `Waiting on review of <url>` (then the reason), and no longer leaves the `kata meta set` to the agent.
   - At the start of a resumed session, a new process on the same session or a fork, the plugin asks `gh pr view <url> --json state` about each parked task's PR, at most 10 different PRs, in the background without holding the prompt. `/tree` and a new session do not sweep.
@@ -48,7 +48,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
-- A pi child's issue carries `pi.delegate_session_id`, the id AgentsView lists the child's own session under (`pi:` and its session id). `pi.session_id` stays the lead's. `kata list --meta pi.delegate_session_id=<id>` finds the issue the child worked.
+- A pi child's issue carries `pi.delegate_session_id`, the id AgentsView lists the child's own session under (`pi:` and its session id). `pi.session_id` stays the lead's. `kata list --meta pi.delegate_session_id=<id>` finds the issue the child worked. Thanks to @salmonumbrella ([#174](https://github.com/Dangerboi/kata-plugin/issues/174)).
   - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
 - With [AgentsView](https://github.com/kenn-io/agentsview) on `PATH`, sessions carry the issues they work as a `kata` label (`agentsview session label <id> kata=<project>#<id>`), so `agentsview session list --label kata=<project>#<id>` finds the sessions that worked an issue. Thanks to @salmonumbrella ([#174](https://github.com/Dangerboi/kata-plugin/issues/174)).
   - A pi child's own session (`pi:<its session id>`) is labelled with its issue at its first tool use; a delegate that ran no tool, or holds no issue, is not.

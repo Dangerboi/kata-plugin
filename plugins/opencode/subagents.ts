@@ -32,8 +32,8 @@ interface Call {
 // The call a child's first message comes from: the one whose prompt is the whole message after OpenCode's preamble, else the
 // one with the longest prompt the message ends with (one prompt can be the end of another).
 function callFor(calls: Call[], message: any): Call | undefined {
-	// A user message keeps its text in `text`, an assistant message in content parts.
-	const text = textOf(message?.text ?? message?.content);
+	// The hook's messages keep their text in content parts.
+	const text = textOf(message?.content);
 	const matching = calls.filter(call => !call.followUp && call.prompt && text.endsWith(call.prompt));
 	// A late call is the older one: it loses only a tie.
 	const byLateness = (a: Call, b: Call) => Number(!!a.late) - Number(!!b.late);

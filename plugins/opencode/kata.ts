@@ -26,12 +26,13 @@ const PLUGIN_VERSION = "1.5.1";
 const RESUBSCRIBE_MS = 1000;
 
 // The `context` hook's messages are the request window OpenCode sends the model (`@opencode/ai` messages): history from the last
-// completed compaction on, which comes as a user checkpoint message, with each tool call's result in a `role: "tool"` message.
+// completed compaction on, which comes as a user checkpoint message (or the provider's own compacted window), with each tool
+// call's result in a `role: "tool"` message.
 type Part = { type?: string; name?: string; result?: { type?: string } };
-type Message = { role?: string; content?: string | Part[] };
+type Message = { role?: string; content?: Part[] };
 
-// Whether the model's context already holds a plan: a `todowrite` result in the request window (a failed call shows no plan).
-// What a compaction summarized is no longer in the window, so it does not count.
+// Whether the model's context already holds a plan: a `todowrite` result in the request window. An error result does not count:
+// a call that failed before Kata answered shows no plan. What a summary compaction replaced is no longer in the window.
 function holdsPlan(messages: readonly Message[] | undefined, tool: string): boolean {
 	return (messages ?? []).some(message => message?.role === "tool" && Array.isArray(message.content)
 		&& message.content.some(part => part?.type === "tool-result" && part.name === tool && part.result?.type !== "error"));
