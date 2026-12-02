@@ -22,22 +22,28 @@ const NO_RUN_FLAGS = new Set([
 	"--no-run", "--listTests", "--list-tests", "--collect-only", "--collectonly", "--co", "--list", "-list",
 	"--help", "-h", "--version", "--fixtures", "--markers", "--setup-plan", "--showConfig",
 ]);
-// Subcommands that list or describe instead of running: `cargo nextest list`, `vitest list`.
-const NO_RUN_SUBCOMMANDS: readonly (readonly string[])[] = [["cargo", "nextest", "list"], ["cargo", "nextest", "archive"], ["cargo", "nextest", "show-config"], ["vitest", "list"]];
+// Subcommands that list, describe, benchmark or maintain instead of running tests: `cargo nextest list`, `cargo nextest self update`, `vitest bench`.
+const NO_RUN_SUBCOMMANDS: readonly (readonly string[])[] = [
+	["cargo", "nextest", "list"], ["cargo", "nextest", "archive"], ["cargo", "nextest", "show-config"], ["cargo", "nextest", "self"], ["cargo", "nextest", "help"],
+	["vitest", "list"], ["vitest", "bench"], ["vitest", "init"],
+];
 function runsNoTest(values: readonly string[]): boolean {
 	if (values.some(word => NO_RUN_FLAGS.has(word) || word.startsWith("-list="))) return true;
 	if (NO_RUN_SUBCOMMANDS.some(prefix => prefix.every((word, at) => values[at] === word))) return true;
-	return values[0] === "go" && values[1] === "test" && values.includes("-c");
+	if (values[0] !== "go" || values[1] !== "test") return false;
+	// `-c` builds the test binary; `-run ^$` matches no test, so `-bench .` alongside it runs only benchmarks.
+	return values.includes("-c") || values.some((word, at) => word === "-run=^$" || word === "--run=^$" || ((word === "-run" || word === "--run") && values[at + 1] === "^$"));
 }
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
 
-// "commit" for a git commit, "amend" for one with `--amend` (it replaces the commit before it), else false.
-function isCommit(words: readonly string[]): "commit" | "amend" | false {
+// "commit" for a git commit, "amend" for one with `--amend` (it replaces the commit before it), "pick" for a cherry-pick or revert (it prints a line too), else false.
+function isCommit(words: readonly string[]): "commit" | "amend" | "pick" | false {
 	if (words[0] !== "git") return false;
 	for (let at = 1; at < words.length; at++) {
 		const word = words[at];
 		if (GIT_VALUE_OPTIONS.has(word)) { at++; continue; }
 		if (word.startsWith("-")) continue;
+		if (word === "cherry-pick" || word === "revert") return "pick";
 		return word === "commit" ? (words.slice(at + 1).includes("--amend") ? "amend" : "commit") : false;
 	}
 	return false;
@@ -46,28 +52,31 @@ function isCommit(words: readonly string[]): "commit" | "amend" | false {
 // The passing runs a successful command proves: each test command whose success its place in the command proves, and, when a commit does, the shas git printed.
 export function passingRuns(command: string, output: string): SeenRun[] {
 	const runs: SeenRun[] = [];
-	const commits: ("commit" | "amend")[] = [];
+	const commits: ("commit" | "amend" | "pick")[] = [];
+	let unproven = false;
 	for (const { words, context, proven } of provenSegments(command)) {
-		if (!proven) continue;
 		const own = words.slice(context.index);
 		const values = own.map(word => word.value);
 		const commit = isCommit(values);
+		if (!proven) { if (commit) unproven = true; continue; }
 		if (commit) { commits.push(commit); continue; }
 		if (!TEST_COMMANDS.some(prefix => prefix.every((word, at) => values[at] === word)) || runsNoTest(values)) continue;
 		const text = command.slice(own[0].start, own[own.length - 1].end).replace(/\s+/g, " ");
 		if (text.length <= LIMITS.seenTextMax) runs.push({ kind: "test", value: text });
 	}
 	if (commits.length) {
-		// Each commit prints one line, in order, so an amend's line sits as many from the end as commits follow it. It replaced the line before it,
-		// or, with none before it, a commit an earlier command recorded.
+		// The lines pair with the commands only when each command printed exactly one: as many lines as commands, none from a command whose success is
+		// unproven. `-q` commits, a ranged cherry-pick and the like break that, and then every printed sha is recorded and no amend drops anything:
+		// a sha an amend replaced may stay listed, but a surviving one is never lost.
 		const shas = [...output.matchAll(COMMIT_LINE)].map(match => match[1]);
+		const paired = !unproven && shas.length === commits.length;
 		const replaced = new Set<number>();
 		let amends = false;
-		commits.forEach((kind, at) => {
+		if (paired) commits.forEach((kind, at) => {
 			if (kind !== "amend") return;
-			const line = shas.length - commits.length + at;
-			if (line > 0) replaced.add(line - 1);
-			else if (line === 0) amends = true;
+			// An amend replaced the line before it in this command, or, with none, a commit an earlier command recorded.
+			if (at > 0) replaced.add(at - 1);
+			else amends = true;
 		});
 		shas.forEach((sha, at) => {
 			if (replaced.has(at)) return;
