@@ -28,6 +28,20 @@ test("a todo view shows a queued notice once and the next result does not repeat
   expect(text(await start(a, "Alpha step"))).not.toContain("the viewed line");
 });
 
+test("omp's native view returns its owed lines while a mirror pass is held on a slow Kata", async () => {
+  const a = lead(); await a.plan(["Alpha step"]);
+  a.core.todo.tell(a.ctx, "demo:held-view", "Kata: owed to the view.");
+  const gate = Promise.withResolvers<void>();
+  fault.holding = () => gate.promise;
+  try {
+    const pass = a.core.todo.mirror(a.ctx, [{ name: "Tasks", tasks: [{ content: "Alpha step", status: "in_progress" as const }] }]);
+    await Bun.sleep(50);
+    const viewed = await Promise.race([a.core.todo.view(a.ctx), Bun.sleep(1500).then(() => "held")]);
+    expect(viewed).toContain("Kata: owed to the view.");
+    gate.resolve(); await pass;
+  } finally { gate.resolve(); fault.holding = undefined; }
+});
+
 test("a view that carries a notice saves the snapshot, so a reload does not tell it again", async () => {
   const a = lead(); await a.plan(["Alpha step"]);
   a.core.todo.tell(a.ctx, "demo:view-reload", "Kata: told by a view.");

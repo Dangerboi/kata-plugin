@@ -2703,12 +2703,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 	// The owed one-time lines a main session's `view` of its plan carries (omp's native `todo` view): the finding, untracked and queued lead lines, with no mirror pass or plan wait.
 	// Taken like any result's, so they are told once; "" when none is owed or the session is a delegate's.
-	const viewNotice = (ctx: HostContext): Promise<string> => serial(async () => {
+	const viewNotice = async (ctx: HostContext): Promise<string> => {
 		if (!main(ctx)) return "";
 		await bounded(verdicts.poll());
 		const lines = [...findingNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine).concat(leadLines(ctx));
 		return lines.join("\n");
-	}, { ...NO_JOB, ctx });
+	};
 	const todoNotice = async (ctx: HostContext, phases: NativePhase[], options: { applies?: boolean } = {}) => (await todoResult(ctx, phases, options)).notice;
 
 	// One mirror pass: starts the plan from omp's list when there is none, then brings each plan task in line with it (see diffNativeList). One
@@ -3549,7 +3549,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		actor: () => actor(NO_JOB, path.resolve(currentCtx?.cwd ?? platform.cwd())),
 		delegates: () => new Map(currentId ? host.delegateStore.records(currentId).filter(r => r.leadSessionId === currentId).map(r => [r.teammate, nameOf(r)] as const) : []),
 		issues: () => currentId ? host.delegateStore.records(currentId).filter(r => r.leadSessionId === currentId).flatMap(r => [r.ref, r.planRef, r.finding?.ref, r.reportedOn?.ref].filter((ref): ref is string => !!ref)) : [],
-		finding: uid => currentId ? host.delegateStore.records(currentId).find(r => r.leadSessionId === currentId && r.finding?.uid === uid)?.teammate : undefined,
+		finding: uid => { const r = currentId ? host.delegateStore.records(currentId).find(r => r.leadSessionId === currentId && r.finding?.uid === uid) : undefined; return r ? { teammate: r.teammate, handle: r.finding?.handle } : undefined; },
 		leadTeammate: ownTeammate,
 		deliver: ({ id, text }, live) => {
 			// A live delivery that fails leaves the verdict queued for the next todo result: its cursor has moved on, so nothing else would tell the lead.

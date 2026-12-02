@@ -345,13 +345,19 @@ test("a subagent's kata call through a variable is refused with the way to write
 		`K=($(command -v kata) --teammate ${teammate}); "\${K[@]}" comment ${ref} --body x`,
 		`\${K:-kata} comment ${ref} --body x`,
 		`"\${K-kata}" comment ${ref} --body x`,
-		`\${K:-/usr/bin/kata} comment ${ref} --body x`
+		`\${K:-/usr/bin/kata} comment ${ref} --body x`,
+		`K=\${KATA:-kata}; $K comment ${ref} --body x`,
+		`\${K:=kata} comment ${ref} --body x`,
+		`"\${K=kata}" comment ${ref} --body x`,
+		`K=$(which kata 2>/dev/null); $K comment ${ref} --body x`,
+		`K=$(type -P kata); $K comment ${ref} --body x`,
+		`\${K:-$(which kata)} comment ${ref} --body x`
 	]) {
 		const refused = await h.agentCall("agent-var", "Bash", { command });
 		expect(refused.deny).toContain("Write each kata call out in full");
 	}
 	for (const command of [`K=value; echo $K`, `K=value; $K`, `export K=ls; $K -l`, `K="kata a"; K=ls; $K`, `K="kata a" env | head`, `echo $K; K="kata a"`,
-		`K=$(command -v ls); $K -l`, `K=(ls -l); "\${K[@]}"`, `K=(ls kata); "\${K[@]}"`, `\${K:-ls} -l`, `K=(kata a); K=(ls); "\${K[@]}"`, `eval "$K comment x"`, `sudo $K comment x`]) {
+		`K=$(command -v ls); $K -l`, `K=(ls -l); "\${K[@]}"`, `K=(ls kata); "\${K[@]}"`, `\${K:-ls} -l`, `K=\${KATA:-ls}; $K -l`, `\${K:=ls} -l`, `K=$(which ls 2>/dev/null); $K`, `\${K:-$(which ls)} -l`, `K=(kata a); K=(ls); "\${K[@]}"`, `eval "$K comment x"`, `sudo $K comment x`]) {
 		expect((await h.agentCall("agent-var", "Bash", { command })).deny).toBeUndefined();
 	}
 	expect((await h.agentCall("agent-var", "Bash", { command: `kata comment ${ref} --body 'x'` })).deny).toBeUndefined();

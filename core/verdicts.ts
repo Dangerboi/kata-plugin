@@ -29,8 +29,8 @@ export type VerdictDeps = {
 	delegates(): ReadonlyMap<string, string>;
 	/** The issues this lead's delegates work on or comment on: only replies to comments on these (or to a saved finding) are looked at. */
 	issues(): readonly string[];
-	/** The teammate of the lead's delegate whose saved finding is the comment `uid`, when one is: no `kata show` is needed to know whose comment it is. */
-	finding(uid: string): string | undefined;
+	/** The teammate of the lead's delegate whose saved finding is the comment `uid`, when one is, and the handle Kata gave it: no `kata show` is needed to know whose comment it is or how to name it. */
+	finding(uid: string): { teammate: string; handle?: string } | undefined;
 	leadTeammate(): string;
 	/** Takes a verdict read by `poll`; `live` says a stream line asked for the read. */
 	deliver(verdict: Verdict, live: boolean): void;
@@ -89,7 +89,7 @@ export function createVerdicts(deps: VerdictDeps) {
 
 	async function authorOf(reply: Reply): Promise<Author | undefined> {
 		const known = deps.finding(reply.targetUid);
-		if (known !== undefined) return { author: await deps.actor(), teammate: known };
+		if (known !== undefined) { if (known.handle) handles.set(reply.targetUid, known.handle); return { author: await deps.actor(), teammate: known.teammate }; }
 		if (authors.has(reply.targetUid)) return authors.get(reply.targetUid);
 		const shown = asRecord(JSON.parse(await deps.show(reply.targetIssue)));
 		keepHandles(shown);
@@ -146,7 +146,6 @@ export function createVerdicts(deps: VerdictDeps) {
 					const delegate = target && target.author === mine ? names.get(target.teammate) : undefined;
 					if (delegate && isVerdict(reply, target!, deps.leadTeammate())) {
 						const targetHandle = handleOf(reply.targetIssue, reply.targetUid, handles.get(reply.targetUid)), replyHandle = handleOf(reply.replyIssue, reply.replyUid, handles.get(reply.replyUid));
-						if (deps.session() !== session) return;
 						const text = verdictText({ of: delegate, replier: reply.teammate ? `${reply.actor}/${reply.teammate}` : reply.actor, kind: reply.kind,
 							targetHandle, targetIssue: reply.targetIssue, replyHandle, replyIssue: reply.replyIssue }, reply.body);
 						deps.deliver({ id: reply.id, text }, live);
