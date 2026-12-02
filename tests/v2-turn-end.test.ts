@@ -352,7 +352,7 @@ for (const match of ["active", "named"]) test(`delegation naming ${match === "ac
   expect(prompt).toContain("\nEOF\nWhen verified, close it:");
   expect(prompt).toMatch(/Your Kata issue is [^;]+; your teammate is \S+\. Not an inherited KATA_REF; no --as or KATA_AUTHOR/);
   expect(prompt).toContain("(commit:, test:, pr: merged, reviewed-paths:, external:)");
-  expect(prompt).toContain("Attention: meta set");
+  expect(prompt).toContain("to needs-human or stuck when you need someone, ok when you don't.");
   expect(prompt).not.toContain("--body '");
   // The main cannot finish the delegated task on behalf of a running worker: the backend refuses the native done.
   expect((await app.call({ op: "done", task: expected.title })).isError).toBe(true);

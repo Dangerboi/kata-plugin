@@ -20,7 +20,7 @@ export type SessionView = {
 // What a host tells `/kata status` of itself. `harness`: the harness Kata's agent hook is read for when the plugin leaves the contract
 // (or the inbox) to it; `adapterLoaded`: the host knows Kata's adapter is loaded for the folder, whatever the offline status says.
 export type ViewOptions = { context?: boolean; nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean; plugin?: string; host?: string };
-// `native`: the host leaves the inbox to Kata; `unsupplied`: Kata's hook was read and does not supply it (what it said).
+// `native`: the host leaves the inbox to Kata; `unsupplied`: Kata's hook was read and does not supply it, or the read failed (`unknown`); `text` is what it said.
 export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; native?: true; unsupplied?: { kind: "none" | "unknown"; text: string } };
 
 /** Whether the hook read says Kata supplies what the plugin leaves to it; unread (undefined) counts as supplied. */

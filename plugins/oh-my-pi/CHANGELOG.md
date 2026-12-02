@@ -32,7 +32,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
-- A bound delegate's assignment states the `kata` command prefix and the teammate once, then the comment, close and leave-open rules, and names the evidence kinds, the actor to keep and where to track attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
+- A bound delegate's assignment states the `kata` command prefix and the teammate once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 
 ## [4.1.1] - 2026-12-01

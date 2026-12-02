@@ -27,7 +27,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Plans
 
 - A `todo` plan marks a task delegated to an `Agent` with the delegate's name (`— delegated to <name>`), a ticket item it holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
-- The Stop reminder is plain text without `<system-reminder>` tags, which Claude Code escapes: the list of open tasks and one line of instruction.
+- The end-of-turn reminder lists only tasks the lead can act on, and is not sent when every open task is delegated or held by another session. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
+- The Stop reminder is plain text without `<system-reminder>` tags, which Claude Code escapes: the list of open tasks and one line of instruction. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
 - The plan section no longer follows every `todo` call, and no longer comes again after a plugin reload or a subagent's compaction. Thanks to @salmonumbrella ([#151](https://github.com/Dangerboi/kata-plugin/issues/151), [#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
   - A `todo` result already holds the whole plan, so the next prompt carries a plan section only when the plan changed some other way: a delegate closed or handed back its task, the person used `/todo`, or Kata changed.
   - What the model holds is kept in the session's state, so a plugin reload or update sends neither the plan nor the contract again.
@@ -40,7 +41,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Delegates
 
-- A bound delegate's assignment states the `kata` command prefix and the teammate once, then the comment, close and leave-open rules, and names the evidence kinds, the actor to keep and where to track attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
+- A bound delegate's assignment states the `kata` command prefix and the teammate once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 
 ## [1.4.1] - 2026-12-01

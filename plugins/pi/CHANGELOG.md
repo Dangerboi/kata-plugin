@@ -15,7 +15,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Status
 
-- `/kata status` has a `versions` row with the plugin's, Kata's (with `below 0.23.0` or `unproven` when its check fails) and pi's versions, and the reply ends with `More: kata doctor`. Under Kata's native adapter the contract and inbox lines read `kata agent-hook status pi --json` and show `kata hook (user)`, `kata hook (project)` (a project-scope install), `kata adapter (loaded)` (Kata's offline status finds no hook but the adapter is loaded for the folder), `none — run kata agent-hook install pi` or `unknown — <reason>`; with no hook behind it the requests line no longer says Kata supplies the inbox. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
+- `/kata status` has a `versions` row with the plugin's, Kata's (with `below 0.23.0` or `unproven` when its check fails) and pi's versions, and the reply ends with `More: kata doctor`. Under Kata's native adapter the contract and inbox lines read `kata agent-hook status pi --json` and show `kata hook (user)` or `kata hook (project)` (a project-scope install) as Kata reports it, else `kata adapter (loaded)`. Where Kata's adapter does not cover the folder, the plugin supplies the contract and inbox and shows no hook line. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
 
 ### Changed
 
@@ -26,6 +26,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 #### Plans
 
 - A `todo` plan marks a task delegated to a subagent with its name (`— delegated to <name>`), a ticket item its subagent holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
+- The end-of-turn reminder lists only tasks the lead can act on, and is not sent when every open task is delegated or held by another session. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
 - The `kata_todo` section is not handed to pi again for a plan the model's own `todo` call just returned, so pi adds no plan message for it. A plan changed some other way (a delegate, `/todo`, Kata) and the plan after a compaction are handed over as before. Thanks to @salmonumbrella ([#151](https://github.com/Dangerboi/kata-plugin/issues/151)).
 - The `todo` tool's description is about 295 words, down from about 870: it is sent with every request, so it keeps task identity, evidence, blocking, ticket items and delegate assignments. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The rarer rules (`replace: true`, `takeover: true`, the claims the plugin holds, hand-backs, the local plan) are said by the refusal or result line a call meets, and are in the reference.
@@ -33,7 +34,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
-- A bound delegate's assignment states the `kata` command prefix and the teammate once, then the comment, close and leave-open rules, and names the evidence kinds, the actor to keep and where to track attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
+- A bound delegate's assignment states the `kata` command prefix and the teammate once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 
 ## [2.1.1] - 2026-12-01
