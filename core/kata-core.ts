@@ -1,6 +1,7 @@
 import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent, type ParentSources, type SavedParent } from "./plan-parent";
+import { createVerdicts } from "./verdicts";
 import { countInbox, createInboxFollower, createReplyStore, escapeMarkup, inboxRequests, knownProjectHead, replyLookups, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
-import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, type DelegateAssignment, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
+import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, type DelegateAssignment, type DelegateEvent, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
 import { createLeadNotices, type LeadNotices, type SavedLeadNotices } from "./lead-notices";
 import { autoParentCloses, createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
 import { createKata, isKataCode, isUnusable, KataError, NO_JOB, type Job } from "./kata-cli";
@@ -107,15 +108,15 @@ export const tagged = (name: keyof typeof PROMPT_TAGS, text: string) => `<${PROM
 export const entryName = (namespace: string, kind: string) => `io.kata.${namespace}.${kind}`;
 // The session entry the core saves its state in: appended after each change, and the session's latest is read at the next bind.
 export const snapshotEntry = (namespace: string) => entryName(namespace, "state");
-export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; deletedParent?: string; planned?: true; lead?: SavedLeadNotices; native?: { prev: Record<string, NativeStatus>; phase: Record<string, string>; listed?: true; leaf?: string } };
+export type Snapshot = SettlementSnapshot & { version: number; sessionId: string; ownSessions?: string[]; plan: Plan; delegates?: SavedDelegate[]; named?: Task[]; deletedParent?: string; planned?: true; lead?: SavedLeadNotices; verdicts?: number; native?: { prev: Record<string, NativeStatus>; phase: Record<string, string>; listed?: true; leaf?: string } };
 const SNAPSHOT_VERSION = 1;
-type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; native?: Snapshot["native"] };
-function writeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, native }: SnapshotParts): Snapshot {
+type SnapshotParts = { sessionId: string; ownSessions: readonly string[]; plan: Plan; named: readonly Task[]; deletedParent?: string; planned?: boolean; settlement: SettlementSnapshot; delegates: readonly SavedDelegate[]; lead: SavedLeadNotices; verdicts?: number; native?: Snapshot["native"] };
+function writeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, planned, settlement, delegates, lead, verdicts, native }: SnapshotParts): Snapshot {
 	return { version: SNAPSHOT_VERSION, sessionId, ...(ownSessions.length ? { ownSessions: [...ownSessions] } : {}),
 		plan: structuredClone({ ...plan, tasks: plan.tasks.filter(t => !t.ticket) }), ...settlement,
 		...(delegates.length ? { delegates: structuredClone(delegates) as SavedDelegate[] } : {}),
 		...(named.length ? { named: structuredClone(named) as Task[] } : {}), ...(deletedParent ? { deletedParent } : {}), ...(planned ? { planned: true as const } : {}),
-		...(lead.notices || lead.told ? { lead } : {}), ...(native ? { native } : {}) };
+		...(lead.notices || lead.told ? { lead } : {}), ...(verdicts !== undefined ? { verdicts } : {}), ...(native ? { native } : {}) };
 }
 function readSnapshot(snapshot: Snapshot | undefined) {
 	return {
@@ -125,6 +126,7 @@ function readSnapshot(snapshot: Snapshot | undefined) {
 		deletedParent: typeof snapshot?.deletedParent === "string" ? snapshot.deletedParent : undefined,
 		planned: snapshot?.planned === true,
 		lead: snapshot?.lead,
+		verdicts: typeof snapshot?.verdicts === "number" ? snapshot.verdicts : undefined,
 		localPlan: snapshot?.plan?.local ? structuredClone(snapshot.plan) : undefined,
 		parent: snapshot?.plan?.parent ? { ...snapshot.plan, parent: snapshot.plan.parent } : undefined,
 	};
@@ -407,6 +409,8 @@ type SessionState = {
 	planned: boolean;
 	// The lead notice channel (see `./lead-notices`): lines queued for the lead's next todo result, and the keys already told. Saved in the snapshot.
 	lead: LeadNotices;
+	// The newest Kata event id read for the lead's verdicts (see `./verdicts`); undefined until its first delegate began. Saved in the snapshot.
+	verdictCursor?: number;
 };
 const newSessionState = (workspace: string): SessionState => ({
 	bound: false, planRead: false, plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), scope: "unknown", outage: "", notices: new Set(),
@@ -503,7 +507,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		clock: now,
 	});
 	const snapshotNow = (): Snapshot => writeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.plan, named: state.named, deletedParent: state.deletedParent, planned: state.planned,
-		settlement: settlement.snapshot(), delegates: delegates.saved(), lead: state.lead.saved(), native: savedNative(state.native) });
+		settlement: settlement.snapshot(), delegates: delegates.saved(), lead: state.lead.saved(), verdicts: state.verdictCursor, native: savedNative(state.native) });
 	function persist(job: Job): boolean {
 		state.planned ||= state.plan.tasks.length > 0;
 		// A task gained ends the stretch the parent's "stays open" line was said for, whoever gained it (a /todo command included).
@@ -1005,12 +1009,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		state.planned ||= saved.planned;
 		// A resumed lead takes its queue and told keys back; a fork takes the told keys only: the queued lines are its source's to show.
 		if (isNew && main(ctx)) state.lead.restore(saved.lead, { toldOnly: !!source });
+		// A fork has no delegates of its own, so it reads no verdicts; a resumed lead goes on from the saved cursor.
+		if (isNew && !source && main(ctx)) state.verdictCursor = saved.verdicts;
 		// A resumed lead keeps its saved sessions; a fork adds itself to its source's, so it works on what its source started.
 		// A delegate has none: its own issue is held through the delegate keys, and the lead's tasks are not its to judge.
 		state.ownSessions = id && main(ctx) ? [...new Set([id, ...(source ? [source] : []), ...saved.lineage])] : [];
 		settlement.restore(snapshot && !source ? snapshot : undefined);
 		// Delegate records are in memory only: a resumed lead takes back the ones its snapshot kept. A fork leaves them to the source.
-		if (isNew && !source && main(ctx)) delegates.restore(saved.delegates, job);
+		if (isNew && !source && main(ctx)) { delegates.restore(saved.delegates, job); if (saved.delegates.length) verdicts.arm(); }
 		if (!source && saved.localPlan && !requested) state.plan = { ...saved.localPlan, workspace: state.plan.workspace };
 		state.named = saved.named;
 		state.stamp = Math.max(0, ...state.named.map(t => t.at || 0));
@@ -1939,6 +1945,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// A view is also what a host reads the plan with, so a view and a /todo command neither say the parent's lines nor use them up.
 				const notices = params.op === "view" || command ? [] : await namedParentNotices(job, ctx);
 				// Taken last, with nothing after it that can fail: a call that fails leaves the queue for the next result.
+				if (params.op !== "view" && !command && main(ctx)) await bounded(verdicts.poll());
 				const queued = params.op === "view" || command ? [] : leadLines(ctx);
 				const option = !command && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
 				return withNotice(deletionNotice(params.op === "init"), [planText, ...notices.map(todoNoticeLine), ...queued, ...option].join("\n"));
@@ -2344,6 +2351,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			notices.push(...session.todoNotices.splice(0));
 		}
 		// Last, so that it ends the result.
+		if (main(ctx)) await bounded(verdicts.poll(), left());
 		notices.push(...leadLines(ctx).map((line): TodoNotice => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
 		const lines = [...new Set(notices.map(todoNoticeLine))];
 		return lines.length ? lines.join("\n") : undefined;
@@ -3102,6 +3110,36 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return !entry.inboxPending ? read() : entry.inboxNext ??= entry.inboxPending.then(() => { entry.inboxNext = undefined; return read(); });
 	}
 
+	// ------------------------------------------------------------ verdicts
+
+	// The seconds between inbox reads (`KATA_INBOX_POLL_SECONDS`), as milliseconds.
+	const inboxIntervalMs = () => {
+		const raw = setting("KATA_INBOX_POLL_SECONDS");
+		const seconds = raw?.trim() ? Number(raw) : NaN;
+		return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : LIMITS.inboxPollMs;
+	};
+	// Replies to this lead's delegates' comments, read from the event stream (see `./verdicts`). A read a stream line asked for goes to the host's live
+	// delivery while the follower runs; every other read queues its lines for the lead's next todo result.
+	const verdicts = createVerdicts({
+		now,
+		intervalMs: inboxIntervalMs,
+		session: () => currentId,
+		head: () => knownProjectHead(path.resolve(currentCtx?.cwd ?? platform.cwd()), args => kata.run(NO_JOB, args, path.resolve(currentCtx?.cwd ?? platform.cwd())), platform.env.get("KATA_HOME")),
+		cursor: { get: () => state.verdictCursor, set: id => { state.verdictCursor = id; } },
+		events: (after, limit) => kata.run(NO_JOB, ["events", "--json", "--after", String(after), "--limit", String(limit)], path.resolve(currentCtx?.cwd ?? platform.cwd())),
+		show: ref => kata.run(NO_JOB, ["show", ref, "--json"], path.resolve(currentCtx?.cwd ?? platform.cwd())),
+		actor: () => actor(NO_JOB, path.resolve(currentCtx?.cwd ?? platform.cwd())),
+		delegates: () => new Map(currentId ? host.delegateStore.records(currentId).filter(r => r.leadSessionId === currentId).map(r => [r.teammate, nameOf(r)] as const) : []),
+		leadTeammate: ownTeammate,
+		deliver: ({ id, text }, live) => {
+			if (live && follower && host.liveInbox) { try { Promise.resolve(host.liveInbox.deliver(text)).catch(debug); } catch (error) { debug(error); } }
+			else state.lead.push({ key: `verdict:${id}`, line: text });
+		},
+		debug,
+	});
+	// A main session's read, started in the background when a prompt or a tool result finds one due.
+	const kickVerdicts = (ctx: HostContext) => { if (main(ctx) && sid(ctx) === currentId) void verdicts.poll(); };
+
 	// ------------------------------------------------------------ live inbox
 
 	// While the follower runs, `liveInbox` is the main session's `<kata_inbox>` text and the per-turn read is skipped for it.
@@ -3130,6 +3168,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			setTimer: (fn, ms) => platform.setTimer(fn, ms),
 			clearTimer: handle => platform.clearTimer(handle),
 			debug,
+			replied: () => void verdicts.poll({ live: true, force: true }),
 			replies: { get: replyStore.get, load: (ref, re) => replyStore.load(ref, re, showFor(job, cwd)) },
 		});
 		follower.start();
@@ -3164,7 +3203,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return lead();
 	};
 	// Kata's own hook gives a subagent no contract, and a delegate's assignment already says what to comment and close, so only the main session reads one.
-	const warmFor = (ctx: HostContext, inbox = true) => warm(ctx, readsOf(ctx), { inbox: inbox && !(main(ctx) && !!follower), contract: main(ctx) });
+	const warmFor = (ctx: HostContext, inbox = true) => { kickVerdicts(ctx); return warmRead(ctx, inbox); };
+	const warmRead = (ctx: HostContext, inbox: boolean) => warm(ctx, readsOf(ctx), { inbox: inbox && !(main(ctx) && !!follower), contract: main(ctx) });
 	const prefetch = (ctx: HostContext) => { if (options.prefetch) void warmFor(ctx); };
 
 	const piChild = createPiChild({ namespace, platform, delegateStore: host.delegateStore, delegates, kata, setting, sessionName: () => host.getSessionName?.(), sid, currentId: () => currentId,
@@ -3374,6 +3414,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				return entry.delivered;
 			},
 			inbox(ctx: HostContext): string | undefined {
+				kickVerdicts(ctx);
 				if (main(ctx) && follower) return undefined;
 				if (!main(ctx) && !host.delegateStore.of(ctx)) return undefined;
 				const reads = readsOf(ctx), { entry } = reads;
@@ -3383,9 +3424,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					entry.delivered = inbox;
 					notice = tagged("inbox", inbox || "The Kata inbox is now empty: the requests shown earlier were handled or withdrawn, so they no longer need action.");
 				}
-				const raw = setting("KATA_INBOX_POLL_SECONDS");
-				const seconds = raw?.trim() ? Number(raw) : NaN;
-				const interval = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : LIMITS.inboxPollMs;
+				const interval = inboxIntervalMs();
 				if (!entry.inboxPending && (entry.polledAt === undefined || performance.now() - entry.polledAt >= interval)) void warm(ctx, reads, { contract: false });
 				return notice;
 			},
@@ -3435,8 +3474,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			},
 		},
 		delegates: {
-			apply: delegates.apply,
-			start: delegates.start,
+			// A delegate beginning arms the verdict cursor (see `./verdicts`), so a verdict on its comments is never missed.
+			apply: (event: DelegateEvent, within: Job) => { if (event.type === "started") verdicts.arm(); return delegates.apply(event, within); },
+			start: (...args: Parameters<typeof delegates.start>) => { verdicts.arm(); return delegates.start(...args); },
 			assignment: delegates.assignment,
 			check: delegates.check,
 			release: delegates.release,

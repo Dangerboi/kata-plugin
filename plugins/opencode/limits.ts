@@ -58,6 +58,8 @@ export const LIMITS = {
 	inboxPollMs: 15_000,
 	// How many reply notices of one inbox read get their target looked up (one `kata show` each, once per notice); the rest keep the plain text.
 	replyLookups: 8,
+	// How many replies to a delegate's comments one read of the event stream looks up (one `kata show` each, once per comment); the rest wait for the next read.
+	verdictLookups: 8,
 	// Stop reminders a turn end may add before the model has made progress.
 	maxReminders: 3,
 	// What a Kata call is given when its caller names no budget, the version probe, and `projects create`.
