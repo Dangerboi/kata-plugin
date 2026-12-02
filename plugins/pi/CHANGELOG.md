@@ -56,6 +56,14 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 #### Transcripts
 
 - Close transcripts follow Kata's `[close.transcript]` config. The plugin no longer sets `KATA_CLOSE_TRANSCRIPT_ENABLED=true`, so `enabled = false` in Kata's config, global or per project, now stops it recording a session on a close. It still passes the session's agent and id, and passes `KATA_CLOSE_TRANSCRIPT_ENABLED` on only when the environment that launches pi sets it. Users who never configured transcripts stop getting them; set `enabled = "auto"` under `[close.transcript]` in Kata's config to keep them ([Record agent sessions on closes](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/record-session-transcripts.md)). ([#156](https://github.com/Dangerboi/kata-plugin/issues/156)).
+#### Delegates
+
+- A subagent that runs without a plan item or ticket now has its report posted as a comment on the plan parent, headed `Report from subagent <name>`, instead of becoming a child issue closed as `done` with `external:subagent-run` ([#167](https://github.com/Dangerboi/kata-plugin/issues/167)). The plugin makes no completion claim for a run it cannot vouch for. A plan with no parent still gets its automatic parent for the comment, which closes as `wontfix` when the session ends if no plan task was added under it.
+- An automatic parent whose only closed children are wontfix tasks and issues an earlier version made for subagent runs now closes as `wontfix` with a message that it held no proven work, not as `done`. Such issues are still read; an open one is closed as `wontfix`.
+
+### Removed
+
+- The `<namespace>.mission` issues for untracked subagent runs are no longer made.
 
 ## [2.1.1] - 2026-12-01
 

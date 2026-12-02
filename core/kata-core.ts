@@ -488,18 +488,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		namespace, host: options.delegateHost ?? {}, wording, store: host.delegateStore, persist, kata,
 		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
 		load, drain, cwd: () => path.resolve(currentCtx?.cwd ?? platform.cwd()), teammate: ownTeammate,
-		async missionParent(job) {
+		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
 			if (!state.plan.parent) await ensureParent(job, {}, currentCtx);
-			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace, label: state.plan.label } : undefined;
-		},
-		async create(job, key, args, cwd) {
-			const created = await keyedCreate(job, key, args, cwd);
-			return "deleted" in created ? undefined : created;
+			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 		},
 		retryLater: () => settlement.schedule(),
-		close: (job, args, cwd) => settlement.close(job, args, cwd),
 		debug,
 		clock: now,
 	});
@@ -1553,12 +1548,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	async function drain(job: Job) { return sweep(job, options.closeParent !== "shutdown"); }
-	async function sweep(job: Job, closeParents: boolean) {
+	async function sweep(job: Job, closeParents: boolean, ending = false) {
 		// A deleted automatic parent takes its plan tasks' pending closes with it: the load forgets it before they run.
 		if (state.plan.parent && state.plan.auto && settlement.hasPlanCloses(state.plan.parent)) await load(job, state.plan.workspace).catch(debug);
 		await delegates.settle(job);
 		if (state.plan.local && currentCtx) await replayLocal(job, currentCtx).catch(debug);
-		await settlement.drain(job, { parents: closeParents });
+		await settlement.drain(job, { parents: closeParents, ending });
 		if (state.plan.local) settlement.schedule();
 		persist(job);
 	}
@@ -2647,7 +2642,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		add(state.plan.parent, state.assignedRef, configuredRef(), state.requestedRef, ...state.aliases, ...state.claimed, ...state.learned);
 		if (!state.plan.local) for (const t of state.plan.tasks) add(t.ref, t.ticket);
 		for (const t of state.named) add(t.ref, t.ticket);
-		for (const r of [...host.delegateStore.records(), host.delegateStore.of(ctx)]) add(r?.ref, r?.planRef, r?.mission?.ref, r?.binding?.parent, r?.parent);
+		for (const r of [...host.delegateStore.records(), host.delegateStore.of(ctx)]) add(r?.ref, r?.planRef, r?.reportedOn?.ref, r?.binding?.parent, r?.parent);
 		add(delegates.assignment(ctx)?.ref);
 		return refs;
 	}
@@ -3129,12 +3124,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				await load(job, state.plan.workspace).catch(debug);
 				const ends = main(ctx) && (reason.kind === "end" || reason.kind === "delegate");
 				// A pi child that started before this lead had a plan made the session's automatic parent itself (see `join` in pi-child.ts),
-				// and may have left missions under it: an ending lead with no plan binds that parent, so its close is audited.
+				// and may have left reports on it: an ending lead with no plan binds that parent, so its close is audited.
 				if (ends && !state.plan.parent && !state.plan.local) {
 					const found = await probedSession(job, ctx).catch(error => { debug(error); return undefined; });
 					if (found && found !== "down") { setParent(found); await load(job, found.workspace).catch(debug); }
 				}
-				await sweep(job, options.closeParent !== "shutdown" || ends);
+				await sweep(job, options.closeParent !== "shutdown" || ends, ends);
 				const ending = ends ? leaving() : undefined;
 				await endAttention(job);
 				await moveMarks(job, ending, undefined);

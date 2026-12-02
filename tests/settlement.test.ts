@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { KataError, NO_JOB } from "../core/kata-cli";
-import { MISSION_EVIDENCE, missionCloseArgs, missionKey } from "../core/model";
+import { missionKey } from "../core/model";
 import { LIMITS } from "../core/limits";
 import { createSettlement, MAX_FAILURES, type CloseRequest, type TaskClose } from "../core/settlement";
 import { EVIDENCE, MESSAGE as message, realKata, retryNote, unique } from "./kata-fixture";
@@ -11,7 +11,7 @@ const kata = (args: string[]) => store.kata(withJson(args));
 const { cwd, run, show, closesOf } = store;
 const SESSION = "settle-session";
 
-// A qualified ref for a new issue; an automatic parent carries the session markers, a mission the subagent-run marker.
+// A qualified ref for a new issue; an automatic parent carries the session markers, an issue an earlier version made to record a subagent's run carries the mission marker.
 async function create(title: string, options: { parent?: string; auto?: boolean; mission?: boolean } = {}) {
   const short = await store.issue(`${title} ${unique()}`, { parent: options.parent, meta: options.mission ? [`${missionKey("omp")}=true`] : [] });
   const ref = `${PROJECT}#${short}`;
@@ -22,7 +22,8 @@ async function create(title: string, options: { parent?: string; auto?: boolean;
   return ref;
 }
 const closeDone = (ref: string) => kata(["close", ref, "--done", "--message", message, "--evidence", EVIDENCE[0]]);
-const closeMission = (ref: string) => kata(missionCloseArgs(ref));
+// How an earlier version closed the issue that recorded a subagent run.
+const closeMission = (ref: string) => kata(["close", ref, "--done", "--message", `${ref} records the run of a subagent that had no Kata issue of its own; its report is in the comments.`, "--evidence", "external:subagent-run"]);
 const closeWontfix = (ref: string) => kata(["close", ref, "--wontfix", "--message", `${message} The task was intentionally retired without asserting completion.`]);
 const labels = async (ref: string) => (await show(ref)).labels.map((l: any) => l.label);
 const throttled = () => new KataError("sibling-close throttle", { exit: 1, code: "sibling_throttle" });
@@ -289,7 +290,7 @@ test("the timer is armed 100 ms after the earliest pending close is due", async 
   expect(s.delays).toEqual([LIMITS.retryMs + 100]);
 });
 
-test("an automatic parent whose children are only recorded subagent runs and retired tasks closes as done", async () => {
+test("an automatic parent whose children are only earlier subagent-run issues and retired tasks closes as wontfix, with no evidence or done claim", async () => {
   const parent = await create("Plan", { auto: true });
   await closeMission(await create("Subagent scout run", { parent, mission: true }));
   await closeMission(await create("Subagent reviewer run", { parent, mission: true }));
@@ -299,10 +300,10 @@ test("an automatic parent whose children are only recorded subagent runs and ret
   await s.settlement.drain(NO_JOB);
   const closed = await show(parent);
   expect(closed.issue.status).toBe("closed");
-  expect(closed.issue.closed_reason).toBe("done");
+  expect(closed.issue.closed_reason).toBe("wontfix");
   const [close] = await closesOf(parent);
-  expect(close.payload.evidence.map((e: any) => `${e.type}:${e.account}`)).toEqual([MISSION_EVIDENCE]);
-  expect(close.payload.message).toContain("lead's to verify");
+  expect(close.payload.evidence ?? []).toEqual([]);
+  expect(close.payload.message).toContain("held no proven work");
   expect(await labels(parent)).not.toContain("needs-review");
   expect(s.settlement.owes()).toBe(false);
 });
@@ -336,7 +337,7 @@ test("a parent of only audit-no-change children closes as an audit and keeps the
   expect(await labels(parent)).not.toContain("needs-review");
 });
 
-test("missions beside plan tasks leave the parent's done close to the plan tasks' evidence", async () => {
+test("earlier subagent-run issues beside plan tasks leave the parent's done close to the plan tasks' evidence", async () => {
   const parent = await create("Plan", { auto: true });
   await closeMission(await create("Subagent scout run", { parent, mission: true }));
   await closeDone(await create("Only task", { parent }));
@@ -349,7 +350,7 @@ test("missions beside plan tasks leave the parent's done close to the plan tasks
   expect(await labels(parent)).not.toContain("needs-review");
 });
 
-test("a mission its settle never closed is closed by the audit once nothing else is open, and the parent closes after it", async () => {
+test("an earlier subagent-run issue its settle never closed is closed as wontfix by the audit once nothing else is open, and the parent closes after it", async () => {
   const parent = await create("Plan", { auto: true });
   const mission = await create("Subagent scout run", { parent, mission: true });
   const task = await create("Only task", { parent });
@@ -359,7 +360,7 @@ test("a mission its settle never closed is closed by the audit once nothing else
   expect((await show(mission)).issue.status).toBe("open");
   await closeDone(task);
   await s.settlement.drain(NO_JOB);
-  expect((await show(mission)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
+  expect((await show(mission)).issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
   expect((await show(parent)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
   expect(await labels(parent)).not.toContain("needs-review");
 });

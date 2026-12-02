@@ -243,22 +243,20 @@ async function endWithReport(child: any, text: string) {
   await child.event("session_shutdown", { reason: "quit" });
   leaveChild();
 }
-const missionsUnder = async (ref: string) => (await show(ref)).children.filter((c: any) => c.metadata?.["pi.mission"] === "true");
 const reportsOn = async (ref: string) => ((await show(ref)).comments ?? []).filter((c: any) => c.body.startsWith("Report from subagent")).map((c: any) => [c.teammate, c.body]);
 
-test("an untracked child that ends with a report leaves a closed mission under the lead's parent", async () => {
+test("an untracked child that ends with a report leaves it as a comment on the lead's parent, with no issue of its own", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
-  const ref = await parent.init(["Implement mission fixture"]);
+  const ref = await parent.init(["Implement report fixture"]);
   const child = await childOf();
   await child.event("before_agent_start", { prompt: "Survey the unrelated build system", systemPromptOptions: { sections: {} } });
   const record = delegateRecord(child);
   await endWithReport(child, "The build system is plain make.");
-  const [mission] = await missionsUnder(ref);
-  expect(mission).toMatchObject({ status: "closed", closed_reason: "done", metadata: { "pi.mission_subagent_id": child.sid } });
-  expect(await reportsOn(`pitest#${mission.short_id}`)).toEqual([[record.teammate, `Report from subagent ${record.name}:\n\nThe build system is plain make.`]]);
+  expect(await reportsOn(ref)).toEqual([[record.teammate, `Report from subagent ${record.name}:\n\nThe build system is plain make.`]]);
+  expect((await show(ref)).children.map((c: any) => c.title)).toEqual(["Implement report fixture"]);
 });
 
-test("a child naming two plan items gets its report on each, closes neither, and leaves no mission", async () => {
+test("a child naming two plan items gets its report on each, closes neither, and leaves no report on the parent", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   const ref = await parent.init(["Build the left widget", "Build the right widget"]);
   const child = await childOf();
@@ -270,7 +268,7 @@ test("a child naming two plan items gets its report on each, closes neither, and
   const tasks = (await show(ref)).children;
   expect(tasks.map((c: any) => c.status)).toEqual(["open", "open"]);
   for (const task of tasks) expect((await reportsOn(`pitest#${task.short_id}`)).map(([teammate, body]: string[]) => [teammate, body.endsWith("Both widgets are sketched; neither is tested.")])).toEqual([[record.teammate, true]]);
-  expect(await missionsUnder(ref)).toEqual([]);
+  expect(await reportsOn(ref)).toEqual([]);
 });
 
 test("a child refused a plan task another delegate holds records nothing", async () => {
@@ -281,19 +279,20 @@ test("a child refused a plan task another delegate holds records nothing", async
   const child = await childOf();
   await child.event("before_agent_start", { prompt: "Complete Held conflict task", systemPromptOptions: { sections: {} } });
   await endWithReport(child, "I could not take the held task.");
-  expect(await missionsUnder(ref)).toEqual([]);
+  expect(await reportsOn(ref)).toEqual([]);
   expect(await reportsOn(`pitest#${held.short_id}`)).toEqual([]);
 });
 
-test("a lead with no plan closes, when it ends, the parent its untracked child made for its mission", async () => {
+test("a lead with no plan gets an automatic parent for its untracked child's report, which holds it as a comment and closes as wontfix when the lead ends", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   const child = await childOf();
   await child.event("before_agent_start", { prompt: "Survey the unrelated build system", systemPromptOptions: { sections: {} } });
   await endWithReport(child, "The build system is plain make.");
   const [made] = await sessionParents("pi", parent.sid, true);
-  expect((await missionsUnder(made.qualified_id)).map((c: any) => c.status)).toEqual(["closed"]);
+  expect((await show(made.qualified_id)).children ?? []).toEqual([]);
+  expect((await reportsOn(made.qualified_id)).map(([, body]: string[]) => body.endsWith("The build system is plain make."))).toEqual([true]);
   await parent.event("session_shutdown", { reason: "quit" });
-  expect((await show(made.qualified_id)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
+  expect((await show(made.qualified_id)).issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
 });
 
 test("a child that worked but left its plan task open hands it back for review", async () => {
@@ -555,9 +554,9 @@ test("a child whose named ticket Kata could not read at its start is assigned th
   leaveChild();
 });
 
-test("a one-shot child whose start Kata could not check, and that names nothing, still leaves its report as a mission", async () => {
+test("a one-shot child whose start Kata could not check, and that names nothing, still leaves its report on the parent", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
-  const ref = await parent.init(["Lead outage mission work"]);
+  const ref = await parent.init(["Lead outage report work"]);
   // Kata goes away between the child's start reading its parent and the check reading it again.
   let down = false, reads = 0;
   const child = await childOf({ before: (a: string[]) => down && a[0] === "show" && a.includes(ref) && ++reads > 1 ? daemonUnavailable() : undefined });
@@ -566,10 +565,10 @@ test("a one-shot child whose start Kata could not check, and that names nothing,
   // The outage left it undecided, not untracked: its exit is what records it.
   down = false;
   await endWithReport(child, "The build system is plain make.");
-  expect((await missionsUnder(ref)).map((c: any) => c.status)).toEqual(["closed"]);
+  expect((await reportsOn(ref)).map(([, body]: string[]) => body.endsWith("The build system is plain make."))).toEqual([true]);
 });
 
-test("a child whose start Kata could not check, refused on its retry, posts its report on the items it named and leaves no mission", async () => {
+test("a child whose start Kata could not check, refused on its retry, posts its report on the items it named and leaves none on the parent", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   const ref = await parent.init(["Build the north widget", "Build the south widget"]);
   let down = false, reads = 0;
@@ -581,7 +580,7 @@ test("a child whose start Kata could not check, refused on its retry, posts its 
   const record = delegateRecord(child);
   await endWithReport(child, "Both widgets are sketched.");
   for (const task of (await show(ref)).children) expect((await reportsOn(`pitest#${task.short_id}`)).map(([teammate]: string[]) => teammate)).toEqual([record.teammate]);
-  expect(await missionsUnder(ref)).toEqual([]);
+  expect(await reportsOn(ref)).toEqual([]);
 });
 
 test("a pi child is refused an identity assignment, with the identity reason", async () => {

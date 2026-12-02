@@ -1,5 +1,5 @@
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
-import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, MISSION_EVIDENCE, missionCloseArgs, reviewLabelArgs, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
+import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, missionCloseArgs, REPORT_HEADING, reviewLabelArgs, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
 
@@ -8,7 +8,7 @@ const TIMER_MARGIN_MS = 100;
 
 // Settlement: the closes the plugin still owes a session. Throttled task closes,
 // ticket closes waiting on open children, and the automatic parent's close (with
-// any mission its delegate's settle left open) are retried by one drain, woken by
+// any earlier-version mission its delegate's settle left open) are retried by one drain, woken by
 // one timer, and saved in one snapshot.
 
 // A pending close that keeps failing for a reason other than the throttle is dropped after this many drains.
@@ -61,7 +61,8 @@ export interface Settlement {
 	// Arm the timer (the core's local plan retries on it too).
 	schedule(): void;
 	// `parents: false` leaves the automatic parents open (the host closes them when the session ends).
-	drain(job: Job, options?: { parents?: boolean }): Promise<void>;
+	// `ending`: the session is ending, so a parent that holds only untracked runs' reports may close too; mid-session it stays open for a plan to come.
+	drain(job: Job, options?: { parents?: boolean; ending?: boolean }): Promise<void>;
 	snapshot(): SettlementSnapshot;
 	// Whether closes are still owed: a pending close (a task's or a ticket's), or an automatic parent whose close the last
 	// audit still means to make, not one it left open on purpose (flagged needs-review, closed, or no longer this session's).
@@ -72,7 +73,7 @@ export interface Settlement {
 
 export const openChildren = (view: KataShow, ticket: string): string[] => (view.children ?? []).filter(c => c.status !== "closed").map(c => qualifiedRef(c, ticket));
 
-// The work an automatic parent's closed children show: those that prove a change (a wontfix, duplicate or superseded close proves none) and the missions that record a delegate's run.
+// The work an automatic parent's closed children show: those that prove a change (a wontfix, duplicate or superseded close proves none) and the missions an earlier version made to record a delegate's run.
 const RETIRED_REASONS: ReadonlySet<string> = new Set(["wontfix", "duplicate", "superseded"]);
 // Kata takes these kinds only under their own close reason, never under the parent's `--done`.
 const OWN_REASON_EVIDENCE: ReadonlySet<string> = new Set(["duplicate-of", "superseded-by", "no-change-audit"]);
@@ -203,7 +204,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		}
 	}
 
-	async function auditAutoParents(job: Job) {
+	async function auditAutoParents(job: Job, ending: boolean) {
 		parentDone.clear();
 		for (const binding of autoParents.values()) {
 			const { parent, workspace } = binding;
@@ -212,7 +213,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				if (deps.delegatesRunning()) return;
 				initial = await kata.show(job, parent, workspace);
 				if (initial.issue.status === "closed" || !isAutomaticParent(namespace, initial.issue, binding.sessionId, binding.auto)) { parentDone.add(parent); continue; }
-				// A mission whose delegate's settle never closed it (cut off at shutdown, killed, its close throttled) would hold the
+				// A mission an earlier version left open (its delegate's settle was cut off at shutdown, killed, throttled) would hold the
 				// parent open for good: the audit closes it once nothing else is open. No revision guard: the close decides nothing, and
 				// one that lands after the delegate's own close (a pi child settling in its own process) changes nothing.
 				const open = (initial.children ?? []).filter(c => c.status !== "closed");
@@ -221,10 +222,12 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 					initial = await kata.show(job, parent, workspace);
 				}
 				const children = initial.children ?? [];
-				if (!children.length || children.some(c => c.status !== "closed")) { parentDone.add(parent); continue; }
+				// A parent with no child that only holds untracked runs' reports (made for them, or left childless) held no proven work.
+				const reportsOnly = ending && !children.length && (initial.comments ?? []).some(c => (c.body ?? "").startsWith(REPORT_HEADING));
+				if ((!children.length && !reportsOnly) || children.some(c => c.status !== "closed")) { parentDone.add(parent); continue; }
 				if (flagged.get(parent) === verdictKey(initial)) { parentDone.add(parent); continue; }
 				decision = await owned(job, parent, workspace, { revision: initial.issue.revision });
-				// Retired tasks and missions add no evidence: a mission records a delegate's run, not proof of work.
+				// Retired tasks and earlier missions add no evidence: a mission recorded a delegate's run, not proof of work.
 				const { proven, missionCount } = workOf(namespace, children);
 				const closedTimes = proven.map(c => Date.parse(c.closed_at ?? ""));
 				if (closedTimes.some((time: number) => !Number.isFinite(time))) throw new Error("Kata child close time unavailable");
@@ -263,12 +266,15 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 					}
 				}
 				if (changed) continue; // Someone else changed the parent since the audit read it.
-				// A plan of only missions (and retired tasks) had no work of its own to prove.
+				// A plan of only earlier missions (and retired tasks) held no proven work: wontfix claims none was done.
 				const runsPhrase = `${missionCount} recorded subagent run${missionCount === 1 ? "" : "s"}`;
 				let verdict: string[], basis: string;
-				if (!proven.length && missionCount) {
-					verdict = ["--done", "--evidence", MISSION_EVIDENCE];
-					basis = `The plan had no work of its own beyond ${runsPhrase}; any change a run made is the lead's to verify.`;
+				if (reportsOnly) {
+					verdict = ["--wontfix"];
+					basis = "It held no proven work, only the reports of untracked subagent runs, so it is closed as wontfix, not as done.";
+				} else if (!proven.length && missionCount) {
+					verdict = ["--wontfix"];
+					basis = `It held no proven work, only ${runsPhrase} and retired tasks, so it is closed as wontfix, not as done.`;
 				} else if (proven.length && proven.every(c => c.closed_reason === "audit-no-change")) {
 					verdict = ["--audit-no-change", "--evidence", evidenceValue("no-change-audit", "every child issue was closed as an audit that found nothing to change"), ...proofArgs(evidence)];
 					basis = "Every child was an audit that found nothing to change; their reviewed paths are carried over.";
@@ -284,7 +290,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				if (final.issue.status === "closed") { parentDone.add(parent); continue; }
 				if (deps.delegatesRunning()) continue;
 				if (final.issue.revision !== revision || finalChildren.length !== children.length || finalChildren.some(c => c.status !== "closed" || !children.some(old => old.uid === c.uid && old.revision === c.revision))) continue;
-				await close(job, ["close", parent, "--if-match", String(final.issue.revision), "--idempotency-key", `${namespace}-parent-close:${parent}:${final.issue.revision}`, "--message", `${namespace.toUpperCase()} session ${binding.sessionId}: all ${finalChildren.length} child issues are closed in Kata and delegated work has settled. ${basis}`, ...verdict], workspace);
+				await close(job, ["close", parent, "--if-match", String(final.issue.revision), "--idempotency-key", `${namespace}-parent-close:${parent}:${final.issue.revision}`, "--message", `${namespace.toUpperCase()} session ${binding.sessionId}: ${finalChildren.length ? `, ...verdict], workspace);
 				parentDone.add(parent);
 			} catch (error) {
 				debug(error);
@@ -331,11 +337,11 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		},
 		schedule,
 		// Never throws. A running delegate pauses only the automatic-parent audit.
-		async drain(job, { parents = true } = {}) {
+		async drain(job, { parents = true, ending = false } = {}) {
 			try {
 				await drainTasks(job);
 				await drainTickets(job);
-				if (parents) await auditAutoParents(job);
+				if (parents) await auditAutoParents(job, ending);
 			} catch (error) { debug(error); }
 			if (retries.size) schedule();
 		},

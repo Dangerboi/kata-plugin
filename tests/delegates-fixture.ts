@@ -94,7 +94,6 @@ export function delegatesFixture() {
     for (const key of ["teammate", "work.attention", "todo.status"]) expect(view.issue.metadata[key]).toEqual(before.issue.metadata[key]);
   };
 
-  const missionsOf = async (parent: string) => (await show(parent)).children.filter((c: any) => c.metadata?.["omp.mission"] === "true");
   const latestSnapshot = (entries: any[]) => entries.filter(e => e.customType === snapshotEntry("omp")).at(-1)?.data;
   const savedDelegates = (entries: any[]) => latestSnapshot(entries)?.delegates;
   const requestsFor = async (ref: string) => (await kata(["inbox", "--for", `lead-actor/${LEAD}`, "--json"])).requests.filter((r: any) => r.ref.endsWith(ref.split("#").pop()!)).length;
@@ -109,6 +108,6 @@ export function delegatesFixture() {
   return {
     binary, cwd, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf, labels, fault, lead, LEAD,
     taskOf, PROJECT, qref, refOf, ticketRef, resume, closeByDelegate, heldByAnotherDelegate, expectRolledBack,
-    missionsOf, latestSnapshot, savedDelegates, requestsFor, withSnapshot, reportsOf,
+    latestSnapshot, savedDelegates, requestsFor, withSnapshot, reportsOf,
   };
 }

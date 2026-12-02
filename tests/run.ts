@@ -102,7 +102,7 @@ async function runOne(command: string[]): Promise<number> {
 
 // Every file that takes over about 15 s, slowest first (measured with 12 workers), so the pool's last jobs are short;
 // the rest follow alphabetically. A slow file left out lands at the end and stretches the run by its own length.
-const SLOW_FIRST = ["reliability", "v2-guard-mirror", "opencode-delegates", "delegates-missions", "v2-sessions", "v2-delegate-binding", "delegates-resume",
+const SLOW_FIRST = ["reliability", "v2-guard-mirror", "opencode-delegates", "delegates-untracked", "v2-sessions", "v2-delegate-binding", "delegates-resume",
   "pi-children", "delegates-claims", "opencode", "delegates-settle", "claude-todo", "v2-turn-end", "claude-delegates", "v2-tickets", "omp-attention",
   "delegates-assignment", "v2-forks-projects", "pi-host", "pi-sessions", "v2-mirror-sessions", "claude-ui", "pi-live-inbox", "opencode-shell"].map(name => `./tests/${name}.test.ts`);
 const slowFirst = (files: string[]) => [...SLOW_FIRST.filter(file => files.includes(file)), ...files.filter(file => !SLOW_FIRST.includes(file))];

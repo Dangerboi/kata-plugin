@@ -35,7 +35,7 @@ The plugin makes no network requests of its own. Everything it records goes to K
 - **What Kata receives.**
   - Plan item text and delegate assignments.
   - The lead session's id, as metadata on the plan's issues and delegated issues and in the automatic parent's body, and the workspace's absolute path, as metadata on the automatic parent.
-  - A delegate's final report: as a comment on its issue when it left none itself or ran as a follow-up, or, for an untracked delegate, in a closed mission issue together with the delegate's task prompt and the lead session's id.
+  - A delegate's final report: as a comment on its issue when it left none itself or ran as a follow-up, or, for an untracked delegate, as a comment on the plan parent.
   - On every close, the agent name `claude` and the lead session's id. Whether Kata records the session follows Kata's own `[close.transcript]` config; the plugin sets `KATA_CLOSE_TRANSCRIPT_ENABLED` only when Claude Code's environment does, and then it overrides the config. The id is still passed, and still stored in the metadata above.
 - **Tool list.** It removes the task tools listed above and adds `todo`. The plugin answers `todo` calls itself, so they need no permission prompt.
 - **Bash commands.** A `kata close` in a `Bash` call is rewritten to set `KATA_TRANSCRIPT_AGENT='claude'`, `KATA_TRANSCRIPT_SESSION_ID='<session id>'` and, only when Claude Code's environment sets it, `KATA_CLOSE_TRANSCRIPT_ENABLED` (an empty value included) for that command. A delegate's `kata` commands get `--teammate`, `--workspace` and `--project` for its assignment, and a delegate's `--as` is refused. Other commands are left alone.

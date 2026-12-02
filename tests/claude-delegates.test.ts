@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { savedSnapshot } from "../core/kata-core";
-import { MISSION_EVIDENCE } from "../core/model";
 import { claudeKata, entering, pausedClock, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE } from "./kata-fixture";
 import { quote } from "../core/shell-lex";
@@ -26,12 +25,10 @@ async function started(extra: Parameters<typeof host>[0] = {}) {
 }
 const tagged = (prompt: string) => /<kata_binding>\n([\s\S]*?)\n<\/kata_binding>/.exec(prompt)?.[1] ?? "";
 const meta = async (h: ClaudeHost, title: string) => (await issueOf(h, title)).metadata;
-const missions = async () => (await kata(["list", "--status", "all", "--json"])).issues.filter((issue: any) => issue.metadata?.["claude.mission_subagent_id"]);
-// The missions with a comment containing `text`, as `kata show` gives them.
-async function missionsWith(text: string) {
-	const found = [];
-	for (const mission of await missions()) if ((await commentsOf(mission.short_id)).join("\n").includes(text)) found.push((await show(mission.short_id)).issue);
-	return found;
+// The subagent reports on the plan parent of `session` (the host's current one by default).
+async function planReports(h: ClaudeHost, session = h.state.session): Promise<string[]> {
+	const [parent] = await sessionParents("claude", session, true);
+	return ((await show(parent.qualified_id)).comments ?? []).map((c: any) => c.body as string).filter((body: string) => body.startsWith("Report from subagent"));
 }
 const lastCommentOf = async (ref: string) => ((await show(ref)).comments as any[]).at(-1);
 
@@ -80,18 +77,18 @@ test("a spawn that closes its own issue keeps its close, and its answer adds no 
 	expect((await commentsOf(ref)).join("\n")).not.toContain("Report from subagent");
 });
 
-test("a spawn that names nothing is untracked: it is told so, and its run and answer become a closed mission", async () => {
+test("a spawn that names nothing is untracked: it is told so, and its answer becomes a comment on the plan parent with no new issue", async () => {
 	const h = await started();
+	const before = (await itemsOf(h)).length;
 	const spawned = await h.spawn({ prompt: "Survey the build scripts and list the slow ones.", description: "Survey" }, "agent-survey");
 	expect(tagged(spawned.prompt)).toContain("you have no Kata issue");
 	await h.agentTurn("agent-survey", "Slow ones: build-all.sh and lint.sh (found by the survey).");
-	const found = await missionsWith("found by the survey");
-	expect(found).toHaveLength(1);
-	expect(found[0].status).toBe("closed");
+	expect(await planReports(h)).toEqual([expect.stringContaining("found by the survey")]);
+	expect(await itemsOf(h)).toHaveLength(before);
 	expect((await meta(h, "Implement parser module"))["claude.subagent_id"]).toBeUndefined();
 });
 
-test("an untracked subagent's mission closes as done with the same message and evidence whether it wrote a file or only read", async () => {
+test("an untracked subagent's report claims no completion: no issue is made or closed, whether it wrote a file or only read", async () => {
 	const h = await started();
 	await h.spawn({ prompt: "Fix the slow lint script.", description: "Fixer" }, "agent-fixer");
 	await h.spawn({ prompt: "Survey the docs folder and list its pages.", description: "Reader" }, "agent-reader");
@@ -99,16 +96,13 @@ test("an untracked subagent's mission closes as done with the same message and e
 	await h.agentCall("agent-reader", "Read", { file_path: "README.md" });
 	await h.agentTurn("agent-fixer", "Rewrote lint.sh (the fixer's report).");
 	await h.agentTurn("agent-reader", "Pages: a and b (the reader's report).");
-	const [fixer] = await missionsWith("the fixer's report"), [reader] = await missionsWith("the reader's report");
-	const closes = [];
-	for (const mission of [fixer, reader]) {
-		expect(mission).toMatchObject({ status: "closed", closed_reason: "done" });
-		const [close] = await closesOf(mission.qualified_id ?? mission.short_id);
-		expect(close.payload.evidence.map((e: any) => `${e.type}:${e.account}`)).toEqual([MISSION_EVIDENCE]);
-		expect(close.payload.message).toContain("lead's to verify");
-		closes.push(close.payload.message.replace(/^\S+/, ""));
-	}
-	expect(closes[0]).toBe(closes[1]);
+	const reports = (await planReports(h)).join("\n");
+	expect(reports).toContain("the fixer's report");
+	expect(reports).toContain("the reader's report");
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	expect((await show(parent.qualified_id)).issue.status).toBe("open");
+	expect((await itemsOf(h)).map(item => item.status)).toEqual(["open", "open"]);
+	expect(await closesOf(parent.qualified_id)).toEqual([]);
 });
 
 test("Workflow agents of one run each bind to their own item and report on it", async () => {
@@ -203,13 +197,12 @@ test("a delegate that acts after its issue was handed back is taken up again, an
 	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
 });
 
-test("a fork no tool call starts runs as it is: no assignment, no mission, no comment on the plan", async () => {
+test("a fork no tool call starts runs as it is: no assignment, no report, no comment on the plan", async () => {
 	const h = await started();
-	const before = (await missions()).map((mission: any) => mission.short_id);
 	const fork = await h.spawn({ prompt: "side question", tool_use_id: "", fork: true }, "agent-fork");
 	expect(fork.prompt).toBe("side question");
 	await h.agentTurn("agent-fork", "answer of the fork");
-	expect((await missions()).map((mission: any) => mission.short_id)).toEqual(before);
+	expect(await planReports(h)).toEqual([]);
 	for (const item of await itemsOf(h)) expect((await commentsOf(item.short_id)).join("\n")).not.toContain("answer of the fork");
 });
 
@@ -480,7 +473,6 @@ test("a delegate is recorded for the session its spawn began in when the session
 	const gate = holdNext();
 	const h = host({ before: gate.before });
 	await h.start();
-	const a = h.state.session;
 	await h.todo({ op: "init", items: ["Implement parser module"] });
 	gate.arm();
 	const spawning = h.spawn({ prompt: "Survey the build scripts and list the slow ones.", description: "Survey" }, "agent-switching");
@@ -493,9 +485,9 @@ test("a delegate is recorded for the session its spawn began in when the session
 	await viewing;
 	await h.agentCall("agent-switching", "Read");
 	await h.agentTurn("agent-switching", "Slow ones: build-all.sh (found by the switching survey).");
-	await eventually(async () => (await missionsWith("found by the switching survey")).length, 1);
-	const [mission] = await missionsWith("found by the switching survey");
-	expect(mission.body).toContain(`session ${a}`);
+	// The report goes on the parent of the session that is live when the delegate exits.
+	await eventually(async () => (await planReports(h)).length, 1);
+	expect((await planReports(h))[0]).toContain("found by the switching survey");
 }, 30_000);
 
 test("a delegate's spawn prompt carries its binding and no contract, even with the contract option on", async () => {

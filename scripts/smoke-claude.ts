@@ -76,7 +76,7 @@ const prompt = [
 function checks(issues: Issue[], exit: { code: number | null; output: string }): Check[] {
 	const parents = issues.filter(i => i.metadata[CLAUDE.auto] === true);
 	const parent = parents[0];
-	const tasks = issues.filter(i => i !== parent && !i.metadata[CLAUDE.mission]);
+	const tasks = issues.filter(i => i !== parent);
 	const write = tasks.find(i => i.title.includes(WRITE)),
 		verify = tasks.find(i => i.title.includes(VERIFY)),
 		shell = tasks.find(i => i.title.includes(SHELL));

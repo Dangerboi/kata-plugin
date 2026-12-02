@@ -10,7 +10,7 @@ const exec = promisify(execFile);
 const { binary, cwd, env, scratch, outside, kata, show, issue, host, down, message, ran, closeSessions, total, commentsOf, sessionParents, closesOf } = v2Fixture();
 const boundTo = async (ref: string, title: string) => (await show(ref)).children.find((c: any) => c.title === title)?.metadata?.["omp.subagent_id"];
 const issueBoundTo = async (ref: string) => (await show(ref)).issue.metadata?.["omp.subagent_id"];
-const missionOf = async (ref: string) => (await show(ref)).children.find((c: any) => c.metadata?.["omp.mission"] === "true");
+const reportsOn = async (ref: string) => ((await show(ref)).comments ?? []).map((c: any) => c.body as string).filter((body: string) => body.startsWith("Report from subagent"));
 const needsReview = async (ref: string) => (await show(ref)).labels.some((l: any) => l.label === "needs-review");
 
 test("batch delegates bind named plan tasks by spawn index without duplicates", async () => {
@@ -218,7 +218,7 @@ test("an unrelated delegation never takes the lead's active task and creates not
   await eventually(async () => (await show(ref)).issue.status, "closed");
 });
 
-test("an untracked scout's run is recorded as a closed mission with its agent and its last report", async () => {
+test("an untracked scout's run is recorded as a report comment on the plan parent, with no issue of its own", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement gadget"]);
   await app.event("tool_call", { toolName: "task", toolCallId: "survey", input: { tasks: [{ name: "Survey", agent: "scout", task: "Survey the repository layout and report the top-level directories." }] } });
@@ -227,32 +227,9 @@ test("an untracked scout's run is recorded as a closed mission with its agent an
   await app.call({ op: "view" });
   app.emit("task:subagent:event", { id: "Survey", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Top level: core, docs, plugins." }] } } });
   app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "completed", sessionFile });
-  await eventually(async () => (await missionOf(ref))?.status, "closed");
-  const mission = (await show(ref)).children.find((c: any) => c.metadata["omp.mission"] === "true");
-  expect(mission).toMatchObject({ status: "closed", closed_reason: "done", metadata: { "omp.mission_subagent_id": "Survey", "omp.mission_agent": "scout" } });
-  expect(mission.title).toBe("Subagent Survey: Survey the repository layout and report the top-level directories.");
-  expect(await commentsOf(`v2test#${mission.short_id}`)).toEqual(["Report from subagent Survey:\n\nTop level: core, docs, plugins."]);
-});
-
-test("a mission is titled through missionTitle: the heading skipped, omp's allocated id filtered, the description as fallback", async () => {
-  const app = host(); await app.event("session_start");
-  const ref = await app.init(["Implement gadget"]);
-  const tasks: { name: string; task: string; description?: string; id?: string }[] = [
-    { name: "Head", task: "# Target\nSurvey the core modules." },
-    { name: "R9Fix", task: "## Items", id: "R9Fix-2" },
-    { name: "Described", task: "## Items", description: "Audit the mirror" },
-  ];
-  await app.event("tool_call", { toolName: "task", toolCallId: "batch", input: { tasks: tasks.map(t => ({ name: t.name, task: t.task, agent: "scout" })) } });
-  for (const [index, t] of tasks.entries()) {
-    const id = t.id ?? t.name, sessionFile = `${scratch}/${id}.jsonl`;
-    app.emit("task:subagent:lifecycle", { id, agent: "scout", status: "started", sessionFile, parentToolCallId: "batch", index, ...(t.description ? { description: t.description } : {}) });
-    await app.call({ op: "view" });
-    app.emit("task:subagent:event", { id, event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "done" }] } } });
-    app.emit("task:subagent:lifecycle", { id, agent: "scout", status: "completed", sessionFile });
-  }
-  const titles = async () => (await show(ref)).children.filter((c: any) => c.metadata?.["omp.mission"] === "true" && c.status === "closed").map((c: any) => c.title).sort();
-  await eventually(async () => (await titles()).length, tasks.length);
-  expect(await titles()).toEqual(["Subagent Described: Audit the mirror", "Subagent Head: Survey the core modules.", "Subagent R9Fix-2"]);
+  await eventually(async () => (await reportsOn(ref)).length, 1);
+  expect(await reportsOn(ref)).toEqual(["Report from subagent Survey:\n\nTop level: core, docs, plugins."]);
+  expect((await show(ref)).children.map((c: any) => c.title)).toEqual(["Implement gadget"]);
 });
 
 test("a cancelled subagent lifecycle ends its delegate as aborted, like a cancelled job", async () => {
@@ -553,7 +530,7 @@ test("a background task call keeps its assignment for a late start until its job
 // id and session file.
 const assistantText = (id: string, text: string) => ({ id, event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } } });
 
-test("a later turn of a delegate that closed its plan task reports on that task and makes no mission", async () => {
+test("a later turn of a delegate that closed its plan task reports on that task and not on the plan parent", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement widget", "Write widget tests"]);
   await app.event("tool_call", { toolName: "task", toolCallId: "wake-bound", input: { name: "WriteTests", task: 'Complete "Write widget tests"' } });
@@ -571,11 +548,11 @@ test("a later turn of a delegate that closed its plan task reports on that task 
   app.emit("task:subagent:lifecycle", { ...lifecycle, status: "completed" });
   await eventually(async () => (await commentsOf(taskRef)).includes("Report from subagent wake-bound (after a follow-up):\n\nThe tests also cover empty input."), true);
   const children = (await show(ref)).children;
-  expect(children.filter((c: any) => c.metadata?.["omp.mission"] === "true")).toEqual([]);
+  expect(await reportsOn(ref)).toEqual([]);
   expect(children.find((c: any) => c.short_id === task.short_id).status).toBe("closed");
 });
 
-test("a later turn of an untracked delegate adds its report to the mission its first run made", async () => {
+test("a later turn of an untracked delegate adds its report to the plan parent its first run used", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement gadget"]);
   await app.event("tool_call", { toolName: "task", toolCallId: "wake-scout", input: { tasks: [{ name: "Scout", agent: "scout", task: "Survey the repository layout and report the top-level directories." }] } });
@@ -584,11 +561,10 @@ test("a later turn of an untracked delegate adds its report to the mission its f
     app.emit("task:subagent:lifecycle", { ...lifecycle, status: "started" });
     app.emit("task:subagent:event", assistantText("Scout", text));
     app.emit("task:subagent:lifecycle", { ...lifecycle, status: "completed" });
-    await eventually(async () => { const m = await missionOf(ref); return m ? (await commentsOf(`v2test#${m.short_id}`)).length : 0; }, round + 1);
+    await eventually(async () => (await reportsOn(ref)).length, round + 1);
   }
-  const missions = (await show(ref)).children.filter((c: any) => c.metadata["omp.mission"] === "true");
-  expect(missions.map((c: any) => c.status)).toEqual(["closed"]);
-  expect(await commentsOf(`v2test#${missions[0].short_id}`)).toEqual(["Report from subagent Scout:\n\nTop level: core, docs, plugins.", "Report from subagent Scout (after a follow-up):\n\nAlso scripts and tests."]);
+  expect(await reportsOn(ref)).toEqual(["Report from subagent Scout:\n\nTop level: core, docs, plugins.", "Report from subagent Scout (after a follow-up):\n\nAlso scripts and tests."]);
+  expect((await show(ref)).children.map((c: any) => c.title)).toEqual(["Implement gadget"]);
 });
 
 test("a background task call keeps the ticket its spawn named reserved after its result, and its late start binds it", async () => {

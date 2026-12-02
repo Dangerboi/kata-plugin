@@ -17,11 +17,7 @@ The issue a delegate works and the teammate it works it as.
 _Avoid_: binding, worker binding (`Binding` is the stored plan parent and workspace pair, not the assignment)
 
 **Untracked delegate**:
-A delegate with no assignment, because its task named no plan task it could take and no ticket, or (a pi child) the plugin refused its assignment; the lead tracks its work. When it exits with a report, the plugin records its run as a mission; a refused pi child gets no mission, and its report goes on the tickets or plan items it named only when it named several.
-
-**Mission**:
-The issue the plugin makes under the plan parent to record an untracked delegate's run: its task as the body, its report as a comment, closed as done with a message that it records a run and that any change is the lead's to verify.
-_Avoid_: subagent issue, run record
+A delegate with no assignment, because its task named no plan task it could take and no ticket, or (a pi child) the plugin refused its assignment; the lead tracks its work. When it exits with a report, the plugin posts the report as a comment on the plan parent, with no issue and no close of its own; a refused pi child's report is not posted there, and goes on the tickets or plan items it named only when it named several.
 
 **Hand back**:
 Returning an exited delegate's still-open issue to the lead, marked for review (the `needs-review` label, a `needs-human` flag and a `kata notify`), unless the lead's task text said "leave the Kata issue open" or "leave the Kata issues open" and the delegate exited normally: then only its comment stays.
@@ -47,7 +43,7 @@ A lead session making itself the holder of a plan task another session holds, on
 _Avoid_: steal, reclaim
 
 **Report**:
-A delegate's final word on its work: the text of its last assistant message that has any, or what it yielded. The plugin posts it on the delegate's issue when the delegate left no comment of its own, on its mission when it was untracked, or on the targets a refused pi child named.
+A delegate's final word on its work: the text of its last assistant message that has any, or what it yielded. The plugin posts it on the delegate's issue when the delegate left no comment of its own, on the plan parent when it was untracked, or on the targets a refused pi child named.
 _Avoid_: summary, result
 
 ## Plans
@@ -61,7 +57,7 @@ The issue a plan's plan tasks are children of.
 _Avoid_: session parent, binding
 
 **Automatic parent**:
-A plan parent the plugin created for one session; it closes itself once its children are closed with evidence, or as done with the evidence `external:subagent-run` when every child that is not wontfix is a mission (at least one). A closed automatic parent stays closed when its session starts again: the next plan task or mission starts a new one.
+A plan parent the plugin created for one session; it closes itself once its children are closed with evidence, or as wontfix when no child brought evidence and an earlier version's subagent-run issue is among them (at least one), or with no child at all when it holds an untracked delegate's report comment. A closed automatic parent stays closed when its session starts again: the next plan task or untracked delegate's report starts a new one.
 _Avoid_: auto parent, session issue
 
 **Explicit parent**:
@@ -87,7 +83,7 @@ A close Kata refused for now (throttled, or waiting on open children) that the p
 _Avoid_: deferred close, retry
 
 **Settlement**:
-The closes the plugin still owes for a session: its pending closes and its automatic parent's close, with any mission a delegate's settle could not close.
+The closes the plugin still owes for a session: its pending closes and its automatic parent's close, with any subagent-run issue of an earlier version a delegate's settle could not close.
 _Avoid_: reconcile, close queue
 
 **Ended session**:
