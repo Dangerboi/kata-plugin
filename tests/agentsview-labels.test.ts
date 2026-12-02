@@ -258,3 +258,18 @@ test("the lead is not labelled with a plan task it closes in its shell, by the q
   await settle(200);
   expect(labelsNow()).toEqual([`omp:${a.id} kata=${parent}`]);
 });
+
+test("a label killed at the time limit or failed is asked again; one that succeeded, and a session past 64 labels, are not", async () => {
+  const outcomes: ({ code: number; killed?: boolean } | "throw")[] = [{ code: 0, killed: true }, { code: 1 }, "throw", { code: 0 }];
+  let runs = 0;
+  const labels = createLabels({
+    run: async () => { runs++; const o = outcomes.shift() ?? { code: 0 }; if (o === "throw") throw new Error("boom"); return { stdout: "", ...o }; },
+    enabled: () => true, debug: () => {}, cwd: () => "/neutral",
+  });
+  for (let i = 1; i <= 4; i++) { labels.request("omp:x", "proj#abcd"); await settle(20); }
+  expect(runs).toBe(4);
+  labels.request("omp:x", "proj#abcd"); await settle(20);
+  expect(runs).toBe(4);
+  for (let i = 0; i < 70; i++) { labels.request("omp:x", `proj#n${i}`); await settle(1); }
+  expect(runs).toBe(67);
+});
