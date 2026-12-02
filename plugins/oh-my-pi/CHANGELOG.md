@@ -16,6 +16,11 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
+- The lead's next `todo` result names each delegate that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`. The handle is the delegate's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
+  - A delegate that failed or was aborted reads `<name> failed <issue>` or `<name> was aborted on <issue>`; a qualified ref gives `<project>#<issue>:<suffix>`.
+  - An untracked delegate's line names the plan parent its report went on.
+  - Each distinct handle is told once, also after a resume; a follow-up's new report is told again. A `view` or `/todo` result neither carries nor uses up the line, and a lead that never calls `todo` again sees nothing else.
+  - Settling reads the issue once more after posting a report; when that read fails there is no line.
 - A delegate's issue carries `omp.delegate_session_id`, the id AgentsView lists the delegate's own session under (`omp:` and the id in its session file's header), written as soon as the header is readable and at the latest when the delegate settles. `omp.session_id` stays the lead's. `kata list --meta omp.delegate_session_id=<id>` finds the issue the delegate worked.
   - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
 

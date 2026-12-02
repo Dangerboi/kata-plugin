@@ -21,6 +21,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Delegates
 
+- The lead's next `todo` result names each subagent or teammate turn that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`. The handle is the agent's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
+  - An agent that failed or was aborted reads `<name> failed <issue>` or `<name> was aborted on <issue>`; a qualified ref gives `<project>#<issue>:<suffix>`.
+  - An untracked agent's line names the plan parent its report went on.
+  - Each distinct handle is told once, also after a resume; a teammate's later turn with a new report is told again. A lead that never calls `todo` again sees nothing else.
+  - Settling reads the issue once more after posting a report; when that read fails there is no line.
 - A subagent's issue carries `claude.delegate_session_id`, the id AgentsView lists the subagent's own session under (`agent-` and the engine's agent id), written once the spawn returns. `claude.session_id` stays the lead's. `kata list --meta claude.delegate_session_id=<id>` finds the issue the subagent worked. A teammate's issue gets none.
   - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
 

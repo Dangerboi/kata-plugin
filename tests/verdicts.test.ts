@@ -10,7 +10,7 @@ function replyEvent(id: number, target: number, o: { kind?: string; teammate?: s
 	return { event_id: id, type: "issue.commented", project_name: "proj", issue_short_id: "vrfy", related_issue_short_id: o.issue ?? `t${String(target).padStart(3, "0")}x`, actor: o.actor ?? "lead",
 		payload: { reply_to_uid: uid(target), reply_kind: o.kind ?? "refute", comment_uid: uid(id), teammate: o.teammate ?? "verifier", body: o.body ?? "no" } };
 }
-function harness(o: { events?: any[]; authors?: Record<string, string>; delegates?: [string, string][]; head?: number; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number } = {}) {
+function harness(o: { events?: any[]; authors?: Record<string, string>; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number } = {}) {
 	const delivered: { verdict: Verdict; live: boolean }[] = [], shows: string[] = [], reads: number[] = [], debugged: unknown[] = [];
 	let cursor: number | undefined, clock = 0;
 	const events = o.events ?? [];
@@ -29,7 +29,7 @@ function harness(o: { events?: any[]; authors?: Record<string, string>; delegate
 			const teammate = o.authors?.[ref.slice(0, 4)];
 			return JSON.stringify({ comments: teammate ? [{ uid: uid(Number(ref.slice(1, 4))), author: "lead", teammate }] : [] });
 		},
-		actor: async () => "lead", delegates: () => new Map(o.delegates ?? [["builder", "Builder"]]), leadTeammate: () => LEAD,
+		actor: async () => "lead", finding: found => o.findings?.[found], delegates: () => new Map(o.delegates ?? [["builder", "Builder"]]), leadTeammate: () => LEAD,
 		deliver: (verdict, live) => delivered.push({ verdict, live }), debug: e => debugged.push(e),
 	};
 	return { v: createVerdicts(deps), delivered, shows, reads, debugged, cursor: () => cursor, tick: (ms: number) => { clock += ms; } };
@@ -121,4 +121,11 @@ test("a cursor older than a purge goes on from the marker; the lost gap is noted
 	expect(String((t.debugged[0] as Error).message)).toContain("reset");
 	expect(t.delivered.map(d => d.verdict.id)).toEqual([30]);
 	expect(t.cursor()).toBe(30);
+});
+
+test("a reply to a saved finding needs no lookup, and costs none of the lookup cap", async () => {
+	const t = harness({ events: [replyEvent(5, 1), replyEvent(6, 2)], findings: { [uid(1)]: "builder" }, authors });
+	t.v.arm(); await t.v.poll({ force: true });
+	expect(t.delivered.map(d => d.verdict.id)).toEqual([5, 6]);
+	expect(t.shows).toHaveLength(1);
 });

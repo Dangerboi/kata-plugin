@@ -31,6 +31,8 @@ export type VerdictDeps = {
 	actor(): Promise<string>;
 	/** This lead's delegates: teammate → the name a message calls the delegate. Empty while it has none. */
 	delegates(): ReadonlyMap<string, string>;
+	/** The teammate of the lead's delegate whose saved finding is the comment `uid`, when one is: no `kata show` is needed to know whose comment it is. */
+	finding(uid: string): string | undefined;
 	leadTeammate(): string;
 	/** Takes a verdict read by `poll`; `live` says a stream line asked for the read. */
 	deliver(verdict: Verdict, live: boolean): void;
@@ -75,6 +77,8 @@ export function createVerdicts(deps: VerdictDeps) {
 	}
 
 	async function authorOf(reply: Reply): Promise<Author | undefined> {
+		const known = deps.finding(reply.targetUid);
+		if (known !== undefined) return { author: await deps.actor(), teammate: known };
 		if (authors.has(reply.targetUid)) return authors.get(reply.targetUid);
 		const shown = asRecord(JSON.parse(await deps.show(reply.targetShort)));
 		for (const comment of Array.isArray(shown?.comments) ? shown.comments : []) {
@@ -107,8 +111,9 @@ export function createVerdicts(deps: VerdictDeps) {
 				if (reply.actor === mine && !reply.body.startsWith(REPORT_HEADING)) {
 					let target: Author | undefined;
 					try {
-						if (!authors.has(reply.targetUid) && lookups >= LIMITS.verdictLookups) return;
-						if (!authors.has(reply.targetUid)) lookups++;
+						const asked = deps.finding(reply.targetUid) === undefined && !authors.has(reply.targetUid);
+						if (asked && lookups >= LIMITS.verdictLookups) return;
+						if (asked) lookups++;
 						target = await authorOf(reply);
 					} catch (error) {
 						deps.debug(error);
