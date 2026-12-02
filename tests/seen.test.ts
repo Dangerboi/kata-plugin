@@ -53,3 +53,15 @@ test("a task carried to a new key keeps its window, also over a start the new ke
   seen.carry("unknown", "other");
   expect(seen.line("other")).toContain("test:two");
 });
+
+test("a cherry-pick followed by an amend records only the surviving commit", () => {
+  const out = "[main aaaaaaa] picked\n Date: x\n[main bbbbbbb] picked, amended\n Date: x\n";
+  expect(passingRuns("git cherry-pick abc && git commit --amend --no-edit", out)).toEqual([{ kind: "commit", value: "bbbbbbb" }]);
+  expect(passingRuns("git commit -m a && git commit -m b", out)).toEqual([{ kind: "commit", value: "aaaaaaa" }, { kind: "commit", value: "bbbbbbb" }]);
+});
+
+test("commands that only build or list tests are not recorded as passing tests", () => {
+  for (const command of ["cargo test --no-run", "go test -c ./...", "jest --listTests", "pytest --collect-only"])
+    expect(passingRuns(command, "")).toEqual([]);
+  expect(passingRuns("pytest -c pytest.ini", "")).toEqual([{ kind: "test", value: "pytest -c pytest.ini" }]);
+});

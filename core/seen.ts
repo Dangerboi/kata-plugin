@@ -15,15 +15,22 @@ export const TEST_COMMANDS: readonly (readonly string[])[] = [
 ];
 // git's own line after a commit: `[main abc1234] subject`, `[main (root-commit) abc1234] subject`, `[detached HEAD abc1234] subject`.
 const COMMIT_LINE = /^\[[^\]\n]*? ([0-9a-f]{7,40})\] /gm;
+// Flags that make a test command build or list its tests without running them; `-c` only for `go test` (pytest's `-c` names a config file).
+const NO_RUN_FLAGS = new Set(["--no-run", "--listTests", "--list-tests", "--collect-only", "--collectonly", "--co", "--list"]);
+function runsNoTest(values: readonly string[]): boolean {
+	if (values.some(word => NO_RUN_FLAGS.has(word))) return true;
+	return values[0] === "go" && values[1] === "test" && values.includes("-c");
+}
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
 
-function isCommit(words: readonly string[]): boolean {
+// "commit" for a git commit, "amend" for one with `--amend` (it replaces the commit before it), else false.
+function isCommit(words: readonly string[]): "commit" | "amend" | false {
 	if (words[0] !== "git") return false;
 	for (let at = 1; at < words.length; at++) {
 		const word = words[at];
 		if (GIT_VALUE_OPTIONS.has(word)) { at++; continue; }
 		if (word.startsWith("-")) continue;
-		return word === "commit";
+		return word === "commit" ? (words.slice(at + 1).includes("--amend") ? "amend" : "commit") : false;
 	}
 	return false;
 }
@@ -31,17 +38,22 @@ function isCommit(words: readonly string[]): boolean {
 // The passing runs a successful command proves: each test command whose success its place in the command proves, and, when a commit does, the shas git printed.
 export function passingRuns(command: string, output: string): SeenRun[] {
 	const runs: SeenRun[] = [];
-	let commits = false;
+	let commits = false, amends = false;
 	for (const { words, context, proven } of provenSegments(command)) {
 		if (!proven) continue;
 		const own = words.slice(context.index);
 		const values = own.map(word => word.value);
-		if (isCommit(values)) { commits = true; continue; }
-		if (!TEST_COMMANDS.some(prefix => prefix.every((word, at) => values[at] === word))) continue;
+		const commit = isCommit(values);
+		if (commit) { commits = true; amends ||= commit === "amend"; continue; }
+		if (!TEST_COMMANDS.some(prefix => prefix.every((word, at) => values[at] === word)) || runsNoTest(values)) continue;
 		const text = command.slice(own[0].start, own[own.length - 1].end).replace(/\s+/g, " ");
 		if (text.length <= LIMITS.seenTextMax) runs.push({ kind: "test", value: text });
 	}
-	if (commits) for (const [, sha] of output.matchAll(COMMIT_LINE)) runs.push({ kind: "commit", value: sha });
+	if (commits) {
+		// An amend replaces the commit before it, so only git's last line names a commit that survives.
+		const shas = [...output.matchAll(COMMIT_LINE)].map(match => match[1]);
+		for (const sha of amends ? shas.slice(-1) : shas) runs.push({ kind: "commit", value: sha });
+	}
 	return runs;
 }
 

@@ -9,7 +9,7 @@ import { createKata, isKataCode, isUnusable, KataError, NO_JOB, type Job } from 
 import { debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
-import { mcpBlocks, mcpOutcome, mcpVerb, type McpOutcome } from "./mcp";
+import { mcpBlocks, mcpOutcome, mcpToolCommands, mcpVerb, type McpOutcome } from "./mcp";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
 import { assignmentText, attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, HANDLE_REPLY, itemTicket, LEAVE_OPEN, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
@@ -3099,7 +3099,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// `exitCode: null` is a shell call with no exit code yet (running, backgrounded); it is no failure, but it proved nothing either.
 	const failedResult = (event: { isError?: boolean; details?: { exitCode?: number | null } }) => !!event.isError || (typeof event.details?.exitCode === "number" && event.details.exitCode !== 0);
 	// A tool result as a host hands it over. A Kata MCP result carries its structure where the host puts it: `structuredContent`, `result`, `details` or JSON in `content`.
-	type ToolResult = { toolName: string; input?: unknown; content?: unknown; isError?: boolean; details?: { exitCode?: number | null }; structuredContent?: unknown; result?: unknown };
+	type ToolResult = { toolName: string; input?: unknown; content?: unknown; isError?: boolean; details?: { exitCode?: number | null; toolCommands?: unknown }; structuredContent?: unknown; result?: unknown };
 	// The lead's Kata calls a result reports through Kata's MCP tools (see `./mcp`): a tool of that name whose result has the shape of its verb, or omp's bash
 	// form of one. Never a delegate's, and never a failed result (the caller checks). The folder of an MCP call is the session's, and its refs are qualified by the result.
 	function mcpCalls(ctx: HostContext, event: ToolResult): { call: KataCall; outcome: McpOutcome }[] {
@@ -3111,7 +3111,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (outcome) found.push({ outcome, proven: true });
 		} else if (isShellTool(event.toolName) && typeof command === "string") {
 			const text = textOf(event.content), used = new Set<McpOutcome>();
-			for (const named of shell.mcpCommands(command)) {
+			// omp 19.4+ lists the builtin calls it ran: those are proven, and name their issue; older omp has the command text read for them.
+			const ran = mcpToolCommands(event.details);
+			for (const named of ran ? ran.map(call => ({ verb: call.verb, words: call.ref ? [call.ref] : [], proven: true })) : shell.mcpCommands(command)) {
 				// The builtin prints one block per successful call, so a call that failed names no block: its operands must fit the block it takes.
 				const outcome = mcpBlocks(named.verb, text).find(block => !used.has(block) && (!named.words.length || !block.issue || named.words.some(word => sameRef(word, block.issue!))));
 				if (outcome) { used.add(outcome); found.push({ outcome, proven: named.proven }); }

@@ -148,3 +148,26 @@ test("an MCP close tidies the issue once; a repeated close changes nothing and t
   await settle(400);
   expect(shows).toEqual([]);
 });
+
+// omp 19.4 bash results list each builtin call it ran (`details.toolCommands`), so the plugin reads the calls from there instead of the command text.
+const ran = (tool: string, args: object, exitCode = 0) => ({ tool, mode: "execute", exitCode, args });
+
+test("a bash result's tool-command record names an MCP claim the command text hides", async () => {
+  const app = await begin();
+  const ticket = await planned(app);
+  const result = await claimWithTtl(ticket);
+  await app.event("tool_result", { toolName: "bash", input: { command: `eval "mcp__kata_claim ${ticket} --ttl-seconds 120"` }, isError: false, details: { exitCode: 0, toolCommands: [ran("mcp__kata_claim", { ref: ticket, ttl_seconds: 120 })] }, content: [{ type: "text", text: fenced(result.structuredContent) }] });
+  await eventually(() => expiry(ticket), null);
+});
+
+test("a bash result's tool-command record outranks the command text: a failed or help-only call changes nothing", async () => {
+  const app = await begin();
+  const ticket = await planned(app);
+  const result = await claimWithTtl(ticket);
+  const content = [{ type: "text", text: fenced(result.structuredContent) }];
+  await app.event("tool_result", { toolName: "bash", input: { command: `mcp__kata_claim ${ticket}` }, isError: false, details: { exitCode: 0, toolCommands: [ran("mcp__kata_claim", { ref: ticket }, 1)] }, content });
+  await app.event("tool_result", { toolName: "bash", input: { command: `mcp__kata_claim ${ticket}` }, isError: false, details: { exitCode: 0, toolCommands: [{ tool: "mcp__kata_claim", mode: "help", exitCode: 0 }] }, content });
+  await app.event("tool_result", { toolName: "bash", input: { command: `mcp__kata_claim ${ticket}` }, isError: false, details: { exitCode: 0, toolCommands: [ran("mcp__other_search", { query: "x" })] }, content });
+  await settle(400);
+  expect(await expiry(ticket)).not.toBeNull();
+});

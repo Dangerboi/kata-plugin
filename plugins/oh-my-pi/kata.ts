@@ -377,9 +377,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 
 	// A delegate's direct Kata MCP create or comment carries its teammate (the bash form is rewritten with the rest of the command, in `delegateBash`).
+	// The tool's own input schema tells Kata's server from a look-alike; an omp without `getAllTools` gives none, and the name and input decide.
 	function delegateMcp(event: any, ctx: any, record: DelegateRecord | undefined) {
 		if (kindOf(ctx) !== "sub") return;
-		const input = mcpDelegateInput(event.toolName, event.input, record?.teammate || teammateFor(ctx.agent.id, leadSession()));
+		const listed: { name: string; parameters?: unknown }[] | undefined = typeof pi.getAllTools === "function" ? pi.getAllTools() : undefined;
+		const schema = listed && (listed.find(tool => tool.name === event.toolName)?.parameters ?? null);
+		const input = mcpDelegateInput(event.toolName, event.input, record?.teammate || teammateFor(ctx.agent.id, leadSession()), schema);
 		return input && { input };
 	}
 
