@@ -267,8 +267,9 @@ test("auto parent changed by someone else while its children's attachments are l
   await app.event("session_start"); const parent = await app.init(["Raced attachment parent"]);
   await closeWithAttachment((await show(parent)).children[0].short_id);
   await app.event("session_stop", { messages: [] });
+  await eventually(async () => touched, true);
+  await eventually(async () => (await show(parent)).issue.metadata["someone.else"], "edited");
   await app.call({ op: "view" });
-  expect(touched).toBe(true);
   expect(app.calls.some(a => a[0] === "close" && a[1] === parent)).toBe(false);
   expect((await show(parent)).issue.status).toBe("open");
 });
