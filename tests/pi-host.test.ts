@@ -226,6 +226,44 @@ test("native adapter loaded after our factory still prevents duplicate contract 
   expect(app.calls.some(a => a[0] === "agent-contract-hook" || a[0] === "inbox")).toBe(false);
 });
 
+const shellResult = (app: any, command: string, text = "ok", extra: Record<string, unknown> = {}) =>
+  app.event("tool_result", { toolName: "bash", input: { command }, isError: false, content: [{ type: "text", text }], ...extra });
+const seenLine = (refused: any) => (refused.content[0].text as string).split("\n").find(line => line.startsWith("Kata: seen since"));
+
+test("a refused done names the commit git printed and not a failed run, in the shapes git prints it", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  await app.init(["Commit task"]);
+  await app.call({ op: "start", task: "Commit task" });
+  await shellResult(app, "git commit -m x", "[main abc1234] x\n 1 file changed");
+  await shellResult(app, "git commit -m x", "[main (root-commit) def5678] x");
+  await shellResult(app, "git commit -m x", "[detached HEAD 0123abc] x");
+  await shellResult(app, "git commit -m x", "[INFO] hook ran\n 1 file changed");
+  await shellResult(app, "git commit -m x", "fatal: nothing to commit", { isError: true });
+  await shellResult(app, "bun test", "failed", { isError: true });
+  const refused = await app.call({ op: "done", task: "Commit task", message: "Committed the change after checking the fixture end to end.", evidence: [] });
+  expect(refused.isError).toBe(true);
+  expect(seenLine(refused)).toBe("Kata: seen since this task started: commit:0123abc, commit:def5678, commit:abc1234. Pass one as evidence if it proves the work.");
+});
+
+test("a commit whose [branch sha] line the output lost lists nothing", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  await app.init(["Quiet commit"]);
+  await app.call({ op: "start", task: "Quiet commit" });
+  await shellResult(app, "git commit --quiet -m x", "");
+  expect(seenLine(await app.call({ op: "done", task: "Quiet commit", message, evidence: [] }))).toBeUndefined();
+});
+
+test("a resumed session starts with no record of the shell's runs", async () => {
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  await app.init(["Record task"]);
+  await app.call({ op: "start", task: "Record task" });
+  await shellResult(app, "pnpm test");
+  expect(seenLine(await app.call({ op: "done", task: "Record task", message, evidence: [] }))).toContain("test:pnpm test (exit 0)");
+  const resumed = await host({ cwd: outside, before: down, sid: app.sid, entries: JSON.parse(JSON.stringify(app.entries)) });
+  await resumed.event("session_start", { reason: "resume" });
+  expect(seenLine(await resumed.call({ op: "done", task: "Record task", message, evidence: [] }))).toBeUndefined();
+});
+
 test("pi never performs session attention or registers OMP lifecycle handlers", async () => {
   const ref = await issue("Explicit pi parent");
   await kata(["claim", ref, "--json"]); process.env.KATA_REF = ref;

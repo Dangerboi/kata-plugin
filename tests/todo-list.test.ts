@@ -87,6 +87,16 @@ describe("diffTodoList", () => {
 		expect(refusal(plan, [{ content: "a", status: "completed", message: LONG, evidence: [] }]).problems).toEqual(["\"a\" cannot be completed without evidence"]);
 	});
 
+	test("a refusal for missing evidence carries what the seen callback names for the item; a message alone does not", () => {
+		const plan: PlanItem[] = [{ content: "a", status: "in_progress" }];
+		const line = "Kata: seen since this task started: test:bun test (exit 0). Pass one as evidence if it proves the work.";
+		const seen = (item: ListItem) => (item.content === "a" ? line : undefined);
+		const problems = (incoming: ListItem[]) => { const r = diffList(plan, none, incoming, { tool: "todowrite" }, seen); if ("ops" in r) throw new Error("expected refusal"); return r.problems; };
+		expect(problems([{ content: "a", status: "completed", message: LONG, evidence: [] }])).toEqual([`"a" cannot be completed without evidence\n  ${line}`]);
+		expect(problems([{ content: "a", status: "completed", message: " ", evidence: [] }])).toEqual([`"a" cannot be completed without a message (saying what changed and how it was verified) and evidence\n  ${line}`]);
+		expect(problems([{ content: "a", status: "completed", evidence: ["e"] }])).toEqual(["\"a\" cannot be completed without a message saying what changed and how it was verified"]);
+	});
+
 	test("cancelling an open item needs a reason and becomes drop", () => {
 		const plan: PlanItem[] = [{ content: "a", status: "pending" }];
 		expect(ops(plan, [{ content: "a", status: "cancelled", reason: "not needed" }])).toEqual([{ op: "drop", task: "a", message: "not needed" }]);

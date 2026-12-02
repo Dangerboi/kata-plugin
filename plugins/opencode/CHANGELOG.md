@@ -15,11 +15,17 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - `todowrite` closes a `completed` item with `no-change-audit:<rationale>` evidence as an audit that found nothing to change. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
 - The evidence forms the tool names include `external:<where the work was done>`, for work whose result lives outside the repo. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
 - A `todowrite` result says what to do with a plan parent the plugin did not make, in a `Kata:` line after the list. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
+- A `todowrite` item marked `completed` without evidence is refused with the passing test commands (`bun test`, `npm test`, `pytest`, `go test`, `cargo test` and the like) and the commits the lead's `shell` calls ran since the item started, in a `Kata:` line the model may cite as evidence if it proves the work. A call with no exit code yet (still running, or in the background) is not listed. Thanks to @salmonumbrella ([#149](https://github.com/Dangerboi/kata-plugin/issues/149)).
   - The first result under a parent nobody owns says it has no owner: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open item says the parent stays open for the agent to close.
 
 #### Delegates
 
+- The lead's next `todowrite` result names each subagent that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`. The handle is the subagent's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
+  - A subagent that failed or was aborted reads `<name> failed <issue>` or `<name> was aborted on <issue>`; a qualified ref gives `<project>#<issue>:<suffix>`.
+  - An untracked subagent's line names the plan parent its report went on.
+  - Each distinct handle is told once, also after a restart; a follow-up's new report is told again. A lead that never calls `todowrite` again sees nothing else.
+  - Settling reads the issue once more after posting a report; when that read fails there is no line.
 - A subagent's issue carries `opencode.delegate_session_id`, the id AgentsView lists the subagent's own session under (`opencode:` and its session id). `opencode.session_id` stays the lead's. `kata list --meta opencode.delegate_session_id=<id>` finds the issue the subagent worked.
   - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
 
@@ -56,6 +62,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - A drain stops retrying a parent's other tasks after the first refusal under that parent.
   - This covers task closes, held ticket closes and the automatic parent's close.
   - The `todowrite` result says the close is deferred under Kata's sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
+- Removing a plan item frees the tasks that wait on it in Kata even when Kata defers its close. A `todowrite` list is one phase, so its tasks are not blocked by each other; a plan another host made with phases keeps its links, each later-phase task blocked by the open tasks of the phase before it. Asked for in [#161](https://github.com/Dangerboi/kata-plugin/issues/161).
 
 #### Delegates
 

@@ -284,3 +284,15 @@ test("a saved record an earlier version kept with a mission is taken as recorded
   await b.core.session.stop(b.ctx, []);
   expect((await reportsOf(parent)).length).toBe(before);
 });
+
+test("an untracked delegate whose report went on the plan parent is named with the parent and the report's handle, and a follow-up's new report is named again", async () => {
+  const a = lead(); const parent = await a.plan(["Build the fe1 widget", "Lead step", "Lead step two"]);
+  const lines = async (task: string) => ((await a.core.todo.apply(a.ctx, "start", { task }, NO_JOB)).content[0].text as string).split("\n").filter(line => line.includes("its finding is"));
+  await a.scout("fe1-scout", "The layout is flat.");
+  const [first] = await reportsOf(parent);
+  expect(await lines("Lead step")).toEqual([`Kata: fe1-scout finished ${parent}; its finding is ${parent}:${first.handle!.replace(/^c:/, "")}`]);
+  await a.scout("fe1-scout", "A second look: still flat.");
+  const newest = (await reportsOf(parent)).at(-1)!;
+  expect(newest.body).toContain("A second look");
+  expect(await lines("Lead step two")).toEqual([`Kata: fe1-scout finished ${parent}; its finding is ${parent}:${newest.handle!.replace(/^c:/, "")}`]);
+});

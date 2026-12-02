@@ -426,3 +426,37 @@ test("a /tree after resuming from before a closed second parent starts a new par
   expect(parent).not.toBe(second.qualified_id);
   expect(await reopenings(second.qualified_id)).toBe(0);
 });
+
+// The finding line, told once: the told flag rides the saved delegate record.
+const todoLines = async (a: ReturnType<typeof lead>, task: string) => ((await a.core.todo.apply(a.ctx, "start", { task }, NO_JOB)).content[0].text as string).split("\n").filter(line => line.includes("its finding is"));
+async function settledWithReport(a: ReturnType<typeof lead>, name: string, title: string) {
+  await a.delegates.apply(a.started(name, title), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+  await a.delegates.apply({ type: "reported", id: name, text: `Built ${name}.` }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+}
+
+test("a lead resumed after its finding line was told does not tell it again; one that never saw it tells it on its next todo call", async () => {
+  const a = lead(); const parent = await a.plan(["Build the fd1 widget", "Lead step", "Lead step two"]);
+  const ref = await refOf(parent, "Build the fd1 widget");
+  await settledWithReport(a, "fd1", "Build the fd1 widget");
+  await a.view();
+  // Reloaded before the line was told: the saved record owes it.
+  const before = await resume(a);
+  expect(savedDelegates(before.entries)[0].finding).toMatchObject({ ref, outcome: "completed" });
+  expect(savedDelegates(before.entries)[0].finding.told).toBeFalsy();
+  expect(await todoLines(before, "Lead step")).toEqual([expect.stringContaining(`fd1 finished ${ref}; its finding is ${ref}:`)]);
+  await before.view();
+  const after = await resume(before);
+  expect(savedDelegates(after.entries)[0].finding.told).toBe(true);
+  expect(await todoLines(after, "Lead step two")).toEqual([]);
+});
+
+test("a fork of the lead gets no finding line, and the source keeps owing its own", async () => {
+  const a = lead(); const parent = await a.plan(["Build the fd2 widget", "Lead step", "Lead step two"]);
+  await settledWithReport(a, "fd2", "Build the fd2 widget");
+  await a.view();
+  const f = await resume(a, { fork: true });
+  expect(await todoLines(f, "Lead step")).toEqual([]);
+  expect(await todoLines(a, "Lead step two")).toHaveLength(1);
+});
