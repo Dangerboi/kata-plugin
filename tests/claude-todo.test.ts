@@ -1575,6 +1575,7 @@ test("a /clear and a /branch fork are new sessions: each is labelled under its o
 	const cleared = h.state.session, created = await parentOf(cleared);
 	expect(created.qualified_id).not.toBe(parent.qualified_id);
 	await eventually(async () => av.labels, [`${first} kata=${parent.qualified_id}`, `${fork} kata=${parent.qualified_id}`, `${cleared} kata=${created.qualified_id}`]);
+});
 
 test("a look-alike line queued before a call failed is not shown by a view, survives a reload, and is shown once", async () => {
 	const backlog = JSON.parse(await text(["create", "Rebuild the claude index", "--force-new", "--json"])).issue.short_id as string;
