@@ -1117,16 +1117,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	type CreateOutput = { issue?: KataIssue; event?: { project_name?: string } | null; original_event?: { project_name?: string } };
 
 	// Creates an issue under a key only this plugin uses, so a replay returns the issue the first create made. Kata
-	// fingerprints the whole first create: `--priority none` keeps a changed [create].default_priority out of it, but a plan
-	// task's session mark and the teammate of a parent a pi child made are in it, so a replay by another session (an item
-	// appended again after a drop) or by the lead (the parent its child made) is refused with `idempotency_mismatch`. The
-	// issue that names is still this key's, so it is adopted as it is now. A deleted issue comes back as `deleted`: Kata
+	// fingerprints the whole first create: the effective priority (the [create].default_priority when none is passed), a
+	// plan task's session mark and the teammate of a parent a pi child made are in it, so a replay after the default
+	// changed, by another session (an item appended again after a drop) or by the lead (the parent its child made) is
+	// refused with `idempotency_mismatch`. The issue that names is still this key's, so it is adopted as it is now,
+	// whatever priority it carries (an earlier version pinned `--priority none`). No priority is passed, so a broken
+	// [create] section fails the create with Kata's own validation error. A deleted issue comes back as `deleted`: Kata
 	// refuses its key with `idempotency_deleted`, or with `idempotency_mismatch` naming an issue `show` no longer finds.
 	// `--force-new`: keyed issues are deliberate, e.g. sibling tasks that read alike ("write x" / "verify x"), so skip
 	// Kata's look-alike soft-block.
 	async function keyedCreate(job: Job, key: string, args: string[], cwd: string): Promise<Created | { deleted: string; error: unknown }> {
 		let out: CreateOutput;
-		try { out = JSON.parse(await kata.run(job, ["create", "--idempotency-key", key, "--priority", "none", "--force-new", ...args], cwd)); }
+		try { out = JSON.parse(await kata.run(job, ["create", "--idempotency-key", key, "--force-new", ...args], cwd)); }
 		catch (error) {
 			const { uid, qualified_id: qualified } = (error as KataError).info?.data ?? {};
 			if (typeof uid !== "string") throw error;
