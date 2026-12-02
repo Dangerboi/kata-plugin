@@ -1033,6 +1033,15 @@ test("a later phase's task is blocked by the first phase's tasks in Kata, and th
 	expect(kids.filter(c => c.title.startsWith("Claude link design")).every(c => !c.blocked_by?.length)).toBe(true);
 });
 
+test("a plan task that repeats an open backlog issue is created and the todo result names the issue", async () => {
+	const backlog = JSON.parse(await text(["create", "Tidy the claude cache", "--force-new", "--json"])).issue.short_id as string;
+	const h = host();
+	await h.start();
+	const result = await h.todo({ op: "init", items: ["Tidy the claude cache"] });
+	expect(result.result).toContain(`looks like open issue ${PROJECT}#${backlog} ("Tidy the claude cache")`);
+	expect((await h.todo({ op: "append", items: ["Next claude step"] })).result).not.toContain("looks like open issue");
+});
+
 test("a done citing docbank:<path> links the file to the task's issue and closes with the attachment; docbank evidence on a drop is ignored", async () => {
 	const link = docbankLink({ kata: async args => JSON.parse(await text(args)) });
 	const h = host({ before: link.before });

@@ -44,6 +44,16 @@ test("pi child named binding owns its issue and closes with its teammate", async
   expect(await closesOf(ref)).toHaveLength(1);
 });
 
+test("a pi child whose prompt names a comment handle is told to answer it with a typed reply", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Delegated pi work", "Remaining lead work"]);
+  const child = await childOf();
+  const prompt: any = { prompt: "Complete Delegated pi work and refute xvfk:52q392", systemPromptOptions: { sections: {} } };
+  await child.event("before_agent_start", prompt);
+  expect(prompt.systemPromptOptions.sections.kata_binding).toContain("--confirm|--refute <handle> --body-stdin");
+  leaveChild();
+});
+
 test("a pi child that leaves its issue open without a comment gets its last assistant text posted as its report, under its task's name", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Reported pi work", "Lead pi work"]);
@@ -609,5 +619,40 @@ test("AgentsView labels: a pi lead carries its plan parent as pi:<id> and its ch
   await child.event("tool_call", { toolName: "bash", input: { command: "ls" } });
   const task = (await show(ref)).children.find((c: any) => c.title === "Label the pi child task");
   await eventually(async () => av.labels.filter(l => l.startsWith(`pi:${child.sid} `)), [`pi:${child.sid} kata=pitest#${task.short_id}`]);
+  leaveChild();
+});
+
+test("a pi child's Kata MCP create and comment run under its teammate, also nested in Code Mode; claim, close and the lead's calls are untouched", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Delegated mcp work", "Remaining lead work"]);
+  const lead = { title: "From the lead", idempotency_key: "k0" };
+  await parent.event("tool_call", { toolName: "mcp__kata__kata_create", input: lead });
+  expect(lead).toEqual({ title: "From the lead", idempotency_key: "k0" });
+  const child = await childOf();
+  await child.event("before_agent_start", { prompt: "Complete Delegated mcp work", systemPromptOptions: { sections: {} } });
+  const { teammate, ref } = delegateRecord(child);
+  const create: any = { title: "Found a bug", idempotency_key: "k1", teammate: "somebody-else", project: "omptest" };
+  await child.event("tool_call", { toolName: "mcp__kata__kata_create", input: create });
+  expect(create).toEqual({ title: "Found a bug", idempotency_key: "k1", teammate, project: "omptest" });
+  const nested: any = { ref, body: "progress", idempotency_key: "k2", reply_to: "c:1", kind: "note" };
+  await child.event("tool_call", { toolName: "mcp__kata__kata_comment", parentToolCallId: "outer", input: nested });
+  expect(nested).toEqual({ ref, body: "progress", idempotency_key: "k2", reply_to: "c:1", kind: "note", teammate });
+  for (const toolName of ["mcp__kata__kata_claim", "mcp__kata__kata_close"]) {
+    const input: any = { ref, idempotency_key: "k3" };
+    await child.event("tool_call", { toolName, input });
+    expect(input).toEqual({ ref, idempotency_key: "k3" });
+  }
+  leaveChild();
+});
+
+test("a pi child with no delegate record yet is blocked from a Kata MCP create, as from a shell command", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Unrecorded mcp work"]);
+  const child = await childOf();
+  const input = { title: "Too early", idempotency_key: "k1" };
+  const out = await child.event("tool_call", { toolName: "mcp__kata__kata_create", input });
+  expect(out.block).toBe(true);
+  expect(out.reason).toContain("Kata child binding is unavailable");
+  expect(input).toEqual({ title: "Too early", idempotency_key: "k1" });
   leaveChild();
 });

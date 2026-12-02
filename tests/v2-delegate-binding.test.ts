@@ -250,6 +250,25 @@ test("the lead's next todo result names the finding of a scout that settled, onc
   expect(textOf(await app.call({ op: "start", task: "Write gadget docs" }))).not.toContain("its finding is");
 });
 
+test("the lead's next todo result says a scout whose task named nothing ran untracked and which item it resembles, once; a view does not use it up", async () => {
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement gadget", "Write gadget docs"]);
+  await app.event("tool_call", { toolName: "task", toolCallId: "survey-untracked", input: { tasks: [{ name: "Survey", agent: "scout", task: "Please write the docs for gadget usage, nothing else." }] } });
+  const sessionFile = `${scratch}/survey-untracked.jsonl`;
+  app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "started", sessionFile, parentToolCallId: "survey-untracked", index: 0 });
+  await app.call({ op: "view" });
+  app.emit("task:subagent:event", { id: "Survey", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Docs outlined." }] } } });
+  app.emit("task:subagent:lifecycle", { id: "Survey", agent: "scout", status: "completed", sessionFile });
+  await eventually(async () => (await reportsOn(ref)).length, 1);
+  const textOf = (result: any) => result.content.map((c: any) => c.text).join("\n");
+  const docs = (await show(ref)).children.find((c: any) => c.title === "Write gadget docs");
+  expect(textOf(await app.call({ op: "view" }))).not.toContain("ran untracked");
+  const told = textOf(await app.call({ op: "start", task: "Implement gadget" })).split("\n").filter((line: string) => line.includes("ran untracked"));
+  expect(told).toEqual([expect.stringMatching(/^Kata: subagent Survey ran untracked: its task text named no plan item or ticket\. It looks like "Write gadget docs" \(\S+#\w+\); name a plan item by its exact title or ref to track it\.$/)]);
+  expect(docs).toBeDefined();
+  expect(textOf(await app.call({ op: "start", task: "Write gadget docs" }))).not.toContain("ran untracked");
+});
+
 test("a cancelled subagent lifecycle ends its delegate as aborted, like a cancelled job", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement widget"]);
@@ -369,6 +388,22 @@ test("a delegate whose batch context says to leave the Kata issue open is handed
   expect(await needsReview(`v2test#${task.short_id}`)).toBe(false);
   expect(task.metadata["work.attention"]).not.toBe("needs-human");
   expect((await kata(["inbox", "--for", "v2-builder/lead-mate", "--json"])).requests.some((r: any) => r.ref.endsWith(task.short_id))).toBe(false);
+});
+
+test("a delegate whose batch context names a comment handle is told to answer it with a typed reply", async () => {
+  process.env.KATA_TEAMMATE = "lead-mate";
+  const app = host(); await app.event("session_start");
+  const ref = await app.init(["Implement widget", "Write widget tests"]);
+  const brief = async (id: string, context: string) => {
+    await app.event("tool_call", { toolName: "task", toolCallId: id, input: { tasks: [{ name: "WriteTests", task: 'Complete "Write widget tests"' }], context } });
+    const sessionFile = `${scratch}/${id}.jsonl`;
+    app.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, parentToolCallId: id, index: 0 });
+    await eventually(() => boundTo(ref, "Write widget tests"), id);
+    const worker = host({ sessionFile, agent: { kind: "sub", id, parentId: app.ctx.agent.id } });
+    await worker.event("session_start");
+    return ((await worker.event("before_agent_start", { systemPrompt: ["base"] }))?.systemPrompt ?? []).join("\n");
+  };
+  expect(await brief("ctx-handle", "Check comment kata-plugin#xvfk:52q392 first.")).toContain("--confirm|--refute <handle>");
 });
 
 test("a delegate whose assignment failed is handed back when it exits, and the automatic parent closes", async () => {

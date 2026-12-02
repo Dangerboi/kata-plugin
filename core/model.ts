@@ -233,6 +233,13 @@ export function citedClose(evidence?: readonly string[]): { flag: string; ref: s
 export const doneCloseArgs = (ref: string, revision: number, message: string, evidence: readonly string[], extra: { key?: string; comment?: string } = {}) =>
 	["close", ref, evidence.some(e => e.startsWith("no-change-audit:")) ? "--audit-no-change" : "--done", "--if-match", String(revision), ...(extra.key ? ["--idempotency-key", extra.key] : []), "--message", message, ...(extra.comment ? ["--comment", extra.comment] : []), ...evidenceArgs(evidence)];
 
+// A handle of a comment as Kata prints it: `c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`. The suffix is six or more
+// lowercase letters or digits, and neither end touches a word character, a path or URL separator, or a `#`.
+const HANDLE = /(?<![\w/.:#@-])(?:[\w.-]+#)?[0-9a-z]+:[0-9a-z]{6,}(?![\w])/;
+export const namesHandle = (text: string | undefined) => !!text && HANDLE.test(text);
+// Told to a delegate whose task names a comment handle: answer it with a typed reply, which links the two and notifies its author.
+export const HANDLE_REPLY = "Your task names a comment. Answer it with a typed reply on your own issue (comment <your ref> --confirm|--refute <handle> --body-stdin, with at least 40 characters of evidence; --supersede <handle> replaces it) instead of a plain comment. A bare c:<suffix> reads only on its own issue: qualify it with that issue as <issue>:<suffix>.";
+
 export const assignmentText = (ref: string, teammate: string) => `Your Kata issue is ${ref}; your teammate is ${teammate}.`;
 export function parseAssignment(text: string): { ref: string; teammate: string } | undefined {
 	const match = /Your Kata issue is ([^;\s]+); your teammate is (\S+?)\.(?:\s|$)/.exec(text);

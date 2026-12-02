@@ -308,7 +308,7 @@ test("a plan task created under one default priority replays after the default c
   const made: { short_id?: string } = {};
   const before = async (args: string[], opts: { cwd: string }) => {
     if (made.short_id || args[0] !== "create" || !args.includes("Changed default item")) return;
-    const out = await run(args, opts.cwd);
+    const out = await run(args.includes("--force-new") ? args : [args[0], "--force-new", ...args.slice(1)], opts.cwd);
     if (out.code) throw new Error(out.stderr);
     made.short_id = JSON.parse(out.stdout).issue.short_id;
     writeFileSync(path.join(home, "config.toml"), "[create]\ndefault_priority = 3\n");

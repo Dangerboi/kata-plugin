@@ -1,4 +1,5 @@
 import { EVIDENCE, LEAVE_OPEN, PROOF_MIN, WONTFIX_MIN } from "./model";
+import { escapeMarkup } from "./inbox";
 
 // What the model is told of Kata's evidence: the `<kind>:<value>` forms of the types it supplies, and the close flags that take them,
 // the test form first, the rest as alternatives, the limited ones last.
@@ -141,6 +142,7 @@ export type TodoNotice =
 	| { kind: "lead"; line: string }
 	// A settled delegate's finding: the handle of the comment that holds it, for the lead to pass on or read.
 	| { kind: "finding"; name: string; ref: string; handle: string; outcome: "completed" | "failed" | "aborted" | "ended" }
+	| { kind: "untracked"; name: string; title?: string; ref?: string }
 	| { kind: "claim"; ref: string; itemRef?: string; parent?: string; auto: boolean; why: ClaimWhy; reason?: string };
 
 function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
@@ -157,11 +159,25 @@ function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 	}
 }
 
+// How many look-alikes one line names, and how long each quoted title runs.
+export const LOOKALIKES_NAMED = 3;
+const LOOKALIKE_TITLE_MAX = 80;
+// The line for a new plan task that repeats open issues outside the plan. Titles are untrusted text: whitespace collapsed, capped and markup-escaped.
+export function lookalikeLine(task: { ref: string; content: string }, alike: { ref: string; title: string }[]): string {
+	const quoted = (title: string) => {
+		const text = title.replace(/\s+/g, " ").trim();
+		return `"${escapeMarkup(text.length > LOOKALIKE_TITLE_MAX ? `${text.slice(0, LOOKALIKE_TITLE_MAX - 1)}…` : text)}"`;
+	};
+	const named = alike.slice(0, LOOKALIKES_NAMED).map(a => `${a.ref} (${quoted(a.title)})`).join(", ");
+	return `Kata: new task ${task.ref} (${quoted(task.content)}) looks like open issue${alike.length > 1 ? "s" : ""} ${named}; if it is the same work, name that issue as a ticket item (\`${alike[0].ref}: <action>\`) instead.`;
+}
+
 export function todoNoticeLine(n: TodoNotice): string {
 	switch (n.kind) {
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it, so there is nothing for you to close.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
 		case "lead": return n.line;
 		case "finding": return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
+		case "untracked": return `Kata: subagent ${n.name} ran untracked: its task text named no plan item or ticket. ${n.title ? `It looks like "${n.title}"${n.ref ? ` (${n.ref})` : ""}; name a plan item by its exact title or ref to track it.` : "Name a plan item by its exact title or ref to track it."}`;
 		case "claim": return claimLine(n);
 		case "parent-unowned": return `Kata: parent ${n.ref} has no owner, and the plugin claims only the issues it makes${n.claim ? `: run \`kata claim ${n.ref}\` to own it` : ""}.`;
 		case "parent-open": return `Kata: the plan has no open task left. Parent ${n.ref} is not the plugin's, so it stays open: close it yourself once its own work is done and verified.`;

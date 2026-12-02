@@ -1,12 +1,16 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, pausedClock, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE } from "./kata-fixture";
 import { execOf } from "../plugins/claude-code/hooks/host";
 import { quote } from "../core/shell-lex";
+import { kataMcp } from "./mcp-fixture";
 
 // Subagents and Workflow agents on the Claude mod, against a real Kata: a hand-made `$` stands in for the engine.
-const { host, kata, show, commentsOf, closesOf, sh, sessionParents, binary } = claudeKata("claude-delegates");
+const fixture = claudeKata("claude-delegates");
+const { host, kata, show, commentsOf, closesOf, sh, sessionParents, binary } = fixture;
+const mcp = kataMcp(fixture);
+afterAll(() => mcp.stop());
 
 const itemsOf = async (h: ClaudeHost) => {
 	const [parent] = await sessionParents("claude", h.state.session, true);
@@ -67,6 +71,17 @@ test("the lead's next todo result names the finding of a subagent that settled; 
 	const next = await h.todo({ op: "start", task: "Document the parser output" });
 	expect(next.result.split("\n")).toContain(`Kata: ${line}`);
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("its finding is");
+});
+
+test("the lead's next todo result says a subagent whose prompt named nothing ran untracked and which item it resembles, once", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Please implement the parsing module carefully.", description: "Parser scan" }, "agent-untracked");
+	expect(tagged(spawned.prompt)).toContain("you have no Kata issue");
+	await h.agentCall("agent-untracked", "Read", { file_path: "src/parser.ts" });
+	await h.agentTurn("agent-untracked", "The parsing module reads fine.");
+	const next = await h.todo({ op: "start", task: "Document the parser output" });
+	expect(next.result.split("\n").filter((line: string) => line.includes("ran untracked"))).toEqual([expect.stringMatching(/^Kata: subagent Parser scan ran untracked: its task text named no plan item or ticket\. It looks like "Implement parser module" \(\S+#\w+\); name a plan item by its exact title or ref to track it\.$/)]);
+	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("ran untracked");
 });
 
 test("an assigned delegate's prompt tells it to leave its issue open and record an open PR in work.pr_url, not close on it", async () => {
@@ -153,6 +168,18 @@ test("a spawn that names an item another agent holds is refused, and the item fr
 	await h.agentTurn("agent-first", "Done.");
 	const retry = await h.spawn({ prompt: "Implement parser module again" }, "agent-third");
 	expect(retry.deny).toBeUndefined();
+});
+
+test("a spawn whose prompt names a comment handle is told to answer it with a typed reply; a resumed run's prompt is left as written", async () => {
+	const h = await started();
+	const plain = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-plain");
+	expect(tagged(plain.prompt)).not.toContain("--confirm");
+	const named = await h.spawn({ prompt: "Document the parser output and refute kata-plugin#xvfk:52q392 if it is wrong.", description: "Docs" }, "agent-handle");
+	expect(tagged(named.prompt)).toContain("--confirm|--refute <handle> --body-stdin");
+	await h.agentCall("agent-handle", "Read");
+	await h.agentTurn("agent-handle", "Checked.");
+	const resumed = await h.spawn({ prompt: "Check again.", resume: { agentId: "agent-handle" } }, "agent-handle");
+	expect(resumed.prompt).toBe("Check again.");
 });
 
 test("a resumed run goes on with its record: its answer is posted on the issue it already had", async () => {
@@ -744,4 +771,62 @@ test("the unbound exec runs through the engine's own runner, not the event's", a
 	await execOf(engine, new Map(), () => ctx, false)("agentsview", ["session", "label", "x", "kata=a#b"], { cwd: "/", timeout: 5000 });
 	await execOf(engine, new Map(), () => ctx)("kata", ["show"], { cwd: "/", timeout: 5000 });
 	expect(used).toEqual(["engine", "event"]);
+});
+
+test("a subagent's Kata MCP create and comment carry its teammate, overwriting another; only teammate is added, and claim, close and the lead's calls are untouched", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-mcp");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	const create = { title: "Found while parsing", idempotency_key: `mcp-create-${Date.now()}` };
+	const made = await h.agentCall("agent-mcp", "mcp__kata__kata_create", { ...create, teammate: "somebody-else", project: "omptest" });
+	expect(made).toEqual({ ...made, ...create, teammate, project: "omptest" });
+	expect(Object.keys(made).sort()).toEqual(["agentId", "idempotency_key", "project", "teammate", "title", "tool", "tool_use_id"]);
+	const plain = await h.agentCall("agent-mcp", "mcp__kata__kata_create", create);
+	expect(plain.teammate).toBe(teammate);
+	const ran = await mcp.call("create", { ...create, idempotency_key: `${create.idempotency_key}-ran`, teammate: plain.teammate });
+	expect(ran.isError, JSON.stringify(ran)).toBeFalsy();
+	expect(JSON.stringify((await show(ran.structuredContent.issue.ref)))).toContain(teammate);
+
+	const comment = { ref, body: "from mcp", idempotency_key: `mcp-comment-${Date.now()}`, kind: "note" };
+	const commented = await h.agentCall("agent-mcp", "mcp__kata__kata_comment", comment);
+	expect(commented.teammate).toBe(teammate);
+	expect(commented.kind).toBe("note");
+	const said = await mcp.call("comment", { ref, body: "from mcp", idempotency_key: comment.idempotency_key, teammate: commented.teammate });
+	expect(said.isError, JSON.stringify(said)).toBeFalsy();
+	expect((await lastCommentOf(ref)).teammate).toBe(teammate);
+
+	const again = await h.agentCall("agent-mcp", "mcp__kata__kata_comment", { ...comment, teammate });
+	expect(again.teammate).toBe(teammate);
+	for (const tool of ["mcp__kata__kata_claim", "mcp__kata__kata_close"]) {
+		const out = await h.agentCall("agent-mcp", tool, { ref, ...create });
+		expect(out.teammate, tool).toBeUndefined();
+	}
+	expect((await h.agentCall("agent-mcp", "mcp__other__x_kata_create", { name: "widget" })).teammate).toBeUndefined();
+	expect((await h.fire("tool.call", { tool: "mcp__kata__kata_create", tool_use_id: "t", ...create })).teammate).toBeUndefined();
+});
+
+test("under auto mode a subagent's Kata MCP create is refused with the exact call carrying its teammate, and the repeat passes", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", permissionMode: "auto" }, "agent-mcp-auto");
+	const { teammate } = assignmentOf(tagged(spawned.prompt));
+	const create = { title: "Auto found", idempotency_key: `mcp-auto-${Date.now()}` };
+	const refused = await h.agentCall("agent-mcp-auto", "mcp__kata__kata_create", create, () => { throw new Error("the engine ran a changed call"); });
+	expect(refused.deny).toContain("create and comment");
+	expect(refused.deny).not.toContain("close");
+	const exact = JSON.parse(refused.deny.split("exactly like this: ")[1]);
+	expect(exact).toEqual({ ...create, teammate });
+	const repeat = await h.agentCall("agent-mcp-auto", "mcp__kata__kata_create", exact);
+	expect(repeat.deny).toBeUndefined();
+	expect(repeat.teammate).toBe(teammate);
+
+	// A session whose mode the module could not see: the engine's own denial of the rewrite becomes the same instruction.
+	const open = await h.spawn({ prompt: "Document the parser output", description: "Docs" }, "agent-mcp-unknown");
+	const denied = await h.agentCall("agent-mcp-unknown", "mcp__kata__kata_create", create, () => ({ deny: "a hook changed this call's input after auto mode reviewed it" }));
+	expect(JSON.parse(denied.deny.split("exactly like this: ")[1]).teammate).toBe(assignmentOf(tagged(open.prompt)).teammate);
+});
+
+test("a subagent the lead does not track gets the teammate derived for it on its Kata MCP create", async () => {
+	const h = await started();
+	const out = await h.agentCall("agent-stranger", "mcp__kata__kata_create", { title: "Untracked find", idempotency_key: `mcp-untracked-${Date.now()}` });
+	expect(out.teammate).toMatch(/^[a-z0-9._-]+$/);
 });
