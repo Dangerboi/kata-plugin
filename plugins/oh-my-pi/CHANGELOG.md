@@ -24,6 +24,14 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A delegate's issue carries `omp.delegate_session_id`, the id AgentsView lists the delegate's own session under (`omp:` and the id in its session file's header), written as soon as the header is readable and at the latest when the delegate settles. `omp.session_id` stays the lead's. `kata list --meta omp.delegate_session_id=<id>` finds the issue the delegate worked.
   - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
 
+#### Inbox and attention
+
+- A `todo` result tells the lead when someone replies to a comment one of its delegates left: a confirm, a refute or a supersede, or a plain reply from anyone but that delegate and the lead. The `Kata:` line names the delegate, the replier and the comment, quotes the reply as untrusted data and gives the `kata show … --thread` command that reads it.
+  - It comes from Kata's event stream, so a verdict still arrives after the verifier closed its own issue, when Kata no longer lists the notice.
+  - With the live inbox on, the verdict is also delivered to the main session as an aside as soon as it happens.
+  - Without it, the plugin reads the stream when a prompt or a tool result finds a check due (15 seconds after the last one, `KATA_INBOX_POLL_SECONDS`), and only while the lead has delegates.
+  - It sees only the project of the workspace, and a lead forked from another session reads none of its source's.
+
 #### Status
 
 - `/kata status` has a `versions` row with the plugin's, Kata's (as `<version> (below <minimum>)` or `unproven` when its check fails) and omp's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
