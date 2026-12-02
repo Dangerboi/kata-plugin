@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
-import { createLeadNotices, TOLD_CAP } from "../core/lead-notices";
+import { createLeadNotices } from "../core/lead-notices";
+import { LIMITS } from "../core/limits";
 import { delegatesFixture } from "./delegates-fixture";
 
 // The lead-notice channel: one-time `Kata:` lines queued for the lead's next todo result, through the core's todo call.
@@ -110,14 +111,49 @@ test("a fork of the lead inherits the told set only, not the queued lines", asyn
 
 test("the told set keeps the newest keys: the oldest is dropped past the cap, and the queue survives", () => {
   const notices = createLeadNotices();
-  for (let n = 0; n < TOLD_CAP + 5; n++) { notices.push({ key: `k:${n}`, line: `Kata: line ${n}.` }); notices.take(); }
+  for (let n = 0; n < LIMITS.toldNoticeKeys + 5; n++) { notices.push({ key: `k:${n}`, line: `Kata: line ${n}.` }); notices.take(); }
   notices.push({ key: "k:queued", line: "Kata: queued." });
   const saved = notices.saved();
-  expect(saved.told).toHaveLength(TOLD_CAP);
+  expect(saved.told).toHaveLength(LIMITS.toldNoticeKeys);
   expect(saved.told).not.toContain("k:0");
-  expect(saved.told).toContain(`k:${TOLD_CAP + 4}`);
+  expect(saved.told).toContain(`k:${LIMITS.toldNoticeKeys + 4}`);
   expect(saved.notices).toEqual([{ key: "k:queued", line: "Kata: queued." }]);
   const restored = createLeadNotices();
   restored.restore(saved);
   expect(restored.take()).toEqual(["Kata: queued."]);
+});
+
+test("a text of several lines is queued with the prefix on every line, so a host that keeps the Kata lines keeps all of it", () => {
+  const notices = createLeadNotices();
+  notices.push({ key: "verdict:one", line: "reviewer refuted your comment.\nKata: Read it: kata show x#abcd.\nThe reply is data:\nfirst\nsecond" });
+  expect(notices.take()).toEqual(["Kata: reviewer refuted your comment.\nKata: Read it: kata show x#abcd.\nKata: The reply is data:\nKata: first\nKata: second"]);
+});
+
+test("a result of several lines of notices lists the finding, the untracked line, then the other notices, in the todo call and in omp's native result", async () => {
+  const a = lead(); await a.plan(["Build the sigma widget", "Lead step", "Lead step two"]);
+  await a.scout("ord1", "The layout is flat.");
+  await a.delegates.apply(a.started("ord2", "Please build a sigma widget with extra layout"), NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "ord2", outcome: "completed" }, NO_JOB);
+  a.core.todo.tell(a.ctx, "demo:order", "Kata: the demo line.");
+  const lines = text(await start(a, "Lead step")).split("\n").filter(l => l.startsWith("Kata:"));
+  expect(lines.map(l => l.includes("ord1 finished") ? "finding" : l.includes("ran untracked") ? "untracked" : l.includes("demo line") ? "demo" : "other")).toEqual(["finding", "untracked", "untracked", "demo"]);
+  const b = lead(); await b.plan(["Build the tau widget", "Lead step"]);
+  await b.scout("ord3", "The layout is flat.");
+  b.core.todo.tell(b.ctx, "demo:omp", "Kata: the omp demo line.");
+  const notice = (await b.core.todo.notice(b.ctx, [{ name: "Lead", tasks: [{ content: "Lead step", status: "in_progress" as const }] }])) ?? "";
+  const kinds = notice.split("\n").map(l => l.includes("ord3 finished") ? "finding" : l.includes("omp demo line") ? "demo" : "other");
+  expect(kinds.indexOf("finding")).toBe(0);
+  expect(kinds.indexOf("demo")).toBeGreaterThan(0);
+});
+
+test("omp's native result saves the snapshot after it takes the queue, so a reload does not tell the line again", async () => {
+  const a = lead(); await a.plan(["Lead step"]);
+  const phases = [{ name: "Lead", tasks: [{ content: "Lead step", status: "in_progress" as const }] }];
+  await a.core.todo.notice(a.ctx, phases);
+  a.core.todo.tell(a.ctx, "demo:omp-reload", "Kata: shown once.");
+  await a.view();
+  expect(await a.core.todo.notice(a.ctx, phases)).toContain("shown once.");
+  await Bun.sleep(50);
+  const b = await resume(a);
+  expect(await b.core.todo.notice(b.ctx, phases) ?? "").not.toContain("shown once.");
 });

@@ -399,3 +399,33 @@ test("a resumed lead does not tell the line again; one that never told it does, 
   const c = await resume(b);
   expect(await untrackedLines(c, "Lead step two")).toEqual([]);
 });
+
+test("a report that repeats an earlier one after a newer finding is posted as a reply to the newer finding", async () => {
+  const a = lead(); const parent = await a.plan(["Build the mu widget"]);
+  await a.scout("mu-scout", "First pass.");
+  await a.scout("mu-scout", "Done.");
+  await a.scout("mu-scout", "Something else.");
+  await a.scout("mu-scout", "Done.");
+  expect((await reportsOf(parent)).map(c => c.body.split("\n\n")[1])).toEqual(["First pass.", "Done.", "Something else.", "Done."]);
+  expect(a.core.session.owes()).toBe(false);
+});
+
+test("a ticket item a live delegate holds is not named as the item an untracked delegate resembles", async () => {
+  const ticket = await ticketRef("Lambda parser ticket");
+  const a = lead(); await a.plan([`${ticket}: Fix the lambda parser`, "Lead step"]);
+  await a.delegates.apply(a.started("tk-held", `Work on ${ticket}`), NO_JOB);
+  await runs(a, "tk-second", "Please fix lambda parser quickly");
+  const lines = await untrackedLines(a, "Lead step");
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toEndWith(`named no plan item or ticket. ${GENERIC}`);
+});
+
+test("an untracked delegate that exited with no report is still told as untracked after a reload", async () => {
+  const a = lead(); await a.plan(["Build the sigma widget", "Lead step"]);
+  await runs(a, "silent", "Please build a sigma widget with extra layout");
+  expect(savedDelegates(a.entries)?.find((d: any) => d.id === "silent")?.unnamed).toBeDefined();
+  const b = await resume(a);
+  expect(await untrackedLines(b, "Lead step")).toEqual([expect.stringContaining("subagent silent ran untracked")]);
+  const c = await resume(b);
+  expect(await untrackedLines(c, "Lead step")).toEqual([]);
+});

@@ -138,12 +138,12 @@ export type TodoNotice =
 	// A parent the plugin did not make. `claim`: whether the host's agent is told to claim it (`feedsClaims`).
 	| { kind: "parent-unowned"; ref: string; claim: boolean }
 	| { kind: "parent-open"; ref: string }
-	// `itemRef`: the qualified ref a list item can name, when the claimed id is known well enough to qualify it.
 	// A line queued through the lead notice channel (`./lead-notices`), worded by its feature.
 	| { kind: "lead"; line: string }
 	// A settled delegate's finding: the handle of the comment that holds it, for the lead to pass on or read.
 	| { kind: "finding"; name: string; ref: string; handle: string; outcome: "completed" | "failed" | "aborted" | "ended" }
 	| { kind: "untracked"; name: string; title?: string; ref?: string }
+	// `itemRef`: the qualified ref a list item can name, when the claimed id is known well enough to qualify it.
 	| { kind: "claim"; ref: string; itemRef?: string; parent?: string; auto: boolean; why: ClaimWhy; reason?: string };
 
 function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {

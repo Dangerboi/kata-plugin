@@ -242,9 +242,9 @@ export const TODO_SCHEMA = {
 	required: ["op"],
 };
 
-function delegateContext(executable: string, name: string, ref: string, teammate: string, binding: Binding, inbox?: string, names?: boolean): string {
+function delegateContext(executable: string, name: string, ref: string, teammate: string, binding: Binding, inbox?: string, citesHandle?: boolean): string {
 	const command = `${quote(executable)} --workspace ${quote(binding.workspace)} --project ${quote(projectOf(binding.parent))} --teammate ${quote(teammate)}`;
-	return `You are subagent ${name}. ${assignmentText(ref, teammate)} Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>\nBefore you finish, whatever the outcome, comment what changed, how verified, what remains (others may continue): comment ${quote(ref)} --body-stdin <<'EOF'\n<report>\nEOF\nWhen verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). Set work.attention (meta set ${quote(ref)} work.attention <value>) to needs-human or stuck when you need someone, ok when you don't. Leave it open if unfinished, waits on an unmerged PR (record it: meta set ${quote(ref)} work.pr_url <url>) or your task says "${LEAVE_OPEN}".${names ? ` ${HANDLE_REPLY}` : ""}${inboxLine(inbox)}`;
+	return `You are subagent ${name}. ${assignmentText(ref, teammate)} Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>\nBefore you finish, whatever the outcome, comment what changed, how verified, what remains (others may continue): comment ${quote(ref)} --body-stdin <<'EOF'\n<report>\nEOF\nWhen verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). Set work.attention (meta set ${quote(ref)} work.attention <value>) to needs-human or stuck when you need someone, ok when you don't. Leave it open if unfinished, waits on an unmerged PR (record it: meta set ${quote(ref)} work.pr_url <url>) or your task says "${LEAVE_OPEN}".${citesHandle ? ` ${HANDLE_REPLY}` : ""}${inboxLine(inbox)}`;
 }
 
 const inboxLine = (address?: string) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
@@ -492,6 +492,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	let queue: Promise<unknown> = Promise.resolve();
 	let warnedFor: string | undefined;
 	let currentId: string | undefined;
+	// The one way a feature queues a one-time line for the lead's next todo result (see `./lead-notices`): for the current session's lead only, and none while its plan is local.
+	// `ctx`: the call it comes from, when there is one; a delegate's or another session's tells nothing.
+	const tellLead = (key: string, line: string, ctx?: HostContext, session = state): void => {
+		if ((!ctx || main(ctx) && sid(ctx) === currentId) && !session.plan.local) session.lead.push({ key, line });
+	};
 	// The automatic parents this core created or bound since it started: the only closed ones a rebind may bind again. Forks in this core share it.
 	const boundHere = new Set<string>();
 	// The session a lead's writes mark plan tasks with. A delegate never marks: its issue is held through the delegate keys.
@@ -1183,13 +1188,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		try { await transition(job, task, "completed", { message: `Merged: ${task.content} (${url}); the session start found its PR merged`, evidence: [`pr:${url}`], quiet: true }, cwd); }
 		catch (error) {
 			if (!(error instanceof ClosePending)) throw error;
-			state.lead.push({ key, line: `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.` });
+			tellLead(key, `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`);
 			return;
 		}
 		// A ticket item that is not its ticket's last open item only notes the done on the ticket, which stays open.
-		state.lead.push({ key, line: task.ticket && ticketClosed.get(task.ticket) !== true
+		tellLead(key, task.ticket && ticketClosed.get(task.ticket) !== true
 			? `Kata: PR ${url} is merged; the plugin marked ${named} done, and ${task.ticket} is still open.`
-			: `Kata: PR ${url} is merged; the plugin closed ${named} as done.` });
+			: `Kata: PR ${url} is merged; the plugin closed ${named} as done.`);
 	}
 
 	function setParent(binding: Binding) {
@@ -1334,7 +1339,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const read = await Promise.all(outside.map(c => kata.show(job, c.qualified_id, cwd, { timeout: LIMITS.parentReadMs }).then(shown => ({ c, shown }), () => undefined)));
 		const alike = read.flatMap(r => r && r.shown.issue.status === "open" && !hasLabel({ labels: r.shown.labels }, PLAN_LABEL) && r.shown.issue.metadata?.[META.phase] === undefined && !hasAutoParentMark(r.shown.issue)
 			? [{ ref: r.c.qualified_id, title: r.c.title }] : []);
-		if (alike.length) state.lead.push({ key: `lookalike:${ref}:${alike.map(a => a.ref).join(",")}`, line: lookalikeLine({ ref, content }, alike) });
+		if (alike.length) tellLead(`lookalike:${ref}:${alike.map(a => a.ref).join(",")}`, lookalikeLine({ ref, content }, alike));
 	}
 
 	async function clearAttention(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue> {
@@ -2178,7 +2183,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	type TodoOutcome = { text: string; notice: string; failed?: "error" | "pending" | "identity" };
 	const withNotice = (notice: string, planText: string) => ({ text: notice ? `${notice}\n\n${planText}` : planText, notice });
 	// The lead's session only: a delegate's call, or a call of a session the core has left behind, takes nothing.
-	const leadLines = (ctx: HostContext): string[] => main(ctx) && sid(ctx) === currentId ? state.lead.take() : [];
+	// A line taken is told: the snapshot is saved again, so a reload does not bring it back.
+	const leadLines = (ctx: HostContext): string[] => {
+		if (!main(ctx) || sid(ctx) !== currentId) return [];
+		const lines = state.lead.take();
+		if (lines.length) void serial(async job => { persist(job); }).catch(debug);
+		return lines;
+	};
 	const unassigned = (ctx: HostContext) => !main(ctx) && !delegates.assignment(ctx);
 	const entryRefusal = (ctx: HostContext): "identity" | "unassigned" | undefined =>
 		state.boundAgent && state.boundAgent !== agentKey(ctx) ? "identity" : unassigned(ctx) ? "unassigned" : undefined;
@@ -2198,9 +2209,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const notices = params.op === "view" || command ? [] : await namedParentNotices(job, ctx);
 				// Taken last, with nothing after it that can fail: a call that fails leaves the queue for the next result.
 				if (params.op !== "view" && !command && main(ctx)) await bounded(verdicts.poll());
-				const queued = params.op === "view" || command ? [] : [...findingNotices(ctx).map(todoNoticeLine), ...untrackedNotices(ctx).map(todoNoticeLine), ...leadLines(ctx)];
+				const owed = params.op === "view" || command ? [] : [...findingNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine);
+				const queued = params.op === "view" || command ? [] : leadLines(ctx);
 				const option = !command && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
-				return withNotice(deletionNotice(params.op === "init"), [planText, ...notices.map(todoNoticeLine), ...queued, ...option].join("\n"));
+				return withNotice(deletionNotice(params.op === "init"), [planText, ...owed, ...notices.map(todoNoticeLine), ...queued, ...option].join("\n"));
 			} catch (err) {
 				// A failed initial binding has no authoritative plan to render yet; a deleted parent's notice is one.
 				if (!state.bound || !state.plan.parent && !state.plan.local && !state.named.length && !state.deletedParent) state.plan.error = messageOf(err);
@@ -2657,7 +2669,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		// Last, so that it ends the result.
 		if (main(ctx)) await bounded(verdicts.poll(), left());
-		notices.push(...findingNotices(ctx), ...untrackedNotices(ctx), ...leadLines(ctx).map((line): TodoNotice => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
+		notices.push(...leadLines(ctx).map((line): TodoNotice => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
+		// A delegate's finding and untracked line lead the result, as in the todo call.
+		notices.unshift(...findingNotices(ctx), ...untrackedNotices(ctx));
 		const lines = [...new Set(notices.map(todoNoticeLine))];
 		const notice = lines.length ? lines.join("\n") : undefined;
 		if (!queued || !(clean || arrived)) return { notice };
@@ -3502,7 +3516,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		leadTeammate: ownTeammate,
 		deliver: ({ id, text }, live) => {
 			// A live delivery that fails leaves the verdict queued for the next todo result: its cursor has moved on, so nothing else would tell the lead.
-			const lead = state.lead, queue = () => lead.push({ key: `verdict:${id}`, line: text });
+			// Queued on the session the read began in, whichever session is current when it ends.
+			const session = state, queue = () => tellLead(`verdict:${id}`, text, undefined, session);
 			if (live && follower && host.liveInbox) { try { Promise.resolve(host.liveInbox.deliver(text)).catch(error => { debug(error); queue(); }); } catch (error) { debug(error); queue(); } }
 			else queue();
 		},
@@ -3763,7 +3778,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const assigned = record ? delegates.assignment(ctx) : undefined;
 				// Known once the inbox read resolved it; a read still running leaves the line out.
 				const inboxAddress = record ? turnReads?.entry.address : undefined;
-				if (record && assigned) sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, inboxAddress, record.names);
+				if (record && assigned) sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, inboxAddress, record.citesHandle);
 				else if (isUntracked(record)) sections.assignment = untrackedDelegateContext(nameOf(record), inboxAddress);
 				if (options.native) {
 					sections.todoRules = nativeTodoRules(main(ctx));
@@ -3816,10 +3831,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		},
 		todo: {
 			apply: (ctx: HostContext, op: string, params: any, within: Job) => execute({ ...params, op }, ctx, within),
-			// Queues a one-time line for the lead's next todo result (see `./lead-notices`). Nothing for a delegate, another session or a local plan.
-			tell(ctx: HostContext, key: string, line: string): void {
-				if (main(ctx) && sid(ctx) === currentId && !state.plan.local) state.lead.push({ key, line });
-			},
+			// Queues a one-time line for the lead's next todo result, as `tellLead` does for the core's own features: nothing for a delegate or another session.
+			tell: (ctx: HostContext, key: string, line: string): void => tellLead(key, line, ctx),
 			section: todoSection,
 			// The `Kata:` line a refused done for the item named `content` carries, from the plan as last read; undefined when the shell ran nothing it could cite.
 			seen: (content: string): string | undefined => {
