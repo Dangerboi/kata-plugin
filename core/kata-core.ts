@@ -249,6 +249,35 @@ function delegateContext(executable: string, name: string, ref: string, teammate
 
 const inboxLine = (address?: string) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
 
+type Shape = { type: string; enum?: readonly unknown[]; minItems?: number; items?: Shape; required?: readonly string[]; properties?: Record<string, Shape> };
+const typeName = (value: unknown) => value === null ? "null" : Array.isArray(value) ? "an array" : typeof value === "object" ? "an object" : `a ${typeof value}`;
+
+/** The first place `value` breaks `schema` (the subset of JSON Schema `TODO_SCHEMA` uses), worded for the model; undefined when it fits. Claude Code passes a plugin tool's input on unchecked. */
+export function schemaProblem(value: unknown, schema: Shape, path = ""): string | undefined {
+	const name = path || "todo input";
+	const isObject = typeof value === "object" && value !== null && !Array.isArray(value);
+	const typeOk = schema.type === "array" ? Array.isArray(value) : schema.type === "object" ? isObject : typeof value === schema.type;
+	if (!typeOk) return `${name} must be ${/^[aeiou]/.test(schema.type) ? "an" : "a"} ${schema.type}, not ${typeName(value)}.`;
+	if (schema.enum && !schema.enum.includes(value)) return `${name} must be one of ${schema.enum.join(", ")}.`;
+	if (Array.isArray(value)) {
+		if (schema.minItems && value.length < schema.minItems) return `${name} needs at least ${schema.minItems} item${schema.minItems > 1 ? "s" : ""}.`;
+		for (const [i, item] of value.entries()) {
+			const problem = schema.items && schemaProblem(item, schema.items, `${path}[${i}]`);
+			if (problem) return problem;
+		}
+	}
+	if (isObject) {
+		const fields = value as Record<string, unknown>;
+		for (const key of schema.required ?? []) if (fields[key] === undefined) return `${path ? `${path}.` : ""}${key} is required.`;
+		for (const [key, sub] of Object.entries(schema.properties ?? {})) {
+			if (fields[key] === undefined) continue;
+			const problem = schemaProblem(fields[key], sub, `${path ? `${path}.` : ""}${key}`);
+			if (problem) return problem;
+		}
+	}
+	return undefined;
+}
+
 // A delegate that matched no plan item and named no ticket has no issue. Its
 // context says so instead of sending it to one: the lead tracks the work.
 function untrackedDelegateContext(name: string, inbox?: string): string {
@@ -2197,6 +2226,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (!(TODO_OPS as readonly string[]).includes(params.op)) {
 			const text = `todo needs op: one of ${TODO_OPS.join(", ")}.`;
 			return { content: [{ type: "text" as const, text }], details: { op: String(params.op), kata: { notice: text } }, isError: true as const };
+		}
+		const shape = schemaProblem(params, TODO_SCHEMA);
+		if (shape) {
+			const text = `${shape} Nothing changed; send it as the tool schema describes.`;
+			return { content: [{ type: "text" as const, text }], details: { op: params.op as string, kata: { notice: text } }, isError: true as const };
 		}
 		const { text, notice, failed } = await todoCall(params, ctx, within);
 		return {

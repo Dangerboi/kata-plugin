@@ -383,6 +383,21 @@ test("an unknown op is refused with the ops there are and changes nothing", asyn
 	expect((await h.todo({ op: "view" })).result).toBe(before);
 });
 
+// Claude Code does not check a plugin tool's input against its schema, and a model sometimes sends `items: [["a"], ["b"]]`.
+test("an init whose items are not strings is refused naming the field, and the plan stays usable", async () => {
+	const h = host();
+	await h.start();
+	for (const bad of [{ items: [["Write notes"], ["Verify notes"]] }, { list: [{ phase: "Smoke", items: [["Write notes"]] }] }]) {
+		const refused = await h.todo({ op: "init", ...bad });
+		expect(refused.isError).toBe(true);
+		expect(refused.result).toMatch(/items\[0\] must be a string/);
+		expect(refused.result).not.toContain("trim is not a function");
+	}
+	const ok = await h.todo({ op: "init", items: ["Write notes", "Verify notes"] });
+	expect(ok.isError, ok.result).toBeUndefined();
+	expect(ok.result).toContain("Verify notes");
+});
+
 test("a switch whose saved record fails to load is retried at the next hook instead of staying on the previous session", async () => {
 	let failing: string | undefined;
 	const store = new (class extends Map<string, unknown> {

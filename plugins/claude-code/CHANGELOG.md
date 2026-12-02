@@ -152,6 +152,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Plans
 
+- A `todo` call whose input does not match the tool's schema (for example `items` sent as `[["a"], ["b"]]`) is refused with the field named and nothing changed. Claude Code does not check a plugin tool's input, and the call used to fail inside the plugin with `content.trim is not a function` and leave the plan unavailable for the rest of the session.
 - A `claude --resume <id> --fork-session` fork shares its source's plan: it binds as a fork of the session its transcript names, with the same plan parent and tasks, instead of starting a plan of its own. Reported in [#155](https://github.com/Dangerboi/kata-plugin/issues/155).
   - This needs Claude Code 2.1.333 or later, the source's saved record and a source that completed a turn; older versions and a missing record start a plan of their own as before.
   - Claude Code's `classic.SessionStart` of source `fork` in a new process waits for the hook that binds first; a `/branch` in a running process binds there as before.
