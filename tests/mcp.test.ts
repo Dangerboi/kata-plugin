@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { jsonBlocks, mcpBlocks, mcpOutcome, mcpVerb } from "../core/mcp";
+import { jsonBlocks, mcpBlocks, mcpDelegateInput, mcpOutcome, mcpVerb } from "../core/mcp";
 import { kataShell } from "../core/shell";
 
 const shell = kataShell({ basename: file => file.split("/").pop()!, executable: "kata", vars: [] });
@@ -62,4 +62,32 @@ test("omp's builtin is lexed from a command that starts with it: operand, --ref,
 
 test("a builtin behind an assignment, a prefix or a script is no call", () => {
 	for (const command of ["FOO=1 mcp__kata_claim 8nch", "env FOO=1 mcp__kata_claim 8nch", "echo mcp__kata_claim 8nch", "./run.sh mcp__kata_claim", "bun mcp__kata_claim.ts", "kata claim 8nch"]) expect(shell.mcpCommands(command), command).toEqual([]);
+});
+
+const created = { title: "Found a bug", idempotency_key: "k1" };
+const commented = { ref: "8nch", body: "progress", idempotency_key: "k2" };
+
+test("a delegate's create and comment input gets its teammate, whatever the host names the tool; another teammate in it is overwritten", () => {
+	for (const tool of ["mcp__kata__kata_create", "kata_kata_create", "mcp__kata_create", "mcp__tracker__kata_create"]) expect(mcpDelegateInput(tool, created, "ana"), tool).toEqual({ ...created, teammate: "ana" });
+	expect(mcpDelegateInput("kata_kata_comment", { ...commented, reply_to: "c:1", kind: "note" }, "ana")).toEqual({ ...commented, reply_to: "c:1", kind: "note", teammate: "ana" });
+	expect(mcpDelegateInput("mcp__kata__kata_create", { ...created, teammate: "boss", project: "omptest" }, "ana")).toEqual({ ...created, teammate: "ana", project: "omptest" });
+	expect(mcpDelegateInput("mcp__kata__kata_create", { ...created, teammate: "ana" }, "ana")).toBeUndefined();
+});
+
+test("a delegate's claim, close and reads take no teammate, and a look-alike tool whose input does not fit Kata's is left alone", () => {
+	for (const tool of ["mcp__kata__kata_claim", "mcp__kata__kata_close", "mcp__kata__kata_show", "mcp__kata__kata_search", "bash", "mcp__kata__kata_load_issue_mutation"]) expect(mcpDelegateInput(tool, { ...created, ...commented }, "ana"), tool).toBeUndefined();
+	expect(mcpDelegateInput("x_kata_create", { name: "widget" }, "ana")).toBeUndefined();
+	expect(mcpDelegateInput("x_kata_create", { title: "t" }, "ana")).toBeUndefined();
+	expect(mcpDelegateInput("x_kata_comment", { ref: "8nch", body: "b" }, "ana")).toBeUndefined();
+	expect(mcpDelegateInput("x_kata_comment", { ref: 1, body: "b", idempotency_key: "k" }, "ana")).toBeUndefined();
+});
+
+test("omp's bash form of a delegate's create or comment carries exactly one --teammate; claim, close, prefixed commands and other programs stay as written", () => {
+	expect(shell.mcpDelegate("mcp__kata_comment 8nch --body hi", "ana")).toBe("mcp__kata_comment --teammate 'ana' 8nch --body hi");
+	expect(shell.mcpDelegate("mcp__kata_create 'T' --idempotency-key k --teammate boss", "ana")).toBe("mcp__kata_create --teammate 'ana' 'T' --idempotency-key k ");
+	expect(shell.mcpDelegate("mcp__kata_create --teammate=boss 'T'", "ana")).toBe("mcp__kata_create --teammate 'ana'  'T'");
+	const own = "mcp__kata_comment --teammate 'ana' 8nch --body hi";
+	expect(shell.mcpDelegate(own, "ana")).toBe(own);
+	expect(shell.mcpDelegate("mcp__kata_create -j '{\"title\":\"T\"}' && mcp__kata_comment 8nch --body b", "ana")).toBe("mcp__kata_create --teammate 'ana' -j '{\"title\":\"T\"}' && mcp__kata_comment --teammate 'ana' 8nch --body b");
+	for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason x", "KATA_TEAMMATE=x mcp__kata_create 'T'", "echo mcp__kata_create", "kata comment 8nch --body b", "other_kata_create T"]) expect(shell.mcpDelegate(command, "ana"), command).toBe(command);
 });

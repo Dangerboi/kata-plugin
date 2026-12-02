@@ -9,6 +9,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 #### Kata MCP tools
 
 - A claim, close, create or lookup the agent makes through Kata's MCP tools (`mcp__<server>__kata_claim`, `kata_close`, `kata_create`, `kata_show`, `kata_search`, `kata_list`, `kata_next`, `kata_comment`, on any server name, also nested in Code Mode) counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository. A failed call, a delegate's call and a tool whose result is not Kata's change nothing.
+- A child's `kata_create` and `kata_comment` MCP calls, direct or nested in Code Mode, carry its teammate (`teammate` is set in the call's input, overwriting another); with no child record yet the call is refused as a shell command is. `kata_claim` and `kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
 
 #### Plans
 

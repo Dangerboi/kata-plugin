@@ -9,6 +9,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Kata MCP tools
 
 - A claim, close, create or lookup the agent makes through Kata's MCP tools (`mcp__<server>__kata_claim`, `kata_close`, `kata_create`, `kata_show`, `kata_search`, `kata_list`, `kata_next`, `kata_comment`, on any server name, also inside Code Mode) counts like the same shell `kata` command: an MCP claim becomes the plan parent and drops its TTL, an MCP close tidies the issue, and an issue it only looked at is a ref the ref guard refuses in the repository. A failed call, a delegate's call and a tool whose result is not Kata's change nothing. Kata's `kata mcp serve` is the only server this was run against; a claim by a lead with `KATA_TEAMMATE` set stays unadopted, as in the shell.
+- A subagent's `kata_create` and `kata_comment` MCP calls carry its teammate: the call is rewritten with `teammate` set (overwriting another), and under auto mode refused with the call to make. `kata_claim` and `kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
 
 #### Plans
 

@@ -9,6 +9,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Kata MCP tools
 
 - A lookup, claim, close or create the agent makes through Kata's MCP tools (`<server>_kata_show`, `kata_claim`, `kata_close`, `kata_create`, `kata_search`, `kata_list`, `kata_next`, `kata_comment`, on any server name, also inside Code Mode) teaches the ref guard like the same shell `kata` command: the issue it names is a ref the guard refuses in the repository. OpenCode runs no result observer, so an MCP claim or close adopts no plan parent and tidies nothing, as a shell claim or close does not. A failed call, a delegate's call and a tool whose result is not Kata's teach nothing.
+- A child's `kata_create` and `kata_comment` MCP calls, direct or in Code Mode, carry its teammate (the input's `teammate` is set, overwriting another). `kata_claim` and `kata_close` have no teammate field and run as written; a delegate's MCP create is not pinned to the plan's project.
 
 #### Plans
 

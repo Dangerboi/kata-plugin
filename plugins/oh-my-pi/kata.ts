@@ -2,6 +2,7 @@
 
 import { closeSync, openSync, readSync } from "node:fs";
 import { createKataCore, NATIVE_TODO_COMMANDS, snapshotEntry } from "./kata-core";
+import { mcpDelegateInput } from "./mcp";
 import { delegateWhere } from "./kata-toml";
 import { execKata, exportedTranscript, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
 import { NO_JOB } from "./kata-cli";
@@ -352,6 +353,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			case "todo": return todoCall(event, ctx, record);
 			case "task": return taskCall(event, ctx);
 			case "bash": return delegateBash(event, ctx, record);
+			default: return delegateMcp(event, ctx, record);
 		}
 	});
 
@@ -385,10 +387,17 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const pair = transcriptPairOf(ctx);
 		try {
 			const where = record?.binding ? await delegateWhere(nodePlatform, core.shell, event.input.command, ctx.cwd, record.binding.workspace) : undefined;
-			const command = core.shell.delegate(event.input.command, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair }, {}, where);
+			const command = core.shell.mcpDelegate(core.shell.delegate(event.input.command, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair }, {}, where), teammate);
 			return command === event.input.command ? undefined : { input: { ...event.input, command } };
 		}
 		catch (error) { return { block: true, reason: String(error) }; }
+	}
+
+	// A delegate's direct Kata MCP create or comment carries its teammate (the bash form is rewritten with the rest of the command, in `delegateBash`).
+	function delegateMcp(event: any, ctx: any, record: DelegateRecord | undefined) {
+		if (kindOf(ctx) !== "sub") return;
+		const input = mcpDelegateInput(event.toolName, event.input, record?.teammate || teammateFor(ctx.agent.id, leadSession()));
+		return input && { input };
 	}
 
 	// The session a close made in `ctx` records. A delegate runs in the lead's process, so its closes carry its own session,

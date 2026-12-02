@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createKataCore, entryName, PROMPT_TAGS, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
+import { mcpCarriesTeammate } from "./mcp";
 import { delegateWhere } from "./kata-toml";
 import { DESCRIPTION } from "./wording";
 import type { ChildParent } from "./pi-child";
@@ -197,6 +198,10 @@ export default async function piKata(pi: ExtensionAPI) {
 		if (childParent() && current) void core.delegates.used(current.id, NO_JOB);
 		const refused = await core.tools.refGuard(ctx, { tool: event.toolName, input: event.input });
 		if (refused) return { block: true, reason: refused };
+		if (childParent() && mcpCarriesTeammate(event.toolName, event.input)) {
+			if (!current) return { block: true, reason: "Kata child binding is unavailable; retry after parent startup." };
+			(event.input as Record<string, unknown>).teammate = current.teammate;
+		}
 		const bash = event.toolName === "bash" && typeof event.input.command === "string";
 		const next = await core.tools.call(ctx, { startsChild: role.kind !== "child" && bash && launchesPi(event.input.command as string) });
 		follow(next, ctx);
