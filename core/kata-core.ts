@@ -2726,7 +2726,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const { calls = [], lone = false } = failedResult(event) ? {} : (toolCalls(ctx, event.toolName, event.input, true) ?? {});
 		if (!lone || calls.length !== 1) return;
 		const [found] = calls, kind = found.kind;
-		if (!kind || !["show", "create", "next", "claim", "list", "search"].includes(kind)) return;
+		if (!kind || !["show", "create", "next", "claim", "list", "search", "edit", "edit_comment", "set_label", "set_metadata"].includes(kind)) return;
 		const output = outputRefs(textOf(event.content));
 		if (kind === "list" || kind === "search") { for (const ref of output.refs) state.learnedProjects.add(projectOf(ref)); return; }
 		const project = await callProject(found);

@@ -222,7 +222,7 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	} catch (error) {
 		runtime()?.debug(error);
 	}
-	if (e.tool !== "Bash" || !("command" in e) || typeof e.command !== "string" || !found) return next(e);
+	if (!found) return next(e);
 	const { rt, record, session } = found;
 	// An agent the lead does not track (an engine fork, a Workflow Code Review agent) keeps the teammate a record would give it.
 	const teammate = record?.teammate ?? teammateFor(e.agentId, session.id);
@@ -231,6 +231,7 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 		const why = "Kata subagents run Kata MCP mutations under their own teammate.";
 		return runInputRewritten(rt, e, next, mcpInput as Record<string, unknown>, why, record !== undefined && session.autoMode.has(record.id));
 	}
+	if (e.tool !== "Bash" || !("command" in e) || typeof e.command !== "string") return next(e);
 	let routed: string;
 	try {
 		routed = await shellRoute(rt, session, e.command, teammate, record?.binding);
