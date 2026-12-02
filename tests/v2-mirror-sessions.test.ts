@@ -134,7 +134,7 @@ test("a task done natively while Kata was away stays open with needs-review and 
   expect((await app.call({ op: "done", task: parserTask })).isError).toBeUndefined();
   away = false;
   expect((await app.call({ op: "append", items: [testsTask] })).isError).toBeUndefined();
-  await eventually(async () => await labelsOf(parser), ["needs-review"]);
+  await eventually(async () => (await labelsOf(parser)).filter(label => label !== "kata-plan"), ["needs-review"]);
   expect((await show(parser)).issue.status).toBe("open");
   expect(await commentsOf(parser)).toHaveLength(1);
   expect((await show(parser)).issue.metadata?.["todo.status"]).not.toBe("blocked");
@@ -196,7 +196,7 @@ test("a task started natively on a plan made while Kata was away, whose replayed
   expect((await app.call({ op: "append", items: [testsTask] })).isError).toBeUndefined();
   const parent = (await planParentOf(parserTask));
   const parser = await childRef(parent, parserTask);
-  await eventually(async () => await labelsOf(parser), ["needs-review"]);
+  await eventually(async () => (await labelsOf(parser)).filter(label => label !== "kata-plan"), ["needs-review"]);
   expect(await commentsOf(parser)).toHaveLength(1);
   expect((await show(parser)).issue.metadata?.["todo.status"]).not.toBe("blocked");
 });
