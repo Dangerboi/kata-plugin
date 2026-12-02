@@ -6,6 +6,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Added
 
+#### Status
+
+- `/kata status` has a `versions` row with the plugin's, Kata's (with `below 0.23.0` or `unproven` when its check fails) and pi's versions, and the reply ends with `More: kata doctor`. Under Kata's native adapter the contract and inbox lines read `kata agent-hook status pi --json` and show `kata hook (user)`, `none — run kata agent-hook install pi` or `unknown — <reason>`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
+
 #### Plans
 
 - A `todo` result says what to do with a plan parent the plugin did not make, in a `Kata:` line after the list. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
@@ -19,6 +23,9 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - A bound delegate's assignment is about half as long (#164): it states the `kata` command prefix and the teammate once, then the comment, close and leave-open rules.
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
+#### Contract
+
+- A child pi process no longer gets the contract section: its `kata_binding` section has the issue, the comment command and the close command, and Kata's own hook gives a subagent no contract. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
 
 #### Plans
 

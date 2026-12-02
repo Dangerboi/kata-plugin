@@ -11,6 +11,8 @@ import { delegateKeys, lastText } from "./model";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 
 const NAMESPACE = "pi";
+// The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
+const PLUGIN_VERSION = "2.1.1";
 const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
 
 // pi also reads omp's names for the executable and the debug file; KATA_PI_LIVE_INBOX has no omp fallback.
@@ -103,6 +105,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		record => { current = record; pi.appendEntry(DELEGATE_ENTRY, { ...record, parentMarker: childParent() }); },
 	);
 	const { Type } = await import("typebox");
+	const piVersion = await import("@earendil-works/pi-coding-agent").then(host => host.VERSION, () => undefined);
 	const EXECUTABLE_VARS = [...ENV.executable];
 	const executable = firstSet(ENV.executable) || "kata";
 	// The folder of a main session that may follow the live inbox, set at session start.
@@ -174,7 +177,7 @@ export default async function piKata(pi: ExtensionAPI) {
 				if (role.kind === "child") return MAIN_ONLY;
 				// Kata's native pi adapter, when active here, supplies the contract and the inbox (unfiltered).
 				const native = nativeSupplies(ctx.cwd);
-				return kataCommand(core.session, ctx, args, { context: !native, nativeInbox: native });
+				return kataCommand(core.session, ctx, args, { context: !native, nativeInbox: native, hook: NAMESPACE, plugin: PLUGIN_VERSION, host: piVersion ? `pi ${piVersion}` : undefined });
 			});
 			ctx.ui.notify(text, error === undefined ? "info" : "warning");
 		},

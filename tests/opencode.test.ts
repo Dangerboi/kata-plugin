@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import path from "node:path";
 import { EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, until } from "./kata-fixture";
 import { currentList, openCodeKata, PROJECT, qref, SAVED, statusOf, todos, write } from "./opencode-fixture";
 import { PR_URL } from "./open-pr";
@@ -632,4 +634,35 @@ test("a list whose later op is refused still shows the parent line an earlier op
 	expect(result.status, result.text).toBe("error");
 	expect(result.text).toContain("belongs to teammate someone-else");
 	expect(result.text).toContain(`Kata: parent ${parent} has no owner`);
+});
+
+// Kata reads its hook configuration from HOME: a throwaway one, with Kata's OpenCode hook installed in it when asked.
+async function withHome<T>(hook: boolean, body: () => Promise<T>): Promise<T> {
+	const saved = process.env.HOME;
+	const home = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "opencode-home-"));
+	process.env.HOME = home;
+	try {
+		if (hook) expect(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "opencode", "--contract-only"], { env: { ...process.env, HOME: home } }).exitCode).toBe(0);
+		return await body();
+	} finally {
+		if (saved === undefined) delete process.env.HOME; else process.env.HOME = saved;
+	}
+}
+
+for (const [hook, shown] of [[true, "kata hook (user)"], [false, "none — run kata agent-hook install opencode"]] as const) {
+	test(`/kata status in OpenCode says whether Kata's hook is installed (${hook ? "installed" : "missing"}), shows the versions and points to kata doctor`, async () => {
+		await withHome(hook, async () => {
+			const { host, id } = await startLead();
+			const [text] = await host.command("kata", id);
+			expect(text).toContain(`contract   ${shown}`);
+			expect(text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+ · opencode 2\.2\.7\nMore: kata doctor$/);
+			expect(await host.command("kata", id, "nope")).toEqual(["Usage: /kata [status|inbox]"]);
+		});
+	});
+}
+
+test("/kata in OpenCode answers for the lead session only", async () => {
+	const { host, id } = await startLead();
+	const child = host.createSession({ id: `oc-${id}-child`, parentID: id });
+	expect(await host.command("kata", child.id)).toEqual(["/kata answers in the main session only."]);
 });

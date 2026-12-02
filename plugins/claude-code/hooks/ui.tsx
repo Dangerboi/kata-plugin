@@ -2,6 +2,7 @@ import type { Hook, MatchedHook } from "claude-code";
 import type { PlanView } from "../core/kata-core";
 import { todoFailed, TODO_TOOL_NAME, type Runtime } from "./context";
 import { enter, runtime } from "./lead";
+import { NAMESPACE, PLUGIN_VERSION } from "./settings";
 import { cardOf, planOf } from "./plan";
 import { answerKataCommand, kataCommand, parseKataCommand, USAGE } from "../core/session-status";
 
@@ -140,7 +141,7 @@ export const onKataCommand: Hook<"command.run"> = async ($, e) => {
 	const { text } = await answerKataCommand(async () => {
 		const { rt, ctx } = await enter($);
 		const { context, nativeInbox } = rt.settings;
-		return kataCommand(rt.core.session, ctx, e.args, { context, nativeInbox });
+		return kataCommand(rt.core.session, ctx, e.args, { context, nativeInbox, hook: NAMESPACE, plugin: PLUGIN_VERSION });
 	});
 	return { text, isTextDisplayOnly: true };
 };

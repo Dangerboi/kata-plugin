@@ -54,7 +54,8 @@ async function find($: EngineInterface, agentId: string): Promise<Found | undefi
 	return { rt, session, record };
 }
 
-const DELEGATE_SECTIONS = ["contract", "assignment"] as const satisfies readonly (typeof PROMPT_SECTIONS)[number][];
+// Kata's own hook gives a subagent no contract, and the binding already carries the issue and the comment and close commands.
+const DELEGATE_SECTIONS = ["assignment"] as const satisfies readonly (typeof PROMPT_SECTIONS)[number][];
 
 async function assignmentNote($: EngineInterface, rt: Runtime, session: Session, id: string, ms: number): Promise<string | undefined> {
 	const asked = await waitFor($, rt, rt.core.delegate(id).session.beforePrompt(contextOf($, rt, session, id), { context: rt.settings.context, inbox: false }), ms);

@@ -1,8 +1,9 @@
 import type { EngineInterface } from "claude-code";
 import { debugTo } from "../core/platform";
+import { LIMITS } from "../core/limits";
 import { recordStore } from "../core/delegates";
 import { canonicalPath, createKataCore } from "../core/kata-core";
-import { contextOf, type Entered, type Runtime } from "./context";
+import { contextOf, waitFor, type Entered, type Runtime } from "./context";
 import { execOf, platformOf, type RunContext, type Session } from "./host";
 import { cardQueue } from "./plan";
 import { liveInboxOf } from "./live-inbox";
@@ -67,6 +68,16 @@ async function create($: EngineInterface): Promise<Runtime> {
 	return rt;
 }
 
+// With the `contract` option on, Kata's own contract hook (user or project scope) supplies the contract instead: the plugin then
+// behaves as with the option off. A read that fails or finds no hook keeps the option's answer.
+async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext) {
+	const { settings } = rt;
+	if (!settings.contractOption) return;
+	const hook = await waitFor($, rt, rt.core.session.agentHook(ctx, NAMESPACE), LIMITS.agentHookMs);
+	settings.context = hook?.kind !== "hook";
+	settings.nativeInbox = !settings.context && !settings.liveInbox;
+}
+
 // A call that finds another session id (/clear, /resume, /branch, which fire no `session.start`) switches the core to it, as
 // omp's session switch does. `fork`: the new session shares the plan of the one it replaces. Calls queue, so parallel hooks bind once.
 export function enter($: EngineInterface, hint: { fork?: boolean } = {}): Promise<Entered> {
@@ -98,6 +109,7 @@ async function attach($: EngineInterface, hint: { fork?: boolean }): Promise<Ent
 		autoMode: new Set()
 	};
 	const ctx = (rt.latest = contextOf($, rt, session));
+	await standDown($, rt, ctx);
 	// The saved plan, pending closes and unfinished delegates of a resumed session are picked up by the core's bind.
 	await rt.core.session.start(ctx, { wait: READY_MS });
 	void $.clock.now().then(now => pruneSessions($, now, id)).catch(rt.debug);

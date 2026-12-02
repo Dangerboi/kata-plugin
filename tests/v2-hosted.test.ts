@@ -77,23 +77,20 @@ test("a sub identity cannot reuse the main adapter's bound session", async () =>
   expect(app.list().flatMap(p => p.tasks.map(t => t.content))).toEqual(["Main task"]);
 });
 
-test("an assigned delegate fetches the contract with its exact hook arguments", async () => {
+test("an assigned delegate's prompt carries its binding and no contract, and it fetches none", async () => {
   const lead = host();
   await lead.event("session_start");
   const leadParent = await lead.init(["Lead contract task"]);
   const sessionFile = `${scratch}/worker-contract.jsonl`;
   lead.emit("task:subagent:lifecycle", { id: "worker-contract", status: "started", sessionFile, description: "Lead contract task" });
   await assignedChild(leadParent, "worker-contract");
-  const worker = host({ sessionFile, agent: { kind: "sub", id: "worker-contract" }, before: (args: string[]) => {
-    // Kata's hook contract requires the source selector without extra flags.
-    if (args[0] === "agent-contract-hook" && args.length !== 3) return { code: 0, stdout: "", stderr: "" };
-  } });
+  const worker = host({ sessionFile, agent: { kind: "sub", id: "worker-contract" } });
   expect((await worker.call({ op: "init", items: ["Worker contract task"] })).isError).toBeUndefined();
-  await worker.event("before_agent_start", { systemPrompt: [] });
-  await worker.contractReady;
   const prompt = await worker.event("before_agent_start", { systemPrompt: [] });
-  const contract = JSON.parse((await run(["agent-contract-hook", "--source", "kata-agent-contract-hook"])).stdout).hookSpecificOutput.additionalContext;
-  expect(prompt.systemPrompt.join("\n")).toContain(contract);
+  const text = prompt.systemPrompt.join("\n");
+  expect(text).toContain("<kata_binding>");
+  expect(text).not.toContain("<kata_contract>");
+  expect(worker.calls.filter((a: string[]) => a[0] === "agent-contract-hook")).toEqual([]);
 });
 
 test("a failed assignment leaves no worker tasks in Kata and recovers once the preparation error clears", async () => {

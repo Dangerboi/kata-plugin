@@ -21,6 +21,8 @@ const EXECUTABLE = process.env.KATA_OMP_EXECUTABLE || "kata";
 const EXECUTABLE_VARS = ["KATA_OMP_EXECUTABLE"];
 // The first omp that asks a todo backend's `apply`; an older one never refuses the lead's todo calls (see `oldNotice`).
 const OMP_MINIMUM = "19.3.0";
+// The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
+const PLUGIN_VERSION = "4.1.1";
 const ompOlder = (version: string): boolean => {
 	const found = (text: string) => /^\D*(\d+)\.(\d+)\.(\d+)/.exec(text)?.slice(1).map(Number);
 	const have = found(version), need = found(OMP_MINIMUM)!;
@@ -251,7 +253,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		async handler(args: string, ctx: any) {
 			await enter(ctx);
 			const at = main(ctx) ? ctx : !ctx?.agent && seen && main(seen) ? seen : undefined;
-			const { text, error } = await answerKataCommand(async () => at ? kataCommand(core.session, at, args) : MAIN_ONLY);
+			const { text, error } = await answerKataCommand(async () => at ? kataCommand(core.session, at, args, { plugin: PLUGIN_VERSION, host: typeof pi.pi?.VERSION === "string" ? `omp ${pi.pi.VERSION}` : undefined }) : MAIN_ONLY);
 			if (error !== undefined) debug(error);
 			ctx?.ui?.notify?.(text, error === undefined ? "info" : "warning");
 		},

@@ -4,6 +4,9 @@ import { coreSetting, CORE_ENV, optionSetting, switchValue, trimmed, type CoreEn
 // The host's name: the core's namespace (what it writes to Kata and to the saved entries) and the agent a close's transcript is for.
 export const NAMESPACE = "claude";
 
+// The version `/kata status` reports; the plugin manifest's, which tests/packaging.test.ts keeps equal.
+export const PLUGIN_VERSION = "1.4.1";
+
 // What the adapter reads from the host: plugin options first (plugin.json userConfig), then the environment.
 // `$.env.get` takes literal names only, so every variable the core or the adapter reads is spelled out here once; the
 // values are read when the runtime starts and live in an in-memory map the core's Platform reads synchronously.
@@ -41,7 +44,10 @@ export async function readEnv($: EngineInterface): Promise<Map<string, string>> 
 export interface Settings {
 	executable: string;
 	debugFile?: string;
-	// Whether the plugin adds the contract and inbox sections to prompts (the `contract` option): `kata agent-hook install claude` owns them otherwise.
+	// The `contract` option as given.
+	contractOption: boolean;
+	// Whether the plugin adds the contract and inbox sections to prompts: the `contract` option, unless Kata's own contract hook is
+	// configured for the session (a session start sets it, `standDown` in lead.ts): `kata agent-hook install claude` owns them then.
 	context: boolean;
 	// With the contract and the live inbox both off, Kata's agent hook reads the inbox into each prompt, unfiltered.
 	nativeInbox: boolean;
@@ -59,6 +65,7 @@ export function resolveSettings(options: Record<string, unknown> | undefined, en
 	return {
 		executable: trimmed(options?.kataExecutable) ?? env.get("KATA_CLAUDE_EXECUTABLE") ?? "kata",
 		debugFile: trimmed(options?.debugFile) ?? env.get("KATA_CLAUDE_DEBUG"),
+		contractOption: context,
 		context,
 		nativeInbox: !context && !liveInbox,
 		liveInbox,

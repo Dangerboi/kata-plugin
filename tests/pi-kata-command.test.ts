@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import path from "node:path";
 import { piFixture } from "./pi-fixture";
 import { USAGE } from "../core/session-status";
 
@@ -34,23 +36,34 @@ test("pi /kata answers through notify, draws nothing and prints the usage for an
 	expect(app.statuses).toEqual([]);
 });
 
-test("pi under Kata's native adapter says Kata supplies the contract and the inbox", async () => {
-	const address = "pi-builder/kata-native";
-	process.env.KATA_INBOX_USER = address;
-	globalRegistry[nativeKey].adapters.set("native", { options: { scope: "user", contract: true } });
-	const app = await pi();
-	await app.event("session_start", { reason: "startup" });
-	const ref = await issue("Pi native inbox");
-	await kata(["notify", ref, "--to", address, "--message", "pi-native-ping-3318", "--json"]);
-	try {
-		await app.kata("status");
-		const rows = Object.fromEntries(app.notes().at(-1)!.split("\n").map(line => { const [, label, value] = line.match(/^(\S+)\s+(.*)$/) ?? []; return [label, value]; }));
-		expect(rows).toMatchObject({ inbox: `${address} · kata supplies it`, contract: "off — kata agent-hook supplies it", requests: "Kata supplies the inbox, without this plugin's actor filter" });
-		await app.kata("inbox");
-		expect(app.notes().at(-1)).toStartWith(`Kata inbox for "${address}" (this plugin's trusted view; Kata supplies the inbox without that filter)`);
-		expect(app.notes().at(-1)).toContain("pi-native-ping-3318");
-	} finally {
-		await kata(["notify", ref, "--to", address, "--clear", "--json"]);
-		await app.event("session_shutdown", { reason: "quit" });
-	}
-});
+// Kata reads its hook configuration from HOME: a throwaway one, with Kata's pi hook installed in it when asked.
+function homeWith(hook: boolean): string {
+	const home = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "pi-home-"));
+	if (hook) expect(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "pi", "--contract-only"], { env: { ...process.env, HOME: home } }).exitCode).toBe(0);
+	return home;
+}
+
+for (const [hook, shown] of [[true, "kata hook (user)"], [false, "none — run kata agent-hook install pi"]] as const) {
+	test(`pi under Kata's native adapter says what Kata's hook supplies (${hook ? "installed" : "missing"}), and the versions`, async () => {
+		const address = "pi-builder/kata-native";
+		process.env.KATA_INBOX_USER = address;
+		globalRegistry[nativeKey].adapters.set("native", { options: { scope: "user", contract: true } });
+		const app = await pi({ env: { HOME: homeWith(hook) } });
+		await app.event("session_start", { reason: "startup" });
+		const ref = await issue("Pi native inbox");
+		await kata(["notify", ref, "--to", address, "--message", "pi-native-ping-3318", "--json"]);
+		try {
+			await app.kata("status");
+			const rows = Object.fromEntries(app.notes().at(-1)!.split("\n").map(line => { const [, label, value] = line.match(/^(\S+)\s+(.*)$/) ?? []; return [label, value]; }));
+			expect(rows).toMatchObject({ inbox: `${address} · ${shown}`, contract: shown, requests: "Kata supplies the inbox, without this plugin's actor filter" });
+			expect(rows.versions).toMatch(/^plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+( · pi \S+)?$/);
+			expect(app.notes().at(-1)).toEndWith("\nMore: kata doctor");
+			await app.kata("inbox");
+			expect(app.notes().at(-1)).toStartWith(`Kata inbox for "${address}" (this plugin's trusted view; Kata supplies the inbox without that filter)`);
+			expect(app.notes().at(-1)).toContain("pi-native-ping-3318");
+		} finally {
+			await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+			await app.event("session_shutdown", { reason: "quit" });
+		}
+	});
+}

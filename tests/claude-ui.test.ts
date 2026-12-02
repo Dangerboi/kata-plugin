@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import path from "node:path";
 import { claudeKata, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { EVIDENCE, eventually, holdKata, MESSAGE, until } from "./kata-fixture";
 
 // The Claude mod's plan band, todo cards, `#` ticket completion and /todo, against a real Kata. A todo call writes `$.state`,
 // the render hooks read it back: the cards and the band are checked through `ui.render`, as the transcript would draw them.
 // How each surface lays them out is drawn in plugins/claude-code/tests/ui.test.tsx.
-const { host, issue, deleteIssue, sessionParents, binary, author } = claudeKata("claude-ui");
+const { host, issue, deleteIssue, sessionParents, binary, author, kata, scratch } = claudeKata("claude-ui");
 
 // The engine's JSX factory, which the render hooks call: an element is its type, props and children.
 (globalThis as any).h = (type: string, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props, children });
@@ -178,8 +180,41 @@ test("/kata is registered beside /todo and answers for the person only", async (
 	const status = await run("");
 	expect(status).toMatchObject({ isTextDisplayOnly: true });
 	expect(status.text).toMatch(/^workspace  /);
-	expect(status.text).toContain("contract   off — kata agent-hook supplies it");
+	expect(status.text).toContain("contract   none — run kata agent setup claude");
+	expect(status.text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+\nMore: kata doctor$/);
 	expect(await run("refresh")).toEqual({ text: "Usage: /kata [status|inbox]", isTextDisplayOnly: true });
+});
+
+// A HOME of its own, with Kata's contract hook installed in it for the Claude user scope when asked.
+async function homeWith(hook: boolean) {
+	const home = mkdtempSync(path.join(scratch, "hook-home-"));
+	if (hook) await kata(["agent-hook", "install", "claude", "--contract-only", "--json"], undefined, { HOME: home });
+	return home;
+}
+const contextOf = async (h: ClaudeHost) => ((await h.prompt("go")).context ?? []).join("\n");
+const statusOf = async (h: ClaudeHost) => (await h.fire("command.run", { command: "kata", args: "", origin: { kind: "composer" } })).text as string;
+
+test("with the contract option on and Kata's contract hook installed, the mod sends no contract and /kata status names the hook", async () => {
+	const h = host({ env: { HOME: await homeWith(true) }, options: { kataExecutable: binary, contract: true } });
+	engineUi(h);
+	await h.start();
+	expect(await contextOf(h)).not.toContain("<kata_contract>");
+	expect(await statusOf(h)).toContain("contract   kata hook (user)");
+});
+
+test("with the contract option on and no Kata hook, the mod keeps sending the contract", async () => {
+	const h = host({ env: { HOME: await homeWith(false) }, options: { kataExecutable: binary, contract: true } });
+	engineUi(h);
+	await h.start();
+	expect(await contextOf(h)).toContain("<kata_contract>");
+});
+
+test("a failed hook read keeps the contract option's behaviour", async () => {
+	const h = host({ env: { HOME: await homeWith(true) }, options: { kataExecutable: binary, contract: true }, before: async argv => argv[1] === "agent-hook" ? { exitCode: 1, stdout: "", stderr: "boom", isStdoutTruncated: false, isStderrTruncated: false } : undefined });
+	engineUi(h);
+	await h.start();
+	expect(await contextOf(h)).toContain("<kata_contract>");
+	expect(await statusOf(h)).toMatch(/\ncontract   \d+ bytes\n/);
 });
 
 test("an unknown /kata subcommand answers with the usage before any session work", async () => {
@@ -200,7 +235,7 @@ test("/kata says Kata supplies the inbox only with the mod's contract and live i
 		await h.end();
 		return text.split("\n").find((line: string) => line.startsWith("inbox      "))?.slice(11);
 	};
-	expect(await rows(false, false)).toBe(`${address} · kata supplies it`);
+	expect(await rows(false, false)).toBe(`${address} · none — run kata agent setup claude`);
 	expect(await rows(true, false)).toBe(`${address} · per prompt`);
 	expect(await rows(false, true)).toBe(`${address} · live`);
 });

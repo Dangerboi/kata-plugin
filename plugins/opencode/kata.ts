@@ -1,6 +1,7 @@
 import { createSeam, EXECUTION_ENDED, SESSION_ENDED, type Module } from "./seam";
 import type { Lead } from "./lead";
-import { resolveSettings } from "./settings";
+import { resolveSettings, NAMESPACE } from "./settings";
+import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 import { install as installShellRoute } from "./shell-route";
 import { install as installWriteGuard } from "./write-guard";
 import { install as installSubagents } from "./subagents";
@@ -18,6 +19,9 @@ const MODULES: Module[] = [
 	installSubagents,
 	installShellRoute,
 ];
+
+// The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
+const PLUGIN_VERSION = "1.5.1";
 
 const RESUBSCRIBE_MS = 1000;
 
@@ -58,6 +62,24 @@ export default {
 		onLead(SESSION_ENDED, (lead, type) => lead.end(type !== "session.deleted"));
 		onLead(["session.unarchived"], lead => lead.revive("alive"));
 		for (const install of MODULES) await install(seam);
+
+		// /kata answers as a synthetic message of the session, the one way a plugin command reaches the person. An OpenCode without commands has no /kata.
+		await ctx.command?.transform?.((editor: any) => editor.add({
+			name: "kata",
+			description: KATA_DESCRIPTION,
+			async execute({ sessionID, prompt }: { sessionID: string; prompt?: { text?: string } }) {
+				const { text, error } = await answerKataCommand(async () => {
+					const role = await seam.roleOf(sessionID);
+					if (role.kind !== "lead") return MAIN_ONLY;
+					await role.lead.ready();
+					const version = ctx.app?.version;
+					// OpenCode runs this plugin with `context: false`: Kata's hook supplies the contract and the inbox.
+					return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), prompt?.text ?? "", { context: false, nativeInbox: true, hook: NAMESPACE, plugin: PLUGIN_VERSION, host: typeof version === "string" ? `opencode ${version}` : undefined });
+				});
+				if (error !== undefined) seam.debug(error);
+				await ctx.session.synthetic({ sessionID, text });
+			},
+		}));
 
 		await ctx.tool.hook("execute.before", registry.hooks.before);
 		await ctx.tool.hook("execute.after", registry.hooks.after);

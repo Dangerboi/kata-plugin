@@ -17,7 +17,8 @@ import { LIMITS } from "./limits";
 import { projectOfToml, readKataToml } from "./kata-toml";
 import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, todoNoticeLine, wontfixCommand, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
-import type { InboxView, SessionView } from "./session-status";
+import { readAgentHook } from "./agent-hook";
+import type { InboxView, SessionView, ViewOptions } from "./session-status";
 
 // Canonical shared source. scripts/vendor-core.ts copies it, and the core modules it imports, into each self-contained
 // plugin; host adapters own their event/schema/identity APIs.
@@ -2933,8 +2934,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		let entry = reads.get(key);
 		// A delegate's entry follows its folder: the assignment may name another than the one its first call used.
 		if (!entry || (record && entry.cwd !== folder)) {
-			const leadEntry = leadReads.get(leadKey(currentId));
-			reads.set(key, entry = { cwd: folder, contract: record && leadEntry?.cwd === folder ? leadEntry.contract : undefined });
+			reads.set(key, entry = { cwd: folder });
 		}
 		return { cwd, entry, record };
 	}
@@ -3085,7 +3085,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (main(ctx)) await bounded(serial(job => enter(job, ctx)));
 		return lead();
 	};
-	const warmFor = (ctx: HostContext, inbox = true) => warm(ctx, readsOf(ctx), { inbox: inbox && !(main(ctx) && !!follower) });
+	// Kata's own hook gives a subagent no contract, and a delegate's assignment already says what to create, claim and close, so only the main session reads one.
+	const warmFor = (ctx: HostContext, inbox = true) => warm(ctx, readsOf(ctx), { inbox: inbox && !(main(ctx) && !!follower), contract: main(ctx) });
 	const prefetch = (ctx: HostContext) => { if (options.prefetch) void warmFor(ctx); };
 
 	const piChild = createPiChild({ namespace, platform, delegateStore: host.delegateStore, delegates, kata, setting, sessionName: () => host.getSessionName?.(), sid, currentId: () => currentId,
@@ -3147,7 +3148,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			return { address: inbox.address, text: trustedInbox(requests, mine, inbox.address, ""), counts: countInbox(requests, mine), ...native };
 		} catch (error) { return { address: inbox.address, failed: messageOf(error), ...native }; }
 	}
-	async function sessionView(ctx: HostContext, opts: { context?: boolean; nativeInbox?: boolean } = {}): Promise<SessionView> {
+	const agentHook = (ctx: HostContext, harness: string) => readAgentHook(args => kata.run(NO_JOB, args, ctx.cwd, { timeout: LIMITS.agentHookMs }), harness);
+
+	async function sessionView(ctx: HostContext, opts: ViewOptions = {}): Promise<SessionView> {
 		await pingKata(ctx.cwd);
 		const down = state.scope === "down";
 		const identity: { who?: string; error?: string } = down ? { error: state.outage } : await actor(NO_JOB, ctx.cwd).then(who => ({ who, error: undefined }), error => ({ who: undefined, error: messageOf(error) }));
@@ -3156,7 +3159,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (inbox.address && opts.nativeInbox) inbox.delivery = "kata";
 		if (read?.failed !== undefined) inbox.delivery = "failed";
 		const reads = leadReads.get(leadKey(sid(ctx))), contract = reads?.contract, contractSource = contractSourceSetting();
-		return { workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, project: state.plan.parent ? projectOf(state.plan.parent) : candidate(ctx.cwd).project,
+		// Kata's hook is only asked about what the plugin leaves to it: the contract, and with the live inbox off, the inbox.
+		const hook = opts.hook && (opts.context === false || opts.nativeInbox) ? await agentHook(ctx, opts.hook) : undefined;
+		const release = kata.release();
+		return { hook, hookHarness: opts.hook, versions: { plugin: opts.plugin, kata: release, host: opts.host },
+			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, project: state.plan.parent ? projectOf(state.plan.parent) : candidate(ctx.cwd).project,
 			actor: identity.who, actorError: identity.error, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
 			contractError: opts.context === false || contract ? undefined : reads?.contractError, contractSource: opts.context === false ? undefined : contractSource,
@@ -3170,6 +3177,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		session: {
 			view: sessionView,
 			inbox: sessionInbox,
+			// Whether Kata's own hook supplies the contract for `harness` in this session's folder; a failed read is `unknown`.
+			agentHook,
 			// The session began or switched: bind the plan, follow the inbox live when the host can, start attention.
 			// `after` is host work (a delegate's assignment retry) the first context read waits for.
 			// `child`: the workspace of a pi child still to join its parent; when Kata does not answer there, nothing starts and the result is undefined: the host runs the session as a main session and starts it again.

@@ -414,6 +414,13 @@ test("a delegate is recorded for the session its spawn began in when the session
 	expect(mission.body).toContain(`session ${a}`);
 }, 30_000);
 
+test("a delegate's spawn prompt carries its binding and no contract, even with the contract option on", async () => {
+	const h = await started({ options: { kataExecutable: binary, contract: true } });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-noter");
+	expect(spawned.prompt).toContain("<kata_binding>");
+	expect(spawned.prompt).not.toContain("<kata_contract>");
+});
+
 test("a delegate's note names no inbox: the Claude path shows a delegate none", async () => {
 	const h = await started({ env: { KATA_INBOX_USER: "claude-builder/lead" }, options: { kataExecutable: binary, contract: true } });
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-noter");

@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { realpathSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach } from "bun:test";
 import { eventually, realKata, unique } from "./kata-fixture";
 import { assertIsolated } from "./isolation";
@@ -159,7 +160,7 @@ function claudeHost(options: {
 				spawned.push(request);
 				const child = spawn(request.argv[0], request.argv.slice(1), {
 					cwd: request.cwd ?? state.cwd,
-					env: { ...process.env, ...request.env },
+					env: { ...process.env, ...(env.HOME ? { HOME: env.HOME } : {}), ...request.env },
 					stdio: ["ignore", "pipe", "ignore"]
 				});
 				streams.push(child);
@@ -216,7 +217,7 @@ function claudeHost(options: {
 					execFile(
 						argv[0]!,
 						argv.slice(1),
-						{ cwd: init.cwd, env: { ...process.env, ...init.env }, timeout: init.timeoutMs, killSignal: "SIGKILL" },
+						{ cwd: init.cwd, env: { ...process.env, ...(env.HOME ? { HOME: env.HOME } : {}), ...init.env }, timeout: init.timeoutMs, killSignal: "SIGKILL" },
 						(error: any, stdout, stderr) => {
 							if (!error) return resolve({ exitCode: 0, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false });
 							if (typeof error.code === "number") return resolve({ exitCode: error.code, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false });
@@ -330,8 +331,11 @@ export function claudeKata(prefix: string) {
 	afterEach(() => {
 		for (const h of hosts.splice(0)) h.cancelTimers();
 	});
+	// Kata reads its agent-hook configuration from HOME: a throwaway one keeps the machine's own hooks out of the tests, and `kata agent-hook install` can set one up in it.
+	const home = path.join(store.scratch, "user-home");
+	mkdirSync(home, { recursive: true });
 	const host = (extra: Partial<Parameters<typeof claudeHost>[0]> = {}) => {
-		const h = claudeHost({ cwd: store.cwd, binary: store.binary, ...extra });
+		const h = claudeHost({ cwd: store.cwd, binary: store.binary, ...extra, env: { HOME: home, ...extra.env } });
 		hosts.push(h);
 		return h;
 	};
@@ -340,5 +344,5 @@ export function claudeKata(prefix: string) {
 		const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
 		return { code: await proc.exited, stdout, stderr };
 	}
-	return { ...store, author: AUTHOR, host, sh };
+	return { ...store, author: AUTHOR, home, host, sh };
 }
