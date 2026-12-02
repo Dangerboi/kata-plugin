@@ -505,4 +505,8 @@ describe("a blocker with a pr: evidence", () => {
 		expect(ops([{ content: "a", status: "blocked", blocker, pr: "https://github.com/o/r/pull/3" }], [{ content: "a", status: "in_progress", blocker, evidence: [PR] }])).toEqual([{ op: "block", task: "a", reason: blocker, evidence: [PR] }]);
 		expect(ops([{ content: "a", status: "blocked", blocker: "waiting" }], [{ content: "a", status: "in_progress", blocker: "waiting" }])).toEqual([]);
 	});
+	test("a blocked item sent with the PR it is parked on, written with a space after pr:, gives no op", () => {
+		const blocker = "review";
+		expect(ops([{ content: "a", status: "blocked", blocker, pr: PR.slice(3) }], [{ content: "a", status: "in_progress", blocker, evidence: [`pr: ${PR.slice(3)}`] }])).toEqual([]);
+	});
 });
