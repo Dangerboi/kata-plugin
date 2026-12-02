@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "PreToolUse": [{ "matcher": "^update_plan$|^spawn_agent$|^Agent$|^Bash$|^apply_patch$", "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10000 }] }],
+    "PostToolUse": [{ "matcher": "^update_plan$|^spawn_agent$|^Agent$|^Bash$|^apply_patch$", "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10000 }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10000 }] }],
+    "PostCompact": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10000 }] }],
+    "SubagentStart": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10000 }] }],
+    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10000 }] }],
+    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10000 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10000 }] }],
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 10000 }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "bun \"$PLUGIN_ROOT/scripts/hook.ts\"", "timeout": 3000 }] }]
+  }
+}

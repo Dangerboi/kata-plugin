@@ -1,0 +1,10 @@
+{
+  "name": "kata-plugin",
+  "owner": { "name": "Dangerboi" },
+  "metadata": { "description": "Kata work tracking for coding agents" },
+  "plugins": [{
+    "name": "kata-codex",
+    "description": "Kata-backed plans and subagents for Codex",
+    "source": "./plugins/codex"
+  }]
+}
