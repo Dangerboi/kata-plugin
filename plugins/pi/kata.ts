@@ -14,7 +14,7 @@ import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./s
 
 const NAMESPACE = "pi";
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
-const PLUGIN_VERSION = "2.1.1";
+const PLUGIN_VERSION = "3.0.0";
 const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
 
 // pi also reads omp's names for the executable and the debug file; KATA_PI_LIVE_INBOX has no omp fallback.

@@ -4,6 +4,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-03
+
 ### Added
 
 #### Settings
@@ -484,7 +486,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - `bun run smoke:opencode` runs the OpenCode plugin in a real headless OpenCode with a scripted model provider and checks the result in a real Kata daemon. It runs locally and is not part of CI.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/opencode-v1.5.1...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/opencode-v2.0.0...HEAD
+[2.0.0]: https://github.com/Dangerboi/kata-plugin/compare/opencode-v1.5.1...opencode-v2.0.0
 [1.5.1]: https://github.com/Dangerboi/kata-plugin/compare/opencode-v1.5.0...opencode-v1.5.1
 [1.5.0]: https://github.com/Dangerboi/kata-plugin/compare/opencode-v1.4.0...opencode-v1.5.0
 [1.4.0]: https://github.com/Dangerboi/kata-plugin/compare/opencode-v1.3.0...opencode-v1.4.0
