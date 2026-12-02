@@ -35,6 +35,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - A pi child's own session (`pi:<its session id>`) is labelled with its issue at its first tool use; a delegate that ran no tool, or holds no issue, is not.
   - The lead's session (`pi:<id>`) is labelled with its plan parent, and with the issues it closes itself: `todo done` of a ticket item or a `kata close` in its `bash` tool. Plan tasks, delegates' closes and the plugin's own closes at settlement are not labelled.
   - The label runs in the background with a 5 s limit and never delays a tool result, a prompt or a turn end; a failed run is ignored (a session holds at most 64 labels), and a missing `agentsview` is tried once per process.
+- A child whose task text names a comment (`c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`) is told to answer it with `kata comment <its issue> --confirm|--refute <handle> --body-stdin` (or `--supersede`) instead of a plain comment, so Kata links the reply and sends the verdict notice. A bare `c:<suffix>` is to be qualified with its issue. Children whose text names none get nothing extra.
 
 #### Settings
 

@@ -170,6 +170,18 @@ test("a spawn that names an item another agent holds is refused, and the item fr
 	expect(retry.deny).toBeUndefined();
 });
 
+test("a spawn whose prompt names a comment handle is told to answer it with a typed reply; a resumed run's prompt is left as written", async () => {
+	const h = await started();
+	const plain = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-plain");
+	expect(tagged(plain.prompt)).not.toContain("--confirm");
+	const named = await h.spawn({ prompt: "Document the parser output and refute kata-plugin#xvfk:52q392 if it is wrong.", description: "Docs" }, "agent-handle");
+	expect(tagged(named.prompt)).toContain("--confirm|--refute <handle> --body-stdin");
+	await h.agentCall("agent-handle", "Read");
+	await h.agentTurn("agent-handle", "Checked.");
+	const resumed = await h.spawn({ prompt: "Check again.", resume: { agentId: "agent-handle" } }, "agent-handle");
+	expect(resumed.prompt).toBe("Check again.");
+});
+
 test("a resumed run goes on with its record: its answer is posted on the issue it already had", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-resumed");
