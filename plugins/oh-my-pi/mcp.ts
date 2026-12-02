@@ -16,16 +16,20 @@ export function mcpVerb(tool: string): McpVerb | undefined {
 
 // Whether a call is a `kata_create` or `kata_comment` a delegate's teammate goes on. The call has no result yet, so the name's ending and the
 // input's fit stand in for the result shape: create takes `title` and `idempotency_key`, comment `ref`, `body` and `idempotency_key`. Kata's claim
-// and close take no teammate.
-export function mcpCarriesTeammate(tool: string, input: unknown): boolean {
+// and close take no teammate. A host that lists a tool's input schema passes it too (`undefined`: the host gives none): a tool whose schema does
+// not require those fields and declare `teammate`, as Kata's create and comment do, is another server's look-alike.
+export function mcpCarriesTeammate(tool: string, input: unknown, schema?: unknown): boolean {
 	const verb = mcpVerb(tool), fields = verb === "create" ? ["title", "idempotency_key"] : verb === "comment" ? ["ref", "body", "idempotency_key"] : undefined;
-	return !!fields && isObject(input) && fields.every(field => typeof input[field] === "string");
+	if (!fields || !isObject(input) || !fields.every(field => typeof input[field] === "string")) return false;
+	if (schema === undefined) return true;
+	const required = isObject(schema) && Array.isArray(schema.required) ? schema.required : [], properties = isObject(schema) && isObject(schema.properties) ? schema.properties : {};
+	return "teammate" in properties && fields.every(field => required.includes(field));
 }
 
 // A delegate's `kata_create` or `kata_comment` input under its teammate (every other field as the agent set it), or undefined when the call
 // is neither or already carries it.
-export function mcpDelegateInput<T extends object>(tool: string, input: T, teammate: string): (T & { teammate: string }) | undefined {
-	return mcpCarriesTeammate(tool, input) && (input as { teammate?: unknown }).teammate !== teammate ? { ...input, teammate } : undefined;
+export function mcpDelegateInput<T extends object>(tool: string, input: T, teammate: string, schema?: unknown): (T & { teammate: string }) | undefined {
+	return mcpCarriesTeammate(tool, input, schema) && (input as { teammate?: unknown }).teammate !== teammate ? { ...input, teammate } : undefined;
 }
 
 // What a recognised result tells: the issue it names (`issue`, qualified), every issue it lists, the projects it names, and

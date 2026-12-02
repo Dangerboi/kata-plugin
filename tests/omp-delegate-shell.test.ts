@@ -44,6 +44,22 @@ test("a delegate's direct mcp__kata_create and mcp__kata_comment carry its teamm
   expect(await direct("x_kata_create", { name: "widget" })).toBeUndefined();
 });
 
+test("a delegate's direct create or comment gets its teammate only when the tool listed in omp has Kata's schema, not another server's look-alike", async () => {
+  const schema = (required: string[], extra: string[]) => ({ type: "object", required, properties: Object.fromEntries([...required, ...extra].map(key => [key, {}])) });
+  const app = ompHost({ run: args => run(args), cwd, sid: "omp-mcp-schema", tools: [
+    { name: "mcp__kata_create", parameters: schema(["title", "idempotency_key"], ["teammate"]) },
+    { name: "mcp__kata_comment", parameters: schema(["ref", "body", "idempotency_key"], ["teammate"]) },
+    { name: "mcp__other_kata_create", parameters: schema(["title", "idempotency_key"], []) },
+  ] });
+  await app.event("session_start");
+  const sub = { ...app.ctx, agent: { kind: "sub", id: "scout-mcp-schema" } };
+  const direct = (toolName: string, input: object) => app.event("tool_call", { toolName, input }, sub);
+  expect((await direct("mcp__kata_create", create)).input.teammate).toBeTruthy();
+  expect((await direct("mcp__kata_comment", comment)).input.teammate).toBeTruthy();
+  expect(await direct("mcp__other_kata_create", create)).toBeUndefined();
+  expect(await direct("mcp__unlisted_kata_create", create)).toBeUndefined();
+});
+
 test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing another; claim, close and a call behind a program prefix stay as written", async () => {
   const { teammate, bash } = await mcpCalls("omp-mcp-bash");
   const once = await bash("mcp__kata_comment ab12 --body hi");

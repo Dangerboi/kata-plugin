@@ -91,6 +91,20 @@ test("a delegate's claim, close and reads take no teammate, and a look-alike too
 	expect(mcpDelegateInput("x_kata_comment", { ref: 1, body: "b", idempotency_key: "k" }, "ana")).toBeUndefined();
 });
 
+// Kata's own create and comment schemas: the fields the call needs, required, and a `teammate` the tool declares.
+const kataCreate = { type: "object", required: ["title", "idempotency_key"], properties: { title: {}, idempotency_key: {}, teammate: {}, project: {} } };
+const kataComment = { type: "object", required: ["ref", "body", "idempotency_key"], properties: { ref: {}, body: {}, idempotency_key: {}, teammate: {} } };
+
+test("with the tool's schema in hand, only a tool that declares Kata's fields and a teammate gets one; a look-alike with the same input fields is left alone", () => {
+	expect(mcpDelegateInput("mcp__kata_create", created, "ana", kataCreate)).toEqual({ ...created, teammate: "ana" });
+	expect(mcpDelegateInput("mcp__kata_comment", commented, "ana", kataComment)).toEqual({ ...commented, teammate: "ana" });
+	const widget = { type: "object", required: ["title", "idempotency_key"], properties: { title: {}, idempotency_key: {} } };
+	expect(mcpDelegateInput("mcp__other__kata_create", created, "ana", widget)).toBeUndefined();
+	expect(mcpDelegateInput("mcp__other__kata_create", created, "ana", { ...kataCreate, required: ["title"] })).toBeUndefined();
+	expect(mcpDelegateInput("mcp__other__kata_comment", commented, "ana", kataCreate)).toBeUndefined();
+	expect(mcpDelegateInput("mcp__other__kata_create", created, "ana", null)).toBeUndefined();
+});
+
 test("omp's bash form of a delegate's create or comment carries exactly one --teammate; claim, close, prefixed commands and other programs stay as written", () => {
 	expect(shell.mcpDelegate("mcp__kata_comment 8nch --body hi", "ana")).toBe("mcp__kata_comment --teammate 'ana' 8nch --body hi");
 	expect(shell.mcpDelegate("mcp__kata_create 'T' --idempotency-key k --teammate boss", "ana")).toBe("mcp__kata_create --teammate 'ana' 'T' --idempotency-key k ");

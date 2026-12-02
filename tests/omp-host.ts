@@ -53,6 +53,8 @@ interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   applyTimeoutMs?: number;
   /** The version `pi.pi.VERSION` reports. Default: the first omp that asks `apply`. */
   ompVersion?: string;
+  /** The tools `pi.getAllTools()` lists (name, parameters). Default: the host has no `getAllTools`. */
+  tools?: { name: string; parameters?: unknown }[];
   /** The host has no `registerTranscriptPresenter`, as omp before 19.4.0. */
   noTranscriptPresenters?: boolean;
 }
@@ -105,7 +107,7 @@ function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => 
   };
   // omp's pi.exec ignores the env option; the separate runtime port is the path that can carry it.
   const exec = (file: string, args: string[], { env: _env, ...opts }: any) => host.api.exec(file, args, opts);
-  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), ...!options.noTranscriptPresenters && { registerTranscriptPresenter: (presenter: (block: any) => unknown) => { presenters.push(presenter); return () => { presenters.splice(presenters.indexOf(presenter), 1); }; } }, ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage } }, runtime);
+  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), ...!options.noTranscriptPresenters && { registerTranscriptPresenter: (presenter: (block: any) => unknown) => { presenters.push(presenter); return () => { presenters.splice(presenters.indexOf(presenter), 1); }; } }, ...options.tools && { getAllTools: () => options.tools }, ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage } }, runtime);
   const event = host.event;
   host.event = async (...args: Parameters<typeof event>) => { const result = await event(...args); await Promise.all(detached.splice(0)); return result; };
   return { host, bus, commands, presenters };
