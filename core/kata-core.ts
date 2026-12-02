@@ -1,7 +1,7 @@
 import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent, type ParentSources, type SavedParent } from "./plan-parent";
 import { createVerdicts } from "./verdicts";
 import { countInbox, createInboxFollower, createReplyStore, escapeMarkup, inboxRequests, knownProjectHead, replyLookups, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
-import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, type DelegateAssignment, type DelegateEvent, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
+import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, resemblanceOpen, type DelegateAssignment, type DelegateEvent, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
 import { createLeadNotices, type LeadNotices, type SavedLeadNotices } from "./lead-notices";
 import { createSeen, passingRuns, type Seen } from "./seen";
 import { autoParentCloses, createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
@@ -2069,7 +2069,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const notices = params.op === "view" || command ? [] : await namedParentNotices(job, ctx);
 				// Taken last, with nothing after it that can fail: a call that fails leaves the queue for the next result.
 				if (params.op !== "view" && !command && main(ctx)) await bounded(verdicts.poll());
-				const queued = params.op === "view" || command ? [] : [...findingNotices(ctx).map(todoNoticeLine), ...leadLines(ctx)];
+				const queued = params.op === "view" || command ? [] : [...findingNotices(ctx).map(todoNoticeLine), ...untrackedNotices(ctx).map(todoNoticeLine), ...leadLines(ctx)];
 				const option = !command && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
 				return withNotice(deletionNotice(params.op === "init"), [planText, ...notices.map(todoNoticeLine), ...queued, ...option].join("\n"));
 			} catch (err) {
@@ -2436,6 +2436,22 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return out;
 	}
 
+	// One line per delegate of this lead that ran untracked (its text named no plan item or ticket) and exited, told once; `unnamed.told` goes into the lead's snapshot.
+	// The item it resembles is named only while it is still open; otherwise the line is the generic one.
+	function untrackedNotices(ctx: HostContext): TodoNotice[] {
+		if (!main(ctx) || sid(ctx) !== currentId) return [];
+		const out: TodoNotice[] = [];
+		for (const r of host.delegateStore.records().filter(r => r.leadSessionId === currentId)) {
+			if (!r.unnamed || r.unnamed.told || !r.exited || !isUntracked(r)) continue;
+			r.unnamed.told = true;
+			host.delegateStore.put(r);
+			const match = r.unnamed.match && resemblanceOpen(state.plan.tasks, r.unnamed.match) ? r.unnamed.match : undefined;
+			out.push({ kind: "untracked", name: nameOf(r), ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) });
+		}
+		if (out.length) void serial(async job => { persist(job); }).catch(debug);
+		return out;
+	}
+
 	// Why a proven or unproven claim did not become the plan parent.
 	function claimWhy(note: ClaimNote): ClaimWhy {
 		if (configuredRef()) return "fixed";
@@ -2507,7 +2523,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		// Last, so that it ends the result.
 		if (main(ctx)) await bounded(verdicts.poll(), left());
-		notices.push(...findingNotices(ctx), ...leadLines(ctx).map((line): TodoNotice => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
+		notices.push(...findingNotices(ctx), ...untrackedNotices(ctx), ...leadLines(ctx).map((line): TodoNotice => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
 		const lines = [...new Set(notices.map(todoNoticeLine))];
 		const notice = lines.length ? lines.join("\n") : undefined;
 		if (!queued || !(clean || arrived)) return { notice };
