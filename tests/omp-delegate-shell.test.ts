@@ -44,7 +44,7 @@ test("a delegate's direct mcp__kata_create and mcp__kata_comment carry its teamm
   expect(await direct("x_kata_create", { name: "widget" })).toBeUndefined();
 });
 
-test("a delegate's direct create or comment gets its teammate only when the tool listed in omp has Kata's schema, not another server's look-alike", async () => {
+test("a delegate's direct create or comment gets its teammate unless omp lists the tool without Kata's schema, another server's look-alike; an unlisted tool is judged by name and input", async () => {
   const schema = (required: string[], extra: string[]) => ({ type: "object", required, properties: Object.fromEntries([...required, ...extra].map(key => [key, {}])) });
   const app = ompHost({ run: args => run(args), cwd, sid: "omp-mcp-schema", tools: [
     { name: "mcp__kata_create", parameters: schema(["title", "idempotency_key"], ["teammate"]) },
@@ -57,7 +57,20 @@ test("a delegate's direct create or comment gets its teammate only when the tool
   expect((await direct("mcp__kata_create", create)).input.teammate).toBeTruthy();
   expect((await direct("mcp__kata_comment", comment)).input.teammate).toBeTruthy();
   expect(await direct("mcp__other_kata_create", create)).toBeUndefined();
-  expect(await direct("mcp__unlisted_kata_create", create)).toBeUndefined();
+  expect((await direct("mcp__unlisted_kata_create", create)).input.teammate).toBeTruthy();
+});
+
+test("omp's tool list is read only for a delegate's call that looks like a Kata create or comment", async () => {
+  const tools: any[] = [{ name: "mcp__kata_create", parameters: { type: "object", required: ["title", "idempotency_key"], properties: { title: {}, idempotency_key: {}, teammate: {} } } }];
+  let reads = 0;
+  tools.find = (() => { reads++; return undefined; }) as any;
+  const app = ompHost({ run: args => run(args), cwd, sid: "omp-mcp-reads", tools });
+  await app.event("session_start");
+  const sub = { ...app.ctx, agent: { kind: "sub", id: "scout-mcp-reads" } };
+  for (const [toolName, input] of [["read", { path: "a.ts" }], ["mcp__kata_claim", { ref: "ab12" }], ["mcp__kata_create", { name: "widget" }]] as const) await app.event("tool_call", { toolName, input }, sub);
+  expect(reads).toBe(0);
+  await app.event("tool_call", { toolName: "mcp__kata_create", input: create }, sub);
+  expect(reads).toBe(1);
 });
 
 test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing another; claim, close and a call behind a program prefix stay as written", async () => {

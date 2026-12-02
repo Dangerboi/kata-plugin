@@ -2,7 +2,7 @@
 
 import { closeSync, openSync, readSync } from "node:fs";
 import { createKataCore, NATIVE_TODO_COMMANDS, snapshotEntry } from "./kata-core";
-import { mcpDelegateInput } from "./mcp";
+import { mcpCarriesTeammate, mcpDelegateInput } from "./mcp";
 import { delegateWhere } from "./kata-toml";
 import { execKata, exportedTranscript, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
 import { NO_JOB } from "./kata-cli";
@@ -377,11 +377,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 
 	// A delegate's direct Kata MCP create or comment carries its teammate (the bash form is rewritten with the rest of the command, in `delegateBash`).
-	// The tool's own input schema tells Kata's server from a look-alike; an omp without `getAllTools` gives none, and the name and input decide.
+	// The name and input decide first; only a candidate asks omp for the tool list. A listed tool's own input schema tells Kata's server from a
+	// look-alike; a tool omp does not list, or an omp without `getAllTools`, gives none, and the name and input decide.
 	function delegateMcp(event: any, ctx: any, record: DelegateRecord | undefined) {
-		if (kindOf(ctx) !== "sub") return;
-		const listed: { name: string; parameters?: unknown }[] | undefined = typeof pi.getAllTools === "function" ? pi.getAllTools() : undefined;
-		const schema = listed && (listed.find(tool => tool.name === event.toolName)?.parameters ?? null);
+		if (kindOf(ctx) !== "sub" || !mcpCarriesTeammate(event.toolName, event.input)) return;
+		const listed: { name: string; parameters?: unknown } | undefined = typeof pi.getAllTools === "function" ? pi.getAllTools().find(tool => tool.name === event.toolName) : undefined;
+		const schema = listed && (listed.parameters ?? null);
 		const input = mcpDelegateInput(event.toolName, event.input, record?.teammate || teammateFor(ctx.agent.id, leadSession()), schema);
 		return input && { input };
 	}

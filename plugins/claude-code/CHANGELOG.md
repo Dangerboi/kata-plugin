@@ -64,7 +64,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A subagent's own session (`agent-<agent id>`) is labelled with its issue at its first tool use; a delegate that ran no tool, or holds no issue, is not.
   - The lead's session (its session id) is labelled with its plan parent, and with the issues it closes itself: a ticket item marked completed or a `kata close` in its `Bash` tool. Plan tasks, delegates' closes and the plugin's own closes at settlement are not labelled.
   - A Claude Code teammate has no known AgentsView id and is not labelled.
-  - The label runs in the background with a 5 s limit and never delays a tool result, a prompt or a turn end; a failed run is ignored (a session holds at most 64 labels), and a missing `agentsview` is tried once per process.
+  - The label runs in the background with a 5 s limit and never delays a tool result, a prompt or a turn end; a run that fails or is killed is asked for again, only a succeeded one is kept (at most 64 per session in the process), and a missing `agentsview` is tried once per process.
 - A subagent whose spawn prompt names a comment (`c:<suffix>`, `<issue>:<suffix>` or `<project>#<issue>:<suffix>`) is told to answer it with `kata comment <its issue> --confirm|--refute <handle> --body-stdin` (or `--supersede`) instead of a plain comment, so Kata links the reply and sends the verdict notice.
   - A bare `c:<suffix>` is to be qualified with its issue. Subagents whose prompt names none get nothing extra.
   - A resumed run's prompt cannot be rewritten, so a handle named only in a resume prompt is not told to it.

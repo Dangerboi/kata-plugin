@@ -4,7 +4,8 @@ import { LIMITS } from "./limits";
 import { provenSegments } from "./shell";
 
 export type SeenItem = { kind: "test" | "commit"; value: string; seq: number };
-export type SeenRun = Omit<SeenItem, "seq">;
+// `amends`: a commit that replaced one recorded by an earlier command, so the newest recorded commit goes.
+export type SeenRun = Omit<SeenItem, "seq"> & { amends?: true };
 
 // The test commands that count, as the words they start with (after env assignments and `time`/`env`-style prefixes). One table, a test per entry.
 export const TEST_COMMANDS: readonly (readonly string[])[] = [
@@ -16,9 +17,15 @@ export const TEST_COMMANDS: readonly (readonly string[])[] = [
 // git's own line after a commit: `[main abc1234] subject`, `[main (root-commit) abc1234] subject`, `[detached HEAD abc1234] subject`.
 const COMMIT_LINE = /^\[[^\]\n]*? ([0-9a-f]{7,40})\] /gm;
 // Flags that make a test command build or list its tests without running them; `-c` only for `go test` (pytest's `-c` names a config file).
-const NO_RUN_FLAGS = new Set(["--no-run", "--listTests", "--list-tests", "--collect-only", "--collectonly", "--co", "--list"]);
+const NO_RUN_FLAGS = new Set([
+	"--no-run", "--listTests", "--list-tests", "--collect-only", "--collectonly", "--co", "--list", "-list",
+	"--help", "-h", "--version", "--fixtures", "--markers", "--setup-plan", "--showConfig",
+]);
+// Subcommands that list or describe instead of running: `cargo nextest list`, `vitest list`.
+const NO_RUN_SUBCOMMANDS: readonly (readonly string[])[] = [["cargo", "nextest", "list"], ["cargo", "nextest", "archive"], ["cargo", "nextest", "show-config"], ["vitest", "list"]];
 function runsNoTest(values: readonly string[]): boolean {
-	if (values.some(word => NO_RUN_FLAGS.has(word))) return true;
+	if (values.some(word => NO_RUN_FLAGS.has(word) || word.startsWith("-list="))) return true;
+	if (NO_RUN_SUBCOMMANDS.some(prefix => prefix.every((word, at) => values[at] === word))) return true;
 	return values[0] === "go" && values[1] === "test" && values.includes("-c");
 }
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
@@ -38,21 +45,33 @@ function isCommit(words: readonly string[]): "commit" | "amend" | false {
 // The passing runs a successful command proves: each test command whose success its place in the command proves, and, when a commit does, the shas git printed.
 export function passingRuns(command: string, output: string): SeenRun[] {
 	const runs: SeenRun[] = [];
-	let commits = false, amends = false;
+	const commits: ("commit" | "amend")[] = [];
 	for (const { words, context, proven } of provenSegments(command)) {
 		if (!proven) continue;
 		const own = words.slice(context.index);
 		const values = own.map(word => word.value);
 		const commit = isCommit(values);
-		if (commit) { commits = true; amends ||= commit === "amend"; continue; }
+		if (commit) { commits.push(commit); continue; }
 		if (!TEST_COMMANDS.some(prefix => prefix.every((word, at) => values[at] === word)) || runsNoTest(values)) continue;
 		const text = command.slice(own[0].start, own[own.length - 1].end).replace(/\s+/g, " ");
 		if (text.length <= LIMITS.seenTextMax) runs.push({ kind: "test", value: text });
 	}
-	if (commits) {
-		// An amend replaces the commit before it, so only git's last line names a commit that survives.
+	if (commits.length) {
+		// Each commit prints one line, in order, so an amend's line sits as many from the end as commits follow it. It replaced the line before it,
+		// or, with none before it, a commit an earlier command recorded.
 		const shas = [...output.matchAll(COMMIT_LINE)].map(match => match[1]);
-		for (const sha of amends ? shas.slice(-1) : shas) runs.push({ kind: "commit", value: sha });
+		const replaced = new Set<number>();
+		let amends = false;
+		commits.forEach((kind, at) => {
+			if (kind !== "amend") return;
+			const line = shas.length - commits.length + at;
+			if (line > 0) replaced.add(line - 1);
+			else if (line === 0) amends = true;
+		});
+		shas.forEach((sha, at) => {
+			if (replaced.has(at)) return;
+			runs.push(at === 0 && amends ? { kind: "commit", value: sha, amends: true } : { kind: "commit", value: sha });
+		});
 	}
 	return runs;
 }
@@ -74,7 +93,10 @@ export function createSeen(): Seen {
 	return {
 		// Each run becomes an entry with the next sequence number; the oldest go once the list is long.
 		record(runs: readonly SeenRun[]): void {
-			for (const run of runs) items.push({ ...run, seq: ++seq });
+			for (const { amends, ...run } of runs) {
+				if (amends) for (let at = items.length - 1; at >= 0; at--) if (items[at].kind === "commit") { items.splice(at, 1); break; }
+				items.push({ ...run, seq: ++seq });
+			}
 			if (items.length > LIMITS.seenItemsMax) items.splice(0, items.length - LIMITS.seenItemsMax);
 		},
 		// The task started: calls before this no longer count for it.

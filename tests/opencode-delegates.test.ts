@@ -931,6 +931,18 @@ test("a delegate's Kata MCP create and comment run under its teammate, direct or
 	expect((await ran(untracked.id, "kata_kata_create", create)).teammate).toMatch(/^[a-z0-9._-]+$/);
 });
 
+test("the lead's Kata MCP create and comment carry the teammate setting when the call names none; other tools and a named teammate run as written", async () => {
+	const { host, id } = await startLead({ teammate: "lead-mate" });
+	const ran = async (tool: string, input: object) => { let seen: any; await host.callTool(id, tool, input, { execute: given => { seen = given; return "ok"; } }); return seen; };
+	const create = { title: "Found a bug", idempotency_key: "k1" };
+	const comment = { ref: "ab12", body: "reply", idempotency_key: "k2", reply_to: "c:1" };
+	expect(await ran("kata_kata_create", create)).toEqual({ ...create, teammate: "lead-mate" });
+	expect(await ran("tracker_kata_comment", comment)).toEqual({ ...comment, teammate: "lead-mate" });
+	expect(await ran("kata_kata_create", { ...create, teammate: "other" })).toEqual({ ...create, teammate: "other" });
+	expect(await ran("kata_kata_claim", { ref: "ab12", idempotency_key: "k3" })).toEqual({ ref: "ab12", idempotency_key: "k3" });
+	expect(await ran("x_kata_create", { name: "widget" })).toEqual({ name: "widget" });
+});
+
 test("a subagent's own list refused for evidence carries no suggestion: its shell runs are nobody's record", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "in_progress"], ["Document the parser output", "pending"]));

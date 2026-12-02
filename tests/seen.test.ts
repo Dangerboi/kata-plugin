@@ -65,3 +65,26 @@ test("commands that only build or list tests are not recorded as passing tests",
     expect(passingRuns(command, "")).toEqual([]);
   expect(passingRuns("pytest -c pytest.ini", "")).toEqual([{ kind: "test", value: "pytest -c pytest.ini" }]);
 });
+
+test("list and help forms of test commands are not recorded as passing tests", () => {
+  for (const command of ["go test -list .", "go test -list=Test ./...", "cargo nextest list", "vitest list", "pytest --help", "jest --help", "cargo test -- --list"])
+    expect(passingRuns(command, "")).toEqual([]);
+  expect(passingRuns("cargo nextest run", "")).toEqual([{ kind: "test", value: "cargo nextest run" }]);
+});
+
+test("an amend in the same command keeps every commit that survives it", () => {
+  const out = "[main aaaaaaa] a\n[main bbbbbbb] b\n";
+  expect(passingRuns("git commit --amend --no-edit && git commit -m b", out).map(run => run.value)).toEqual(["aaaaaaa", "bbbbbbb"]);
+  expect(passingRuns("git commit -m a && git commit --amend --no-edit", out).map(run => run.value)).toEqual(["bbbbbbb"]);
+});
+
+test("an amend in a later command drops the newest recorded commit it replaced", () => {
+  const seen = createSeen();
+  seen.start("task");
+  seen.record(passingRuns("git commit -m a", "[main aaaaaaa] a\n"));
+  seen.record(passingRuns("git commit -m b", "[main bbbbbbb] b\n"));
+  seen.record(passingRuns("git commit --amend --no-edit", "[main ccccccc] b\n"));
+  const line = seen.line("task")!;
+  expect(line).toContain("commit:ccccccc, commit:aaaaaaa");
+  expect(line).not.toContain("bbbbbbb");
+});
