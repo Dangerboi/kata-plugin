@@ -37,7 +37,7 @@ interface CoreHost {
 	contextTimers?(ctx: any): Timers | undefined;
 	// `ctx` is the context of the event the call serves, for a host that spawns differently per agent (omp's transcript identity).
 	exec: Exec;
-	// Runs the AgentsView label commands, when `exec` is bound to the event it serves and would cancel them when the event ends (Claude Code).
+	// Runs work that must outlive the event that started it (the AgentsView labels, the parked-PR `gh` check), when `exec` is bound to the event it serves and would cancel them when the event ends (Claude Code).
 	background?: Exec;
 	appendEntry(type: string, data: unknown): void;
 	// Called inside the core's queue when a bind makes a different main session the core's own, after the jobs queued for the
@@ -1077,12 +1077,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// A session that starts on an automatic parent that is already closed leaves it closed: its next child issue goes under a new one.
 				// A rebind (`/tree`) leaves that same parent closed wherever it moves to, and one the session made since and closed is its own to reopen.
 				// A fork is ended on it only when the session it forks from was, in this process; a fork that starts a process (no session held before) is a new start.
-				const leftClosed = prior.endedParent === qualified;
-				if (auto && issue.status === "closed" && (source && previous !== undefined ? leftClosed : isNew || leftClosed)) {
+				const leftClosed = prior.endedParent === qualified, inProcessFork = !!source && previous !== undefined;
+				if (auto && issue.status === "closed" && (inProcessFork ? leftClosed : isNew || leftClosed)) {
 					state.endedParent = qualified;
 					// A session that starts on it begins again as a deleted parent's plan does: its next plan is its first, unless a parent bound below or a
-					// ticket item says otherwise. A rebind or a fork keeps what the session it continues had planned.
-					if (isNew && !source) state.planned = false;
+					// ticket item says otherwise. A rebind or an in-process fork keeps what the session it continues had planned.
+					if (isNew && !inProcessFork) state.planned = false;
 					settlement.dropAutoParent(qualified);
 					if (parentOwner && await probe(job, ctx.cwd)) {
 						// The session's own open parent made since is bound; a fork looks under its own id, then its source's. A rebind or an in-process fork also binds
@@ -1091,7 +1091,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						let own: Binding | undefined;
 						for (const who of owners) {
 							own ??= await automaticParentOf(job, who, ctx.cwd);
-							if (!isNew || source) own ??= await closedParentOf(job, who, ctx.cwd, Date.parse(issue.created_at));
+							if (!isNew || inProcessFork) own ??= await closedParentOf(job, who, ctx.cwd, Date.parse(issue.created_at));
 						}
 						if (own) { setParent(own); await load(job, own.workspace); }
 					}
@@ -1118,7 +1118,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const sweepable = (t: Task) => t.status === "blocked" && !!t.pr && !delegatedTask(t) && !t.holder;
 	async function prState(url: string, cwd: string, timeout: number): Promise<string | undefined> {
 		try {
-			const out = await host.exec("gh", ["pr", "view", url, "--json", "state"], { cwd, timeout });
+			const out = await (host.background ?? host.exec)("gh", ["pr", "view", url, "--json", "state"], { cwd, timeout });
 			if (out.code !== 0 || out.killed) { debug(`gh pr view ${url} gave no state (exit ${out.code}): ${out.stderr ?? ""}`); return undefined; }
 			const found = JSON.parse(out.stdout)?.state;
 			return typeof found === "string" ? found : undefined;

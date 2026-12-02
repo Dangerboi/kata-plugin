@@ -115,7 +115,7 @@ async function resumed($: EngineInterface, { rt, ctx }: Entered, e: Spawn, agent
 	await waitFor(
 		$,
 		rt,
-		rt.core.delegates.start({ id: known.id, sessionId: agentId, leadSessionId: ctx.held.id, text: e.prompt, untracked: true, name: known.name, agent: known.agent }, NO_JOB),
+		rt.core.delegates.start({ id: known.id, sessionId: agentId, leadSessionId: ctx.held.id, text: e.prompt, untracked: true, name: known.name, agent: known.agent, archiveId: e.isTeammate ? undefined : archiveId(NAMESPACE, agentId) }, NO_JOB),
 		await within(spend, ENGINE_MS)
 	);
 	let result: AgentSpawnResult;
