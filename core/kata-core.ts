@@ -1030,9 +1030,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const auto = !isExplicitParent(choice) && isAutomaticParent(namespace, issue, owner, savedChoice?.auto);
 				// A session that starts on an automatic parent that is already closed leaves it closed: its next child issue goes under a new one.
 				// A rebind (`/tree`) leaves that same parent closed wherever it moves to, and one the session made since and closed is its own to reopen.
-				// A fork is ended on it only when the session it forks from was, in this process.
+				// A fork is ended on it only when the session it forks from was, in this process; a fork that starts a process (no session held before) is a new start.
 				const leftClosed = prior.endedParent === qualified;
-				if (auto && issue.status === "closed" && (source ? leftClosed : isNew || leftClosed)) {
+				if (auto && issue.status === "closed" && (source && previous !== undefined ? leftClosed : isNew || leftClosed)) {
 					state.endedParent = qualified;
 					// A session that starts on it begins again as a deleted parent's plan does: its next plan is its first, unless a parent bound below or a
 					// ticket item says otherwise. A rebind or a fork keeps what the session it continues had planned.
