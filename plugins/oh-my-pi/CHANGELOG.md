@@ -17,7 +17,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
-- The todo rules in the system prompt are about 390 words, down from about 845: they keep close before done, the open-PR rule, the plan parent, ticket items, subagent assignments and how to record a wait. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
+- The todo rules in the system prompt are about 375 words, down from about 845: they keep close before done, the open-PR rule, the plan parent, ticket items, subagent assignments and how to record a wait. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The rarer rules (an init that leaves a task out, a claim that is not the parent, a task another session holds, the claims the plugin holds) are said by the refusal or `Kata:` line a call meets, and are in the reference.
   - The rules leave `kata create` and `kata claim` for a task to the plugin, and the rest of Kata to the contract.
 
