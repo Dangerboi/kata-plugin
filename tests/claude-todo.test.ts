@@ -180,6 +180,36 @@ test("a subagent's compaction and a precompute leave what the lead holds, and th
 	expect((await h.prompt()).context).toHaveLength(2);
 });
 
+test("a compaction that lands while a prompt is being sent leaves the plan and the contract to the next prompt", async () => {
+	const h = host({ options: { kataExecutable: binary, contract: true } });
+	await h.start();
+	await h.todo({ op: "init", items: ["Carry the plan"] });
+	await h.fire("session.compact", { trigger: "auto", messages: [] }, () => ({ messages: [] }));
+	let sending!: () => void;
+	const reached = new Promise<void>(resolve => (sending = resolve));
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => (release = resolve));
+	const first = h.fire("prompt.submit", { text: "go", wait: true, origin: { kind: "composer" } }, async e => {
+		sending();
+		await gate;
+		return e;
+	});
+	await reached;
+	await h.fire("session.compact", { trigger: "auto", messages: [] }, () => ({ messages: [] }));
+	release();
+	await first;
+	expect((await h.prompt()).context).toHaveLength(2);
+});
+
+test("a todo call the person interrupted does not count its plan as sent", async () => {
+	const h = host();
+	await h.start();
+	const aborted = new AbortController();
+	aborted.abort();
+	await h.todo({ op: "init", items: ["Carry the plan"] }, undefined, undefined, { signal: aborted.signal });
+	expect((await h.prompt()).context[0]).toContain("Carry the plan");
+});
+
 test("a plugin reload does not send again what the model already holds", async () => {
 	const store = new Map<string, unknown>();
 	const first = host({ store });

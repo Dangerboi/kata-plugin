@@ -330,6 +330,34 @@ test("todo is offered to the lead and to an assigned delegate, not to a subagent
 	expect(await h.offer("Bash", "agent-loose")).toBe(true);
 });
 
+test("todo stays offered to an agent whose spawn is still running, and the hooks beneath the offer decide for the rest", async () => {
+	const h = await started();
+	const clock = pausedClock(h.$);
+	let reach!: () => void;
+	const reached = new Promise<void>(resolve => (reach = resolve));
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => (release = resolve));
+	const spawning = h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-slow", async e => {
+		reach();
+		await gate;
+		return { model: "haiku", agentId: "agent-slow", prompt: e.prompt };
+	});
+	await reached;
+	let offered: boolean | undefined;
+	const asking = h.offer("todo", "agent-slow").then(answer => (offered = answer));
+	await eventually(async () => {
+		clock.fireNext();
+		return offered !== undefined;
+	}, true);
+	await asking;
+	expect(offered).toBe(true);
+	release();
+	await spawning;
+	expect(await h.offer("todo", "agent-slow")).toBe(true);
+	expect(await h.offer("todo", "agent-slow", false)).toBe(false);
+	expect(await h.offer("todo", undefined, false)).toBe(false);
+});
+
 test("a spawn whose Kata hangs still returns inside the hook's budget, with the agent started and no assignment", async () => {
 	let hanging = false;
 	const hang = holdKata(() => hanging);
