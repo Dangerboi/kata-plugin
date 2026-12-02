@@ -76,3 +76,42 @@ test("pi: a later-phase task started first is accepted and a ticket item is neve
   expect(await blockers("PiFirst b")).toEqual(await refs("PiFirst a"));
   expect((await show(`pitest#${ticket}`)).issue.blocked_by ?? []).toEqual([]);
 });
+
+test("pi: a task of the earlier phase that is blocked still blocks the next phase's new task, and a reopened task keeps its link with no plugin write", async () => {
+  const app = await start();
+  await app.call(phases(["A", ["PiHeld a1", "PiHeld a2"]], ["B", ["PiHeld b"]]));
+  expect((await app.call({ op: "block", task: "PiHeld a1", reason: "Waiting on a vendor reply" })).isError).toBeUndefined();
+  expect((await app.call({ op: "append", phase: "B", items: ["PiHeld b2"] })).isError).toBeUndefined();
+  expect(await blockers("PiHeld b2")).toEqual(await refs("PiHeld a1", "PiHeld a2"));
+  const stored = await blockers("PiHeld b");
+  expect((await app.call({ op: "done", task: "PiHeld b", message: "Finished the step and checked it by hand.", evidence: ["test:bun test"] })).isError).toBeUndefined();
+  const mark = app.calls.length;
+  expect((await app.call({ op: "start", task: "PiHeld b" })).isError).toBeUndefined();
+  expect((await show(`pitest#${(await taskOf("PiHeld b")).short_id}`)).issue.status).toBe("open");
+  expect(edits(app.calls.slice(mark))).toEqual([]);
+  expect(await blockers("PiHeld b")).toEqual(stored);
+});
+
+test("pi: init with replace uses neither a task it removes nor a closed one as a blocker", async () => {
+  const app = await start();
+  await app.call(phases(["A", ["PiRepl a1", "PiRepl a2"]], ["B", ["PiRepl b"]]));
+  const result = await app.call({ op: "init", list: [{ phase: "A", items: ["PiRepl a2"] }, { phase: "B", items: ["PiRepl b", "PiRepl b2"] }], replace: true });
+  expect(result.isError, result.content?.[0]?.text).toBeUndefined();
+  expect((await show(`pitest#${(await taskOf("PiRepl a1")).short_id}`)).issue.status).toBe("closed");
+  expect(await blockers("PiRepl b2")).toEqual(await refs("PiRepl a2"));
+});
+
+test("pi: kata next never answers a later phase's task while an earlier plain task is open", async () => {
+  const app = await start();
+  await app.call(phases(["A", ["PiNext a"]], ["B", ["PiNext b"]]));
+  expect((await kata(["next", "--json"])).issue?.title).not.toBe("PiNext b");
+});
+
+test("pi: a create that failed mid-init is retried with its blockers read from the tasks Kata holds", async () => {
+  let down = true;
+  const app = await start({ before: (args: string[]) => { if (down && args[0] === "create" && args.includes("PiMid b")) throw new Error("kata is down"); } });
+  expect((await app.call(phases(["A", ["PiMid a"]], ["B", ["PiMid b"]]))).isError).toBe(true);
+  down = false;
+  expect((await app.call(phases(["A", ["PiMid a"]], ["B", ["PiMid b"]]))).isError).toBeUndefined();
+  expect(await blockers("PiMid b")).toEqual(await refs("PiMid a"));
+});

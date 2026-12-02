@@ -395,6 +395,27 @@ test("a bound delegate plans under its own issue through its own core; an untrac
 	expect((await itemsOf(id)).map(c => c.title)).toEqual(["Implement parser module"]);
 });
 
+test("a bound delegate's own plan tasks carry the plan label and raise no look-alike line, for the delegate or the lead", async () => {
+	await kata(["create", "Tune the delegate cache", "--force-new", "--json"]);
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const texts: string[] = [];
+	await spawn(host, id, { prompt: "Implement parser module step by step." }, async (child, system) => {
+		const written = await write(host, child.id, todos(["Tune the delegate cache", "pending"]));
+		expect(written.status, written.text).toBe("completed");
+		texts.push(written.text);
+		const kids = (await show(assignmentOf(system).ref)).children as any[];
+		expect(kids.map(c => c.title)).toEqual(["Tune the delegate cache"]);
+		expect(((await show(qref(kids[0]))).labels ?? []).map((l: any) => l.label)).toContain("kata-plan");
+		const done = await write(host, child.id, todos({ content: "Tune the delegate cache", status: "completed", message, evidence }));
+		expect(done.status, done.text).toBe("completed");
+		await closeAs(system);
+		return "Done.";
+	});
+	texts.push((await write(host, id, todos(["Implement parser module", "completed"]))).text);
+	expect(texts.join("\n")).not.toContain("looks like open issue");
+});
+
 test("an untracked subagent's run is recorded as a report comment on the plan parent, and a follow-up after a restart reports there too", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"]));

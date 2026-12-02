@@ -1575,4 +1575,51 @@ test("a /clear and a /branch fork are new sessions: each is labelled under its o
 	const cleared = h.state.session, created = await parentOf(cleared);
 	expect(created.qualified_id).not.toBe(parent.qualified_id);
 	await eventually(async () => av.labels, [`${first} kata=${parent.qualified_id}`, `${fork} kata=${parent.qualified_id}`, `${cleared} kata=${created.qualified_id}`]);
+
+test("a look-alike line queued before a call failed is not shown by a view, survives a reload, and is shown once", async () => {
+	const backlog = JSON.parse(await text(["create", "Rebuild the claude index", "--force-new", "--json"])).issue.short_id as string;
+	const store = new Map<string, unknown>();
+	let failing = true;
+	const before = async (argv: string[]) => {
+		if (failing && argv.includes("create") && argv.includes("Second item of the failed claude call")) return { exitCode: 3, stdout: "", isStdoutTruncated: false, isStderrTruncated: false, stderr: '{"error":{"kind":"validation","code":"validation","message":"Kata refused this title","exit_code":3}}\n' };
+	};
+	const h = host({ store, before });
+	await h.start();
+	const failed = await h.todo({ op: "init", items: ["Rebuild the claude index", "Second item of the failed claude call"] });
+	expect(failed.isError).toBe(true);
+	expect(failed.result).not.toContain("looks like open issue");
+	expect((await h.todo({ op: "view" })).result).not.toContain("looks like open issue");
+	failing = false;
+	const reloaded = host({ store, held: h.held, session: h.state.session, before });
+	await reloaded.start();
+	const next = await reloaded.todo({ op: "init", items: ["Rebuild the claude index", "Second item of the failed claude call"] });
+	expect(next.isError, next.result).toBeUndefined();
+	const found = next.result.split("\n").filter((line: string) => line.includes("looks like open issue"));
+	expect(found).toHaveLength(1);
+	expect(found[0]).toContain(`${PROJECT}#${backlog}`);
+	expect((await reloaded.todo({ op: "append", items: ["A later claude step"] })).result).not.toContain("looks like open issue");
+});
+
+test("an issue that carries a plan phase but no plan label raises no look-alike line", async () => {
+	await text(["create", "Reindex the claude archive", "--force-new", "--meta", "todo.phase=Old", "--json"]);
+	const h = host();
+	await h.start();
+	const result = await h.todo({ op: "init", items: ["Reindex the claude archive"] });
+	expect(result.isError, result.result).toBeUndefined();
+	expect(result.result).not.toContain("looks like open issue");
+});
+
+test("a [create] section Kata rejects fails the first list with Kata's message and no local plan", async () => {
+	const config = path.join(env.KATA_HOME!, "config.toml");
+	for (const [body, message] of [["[create]\ndefault_priority = 9\n", /default_priority must be an integer between 0 and 4/], ["[create]\ndefault_priorty = 2\n", /unknown create key/]] as const) {
+		writeFileSync(config, body);
+		try {
+			const h = host();
+			await h.start();
+			const result = await h.todo({ op: "init", items: ["Rejected claude config"] });
+			expect(result.isError).toBe(true);
+			expect(result.result).toMatch(message);
+			expect(result.result).not.toContain("Session-local plan");
+		} finally { writeFileSync(config, ""); }
+	}
 });
