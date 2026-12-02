@@ -8,6 +8,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Plans
 
+- Every plan task `todo` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work. A task an earlier version made gets the label the next time the plugin creates it again. The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.
 - `todo` `drop` and `rm` close a task as superseded or duplicate when `evidence` holds `superseded-by:<ref>` or `duplicate-of:<ref>` (a ref or a plan item's text), instead of wontfix. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
   - A superseded or duplicate task shows as abandoned.
   - A ticket item is refused with these forms: its `drop` or `rm` only comments on the ticket, so the ticket is closed with `kata close`.
@@ -17,6 +18,11 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
   - The first result under a parent nobody owns says it has no owner and that `kata claim <ref>` owns it: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
   - A `/todo` command's result does not say them: the model's next result does.
+
+#### Delegates
+
+- A pi child's issue carries `pi.delegate_session_id`, the id AgentsView lists the child's own session under (`pi:` and its session id). `pi.session_id` stays the lead's. `kata list --meta pi.delegate_session_id=<id>` finds the issue the child worked.
+  - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
 
 #### Status
 
@@ -41,6 +47,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Plans
 
+- `todo` `done` with a message under 40 characters keeps the message and gains the evidence (`; verified by <evidence>`) and the task title, instead of being refused. The text Kata receives must still reach 40 characters; a blank message or missing evidence is still refused. Applies to a ticket item's note and close, a retried close and a local plan replayed after an outage.
 - Plan tasks and the automatic plan parent take Kata's default priority (`[create].default_priority`) instead of none, so `kata next` ranks them with the user's other tickets. A `[create]` section Kata rejects now fails the create and `todo` reports Kata's message, where it used to pass unnoticed.
   - Plan tasks made by an earlier version stay unprioritized; replaying them still finds the same issue.
 - A `todo` plan marks a task delegated to a subagent with its name (`— delegated to <name>`), a ticket item its subagent holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
@@ -60,6 +67,12 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - A bound delegate's assignment states the `kata` command prefix once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 
+#### Inbox and attention
+
+- A reply notice says who confirmed, refuted or superseded which of the session's comments, or replied to it, in the steered message and in the `<kata_inbox>` row: `fleet/verifier-1 refuted your comment c:qnb1mp on demo#xvfk (reply cq8s:52q392 on demo#cq8s)`, then `Read it: kata show demo#xvfk --thread c:qnb1mp`. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+  - The plugin reads the notice's issue once to find the comment; a failed read keeps the old text and adds `Read it: kata show <issue> --thread <reply handle>`.
+  - The sender's teammate shows in the notice's header.
+
 ### Removed
 
 #### Delegates
@@ -71,6 +84,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Plans
 
+- A `/fork` into a new pi instance, from a session whose automatic parent is already closed, leaves that parent closed and starts a new automatic parent, as a resume does, instead of binding the closed one.
 - An automatic parent whose children include one closed as duplicate or superseded, or as an audit that found nothing to change, closes. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
   - Duplicate and superseded children count as closed without proof, like wontfix ones, and the parent no longer carries their evidence kinds, which Kata rejects under `done`.
   - A parent whose children are all audits closes as an audit, with their reviewed paths.

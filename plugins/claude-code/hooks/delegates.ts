@@ -2,7 +2,7 @@ import type { AgentSpawnResult, EngineInterface, Hook, Next } from "claude-code"
 import { NO_JOB } from "../core/kata-cli";
 import { isUntracked, spawnText, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
 import { delegateWhere } from "../core/kata-toml";
-import type { Binding } from "../core/model";
+import { archiveId, type Binding } from "../core/model";
 import { PROMPT_SECTIONS, tagged } from "../core/kata-core";
 import { contextOf, todoAnswer, TODO_TOOL_NAME, waitFor, type Entered, type Runtime } from "./context";
 import type { Session } from "./host";
@@ -172,8 +172,10 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		await abandon($, rt, id, await spend(RETURN_MS));
 		return result;
 	}
-	// From here the engine's own id finds the record. A second `started` for a record that goes on only moves its session.
-	await waitFor($, rt, rt.core.delegates.start({ ...host, sessionId: agentId }, NO_JOB), await within(spend, RETURN_MS));
+	// From here the engine's own id finds the record. A second `started` for a record that goes on moves its session and brings the id
+	// AgentsView lists a subagent under (a teammate's archive id form is not confirmed, so it gets none).
+	const archive = e.isTeammate ? undefined : archiveId(NAMESPACE, agentId);
+	await waitFor($, rt, rt.core.delegates.start({ ...host, sessionId: agentId, archiveId: archive }, NO_JOB), await within(spend, RETURN_MS));
 	return result;
 }
 

@@ -62,6 +62,21 @@ test("a tool result reads no inbox while the live follower runs", async () => {
 	expect(app.calls.filter(a => a[0] === "inbox").length).toBe(reads);
 });
 
+test("a refute of the lead's comment is delivered saying who refuted which comment, and the section row says the same", async () => {
+	const address = "v2-builder/live-reply", app = await open(address);
+	const target = await issue(), verifier = await issue();
+	expect(await until(() => app.calls.some(a => a[0] === "inbox"))).toBe(true);
+	const finding = (await kata(["comment", target, "-m", "the finding", "--json"], undefined, { KATA_TEAMMATE: "live-reply" })).comment;
+	const suffix = finding.uid.toLowerCase().slice(-6);
+	const answer = (await kata(["comment", verifier, "--refute", `${target}:${suffix}`, "-m", "x".repeat(60), "--json"], undefined, { KATA_TEAMMATE: "verifier-1" })).comment;
+	expect(await until(() => app.sent.length === 1)).toBe(true);
+	const facts = `v2-builder/verifier-1 refuted your comment c:${suffix} on omp-v2-live#${target} (reply ${verifier}:${answer.uid.toLowerCase().slice(-6)} on omp-v2-live#${verifier}).`;
+	expect(app.sent[0][0]).toContain(`${facts}\nRead it: kata show omp-v2-live#${target} --thread c:${suffix}`);
+	expect(app.sent[0][0]).toContain(`Clear: \`kata notify omp-v2-live#${verifier} --to ${address} --clear\``);
+	await eventually(async () => (await app.section()).includes(`refuted your comment c:${suffix}`), true);
+	await kata(["notify", verifier, "--to", address, "--clear", "--json"]);
+});
+
 test("nothing is delivered after session shutdown", async () => {
 	const address = "v2-builder/live-shutdown";
 	const app = await open(address);

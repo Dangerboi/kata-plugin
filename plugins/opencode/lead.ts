@@ -4,6 +4,7 @@ import { nodePlatform } from "./node-host";
 import { createKataCore, todoText, type Job, type KataCore, type PlanView } from "./kata-core";
 import { sessionIdOf, type HostContext, type SavedEntry } from "./host-types";
 import { entryLog, hostContext } from "./host-session";
+import { archiveId } from "./model";
 import { recordStore, teammateFor, type DelegateAssignment, type DelegateRecord } from "./delegates";
 import type { SessionStorage } from "./saved";
 import { EXECUTABLE_VARS, NAMESPACE, type Settings } from "./settings";
@@ -221,7 +222,7 @@ export function createLead(deps: LeadDeps): Lead {
 			return core.todo.batch(ctx, job => core.delegates.reserve([text], call, job));
 		},
 		release,
-		began: (sessionID, spawn) => core.delegates.start({ id: sessionID, sessionId: sessionID, leadSessionId: id, ...spawn }, NO_JOB),
+		began: (sessionID, spawn) => core.delegates.start({ id: sessionID, sessionId: sessionID, archiveId: archiveId(NAMESPACE, sessionID), leadSessionId: id, ...spawn }, NO_JOB),
 		async settle() {
 			releaseAll();
 			await bound;

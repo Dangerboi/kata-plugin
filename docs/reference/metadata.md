@@ -6,6 +6,7 @@ These keys describe observed execution and plan state. `work.*` belongs to the c
 | --- | --- |
 | `omp.auto_parent`, `pi.auto_parent`, `opencode.auto_parent`, `claude.auto_parent` | Typed boolean granting automatic-parent authority. Naming an explicit parent revokes that authority locally. |
 | `omp.session_id`, `pi.session_id`, `opencode.session_id`, `claude.session_id` | Session identity for recovery and idempotency. On a delegated issue it holds the lead session, not the delegate's. |
+| `omp.delegate_session_id`, `pi.delegate_session_id`, `opencode.delegate_session_id`, `claude.delegate_session_id` | On a delegated issue, the id AgentsView lists the delegate's own session under: `omp:<id>` (the id in the delegate's session file header), `pi:<id>`, `opencode:<id>`, or `agent-<agentId>` for a Claude Code subagent. Written once the id is known, left on the issue after the delegate hands back or closes it, and removed only when an assignment is rolled back. Claude Code teammates and delegates that hold no issue get none. `kata list --meta omp.delegate_session_id=<id>` finds the issue a delegate worked. |
 | `omp.workspace`, `pi.workspace`, `opencode.workspace`, `claude.workspace` | Pinned original workspace. |
 | `pi.subagent_id`, `opencode.subagent_id`, `claude.subagent_id` | Child session identity and task reservation. |
 | `omp.subagent_id`, `omp.parent_agent_id`, `omp.status` | OMP delegation identity and outcome. |
@@ -16,6 +17,6 @@ These keys describe observed execution and plan state. `work.*` belongs to the c
 | (none) | An item naming a ticket (`<project>#<short_id>: <action>`) writes only `todo.status`, `work.attention` and `work.attention_msg` on that ticket, never `todo.phase`. The item-to-ticket record is kept in the session snapshot, not in Kata. |
 | `work.attention`, `work.attention_msg`, `work.attention_session` | Guarded attention state where the adapter owns that transition. |
 
-Labels `omp-session`, `pi-session`, `opencode-session` and `claude-session` identify automatic parents. `needs-review` marks unverified work or rejected automatic closure. The automatic marker must be boolean `true`, not the string `"true"`. A legacy mission issue's marker is the string `"true"`.
+Labels `omp-session`, `pi-session`, `opencode-session` and `claude-session` identify automatic parents. `kata-plan` marks every plan task the plugin creates (a ticket item's ticket and the automatic parent never get it), so `kata ready --unowned --no-label kata-plan` leaves plan tasks out of a ready queue; a task an earlier version made gets it when the plugin creates it again. `needs-review` marks unverified work or rejected automatic closure. The automatic marker must be boolean `true`, not the string `"true"`. A legacy mission issue's marker is the string `"true"`.
 
 A status report is not a close. Kata issue status and accepted close-event evidence determine completion. Qualified refs and original project/workspace routing are retained separately from display text.

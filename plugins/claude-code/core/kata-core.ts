@@ -1,6 +1,6 @@
 // Generated from core/kata-core.ts; edit there.
 import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent, type ParentSources, type SavedParent } from "./plan-parent";
-import { countInbox, createInboxFollower, escapeMarkup, inboxRequests, knownProjectHead, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
+import { countInbox, createInboxFollower, createReplyStore, escapeMarkup, inboxRequests, knownProjectHead, replyLookups, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
 import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, type DelegateAssignment, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
 import { createLeadNotices, type LeadNotices, type SavedLeadNotices } from "./lead-notices";
 import { autoParentCloses, createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
@@ -10,7 +10,7 @@ import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { assignmentText, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PROOF_MIN, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { assignmentText, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
@@ -1037,9 +1037,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const auto = !isExplicitParent(choice) && isAutomaticParent(namespace, issue, owner, savedChoice?.auto);
 				// A session that starts on an automatic parent that is already closed leaves it closed: its next child issue goes under a new one.
 				// A rebind (`/tree`) leaves that same parent closed wherever it moves to, and one the session made since and closed is its own to reopen.
-				// A fork is ended on it only when the session it forks from was, in this process.
+				// A fork is ended on it only when the session it forks from was, in this process; a fork that starts a process (no session held before) is a new start.
 				const leftClosed = prior.endedParent === qualified;
-				if (auto && issue.status === "closed" && (source ? leftClosed : isNew || leftClosed)) {
+				if (auto && issue.status === "closed" && (source && previous !== undefined ? leftClosed : isNew || leftClosed)) {
 					state.endedParent = qualified;
 					// A session that starts on it begins again as a deleted parent's plan does: its next plan is its first, unless a parent bound below or a
 					// ticket item says otherwise. A rebind or a fork keeps what the session it continues had planned.
@@ -1119,7 +1119,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// ------------------------------------------------------------- transitions
 
-	type Created = { ref: string; issue: KataIssue };
+	// `adopted`: the issue is one a create refused with `idempotency_mismatch`, and carries the labels `show` lists.
+	type Created = { ref: string; issue: KataIssue; adopted?: true };
 	// What `kata create --json` prints: the new issue's event, or on a replay the first create's.
 	type CreateOutput = { issue?: KataIssue; event?: { project_name?: string } | null; original_event?: { project_name?: string } };
 
@@ -1141,7 +1142,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (typeof uid !== "string") throw error;
 			if (isKataCode(error, "idempotency_deleted")) return { deleted: uid, error };
 			if (!isKataCode(error, "idempotency_mismatch") || typeof qualified !== "string") throw error;
-			try { return { ref: qualified, issue: (await kata.show(job, qualified, cwd)).issue }; }
+			try { const shown = await kata.show(job, qualified, cwd); return { ref: qualified, issue: { ...shown.issue, labels: shown.labels }, adopted: true }; }
 			catch (showError) { if (isKataCode(showError, "issue_not_found")) return { deleted: uid, error }; throw showError; }
 		}
 		const event = out?.event ?? out?.original_event;
@@ -1160,7 +1161,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const created = await keyedCreate(job, `${namespace}-kata:${digest(state.plan.parent!, phase, content)}`, [
 			"--parent", state.plan.parent!, "--project", projectOf(state.plan.parent!), "--body", `Todo task in phase "${phase}".`,
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
-			...(state.plan.label ? ["--label", state.plan.label] : []), "--", content,
+			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []), "--", content,
 		], cwd);
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
@@ -1170,6 +1171,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (decision.status === "closed") decision = await work(job, ref, META.status, "pending", cwd, await reopen(job, ref, cwd, decision, "check"));
 			await work(job, ref, META.removed, undefined, cwd, decision);
 		}
+		// A task an earlier version created has no plan label, and Kata's replay refusal adopted it as it is (a create's own output
+		// lists no labels, and an exact replay was made with the label). The write is best effort: the next adoption tries again.
+		if (created.adopted && !hasLabel(issue, PLAN_LABEL)) await kata.run(job, ["label", "add", ref, PLAN_LABEL], cwd).catch(debug);
 	}
 
 	async function clearAttention(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue> {
@@ -1226,9 +1230,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				decision = await mark(job, ref, task, from, to, change, cwd, decision);
 				break;
 			case "completed": {
-				const message = `${change.message} (task: ${task.content}; ${task.ref})`;
+				const said = proofMessage(change);
+				const message = `${said} ${taskTail(task)}`;
 				// The close message is only the close reason; the comment keeps it in the issue's activity.
-				const args = doneCloseArgs(ref, decision.revision, message, change.evidence!, { comment: `Done: ${change.message}\nEvidence: ${change.evidence!.join(", ")}` });
+				const args = doneCloseArgs(ref, decision.revision, message, change.evidence!, { comment: `Done: ${said}\nEvidence: ${change.evidence!.join(", ")}` });
 				task.revision = decision.revision;
 				await closeTask(job, args, task, to, change, cwd);
 				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "done"));
@@ -1253,8 +1258,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (to !== "blocked") task.blocker = undefined;
 	}
 
+	// What the plugin sends after the agent's message: the task's title and ref (a ticket item names its ticket).
+	const taskTail = (task: Task) => task.ticket ? `(item: ${task.content}; ${task.ticket})` : `(task: ${task.content}; ${task.ref})`;
+
 	function requireProof(task: Task, ref: string, change: Change): void {
-		const problem = proofProblem(change);
+		const problem = proofProblem(change, taskTail(task));
 		if (problem) throw new Error(`Kata needs ${problem} to close ${ref} ("${task.content}") as done; evidence is ${RULES.evidence}. If it is not verified, block it instead. ${RULES.openPr("block it")}`);
 	}
 
@@ -1297,7 +1305,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				await mark(job, ticket, task, from, to as "in_progress" | "pending" | "blocked", change, cwd, await owned(job, ticket, cwd, { mayClaim: true, who: TICKET }));
 			} else {
 				const decision = await owned(job, ticket, cwd, { mayClaim: "check", who: TICKET });
-				await note(job, task, "done", `Todo item done: "${task.content}"\n${change.message}\nEvidence: ${change.evidence!.join(", ")}`, cwd);
+				await note(job, task, "done", `Todo item done: "${task.content}"\n${proofMessage(change)}\nEvidence: ${change.evidence!.join(", ")}`, cwd);
 				if (!state.named.some(other => other !== task && other.ticket === ticket && OPEN.has(other.status))) await closeTicket(job, task, decision, change, cwd);
 				else if (WORKING.has(from)) await settleTicket(job, task, cwd);
 			}
@@ -1346,7 +1354,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// as they close; an umbrella with children outside the plan stays open.
 	async function closeTicket(job: Job, task: Task, decision: KataIssue, change: Change, cwd: string) {
 		const ticket = task.ticket!;
-		const request: PendingClose = { key: noteKey(task, "close"), message: `${change.message} (item: ${task.content}; ${ticket})`, evidence: change.evidence!, cwd };
+		const request: PendingClose = { key: noteKey(task, "close"), message: `${proofMessage(change)} ${taskTail(task)}`, evidence: change.evidence!, cwd };
 		try { await closeWith(job, ticket, decision, request); }
 		catch (error) {
 			if (!isKataCode(error, "parent_has_open_children")) throw error;
@@ -3084,6 +3092,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	const inboxRecord = async (job: Job, cwd: string, address: string): Promise<unknown> => JSON.parse(await kata.run(job, ["inbox", "--for", address], cwd));
+	// Reply notices name the comment they answer: one `kata show` per notice, kept for the session.
+	const replyStore = createReplyStore();
+	const showFor = (job: Job, cwd: string) => (ref: string) => kata.run(job, ["show", ref, "--json"], cwd);
 	async function readInboxRequests(job: Job, cwd: string, address: string | ((actor: string) => string), ref?: string) {
 		const mine = await actor(job, cwd, ref);
 		const at = typeof address === "string" ? address : address(mine);
@@ -3097,7 +3108,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			entry.polledAt = performance.now();
 			const running: Promise<void> = (async () => {
 				const { mine, address, requests } = await readInboxRequests(job, cwd, who => entry.address = addressFor(who), ref);
-				entry.inbox = trustedInbox(requests, mine, address);
+				await Promise.all(replyLookups(requests, mine, LIMITS.replyLookups).map(r => replyStore.load(r.ref, r.re, showFor(job, cwd))));
+				entry.inbox = trustedInbox(requests, mine, address, undefined, replyStore.get);
 			})().catch(debug).finally(() => { if (entry.inboxPending === running) entry.inboxPending = undefined; });
 			return entry.inboxPending = running;
 		};
@@ -3134,6 +3146,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			setTimer: (fn, ms) => platform.setTimer(fn, ms),
 			clearTimer: handle => platform.clearTimer(handle),
 			debug,
+			replies: { get: replyStore.get, load: (ref, re) => replyStore.load(ref, re, showFor(job, cwd)) },
 		});
 		follower.start();
 	}
@@ -3226,10 +3239,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const native = opts.nativeInbox ? { native: true as const, ...supplies(hook) ? {} : { unsupplied: { kind: hook!.kind as "none" | "unknown", text: hookText(hook!, opts.harness!).replace(/^(none|unknown) — /, "") } } } : {};
 		if (!inbox.address) return { none: inbox.none };
 		// A live follower's snapshot is what the next prompt carries (its order, its fields); without one, a fresh read is.
-		if (main(ctx) && follower && liveRequests) return { address: inbox.address, text: trustedInbox(liveRequests.requests, liveRequests.mine, inbox.address, ""), counts: countInbox(liveRequests.requests, liveRequests.mine), ...native };
+		if (main(ctx) && follower && liveRequests) return { address: inbox.address, text: trustedInbox(liveRequests.requests, liveRequests.mine, inbox.address, "", replyStore.get), counts: countInbox(liveRequests.requests, liveRequests.mine), ...native };
 		try {
 			const { mine, requests } = await readInboxRequests(NO_JOB, ctx.cwd, inbox.address);
-			return { address: inbox.address, text: trustedInbox(requests, mine, inbox.address, ""), counts: countInbox(requests, mine), ...native };
+			return { address: inbox.address, text: trustedInbox(requests, mine, inbox.address, "", replyStore.get), counts: countInbox(requests, mine), ...native };
 		} catch (error) { return { address: inbox.address, failed: messageOf(error), ...native }; }
 	}
 	const agentHook = (ctx: HostContext, harness: string) => readAgentHook(args => kata.run(NO_JOB, args, ctx.cwd, { timeout: LIMITS.agentHookMs }), harness);

@@ -707,3 +707,18 @@ test("a held report trimmed to make room for the next turn's report carries the 
 	expect(comments).toContain(second);
 	expect(comments).toContain("FIRST");
 }, 30_000);
+
+test("a subagent's issue gets its archive id once the spawn returns; a teammate's gets none; a resumed run keeps the id it had", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "ab12cd");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await eventually(async () => (await show(ref)).issue.metadata["claude.delegate_session_id"], "agent-ab12cd");
+	expect((await show(ref)).issue.metadata["claude.session_id"]).toBe(h.state.session);
+	await h.spawn({ prompt: "Also handle empty input.", resume: { agentId: "ab12cd" } }, "ab12cd");
+	expect((await show(ref)).issue.metadata["claude.delegate_session_id"]).toBe("agent-ab12cd");
+	const team = await h.spawn({ prompt: "Document the parser output", description: "Docs", isTeammate: true }, "team01");
+	const teamRef = assignmentOf(tagged(team.prompt)).ref;
+	await h.agentCall("team01", "Read", { file_path: "README.md" });
+	expect((await show(teamRef)).issue.metadata["claude.subagent_id"]).toBeDefined();
+	expect((await show(teamRef)).issue.metadata["claude.delegate_session_id"]).toBeUndefined();
+});

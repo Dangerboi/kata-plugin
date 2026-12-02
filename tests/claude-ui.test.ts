@@ -114,7 +114,7 @@ test("a failed todo call keeps the engine's row: no card is drawn for it", async
 	engineUi(h);
 	await h.start();
 	await h.todo({ op: "init", items: ["Only task"] });
-	const refused = await h.todo({ op: "done", task: "Only task", message: "short", evidence: EVIDENCE }, undefined, "bad");
+	const refused = await h.todo({ op: "done", task: "Only task", message: " ", evidence: EVIDENCE }, undefined, "bad");
 	expect(refused.isError).toBe(true);
 	expect(await card(h, "bad")).toBe(ENGINE_ROW);
 });

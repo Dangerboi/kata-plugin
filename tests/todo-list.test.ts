@@ -3,7 +3,7 @@ import fc from "fast-check";
 import { diffTodoList as diffList, listOf, type ListItem, type ListOp, type ListStatus } from "../core/list-diff";
 import { diffNativeList, nativeTargets, type NativeItem, type NativeStatus, type NativeStep } from "../core/native-mirror";
 import type { PlanItem } from "../core/plan-copies";
-import type { Task } from "../core/model";
+import { proofMessage, proofProblem, type Task } from "../core/model";
 
 const diffTodoList = (plan: PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[]) => diffList(plan, accepted, incoming, { tool: "todowrite" });
 
@@ -73,13 +73,17 @@ describe("diffTodoList", () => {
 		]);
 	});
 
-	test("completing an open item needs a 40+ character message and evidence", () => {
+	test("completing an open item needs evidence and a message; a short message passes the gate and is extended by the core", () => {
 		const plan: PlanItem[] = [{ content: "a", status: "in_progress" }];
 		expect(ops(plan, [{ content: "a", status: "completed", message: LONG, evidence: ["commit:abc"] }])).toEqual([
 			{ op: "done", task: "a", message: LONG, evidence: ["commit:abc"] },
 		]);
-		expect(refusal(plan, [{ content: "a", status: "completed", evidence: ["e"] }]).problems).toEqual(["\"a\" cannot be completed without a message of 40+ characters saying what changed and how it was verified"]);
-		expect(refusal(plan, [{ content: "a", status: "completed", message: `short   ${" ".repeat(60)}x`, evidence: ["e"] }]).problems[0]).toContain("without a message of 40+");
+		expect(ops(plan, [{ content: "a", status: "completed", message: "short", evidence: ["commit:abc"] }])).toEqual([
+			{ op: "done", task: "a", message: "short", evidence: ["commit:abc"] },
+		]);
+		expect(refusal(plan, [{ content: "a", status: "completed", evidence: ["e"] }]).problems).toEqual(["\"a\" cannot be completed without a message saying what changed and how it was verified"]);
+		expect(refusal(plan, [{ content: "a", status: "completed", message: `   ${" ".repeat(60)}`, evidence: ["e"] }]).problems[0]).toContain("without a message saying");
+		expect(refusal(plan, [{ content: "a", status: "completed", message: "short", evidence: [] }]).problems).toEqual(["\"a\" cannot be completed without evidence"]);
 		expect(refusal(plan, [{ content: "a", status: "completed", message: LONG, evidence: [] }]).problems).toEqual(["\"a\" cannot be completed without evidence"]);
 	});
 
@@ -442,5 +446,28 @@ describe("nativeTargets", () => {
 
 	test("an array is split per entry", () => {
 		expect(nativeTargets(known, ["x", "Fix parser;Write tests"])).toEqual(["x", "Fix parser", "Write tests"]);
+	});
+});
+
+describe("proofMessage and proofProblem", () => {
+	const wrapped = (change: { message?: string; evidence?: string[] }, tail: string) => proofProblem(change, tail);
+
+	test("a message of 40 characters or more is recorded as written; a shorter one gains its evidence in order, whitespace collapsed", () => {
+		expect(proofMessage({ message: LONG, evidence: ["commit:abc"] })).toBe(LONG);
+		expect(proofMessage({ message: "Fixed   link", evidence: ["commit:abc", "test:bun\ttest\nall", "  "] })).toBe("Fixed link; verified by commit:abc, test:bun test all");
+	});
+
+	test("with the task wrapper the message as sent must reach 40 characters, and the evidence is never required to be the long part", () => {
+		expect(wrapped({ message: "ok", evidence: ["e:1"] }, "(task: x; a#1)")).toContain("reaches 40 characters");
+		expect(wrapped({ message: "ok", evidence: ["commit:abc"] }, "(task: Update README link; kata#abcd)")).toBeUndefined();
+		expect(wrapped({ message: "ok", evidence: [] }, "(task: Update README link; kata#abcd)")).toBe("evidence");
+		expect(wrapped({ message: "  ", evidence: ["commit:abc"] }, "(task: Update README link; kata#abcd)")).toContain("a message saying");
+		expect(wrapped({ message: undefined, evidence: [] }, "(task: Update README link; kata#abcd)")).toContain("and evidence");
+	});
+
+	test("characters count as UTF-16 units, never more loosely than Kata's bytes", () => {
+		const emoji = "😀".repeat(9);
+		expect(emoji.length).toBe(18);
+		expect(wrapped({ message: emoji, evidence: ["e"] }, "(t)")).toBeDefined();
 	});
 });

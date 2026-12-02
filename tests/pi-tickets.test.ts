@@ -193,3 +193,36 @@ test("init with a bare short id that resolves in the session project refuses to 
   expect(kataWrites(app.calls.slice(mark))).toEqual([]);
   expect((await show(beta)).children.map((c: any) => c.status)).toEqual(["open"]);
 });
+
+test("plan tasks carry the plan label, a ticket item's ticket does not, and the ready queue without the label leaves the tasks out", async () => {
+  const app = await start();
+  const t = await issue("Ticket beside plan label");
+  await app.call({ op: "init", items: ["Pi labelled task", "Pi second task", `pitest#${t}: ticket step`] });
+  const labelsOf = async (ref: string) => ((await show(ref)).labels ?? []).map((l: any) => l.label);
+  const all = (await kata(["list", "--status", "all", "--limit", "0", "--json"])).issues;
+  for (const title of ["Pi labelled task", "Pi second task"]) expect(await labelsOf(`pitest#${all.find((i: any) => i.title === title).short_id}`)).toContain("kata-plan");
+  expect(await labelsOf(`pitest#${t}`)).not.toContain("kata-plan");
+  const queue = (await kata(["ready", "--unowned", "--no-label", "kata-plan", "--json"])).issues.map((i: any) => i.title);
+  expect(queue.some((title: string) => title.startsWith("Ticket beside plan label"))).toBe(true);
+  expect(queue).not.toContain("Pi second task");
+});
+
+test("a ticket item done with a short message extends the note, and the item that closes the ticket sends the extended text to the close", async () => {
+  const app = await start();
+  const ticket = await claimed(app, "Short message ticket");
+  const first = `pitest#${ticket}: write the greeting`;
+  await app.call({ op: "init", items: [first, "Add the ignore file"] });
+  const partial = await app.call({ op: "done", task: first, message: "Wrote it", evidence: ["test:bun test"] });
+  expect(partial.isError, partial.content[0].text).toBeUndefined();
+  expect((await show(ticket)).issue.status).toBe("open");
+  expect((await commentsOf(ticket)).some(c => c.includes("Wrote it; verified by test:bun test\nEvidence: test:bun test"))).toBe(true);
+  await app.call({ op: "done", task: "Add the ignore file", message, evidence });
+  await app.call({ op: "start", task: first });
+  const ticketTwo = await claimed(app, "Closing ticket");
+  const solo = await app.call({ op: "append", items: [`pitest#${ticketTwo}: only step`] });
+  expect(solo.isError, solo.content[0].text).toBeUndefined();
+  const closed = await app.call({ op: "done", task: `pitest#${ticketTwo}: only step`, message: "Did it", evidence: ["test:bun test"] });
+  expect(closed.isError, closed.content[0].text).toBeUndefined();
+  expect((await show(ticketTwo)).issue.status).toBe("closed");
+  expect((await closesOf(ticketTwo))[0].payload.message).toBe(`Did it; verified by test:bun test (item: pitest#${ticketTwo}: only step; pitest#${ticketTwo})`);
+});
