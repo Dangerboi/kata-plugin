@@ -44,6 +44,20 @@ test("a project-scope Claude hook in the session's folder reads as a project hoo
 	expect(await read("claude")).toEqual({ kind: "hook", scope: "project" });
 });
 
+test("a project-scope pi or OpenCode hook in the session's folder reads as a project hook, and only for its own harness", async () => {
+	const { kata, read } = area();
+	await kata(["agent-hook", "install", "pi", "--scope", "project", "--contract-only"]);
+	await kata(["agent-hook", "install", "opencode", "--local", "--contract-only"]);
+	expect(await read("pi")).toEqual({ kind: "hook", scope: "project" });
+	expect(await read("opencode")).toEqual({ kind: "hook", scope: "project" });
+	expect(await read("claude")).toEqual({ kind: "none" });
+});
+
+test("a failed project-scope read for a non-Claude harness is unknown, never none", async () => {
+	const status = (extra: string[]) => JSON.stringify({ harnesses: [{ harness: "pi", configured: { contract: false } }], extra });
+	expect(await readAgentHook(async args => { if (args.includes("--scope")) throw new Error("boom"); return status([]); }, "pi")).toMatchObject({ kind: "unknown" });
+});
+
 test("a failed read or an output that does not name the harness is unknown, never none", async () => {
 	expect(await readAgentHook(async () => { throw new Error("kata agent-hook status failed: boom\nmore"); }, "claude")).toEqual({ kind: "unknown", reason: "kata agent-hook status failed: boom more" });
 	expect(await readAgentHook(async () => "not json", "claude")).toMatchObject({ kind: "unknown" });

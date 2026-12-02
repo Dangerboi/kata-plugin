@@ -43,8 +43,8 @@ function homeWith(hook: boolean): string {
 	return home;
 }
 
-for (const [hook, shown] of [[true, "kata hook (user)"], [false, "none — run kata agent-hook install pi"]] as const) {
-	test(`pi under Kata's native adapter says what Kata's hook supplies (${hook ? "installed" : "missing"}), and the versions`, async () => {
+for (const [hook, shown] of [[true, "kata hook (user)"], [false, "kata hook (project)"]] as const) {
+	test(`pi under Kata's native adapter says what Kata's hook supplies (${hook ? "user scope" : "project scope"}), and the versions`, async () => {
 		const address = "pi-builder/kata-native";
 		process.env.KATA_INBOX_USER = address;
 		globalRegistry[nativeKey].adapters.set("native", { options: { scope: "user", contract: true } });
@@ -67,3 +67,18 @@ for (const [hook, shown] of [[true, "kata hook (user)"], [false, "none — run k
 		}
 	});
 }
+
+test("pi under a loaded native adapter does not say none where Kata's offline status finds no hook", async () => {
+	process.env.KATA_INBOX_USER = "pi-builder/kata-native";
+	globalRegistry[nativeKey].adapters.set("native", { options: { scope: "user", contract: true } });
+	const app = await pi({ env: { HOME: homeWith(false) } });
+	await app.event("session_start", { reason: "startup" });
+	const bare = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "pi-bare-"));
+	expect(Bun.spawnSync(["git", "init", "-q", bare]).exitCode).toBe(0);
+	try {
+		await app.commands.get("kata").handler("status", { ...app.ctx, cwd: bare });
+		const text = app.notes().at(-1)!;
+		expect(text).toContain("contract   kata adapter (loaded)");
+		expect(text).not.toContain("none — run");
+	} finally { await app.event("session_shutdown", { reason: "quit" }); }
+});

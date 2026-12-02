@@ -83,7 +83,8 @@ export default {
 		onLead(["session.unarchived"], lead => lead.revive("alive"));
 		for (const install of MODULES) await install(seam);
 
-		// /kata answers as a synthetic message of the session, the one way a plugin command reaches the person. An OpenCode without commands has no /kata.
+		// /kata answers as a synthetic message of the session, the one way a plugin command reaches the person; `resume: false` keeps it
+		// from waking the model, which reads it with the next prompt. An OpenCode without commands has no /kata.
 		await ctx.command?.transform?.((editor: any) => editor.add({
 			name: "kata",
 			description: KATA_DESCRIPTION,
@@ -94,10 +95,10 @@ export default {
 					await role.lead.ready();
 					const version = ctx.app?.version;
 					// OpenCode runs this plugin with `context: false`: Kata's hook supplies the contract and the inbox.
-					return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), prompt?.text ?? "", { context: false, nativeInbox: true, hook: NAMESPACE, plugin: PLUGIN_VERSION, host: typeof version === "string" ? `opencode ${version}` : undefined });
+					return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), prompt?.text ?? "", { context: false, nativeInbox: true, harness: NAMESPACE, plugin: PLUGIN_VERSION, host: typeof version === "string" ? `opencode ${version}` : undefined });
 				});
 				if (error !== undefined) seam.debug(error);
-				await ctx.session.synthetic({ sessionID, text });
+				await ctx.session.synthetic({ sessionID, text, resume: false });
 			},
 		}));
 

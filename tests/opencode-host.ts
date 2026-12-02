@@ -227,7 +227,11 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 				return register(hooks.context, callback);
 			},
 			get: async (input: { sessionID: string }) => encodeSession(requireSession(input.sessionID)),
-			synthetic: async (input: { sessionID: string; text: string }) => void posted.push(input.text),
+			// OpenCode runs the session on a synthetic message unless `resume` is false: a reply meant for the person must not.
+			synthetic: async (input: { sessionID: string; text: string; resume?: boolean }) => {
+				if (input.resume !== false) throw new Error("synthetic message would resume the session (pass resume: false)");
+				posted.push(input.text);
+			},
 			// SessionDomain.context: the session's messages (SessionMessage.Info[]), the only message read the Promise ctx offers.
 			context: async (input: { sessionID: string }) => clone(requireSession(input.sessionID).messages),
 		},

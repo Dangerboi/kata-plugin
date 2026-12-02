@@ -183,7 +183,7 @@ export default async function piKata(pi: ExtensionAPI) {
 				if (role.kind === "child") return MAIN_ONLY;
 				// Kata's native pi adapter, when active here, supplies the contract and the inbox (unfiltered).
 				const native = nativeSupplies(ctx.cwd);
-				return kataCommand(core.session, ctx, args, { context: !native, nativeInbox: native, hook: NAMESPACE, plugin: PLUGIN_VERSION, host: piVersion ? `pi ${piVersion}` : undefined });
+				return kataCommand(core.session, ctx, args, { context: !native, nativeInbox: native, harness: NAMESPACE, adapterLoaded: native, plugin: PLUGIN_VERSION, host: piVersion ? `pi ${piVersion}` : undefined });
 			});
 			ctx.ui.notify(text, error === undefined ? "info" : "warning");
 		},
@@ -235,8 +235,12 @@ export default async function piKata(pi: ExtensionAPI) {
 		if (text.todo && text.todo === held && placed !== undefined && role.kind !== "child") {
 			if (placed === null) delete sections[PROMPT_TAGS.todo];
 			else sections[PROMPT_TAGS.todo] = placed;
-		} else if (text.todo) sections[PROMPT_TAGS.todo] = placed = text.todo;
-		else { delete sections[PROMPT_TAGS.todo]; placed = null; }
+		} else {
+			// A section placed now is what the conversation holds from here on: the `todo` result's text no longer is.
+			held = undefined;
+			if (text.todo) sections[PROMPT_TAGS.todo] = placed = text.todo;
+			else { delete sections[PROMPT_TAGS.todo]; placed = null; }
+		}
 	});
 
 	pi.on("agent_before_settle", async (event, ctx) => {

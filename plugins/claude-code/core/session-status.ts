@@ -17,9 +17,14 @@ export type SessionView = {
 	// `kata`: what the compatibility check learned (absent: Kata never answered it); `host`: the host's own name and version, where it exposes one.
 	versions: { plugin?: string; kata?: { version?: string; meets?: boolean }; host?: string };
 };
-// What a host tells `/kata status` of itself. `hook`: the harness Kata's agent hook is read for when the plugin leaves the contract to it.
-export type ViewOptions = { context?: boolean; nativeInbox?: boolean; hook?: string; plugin?: string; host?: string };
-export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; native?: true };
+// What a host tells `/kata status` of itself. `harness`: the harness Kata's agent hook is read for when the plugin leaves the contract
+// (or the inbox) to it; `adapterLoaded`: the host knows Kata's adapter is loaded for the folder, whatever the offline status says.
+export type ViewOptions = { context?: boolean; nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean; plugin?: string; host?: string };
+// `native`: the host leaves the inbox to Kata; `unsupplied`: Kata's hook was read and does not supply it (what it said).
+export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; native?: true; unsupplied?: string };
+
+/** Whether the hook read says Kata supplies what the plugin leaves to it; unread (undefined) counts as supplied. */
+export const supplies = (hook: AgentHook | undefined): boolean => !hook || hook.kind === "hook" || hook.kind === "loaded";
 
 export const KATA_SUBCOMMANDS = ["status", "inbox"] as const;
 type KataSubcommand = (typeof KATA_SUBCOMMANDS)[number];
@@ -58,7 +63,7 @@ export function statusText(view: SessionView): string {
 	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}` : `none — ${noInbox(view.inbox.none)}`;
 	const counts = view.counts;
 	const requests = !view.inbox.address ? "none"
-		: view.inbox.delivery === "kata" ? "Kata supplies the inbox, without this plugin's actor filter"
+		: view.inbox.delivery === "kata" ? supplies(view.hook) || !supplied ? "Kata supplies the inbox, without this plugin's actor filter" : supplied
 		: view.inbox.delivery === "failed" ? "read failed"
 		: !counts ? "not read yet"
 		: !counts.trusted && !counts.foreign ? "none"
@@ -88,6 +93,7 @@ export function inboxText(result: InboxView): string {
 	const name = JSON.stringify(result.address);
 	if (result.failed !== undefined) return `Kata inbox read failed: ${firstLine(result.failed)}`;
 	// When Kata supplies the inbox, the prompt carries every request: the foreign ones are not "not shown".
+	if (result.native && result.unsupplied) return `Kata inbox for ${name}: Kata is not supplying it here (${result.unsupplied}); ${result.text ? "this plugin's trusted view:\n" + result.text.replace(/^\n/, "") : "this plugin's trusted view is empty"}`;
 	const foreign = !result.native && result.counts?.foreign ? `\n${others(result.counts.foreign)}` : "";
 	const lines = (result.text ?? "").replace(/^\n/, "");
 	const native = "Kata supplies the inbox without that filter";
@@ -97,7 +103,7 @@ export function inboxText(result: InboxView): string {
 
 type KataStatusSource = {
 	view(ctx: any, opts?: ViewOptions): Promise<SessionView>;
-	inbox(ctx: any, opts?: { nativeInbox?: boolean }): Promise<InboxView>;
+	inbox(ctx: any, opts?: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean }): Promise<InboxView>;
 };
 
 /**
@@ -107,7 +113,7 @@ type KataStatusSource = {
 export async function kataCommand(session: KataStatusSource, ctx: any, args: string, opts: ViewOptions = {}): Promise<string> {
 	const sub = parseKataCommand(args);
 	if (!sub) return USAGE;
-	if (sub === "inbox") return inboxText(await session.inbox(ctx, { nativeInbox: opts.nativeInbox }));
+	if (sub === "inbox") return inboxText(await session.inbox(ctx, { nativeInbox: opts.nativeInbox, harness: opts.harness, adapterLoaded: opts.adapterLoaded }));
 	return statusText(await session.view(ctx, opts));
 }
 

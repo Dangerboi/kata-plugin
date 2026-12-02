@@ -197,6 +197,10 @@ test("pi hands the plan section on only when the plan changed outside the model'
   expect(await prompt()).toBeUndefined();
   await app.command("append Added by the person");
   expect(await prompt()).toContain("Added by the person");
+  await app.command("rm Added by the person");
+  const back = await prompt();
+  expect(back).toContain("Second item");
+  expect(back).not.toContain("Added by the person");
   await app.event("session_compact", {});
   expect(await prompt()).toContain("Second item");
 });

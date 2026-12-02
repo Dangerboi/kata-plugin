@@ -6,10 +6,6 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Added
 
-#### Status
-
-- `/kata status` has a `versions` row with the plugin's, Kata's (with `below 0.23.0` or `unproven` when its check fails) and omp's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
-
 #### Plans
 
 - A `todo` result says what to do with a plan parent the plugin did not make, in a `Kata:` line after the list. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
@@ -17,24 +13,27 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
   - A `/todo` command's result does not say them: the model's next result does.
 
+#### Status
+
+- `/kata status` has a `versions` row with the plugin's, Kata's (with `below 0.23.0` or `unproven` when its check fails) and omp's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
+
 ### Changed
-
-#### Delegates
-
-- A bound delegate's assignment is about half as long (#164): it states the `kata` command prefix and the teammate once, then the comment, close and leave-open rules.
-  - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 
 #### Contract
 
-- Subagents no longer get the contract in their system prompt, bound to an issue or not: their `<kata_binding>` has the issue, the comment command and the close command, and Kata's own hook gives a subagent no contract. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
+- Subagents no longer get the contract in their system prompt: a subagent bound to an issue gets its issue, the comment command and the close command in its `<kata_binding>`, one bound to none gets a note that the lead tracks the work, and Kata's own hook gives a subagent no contract. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
 
 #### Plans
 
-- A `todo` plan marks a task delegated to a subagent (`— delegated: its subagent closes it`). Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
-- The end-of-turn reminder lists only tasks the lead can act on, and is not sent when every open task is delegated or held by another session.
-- The todo rules in the system prompt are about 365 words, down from about 845: they keep close before done, the open-PR rule, the plan parent, ticket items, delegate binding and how to record a wait. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
+- A `todo` plan marks a task delegated to a subagent with its name (`— delegated to <name>`), a ticket item its subagent holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
+- The todo rules in the system prompt are about 375 words, down from about 845: they keep close before done, the open-PR rule, the plan parent, ticket items, subagent assignments and how to record a wait. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The rarer rules (an init that leaves a task out, a claim that is not the parent, a task another session holds, the claims the plugin holds) are said by the refusal or `Kata:` line a call meets, and are in the reference.
   - The rules leave `kata create` and `kata claim` for a task to the plugin, and the rest of Kata to the contract.
+
+#### Delegates
+
+- A bound delegate's assignment is shorter: it states the `kata` command prefix and the teammate once, then the comment, close and leave-open rules, and names the evidence kinds. It also says to keep the actor, track attention on its own issue and comment because others may work the issue after it. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
+  - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 
 ## [4.1.1] - 2026-12-01
 

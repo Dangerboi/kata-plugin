@@ -350,6 +350,9 @@ for (const match of ["active", "named"]) test(`delegation naming ${match === "ac
   // The report is a quoted heredoc: an apostrophe or backtick in it stays literal.
   expect(prompt).toContain(`comment 'v2test#${expected.short_id}' --body-stdin <<'EOF'\n<report>`);
   expect(prompt).toContain("\nEOF\nWhen verified, close it:");
+  expect(prompt).toMatch(/Your Kata issue is [^;]+; your teammate is \S+\. Work that issue, not an inherited KATA_REF\. Keep the actor you have/);
+  expect(prompt).toContain("Evidence kinds: commit:<sha>, test:<cmd>, pr:<url> (merged only), reviewed-paths:<path>, external:<account>.");
+  expect(prompt).toContain("Track attention on your own issue");
   expect(prompt).not.toContain("--body '");
   // The main cannot finish the delegated task on behalf of a running worker: the backend refuses the native done.
   expect((await app.call({ op: "done", task: expected.title })).isError).toBe(true);

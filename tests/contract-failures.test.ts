@@ -98,8 +98,15 @@ test("a delegate or advisor gets neither the contract nor a failure stub, and fe
   const { sections } = await a.core.session.beforePrompt(ctx);
   expect(sections.contract).toBeUndefined();
   expect(sections.contractStub).toBeUndefined();
-  expect((await a.core.session.beforePrompt(a.context("lead", "advisor"))).sections.contract).toBeUndefined();
   expect(a.attempts()).toBe(0);
+  // An advisor shares the lead's session: once the lead holds a contract or a failure stub, the advisor still gets neither.
+  for (const hook of [() => success("lead contract"), () => fail()]) {
+    const b = fixture(hook);
+    expect((await b.core.session.beforePrompt(b.context("lead"))).sections.contract).toBeDefined();
+    const advisor = (await b.core.session.beforePrompt(b.context("lead", "advisor"))).sections;
+    expect(advisor.contract).toBeUndefined();
+    expect(advisor.contractStub).toBeUndefined();
+  }
 });
 
 for (const [name, output, reason] of [
