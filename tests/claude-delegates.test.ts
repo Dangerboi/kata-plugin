@@ -73,6 +73,19 @@ test("the lead's next todo result names the finding of a subagent that settled; 
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("its finding is");
 });
 
+test("a todo view after a subagent settled shows its finding once, and the next result does not repeat it", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-view-finding");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-view-finding", "Read", { file_path: "src/parser.ts" });
+	await h.agentTurn("agent-view-finding", "The parser module is implemented and verified.");
+	const report = (await show(ref)).comments.find((c: any) => c.body.startsWith("Report from subagent"));
+	const line = `Kata: Parser work finished ${ref}; its finding is ${ref}:${report.handle.replace("c:", "")}`;
+	expect((await h.todo({ op: "view" })).result.split("\n")).toContain(line);
+	expect((await h.todo({ op: "view" })).result).not.toContain("its finding is");
+	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("its finding is");
+});
+
 test("a refute of a subagent's finding reaches the lead's next todo result from Kata's events, once, though the verifier closed its issue", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-verdict");
@@ -253,8 +266,9 @@ test("an idle teammate's every turn posts its report, and the lead is told one l
 	await h.agentTurn("agent-team-lines", "Parser finished after the answer.");
 	const [, second] = await reports();
 	expect(second.handle).not.toBe(first.handle);
+	expect(lines(await h.todo({ op: "view" }))).toEqual([`Kata: Parser finished ${ref}; its finding is ${ref}:${second.handle.replace("c:", "")}`]);
 	expect(lines(await h.todo({ op: "view" }))).toEqual([]);
-	expect(lines(await h.todo({ op: "start", task: "Document the parser output" }))).toEqual([`Kata: Parser finished ${ref}; its finding is ${ref}:${second.handle.replace("c:", "")}`]);
+	expect(lines(await h.todo({ op: "start", task: "Document the parser output" }))).toEqual([]);
 });
 
 test("a delegate that acts after its issue was handed back is taken up again, and its next turn end is reported", async () => {

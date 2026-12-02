@@ -1577,7 +1577,7 @@ test("a /clear and a /branch fork are new sessions: each is labelled under its o
 	await eventually(async () => av.labels, [`${first} kata=${parent.qualified_id}`, `${fork} kata=${parent.qualified_id}`, `${cleared} kata=${created.qualified_id}`]);
 });
 
-test("a look-alike line queued before a call failed is not shown by a view, survives a reload, and is shown once", async () => {
+test("a look-alike line queued before a call failed is shown once by a view, and a reload does not show it again", async () => {
 	const backlog = JSON.parse(await text(["create", "Rebuild the claude index", "--force-new", "--json"])).issue.short_id as string;
 	const store = new Map<string, unknown>();
 	let failing = true;
@@ -1589,15 +1589,16 @@ test("a look-alike line queued before a call failed is not shown by a view, surv
 	const failed = await h.todo({ op: "init", items: ["Rebuild the claude index", "Second item of the failed claude call"] });
 	expect(failed.isError).toBe(true);
 	expect(failed.result).not.toContain("looks like open issue");
+	const found = (await h.todo({ op: "view" })).result.split("\n").filter((line: string) => line.includes("looks like open issue"));
+	expect(found).toHaveLength(1);
+	expect(found[0]).toContain(`${PROJECT}#${backlog}`);
 	expect((await h.todo({ op: "view" })).result).not.toContain("looks like open issue");
 	failing = false;
 	const reloaded = host({ store, held: h.held, session: h.state.session, before });
 	await reloaded.start();
 	const next = await reloaded.todo({ op: "init", items: ["Rebuild the claude index", "Second item of the failed claude call"] });
 	expect(next.isError, next.result).toBeUndefined();
-	const found = next.result.split("\n").filter((line: string) => line.includes("looks like open issue"));
-	expect(found).toHaveLength(1);
-	expect(found[0]).toContain(`${PROJECT}#${backlog}`);
+	expect(next.result).not.toContain("looks like open issue");
 	expect((await reloaded.todo({ op: "append", items: ["A later claude step"] })).result).not.toContain("looks like open issue");
 });
 

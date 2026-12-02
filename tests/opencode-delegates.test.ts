@@ -145,6 +145,24 @@ test("the lead's next todowrite result names the finding of a subagent that sett
 	expect(again.text).not.toContain("its finding is");
 });
 
+test("a todowrite that changes nothing, which is a view, shows a settled subagent's finding once and the next call does not repeat it", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	const { child } = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	let system = "";
+	await finish(host, child, async (_child, text) => {
+		system = text;
+		await useTool(host, child);
+		return "Half done: the parser module compiles.";
+	});
+	const ref = assignmentOf(system).ref;
+	const same = todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]);
+	const lines = (text: string) => text.split("\n").filter((line: string) => line.includes("its finding is"));
+	expect(lines((await write(host, id, same)).text)).toEqual([expect.stringMatching(new RegExp(`^Kata: .+ finished ${ref}; its finding is ${ref}:`))]);
+	expect(lines((await write(host, id, same)).text)).toEqual([]);
+	expect(lines((await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "in_progress"]))).text)).toEqual([]);
+});
+
 test("a refute of a subagent's finding reaches the lead's next todowrite result from Kata's events, though the verifier closed its issue", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));

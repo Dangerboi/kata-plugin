@@ -11,14 +11,30 @@ const text = (result: any): string => result.content[0].text;
 const start = (a: ReturnType<typeof lead>, task: string) => a.core.todo.apply(a.ctx, "start", { task }, NO_JOB);
 const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
 
-test("a notice queued for the lead shows once, in the next result that does something, and is not repeated", async () => {
+test("a notice queued for the lead shows once, in the next result, and is not repeated", async () => {
   const a = lead(); await a.plan(["Alpha step", "Beta step"]);
   a.core.todo.tell(a.ctx, "demo:one", "Kata: the demo line.");
-  // A view is how a host reads the plan: it neither shows nor uses up the line.
-  expect(text(await a.view())).not.toContain("the demo line");
   const first = text(await start(a, "Alpha step"));
   expect(first).toContain("\nKata: the demo line.");
   expect(text(await start(a, "Beta step"))).not.toContain("the demo line");
+});
+
+test("a todo view shows a queued notice once and the next result does not repeat it; the user's /todo shows and uses up nothing", async () => {
+  const a = lead(); await a.plan(["Alpha step", "Beta step"]);
+  a.core.todo.tell(a.ctx, "demo:view", "Kata: the viewed line.");
+  expect((await a.core.todo.command(a.ctx, "")).text).not.toContain("the viewed line");
+  expect(text(await a.view())).toContain("\nKata: the viewed line.");
+  expect(text(await a.view())).not.toContain("the viewed line");
+  expect(text(await start(a, "Alpha step"))).not.toContain("the viewed line");
+});
+
+test("a view that carries a notice saves the snapshot, so a reload does not tell it again", async () => {
+  const a = lead(); await a.plan(["Alpha step"]);
+  a.core.todo.tell(a.ctx, "demo:view-reload", "Kata: told by a view.");
+  expect(text(await a.view())).toContain("told by a view.");
+  await Bun.sleep(50);
+  const b = await resume(a);
+  expect(text(await b.view())).not.toContain("told by a view.");
 });
 
 test("a line is told with the Kata prefix, and the same key queued twice is told once, even after it was told", async () => {
@@ -85,7 +101,7 @@ test("a reload mid-session neither loses a queued notice nor repeats one already
   a.core.todo.tell(a.ctx, "demo:told", "Kata: told before.");
   expect(text(await start(a, "Alpha step"))).toContain("told before.");
   a.core.todo.tell(a.ctx, "demo:queued", "Kata: queued before.");
-  await a.view();
+  await a.core.todo.command(a.ctx, "");
   const b = await resume(a);
   b.core.todo.tell(b.ctx, "demo:told", "Kata: told before.");
   const result = text(await start(b, "Beta step"));
@@ -100,7 +116,7 @@ test("a fork of the lead inherits the told set only, not the queued lines", asyn
   a.core.todo.tell(a.ctx, "demo:told", "Kata: told before.");
   await start(a, "Alpha step");
   a.core.todo.tell(a.ctx, "demo:queued", "Kata: queued before.");
-  await a.view();
+  await a.core.todo.command(a.ctx, "");
   const f = await resume(a, { fork: true });
   f.core.todo.tell(f.ctx, "demo:told", "Kata: told before.");
   const result = text(await f.view());
@@ -151,7 +167,7 @@ test("omp's native result saves the snapshot after it takes the queue, so a relo
   const phases = [{ name: "Lead", tasks: [{ content: "Lead step", status: "in_progress" as const }] }];
   await a.core.todo.notice(a.ctx, phases);
   a.core.todo.tell(a.ctx, "demo:omp-reload", "Kata: shown once.");
-  await a.view();
+  await a.core.todo.command(a.ctx, "");
   expect(await a.core.todo.notice(a.ctx, phases)).toContain("shown once.");
   await Bun.sleep(50);
   const b = await resume(a);

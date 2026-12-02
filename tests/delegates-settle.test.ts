@@ -434,11 +434,12 @@ test("two delegates that settle before the lead's next todo call get one line ea
   expect(findingLines(await todoText(a, "Lead step two"))).toEqual([]);
 });
 
-test("a view result carries no finding line and leaves it owed to the next todo result", async () => {
+test("a view result carries the finding line once, and the next todo result does not repeat it", async () => {
   const a = await withParent(["Build the fa7 widget"]);
   await runs(a, "fa7", "Build the fa7 widget", { report: "Built." });
+  expect(findingLines((await a.view()).content[0].text)).toHaveLength(1);
   expect(findingLines((await a.view()).content[0].text)).toEqual([]);
-  expect(findingLines(await todoText(a, "Lead step"))).toHaveLength(1);
+  expect(findingLines(await todoText(a, "Lead step"))).toEqual([]);
 });
 
 test("a delegate's own todo result never carries the lead's finding line", async () => {

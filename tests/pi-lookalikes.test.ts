@@ -164,15 +164,17 @@ async function queuedByFailedInit(title: string, failing: { on: boolean }) {
   return { app, backlog };
 }
 
-test("pi: a line queued before a call failed is not shown by a view, is shown once by the next result that does something, and is not queued again by a replay", async () => {
+test("pi: a line queued before a call failed is shown once by a view, and neither the next result nor a replay of the failed call shows it again", async () => {
   const failing = { on: true };
   const { app, backlog } = await queuedByFailedInit("Rebuild the pi search index", failing);
+  const viewed = lines(await app.call({ op: "view" }));
+  expect(viewed).toHaveLength(1);
+  expect(viewed[0]).toContain(`pitest#${backlog}`);
   expect(lines(await app.call({ op: "view" }))).toEqual([]);
   failing.on = false;
   const retried = await app.call({ op: "init", items: ["Rebuild the pi search index", "Second item of the failed call"] });
   expect(retried.isError, text(retried)).toBeUndefined();
-  expect(lines(retried)).toHaveLength(1);
-  expect(lines(retried)[0]).toContain(`pitest#${backlog}`);
+  expect(lines(retried)).toEqual([]);
   expect(lines(await app.call({ op: "append", items: ["A later pi step"] }))).toEqual([]);
 });
 

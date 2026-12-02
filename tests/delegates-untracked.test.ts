@@ -325,8 +325,9 @@ test("a delegate whose text names no item but resembles one is told to the lead 
   await a.delegates.apply(a.started("sg1", "Please build a sigma widget with extra layout"), NO_JOB);
   expect(await untrackedLines(a, "Lead step")).toEqual([]);
   await a.delegates.apply({ type: "exited", id: "sg1", outcome: "completed" }, NO_JOB);
-  expect(await untrackedLines(a, "Lead step two", "view")).toEqual([]);
-  expect(await untrackedLines(a, "Lead step two")).toEqual([`Kata: subagent sg1 ran untracked: its task text named no plan item or ticket. It looks like "Build the sigma widget" (${ref}); name a plan item by its exact title or ref to track it.`]);
+  const line = `Kata: subagent sg1 ran untracked: its task text named no plan item or ticket. It looks like "Build the sigma widget" (${ref}); name a plan item by its exact title or ref to track it.`;
+  expect(await untrackedLines(a, "Lead step two", "view")).toEqual([line]);
+  expect(await untrackedLines(a, "Lead step two")).toEqual([]);
   expect(await untrackedLines(a, "Lead step three")).toEqual([]);
 });
 
@@ -381,7 +382,7 @@ test("an item closed before the line is built is not named", async () => {
   const ref = await refOf(parent, "Build the sigma widget docs page");
   await runs(a, "late", "Write sigma widget docs page text");
   await kata(["close", ref, "--wontfix", "--message", "no longer needed: the docs page was dropped from the plan before it was built", "--json"]);
-  await a.view();
+  await a.core.todo.command(a.ctx, "");
   const lines = await untrackedLines(a, "Lead step");
   expect(lines).toHaveLength(1);
   expect(lines[0]).toEndWith(`named no plan item or ticket. ${GENERIC}`);

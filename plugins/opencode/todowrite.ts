@@ -100,7 +100,8 @@ function withEarlier(text: string, earlier: string[]): string {
 async function write(seam: Seam, planner: Planner, input: unknown) {
 	const { todos, ref, takeover } = parseInput(input);
 	return planner.batch(async job => {
-		let result = await planner.todo("view", {}, job);
+		// This view only reads the plan the diff starts from: a refused list throws it away, so it leaves the owed lines for the result that is returned.
+		let result = await planner.todo("view", {}, job, true);
 		if (result.isError) throw new Error(result.text);
 		const hasPlan = !!result.kata.parent || !!result.kata.local || planOf(result).length > 0;
 		const accepted = new Set(await seam.storage.accepted(planner.id));
@@ -132,6 +133,8 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 			}
 		}
 		await seam.storage.accept(planner.id, todos.map(item => item.content));
+		// A list that changes nothing returns a view, which carries the owed lines.
+		if (!diff.ops.length) result = await planner.todo("view", {}, job);
 		return { content: [withEarlier(result.text, told), ...stayed].join("\n"), metadata: { todos: listOf(planOf(result)), ...(result.kata.parent ? { parent: result.kata.parent } : {}) } };
 	});
 }

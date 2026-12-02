@@ -2198,7 +2198,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const unassigned = (ctx: HostContext) => !main(ctx) && !delegates.assignment(ctx);
 	const entryRefusal = (ctx: HostContext): "identity" | "unassigned" | undefined =>
 		state.boundAgent && state.boundAgent !== agentKey(ctx) ? "identity" : unassigned(ctx) ? "unassigned" : undefined;
-	// `command`: a /todo of the user: its result neither says the parent's lines nor uses them up.
+	// `command`: a /todo of the user, or a call whose result no one reads: it neither says the lead's owed lines nor uses them up.
 	function todoCall(params: any, ctx: HostContext, within: Job, { command = false }: { command?: boolean } = {}): Promise<TodoOutcome> {
 		return serial(async (job): Promise<TodoOutcome> => {
 			const refusal = entryRefusal(ctx);
@@ -2210,12 +2210,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (refusal === "unassigned") throw new Error(delegates.unassigned(ctx));
 				wontfixClosed = wontfixDeferred = 0;
 				const planText = await apply(job, params, ctx);
-				// A view is also what a host reads the plan with, so a view and a /todo command neither say the parent's lines nor use them up.
+				// A view carries the owed one-time lines like any result (a lead that only views its plan still hears of a delegate); a /todo command is the user's, and neither says nor uses them up.
+				// The parent's own lines (`namedParentNotices`) stay with the results that change the plan.
 				const notices = params.op === "view" || command ? [] : await namedParentNotices(job, ctx);
 				// Taken last, with nothing after it that can fail: a call that fails leaves the queue for the next result.
-				if (params.op !== "view" && !command && main(ctx)) await bounded(verdicts.poll());
-				const owed = params.op === "view" || command ? [] : [...findingNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine);
-				const queued = params.op === "view" || command ? [] : leadLines(ctx);
+				if (!command && main(ctx)) await bounded(verdicts.poll());
+				const owed = command ? [] : [...findingNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine);
+				const queued = command ? [] : leadLines(ctx);
 				const option = !command && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
 				return withNotice(deletionNotice(params.op === "init"), [planText, ...owed, ...notices.map(todoNoticeLine), ...queued, ...option].join("\n"));
 			} catch (err) {
@@ -2248,7 +2249,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return state.plan.parent || state.plan.local || state.plan.tasks.some(t => t.ticket) ? `Current plan (refs in parentheses):\n${render(state.plan, wording, delegation)}` : "";
 	}
 
-	async function execute(params: any, ctx: HostContext, within: Job) {
+	async function execute(params: any, ctx: HostContext, within: Job, quiet = false) {
 		if (!(TODO_OPS as readonly string[]).includes(params.op)) {
 			const text = `todo needs op: one of ${TODO_OPS.join(", ")}.`;
 			return { content: [{ type: "text" as const, text }], details: { op: String(params.op), kata: { notice: text } }, isError: true as const };
@@ -2258,7 +2259,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const text = `${shape} Nothing changed; send it as the tool schema describes.`;
 			return { content: [{ type: "text" as const, text }], details: { op: params.op as string, kata: { notice: text } }, isError: true as const };
 		}
-		const { text, notice, failed } = await todoCall(params, ctx, within);
+		const { text, notice, failed } = await todoCall(params, ctx, within, { command: quiet });
 		return {
 			content: [{ type: "text" as const, text }],
 			details: failed === "identity" ? { op: params.op as string, kata: { notice } } : details(params.op, notice),
@@ -3844,7 +3845,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			refs: (ctx: HostContext): Known => ({ refs: [...knownRefs(ctx)], projects: [...state.learnedProjects] }),
 		},
 		todo: {
-			apply: (ctx: HostContext, op: string, params: any, within: Job) => execute({ ...params, op }, ctx, within),
+			// `quiet`: for a call whose result no one reads (a host binding a session at its start): it leaves the lead's owed lines for a result that is shown.
+			apply: (ctx: HostContext, op: string, params: any, within: Job, quiet = false) => execute({ ...params, op }, ctx, within, quiet),
 			// Queues a one-time line for the lead's next todo result, as `tellLead` does for the core's own features: nothing for a delegate or another session.
 			tell: (ctx: HostContext, key: string, line: string): void => tellLead(key, line, ctx),
 			section: todoSection,

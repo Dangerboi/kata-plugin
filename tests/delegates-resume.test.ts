@@ -474,7 +474,7 @@ test("a lead resumed after its finding line was told does not tell it again; one
   const a = lead(); const parent = await a.plan(["Build the fd1 widget", "Lead step", "Lead step two"]);
   const ref = await refOf(parent, "Build the fd1 widget");
   await settledWithReport(a, "fd1", "Build the fd1 widget");
-  await a.view();
+  await a.core.todo.command(a.ctx, "");
   // Reloaded before the line was told: the saved record owes it.
   const before = await resume(a);
   expect(savedDelegates(before.entries)[0].finding).toMatchObject({ ref, outcome: "completed" });
@@ -489,7 +489,7 @@ test("a lead resumed after its finding line was told does not tell it again; one
 test("a fork of the lead gets no finding line, and the source keeps owing its own", async () => {
   const a = lead(); const parent = await a.plan(["Build the fd2 widget", "Lead step", "Lead step two"]);
   await settledWithReport(a, "fd2", "Build the fd2 widget");
-  await a.view();
+  await a.core.todo.command(a.ctx, "");
   const f = await resume(a, { fork: true });
   expect(await todoLines(f, "Lead step")).toEqual([]);
   expect(await todoLines(a, "Lead step two")).toHaveLength(1);
