@@ -275,6 +275,29 @@ test("stop kills the stream child, cancels the restart and ignores lines of the 
 	expect(t.streams[1].killed).toBe(1);
 });
 
+test("a request from the actor Kata reports once a plan exists is delivered, though the actor at start was the local name", async () => {
+	let who = "bob";
+	const t = follower({ actor: async () => who });
+	t.follow.start(); await tick();
+	who = "alice";
+	t.streams[0].push(slotLine(5, "abcd", { from: "alice", message: "from the token actor" }));
+	await tick();
+	expect(t.delivered).toHaveLength(1);
+	expect(t.delivered[0]).toContain("from the token actor");
+	t.follow.stop();
+});
+
+test("a request from the actor held at start is dropped once the actor changes", async () => {
+	let who = "bob";
+	const t = follower({ actor: async () => who });
+	t.follow.start(); await tick();
+	who = "alice";
+	t.streams[0].push(slotLine(5, "abcd", { from: "bob", message: "stale actor" }));
+	await tick();
+	expect(t.delivered).toEqual([]);
+	t.follow.stop();
+});
+
 test("a failing spawn or actor lookup backs off quietly and recovers", async () => {
 	let spawns = 0, actorCalls = 0;
 	const t = follower({

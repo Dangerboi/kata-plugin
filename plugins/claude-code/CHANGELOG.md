@@ -57,6 +57,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Plans
 
 - An automatic parent whose children include one closed as duplicate or superseded, or as an audit that found nothing to change, now closes: duplicate and superseded children count as retired like wontfix ones, and the parent no longer carries their evidence kinds, which Kata rejects under `done`. A parent whose children are all audits closes as an audit, with their reviewed paths. Before, such a parent was left `needs-review` ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+#### Inbox
+
+- The live inbox asks for the session's actor again with each read and each event, instead of keeping the first answer for the whole session. A daemon that takes the actor from the token no longer makes the session drop every request once a plan exists ([#171](https://github.com/Dangerboi/kata-plugin/issues/171)).
+- `/kata status` marks the actor as the local fallback (`KATA_AUTHOR`, `USER` or git) when no plan exists yet, because Kata has not reported it.
 
 ## [1.4.1] - 2026-12-01
 

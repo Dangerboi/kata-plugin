@@ -3190,7 +3190,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const release = kata.release();
 		return { hook, hookHarness: opts.harness, versions: { plugin: opts.plugin, kata: release, host: opts.host },
 			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, project: state.plan.parent ? projectOf(state.plan.parent) : candidate(ctx.cwd).project,
-			actor: identity.who, actorError: identity.error, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
+			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && !state.plan.parent, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
 			contractError: opts.context === false || contract ? undefined : reads?.contractError, contractSource: opts.context === false ? undefined : contractSource,
 			settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!options.debugFile, contractSource } };

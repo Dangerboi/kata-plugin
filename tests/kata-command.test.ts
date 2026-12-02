@@ -62,6 +62,12 @@ test("/kata status shows a Kata below the minimum, one that proves no release, a
 	expect(versions(undefined)).toBe("plugin 1.2.3 · kata unknown");
 });
 
+test("/kata status says when the actor is the local fallback, not one Kata reported", () => {
+	const actor = (v: SessionView) => statusText(v).split("\n").find(l => l.startsWith("actor"))!;
+	expect(actor(view({ actorLocal: true }))).toBe("actor      alice (local fallback: KATA_AUTHOR, USER or git, not reported by Kata; Kata reports it once a plan exists)");
+	expect(actor(view({ actorLocal: false }))).toBe("actor      alice");
+});
+
 test("/kata status names each missing piece", () => {
 	const lines = (v: SessionView) => Object.fromEntries(statusText(v).split("\n").map(l => [l.slice(0, 11).trim(), l.slice(11)]));
 	const down = lines(view({ scope: "down", outage: "daemon unreachable\nmore", actor: undefined, actorError: "no actor\ntrace", teammate: "", refs: [], contract: "not-fetched", counts: undefined }));

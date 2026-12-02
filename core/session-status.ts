@@ -7,7 +7,7 @@ import { messageOf } from "./platform";
 
 export type SessionView = {
 	workspace: string; scope: string; outage: string; project?: string;
-	actor?: string; actorError?: string; teammate: string;
+	actor?: string; actorError?: string; actorLocal?: boolean; teammate: string;
 	inbox: { address?: string; none?: "unset" | "personal"; delivery?: "live" | "per prompt" | "failed" | "kata" };
 	refs: string[]; contract: "off" | "not-fetched" | number; contractError?: string; contractSource?: string; counts?: InboxCounts;
 	settings: { executable: string; refGuard: boolean; liveInbox: boolean; debug: boolean; contractSource?: string };
@@ -75,7 +75,8 @@ export function statusText(view: SessionView): string {
 	const s = view.settings;
 	const rows: [string, string][] = [
 		["workspace", where],
-		["actor", view.actor ?? `unknown${view.actorError ? ` (${firstLine(view.actorError)})` : ""}`],
+		["actor", view.actor === undefined ? `unknown${view.actorError ? ` (${firstLine(view.actorError)})` : ""}`
+			: view.actorLocal ? `${view.actor} (local fallback: KATA_AUTHOR, USER or git, not reported by Kata; Kata reports it once a plan exists)` : view.actor],
 		["teammate", view.teammate || "none"],
 		["inbox", inbox],
 		["refs", view.refs.length ? view.refs.join(", ") : "none"],
