@@ -43,6 +43,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Plans
 
 - `todo` `done` with a message under 40 characters keeps the message and gains the evidence (`; verified by <evidence>`) and the task title, instead of being refused. The text Kata receives must still reach 40 characters; a blank message or missing evidence is still refused. Applies to a ticket item's note and close, a retried close and a local plan replayed after an outage.
+- Plan tasks and the automatic plan parent take Kata's default priority (`[create].default_priority`) instead of none, so `kata next` ranks them with the user's other tickets. A `[create]` section Kata rejects now fails the create and `todo` reports Kata's message, where it used to pass unnoticed.
+  - Plan tasks made by an earlier version stay unprioritized; replaying them still finds the same issue.
 - A `todo` plan marks a task delegated to an `Agent` with the delegate's name (`— delegated to <name>`), a ticket item it holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
 - The end-of-turn reminder lists only tasks the lead can act on, and is not sent when every open task is delegated or held by another session. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
 - The Stop reminder is plain text without `<system-reminder>` tags, which Claude Code escapes: the list of open tasks and one line of instruction. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).

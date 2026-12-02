@@ -135,6 +135,8 @@ export type TodoNotice =
 	| { kind: "parent-unowned"; ref: string; claim: boolean }
 	| { kind: "parent-open"; ref: string }
 	// `itemRef`: the qualified ref a list item can name, when the claimed id is known well enough to qualify it.
+	// A line queued through the lead notice channel (`./lead-notices`), worded by its feature.
+	| { kind: "lead"; line: string }
 	| { kind: "claim"; ref: string; itemRef?: string; parent?: string; auto: boolean; why: ClaimWhy; reason?: string };
 
 function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
@@ -154,6 +156,7 @@ function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 export function todoNoticeLine(n: TodoNotice): string {
 	switch (n.kind) {
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it, so there is nothing for you to close.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
+		case "lead": return n.line;
 		case "claim": return claimLine(n);
 		case "parent-unowned": return `Kata: parent ${n.ref} has no owner, and the plugin claims only the issues it makes${n.claim ? `: run \`kata claim ${n.ref}\` to own it` : ""}.`;
 		case "parent-open": return `Kata: the plan has no open task left. Parent ${n.ref} is not the plugin's, so it stays open: close it yourself once its own work is done and verified.`;

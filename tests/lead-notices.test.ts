@@ -1,0 +1,123 @@
+import { expect, test } from "bun:test";
+import { NO_JOB } from "../core/kata-cli";
+import { createLeadNotices, TOLD_CAP } from "../core/lead-notices";
+import { delegatesFixture } from "./delegates-fixture";
+
+// The lead-notice channel: one-time `Kata:` lines queued for the lead's next todo result, through the core's todo call.
+const { lead, resume, fault } = delegatesFixture();
+
+const text = (result: any): string => result.content[0].text;
+const start = (a: ReturnType<typeof lead>, task: string) => a.core.todo.apply(a.ctx, "start", { task }, NO_JOB);
+const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+
+test("a notice queued for the lead shows once, in the next result that does something, and is not repeated", async () => {
+  const a = lead(); await a.plan(["Alpha step", "Beta step"]);
+  a.core.todo.tell(a.ctx, "demo:one", "Kata: the demo line.");
+  // A view is how a host reads the plan: it neither shows nor uses up the line.
+  expect(text(await a.view())).not.toContain("the demo line");
+  const first = text(await start(a, "Alpha step"));
+  expect(first).toContain("\nKata: the demo line.");
+  expect(text(await start(a, "Beta step"))).not.toContain("the demo line");
+});
+
+test("a line is told with the Kata prefix, and the same key queued twice is told once, even after it was told", async () => {
+  const a = lead(); await a.plan(["Alpha step", "Beta step", "Gamma step"]);
+  a.core.todo.tell(a.ctx, "demo:two", "bare words");
+  a.core.todo.tell(a.ctx, "demo:two", "bare words");
+  const first = text(await start(a, "Alpha step"));
+  expect(count(first, "Kata: bare words")).toBe(1);
+  a.core.todo.tell(a.ctx, "demo:two", "bare words");
+  expect(text(await start(a, "Beta step"))).not.toContain("bare words");
+});
+
+test("queued lines come out in the order they were queued", async () => {
+  const a = lead(); await a.plan(["Alpha step"]);
+  a.core.todo.tell(a.ctx, "demo:a", "Kata: first line.");
+  a.core.todo.tell(a.ctx, "demo:b", "Kata: second line.");
+  const result = text(await start(a, "Alpha step"));
+  expect(result.indexOf("first line.")).toBeGreaterThan(-1);
+  expect(result.indexOf("first line.")).toBeLessThan(result.indexOf("second line."));
+});
+
+test("a notice queued for one session never shows in another session's result or a delegate's", async () => {
+  const a = lead(); await a.plan(["Alpha step"]);
+  const other = { ...a.ctx, sessionManager: { ...a.ctx.sessionManager, getSessionId: () => "some-other-session" } };
+  a.core.todo.tell(other, "demo:other", "Kata: for another session.");
+  const d = a.delegate("quiet");
+  a.core.todo.tell(a.ctx, "demo:mine", "Kata: for the lead.");
+  expect(await d.unassigned()).not.toContain("for the lead");
+  const result = text(await start(a, "Alpha step"));
+  expect(result).toContain("for the lead.");
+  expect(result).not.toContain("for another session");
+});
+
+test("a delegate's core queues nothing for itself", async () => {
+  const a = lead(); await a.plan(["Alpha step"]);
+  const dctx = { cwd: a.ctx.cwd, agent: { kind: "sub", id: "quiet" }, sessionManager: { getSessionId: () => "quiet" } };
+  a.core.todo.tell(dctx, "demo:delegate", "Kata: from a delegate.");
+  expect(text(await start(a, "Alpha step"))).not.toContain("from a delegate");
+});
+
+test("a failed call drains nothing: the line is shown by the next result", async () => {
+  const a = lead(); await a.plan(["Alpha step"]);
+  a.core.todo.tell(a.ctx, "demo:failed", "Kata: after the failure.");
+  const failed = await start(a, "No such task anywhere");
+  expect(failed.isError).toBe(true);
+  expect(text(failed)).not.toContain("after the failure");
+  expect(text(await start(a, "Alpha step"))).toContain("after the failure.");
+});
+
+test("a notice pushed while a todo call is in flight shows in that result or the next, never both and never neither", async () => {
+  const a = lead(); await a.plan(["Alpha step", "Beta step"]);
+  const reached = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+  fault.holding = async () => { fault.holding = undefined; reached.resolve(); await gate.promise; };
+  const inFlight = start(a, "Alpha step");
+  await reached.promise;
+  a.core.todo.tell(a.ctx, "demo:flight", "Kata: pushed mid-call.");
+  gate.resolve();
+  const both = text(await inFlight) + text(await start(a, "Beta step"));
+  expect(count(both, "pushed mid-call.")).toBe(1);
+});
+
+test("a reload mid-session neither loses a queued notice nor repeats one already told", async () => {
+  const a = lead(); await a.plan(["Alpha step", "Beta step"]);
+  a.core.todo.tell(a.ctx, "demo:told", "Kata: told before.");
+  expect(text(await start(a, "Alpha step"))).toContain("told before.");
+  a.core.todo.tell(a.ctx, "demo:queued", "Kata: queued before.");
+  await a.view();
+  const b = await resume(a);
+  b.core.todo.tell(b.ctx, "demo:told", "Kata: told before.");
+  const result = text(await start(b, "Beta step"));
+  expect(result).toContain("queued before.");
+  expect(result).not.toContain("told before.");
+  const c = await resume(b);
+  expect(text(await start(c, "Beta step"))).not.toContain("queued before.");
+});
+
+test("a fork of the lead inherits the told set only, not the queued lines", async () => {
+  const a = lead(); await a.plan(["Alpha step", "Beta step"]);
+  a.core.todo.tell(a.ctx, "demo:told", "Kata: told before.");
+  await start(a, "Alpha step");
+  a.core.todo.tell(a.ctx, "demo:queued", "Kata: queued before.");
+  await a.view();
+  const f = await resume(a, { fork: true });
+  f.core.todo.tell(f.ctx, "demo:told", "Kata: told before.");
+  const result = text(await f.view());
+  expect(result).not.toContain("queued before.");
+  expect(text(await start(f, "Beta step"))).not.toContain("told before.");
+  expect(text(await start(f, "Beta step"))).not.toContain("queued before.");
+});
+
+test("the told set keeps the newest keys: the oldest is dropped past the cap, and the queue survives", () => {
+  const notices = createLeadNotices();
+  for (let n = 0; n < TOLD_CAP + 5; n++) { notices.push({ key: `k:${n}`, line: `Kata: line ${n}.` }); notices.take(); }
+  notices.push({ key: "k:queued", line: "Kata: queued." });
+  const saved = notices.saved();
+  expect(saved.told).toHaveLength(TOLD_CAP);
+  expect(saved.told).not.toContain("k:0");
+  expect(saved.told).toContain(`k:${TOLD_CAP + 4}`);
+  expect(saved.notices).toEqual([{ key: "k:queued", line: "Kata: queued." }]);
+  const restored = createLeadNotices();
+  restored.restore(saved);
+  expect(restored.take()).toEqual(["Kata: queued."]);
+});
