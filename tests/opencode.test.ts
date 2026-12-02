@@ -771,6 +771,16 @@ test("a completed item with nothing seen is refused with today's text", async ()
 	expect(refused.text).not.toContain("seen since");
 });
 
+test("a todowrite item that repeats an open backlog issue is created and the result names the issue", async () => {
+	const backlog = (await kata(["create", "Tune the opencode cache", "--force-new", "--json"])).issue.short_id as string;
+	const { host, id } = await startLead();
+	const result = await write(host, id, todos(["Tune the opencode cache", "pending"]));
+	expect(result.status, result.text).toBe("completed");
+	expect(result.text).toContain(`looks like open issue ${PROJECT}#${backlog} ("Tune the opencode cache")`);
+	const again = await write(host, id, todos(["Tune the opencode cache", "pending"], ["Next opencode step", "pending"]));
+	expect(again.text).not.toContain("looks like open issue");
+});
+
 test("a completed item citing docbank:<path> links the file to its issue and closes with the attachment; an item without it makes no link", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Deliver the report", "in_progress"], ["Plain item", "in_progress"]));

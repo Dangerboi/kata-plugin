@@ -13,6 +13,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
+- A new plan task `todo` makes whose title looks like an open issue outside the plan is still created, and the next `todo` result says so in a `Kata:` line naming up to three such issues and suggesting a ticket item (`<ref>: <action>`) if it is the same work. The plan's own tasks, its parent, the tickets its items name, closed issues, other plans' tasks and automatic parents raise none, and nothing is blocked. Kata's look-alike check used to be switched off for plan tasks (reported in [#161](https://github.com/Dangerboi/kata-plugin/issues/161)).
 - Every plan task `todo` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work. A task an earlier version made gets the label the next time the plugin creates it again. The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.
 - A `todo` result says what to do with a plan parent the plugin did not make, in a `Kata:` line after the list. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The first result under a parent nobody owns says it has no owner and that `kata claim <ref>` owns it: the plugin claims only the issues it makes.

@@ -1,4 +1,5 @@
 import { EVIDENCE, LEAVE_OPEN, PROOF_MIN, WONTFIX_MIN } from "./model";
+import { escapeMarkup } from "./inbox";
 
 // What the model is told of Kata's evidence: the `<kind>:<value>` forms of the types it supplies, and the close flags that take them,
 // the test form first, the rest as alternatives, the limited ones last.
@@ -154,6 +155,19 @@ function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 		case "refused": return `${head}the plugin could not adopt it: ${n.reason ?? "Kata refused"}. ${rest}`;
 		case "pending": return `${head}the plugin had not finished looking it up when this result was built, and a claim sets the parent only of the session's first plan. ${rest}`;
 	}
+}
+
+// How many look-alikes one line names, and how long each quoted title runs.
+export const LOOKALIKES_NAMED = 3;
+const LOOKALIKE_TITLE_MAX = 80;
+// The line for a new plan task that repeats open issues outside the plan. Titles are untrusted text: whitespace collapsed, capped and markup-escaped.
+export function lookalikeLine(task: { ref: string; content: string }, alike: { ref: string; title: string }[]): string {
+	const quoted = (title: string) => {
+		const text = title.replace(/\s+/g, " ").trim();
+		return `"${escapeMarkup(text.length > LOOKALIKE_TITLE_MAX ? `${text.slice(0, LOOKALIKE_TITLE_MAX - 1)}…` : text)}"`;
+	};
+	const named = alike.slice(0, LOOKALIKES_NAMED).map(a => `${a.ref} (${quoted(a.title)})`).join(", ");
+	return `Kata: new task ${task.ref} (${quoted(task.content)}) looks like open issue${alike.length > 1 ? "s" : ""} ${named}; if it is the same work, name that issue as a ticket item (\`${alike[0].ref}: <action>\`) instead.`;
 }
 
 export function todoNoticeLine(n: TodoNotice): string {
