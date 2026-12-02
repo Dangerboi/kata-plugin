@@ -51,6 +51,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Status
 
+- `/kata status` adds a note to the inbox line when the address is `<actor>/<name>` and `KATA_TEAMMATE` is unset or differs from `<name>`: Kata sends replies to a comment's `<actor>/<teammate>`, so the lead needs `KATA_TEAMMATE=<name>` to receive them. Shown under Kata's own adapter too.
 - `/kata status` has a `versions` row with the plugin's, Kata's (as `<version> (below <minimum>)` or `unproven` when its check fails) and omp's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
 
 ### Changed

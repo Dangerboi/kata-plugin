@@ -57,6 +57,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Status
 
+- `/kata status` adds a note to the inbox line when the address is `<actor>/<name>` and `KATA_TEAMMATE` is unset or differs from `<name>`: Kata sends replies to a comment's `<actor>/<teammate>`, so the lead needs `KATA_TEAMMATE=<name>` to receive them. Shown under Kata's own adapter too.
 - A `/kata` command (`/kata status` and `/kata inbox`) for OpenCode versions that let a plugin register commands. The contract and inbox lines read `kata agent-hook status opencode --json` and show `kata hook (user)`, `kata hook (project)`, `none — run kata agent-hook install opencode` or `unknown — <reason>` (with no hook behind it the requests line no longer says Kata supplies the inbox); a `versions` row shows the plugin's, Kata's and OpenCode's versions, and the reply ends with `More: kata doctor`. The reply is posted as a synthetic message of the session that the model reads with the next prompt and that does not start a model turn. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
 
 ### Changed
