@@ -21,6 +21,7 @@ test("normalizes Kata MCP tool names and inputs into shell call facts", () => {
 	 expect(mcpKind("server.kata.claim")).toBe("claim");
 	 expect(mcpKind("mcp__kata__show")).toBe("show");
 	 expect(mcpKind("server-foo-kata.show")).toBeUndefined();
+	 expect(mcpKind("mcp__foo_kata__show")).toBeUndefined();
 	 expect(mcpKind("server.other.show")).toBeUndefined();
  expect(mcpCall("server.kata.claim", { ref: "demo#ab12", project: "demo", workspace: "/repo" }, "/cwd", true)).toEqual({
   kind: "claim", refs: ["demo#ab12"], target: "demo#ab12", project: "demo", folder: ["/cwd", "/repo"], proven: true, as: false, closes: undefined,
@@ -31,6 +32,8 @@ test("pins delegate Kata MCP mutations to its teammate", () => {
  expect(mcpDelegateInput("server.kata.create", { title: "child", teammate: "lead" }, "child-1")).toEqual({ title: "child", teammate: "child-1" });
  expect(mcpDelegateInput("server.kata.comment", { ref: "demo#ab12", body: "done" }, "child-1")).toEqual({ ref: "demo#ab12", body: "done", teammate: "child-1" });
  expect(mcpDelegateInput("server.kata.show", { ref: "demo#ab12" }, "child-1")).toEqual({ ref: "demo#ab12" });
+	const alreadyPinned = { title: "child", teammate: "child-1" };
+	expect(mcpDelegateInput("server.kata.create", alreadyPinned, "child-1")).toBe(alreadyPinned);
 });
 
 test("only command positions are Kata invocations", () => {

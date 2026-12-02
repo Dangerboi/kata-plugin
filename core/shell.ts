@@ -59,7 +59,7 @@ export type KataCall = { kind: string | undefined; refs: string[]; target: strin
 // MCP clients prefix server tool names differently, but Kata's suffix is stable.
 const MCP_KINDS = new Set(["claim", "close", "create", "comment", "show", "search", "list", "next", "edit", "edit_comment", "set_label", "set_metadata"]);
 export function mcpKind(tool: string): string | undefined {
-	const match = /(?:^|[._])kata\.(claim|close|create|comment|show|search|list|next|edit|edit_comment|set_label|set_metadata)$/.exec(tool.replace(/__/g, "."));
+	const match = /(?:^|\.)kata\.(claim|close|create|comment|show|search|list|next|edit|edit_comment|set_label|set_metadata)$/.exec(tool.replace(/__/g, "."));
 	return match && MCP_KINDS.has(match[1]) ? match[1] : undefined;
 }
 
@@ -96,6 +96,7 @@ export function mcpCall(tool: string, input: unknown, cwd: string, proven = fals
 export function mcpDelegateInput(tool: string, input: unknown, teammate: string): unknown {
 	const kind = mcpKind(tool);
 	if ((kind !== "create" && kind !== "comment") || !input || typeof input !== "object" || Array.isArray(input)) return input;
+	if ((input as McpInput).teammate === teammate) return input;
 	return { ...(input as McpInput), teammate };
 }
 
