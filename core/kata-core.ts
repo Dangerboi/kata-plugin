@@ -475,7 +475,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (!value.startsWith("docbank:")) { resolved.push(value); continue; }
 			const selector = value.slice("docbank:".length).trim();
 			if (!selector) throw new Error("docbank evidence needs a node ID or absolute path");
-			const output = await kata.run(job, ["docbank", "attachments", "link", ref, selector, "--reuse-existing"], cwd);
+			const output = await kata.run(job, ["docbank", "attachments", "link", ref, selector], cwd);
 			let parsed: any;
 			try { parsed = JSON.parse(output); } catch { throw new Error("Kata docbank link returned invalid JSON"); }
 			const attachmentId = parsed?.attachment_id ?? parsed?.attachment?.attachment_id ?? parsed?.attachment?.id;

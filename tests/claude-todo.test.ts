@@ -98,7 +98,7 @@ test("todo done links docbank evidence before closing the task", async () => {
 	expect(links[0]).toContain("attachments");
 	expect(links[0]).toContain("link");
 	expect(links[0]).toContain("/reports/report.md");
-	expect(links[0]).toContain("--reuse-existing");
+	expect(links[0]).not.toContain("--reuse-existing");
 	const close = (await closesOf(child.short_id))[0];
 	expect(close.payload.evidence).toContainEqual({ type: "attachment", attachment_id: "att-1", attachment });
 });
