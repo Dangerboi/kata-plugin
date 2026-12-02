@@ -35,6 +35,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - A child pi process no longer gets the contract section: its `kata_binding` section has the issue, the comment command and the close command, and Kata's own hook gives a subagent no contract. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
 #### Compatibility
+#### Requirements
 
 - **Breaking:** the minimum Kata is 0.24.0, the release every plugin was tested with. Upgrade Kata to 0.24.0 or later; an older Kata now gets the upgrade message (`unsupported_version`). The install guide holds one table of the host and Kata versions.
 

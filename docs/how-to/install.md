@@ -11,7 +11,7 @@ Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi
 | OpenCode | 2.2.7 | 2.4.2 | 0.24.0 | 0.24.0 | |
 | Claude Code | 2.1.332 | 2.1.332 | 0.24.0 | 0.24.0 | The mod API is early access: a later Claude Code release can need a plugin update. |
 
-Kata 0.24.0 or later is needed throughout: `kata agent setup` and `kata doctor` hook checks, and per-project transcript entries ([record session transcripts](record-session-transcripts.md)), need it. To check another host release, see the smoke tests in [development](../development.md).
+To check another host release, see the smoke tests in [development](../development.md).
 
 ## Runtime compatibility
 

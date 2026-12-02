@@ -36,6 +36,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - With the `contract` option on, the mod reads `kata agent-hook status claude --json` once when a session starts and behaves as if the option were off when Kata's contract hook is configured for the user or the session's project, so the contract is read once. A read that fails keeps the option's behaviour. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
 - A delegate's spawn prompt no longer carries the contract: its assignment already names its issue, the comment command and the close command (or says it has no Kata issue), and Kata's own hook gives a subagent no contract. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
 #### Compatibility
+#### Requirements
 
 - **Breaking:** the minimum Kata is 0.24.0, the release every plugin was tested with. Upgrade Kata to 0.24.0 or later; an older Kata now gets the upgrade message (`unsupported_version`). The install guide holds one table of the host and Kata versions.
 

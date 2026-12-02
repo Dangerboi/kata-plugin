@@ -21,7 +21,7 @@
     "contract": {
       "type": "boolean",
       "title": "Kata contract in prompts",
-      "description": "Add the Kata contract and the inbox to each prompt from this plugin. Leave off when `kata agent-hook install claude` is set up: it owns both, and with both on the model reads the contract twice.",
+      "description": "Add the Kata contract and the inbox to each prompt from this plugin. Leave off when `kata agent setup claude` is set up: it owns both, and with both on the model reads the contract twice.",
       "default": false
     },
     "contractSource": {

@@ -34,9 +34,11 @@ Add the plugin to `opencode.json` as the [installation guide](../how-to/install.
 kata agent-hook install opencode --local
 ```
 
-`--local` installs into the exercise folder; without it the hook goes into your own user configuration. Start OpenCode in the exercise folder and run `/kata status`: it shows the Kata and OpenCode versions and `kata hook (project)` after a `--local` install (`kata hook (user)` otherwise); `none — run <command>` means the hook step did not take. Ask: “Use todowrite to plan two tasks: implement a small function, then test it. Mark each task completed with a substantive message and passing test or commit evidence. Let the plugin close the automatic parent.” Send the prompt with `opencode run --standalone "<prompt>"`: the exported `KATA_HOME` reaches the plugin only in standalone mode, and the default background service would plan into your real Kata store. The whole list goes in on every call; Kata validates each `completed` item against its closing rules and refuses one without that message and evidence.
+`--local` installs into the exercise folder; without it the hook goes into your own user configuration.
 
-Once both tasks are completed, inspect the closed children and automatic parent with `kata list --status all`.
+Start the TUI with `opencode --standalone`. The exported `KATA_HOME` reaches the plugin only in standalone mode; the default background service would plan into your real Kata store. Run `/kata status`: it shows the Kata and OpenCode versions and `kata hook (project)` after a `--local` install (`kata hook (user)` otherwise); `none — run <command>` means the hook step did not take. Ask: “Use todowrite to plan two tasks: implement a small function, then test it. Mark each task completed with a substantive message and passing test or commit evidence.” The whole list goes in on every call; Kata validates each `completed` item against its closing rules and refuses one without that message and evidence.
+
+The plugin closes the automatic parent when the session ends: archive or delete the session once both tasks are completed. For a run without the TUI, `opencode run --standalone --archived --auto "<prompt>"` archives the session when it finishes; `--auto` skips permission prompts, so use it only in this exercise folder. Then inspect the closed children and automatic parent with `kata list --status all`.
 
 ## Claude Code
 
