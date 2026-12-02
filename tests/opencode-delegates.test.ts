@@ -9,7 +9,7 @@ import { SUBAGENT_PREFIX } from "../plugins/opencode/subagents";
 
 const {
 	show, startLead, restart, parentOf, ticketRef, itemsOf, labelsOf, commentsOf, closeAs, savedOf, forgotten,
-	kataCalls, holdCalls, releaseCalls, kataDown,
+	kata, kataCalls, holdCalls, releaseCalls, kataDown,
 } = openCodeKata("opencode-delegates");
 
 async function item(id: string, title: string): Promise<any> {
@@ -143,6 +143,29 @@ test("the lead's next todowrite result names the finding of a subagent that sett
 	expect(lines).toEqual([expect.stringMatching(new RegExp(`^Kata: .+ finished ${ref}; its finding is ${ref}:${report.handle.replace("c:", "")}$`))]);
 	const again = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
 	expect(again.text).not.toContain("its finding is");
+});
+
+test("a refute of a subagent's finding reaches the lead's next todowrite result from Kata's events, though the verifier closed its issue", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	const { child } = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	let system = "";
+	await finish(host, child, async (_child, text) => {
+		system = text;
+		await useTool(host, child);
+		return "Half done: the parser module compiles.";
+	});
+	const ref = assignmentOf(system).ref;
+	const report = ((await show(ref)).comments as any[]).find(c => c.body.startsWith("Report from subagent"));
+	const verifier = `${ref.split("#")[0]}#${(await kata(["create", "Verify the parser", "--force-new", "--json"])).issue.short_id}`;
+	await kata(["comment", verifier, "--refute", `${ref.split("#")[1]}:${report.handle.replace("c:", "")}`, "-m", "The parser fails on empty input and on a lone byte order mark.", "--teammate", "verifier-1", "--json"]);
+	await kata(["close", verifier, "--done", "--message", message, "--evidence", evidence[0], "--json"]);
+	const next = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "in_progress"]));
+	expect(next.text).toContain(`comment c:${report.handle.replace("c:", "")} on ${ref}`);
+	expect(next.text).toContain("refuted ");
+	expect(next.text).toContain("The parser fails on empty input and on a lone byte order mark.");
+	const again = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
+	expect(again.text).not.toContain("The parser fails on empty input and on a lone byte order mark.");
 });
 
 test("a child whose prompt names a comment handle is told to answer it with a typed reply", async () => {

@@ -3,7 +3,7 @@ import { createKataCore } from "../core/kata-core";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { LIMITS } from "../core/limits";
-import { EVIDENCE, MESSAGE, memoryDelegateStore, planParent, until } from "./kata-fixture";
+import { EVIDENCE, MESSAGE, memoryDelegateStore, planParent, unique, until } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Verdicts on a delegate's comments reach the lead's next todo result from Kata's event stream, whatever state the verifier's issue is in.
@@ -107,15 +107,16 @@ test("a Kata that cannot answer the event read leaves the cursor, and the verdic
 	expect(text(await step(a, "Lead step"))).toContain("refuted builder-seven's comment");
 });
 
-test("while a live follower runs, a reply seen on its stream is delivered to the host at once and not queued for the todo result", async () => {
-	const delivered: string[] = [], lines: string[] = [];
+// A lead with a live follower whose host takes `deliver`, a delegate and its finding, and a refute of it seen on the stream.
+async function liveRefute(deliver: (text: string) => void | Promise<unknown>) {
+	const lines: string[] = [];
 	let wake: (() => void) | undefined, finish!: () => void;
 	const exited = new Promise<void>(resolve => { finish = resolve; });
 	const entries: any[] = [], store = memoryDelegateStore();
 	const core = createKataCore({
 		platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }), exec: async (_file, args, opts) => run(args, opts.cwd),
 		isMain: ctx => ctx.agent?.kind === "main", delegateStore: store,
-		liveInbox: { spawn: () => ({ exited, kill: finish, lines: (async function* () { for (;;) { if (lines.length) { yield lines.shift()!; continue; } await new Promise<void>(resolve => { wake = resolve; }); } })() }), deliver: text => { delivered.push(text); } },
+		liveInbox: { spawn: () => ({ exited, kill: finish, lines: (async function* () { for (;;) { if (lines.length) { yield lines.shift()!; continue; } await new Promise<void>(resolve => { wake = resolve; }); } })() }), deliver },
 	}, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], env: name => name === "KATA_INBOX_USER" ? "lead-actor/live-lead" : undefined, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" } });
 	const id = `live-verdicts-${Math.random()}`;
 	const ctx = { cwd, agent: { kind: "main", id: "lead" }, sessionManager: { getSessionId: () => id, getBranch: () => entries, getHeader: () => ({}) } };
@@ -126,9 +127,46 @@ test("while a live follower runs, a reply seen on its stream is delivered to the
 	const finding = (await kata(["comment", ref, "-m", "live finding", "--teammate", "mate-live-builder", "--json"])).comment;
 	const { reply } = await answer("refute", handleOf(ref, finding), "mate-verifier");
 	lines.push(JSON.stringify({ event_id: 10_000_000, type: "issue.commented", project_name: "p", issue_short_id: "vrfy", actor: "lead-actor", payload: { reply_to_uid: finding.uid, reply_kind: "refute", comment_uid: reply.uid } })); wake?.();
+	return { core, ctx, id, lines, wake: () => wake?.(), reply, finding };
+}
+
+test("while a live follower runs, a reply seen on its stream is delivered to the host at once and not queued for the todo result", async () => {
+	const delivered: string[] = [];
+	const { core, ctx } = await liveRefute(text => { delivered.push(text); });
 	expect(await until(() => delivered.length === 1)).toBe(true);
 	expect(delivered[0]).toContain("refuted live-builder's comment");
 	const result = text(await core.todo.apply(ctx, "start", { task: "Lead step" }, NO_JOB));
 	expect(result).not.toContain("refuted");
 	await core.session.shutdown(ctx);
+});
+
+test("a live delivery the host refuses leaves the verdict for the next todo result", async () => {
+	const attempts: string[] = [];
+	const { core, ctx } = await liveRefute(text => { attempts.push(text); return Promise.reject(new Error("host refused")); });
+	expect(await until(() => attempts.length === 1)).toBe(true);
+	expect(text(await core.todo.apply(ctx, "start", { task: "Lead step" }, NO_JOB))).toContain("refuted live-builder's comment");
+	await core.session.shutdown(ctx);
+});
+
+test("a verdict on a delegate's ticket in another project reaches the lead, though the lead's folder is bound to its own", async () => {
+	const other = `v2moved${unique()}`;
+	await kata(["projects", "create", other, "--json"]);
+	const ticket = (await kata(["create", "Other project ticket", "--project", other, "--json"])).issue.short_id, ref = `${other}#${ticket}`;
+	const a = lead(); await a.plan(["Own step", "Lead step"]);
+	const [reserved] = await a.delegates.check([`Work ${ref}: write the thing`], "cross-call", undefined, NO_JOB);
+	expect(reserved?.ref).toBe(ref);
+	await a.delegates.apply(a.started("cross-builder", `Work ${ref}`, { call: "cross-call" }), NO_JOB);
+	const finding = (await kata(["comment", ref, "-m", "finding of cross-builder", "--teammate", "mate-cross-builder", "--json"])).comment;
+	const verifier = `${other}#${(await kata(["create", "Verify across projects", "--project", other, "--json"])).issue.short_id}`;
+	await kata(["comment", verifier, "--refute", `${ticket}:${finding.uid.toLowerCase().slice(-6)}`, "-m", "x".repeat(60), "--teammate", "mate-verifier", "--json"]);
+	expect(text(await step(a, "Lead step"))).toContain("refuted cross-builder's comment");
+});
+
+test("a lead rebound to the same session keeps its verdict cursor, so a verdict that comes later still arrives", async () => {
+	const { a, handle } = await started("builder-eight", "Build the rebind widget");
+	await text(await step(a, "Lead step"));
+	await a.core.session.start(a.ctx);
+	await answer("refute", handle, "mate-verifier");
+	fault.skew = LIMITS.inboxPollMs * 2;
+	expect(text(await step(a, "Lead step"))).toContain("refuted builder-eight's comment");
 });

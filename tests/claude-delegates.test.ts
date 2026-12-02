@@ -73,6 +73,22 @@ test("the lead's next todo result names the finding of a subagent that settled; 
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("its finding is");
 });
 
+test("a refute of a subagent's finding reaches the lead's next todo result from Kata's events, once, though the verifier closed its issue", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-verdict");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-verdict", "Read", { file_path: "src/parser.ts" });
+	await h.agentTurn("agent-verdict", "The parser module is implemented and verified.");
+	const report = (await show(ref)).comments.find((c: any) => c.body.startsWith("Report from subagent"));
+	const verifier = `${ref.split("#")[0]}#${(await kata(["create", "Verify the parser", "--force-new", "--json"])).issue.short_id}`;
+	await kata(["comment", verifier, "--refute", `${ref.split("#")[1]}:${report.handle.replace("c:", "")}`, "-m", "The parser fails on empty input and on a lone byte order mark.", "--teammate", "verifier-1", "--json"]);
+	await kata(["close", verifier, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+	const next = (await h.todo({ op: "start", task: "Document the parser output" })).result;
+	expect(next).toContain(`refuted Parser work's comment c:${report.handle.replace("c:", "")} on ${ref}`);
+	expect(next).toContain("The parser fails on empty input and on a lone byte order mark.");
+	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("refuted Parser work's comment");
+});
+
 test("the lead's next todo result says a subagent whose prompt named nothing ran untracked and which item it resembles, once", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Please implement the parsing module carefully.", description: "Parser scan" }, "agent-untracked");
