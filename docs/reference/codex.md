@@ -12,7 +12,7 @@ Set `[tools.update_plan] enabled = true` in Codex's configuration and trust the 
 
 ## Plan
 
-The plugin observes the whole `update_plan` list on every call. It mirrors new and changed steps into Kata and adds the current Kata plan, including refs, to `PostToolUse`, prompt, and compaction context. A step marked `completed` is refused while its Kata issue is open. Close the issue with evidence first. Codex has no cancelled status, so removing an open step is refused until the issue is closed as wontfix or the step is sent back in the list.
+The plugin observes the whole `update_plan` list on every call. It mirrors new and changed steps into Kata and adds the current Kata plan, including refs, to `PostToolUse` and prompt context. A step marked `completed` is refused while its Kata issue is open. Close the issue with evidence first. Codex has no cancelled status, so removing an open step is refused until the issue is closed as wontfix or the step is sent back in the list.
 
 ## Delegates
 

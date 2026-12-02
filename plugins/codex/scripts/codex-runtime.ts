@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createKataCore, type KataCore } from "../core/kata-core";
 import { recordStore, type DelegateRecord } from "../core/delegates";
@@ -22,7 +22,17 @@ const lockOf = (id: string) => `${fileOf(id)}.lock`;
 async function acquire(id: string): Promise<void> {
   await mkdir(path.dirname(fileOf(id)), { recursive: true });
   for (let attempt = 0; attempt < 240; attempt++) {
-    try { await mkdir(lockOf(id)); return; } catch { await new Promise(resolve => setTimeout(resolve, 25)); }
+    try {
+      await mkdir(lockOf(id));
+      await writeFile(path.join(lockOf(id), "owner"), `${process.pid}:${Date.now()}`);
+      return;
+    } catch {
+      try {
+        const age = Date.now() - (await stat(lockOf(id))).mtimeMs;
+        if (age > 15_000) await rm(lockOf(id), { recursive: true, force: true });
+      } catch { /* owner may have released it between stat and rm */ }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
   }
   throw new Error(`Timed out acquiring Codex state lock for ${safeId(id)}`);
 }

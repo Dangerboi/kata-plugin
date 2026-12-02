@@ -5,6 +5,8 @@
   "plugins": [{
     "name": "kata-codex",
     "description": "Kata-backed plans and subagents for Codex",
-    "source": "./plugins/codex"
+    "source": { "source": "local", "path": "./plugins/codex" },
+    "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+    "category": "productivity"
   }]
 }
