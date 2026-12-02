@@ -12,7 +12,8 @@ import { daemonUnavailable } from "./kata-errors";
 const view = (over: Partial<SessionView> = {}): SessionView => ({
 	workspace: "/home/a/repo", scope: "bound", outage: "", project: "v2test", actor: "alice", teammate: "lead",
 	inbox: { address: "alice/lead", delivery: "per prompt" }, refs: ["kp#12", "kp#14"], contract: 1834,
-	counts: { trusted: 2, foreign: 1 }, settings: { executable: "kata", refGuard: true, liveInbox: false, debug: false }, ...over,
+	counts: { trusted: 2, foreign: 1 }, settings: { executable: "kata", refGuard: true, liveInbox: false, debug: false },
+	versions: { plugin: "1.2.3", kata: { version: "0.24.0", meets: true }, host: "omp 19.4.0" }, ...over,
 });
 
 test("/kata status prints one label-value line each", () => {
@@ -25,7 +26,40 @@ test("/kata status prints one label-value line each", () => {
 		"contract   1834 bytes",
 		"requests   2 trusted · 1 request from another actor not shown",
 		"settings   executable=kata · ref guard on · live inbox off · debug off · contract source built-in",
+		"versions   plugin 1.2.3 · kata 0.24.0 · omp 19.4.0",
+		"More: kata doctor",
 	].join("\n"));
+});
+
+test("/kata status says what Kata's hook supplies where the plugin leaves the contract and the inbox to it", () => {
+	const lines = (v: SessionView) => Object.fromEntries(statusText(v).split("\n").map(l => [l.slice(0, 11).trim(), l.slice(11)]));
+	const left = { contract: "off", inbox: { address: "alice/lead", delivery: "kata" }, counts: undefined, hookHarness: "claude" } as const;
+	expect(lines(view({ ...left, hook: { kind: "hook", scope: "user" } }))).toMatchObject({ contract: "kata hook (user)", inbox: "alice/lead · kata hook (user)" });
+	expect(lines(view({ ...left, hook: { kind: "hook", scope: "project" } })).contract).toBe("kata hook (project)");
+	expect(lines(view({ ...left, hook: { kind: "none" } }))).toMatchObject({ contract: "none — run kata agent setup claude", inbox: "alice/lead · none — run kata agent setup claude" });
+	expect(lines(view({ ...left, hookHarness: "opencode", hook: { kind: "none" } })).contract).toBe("none — run kata agent-hook install opencode");
+	expect(lines(view({ ...left, hook: { kind: "unknown", reason: "kata agent-hook status failed: boom" } })).contract).toBe("unknown — kata agent-hook status failed: boom");
+	expect(lines(view({ contract: "off" })).contract).toBe("off — kata agent-hook supplies it");
+});
+
+test("with no Kata hook behind it, /kata status and /kata inbox do not say Kata supplies the inbox", () => {
+	const lines = (v: SessionView) => Object.fromEntries(statusText(v).split("\n").map(l => [l.slice(0, 11).trim(), l.slice(11)]));
+	const left = { contract: "off", inbox: { address: "alice/lead", delivery: "kata" }, counts: undefined, hookHarness: "pi" } as const;
+	expect(lines(view({ ...left, hook: { kind: "none" } })).requests).toBe("none — run kata agent-hook install pi");
+	expect(lines(view({ ...left, hook: { kind: "unknown", reason: "boom" } })).requests).toBe("unknown — boom");
+	expect(lines(view({ ...left, hook: { kind: "loaded" } })).requests).toBe("Kata supplies the inbox, without this plugin's actor filter");
+	expect(inboxText({ address: "alice/lead", native: true, unsupplied: { kind: "none", text: "run kata agent-hook install pi" }, text: "\n- issue=\"kp#1\" message=\"hi\"" }))
+		.toBe('Kata inbox for "alice/lead": Kata is not supplying it here (run kata agent-hook install pi); this plugin\'s trusted view:\n- issue="kp#1" message="hi"');
+	expect(inboxText({ address: "alice/lead", native: true, unsupplied: { kind: "unknown", text: "boom" }, text: "" }))
+		.toBe('Kata inbox for "alice/lead": whether Kata supplies it here is unknown (boom); this plugin\'s trusted view is empty');
+});
+
+test("/kata status shows a Kata below the minimum, one that proves no release, and one that never answered", () => {
+	const versions = (kata: SessionView["versions"]["kata"]) => statusText(view({ versions: { plugin: "1.2.3", kata } })).split("\n").find(l => l.startsWith("versions"))!.slice(11);
+	expect(versions({ version: "0.22.1", meets: false })).toBe("plugin 1.2.3 · kata 0.22.1 (below 0.23.0)");
+	expect(versions({ version: "dev", meets: undefined })).toBe("plugin 1.2.3 · kata dev (unproven)");
+	expect(versions({ version: undefined, meets: undefined })).toBe("plugin 1.2.3 · kata unproven (reports no version)");
+	expect(versions(undefined)).toBe("plugin 1.2.3 · kata unknown");
 });
 
 test("/kata status names each missing piece", () => {

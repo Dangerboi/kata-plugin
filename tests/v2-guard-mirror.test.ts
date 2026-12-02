@@ -387,7 +387,7 @@ test("/todo ref when the plan already has another parent says nothing changed, a
   expect(await titles(other)).toEqual([]);
 });
 
-test("the lead's done on a task delegated to a subagent is refused: its subagent closes it", async () => {
+test("the lead's done on a task delegated to a subagent is refused: its subagent holds it", async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Delegated work", "Own work"]);
   const child = await childRef(parent, "Delegated work");
@@ -397,7 +397,7 @@ test("the lead's done on a task delegated to a subagent is refused: its subagent
   const before = app.list();
   const refused = await app.call({ op: "done", task: "Delegated work" });
   expect(refused.isError).toBe(true);
-  expect(refused.content[0].text).toContain("its subagent closes it");
+  expect(refused.content[0].text).toContain("its subagent holds it");
   expect(refused.content[0].text).toContain(child);
   expect(app.list()).toEqual(before);
   expect((await issueOf(child)).status).toBe("open");

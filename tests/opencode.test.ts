@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import path from "node:path";
 import { EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, until } from "./kata-fixture";
 import { currentList, openCodeKata, PROJECT, qref, SAVED, statusOf, todos, write } from "./opencode-fixture";
 import { PR_URL } from "./open-pr";
@@ -40,15 +42,31 @@ test("the first todowrite creates the automatic parent and one pending task per 
 	expect(children.map(c => [c.title, statusOf(c)])).toEqual([["Write the parser", "pending"], ["Test the parser", "pending"]]);
 });
 
-test("the context hook shows the plan in the system prompt once there is one", async () => {
+test("the context hook shows the plan only while the history holds no todowrite result", async () => {
 	const { host, id } = await startLead();
 	expect((await host.context(id)).system).toEqual([]);
 	await write(host, id, todos(["Show the plan", "pending"]));
+	const call = { type: "tool", id: "call_1", name: "todowrite", state: { status: "completed", input: {}, content: [{ type: "text", text: "plan" }] } };
+	const compaction = { type: "compaction", status: "completed", reason: "auto", summary: "earlier work" };
+	// A resumed session whose history holds no result yet gets the section.
+	host.addMessage(id, { type: "user", text: "go" });
 	const { system } = await host.context(id);
 	expect(system).toHaveLength(1);
 	expect(system[0]).toContain("The todowrite tool is backed by Kata");
 	expect(system[0]).toContain("Show the plan");
 	expect(system[0]).toContain(qref(await parentOf(id)));
+	// With the result in the history the plan is not repeated, so the system prompt does not change with the plan.
+	host.addMessage(id, { type: "assistant", agent: "build", content: [call], time: { created: 0 } });
+	expect((await host.context(id)).system).toEqual([]);
+	await write(host, id, todos(["Show the plan", "in_progress"]));
+	expect((await host.context(id)).system).toEqual([]);
+	// A failed call shows no plan, and a compaction drops the result it summarized.
+	host.addMessage(id, compaction);
+	expect((await host.context(id)).system).toHaveLength(1);
+	host.addMessage(id, { type: "assistant", agent: "build", content: [{ ...call, state: { status: "error", input: {}, error: { message: "x" } } }], time: { created: 0 } });
+	expect((await host.context(id)).system).toHaveLength(1);
+	host.addMessage(id, { type: "assistant", agent: "build", content: [call], time: { created: 0 } });
+	expect((await host.context(id)).system).toEqual([]);
 });
 
 test("a later list starts, completes and cancels items; the closes carry the evidence and the opencode transcript pair", async () => {
@@ -632,4 +650,37 @@ test("a list whose later op is refused still shows the parent line an earlier op
 	expect(result.status, result.text).toBe("error");
 	expect(result.text).toContain("belongs to teammate someone-else");
 	expect(result.text).toContain(`Kata: parent ${parent} has no owner`);
+});
+
+// Kata reads its hook configuration from HOME: a throwaway one, with Kata's OpenCode hook installed in it when asked.
+async function withHome<T>(hook: boolean, body: () => Promise<T>): Promise<T> {
+	const home = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "opencode-home-"));
+	// Kata finds user-scope files through HOME and the XDG directories, which a CI run points elsewhere: all are the throwaway's.
+	const env = { HOME: home, XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data") };
+	const saved = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+	Object.assign(process.env, env);
+	try {
+		if (hook) expect(Bun.spawnSync([process.env.KATA_TEST_EXECUTABLE!, "agent-hook", "install", "opencode", "--api", "v2", "--contract-only"], { env: { ...process.env } }).exitCode).toBe(0);
+		return await body();
+	} finally {
+		for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+	}
+}
+
+for (const [hook, shown] of [[true, "kata hook (user)"], [false, "none — run kata agent-hook install opencode"]] as const) {
+	test(`/kata status in OpenCode says whether Kata's hook is installed (${hook ? "installed" : "missing"}), shows the versions and points to kata doctor`, async () => {
+		await withHome(hook, async () => {
+			const { host, id } = await startLead();
+			const [text] = await host.command("kata", id);
+			expect(text).toContain(`contract   ${shown}`);
+			expect(text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+ · opencode 2\.2\.7\nMore: kata doctor$/);
+			expect(await host.command("kata", id, "nope")).toEqual(["Usage: /kata [status|inbox]"]);
+		});
+	});
+}
+
+test("/kata in OpenCode answers for the lead session only", async () => {
+	const { host, id } = await startLead();
+	const child = host.createSession({ id: `oc-${id}-child`, parentID: id });
+	expect(await host.command("kata", child.id)).toEqual(["/kata answers in the main session only."]);
 });

@@ -4,7 +4,6 @@ import { MISSION_EVIDENCE } from "../core/model";
 import { claudeKata, entering, pausedClock, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, holdKata, holdNext, MESSAGE } from "./kata-fixture";
 import { quote } from "../core/shell-lex";
-import { PR_URL } from "./open-pr";
 
 // Subagents and Workflow agents on the Claude mod, against a real Kata: a hand-made `$` stands in for the engine.
 const { host, kata, show, commentsOf, closesOf, sh, sessionParents, binary } = claudeKata("claude-delegates");
@@ -63,7 +62,8 @@ test("an assigned delegate's prompt tells it to leave its issue open and record 
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-pr");
 	const binding = tagged(spawned.prompt);
-	expect(binding).toContain(`A PR that is not merged yet is not evidence: leave your issue open and say so in your comment, and run \`${PR_URL}\` yourself to record it.`);
+	const { ref } = assignmentOf(binding);
+	expect(binding).toContain(`waits on an unmerged PR (record it: meta set '${ref}' work.pr_url <url>)`);
 });
 
 test("a spawn that closes its own issue keeps its close, and its answer adds no second comment", async () => {
@@ -316,6 +316,48 @@ test("an agent still running when the session ends is picked up by the resumed s
 	expect(bash.command).toContain("--teammate");
 });
 
+test("todo is offered to the lead and to an assigned delegate, not to a subagent the lead does not track or one it never saw", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-offered");
+	expect(tagged(spawned.prompt)).toContain("Kata issue");
+	await h.spawn({ prompt: "Survey the build scripts" }, "agent-loose");
+	await h.spawn({ prompt: "Implement parser module again", parentAgentId: "agent-offered" }, "agent-nested");
+	expect(await h.offer("todo")).toBe(true);
+	expect(await h.offer("todo", "agent-offered")).toBe(true);
+	expect(await h.offer("todo", "agent-loose")).toBe(false);
+	expect(await h.offer("todo", "agent-nested")).toBe(false);
+	expect(await h.offer("todo", "agent-never-spawned")).toBe(false);
+	expect(await h.offer("Bash", "agent-loose")).toBe(true);
+});
+
+test("todo stays offered to an agent whose spawn is still running, and the hooks beneath the offer decide for the rest", async () => {
+	const h = await started();
+	const clock = pausedClock(h.$);
+	let reach!: () => void;
+	const reached = new Promise<void>(resolve => (reach = resolve));
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => (release = resolve));
+	const spawning = h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-slow", async e => {
+		reach();
+		await gate;
+		return { model: "haiku", agentId: "agent-slow", prompt: e.prompt };
+	});
+	await reached;
+	let offered: boolean | undefined;
+	const asking = h.offer("todo", "agent-slow").then(answer => (offered = answer));
+	await eventually(async () => {
+		clock.fireNext();
+		return offered !== undefined;
+	}, true);
+	await asking;
+	expect(offered).toBe(true);
+	release();
+	await spawning;
+	expect(await h.offer("todo", "agent-slow")).toBe(true);
+	expect(await h.offer("todo", "agent-slow", false)).toBe(false);
+	expect(await h.offer("todo", undefined, false)).toBe(false);
+});
+
 test("a spawn whose Kata hangs still returns inside the hook's budget, with the agent started and no assignment", async () => {
 	let hanging = false;
 	const hang = holdKata(() => hanging);
@@ -348,6 +390,7 @@ test("a spawn whose Kata hangs still returns inside the hook's budget, with the 
 		return outcome !== undefined;
 	}, true);
 	await spawning;
+	expect(await h.offer("todo", "agent-hang")).toBe(true);
 	hang.release();
 	expect(outcome.agentId).toBe("agent-hang");
 	expect(outcome.prompt).toBe("Implement parser module");
@@ -414,9 +457,33 @@ test("a delegate is recorded for the session its spawn began in when the session
 	expect(mission.body).toContain(`session ${a}`);
 }, 30_000);
 
+test("a delegate's spawn prompt carries its binding and no contract, even with the contract option on", async () => {
+	const h = await started({ options: { kataExecutable: binary, contract: true } });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-noter");
+	expect(spawned.prompt).toContain("<kata_binding>");
+	expect(spawned.prompt).not.toContain("<kata_contract>");
+});
+
 test("a delegate's note names no inbox: the Claude path shows a delegate none", async () => {
 	const h = await started({ env: { KATA_INBOX_USER: "claude-builder/lead" }, options: { kataExecutable: binary, contract: true } });
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-noter");
 	expect(spawned.prompt).toContain("Your Kata issue is");
 	expect(spawned.prompt).not.toContain("Your Kata inbox");
+});
+
+test("the plan marks a delegated task, and the stop reminder lists only the tasks the lead can act on", async () => {
+	const h = await started();
+	await h.prompt("go");
+	const progress = () => h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command: "true" }, () => ({ result: "ok", text: "ok" }));
+	await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-marked");
+	const view = (await h.todo({ op: "view" })).result;
+	expect(view).toMatch(/Implement parser module \(.*\) — delegated/);
+	expect(view).not.toMatch(/Document the parser output \(.*\) — delegated/);
+	const mixed = (await h.stop()).block!;
+	expect(mixed).toContain("Document the parser output");
+	expect(mixed).not.toContain("Implement parser module");
+	expect(mixed).not.toContain("system-reminder");
+	await progress();
+	await h.todo({ op: "drop", task: "Document the parser output", message: "not needed" });
+	expect((await h.stop()).block).toBeUndefined();
 });

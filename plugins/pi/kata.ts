@@ -11,6 +11,8 @@ import { delegateKeys, lastText } from "./model";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 
 const NAMESPACE = "pi";
+// The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
+const PLUGIN_VERSION = "2.1.1";
 const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
 
 // pi also reads omp's names for the executable and the debug file; KATA_PI_LIVE_INBOX has no omp fallback.
@@ -103,6 +105,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		record => { current = record; pi.appendEntry(DELEGATE_ENTRY, { ...record, parentMarker: childParent() }); },
 	);
 	const { Type } = await import("typebox");
+	const piVersion = await import("@earendil-works/pi-coding-agent").then(host => host.VERSION, () => undefined);
 	const EXECUTABLE_VARS = [...ENV.executable];
 	const executable = firstSet(ENV.executable) || "kata";
 	// The folder of a main session that may follow the live inbox, set at session start.
@@ -125,6 +128,11 @@ export default async function piKata(pi: ExtensionAPI) {
 	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, explicitRef: () => childParent() ? undefined : explicit, debugFile: firstSet(ENV.debug), delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent] } });
 
 	let lead: Lead = { workspace: path.resolve(process.cwd()) };
+	// pi diffs the `kata_todo` section against the last one the conversation holds and appends a changed one. `placed`: the text
+	// last given to pi (null: none, undefined: not known since the conversation changed). `held`: the plan section text of the lead's
+	// last `todo` result, which the model already read.
+	let placed: string | null | undefined, held: string | undefined;
+	const forgetTodo = () => { placed = held = undefined; };
 	function follow(next: Lead, ctx: ExtensionContext) {
 		if (role.kind !== "child") { lead = next; exportParent(ctx); }
 	}
@@ -153,6 +161,7 @@ export default async function piKata(pi: ExtensionAPI) {
 				const plan = result.details.kata as Partial<Lead>;
 				if (plan.workspace) lead = { parent: plan.parent, workspace: plan.workspace, label: plan.label };
 				exportParent(ctx);
+				if ((result.details.kata as { phases?: unknown }).phases) held = core.todo.section();
 			}
 			return result;
 		},
@@ -174,7 +183,7 @@ export default async function piKata(pi: ExtensionAPI) {
 				if (role.kind === "child") return MAIN_ONLY;
 				// Kata's native pi adapter, when active here, supplies the contract and the inbox (unfiltered).
 				const native = nativeSupplies(ctx.cwd);
-				return kataCommand(core.session, ctx, args, { context: !native, nativeInbox: native });
+				return kataCommand(core.session, ctx, args, { context: !native, nativeInbox: native, harness: NAMESPACE, adapterLoaded: native, plugin: PLUGIN_VERSION, host: piVersion ? `pi ${piVersion}` : undefined });
 			});
 			ctx.ui.notify(text, error === undefined ? "info" : "warning");
 		},
@@ -221,8 +230,17 @@ export default async function piKata(pi: ExtensionAPI) {
 		if (text.contract) sections[PROMPT_TAGS.contract] = text.contract;
 		if (text.inbox) sections[PROMPT_TAGS.inbox] = text.inbox;
 		if (text.assignment) sections[PROMPT_TAGS.assignment] = text.assignment;
-		if (text.todo) sections[PROMPT_TAGS.todo] = text.todo;
-		else delete sections[PROMPT_TAGS.todo];
+		// A plan the model's own `todo` call just returned is already in the conversation: hand pi the text it holds (none, when it
+		// holds no section), so it adds nothing. Any other change reaches pi as it is.
+		if (text.todo && text.todo === held && placed !== undefined && role.kind !== "child") {
+			if (placed === null) delete sections[PROMPT_TAGS.todo];
+			else sections[PROMPT_TAGS.todo] = placed;
+		} else {
+			// A section placed now is what the conversation holds from here on: the `todo` result's text no longer is.
+			held = undefined;
+			if (text.todo) sections[PROMPT_TAGS.todo] = placed = text.todo;
+			else { delete sections[PROMPT_TAGS.todo]; placed = null; }
+		}
 	});
 
 	pi.on("agent_before_settle", async (event, ctx) => {
@@ -236,6 +254,7 @@ export default async function piKata(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", async (event, ctx) => {
+		forgetTodo();
 		// A child replaces the session its lead exported.
 		exportTranscriptSession(NAMESPACE, ctx.sessionManager.getSessionId());
 		// A child that fell back to main is a main session again in a session that replaces it.
@@ -270,7 +289,10 @@ export default async function piKata(pi: ExtensionAPI) {
 		if (role.kind !== "child" && ctx.hasUI) core.offerTickets(ctx.ui);
 		follow(next, ctx);
 	});
+	// A compaction or another branch changes what the conversation holds: the plan is handed to pi as it is next time.
+	pi.on("session_compact", forgetTodo);
 	pi.on("session_tree", async (_event, ctx) => {
+		forgetTodo();
 		follow(await core.session.tree(ctx), ctx);
 	});
 	// A child's shutdown is its last act; give its own issue cleanup time to finish.

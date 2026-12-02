@@ -1,40 +1,45 @@
 import type { Hook } from "claude-code";
 import { PROMPT_SECTIONS, tagged, type PromptSections } from "../core/kata-core";
-import type { Session } from "./host";
 import { enter, runtime } from "./lead";
+import { digest, forget, remember, sentOf, type Held } from "./sent";
 
 type Section = readonly [(typeof PROMPT_SECTIONS)[number], string];
 
-function unsent(session: Session, sections: PromptSections): Section[] {
+function unsent(sent: Held["value"], sections: PromptSections): Section[] {
 	return PROMPT_SECTIONS.flatMap(name => {
 		const text = sections[name];
-		return text && session.sent[name] !== text ? [[name, text] as const] : [];
+		return text && sent[name] !== digest(text) ? [[name, text] as const] : [];
 	});
 }
 
 // A section counts as sent once the prompt that carries it went through: a dropped prompt leaves it for the next.
 export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
-	let session: Session | undefined;
 	let carried: Section[] = [];
+	let held: Held | undefined;
 	try {
 		const { rt, ctx } = await enter($);
-		session = ctx.held;
 		if (e.origin.kind === "composer" && !e.isMeta) rt.core.session.input();
 		const { sections } = await rt.core.session.beforePrompt(ctx, { context: rt.settings.context });
-		carried = unsent(session, sections);
+		held = await sentOf($);
+		carried = unsent(held.value, sections);
 	} catch (error) {
 		runtime()?.debug(error);
 	}
 	const context = carried.map(([name, text]) => tagged(name, text));
 	const done = await next(context.length ? { ...e, context: [...(e.context ?? []), ...context] } : e);
-	if (session && !("drop" in done && done.drop)) for (const [name, text] of carried) session.sent[name] = text;
+	// On a version miss this prompt's own sections go unrecorded and are sent again with the next prompt, which costs tokens only.
+	if (held && carried.length && !("drop" in done && done.drop)) await remember($, held, Object.fromEntries(carried)).catch(runtime()?.debug);
 	return done;
 };
 
+// Only the main conversation's compaction that installs makes the model lose what it holds. A subagent's or fork's compaction
+// (`agentId`) leaves the lead's context alone. A `precompute` installs nothing: the compaction that later installs its result
+// is dispatched on its own (`manual`, `auto` or `plugin`; core answers it from the kept result), so it is seen and resets then.
 export const onCompact: Hook<"session.compact"> = async ($, e, next) => {
-	const latest = runtime()?.latest;
-	if (latest) latest.held.sent = {};
-	return next(e);
+	if (e.agentId !== undefined || e.trigger === "precompute") return next(e);
+	const done = await next(e);
+	if (done.skip === undefined) await forget($).catch(runtime()?.debug);
+	return done;
 };
 
 // The end-of-turn Stop of a settings hook: open tasks come back as a reminder that keeps the model working. Skipped by Claude
@@ -43,7 +48,7 @@ export const onStop: Hook<"classic.Stop"> = async ($, e, next) => {
 	if (e.agent_id === undefined) {
 		try {
 			const { rt, ctx } = await enter($);
-			const reminder = await rt.core.session.stop(ctx, [{ role: "assistant", content: e.last_assistant_message ?? "" }], next.signal);
+			const reminder = await rt.core.session.stop(ctx, [{ role: "assistant", content: e.last_assistant_message ?? "" }], next.signal, true);
 			if (reminder) return { block: reminder };
 		} catch (error) {
 			runtime()?.debug(error);

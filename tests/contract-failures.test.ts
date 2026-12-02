@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createKataCore } from "../core/kata-core";
 import { nodePlatform } from "../core/node-host";
-import { finishes, memoryDelegateStore, until } from "./kata-fixture";
+import { memoryDelegateStore, until } from "./kata-fixture";
 import { NO_JOB } from "../core/kata-cli";
 import { LIMITS } from "../core/limits";
 import type { ExecResult } from "../core/platform";
@@ -62,14 +62,14 @@ test("a late failure warns when it settles, and recovery does not warn again", a
   expect(a.warnings).toHaveLength(1);
 });
 
-for (const origin of ["advisor", "no-ui"] as const) test(`${origin} failure warns only if it persists until a main prompt with UI`, async () => {
+for (const origin of ["no-ui"] as const) test(`${origin} failure warns only if it persists until a main prompt with UI`, async () => {
   for (const recovered of [true, false]) {
     const gate = Promise.withResolvers<void>();
     const a = fixture(async n => {
       if (n > 1 && !recovered) await gate.promise;
       return n > 1 && recovered ? success("recovered") : fail();
     }, { fakeTimers: true });
-    const first = origin === "advisor" ? a.context("lead", "advisor") : a.context("lead", "main", false);
+    const first = a.context("lead", "main", false);
     expect((await a.core.session.beforePrompt(first)).sections.contract).toContain("boom");
     expect(a.warnings).toEqual([]);
     try {
@@ -92,22 +92,21 @@ test("an old waiting prompt cannot warn after another session starts a prompt", 
   expect(a.warnings).toEqual([]);
 });
 
-test("a delegate gets a contract failure stub", async () => {
+test("a delegate or advisor gets neither the contract nor a failure stub, and fetches none", async () => {
   const a = fixture(() => fail()), ctx = a.context("delegate", "sub");
   await a.core.delegates.start({ id: "contract-delegate", sessionId: "delegate", leadSessionId: "lead", text: "Survey the tree", untracked: true }, NO_JOB);
-  expect((await a.core.session.beforePrompt(ctx)).sections.contract).toContain("boom");
-});
-
-test("an advisor prompt stops waiting for a contract once its read bound passes, and the fetch continues in the background", async () => {
-  const gate = Promise.withResolvers<void>();
-  const a = fixture(async () => { await gate.promise; return success("late contract"); }, { fakeTimers: true }), ctx = a.context("delegate", "sub");
-  const prompt = a.core.session.beforePrompt(ctx);
-  // The fetch is held, so the prompt cannot finish until the bound passes.
-  expect(await finishes(prompt, 100)).toBe(false);
-  await a.expireReadBound();
-  expect((await prompt).sections.contract).toBeUndefined();
-  gate.resolve();
-  expect((await a.core.session.beforePrompt(ctx)).sections.contract).toBe("late contract");
+  const { sections } = await a.core.session.beforePrompt(ctx);
+  expect(sections.contract).toBeUndefined();
+  expect(sections.contractStub).toBeUndefined();
+  expect(a.attempts()).toBe(0);
+  // An advisor shares the lead's session: once the lead holds a contract or a failure stub, the advisor still gets neither.
+  for (const hook of [() => success("lead contract"), () => fail()]) {
+    const b = fixture(hook);
+    expect((await b.core.session.beforePrompt(b.context("lead"))).sections.contract).toBeDefined();
+    const advisor = (await b.core.session.beforePrompt(b.context("lead", "advisor"))).sections;
+    expect(advisor.contract).toBeUndefined();
+    expect(advisor.contractStub).toBeUndefined();
+  }
 });
 
 for (const [name, output, reason] of [

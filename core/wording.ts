@@ -98,9 +98,9 @@ export const TODO_PARAMS = {
 	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
 
-export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its verbatim text (or Kata ref), never a generated ID; lost the text: view.
-Init before work with 3+ steps or several requests, one item per request, and ${RULES.parent("pass `ref` for")} Call todo alongside the next piece of work, never alone.
-- done closes the task's issue. It needs \`evidence\` (${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("block with a reason")}
+export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its exact text or Kata ref, never a generated ID; lost it: view.
+Init before work with 3+ steps or several requests (one item each), and ${RULES.parent("pass `ref` for")} Call todo alongside other work, never alone.
+- done closes the task's issue. It needs \`evidence\` (${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("block with a reason; none if delegated")}
 - drop/rm close the issue as wontfix (a ticket item: only a comment); reason in \`message\`.
 - ${RULES.contract("a plan item")}
 - ${RULES.ticketItem("done")}

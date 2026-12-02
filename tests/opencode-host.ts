@@ -22,6 +22,8 @@ interface OpenCodeHostOptions {
 	options?: Record<string, unknown>;
 	/** `ctx.location.directory`. */
 	directory?: string;
+	/** `ctx.app.version`. */
+	version?: string;
 }
 
 export interface FakeSession {
@@ -75,6 +77,8 @@ export interface OpenCodeInstance {
 	/** Registered tools after the plugin's transforms, keyed by effective name. */
 	tools(): Map<string, any>;
 	tool(name: string): any | undefined;
+	/** Runs the slash command a plugin registered (`ctx.command.transform`) on a session; returns what it posted with `ctx.session.synthetic`. */
+	command(name: string, sessionID: string, text?: string): Promise<string[]>;
 	createSession(input?: CreateSessionInput): FakeSession;
 	addMessage(sessionID: string, message: any): void;
 	/** Appends an assistant message whose content is one text part. */
@@ -138,6 +142,8 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 	const hooks = { before: [] as ((event: any) => any)[], after: [] as ((event: any) => any)[], context: [] as ((event: any) => any)[] };
 	const subscribers = new Set<{ types?: readonly string[]; push: (event: any) => void; end: () => void; idle: () => Promise<void> }>();
 	let registry = new Map<string, any>();
+	const commands = new Map<string, any>();
+	let posted: string[] = [];
 	let stopped = false, cleanup: ((() => Promise<void> | void) & { eventsHandled?(): Promise<void> }) | undefined;
 
 	// Tool.Service state. Deviation: a transform runs once, when the plugin registers it; OpenCode replays transforms on
@@ -199,6 +205,11 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 	};
 
 	const ctx: any = {
+		app: { version: options.version ?? "2.2.7" },
+		command: {
+			// Like tools, a transform runs once, when the plugin registers it.
+			transform: async (callback: (editor: any) => void) => callback({ add: (command: any) => void commands.set(command.name, command) }),
+		},
 		location: { directory, project: { id: "prj_fake", directory, canonical: directory } },
 		options: options.options ?? {},
 		storage,
@@ -216,6 +227,11 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 				return register(hooks.context, callback);
 			},
 			get: async (input: { sessionID: string }) => encodeSession(requireSession(input.sessionID)),
+			// OpenCode runs the session on a synthetic message unless `resume` is false: a reply meant for the person must not.
+			synthetic: async (input: { sessionID: string; text: string; resume?: boolean }) => {
+				if (input.resume !== false) throw new Error("synthetic message would resume the session (pass resume: false)");
+				posted.push(input.text);
+			},
 			// SessionDomain.context: the session's messages (SessionMessage.Info[]), the only message read the Promise ctx offers.
 			context: async (input: { sessionID: string }) => clone(requireSession(input.sessionID).messages),
 		},
@@ -330,6 +346,13 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 		registrationErrors,
 		tools: () => new Map(registry),
 		tool: (name: string) => registry.get(name),
+		async command(name: string, sessionID: string, text = "") {
+			const command = commands.get(name);
+			if (!command) throw new Error(`fake OpenCode host has no command ${name}`);
+			posted = [];
+			await command.execute({ sessionID, prompt: { text }, delivery: "steer" });
+			return posted;
+		},
 		createSession(input: CreateSessionInput = {}) {
 			const session: FakeSession = {
 				id: input.id ?? nextID("ses"),

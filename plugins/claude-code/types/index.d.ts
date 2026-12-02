@@ -26,6 +26,8 @@ declare module "claude-code" {
 			cards: StateFamily<KataTodoCard | null>;
 			// The ids of the newest cards, oldest first.
 			cardIds: string[];
+			// What the model holds of each prompt section, by section name: a hash of the text its last prompt or `todo` result carried.
+			sent: Record<string, string>;
 		};
 	}
 }

@@ -49,6 +49,11 @@ declare module "claude-code" {
 	// absent on the engine's own verdict.
 	export type ToolCheckResult = { decision: ToolCheckDecision; reason?: string; hook?: string; plugin?: string };
 
+	// `tool.offer`: asked once per tool before a loop's first request, for the main conversation (no `agentId`) and for each
+	// subagent. `{ isOffered: false }` keeps the tool from that loop's model, or refuses that one call.
+	export type ToolOfferInput = { tool: string; provider: unknown; for: "list" | "call"; agentId?: string; subagentType?: string };
+	export type ToolOfferResult = { isOffered: boolean; breakPromptCache?: boolean };
+
 	// One entry per event the plugin hooks, or a test answers: [what `e` is, what the hook answers].
 	export interface EventTable {
 		"session.start": [{ cwd: string; surface: string; isInteractive: boolean }, { cwd: string }];
@@ -58,6 +63,7 @@ declare module "claude-code" {
 		"session.id": [Record<string, never>, { value: string }];
 		"session.cwd": [Record<string, never>, { value: string }];
 		"tool.list": [Record<string, never>, { value?: ToolInfo[] }];
+		"tool.offer": [ToolOfferInput, ToolOfferResult];
 		"tool.call": [ToolCallEvent, ToolCallResult];
 		"tool.check": [ToolCheckInput, ToolCheckResult];
 		"agent.spawn": [
@@ -154,7 +160,12 @@ declare module "claude-code" {
 		env: { get(name: string): Promise<string | undefined> };
 		state: {
 			get<P extends keyof PluginState, K extends keyof PluginState[P]>(address: StateAddress<P, K>): Promise<{ value: StateValue<P, K>; version: number }>;
-			set<P extends keyof PluginState, K extends keyof PluginState[P]>(address: StateAddress<P, K>, value: StateValue<P, K>): Promise<unknown>;
+			// `ifVersion`: write only while the value stands at that version; `isSet` is false when another write beat it.
+			set<P extends keyof PluginState, K extends keyof PluginState[P]>(
+				address: StateAddress<P, K>,
+				value: StateValue<P, K>,
+				options?: { ifVersion?: number }
+			): Promise<{ isSet: boolean; version: number }>;
 		};
 		store: {
 			get(key: string): Promise<unknown>;
@@ -178,6 +189,8 @@ declare module "claude-code" {
 		session: {
 			id(): Promise<string>;
 			cwd(): Promise<string>;
+			// The engine's version, as `claude --version` prints it.
+			version(): Promise<{ version: string; base?: string; builtAt?: string }>;
 			append(input: { message: { type: "user"; content: { type: "text"; text: string }[] } }): Promise<{ deny?: string }>;
 		};
 		prompt: { submit(input: { text: string }): Promise<{ text: string } | { drop: string }> };

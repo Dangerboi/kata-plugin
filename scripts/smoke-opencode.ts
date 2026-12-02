@@ -84,7 +84,7 @@ SCENARIOS.push({
 			{ name: "item 3 closed wontfix", ok: three?.status === "closed" && closeEvent(three)?.reason === "wontfix", detail: JSON.stringify(closeEvent(three)) },
 			{ name: "closes carry a transcript of agent opencode and the lead's session", ok: !!sessionID && [one, two].every(i => closeTranscript(i)?.agent === "opencode" && closeTranscript(i)?.session_id === sessionID), detail: JSON.stringify([sessionID, closeTranscript(one), closeTranscript(two)]) },
 			{ name: "the refused call changed nothing", ok: closeCount(one) === 1 && closeCount(two) === 1 && closeCount(three) === 1 && String(closeEvent(one)?.message).includes("Parser written") && hasTest(one, "bun test parser"), detail: JSON.stringify([one, two, three].map(i => i?.events.map(e => e.type))) },
-			{ name: "the plan section is in the system prompt after the first accepted list", ok: !requests[0].system.includes("Current plan:") && requests.slice(1).every(r => r.system.includes("The todowrite tool is backed by Kata. Current plan:")), detail: JSON.stringify(requests.map(r => r.system.includes("Current plan:"))) },
+			{ name: "the plan section stays out of the system prompt once the history holds a todowrite result", ok: requests.every(r => !r.system.includes("Current plan:")), detail: JSON.stringify(requests.map(r => r.system.includes("Current plan:"))) },
 		];
 	},
 });
@@ -206,7 +206,7 @@ SCENARIOS.push({
 	},
 });
 // The child runs the commands its assignment hands it, through the `shell` tool: plain `kata` stands for the quoted executable.
-const ASSIGNED = /YOU must comment on your issue[^:]*: ('kata' --workspace .*? --teammate '[^']*') comment ('[^']*') --body-stdin /;
+const ASSIGNED = /Run Kata as: ('kata' --workspace .*? --teammate '[^']*') <command>\n.*?: comment ('[^']*') --body-stdin /s;
 const assigned = (ctx: { system: string }) => {
 	const m = ASSIGNED.exec(ctx.system);
 	return { prefix: m ? m[1].replace(/^'kata'/, "kata") : "kata", ref: m?.[2] ?? "''" };

@@ -1,5 +1,7 @@
 // Generated from core/session-status.ts; edit there.
+import { hookText, type AgentHook } from "./agent-hook";
 import type { InboxCounts } from "./inbox";
+import { MINIMUM_VERSION } from "./kata-cli";
 import { messageOf } from "./platform";
 
 // What `/kata status` and `/kata inbox` show the person: plain text from the core's plain data. Nothing here runs Kata.
@@ -10,8 +12,19 @@ export type SessionView = {
 	inbox: { address?: string; none?: "unset" | "personal"; delivery?: "live" | "per prompt" | "failed" | "kata" };
 	refs: string[]; contract: "off" | "not-fetched" | number; contractError?: string; contractSource?: string; counts?: InboxCounts;
 	settings: { executable: string; refGuard: boolean; liveInbox: boolean; debug: boolean; contractSource?: string };
+	// What Kata's own hook reports, read only when the plugin leaves the contract (or the inbox) to it; `hookHarness` names the harness asked.
+	hook?: AgentHook; hookHarness?: string;
+	// `kata`: what the compatibility check learned (absent: Kata never answered it); `host`: the host's own name and version, where it exposes one.
+	versions: { plugin?: string; kata?: { version?: string; meets?: boolean }; host?: string };
 };
-export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; native?: true };
+// What a host tells `/kata status` of itself. `harness`: the harness Kata's agent hook is read for when the plugin leaves the contract
+// (or the inbox) to it; `adapterLoaded`: the host knows Kata's adapter is loaded for the folder, whatever the offline status says.
+export type ViewOptions = { context?: boolean; nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean; plugin?: string; host?: string };
+// `native`: the host leaves the inbox to Kata; `unsupplied`: Kata's hook was read and does not supply it, or the read failed (`unknown`); `text` is what it said.
+export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; native?: true; unsupplied?: { kind: "none" | "unknown"; text: string } };
+
+/** Whether the hook read says Kata supplies what the plugin leaves to it; unread (undefined) counts as supplied. */
+export const supplies = (hook: AgentHook | undefined): boolean => !hook || hook.kind === "hook" || hook.kind === "loaded";
 
 export const KATA_SUBCOMMANDS = ["status", "inbox"] as const;
 type KataSubcommand = (typeof KATA_SUBCOMMANDS)[number];
@@ -32,20 +45,31 @@ const noInbox = (none: "unset" | "personal" | undefined) =>
 const others = (n: number) => `${n} request${n === 1 ? "" : "s"} from another actor not shown`;
 const DELIVERY = { live: "live", "per prompt": "per prompt", failed: "last read failed", kata: "kata supplies it" } as const;
 
+function versionsText({ plugin, kata, host }: SessionView["versions"]): string {
+	const release = !kata ? "unknown"
+		: kata.version === undefined ? "unproven (reports no version)"
+		: kata.meets === false ? `${kata.version.replace(/^v/, "")} (below ${MINIMUM_VERSION})`
+		: kata.meets === undefined ? `${kata.version} (unproven)`
+		: kata.version.replace(/^v/, "");
+	return [...plugin ? [`plugin ${plugin}`] : [], `kata ${release}`, ...host ? [host] : []].join(" · ");
+}
+
 export function statusText(view: SessionView): string {
 	const where = view.scope === "down" ? `${view.workspace} (Kata unavailable${view.outage ? `: ${firstLine(view.outage)}` : ""})`
 		: view.scope === "unbound" ? `${view.workspace} (not a Kata workspace — plans go to ${view.project ?? "the default project"})`
 		: `${view.workspace}${view.project ? ` (project ${view.project})` : ""}`;
-	const inbox = view.inbox.address ? `${view.inbox.address} · ${DELIVERY[view.inbox.delivery ?? "per prompt"]}` : `none — ${noInbox(view.inbox.none)}`;
+	const supplied = view.hook && view.hookHarness ? hookText(view.hook, view.hookHarness) : undefined;
+	const delivery = view.inbox.delivery === "kata" && supplied ? supplied : DELIVERY[view.inbox.delivery ?? "per prompt"];
+	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}` : `none — ${noInbox(view.inbox.none)}`;
 	const counts = view.counts;
 	const requests = !view.inbox.address ? "none"
-		: view.inbox.delivery === "kata" ? "Kata supplies the inbox, without this plugin's actor filter"
+		: view.inbox.delivery === "kata" ? supplies(view.hook) || !supplied ? "Kata supplies the inbox, without this plugin's actor filter" : supplied
 		: view.inbox.delivery === "failed" ? "read failed"
 		: !counts ? "not read yet"
 		: !counts.trusted && !counts.foreign ? "none"
 		: [`${counts.trusted} trusted`, ...counts.foreign ? [others(counts.foreign)] : []].join(" · ");
 	const from = view.contractSource ? ` from ${view.contractSource}` : "";
-	const contract = view.contract === "off" ? "off — kata agent-hook supplies it"
+	const contract = view.contract === "off" ? supplied ?? "off — kata agent-hook supplies it"
 		: view.contract === "not-fetched" ? view.contractError ? `unavailable${from} — ${firstLine(view.contractError)}` : "not fetched yet"
 		: `${view.contract} bytes${from}`;
 	const on = (flag: boolean) => flag ? "on" : "off";
@@ -59,8 +83,9 @@ export function statusText(view: SessionView): string {
 		["contract", contract],
 		["requests", requests],
 		["settings", `executable=${s.executable} · ref guard ${on(s.refGuard)} · live inbox ${on(s.liveInbox)} · debug ${on(s.debug)} · contract source ${s.contractSource ?? "built-in"}`],
+		["versions", versionsText(view.versions)],
 	];
-	return rows.map(([label, value]) => `${label.padEnd(11)}${value}`).join("\n");
+	return [...rows.map(([label, value]) => `${label.padEnd(11)}${value}`), "More: kata doctor"].join("\n");
 }
 
 export function inboxText(result: InboxView): string {
@@ -68,6 +93,11 @@ export function inboxText(result: InboxView): string {
 	const name = JSON.stringify(result.address);
 	if (result.failed !== undefined) return `Kata inbox read failed: ${firstLine(result.failed)}`;
 	// When Kata supplies the inbox, the prompt carries every request: the foreign ones are not "not shown".
+	if (result.native && result.unsupplied) {
+		const { kind, text } = result.unsupplied;
+		const why = kind === "unknown" ? `whether Kata supplies it here is unknown (${text})` : `Kata is not supplying it here (${text})`;
+		return `Kata inbox for ${name}: ${why}; ${result.text ? "this plugin's trusted view:\n" + result.text.replace(/^\n/, "") : "this plugin's trusted view is empty"}`;
+	}
 	const foreign = !result.native && result.counts?.foreign ? `\n${others(result.counts.foreign)}` : "";
 	const lines = (result.text ?? "").replace(/^\n/, "");
 	const native = "Kata supplies the inbox without that filter";
@@ -76,18 +106,18 @@ export function inboxText(result: InboxView): string {
 }
 
 type KataStatusSource = {
-	view(ctx: any, opts?: { context?: boolean; nativeInbox?: boolean }): Promise<SessionView>;
-	inbox(ctx: any, opts?: { nativeInbox?: boolean }): Promise<InboxView>;
+	view(ctx: any, opts?: ViewOptions): Promise<SessionView>;
+	inbox(ctx: any, opts?: { nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean }): Promise<InboxView>;
 };
 
 /**
  * `/kata <args>` for the main session's `ctx`. The subcommand is checked before anything reads Kata. `context: false`: Kata
  * supplies the contract; `nativeInbox`: Kata supplies the inbox, unfiltered. Each host passes what it knows.
  */
-export async function kataCommand(session: KataStatusSource, ctx: any, args: string, opts: { context?: boolean; nativeInbox?: boolean } = {}): Promise<string> {
+export async function kataCommand(session: KataStatusSource, ctx: any, args: string, opts: ViewOptions = {}): Promise<string> {
 	const sub = parseKataCommand(args);
 	if (!sub) return USAGE;
-	if (sub === "inbox") return inboxText(await session.inbox(ctx, { nativeInbox: opts.nativeInbox }));
+	if (sub === "inbox") return inboxText(await session.inbox(ctx, { nativeInbox: opts.nativeInbox, harness: opts.harness, adapterLoaded: opts.adapterLoaded }));
 	return statusText(await session.view(ctx, opts));
 }
 

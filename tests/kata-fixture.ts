@@ -339,6 +339,7 @@ export function holdNext(applies: (args: string[], opts: any) => boolean = () =>
 export function assignmentOf(system: string) {
 	const assignment = parseAssignment(system);
 	if (!assignment) throw new Error(`The prompt holds no Kata assignment: ${system.slice(0, 200)}`);
-	const close = /YOU must then run: (.+?) --message '<[^']*>' --evidence '<[^']*>'/.exec(system)?.[1];
-	return { ...assignment, close };
+	const prefix = /Run Kata as: (.+?) <command>/.exec(system)?.[1];
+	const close = prefix && /close it: (close '[^']*' --done) --message '<[^']*>' --evidence '<[^']*>'/.exec(system)?.[1];
+	return { ...assignment, close: close ? `${prefix} ${close}` : undefined };
 }

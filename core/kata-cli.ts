@@ -23,6 +23,7 @@ export const isUnusable = (error: unknown) => error instanceof KataError && erro
 export const isKataCode = (error: unknown, code: string) => error instanceof KataError && error.code === code;
 
 const MINIMUM = [0, 23, 0];
+export const MINIMUM_VERSION = MINIMUM.join(".");
 
 // Whether a reported Kata version is at least MINIMUM; undefined when it names no release (`dev`, a commit hash).
 // `make install` reports git describe (`v0.23.0-4-gabc1234`, `-dirty`): a build after a tag has that tag's release.
@@ -39,7 +40,7 @@ function meetsMinimum(version: string): boolean | undefined {
 type Project = { id: number; name: string };
 
 const READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit"]);
-export const isRead = (args: string[]) => READS.has(args[0]) || (args[0] === "projects" && args[1] === "list");
+export const isRead = (args: string[]) => READS.has(args[0]) || (args[0] === "projects" && args[1] === "list") || (args[0] === "agent-hook" && args[1] === "status");
 // Writes any runner on this thread made (the lead's core, a delegate's, another plugin copy's): each one ends every
 // operation's reuse of earlier reads. A Kata command an agent runs in its shell is another process, and an omp subagent on
 // a worker thread has its own count, so neither is seen here: an operation is kept short, and a check that must be
@@ -74,6 +75,9 @@ export interface Kata {
 	// The issue's current qualified ref: its project is the one it lives in now, not the one `ref` (what Kata was asked) names.
 	qualify(job: Job, issue: KataIssue, cwd: string, ref?: string): Promise<string>;
 	pin(job: Job, ref: string, cwd: string): Promise<string>;
+	// What the compatibility check last learned of the Kata release: its version text (absent when Kata did not report one) and whether it
+	// meets `MINIMUM`; undefined before the first check ran.
+	release(): { version?: string; meets?: boolean } | undefined;
 	// Registers a project in the daemon (idempotent; no files in the repo).
 	createProject(job: Job, name: string, cwd: string): Promise<void>;
 	// Runs `fn` as one operation, with the job it passes on: an identical `kata show` through that job is read once until a
@@ -152,6 +156,7 @@ export function createKata(env: {
 	// Share one bounded check across concurrent reads. Failed checks retry so installing
 	// or upgrading Kata can recover without restarting the host; outages stay outages.
 	let compatible: Promise<void> | undefined;
+	let release: { version?: string; meets?: boolean } | undefined;
 	async function run(job: Job, args: string[], cwd: string, options?: { timeout?: number; workspace?: boolean; env?: Record<string, string> }): Promise<string> {
 		await (compatible ??= (async () => {
 			let version: unknown, output = "";
@@ -162,6 +167,7 @@ export function createKata(env: {
 				if (identity?.kata_api_version === 1) version = identity.version;
 			} catch { /* Malformed JSON cannot prove a compatible release. */ }
 			const meets = typeof version === "string" ? meetsMinimum(version) : undefined;
+			release = { version: typeof version === "string" ? version : undefined, meets };
 			const minimum = MINIMUM.join(".");
 			if (meets === undefined) {
 				throw new KataError(`kata-plugin requires Kata >=${minimum}, but this Kata reports version ${JSON.stringify(version ?? "unknown")}, which does not prove its release. Install a versioned release (Homebrew, release archive or kata update), or build from a tagged clone with make install.`, { exit: 1, code: "unsupported_version" });
@@ -197,6 +203,7 @@ export function createKata(env: {
 
 	return {
 		argv, run, show, projects, qualify,
+		release: () => release,
 		operation,
 		fresh: job => ({ ...job, reads: undefined }),
 		projectNames: (job, cwd) => projects(job, cwd).then(list => new Set(list.map(p => p.name)), error => { env.debug(error); return new Set<string>(); }),

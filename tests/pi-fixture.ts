@@ -21,7 +21,7 @@ export function piFixture(options: { adopt?: boolean } = {}) {
   const previousRegistry = globalRegistry[nativeKey];
   async function host(options: any = {}) {
     const sid = options.sid || `pi-${unique()}`;
-    const app = fakeHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), cwd: options.cwd || cwd, sid, header: options.header, entries: options.entries,
+    const app = fakeHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, options.env), cwd: options.cwd || cwd, sid, header: options.header, entries: options.entries,
       before: options.before, exec: options.exec });
     const commands = new Map<string, any>(), messages: any[] = [], models: any[] = [], thinking: any[] = [];
     const { ctx } = app;

@@ -12,13 +12,25 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - The first result under a parent nobody owns says it has no owner: the plugin claims only the issues it makes.
   - The result of the call that leaves the plan with no open item says the parent stays open for the agent to close.
 
+#### Status
+
+- A `/kata` command (`/kata status` and `/kata inbox`) for OpenCode versions that let a plugin register commands. The contract and inbox lines read `kata agent-hook status opencode --json` and show `kata hook (user)`, `kata hook (project)`, `none — run kata agent-hook install opencode` or `unknown — <reason>` (with no hook behind it the requests line no longer says Kata supplies the inbox); a `versions` row shows the plugin's, Kata's and OpenCode's versions, and the reply ends with `More: kata doctor`. The reply is posted as a synthetic message of the session that the model reads with the next prompt and that does not start a model turn. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
+
 ### Changed
 
 #### Plans
 
+- A `todowrite` plan marks a task delegated to a subagent with its name (`— delegated to <name>`), a ticket item its subagent holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
+- The lead's system prompt no longer carries the plan section on a request whose history holds a completed `todowrite` result since the last compaction. The section changed with almost every plan change and broke the provider's prompt cache for the whole history after it; the model already holds the plan in its own call and the result. The section still comes on the first request after a compaction. A resumed session's history still holds its `todowrite` results, so a resume shows the plan with its next `todowrite` result. Thanks to @salmonumbrella ([#159](https://github.com/Dangerboi/kata-plugin/issues/159)).
+  - A change made outside the lead's `todowrite` calls (a delegate closing its item, another tool, another session) reaches the model with its next `todowrite` result or after the next compaction.
 - The `todowrite` tool's description is about 335 words, down from about 875: it is sent with every request, so it keeps the list shape, evidence, pausing with `blocker`, ticket items and subagent assignments. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The rarer rules (an item left out or sent back to pending, a new item cancelled, `takeover: true`, duplicate contents, the claims the plugin holds, hand-backs) are said by the refusal or result line a call meets, and are in the reference.
   - For an item the description rules out the manual `kata create`, `kata claim` and `kata close` of the Kata contract, and points at the contract for the rest of Kata.
+
+#### Delegates
+
+- A bound delegate's assignment states the `kata` command prefix once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
+  - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 
 ## [1.5.1] - 2026-12-01
 

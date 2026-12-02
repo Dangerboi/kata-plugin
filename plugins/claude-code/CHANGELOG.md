@@ -13,13 +13,36 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - The result of the call that leaves the plan with no open task says the parent stays open for the agent to close.
   - A `/todo` command's result does not say them: the model's next result does.
 
+#### Status
+
+- `/kata status` says what Kata's hook supplies instead of assuming it. With the contract left to Kata (the `contract` option off, or on with Kata's hook found), the contract line, and the inbox line when the live inbox is off, read `kata agent-hook status claude --json` and show `kata hook (user)`, `kata hook (project)`, `none — run kata agent setup claude` or `unknown — <reason>`. A `versions` row shows the plugin's, Claude Code's and Kata's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
+
 ### Changed
+
+#### Contract
+
+- With the `contract` option on, the mod reads `kata agent-hook status claude --json` once when a session starts and behaves as if the option were off when Kata's contract hook is configured for the user or the session's project, so the contract is read once. A read that fails keeps the option's behaviour. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
+- A delegate's spawn prompt no longer carries the contract: its assignment already names its issue, the comment command and the close command (or says it has no Kata issue), and Kata's own hook gives a subagent no contract. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
 
 #### Plans
 
+- A `todo` plan marks a task delegated to an `Agent` with the delegate's name (`— delegated to <name>`), a ticket item it holds included. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
+- The end-of-turn reminder lists only tasks the lead can act on, and is not sent when every open task is delegated or held by another session. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
+- The Stop reminder is plain text without `<system-reminder>` tags, which Claude Code escapes: the list of open tasks and one line of instruction. Thanks to @salmonumbrella ([#150](https://github.com/Dangerboi/kata-plugin/issues/150)).
+- The plan section no longer follows every `todo` call, and no longer comes again after a plugin reload or a subagent's compaction. Thanks to @salmonumbrella ([#151](https://github.com/Dangerboi/kata-plugin/issues/151), [#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
+  - A `todo` result already holds the whole plan, so the next prompt carries a plan section only when the plan changed some other way: a delegate closed or handed back its task, the person used `/todo`, or Kata changed.
+  - What the model holds is kept in the session's state, so a plugin reload or update sends neither the plan nor the contract again.
+  - A compaction of the main conversation that lands while a prompt or a `todo` call is being sent, or a `todo` call the person interrupts, does not mark the plan or the contract as held, so the next prompt sends what the model never saw.
+  - Only a compaction of the main conversation sends them again; a subagent's or fork's compaction, and one computed ahead of time that installs nothing, leave them alone.
+- An `Agent` the lead does not track is no longer shown the `todo` tool: the lead, a delegate with an assignment and one whose assignment is still undecided keep it. The tool could only be refused to the others, and its description was sent with each of their requests. Thanks to @salmonumbrella ([#160](https://github.com/Dangerboi/kata-plugin/issues/160)).
 - The `todo` tool's description is about 295 words, down from about 870: it is sent with every request, so it keeps task identity, evidence, blocking, ticket items and the issue an `Agent` is assigned. Thanks to @salmonumbrella ([#148](https://github.com/Dangerboi/kata-plugin/issues/148)).
   - The rarer rules (`replace: true`, `takeover: true`, the claims the plugin holds, hand-backs, the local plan) are said by the refusal or result line a call meets, and are in the reference.
   - For a plan item the description rules out the manual `kata create`, `kata claim` and `kata close` of the Kata contract, which `kata agent-hook install claude` or the `contract` option puts in the prompt, and points at the contract for the rest of Kata.
+
+#### Delegates
+
+- A bound delegate's assignment states the `kata` command prefix once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
+  - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
 
 ## [1.4.1] - 2026-12-01
 

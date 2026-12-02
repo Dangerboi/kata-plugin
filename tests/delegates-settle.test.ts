@@ -333,3 +333,14 @@ test("starting a closed item a past delegate still marks reopens it on the first
   expect(view.issue.metadata).toMatchObject({ teammate: LEAD, "todo.status": "in_progress" });
   expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
 });
+
+test("the turn-end reminder lists a task whose delegate handed it back while the turn end waited", async () => {
+  const a = lead(); await a.plan(["Build the zeta widget"]);
+  await a.delegates.apply(a.started("zeta", "Build the zeta widget"), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "zeta" }, NO_JOB);
+  // The hand back's writes fail, so it is still queued when the turn ends; the plan the turn end reads still shows the task delegated.
+  fault.failing = args => ["label", "comment", "meta", "notify"].includes(args[0]);
+  await a.delegates.apply({ type: "exited", id: "zeta", outcome: "aborted" }, NO_JOB);
+  fault.failing = undefined;
+  expect(await a.core.session.stop(a.ctx, [])).toContain("Build the zeta widget");
+});

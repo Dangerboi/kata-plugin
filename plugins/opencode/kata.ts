@@ -1,6 +1,7 @@
 import { createSeam, EXECUTION_ENDED, SESSION_ENDED, type Module } from "./seam";
 import type { Lead } from "./lead";
-import { resolveSettings } from "./settings";
+import { resolveSettings, NAMESPACE } from "./settings";
+import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 import { install as installShellRoute } from "./shell-route";
 import { install as installWriteGuard } from "./write-guard";
 import { install as installSubagents } from "./subagents";
@@ -19,7 +20,27 @@ const MODULES: Module[] = [
 	installShellRoute,
 ];
 
+// The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
+const PLUGIN_VERSION = "1.5.1";
+
 const RESUBSCRIBE_MS = 1000;
+
+type Part = { type?: string; name?: string; state?: { status?: string } };
+type Message = { type?: string; content?: Part[] };
+
+// Whether the model's context already holds a plan: a completed `todowrite` result after the last compaction (a failed call shows no plan).
+// A compaction replaces what came before it, so the history it summarized no longer counts.
+function holdsPlan(messages: readonly Message[] | undefined, tool: string): boolean {
+	const list = messages ?? [];
+	let from = list.length;
+	while (from > 0 && list[from - 1]?.type !== "compaction") from--;
+	for (let i = from; i < list.length; i++) {
+		const message = list[i];
+		if (message?.type === "assistant" && Array.isArray(message.content)
+			&& message.content.some((part: Part) => part?.type === "tool" && part.name === tool && part.state?.status === "completed")) return true;
+	}
+	return false;
+}
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
 	if (signal.aborted) return resolve();
@@ -49,7 +70,10 @@ export default {
 			await role.lead.ready();
 			const { lead } = role;
 			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { context: false });
-			if (sections.todo) event.system.push({ type: "text", text: sections.todo });
+			// The plan section changes with almost every plan change, and a changed system prompt breaks the provider's cache for the
+			// whole history after it. While the history holds a `todowrite` result the model has the plan already; the section is
+			// for the first request after a compaction or a resume.
+			if (sections.todo && !holdsPlan(event.messages, "todowrite")) event.system.push({ type: "text", text: sections.todo });
 		});
 		const onLead = (types: readonly string[], act: (lead: Lead, type: string) => Promise<unknown>) => seam.events(types, async (event, role) => {
 			if (role.kind === "lead") await act(role.lead, event.type);
@@ -58,6 +82,25 @@ export default {
 		onLead(SESSION_ENDED, (lead, type) => lead.end(type !== "session.deleted"));
 		onLead(["session.unarchived"], lead => lead.revive("alive"));
 		for (const install of MODULES) await install(seam);
+
+		// /kata answers as a synthetic message of the session, the one way a plugin command reaches the person; `resume: false` keeps it
+		// from waking the model, which reads it with the next prompt. An OpenCode without commands has no /kata.
+		await ctx.command?.transform?.((editor: any) => editor.add({
+			name: "kata",
+			description: KATA_DESCRIPTION,
+			async execute({ sessionID, prompt }: { sessionID: string; prompt?: { text?: string } }) {
+				const { text, error } = await answerKataCommand(async () => {
+					const role = await seam.roleOf(sessionID);
+					if (role.kind !== "lead") return MAIN_ONLY;
+					await role.lead.ready();
+					const version = ctx.app?.version;
+					// OpenCode runs this plugin with `context: false`: Kata's hook supplies the contract and the inbox.
+					return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), prompt?.text ?? "", { context: false, nativeInbox: true, harness: NAMESPACE, plugin: PLUGIN_VERSION, host: typeof version === "string" ? `opencode ${version}` : undefined });
+				});
+				if (error !== undefined) seam.debug(error);
+				await ctx.session.synthetic({ sessionID, text, resume: false });
+			},
+		}));
 
 		await ctx.tool.hook("execute.before", registry.hooks.before);
 		await ctx.tool.hook("execute.after", registry.hooks.after);

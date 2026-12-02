@@ -83,6 +83,14 @@ test("each plugin's newest changelog release is the version its manifest ships",
   expect(json("package.json").version).toBe(json("plugins/pi/package.json").version);
 });
 
+test("the version `/kata status` reports is the version each plugin's manifest ships", () => {
+  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"] };
+  for (const [plugin, [source, manifest]] of Object.entries(sources)) {
+    const reported = readFileSync(path.join(root, "plugins", plugin, source), "utf8").match(/^(?:export )?const PLUGIN_VERSION = "([^"]+)";$/m)?.[1];
+    expect({ plugin, reported }).toEqual({ plugin, reported: json(`plugins/${plugin}/${manifest}`).version });
+  }
+});
+
 for (const plugin of ["pi", "oh-my-pi", "opencode"]) {
   test(`the ${plugin} npm tarball carries the license, changelog and every module, and leaves the folder clean`, () => {
     const dir = path.join(root, "plugins", plugin);

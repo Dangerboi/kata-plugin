@@ -117,7 +117,7 @@ test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches a delegate's Bash close rew
   writeFileSync(sessionFile, '{"type":"session","version":3,"id":"delegate-empty-id"}\n{"type":"message"}\n');
   await app.emit("task:subagent:lifecycle", { id: "Empty.Delegate", agent: "task", status: "started", sessionFile, description: "Empty switch delegated work" });
   const child = host({ agent: { kind: "sub", id: "Empty.Delegate", parentId: app.ctx.agent.id }, sessionFile, transcript: true });
-  await child.event("session_start"); await child.contractReady;
+  await child.event("session_start");
   await child.event("before_agent_start", { systemPrompt: ["child base"] });
   await app.call({ op: "view" });
   const rewritten = await child.event("tool_call", { toolName: "bash", input: { command: "kata close v2test#ab12 --done" } });
@@ -198,15 +198,12 @@ test("external closes reconcile an auto parent, including non-todo children", as
   await app.event("session_stop"); await eventually(async () => (await show(ref)).issue.status, "closed");
 });
 
-test("a delegate bound to an existing plan item gets a teammate, the verbatim contract and closes it itself", async () => {
+test("a delegate bound to an existing plan item gets a teammate and no contract, and closes it itself", async () => {
   const parent = host(); await parent.event("session_start"); const ref = await parent.init(["Await delegated work", "Keep leading while delegated"]);
   const sessionFile = `${scratch}/delegate-one.jsonl`;
   parent.emit("task:subagent:lifecycle", { id: "Build.Widget", agent: "task", status: "started", sessionFile, description: "Await delegated work" });
   const child = host({ agent: { kind: "sub", id: "Build.Widget", parentId: parent.ctx.agent.id }, sessionFile });
   await child.event("session_start");
-  // Startup hooks return on their short bound, which can be before the contract has answered: await the actual
-  // contract request before asserting the next prompt contains its completed cache.
-  await child.contractReady;
   const prompt = await child.event("before_agent_start", { systemPrompt: ["child base"] });
   await parent.call({ op: "view" });
   const tracked = (await show(ref)).children.find((c: any) => c.metadata?.["omp.subagent_id"] === "Build.Widget");
@@ -214,8 +211,8 @@ test("a delegate bound to an existing plan item gets a teammate, the verbatim co
   const teammate = tracked.metadata.teammate;
   expect(teammate).toMatch(/^[a-z0-9][a-z0-9._-]{0,63}$/);
   expect(prompt.systemPrompt.join("\n")).toContain(`v2test#${tracked.short_id}`);
-  const contract = JSON.parse((await run(["agent-contract-hook", "--source", "kata-agent-contract-hook"])).stdout).hookSpecificOutput.additionalContext;
-  expect(prompt.systemPrompt.join("\n")).toContain(contract);
+  expect(prompt.systemPrompt.join("\n")).not.toContain("<kata_contract>");
+  expect(child.calls.filter((a: string[]) => a[0] === "agent-contract-hook")).toEqual([]);
   const rewritten = await child.event("tool_call", { toolName: "bash", input: { command: `kata close v2test#${tracked.short_id} --done --message '${message}' --test 'subagent verification'` } });
   expect(rewritten.input.command).toContain(`--teammate '${teammate}'`);
   // Execute the actual rewritten child command, not a parent-generated close.
@@ -239,7 +236,7 @@ test("a delegate's close carries the transcript identity from its session file h
   writeFileSync(sessionFile, "");
   parent.emit("task:subagent:lifecycle", { id: "Header.Delegate", agent: "task", status: "started", sessionFile, description: "Header delegated work" });
   const child = host({ agent: { kind: "sub", id: "Header.Delegate", parentId: parent.ctx.agent.id }, sessionFile });
-  await child.event("session_start"); await child.contractReady;
+  await child.event("session_start");
   await child.event("before_agent_start", { systemPrompt: ["child base"] });
   await parent.call({ op: "view" });
   const tracked = (await show(ref)).children.find((c: any) => c.metadata?.["omp.subagent_id"] === "Header.Delegate");
@@ -259,7 +256,7 @@ test("a delegate's shell close made before its session file has a header records
   writeFileSync(sessionFile, "");
   parent.emit("task:subagent:lifecycle", { id: "Headerless.Delegate", agent: "task", status: "started", sessionFile, description: "Headerless delegated work" });
   const child = host({ agent: { kind: "sub", id: "Headerless.Delegate", parentId: parent.ctx.agent.id }, sessionFile, transcript: true });
-  await child.event("session_start"); await child.contractReady;
+  await child.event("session_start");
   await child.event("before_agent_start", { systemPrompt: ["child base"] });
   await parent.call({ op: "view" });
   const tracked = (await show(ref)).children.find((c: any) => c.metadata?.["omp.subagent_id"] === "Headerless.Delegate");

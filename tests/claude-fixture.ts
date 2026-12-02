@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { realpathSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach } from "bun:test";
 import { eventually, realKata, unique } from "./kata-fixture";
 import { assertIsolated } from "./isolation";
@@ -78,6 +79,8 @@ function claudeHost(options: {
 	binary: string;
 	session?: string;
 	store?: Map<string, unknown>;
+	/** The engine's `$.state` values, kept per session across a reload: pass the previous host's `held` to start one over it. */
+	held?: Map<string, unknown>;
 	env?: Record<string, string>;
 	options?: Record<string, unknown>;
 	/** Runs before a Kata call (`holdKata(…).before`): the call waits for it, and an answer it returns stands in for Kata's. */
@@ -88,6 +91,9 @@ function claudeHost(options: {
 	reset();
 	const state = { session: options.session ?? crypto.randomUUID(), cwd: options.cwd };
 	const store = options.store ?? new Map<string, unknown>();
+	const held = options.held ?? new Map<string, unknown>();
+	const versions = new Map<string, number>();
+	const stateKey = (ref: any) => (ref.id === undefined ? ref.key : `${ref.key}#${ref.id}`);
 	const hooks: Hook[] = [];
 	const calls: { argv: readonly string[]; init: any }[] = [];
 	const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -107,6 +113,7 @@ function claudeHost(options: {
 		session: {
 			id: async () => state.session,
 			cwd: async () => state.cwd,
+			version: async () => ({ version: "2.1.332", base: "2.1.332" }),
 			append: async (args: any) => {
 				appended.push(args);
 				return { message: args.message, uuid: crypto.randomUUID() };
@@ -125,6 +132,18 @@ function claudeHost(options: {
 			},
 			read: async (p: string) => readFileSync(p, "utf8"),
 			write: async (p: string, text: string) => writeFileSync(p, text)
+		},
+		state: {
+			get: async (ref: any) => ({ value: structuredClone(held.get(stateKey(ref))), version: versions.get(stateKey(ref)) ?? 0 }),
+			// A write bumps the value's version; one given `ifVersion` lands only while the value stands at it.
+			set: async (ref: any, value: unknown, o?: { ifVersion?: number }) => {
+				const key = stateKey(ref);
+				const version = versions.get(key) ?? 0;
+				if (o?.ifVersion !== undefined && o.ifVersion !== version) return { isSet: false, version };
+				held.set(key, structuredClone(value));
+				versions.set(key, version + 1);
+				return { isSet: true, version: version + 1 };
+			}
 		},
 		store: {
 			get: async (k: string) => (store.has(k) ? structuredClone(store.get(k)) : undefined),
@@ -159,7 +178,7 @@ function claudeHost(options: {
 				spawned.push(request);
 				const child = spawn(request.argv[0], request.argv.slice(1), {
 					cwd: request.cwd ?? state.cwd,
-					env: { ...process.env, ...request.env },
+					env: { ...process.env, ...(env.HOME ? { HOME: env.HOME } : {}), ...request.env },
 					stdio: ["ignore", "pipe", "ignore"]
 				});
 				streams.push(child);
@@ -216,7 +235,7 @@ function claudeHost(options: {
 					execFile(
 						argv[0]!,
 						argv.slice(1),
-						{ cwd: init.cwd, env: { ...process.env, ...init.env }, timeout: init.timeoutMs, killSignal: "SIGKILL" },
+						{ cwd: init.cwd, env: { ...process.env, ...(env.HOME ? { HOME: env.HOME } : {}), ...init.env }, timeout: init.timeoutMs, killSignal: "SIGKILL" },
 						(error: any, stdout, stderr) => {
 							if (!error) return resolve({ exitCode: 0, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false });
 							if (typeof error.code === "number") return resolve({ exitCode: error.code, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false });
@@ -264,6 +283,7 @@ function claudeHost(options: {
 		$,
 		state,
 		store,
+		held,
 		calls,
 		hooks,
 		spawned,
@@ -273,11 +293,19 @@ function claudeHost(options: {
 		fire,
 		start: () => fire("session.start", { cwd: state.cwd, surface: null, isInteractive: false }),
 		toolList: () => fire("tool.list", {}, () => ({ value: base })),
-		/** A `todo` call; `agentId` makes it a subagent's, `callId` names the row its card is drawn for. */
-		todo: (params: Record<string, unknown>, agentId?: string, callId = `t-${unique()}`) =>
-			fire("tool.call", { tool: "todo", tool_use_id: callId, ...(agentId ? { agentId } : {}), ...params }, () => {
-				throw new Error("the engine ran todo");
-			}),
+		/** The engine's `tool.offer` for `tool`, asked for a loop's first request: the main conversation's, or the subagent's with `agentId`. Resolves to `isOffered`. */
+		offer: async (tool: string, agentId?: string, engine = true): Promise<boolean> =>
+			(await fire("tool.offer", { tool, provider: { plugin: "engine", tier: "core" }, for: "list", ...(agentId ? { agentId } : {}) }, () => ({ isOffered: engine }))).isOffered,
+		/** A `todo` call; `agentId` makes it a subagent's, `callId` names the row its card is drawn for, `extra` is put on `next` (`signal`: an interrupted call). */
+		todo: (params: Record<string, unknown>, agentId?: string, callId = `t-${unique()}`, extra: Record<string, unknown> = {}) =>
+			fire(
+				"tool.call",
+				{ tool: "todo", tool_use_id: callId, ...(agentId ? { agentId } : {}), ...params },
+				() => {
+					throw new Error("the engine ran todo");
+				},
+				extra
+			),
 		prompt: (text = "hello", origin = "composer") => fire("prompt.submit", { text, wait: true, origin: { kind: origin } }),
 		/** An `agent.spawn`; the engine's own answer starts the agent as `agentId` and keeps the prompt it was given. */
 		spawn: (
@@ -330,8 +358,11 @@ export function claudeKata(prefix: string) {
 	afterEach(() => {
 		for (const h of hosts.splice(0)) h.cancelTimers();
 	});
+	// Kata reads its agent-hook configuration from HOME: a throwaway one keeps the machine's own hooks out of the tests, and `kata agent-hook install` can set one up in it.
+	const home = path.join(store.scratch, "user-home");
+	mkdirSync(home, { recursive: true });
 	const host = (extra: Partial<Parameters<typeof claudeHost>[0]> = {}) => {
-		const h = claudeHost({ cwd: store.cwd, binary: store.binary, ...extra });
+		const h = claudeHost({ cwd: store.cwd, binary: store.binary, ...extra, env: { HOME: home, ...extra.env } });
 		hosts.push(h);
 		return h;
 	};
@@ -340,5 +371,5 @@ export function claudeKata(prefix: string) {
 		const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
 		return { code: await proc.exited, stdout, stderr };
 	}
-	return { ...store, author: AUTHOR, host, sh };
+	return { ...store, author: AUTHOR, home, host, sh };
 }

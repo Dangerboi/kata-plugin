@@ -1,6 +1,6 @@
 import type { AgentSpawnResult, EngineInterface, Hook, Next } from "claude-code";
 import { NO_JOB } from "../core/kata-cli";
-import { spawnText, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
+import { isUntracked, spawnText, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
 import type { Binding } from "../core/model";
 import { PROMPT_SECTIONS, tagged } from "../core/kata-core";
 import { contextOf, todoAnswer, TODO_TOOL_NAME, waitFor, type Entered, type Runtime } from "./context";
@@ -54,7 +54,8 @@ async function find($: EngineInterface, agentId: string): Promise<Found | undefi
 	return { rt, session, record };
 }
 
-const DELEGATE_SECTIONS = ["contract", "assignment"] as const satisfies readonly (typeof PROMPT_SECTIONS)[number][];
+// Kata's own hook gives a subagent no contract, and the binding already carries the issue and the comment and close commands.
+const DELEGATE_SECTIONS = ["assignment"] as const satisfies readonly (typeof PROMPT_SECTIONS)[number][];
 
 async function assignmentNote($: EngineInterface, rt: Runtime, session: Session, id: string, ms: number): Promise<string | undefined> {
 	const asked = await waitFor($, rt, rt.core.delegate(id).session.beforePrompt(contextOf($, rt, session, id), { context: rt.settings.context, inbox: false }), ms);
@@ -221,6 +222,16 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	const why = "Kata subagents run every kata command under their own teammate, and a close records the session.";
 	return runRewritten(rt, e, next, routed, why, record !== undefined && session.autoMode.has(record.id));
 };
+
+// Whether a subagent's loop is shown `todo`: not when the lead does not track it (or Kata is not bound, or no record is known).
+// A delegate whose assignment is still undecided keeps it, since it learns of its issue from its first `todo` call.
+// `find` waits at most SPAWN_MS for the spawns in flight, inside the engine's 10 s for a hook; a record still being made when it
+// gives up is undecided too, so the tool stays.
+export async function delegateOffered($: EngineInterface, agentId: string): Promise<boolean> {
+	const found = await find($, agentId);
+	if (!found) return false;
+	return found.record ? !isUntracked(found.record) : found.rt.spawning.size > 0;
+}
 
 export async function delegateTodo($: EngineInterface, agentId: string, op: string, params: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
 	const found = await find($, agentId);

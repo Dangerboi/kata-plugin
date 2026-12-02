@@ -25,7 +25,7 @@ test("pi child named binding owns its issue and closes with its teammate", async
   await child.event("before_agent_start", prompt);
   const record = delegateRecord(child);
   expect(record.teammate).not.toBe(marker.teammate);
-  expect(prompt.systemPromptOptions.sections.kata_contract).toBeTruthy();
+  expect(prompt.systemPromptOptions.sections.kata_contract).toBeUndefined();
   expect(prompt.systemPromptOptions.sections.kata_binding).toContain(record.ref);
   expect((await show(record.ref)).issue.metadata.teammate).toBe(record.teammate);
   const command = { command: `kata close '${record.ref}' --done --message '${message}' --test 'pi child regression' --teammate wrong` };
