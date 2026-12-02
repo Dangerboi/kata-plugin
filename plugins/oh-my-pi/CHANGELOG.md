@@ -15,7 +15,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Status
 
-- `/kata status` has a `versions` row with the plugin's, Kata's (with `below 0.23.0` or `unproven` when its check fails) and omp's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
+- `/kata status` has a `versions` row with the plugin's, Kata's (with `below the minimum` or `unproven` when its check fails) and omp's versions, and the reply ends with `More: kata doctor`. Thanks to @salmonumbrella ([#163](https://github.com/Dangerboi/kata-plugin/issues/163)).
 
 ### Changed
 
@@ -25,14 +25,13 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - The plugin no longer sets `KATA_CLOSE_TRANSCRIPT_ENABLED=true`, so `enabled = false` in Kata's config, global or per project, stops it recording a session on a close.
   - It still passes the session's agent and id, and passes `KATA_CLOSE_TRANSCRIPT_ENABLED` on only when the environment that launches omp sets it.
   - Users who never configured transcripts stop getting them: set `enabled = "auto"` under `[close.transcript]` in Kata's config to keep them ([Record agent sessions on closes](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/record-session-transcripts.md)).
+#### Requirements
+
+- **Breaking:** the minimum Kata is 0.24.0, the release every plugin was tested with. Upgrade Kata to 0.24.0 or later; an older Kata now gets the upgrade message (`unsupported_version`). The install guide holds one table of the host and Kata versions.
 
 #### Contract
 
 - Subagents no longer get the contract in their system prompt: a subagent bound to an issue gets its issue, the comment command and the close command in its `<kata_binding>`, one bound to none gets a note that the lead tracks the work, and Kata's own hook gives a subagent no contract. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
-#### Compatibility
-#### Requirements
-
-- **Breaking:** the minimum Kata is 0.24.0, the release every plugin was tested with. Upgrade Kata to 0.24.0 or later; an older Kata now gets the upgrade message (`unsupported_version`). The install guide holds one table of the host and Kata versions.
 
 #### Plans
 

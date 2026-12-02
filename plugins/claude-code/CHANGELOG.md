@@ -30,15 +30,14 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - The plugin no longer sets `KATA_CLOSE_TRANSCRIPT_ENABLED=true`, so `enabled = false` in Kata's config, global or per project, stops it recording a session on a close.
   - It still passes the session's agent and id, and passes `KATA_CLOSE_TRANSCRIPT_ENABLED` on only when the environment that launches Claude Code sets it.
   - Users who never configured transcripts stop getting them: set `enabled = "auto"` under `[close.transcript]` in Kata's config to keep them ([Record agent sessions on closes](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/record-session-transcripts.md)).
+#### Requirements
+
+- **Breaking:** the minimum Kata is 0.24.0, the release every plugin was tested with. Upgrade Kata to 0.24.0 or later; an older Kata now gets the upgrade message (`unsupported_version`). The install guide holds one table of the host and Kata versions.
 
 #### Contract
 
 - With the `contract` option on, the mod reads `kata agent-hook status claude --json` once when a session starts and behaves as if the option were off when Kata's contract hook is configured for the user or the session's project, so the contract is read once. A read that fails keeps the option's behaviour. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
 - A delegate's spawn prompt no longer carries the contract: its assignment already names its issue, the comment command and the close command (or says it has no Kata issue), and Kata's own hook gives a subagent no contract. Thanks to @salmonumbrella ([#152](https://github.com/Dangerboi/kata-plugin/issues/152)).
-#### Compatibility
-#### Requirements
-
-- **Breaking:** the minimum Kata is 0.24.0, the release every plugin was tested with. Upgrade Kata to 0.24.0 or later; an older Kata now gets the upgrade message (`unsupported_version`). The install guide holds one table of the host and Kata versions.
 
 #### Plans
 
@@ -59,6 +58,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A drain stops retrying a parent's other tasks after the first refusal under that parent.
   - This covers task closes, held ticket closes and the automatic parent's close.
   - The `todo` result says the close is deferred under Kata's sibling throttle and the plugin retries until the throttle window clears, instead of naming 60 seconds.
+  - For a plan item the description rules out the manual `kata create`, `kata claim` and `kata close` of the Kata contract, which `kata agent setup claude` or the `contract` option puts in the prompt, and points at the contract for the rest of Kata.
 
 #### Delegates
 
