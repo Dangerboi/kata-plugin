@@ -81,6 +81,40 @@ test("a notify sent while the lead's turn is running is appended to the turn, an
 	await clear(second, address);
 });
 
+// A comment the session's own teammate wrote, refuted by another teammate of the same actor: Kata puts the notice in the session's inbox.
+async function refuted(address: string) {
+	const target = await newIssue(), verifier = await newIssue();
+	const finding = (await kata(["comment", target, "-m", "the finding", "--json"], undefined, { KATA_TEAMMATE: address.split("/")[1]! })).comment;
+	const suffix = finding.uid.toLowerCase().slice(-6);
+	const answer = (await kata(["comment", verifier, "--refute", `${target}:${suffix}`, "-m", "x".repeat(60), "--json"], undefined, { KATA_TEAMMATE: "verifier-1" })).comment;
+	return { verifier, facts: `${author}/verifier-1 refuted your comment c:${suffix} on ${PROJECT}#${target} (reply ${verifier}:${answer.uid.toLowerCase().slice(-6)} on ${PROJECT}#${verifier}).`, read: `Read it: kata show ${PROJECT}#${target} --thread c:${suffix}` };
+}
+
+test("a refute of the lead's comment is submitted saying who refuted which comment, with the command that reads it", async () => {
+	const address = addressOf("refuted");
+	const h = live(address);
+	await h.start();
+	expect(await until(() => h.spawned.length === 1)).toBe(true);
+	const { verifier, facts, read } = await refuted(address);
+	expect(await until(() => h.submitted.length === 1)).toBe(true);
+	const [text] = texts(h.submitted);
+	expect(text).toContain(`${facts}\n${read}`);
+	expect(text).toContain(`Clear: \`kata notify ${PROJECT}#${verifier} --to ${address} --clear\``);
+	await clear(verifier, address);
+});
+
+test("the per-prompt section says the same on the row of a refute", async () => {
+	const address = addressOf("refuted-row");
+	const h = live(address, {}, { contract: true, liveInbox: false });
+	await h.start();
+	const { verifier, facts, read } = await refuted(address);
+	const context = ((await h.prompt("go")).context ?? []).join("\n");
+	expect(context).toContain(`message="${facts} ${read}"`);
+	// The row did not change, so the next prompt does not carry it again.
+	expect(((await h.prompt("again")).context ?? []).join("\n")).not.toContain(facts);
+	await clear(verifier, address);
+});
+
 test("a subagent's turn does not make the lead busy", async () => {
 	const address = addressOf("sub");
 	const h = live(address);

@@ -20,7 +20,7 @@ export function install(seam: Seam): void {
 		const meta = result?.metadata;
 		const stopped = !!meta && (meta.signal != null || !!meta.killed || !!meta.timeout);
 		const failed = stopped || (typeof exitCode === "number" && exitCode !== 0);
-		await role.lead.core.tools.learn(role.lead.contextOf(event.sessionID), { toolName: event.tool, input: event.input, content: typeof event.result === "string" ? event.result : event.result?.content, isError: failed });
+		await role.lead.core.tools.learn(role.lead.contextOf(event.sessionID), { toolName: event.tool, input: event.input, content: typeof event.result === "string" ? event.result : event.result?.content, isError: failed, details: { exitCode: typeof exitCode === "number" ? exitCode : null } });
 	});
 
 	seam.before(async event => {

@@ -5,6 +5,7 @@ import { ASSIGNMENT, assignedName, commandContext, commandSegments, loneCommand,
 
 // Kata invocations inside a bash command, and the rewrite that pins a delegate's to its teammate.
 
+type CommandContext = NonNullable<ReturnType<typeof commandContext>>;
 type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean }; proven: boolean; dir: string | null | undefined };
 type Edit = { start: number; end: number; value: string };
 // A delegate call's folder context: where the shell starts, the project the `.kata.toml` of a folder (the parts `folders` gives) names, and
@@ -64,6 +65,35 @@ function splice(command: string, edits: readonly Edit[]): string {
 	return command;
 }
 
+// Each command of `command` as its words and where it starts (`commandContext`), the folder it runs in, and whether its success is
+// proven by the command's: it is last in its chain, or only `&&` follows it, and no `|`, `||` or `!` comes before it.
+// `true` after `;` or `||` hides the exit status, so `bun test; true` proves nothing about the test.
+export type ProvenSegment = { words: ShellWord[]; context: CommandContext; proven: boolean; dir: string | null | undefined };
+export function provenSegments(command: string, callFolder?: string): ProvenSegment[] {
+	const segments = commandSegments(command);
+	const places = segmentFolders(segments, callFolder);
+	const suffix: boolean[] = [];
+	let next: boolean | undefined;
+	for (let index = segments.length - 1; index >= 0; index--) {
+		const part = segments[index];
+		if (part.depth > 0) continue;
+		if (next === undefined && !part.words.length && !part.holdsRedirection && ["", ";", "\n"].includes(part.end)) continue;
+		next = part.end === "(" ? next ?? true : next === undefined ? ["", ";", "\n"].includes(part.end) : part.end === "&&" && next;
+		suffix[index] = next;
+	}
+	const found: ProvenSegment[] = [];
+	for (let index = 0; index < segments.length; index++) {
+		const { words, depth } = segments[index];
+		const context = commandContext(words);
+		if (!context) continue;
+		const { dir, before } = places[index];
+		const proven = !depth && !["||", "|", "|&"].includes(before)
+			&& !words.slice(0, context.index).some(w => w.value === "!") && suffix[index];
+		found.push({ words, context, proven: !!proven, dir });
+	}
+	return found;
+}
+
 // The variables Kata reads for who a call is attributed to and whose inbox it reads; a delegate's plugin sets them, so a delegate may not.
 const IDENTITY_VARS = new Set(["KATA_AUTHOR", "KATA_TEAMMATE", "KATA_INBOX_USER"]);
 const FOLDER_COMMANDS = new Set(["init", "doctor"]);
@@ -74,27 +104,9 @@ const SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
 export function kataShell({ basename, executable, vars }: { basename: (path: string) => string; executable: string; vars: readonly string[] }) {
 	function commands(command: string, callFolder?: string): Invocation[] {
 		const found: Invocation[] = [];
-		const segments = commandSegments(command);
-		const places = segmentFolders(segments, callFolder);
-		const suffix: boolean[] = [];
-		let next: boolean | undefined;
-		for (let index = segments.length - 1; index >= 0; index--) {
-			const part = segments[index];
-			if (part.depth > 0) continue;
-			if (next === undefined && !part.words.length && !part.holdsRedirection && ["", ";", "\n"].includes(part.end)) continue;
-			next = part.end === "(" ? next ?? true : next === undefined ? ["", ";", "\n"].includes(part.end) : part.end === "&&" && next;
-			suffix[index] = next;
-		}
-		for (let index = 0; index < segments.length; index++) {
-			const { words: segment, depth } = segments[index];
-			const context = commandContext(segment);
-			if (!context) continue;
-			const j = context.index;
-			const word = segment[j];
-			const { dir, before } = places[index];
-			const proven = !depth && !["||", "|", "|&"].includes(before)
-				&& !segment.slice(0, j).some(w => w.value === "!") && suffix[index];
-			if (word && ((word.value.endsWith("kata") && basename(word.value) === "kata") || word.value === executable || vars.some(name => word.value === `$${name}` || word.value === `\${${name}}`))) found.push({ executable: word, words: segment.slice(j + 1), assignments: context.assignments, directories: context.directories, inject: context.inject, proven, dir });
+		for (const { words: segment, context, proven, dir } of provenSegments(command, callFolder)) {
+			const word = segment[context.index];
+			if (word && ((word.value.endsWith("kata") && basename(word.value) === "kata") || word.value === executable || vars.some(name => word.value === `$${name}` || word.value === `\${${name}}`))) found.push({ executable: word, words: segment.slice(context.index + 1), assignments: context.assignments, directories: context.directories, inject: context.inject, proven, dir });
 		}
 		return found;
 	}

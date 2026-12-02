@@ -23,12 +23,15 @@ export function listOf(plan: readonly PlanItem[]): ListView[] {
 }
 export const planTail = (plan: readonly PlanItem[]) => `The current Kata plan is below. Send it again with your changes applied on top:\n${JSON.stringify({ todos: listOf(plan) })}`;
 
-const proofMissing = (item: ListItem): string | undefined => {
+// `cited`: the `Kata:` line naming what the shell ran that the item could cite; it goes under a refusal for missing evidence, never for a message alone.
+const proofMissing = (item: ListItem, cited?: (item: ListItem) => string | undefined): string | undefined => {
 	const problem = proofProblem(item);
-	if (problem) return `"${item.content}" cannot be completed without ${problem}`;
+	if (!problem) return;
+	const line = item.evidence?.some(e => e.trim()) ? undefined : cited?.(item);
+	return `"${item.content}" cannot be completed without ${problem}${line ? `\n  ${line}` : ""}`;
 };
 
-export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[], wording: Pick<ToolWording, "tool">): { ops: ListOp[] } | { refusal: string; problems: string[] } {
+export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[], wording: Pick<ToolWording, "tool">, cited?: (item: ListItem) => string | undefined): { ops: ListOp[] } | { refusal: string; problems: string[] } {
 	const problems: string[] = [];
 	const known = groupsOf(plan);
 	const seen = new Set<string>();
@@ -46,7 +49,7 @@ export function diffTodoList(plan: readonly PlanItem[], accepted: ReadonlySet<st
 		return [...new Set(copies.map(c => all.length > 1 && c.ref ? c.ref : c.content))];
 	};
 	const finish = (item: ListItem, copies: readonly PlanItem[], all: readonly PlanItem[]) => {
-		const missing = proofMissing(item);
+		const missing = proofMissing(item, cited);
 		if (missing) problems.push(missing);
 		else for (const task of names(item, copies, all)) closes.push({ op: "done", task, message: item.message!, evidence: item.evidence!.filter(e => e.trim()) });
 	};

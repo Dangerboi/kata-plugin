@@ -697,6 +697,15 @@ test("a call that cancels several items says the wontfix pointer once", async ()
 	expect(result.text.split("superseded-by:<ref> or duplicate-of:<ref>").length - 1).toBe(1);
 });
 
+test("plan tasks carry the plan label and the automatic parent does not", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Write the parser", "pending"], ["Test the parser", "pending"]));
+	const parent = await parentOf(id);
+	const labelsOf = async (issue: any): Promise<string[]> => ((await show(qref(issue))).labels ?? []).map((label: any) => label.label);
+	for (const child of await childrenOf(qref(parent))) expect(await labelsOf(child)).toContain("kata-plan");
+	expect(await labelsOf(parent)).not.toContain("kata-plan");
+});
+
 test("a completed item with a short message and evidence closes with the message, the evidence and the title; a blank message is refused", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Update README link", "in_progress"], ["Later item", "pending"]));
@@ -726,4 +735,38 @@ test("a throttled close of a short message is retried with the same extended tex
 	const closes = (await closeEvents()).filter(e => e.issue_uid === child.uid);
 	expect(closes).toHaveLength(1);
 	expect(closes[0].payload.message).toBe(`Fixed it; verified by test:bun test (task: Throttled item; ${qref(child)})`);
+});
+
+test("a flat todowrite list is one phase, so no create is blocked by another", async () => {
+	const { host, id } = await startLead();
+	forgetCalls();
+	await write(host, id, todos(["Flat link one", "pending"], ["Flat link two", "pending"]));
+	const creates = kataCalls().filter(line => /^create\b/.test(line));
+	expect(creates.length).toBeGreaterThan(0);
+	expect(creates.some(line => line.includes("--blocked-by"))).toBe(false);
+	expect((await childrenOf(qref(await parentOf(id)))).every(c => !c.blocked_by?.length)).toBe(true);
+});
+
+test("a completed item without evidence is refused with what the lead's shell ran since the item started", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Alpha item", "in_progress"]));
+	const shell = (command: string, exitCode: number | null, text = "ok") => host.callTool(id, "shell", { command }, { execute: () => ({ output: { exitCode }, content: [{ type: "text", text }] }) });
+	await shell("go test ./...", 0);
+	await shell("bun test", 1);
+	await shell("npm test", null);
+	await shell("git commit -m x", 0, "[main abc1234] x");
+	const refused = await write(host, id, todos({ content: "Alpha item", status: "completed", message, evidence: [] }));
+	expect(refused.status).toBe("error");
+	expect(refused.text).toContain('"Alpha item" cannot be completed without evidence\n  Kata: seen since this task started: test:go test ./... (exit 0), commit:abc1234. Pass one as evidence if it proves the work.');
+	const given = await write(host, id, todos({ content: "Alpha item", status: "completed", message, evidence }));
+	expect(given.status, given.text).toBe("completed");
+	expect(given.text).not.toContain("seen since");
+});
+
+test("a completed item with nothing seen is refused with today's text", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Alpha item", "in_progress"]));
+	const refused = await write(host, id, todos({ content: "Alpha item", status: "completed", message, evidence: [] }));
+	expect(refused.text).toContain('"Alpha item" cannot be completed without evidence');
+	expect(refused.text).not.toContain("seen since");
 });

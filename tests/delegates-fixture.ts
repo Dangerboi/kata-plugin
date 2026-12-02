@@ -104,7 +104,7 @@ export function delegatesFixture() {
     change(data.delegates[0]);
     return [...structuredClone(entries), { type: "custom", customType: snapshotEntry("omp"), data }];
   };
-  const reportsOf = async (ref: string): Promise<{ body: string; teammate?: string }[]> => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));
+  const reportsOf = async (ref: string): Promise<{ body: string; teammate?: string; handle?: string }[]> => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));
 
   return {
     binary, cwd, run, kata, show, reopenings, issue, sweptClaim, deleteIssue, commentsOf, sessionParents, closesOf, labels, fault, agentsview, lead, LEAD,
