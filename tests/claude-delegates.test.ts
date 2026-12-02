@@ -162,6 +162,47 @@ test("a resumed run goes on with its record: its answer is posted on the issue i
 	expect(comments).toContain("Empty input handled in the second run.");
 });
 
+test("a teammate's turn end leaves it idle: its report is posted, nothing is raised, and its later tool call and todo keep the issue", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", isTeammate: true }, "agent-team");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-team", "Read");
+	await h.agentTurn("agent-team", "Waiting for the lead's answer.");
+	let issue = (await show(ref)).issue;
+	expect(issue.metadata.teammate).toBe(teammate);
+	expect(issue.metadata["todo.status"]).toBe("in_progress");
+	expect(issue.metadata["claude.subagent_id"]).toBeDefined();
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+	const idle = (await commentsOf(ref)).join("\n");
+	expect(idle).toContain("Waiting for the lead's answer.");
+	expect(idle).not.toContain("without closing");
+	await h.agentCall("agent-team", "Read");
+	const view = await h.todo({ op: "view" }, "agent-team");
+	expect(view.isError, view.result).toBeUndefined();
+	issue = (await show(ref)).issue;
+	expect(issue.metadata.teammate).toBe(teammate);
+	expect(issue.metadata["todo.status"]).toBe("in_progress");
+	await h.agentTurn("agent-team", "Parser finished after the answer.");
+	expect((await commentsOf(ref)).join("\n")).toContain("Parser finished after the answer.");
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+});
+
+test("a delegate that acts after its issue was handed back is taken up again, and its next turn end is reported", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-woken");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-woken", "Read");
+	await h.agentTurn("agent-woken", "First stop.");
+	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+	expect(await labelsOf(ref)).toContain("needs-review");
+	await h.turnStart("agent-woken");
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect((await h.todo({ op: "view" }, "agent-woken")).isError).toBeUndefined();
+	await h.agentTurn("agent-woken", "Second stop, final.");
+	expect((await commentsOf(ref)).join("\n")).toContain("Second stop, final.");
+	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+});
+
 test("a fork no tool call starts runs as it is: no assignment, no mission, no comment on the plan", async () => {
 	const h = await started();
 	const before = (await missions()).map((mission: any) => mission.short_id);

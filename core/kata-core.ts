@@ -3373,6 +3373,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			reserve: delegates.reserve,
 			used: delegates.used,
 			retryAssignment: delegates.retryAssignment,
+			woken: delegates.woken,
 			join: piChild.join,
 		},
 		offerTickets: completion.offer,

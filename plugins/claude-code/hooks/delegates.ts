@@ -148,6 +148,7 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		name: e.name || e.description || undefined,
 		agent: e.subagentType || undefined,
 		parentAgentId: e.parentAgentId,
+		isTeammate: e.isTeammate,
 		call: id,
 		untracked: nested
 	};
@@ -186,6 +187,16 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		const answer = e.answer.trim();
 		const report = answer || (outcome === "completed" ? "" : `Failed: ${e.reason}`);
 		await waitFor($, rt, finish(rt, record.id, outcome, report), EVENT_MS);
+	} catch (error) {
+		runtime()?.debug(error);
+	}
+}
+
+// A turn of a delegate began. One whose issue was handed back while it idled (a teammate woken by a message) is taken up again.
+export async function delegateWoken($: EngineInterface, agentId: string) {
+	try {
+		const found = await find($, agentId);
+		if (found?.record) await waitFor($, found.rt, found.rt.core.delegates.woken(found.record.id, NO_JOB), EVENT_MS);
 	} catch (error) {
 		runtime()?.debug(error);
 	}

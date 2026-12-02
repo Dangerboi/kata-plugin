@@ -75,6 +75,7 @@ declare module "claude-code" {
 				fork?: boolean;
 				tool_use_id?: string;
 				resume?: { agentId: string };
+				isTeammate?: true;
 				workflow?: { runId: string; agentIndex: number };
 				parentAgentId?: string;
 				permissionMode?: string;

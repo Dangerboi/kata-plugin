@@ -128,6 +128,9 @@ export interface DelegateRecord {
 	// The kind of agent the host started it as (omp's agent name, OpenCode's subagent `agent`), when the host says.
 	agent?: string;
 	parentAgentId?: string;
+	// A named agent of the session's team: it goes idle between turns and wakes on a message, so a turn that ends is not an exit
+	// (see settleOne).
+	isTeammate?: boolean;
 	// Where the lead's plan lives when the delegate cannot read it from the lead's session (a pi child).
 	parent?: string;
 	workspace?: string;
@@ -181,7 +184,7 @@ export type DelegateEvent =
 	// A later one (a follow-up, a revival, a resumed child) goes on with the record there is: its issue when that is still open
 	// (a closed one is never reopened and only takes the run's report as a comment), or its mission.
 	| { type: "started"; id: string; sessionId: string; leadSessionId: string; leadTeammate: string; teammate: string; text: string; context?: string; agent?: string;
-		name?: string; parentAgentId?: string; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
+		name?: string; parentAgentId?: string; isTeammate?: boolean; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
 	// The delegate ran a tool: blocks rollback at exit.
 	| { type: "ranTool"; id: string }
 	// Its next prompt or todo call: retries a failed assignment.
@@ -265,6 +268,8 @@ export interface Delegates {
 	used(id: string, within: Job): Promise<void>;
 	// `used`, then a use after the run ended (or while its assignment failed) goes on with the record. Resolves once that retry settled.
 	retryAssignment(id: string, within: Job): Promise<void>;
+	// A turn of the delegate began: one that settled (or handed its issue back) meanwhile is taken up again as a resume does, and an exit not yet settled is taken back.
+	woken(id: string, within: Job): Promise<void>;
 	assignment(ctx: any): DelegateAssignment | undefined;
 	unassigned(ctx: any): string;
 	holds(ref: string): boolean;
@@ -795,6 +800,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (r.state === "assigned" && !holding(r, issue)) return settled();
 		// A failed or cut-off assignment the issue's holder refused (another delegate holds it) has nothing to hand back.
 		if ((r.state === "failed" || r.state === "started") && heldBy(issue.metadata) && !holding(r, issue)) return settled();
+		// A teammate's turn end leaves it idle, waiting for a message: its report is posted and it keeps the issue; nothing is raised.
+		// Its stop or the session's end exits it as aborted or ended, and settles the usual way.
+		if (r.isTeammate && r.state === "assigned" && r.exited === "completed") {
+			await postReport(job, r, ref, cwd, shown);
+			r.exited = undefined; r.report = undefined; r.followUp = true; save(job, r);
+			return;
+		}
 		const idle = (r.state === "assigned" || r.state === "started") && !r.ranTool;
 		// A failed or cut-off assignment without a restore point never got to its first write: the issue was not this delegate's
 		// (another teammate owns it, say), so nothing is handed back.
@@ -924,6 +936,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return event.type === "exited" ? work : track(assigning, r.id, work);
 	}
 
+	// A delegate that acts after its issue was handed back or settled, with no spawn between (a teammate woken by a message), goes on
+	// as a resume does. A closed issue is not reopened: the wake treats it as a follow-up run.
+	function wakeSettled(id: string, within: Job): Promise<void> {
+		const r = env.store.get(id);
+		if (!r || !FINAL.has(r.state) || !r.ref || !r.binding) return Promise.resolve();
+		return apply({ type: "started", id, sessionId: r.sessionId, leadSessionId: r.leadSessionId, leadTeammate: r.leadTeammate, teammate: r.teammate, text: "" }, within);
+	}
+
 	function used(id: string, within: Job): Promise<void> {
 		const r = env.store.get(id);
 		if (r && !r.ranTool) void apply({ type: "ranTool", id }, within);
@@ -943,10 +963,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 		},
 		used,
-		retryAssignment(id, within) {
+		async retryAssignment(id, within) {
+			await wakeSettled(id, within);
 			void used(id, within);
 			const r = env.store.get(id);
-			return r && (r.exited || r.state === "started" || r.state === "failed") ? apply({ type: "nextUse", id }, within) : Promise.resolve();
+			if (r && (r.exited || r.state === "started" || r.state === "failed")) await apply({ type: "nextUse", id }, within);
+		},
+		async woken(id, within) {
+			await wakeSettled(id, within);
+			if (env.store.get(id)?.exited) await apply({ type: "nextUse", id }, within);
 		},
 		heldBy,
 		assignment(ctx) {
