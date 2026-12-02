@@ -2708,6 +2708,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	function toolCalls(ctx: HostContext, tool: string, input: unknown, proven = false): { calls: KataCall[]; lone: boolean } | undefined {
 		const invocation = shellInvocation(ctx, tool, input);
 		if (invocation) return shell.call(invocation.command, invocation.cwd);
+		// MCP calls arrive directly from every host context. Only the lead may
+		// teach the lead's ref guard and learned-project state.
+		if (!main(ctx)) return undefined;
 		const call = mcpCall(tool, input, ctx.cwd ?? platform.cwd(), proven);
 		return call ? { calls: [call], lone: true } : undefined;
 	}

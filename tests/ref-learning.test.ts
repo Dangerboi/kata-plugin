@@ -54,6 +54,12 @@ test('a successful Kata MCP claim is observed as the session claim', async () =>
  expect((await h.core.session.view(h.ctx)).refs).toContain('demo#q7x2');
 });
 
+test('a delegate MCP call does not teach the lead', async () => {
+ const h = setup(ctx => ctx.agent?.kind !== 'sub');
+ await h.core.tools.result({ ...h.ctx, agent: { kind: 'sub' } }, { toolName: 'server.kata.claim', input: { ref: 'demo#q7x2' }, content: { issue: { qualified_id: 'demo#q7x2' } } } as any);
+ expect(await h.commit('q7x2')).toBeUndefined();
+});
+
 test('a failed Kata MCP lookup teaches nothing', async () => {
  const h = setup();
  await h.core.tools.result(h.ctx, { toolName: 'server.kata.show', input: { ref: 'q7x2' }, content: { issue: { short_id: 'q7x2' } }, isError: true } as any);

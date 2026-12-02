@@ -20,6 +20,7 @@ const dirs = (command: string, base = "/base") => shell.commands(command, base).
 test("normalizes Kata MCP tool names and inputs into shell call facts", () => {
 	 expect(mcpKind("server.kata.claim")).toBe("claim");
 	 expect(mcpKind("mcp__kata__show")).toBe("show");
+	 expect(mcpKind("server-foo-kata.show")).toBeUndefined();
 	 expect(mcpKind("server.other.show")).toBeUndefined();
  expect(mcpCall("server.kata.claim", { ref: "demo#ab12", project: "demo", workspace: "/repo" }, "/cwd", true)).toEqual({
   kind: "claim", refs: ["demo#ab12"], target: "demo#ab12", project: "demo", folder: ["/cwd", "/repo"], proven: true, as: false, closes: undefined,

@@ -210,7 +210,11 @@ export function textOf(content: unknown): string {
 	const value = content as Record<string, unknown>;
 	if ("content" in value) return textOf(value.content);
 	if ("structuredContent" in value) return textOf(value.structuredContent);
-	try { return JSON.stringify(content); } catch { return ""; }
+	if ("text" in value) return textOf(value.text);
+	if (["issue", "issues", "qualified_id", "short_id", "links", "children", "body"].some(key => key in value)) {
+		try { return JSON.stringify(content); } catch { return ""; }
+	}
+	return "";
 }
 // A delegate's report out of its messages' contents, oldest first: the text of the last one that has any (a failed or cut-off
 // turn can end on one without).

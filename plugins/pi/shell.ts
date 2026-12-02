@@ -60,7 +60,7 @@ export type KataCall = { kind: string | undefined; refs: string[]; target: strin
 // MCP clients prefix server tool names differently, but Kata's suffix is stable.
 const MCP_KINDS = new Set(["claim", "close", "create", "comment", "show", "search", "list", "next"]);
 export function mcpKind(tool: string): string | undefined {
-	const match = /kata\.(claim|close|create|comment|show|search|list|next)$/.exec(tool.replace(/__/g, "."));
+	const match = /(?:^|[._])kata\.(claim|close|create|comment|show|search|list|next)$/.exec(tool.replace(/__/g, "."));
 	return match && MCP_KINDS.has(match[1]) ? match[1] : undefined;
 }
 
