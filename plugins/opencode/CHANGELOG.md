@@ -8,6 +8,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
+- Every plan task `todowrite` makes carries the label `kata-plan`, so `kata ready --unowned --no-label kata-plan` leaves a lead's plan tasks out of the ready queue, where a pending plan task used to be listed as free work. A task an earlier version made gets the label the next time the plugin creates it again. The work-a-ready-queue guide uses the flag; a plain `kata ready --unowned` still lists plan tasks. Ticket items (real tickets) and the automatic parent get no `kata-plan` label.
 - `todowrite` closes a `cancelled` item as superseded or duplicate when its `evidence` holds `superseded-by:<ref>` or `duplicate-of:<ref>` (a ref or a plan item's content), instead of wontfix. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
   - A superseded or duplicate task shows as cancelled.
   - An item that names a ticket is refused with these forms: its `cancelled` only comments on the ticket, so the ticket is closed with `kata close`.
@@ -20,6 +21,11 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
+- The lead's next `todowrite` result names each subagent that settled, with the handle of the comment that holds its finding: `Kata: <name> finished <issue>; its finding is <issue>:<suffix>`. The handle is the subagent's own last comment, or the report the plugin posted for it, and works from any issue, so the lead can pass it on to a verifier.
+  - A subagent that failed or was aborted reads `<name> failed <issue>` or `<name> was aborted on <issue>`; a qualified ref gives `<project>#<issue>:<suffix>`.
+  - An untracked subagent's line names the plan parent its report went on.
+  - Each distinct handle is told once, also after a restart; a follow-up's new report is told again. A lead that never calls `todowrite` again sees nothing else.
+  - Settling reads the issue once more after posting a report; when that read fails there is no line.
 - A subagent's issue carries `opencode.delegate_session_id`, the id AgentsView lists the subagent's own session under (`opencode:` and its session id). `opencode.session_id` stays the lead's. `kata list --meta opencode.delegate_session_id=<id>` finds the issue the subagent worked.
   - It stays on the issue after the delegate hands back or closes it, and goes only when an assignment is rolled back.
 
@@ -61,6 +67,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - A bound delegate's assignment states the `kata` command prefix once, then the comment, close and leave-open rules, and names the evidence kinds, says not to change the actor (no `--as` or `KATA_AUTHOR`) and how to set attention. Thanks to @salmonumbrella ([#164](https://github.com/Dangerboi/kata-plugin/issues/164)).
   - It is held in the delegate's context for its whole run. The open-PR rule is a short clause that names the `work.pr_url` command.
+
+#### Inbox and attention
+
+- A reply notice says who confirmed, refuted or superseded which of the session's comments, or replied to it, in the `<kata_inbox>` row: `fleet/verifier-1 refuted your comment c:qnb1mp on demo#xvfk (reply cq8s:52q392 on demo#cq8s)`, then `Read it: kata show demo#xvfk --thread c:qnb1mp`. Thanks to @salmonumbrella ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
+  - The plugin reads the notice's issue once to find the comment; a failed read keeps the old text and adds `Read it: kata show <issue> --thread <reply handle>`.
+  - The sender's teammate shows in the notice's header.
 
 ### Removed
 

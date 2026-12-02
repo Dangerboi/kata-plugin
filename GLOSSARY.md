@@ -50,6 +50,14 @@ _Avoid_: steal, reclaim
 A delegate's final word on its work: the text of its last assistant message that has any, or what it yielded. The plugin posts it on the delegate's issue when the delegate left no comment of its own, on the plan parent when it was untracked, or on the targets a refused pi child named.
 _Avoid_: summary, result
 
+**Finding**:
+The comment on a delegate's issue (on the plan parent for an untracked one) that holds its latest word: its own last comment, or the report the plugin posted for it, which a follow-up's report replaces. The lead's next todo result names it by its handle, once.
+_Avoid_: result, verdict
+
+**Handle**:
+A comment's short name as Kata prints it (`c:<suffix>`, valid only on that comment's own issue) and as the plugin tells it to the lead: `<issue>:<suffix>`, or `<project>#<issue>:<suffix>` for a qualified ref, valid from any issue.
+_Avoid_: comment id, uid
+
 ## Plans
 
 **Plan**:

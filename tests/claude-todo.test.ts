@@ -1009,3 +1009,13 @@ test("a refused done lists jest and vitest runs", async () => {
 	await ran(h, "vitest run");
 	expect((await bareDone(h, "Task A")).result).toContain("test:vitest run (exit 0), test:jest (exit 0)");
 });
+
+test("plan tasks carry the plan label and the automatic parent does not", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Claude labelled one", "Claude labelled two"] });
+	const parent = await parentOf(h.state.session);
+	const labelsOf = async (ref: string) => ((await show(ref)).labels ?? []).map((l: any) => l.label);
+	for (const child of await childrenOf(parent)) expect(await labelsOf(child.short_id)).toContain("kata-plan");
+	expect(await labelsOf(parent.short_id)).not.toContain("kata-plan");
+});

@@ -27,6 +27,17 @@ test("a trusted request wakes Pi with a custom steer message", async () => {
   expect(app.messages[0][1]).toEqual({ triggerTurn: true, deliverAs: "steer" });
 });
 
+test("a refute of the lead's comment steers Pi with who refuted which comment", async () => {
+  const address = "pi-builder/live-reply", app = await open(address);
+  const target = await issue("Refuted finding"), verifier = await issue("Verifier work");
+  expect(await until(() => children().length === 1)).toBe(true);
+  const finding = (await kata(["comment", target, "-m", "the finding", "--json"], undefined, { KATA_TEAMMATE: "live-reply" })).comment;
+  const suffix = finding.uid.toLowerCase().slice(-6);
+  const answer = (await kata(["comment", verifier, "--refute", `${target}:${suffix}`, "-m", "x".repeat(60), "--json"], undefined, { KATA_TEAMMATE: "verifier-1" })).comment;
+  expect(await until(() => app.messages.length === 1)).toBe(true);
+  expect(app.messages[0][0].content).toContain(`pi-builder/verifier-1 refuted your comment c:${suffix} on pitest#${target} (reply ${verifier}:${answer.uid.toLowerCase().slice(-6)} on pitest#${verifier}).\nRead it: kata show pitest#${target} --thread c:${suffix}`);
+});
+
 test("shutdown stops the follower", async () => {
   const app = await open("pi-builder/live-shutdown");
   expect(await until(() => children().length === 1)).toBe(true);

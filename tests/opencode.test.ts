@@ -697,6 +697,15 @@ test("a call that cancels several items says the wontfix pointer once", async ()
 	expect(result.text.split("superseded-by:<ref> or duplicate-of:<ref>").length - 1).toBe(1);
 });
 
+test("plan tasks carry the plan label and the automatic parent does not", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Write the parser", "pending"], ["Test the parser", "pending"]));
+	const parent = await parentOf(id);
+	const labelsOf = async (issue: any): Promise<string[]> => ((await show(qref(issue))).labels ?? []).map((label: any) => label.label);
+	for (const child of await childrenOf(qref(parent))) expect(await labelsOf(child)).toContain("kata-plan");
+	expect(await labelsOf(parent)).not.toContain("kata-plan");
+});
+
 test("a completed item with a short message and evidence closes with the message, the evidence and the title; a blank message is refused", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Update README link", "in_progress"], ["Later item", "pending"]));
