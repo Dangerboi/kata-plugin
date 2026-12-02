@@ -203,7 +203,7 @@ export function isAutomaticParent(namespace: string, issue: Pick<KataIssue, "met
 	return saved !== false && (marker === true || (marker === undefined && saved === true)) && issue.metadata?.[keys.session] === owner;
 }
 
-export function textOf(content: unknown): string {
+export function textOf(content: unknown, structured = false): string {
 	if (typeof content === "string") return content;
 	if (Array.isArray(content)) return content.filter(b => b?.type === "text" && typeof b.text === "string").map(b => b.text).join("\n");
 	if (!content || typeof content !== "object") return "";
@@ -212,9 +212,9 @@ export function textOf(content: unknown): string {
 		const text = textOf(value.content);
 		if (text) return text;
 	}
-	if ("structuredContent" in value) return textOf(value.structuredContent);
+	if ("structuredContent" in value) return textOf(value.structuredContent, true);
 	if ("text" in value) return textOf(value.text);
-	if (["issue", "issues", "qualified_id", "short_id", "links", "children", "body"].some(key => key in value)) {
+	if (structured || ["issue", "issues", "qualified_id", "short_id", "links", "children", "body"].some(key => key in value)) {
 		try { return JSON.stringify(content); } catch { return ""; }
 	}
 	return "";

@@ -48,6 +48,12 @@ test('a Kata MCP show teaches its ref to the guard', async () => {
  expect(await h.commit('q7x2')).toContain('q7x2');
 });
 
+test('a structured Kata MCP result teaches refs when content is empty', async () => {
+ const h = setup();
+ await h.core.tools.result(h.ctx, { toolName: 'server.kata.show', input: { ref: 'q7x2' }, content: [], structuredContent: { issue: { short_id: 'q7x2' } } } as any);
+ expect(await h.commit('q7x2')).toContain('q7x2');
+});
+
 test('a successful Kata MCP claim is observed as the session claim', async () => {
  const h = setup();
  await h.core.tools.result(h.ctx, { toolName: 'server.kata.claim', input: { ref: 'omptest#q7x2' }, content: { issue: { qualified_id: 'omptest#q7x2', short_id: 'q7x2' } } } as any);

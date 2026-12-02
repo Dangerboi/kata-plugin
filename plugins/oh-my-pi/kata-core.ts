@@ -2723,12 +2723,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			for (const ref of found.refs) state.learned.add(qualify(ref, project));
 		}
 	}
-	async function learn(ctx: HostContext, event: { toolName: string; input?: unknown; content?: unknown; isError?: boolean; details?: { exitCode?: number } }): Promise<void> {
+	async function learn(ctx: HostContext, event: { toolName: string; input?: unknown; content?: unknown; structuredContent?: unknown; isError?: boolean; details?: { exitCode?: number } }): Promise<void> {
 		const { calls = [], lone = false } = failedResult(event) ? {} : (toolCalls(ctx, event.toolName, event.input, true) ?? {});
 		if (!lone || calls.length !== 1) return;
 		const [found] = calls, kind = found.kind;
 		if (!kind || !["show", "create", "next", "claim", "list", "search", "edit", "edit_comment", "set_label", "set_metadata"].includes(kind)) return;
-		const output = outputRefs(textOf(event.content));
+		const output = outputRefs(textOf(event.structuredContent === undefined ? event.content : { content: event.content, structuredContent: event.structuredContent }));
 		if (kind === "list" || kind === "search") { for (const ref of output.refs) state.learnedProjects.add(projectOf(ref)); return; }
 		const project = await callProject(found);
 		for (const ref of output.lines) state.learned.add(qualify(ref, project));
@@ -3375,7 +3375,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (call.startsChild && main(ctx)) await serial(async job => { await ensureParent(job, {}, ctx); });
 				return lead();
 			},
-			async result(ctx: HostContext, event: { toolName: string; isError?: boolean; input?: any; details?: any; content?: unknown }): Promise<Lead> {
+			async result(ctx: HostContext, event: { toolName: string; isError?: boolean; input?: any; details?: any; content?: unknown; structuredContent?: unknown }): Promise<Lead> {
 				see(ctx);
 				await observeToolResult(event, ctx);
 				await learn(ctx, event);
