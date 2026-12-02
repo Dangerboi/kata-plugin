@@ -826,6 +826,15 @@ test("a blocker with evidence pr:<url> parks the item on the PR; a blocker alone
 	expect((await childrenOf(ref))[0].revision).toBe(parked.revision);
 });
 
+test("parking an item on its PR starts no pending item: the list says what is in progress", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Ship it", "in_progress"], ["Follow-up", "pending"]));
+	const result = await write(host, id, todos({ content: "Ship it", status: "in_progress", blocker: "review", evidence: [`pr:${PR}`] }, ["Follow-up", "pending"]));
+	expect(result.status, result.text).toBe("completed");
+	const children = await childrenOf(qref(await parentOf(id)));
+	expect(statusOf(children.find(c => c.title === "Follow-up"))).toBe("pending");
+});
+
 test("an item already blocked on something else is parked on a PR when it is sent again with pr: evidence, and the same blocker alone changes nothing", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Blocked first", "in_progress"]));
