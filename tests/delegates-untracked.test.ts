@@ -297,6 +297,17 @@ test("an untracked delegate whose report went on the plan parent is named with t
   expect(await lines("Lead step two")).toEqual([`Kata: fe1-scout finished ${parent}; its finding is ${parent}:${newest.handle!.replace(/^c:/, "")}`]);
 });
 
+test("an untracked delegate's follow-up report is a reply to its earlier report on the plan parent", async () => {
+  const a = lead(); const parent = await a.plan(["Build the fe2 widget", "Lead step"]);
+  await a.scout("fe2-scout", "The layout is flat.");
+  const [first] = await reportsOf(parent);
+  await a.scout("fe2-scout", "A second look: still flat.");
+  const newest = (await reportsOf(parent)).at(-1)! as any;
+  expect(newest.body).toContain("A second look");
+  expect(newest.reply_to_uid).toBe((first as any).uid);
+  expect((first as any).reply_to_uid).toBeUndefined();
+});
+
 // The untracked line: the lead's next todo result says a delegate ran untracked and which open plan item its text most resembles.
 const untrackedLines = async (a: ReturnType<typeof lead>, task: string, op: "start" | "view" = "start") => {
   const result = (await a.core.todo.apply(a.ctx, op, op === "view" ? {} : { task }, NO_JOB)).content[0].text as string;
