@@ -18,7 +18,7 @@ import { createAttention, type ParentStart } from "./attention";
 import { createPiChild } from "./pi-child";
 import { LIMITS } from "./limits";
 import { expandHome, projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, todoNoticeLine, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
+import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHook, type AgentHook } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
@@ -1144,7 +1144,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// ------------------------------------------------------------- transitions
 
 	// `adopted`: the issue is one a create refused with `idempotency_mismatch`, and carries the labels `show` lists.
-	type Created = { ref: string; issue: KataIssue; adopted?: true };
+	// `candidates`: the issues Kata found alike when the create was made (a plan task's; a replay answers by key before Kata looks for look-alikes).
+	type Candidate = { short_id: string; qualified_id: string; title: string; uid: string };
+	type Created = { ref: string; issue: KataIssue; adopted?: true; candidates?: Candidate[] };
+	const candidatesOf = (error: unknown): Candidate[] => {
+		const list = (error as KataError).info?.data?.candidates;
+		return Array.isArray(list) ? list.filter((c): c is Candidate => !!c && typeof c.qualified_id === "string" && typeof c.title === "string") : [];
+	};
 	// What `kata create --json` prints: the new issue's event, or on a replay the first create's.
 	type CreateOutput = { issue?: KataIssue; event?: { project_name?: string } | null; original_event?: { project_name?: string } };
 
@@ -1156,11 +1162,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// whatever priority it carries (an earlier version pinned `--priority none`). No priority is passed, so a broken
 	// [create] section fails the create with Kata's own validation error. A deleted issue comes back as `deleted`: Kata
 	// refuses its key with `idempotency_deleted`, or with `idempotency_mismatch` naming an issue `show` no longer finds.
-	// `--force-new`: keyed issues are deliberate, e.g. sibling tasks that read alike ("write x" / "verify x"), so skip
-	// Kata's look-alike soft-block.
-	async function keyedCreate(job: Job, key: string, args: string[], cwd: string): Promise<Created | { deleted: string; error: unknown }> {
-		let out: CreateOutput;
-		try { out = JSON.parse(await kata.run(job, ["create", "--idempotency-key", key, "--force-new", ...args], cwd)); }
+	// `--force-new`: keyed issues are deliberate, e.g. sibling tasks that read alike ("write x" / "verify x"), so it skips Kata's
+	// look-alike soft-block. A plan task (`lookalikes`) is created without it first: on `duplicate_candidates` the same create is
+	// retried with it, and the candidates come back for the caller to weigh (a replay answers by key before Kata looks for look-alikes, so it has none).
+	async function keyedCreate(job: Job, key: string, args: string[], cwd: string, lookalikes = false): Promise<Created | { deleted: string; error: unknown }> {
+		let out: CreateOutput, candidates: Candidate[] | undefined;
+		const run = (force: boolean) => kata.run(job, ["create", "--idempotency-key", key, ...(force ? ["--force-new"] : []), ...args], cwd);
+		try {
+			try { out = JSON.parse(await run(!lookalikes)); }
+			catch (error) {
+				if (!lookalikes || !isKataCode(error, "duplicate_candidates")) throw error;
+				candidates = candidatesOf(error);
+				out = JSON.parse(await run(true));
+			}
+		}
 		catch (error) {
 			const { uid, qualified_id: qualified } = (error as KataError).info?.data ?? {};
 			if (typeof uid !== "string") throw error;
@@ -1171,7 +1186,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		const event = out?.event ?? out?.original_event;
 		if (typeof out?.issue?.short_id !== "string" || !event?.project_name) throw new Error("kata create returned no issue identity");
-		return { ref: qualify(out.issue.short_id, event.project_name), issue: out.issue };
+		return { ref: qualify(out.issue.short_id, event.project_name), issue: out.issue, ...(candidates?.length ? { candidates } : {}) };
 	}
 
 	// Reopens a closed issue and checks it again at the revision the reopen leaves, so any other change in between refuses.
@@ -1189,10 +1204,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
 			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []),
 			...blockersFor(phase, pool).flatMap(ref => ["--blocked-by", ref]), "--", content,
-		], cwd);
+		], cwd, true);
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
 		pool.push({ ref, content, phase, status });
+		if (created.candidates) await warnLookalikes(job, ref, issue.uid, content, created.candidates, pool);
 		// Replays may restore removed work, but never another writer's task.
 		if (issue.status === "closed" || issue.metadata?.[META.removed] === true) {
 			let decision = await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: issue.revision });
@@ -1202,6 +1218,24 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// A task an earlier version created has no plan label, and Kata's replay refusal adopted it as it is (a create's own output
 		// lists no labels, and an exact replay was made with the label). The write is best effort: the next adoption tries again.
 		if (created.adopted && !hasLabel(issue, PLAN_LABEL)) await kata.run(job, ["label", "add", ref, PLAN_LABEL], cwd).catch(debug);
+	}
+
+	// A new plan task whose title Kata found alike an issue: the lead is told, once, of each open one that is not the plan's own work.
+	// Candidates carry no status or labels, so the plan's tasks (the parent's children as `load` read them, with this call's earlier
+	// creates), its parent and the tickets its items name are told apart by ref, and up to LOOKALIKES_NAMED others are read, in
+	// parallel and bounded. A read that fails leaves its candidate out; the task stands either way.
+	async function warnLookalikes(job: Job, ref: string, uid: string | undefined, content: string, candidates: Candidate[], pool: Task[]): Promise<void> {
+		if (!isLeadCall(job) || state.plan.local || !state.plan.parent) return;
+		const own = new Set<string>([ref, state.plan.parent, ...state.aliases, ...pool.map(t => t.ref), ...state.named.flatMap(t => t.ticket ? [t.ticket] : [])]);
+		const uids = new Set<string>(uid ? [uid] : []);
+		for (const child of loaded) { own.add(qualifiedRef(child, state.plan.parent)); uids.add(child.uid); }
+		const outside = candidates.filter(c => !own.has(c.qualified_id) && !uids.has(c.uid)).slice(0, LOOKALIKES_NAMED);
+		if (!outside.length) return;
+		const cwd = state.plan.workspace;
+		const read = await Promise.all(outside.map(c => kata.show(job, c.qualified_id, cwd, { timeout: LIMITS.parentReadMs }).then(shown => ({ c, shown }), () => undefined)));
+		const alike = read.flatMap(r => r && r.shown.issue.status === "open" && !hasLabel({ labels: r.shown.labels }, PLAN_LABEL) && r.shown.issue.metadata?.[META.phase] === undefined && r.shown.issue.metadata?.[keys.auto] === undefined
+			? [{ ref: r.c.qualified_id, title: r.c.title }] : []);
+		if (alike.length) state.lead.push({ key: `lookalike:${ref}:${alike.map(a => a.ref).join(",")}`, line: lookalikeLine({ ref, content }, alike) });
 	}
 
 	async function clearAttention(job: Job, ref: string, cwd: string, decision: KataIssue): Promise<KataIssue> {

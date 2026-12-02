@@ -7,6 +7,16 @@ import { nodePlatform } from "../core/node-host";
 
 const { binary: kataBinary, scratch, cwd, run, show, issue, host, down, commentsOf, kata, unique } = v2Fixture();
 
+// Matches the first call of the third issue a test creates: a plan task whose title reads like an older one is created twice (Kata's look-alike check, then the retry), under one key.
+const thirdCreate = () => {
+  const keys = new Set<string>();
+  return (args: string[]) => {
+    if (args[0] !== "create") return false;
+    const key = args[args.indexOf("--idempotency-key") + 1];
+    return !keys.has(key) && keys.add(key).size === 3;
+  };
+};
+
 // Every test names its own tasks: a title shared with another test would let the harness's title lookup find that test's plan.
 const names = () => { const id = unique(); return { parser: `Write parser ${id}`, docs: `Write docs ${id}`, tests: `Write tests ${id}` }; };
 
@@ -292,8 +302,7 @@ const listOf = (...tasks: [string, "pending" | "in_progress" | "completed"][]) =
 test("a list captured while the session's previous mirror still runs is diffed against that mirror's snapshot, not a duplicate of a task the agent closed", async () => {
   const { parser: parserTask, docs: docsTask } = names();
   // The plan parent, then the parser task and the docs task are created: the third create is held, with the parser task in Kata.
-  let creates = 0;
-  const hold = holdKata((args) => args[0] === "create" && ++creates === 3);
+  const hold = holdKata(thirdCreate());
   const { app, event, replace } = rawOmpHost(`v2-late-mirror-${unique()}`, hold.before);
   await event("session_start");
   // Mirror N plans both tasks, then waits on Kata.
@@ -513,8 +522,7 @@ test("a snapshot of branch Z that landed on branch W (a mirror held across /tree
 
 test("an accepted change between a held mirror and the next one does not move the memory's branch, so the next list is still diffed against the held mirror's list", async () => {
   const { parser: parserTask, docs: docsTask } = names();
-  let creates = 0;
-  const hold = holdKata((args) => args[0] === "create" && ++creates === 3);
+  const hold = holdKata(thirdCreate());
   const { app, event, replace, afterNextAppend } = rawOmpHost(`v2-guard-keeps-${unique()}`, hold.before);
   await event("session_start");
   // Mirror N plans both tasks, then waits on Kata with the branch it captured.
