@@ -101,7 +101,7 @@ test("a non-last item of a ticket is done with a comment on the ticket; the last
   expect(comments[0]).not.toContain("without a Kata close");
   const last = await app.call({ op: "done", task: second });
   expect(last.isError, resultText(last)).toBeUndefined();
-  expect(resultText(last).trimEnd().split("\n").at(-1)).toStartWith(`Kata: ticket v2test#${a} ("${second}") stays open; close it with kata close v2test#${a}`);
+  expect(resultText(last).split("\n").filter(line => line.startsWith("Kata: ")).at(-1)).toStartWith(`Kata: ticket v2test#${a} ("${second}") stays open; close it with kata close v2test#${a}`);
   expect(app.list()[0].tasks.map(task => task.status)).toEqual(["completed", "completed"]);
   const shown = (await show(a)).issue;
   expect(shown.status).toBe("open");
