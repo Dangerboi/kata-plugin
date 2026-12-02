@@ -177,9 +177,10 @@ export function createVerdicts(deps: VerdictDeps) {
 		if (timer !== undefined) deps.clearTimer(timer);
 		timer = undefined;
 	}
-	// Ends the reader's timers, and those of the reads in flight: a read that fails after this arms none.
+	// Ends the reader's timers and the forced read waiting behind a running one: a read that fails after this arms none, and none starts.
 	function stop(): void {
 		epoch++;
+		queued = undefined;
 		clear();
 	}
 
@@ -213,7 +214,8 @@ export function createVerdicts(deps: VerdictDeps) {
 		if (current && current.session === session) {
 			if (!force) return current.done;
 			if (waiting && waiting.session === session) { waiting.live ||= live; return waiting.done; }
-			const next: NonNullable<typeof queued> = { session, live, done: current.done.then(() => { queued = undefined; return start(next.live, session); }) };
+			const born = epoch;
+			const next: NonNullable<typeof queued> = { session, live, done: current.done.then(() => { if (queued === next) queued = undefined; return epoch === born ? start(next.live, session) : undefined; }) };
 			return (queued = next).done;
 		}
 		if (!force && last && last.session === session && deps.now() - last.at < deps.intervalMs()) return Promise.resolve();

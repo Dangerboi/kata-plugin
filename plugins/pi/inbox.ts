@@ -144,7 +144,7 @@ async function lookupReply(show: (ref: string) => Promise<string>, ref: string, 
 
 /** One lookup per reply notice: the answers Kata gave (null when the issue has no such reply) are kept, so no prompt or section render asks Kata again; a lookup that failed is not kept and is asked again, unless Kata said the issue is not found. */
 export type ReplyStore = {
-	/** The kept answer: undefined when none was asked for yet or the last lookup failed, null when Kata has no such reply. */
+	/** The kept answer: undefined when none was asked for yet or the last lookup failed, null when Kata has no such reply or no such issue. */
 	get(ref: string, re: string): ReplyTarget | null | undefined;
 	/** One `show <ref> --json` (through `show`) on the notice's issue, read once per notice that Kata answered; never rejects (null for this call when the read failed). */
 	load(ref: string, re: string, show: (ref: string) => Promise<string>): Promise<ReplyTarget | null>;

@@ -172,19 +172,24 @@ test("a Kata that cannot answer the event read leaves the cursor, and the verdic
 });
 
 // A lead with a live follower whose host takes `deliver`, a delegate and its finding, and a refute of it seen on the stream.
-async function liveRefute(deliver: (text: string) => void | Promise<unknown>, address = "lead-actor/live-lead", o: { pollSeconds?: string; beforeLine?: () => void } = {}) {
+async function liveRefute(deliver: (text: string) => void | Promise<unknown>, address = "lead-actor/live-lead", o: { pollSeconds?: string; beforeLine?: () => void; resume?: { entries: any[]; store: ReturnType<typeof memoryDelegateStore>; id: string; finding: { uid: string }; reply: { uid: string } } } = {}) {
 	const lines: string[] = [], spawned: number[] = [];
 	let wake: (() => void) | undefined, finish!: () => void;
 	const exited = new Promise<void>(resolve => { finish = resolve; });
-	const entries: any[] = [], store = memoryDelegateStore();
+	const entries: any[] = o.resume?.entries ?? [], store = o.resume?.store ?? memoryDelegateStore();
 	const core = createKataCore({
 		platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }), exec: async (_file, args, opts) => fault.failing?.(args) ? { code: 1, stdout: "", stderr: "kata is down" } : run(args, opts.cwd),
 		isMain: ctx => ctx.agent?.kind === "main", delegateStore: store,
 		liveInbox: { spawn: () => (spawned.push(1), { exited, kill: finish, lines: (async function* () { for (;;) { if (lines.length) { yield lines.shift()!; continue; } await new Promise<void>(resolve => { wake = resolve; }); } })() }), deliver },
 	}, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], env: name => name === "KATA_INBOX_USER" ? address : name === "KATA_INBOX_POLL_SECONDS" ? o.pollSeconds : undefined, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" } });
-	const id = `live-verdicts-${Math.random()}`;
+	const id = o.resume?.id ?? `live-verdicts-${Math.random()}`;
 	const ctx = { cwd, agent: { kind: "main", id: "lead" }, sessionManager: { getSessionId: () => id, getBranch: () => entries, getHeader: () => ({}) } };
 	await core.session.start(ctx);
+	if (o.resume) {
+		o.beforeLine?.();
+		lines.push(JSON.stringify({ event_id: 10_000_000, type: "issue.commented", project_name: "p", issue_short_id: "vrfy", actor: "lead-actor", payload: { reply_to_uid: o.resume.finding.uid, reply_kind: "refute", comment_uid: o.resume.reply.uid } })); wake?.();
+		return { core, ctx, id, lines, spawned, reply: o.resume.reply, finding: o.resume.finding, entries, store };
+	}
 	const init = await core.todo.apply(ctx, "init", { items: ["Build the live widget", "Lead step"] }, NO_JOB);
 	const ref = qref({ short_id: (await refOf(planParent(init), "Build the live widget")).split("#")[1]! });
 	await core.delegates.apply({ type: "started", id: "live-builder", sessionId: "live-builder", leadSessionId: id, leadTeammate: "live-lead", teammate: "mate-live-builder", text: "Build the live widget" }, NO_JOB);
@@ -192,7 +197,7 @@ async function liveRefute(deliver: (text: string) => void | Promise<unknown>, ad
 	const { reply } = await answer("refute", handleOf(ref, finding), "mate-verifier");
 	o.beforeLine?.();
 	lines.push(JSON.stringify({ event_id: 10_000_000, type: "issue.commented", project_name: "p", issue_short_id: "vrfy", actor: "lead-actor", payload: { reply_to_uid: finding.uid, reply_kind: "refute", comment_uid: reply.uid } })); wake?.();
-	return { core, ctx, id, lines, spawned, reply, finding, entries };
+	return { core, ctx, id, lines, spawned, reply, finding, entries, store };
 }
 
 // The verdict read before a result is bounded, so on a loaded machine the verdict can ride a later result: start the step, then view until it shows.
@@ -229,6 +234,22 @@ test("a verdict delivered live is saved as told, so a resume that reads it again
 	const told = entries.filter((e: any) => e.data?.lead?.told).at(-1)?.data.lead.told as string[] | undefined;
 	expect(told?.some(key => key.startsWith("verdict:"))).toBe(true);
 	await core.session.shutdown(ctx);
+});
+
+test("a verdict told live and restored from the snapshot is not delivered live again by a resumed lead that reads it again", async () => {
+	const delivered: string[] = [];
+	const first = await liveRefute(text => { delivered.push(text); });
+	expect(await until(() => delivered.length === 1)).toBe(true);
+	await text(await first.core.todo.apply(first.ctx, "start", { task: "Lead step" }, NO_JOB));
+	expect((first.entries.filter((e: any) => e.data?.lead?.told).at(-1)?.data.lead.told as string[]).some(key => key.startsWith("verdict:"))).toBe(true);
+	await first.core.session.shutdown(first.ctx);
+	// The resumed lead's saved cursor lies before the reply, as when an unreadable reply held it back.
+	const entries = structuredClone(first.entries);
+	for (const e of entries) if (e.data?.verdicts !== undefined) e.data.verdicts = 0;
+	const again: string[] = [];
+	const resumed = await liveRefute(text => { again.push(text); }, "lead-actor/live-lead", { resume: { entries, store: first.store, id: first.id, finding: first.finding, reply: first.reply } });
+	expect(await until(() => again.length > 0, 1500)).toBe(false);
+	await resumed.core.session.shutdown(resumed.ctx);
 });
 
 test("a live delivery the host refuses leaves the verdict for a later todo result", async () => {

@@ -171,10 +171,25 @@ test("a read that fails after stop arms no re-read timer", async () => {
 	expect(t.timers).toEqual([]);
 });
 
+test("stop also cancels a forced read queued behind the running one: no read starts after it and no timer is armed", async () => {
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => { release = resolve; });
+	const t = harness({ events: [replyEvent(5, 1)], authors, pageFails: () => true, afterFetch: () => gate });
+	t.v.arm();
+	const first = t.v.poll({ force: true });
+	await new Promise(resolve => setTimeout(resolve, 0));
+	const second = t.v.poll({ force: true, live: true });
+	t.v.stop();
+	release();
+	await Promise.all([first, second]);
+	expect(t.reads).toHaveLength(1);
+	expect(t.timers).toEqual([]);
+});
+
 test("polls that start no read of their own do not start the retries over", async () => {
 	const t = harness({ events: [replyEvent(5, 1)], authors, pageFails: () => true });
 	t.v.arm(); await t.v.poll({ force: true });
-	while (t.timers.length) { await t.v.poll(); await t.fire(); }
+	for (let pass = 0; t.timers.length && pass < LIMITS.verdictRetries + 2; pass++) { await t.v.poll(); await t.fire(); }
 	expect(t.reads).toHaveLength(1 + LIMITS.verdictRetries);
 });
 

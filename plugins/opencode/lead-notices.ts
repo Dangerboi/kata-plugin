@@ -1,7 +1,8 @@
 // Generated from core/lead-notices.ts; edit there.
 // The lead notice channel: one-time `Kata:` lines for the lead's next todo result, on every host. A feature queues a line under a key
 // (`<kind>:<subject>`, a delegate's notice `<kind>:<delegate id>:<run>`); a todo result takes the queue and the keys it took are told:
-// queuing a told key, or one already queued, does nothing. Both the queue and the told keys are saved in the session snapshot.
+// queuing a told key, or one already queued, does nothing. A key is told in two ways: a todo result takes its line, or `told(key)` says its news
+// went another way (a live delivery). Both the queue and the told keys are saved in the session snapshot.
 import { LIMITS } from "./limits";
 
 export type LeadNotice = { key: string; line: string };
@@ -30,6 +31,8 @@ export function createLeadNotices() {
 			while (told.size > LIMITS.toldNoticeKeys) told.delete(told.values().next().value as string);
 			return taken.map(n => n.line);
 		},
+		// Whether the key is told already (taken by a result, marked by `told`, or restored from a snapshot).
+		has(key: string): boolean { return told.has(key); },
 		// Marks a key told without queueing a line: its news was delivered another way, so a queued or restored copy is dropped too.
 		told(key: string): void {
 			queue = queue.filter(n => n.key !== key);

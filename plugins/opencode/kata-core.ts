@@ -3558,7 +3558,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// A live delivery that fails leaves the verdict queued for the next todo result: its cursor has moved on, so nothing else would tell the lead.
 			// Queued on the session the read began in, whichever session is current when it ends, and kept while the plan is local: the cursor has moved past the event.
 			const session = state, queue = () => tellLead(`verdict:${id}`, text, undefined, session, true);
-			// A verdict delivered live is told under its key too: a resume that reads it again (the cursor was held before an unreadable reply) does not tell it twice.
+			// A verdict delivered live is told under its key too, and a told key is not delivered again: a resume that reads it again (the cursor was held before an unreadable reply) does not tell it twice, live or queued.
+			if (session.lead.has(`verdict:${id}`)) return;
 			if (live && follower && host.liveInbox) { try { Promise.resolve(host.liveInbox.deliver(text)).then(() => session.lead.told(`verdict:${id}`), error => { debug(error); queue(); }); } catch (error) { debug(error); queue(); } }
 			else queue();
 		},
