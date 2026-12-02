@@ -27,6 +27,7 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 	}
 	const context = carried.map(([name, text]) => tagged(name, text));
 	const done = await next(context.length ? { ...e, context: [...(e.context ?? []), ...context] } : e);
+	// A version miss drops a concurrent writer's sections too: they are sent again, which costs tokens only.
 	if (held && carried.length && !("drop" in done && done.drop)) await remember($, held, Object.fromEntries(carried)).catch(runtime()?.debug);
 	return done;
 };

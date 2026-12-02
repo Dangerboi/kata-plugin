@@ -48,8 +48,10 @@ test("with no Kata hook behind it, /kata status and /kata inbox do not say Kata 
 	expect(lines(view({ ...left, hook: { kind: "none" } })).requests).toBe("none — run kata agent-hook install pi");
 	expect(lines(view({ ...left, hook: { kind: "unknown", reason: "boom" } })).requests).toBe("unknown — boom");
 	expect(lines(view({ ...left, hook: { kind: "loaded" } })).requests).toBe("Kata supplies the inbox, without this plugin's actor filter");
-	expect(inboxText({ address: "alice/lead", native: true, unsupplied: "none — run kata agent-hook install pi", text: "\n- issue=\"kp#1\" message=\"hi\"" }))
-		.toBe('Kata inbox for "alice/lead": Kata is not supplying it here (none — run kata agent-hook install pi); this plugin\'s trusted view:\n- issue="kp#1" message="hi"');
+	expect(inboxText({ address: "alice/lead", native: true, unsupplied: { kind: "none", text: "run kata agent-hook install pi" }, text: "\n- issue=\"kp#1\" message=\"hi\"" }))
+		.toBe('Kata inbox for "alice/lead": Kata is not supplying it here (run kata agent-hook install pi); this plugin\'s trusted view:\n- issue="kp#1" message="hi"');
+	expect(inboxText({ address: "alice/lead", native: true, unsupplied: { kind: "unknown", text: "boom" }, text: "" }))
+		.toBe('Kata inbox for "alice/lead": whether Kata supplies it here is unknown (boom); this plugin\'s trusted view is empty');
 });
 
 test("/kata status shows a Kata below the minimum, one that proves no release, and one that never answered", () => {

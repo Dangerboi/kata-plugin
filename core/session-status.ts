@@ -20,7 +20,7 @@ export type SessionView = {
 // (or the inbox) to it; `adapterLoaded`: the host knows Kata's adapter is loaded for the folder, whatever the offline status says.
 export type ViewOptions = { context?: boolean; nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean; plugin?: string; host?: string };
 // `native`: the host leaves the inbox to Kata; `unsupplied`: Kata's hook was read and does not supply it (what it said).
-export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; native?: true; unsupplied?: string };
+export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; native?: true; unsupplied?: { kind: "none" | "unknown"; text: string } };
 
 /** Whether the hook read says Kata supplies what the plugin leaves to it; unread (undefined) counts as supplied. */
 export const supplies = (hook: AgentHook | undefined): boolean => !hook || hook.kind === "hook" || hook.kind === "loaded";
@@ -92,7 +92,11 @@ export function inboxText(result: InboxView): string {
 	const name = JSON.stringify(result.address);
 	if (result.failed !== undefined) return `Kata inbox read failed: ${firstLine(result.failed)}`;
 	// When Kata supplies the inbox, the prompt carries every request: the foreign ones are not "not shown".
-	if (result.native && result.unsupplied) return `Kata inbox for ${name}: Kata is not supplying it here (${result.unsupplied}); ${result.text ? "this plugin's trusted view:\n" + result.text.replace(/^\n/, "") : "this plugin's trusted view is empty"}`;
+	if (result.native && result.unsupplied) {
+		const { kind, text } = result.unsupplied;
+		const why = kind === "unknown" ? `whether Kata supplies it here is unknown (${text})` : `Kata is not supplying it here (${text})`;
+		return `Kata inbox for ${name}: ${why}; ${result.text ? "this plugin's trusted view:\n" + result.text.replace(/^\n/, "") : "this plugin's trusted view is empty"}`;
+	}
 	const foreign = !result.native && result.counts?.foreign ? `\n${others(result.counts.foreign)}` : "";
 	const lines = (result.text ?? "").replace(/^\n/, "");
 	const native = "Kata supplies the inbox without that filter";

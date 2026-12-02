@@ -107,7 +107,7 @@ The TUI keeps showing the command the model wrote; the rewritten one is what run
 
 ## The `/kata` command
 
-`/kata` (or `/kata status`) and `/kata inbox` work as in [Pi](pi.md), in the lead session only (OpenCode must offer plugin commands; an older one has no `/kata`). OpenCode has no way to show a plugin command's reply to the person alone, so the reply is posted as a synthetic message in the session, where the model can read it too. The contract and inbox lines are what `kata agent-hook status opencode --json` reports: `kata hook (user)`, `none — run kata agent-hook install opencode`, or `unknown — <reason>` when that read fails. The `versions` row shows the plugin, Kata and OpenCode versions, and the reply ends with `More: kata doctor`.
+`/kata` (or `/kata status`) and `/kata inbox` work as in [Pi](pi.md), in the lead session only (OpenCode must offer plugin commands; an older one has no `/kata`). OpenCode has no way to show a plugin command's reply to the person alone, so the reply is posted as a synthetic message in the session, where the model can read it too. The contract and inbox lines are what `kata agent-hook status opencode --json` reports: `kata hook (user)`, `kata hook (project)`, `none — run kata agent-hook install opencode`, or `unknown — <reason>` when that read fails. With no hook behind it the requests line shows that text, and `/kata inbox` says Kata is not supplying it (or that it is unknown) and shows the plugin's trusted view. The `versions` row shows the plugin, Kata and OpenCode versions, and the reply ends with `More: kata doctor`.
 
 ## Kata refs in repository content
 
