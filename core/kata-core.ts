@@ -3530,7 +3530,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		intervalMs: inboxIntervalMs,
 		session: () => currentId,
 		// `--all` and `--workspace` exclude each other: the verdict reads name no workspace.
-		// Paged from 0 each time, not remembered: a head kept for the process would start a different Kata store past its events.
+		// Read fresh each time, not remembered: a head kept for the process would start a different Kata store past its events.
 		head: () => projectHead(args => kata.run(NO_JOB, [...args, "--all"], path.resolve(currentCtx?.cwd ?? platform.cwd()), { workspace: false })),
 		cursor: { get: () => state.verdictCursor, set: id => { state.verdictCursor = id; } },
 		events: (after, limit) => kata.run(NO_JOB, ["events", "--all", "--json", "--after", String(after), "--limit", String(limit)], path.resolve(currentCtx?.cwd ?? platform.cwd()), { workspace: false }),
@@ -3542,8 +3542,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		leadTeammate: ownTeammate,
 		deliver: ({ id, text }, live) => {
 			// A live delivery that fails leaves the verdict queued for the next todo result: its cursor has moved on, so nothing else would tell the lead.
-			// Queued on the session the read began in, whichever session is current when it ends.
-			const session = state, queue = () => tellLead(`verdict:${id}`, text, undefined, session);
+			// Queued on the session the read began in, whichever session is current when it ends. Queued whatever the plan is: the cursor has moved past
+			// the event, so a line dropped while the plan is local (`tellLead`) would never be told; the queue is told with the next result either way.
+			const session = state, queue = () => session.lead.push({ key: `verdict:${id}`, line: text });
 			if (live && follower && host.liveInbox) { try { Promise.resolve(host.liveInbox.deliver(text)).catch(error => { debug(error); queue(); }); } catch (error) { debug(error); queue(); } }
 			else queue();
 		},

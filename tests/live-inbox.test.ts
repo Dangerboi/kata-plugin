@@ -147,17 +147,27 @@ test("a deleted or restored issue re-reads the inbox, which then omits or lists 
 	t.follow.stop();
 });
 
-test("projectHead pages to the newest event id, however large the ids are", async () => {
-	const calls: string[][] = [];
-	const full = Array.from({ length: 10_000 }, (_, i) => ({ event_id: i }));
-	const pages: Record<string, object> = {
-		"0": { events: full, next_after_id: 3_000_000 },
-		"3000000": { events: full, next_after_id: 6_000_000 },
-		"6000000": { events: [{ event_id: 6_000_001 }], next_after_id: 6_000_001 },
-	};
-	const head = await projectHead(async args => { calls.push(args); return JSON.stringify(pages[args[3]]); });
-	expect(head).toBe(6_000_001);
-	expect(calls.map(c => c[3])).toEqual(["0", "3000000", "6000000"]);
+// A Kata that holds `ids` (ascending) and, like 0.24.0, answers at most 1000 events per page whatever `--limit` asks.
+const fakeKata = (ids: number[], calls: number[] = [], uid = "uid") => async (args: string[]) => {
+	const after = Number(args[args.indexOf("--after") + 1]);
+	calls.push(after);
+	const events = ids.filter(id => id > after).slice(0, Math.min(1000, Number(args[args.indexOf("--limit") + 1])));
+	return JSON.stringify({ events: events.map(event_id => ({ event_id, project_uid: uid })), next_after_id: events.at(-1) ?? after });
+};
+
+test("projectHead finds the newest event id of a log many pages long, in far fewer calls than pages, whatever the id gaps", async () => {
+	for (const gap of [1, 3, 7]) {
+		const ids = Array.from({ length: 81_000 }, (_, i) => (i + 1) * gap), calls: number[] = [];
+		expect(await projectHead(fakeKata(ids, calls))).toBe(81_000 * gap);
+		expect(calls.length).toBeLessThan(40);
+	}
+	for (const count of [0, 1, 999, 1000, 1001, 2000, 2001]) expect(await projectHead(fakeKata(Array.from({ length: count }, (_, i) => i + 1)))).toBe(count);
+});
+
+test("projectHead from a known floor starts there", async () => {
+	const calls: number[] = [];
+	expect(await projectHead(fakeKata(Array.from({ length: 5000 }, (_, i) => i + 1), calls), 4990)).toBe(5000);
+	expect(calls).toEqual([4990]);
 });
 
 test("projectHead of an empty project is 0, and a page without events is an error", async () => {
@@ -383,26 +393,23 @@ test("a pending seed retry does nothing once the first read landed another way",
 
 test("a later session start pages forward from the head already known for its project, whichever workspace it runs in", async () => {
 	const calls: { workspace: string; after: string }[] = [];
-	const heads: Record<string, number> = { "uid-a": 25_000, "uid-b": 7 };
-	const full = (uid: string) => Array.from({ length: 10_000 }, (_, i) => ({ event_id: i + 1, project_uid: uid }));
-	const runIn = (workspace: string, uid: string) => async (args: string[]) => {
-		const after = args[args.indexOf("--after") + 1];
-		calls.push({ workspace, after });
-		const first = Number(after) === 0;
-		return JSON.stringify({ events: first && heads[uid] > 10_000 ? full(uid) : [{ event_id: heads[uid], project_uid: uid }], next_after_id: first && heads[uid] > 10_000 ? 10_000 : heads[uid] });
+	const ids: Record<string, number[]> = { "uid-a": Array.from({ length: 25_000 }, (_, i) => i + 1), "uid-b": [7] };
+	const runIn = (workspace: string, uid: string) => {
+		const inner = fakeKata(ids[uid], [], uid);
+		return async (args: string[]) => { calls.push({ workspace, after: args[args.indexOf("--after") + 1] }); return inner(args); };
 	};
 	const [a, a2, b] = ["a", "a2", "b"].map(name => `workspace-${name}-${unique()}`);
 	const first = await knownProjectHead(a, runIn(a, "uid-a"), process.env.KATA_HOME);
-	heads["uid-a"] = 25_040;
+	ids["uid-a"].push(...Array.from({ length: 40 }, (_, i) => 25_001 + i));
 	const again = await knownProjectHead(a, runIn(a, "uid-a"), process.env.KATA_HOME);
 	calls.length = 0;
 	const sibling = await knownProjectHead(a2, runIn(a2, "uid-a"), process.env.KATA_HOME);
 	const other = await knownProjectHead(b, runIn(b, "uid-b"), process.env.KATA_HOME);
 	expect([first, again, sibling, other]).toEqual([25_000, 25_040, 25_040, 7]);
-	expect(calls).toEqual([
-		{ workspace: a2, after: "0" }, { workspace: a2, after: "25040" },
-		{ workspace: b, after: "0" },
-	]);
+	// The sibling's first page names the project, so it jumps to the head found for it; no other start is cached.
+	expect(calls.filter(c => c.workspace === a2).length).toBeLessThan(6);
+	expect(calls.filter(c => c.workspace === a2).map(c => c.after)).toContain("25040");
+	expect(calls.filter(c => c.workspace === b)).toEqual([{ workspace: b, after: "0" }]);
 });
 
 test("a live delivery cuts a long message on a character boundary and says it is untrusted data", () => {
