@@ -364,7 +364,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const teammate = record?.teammate || teammateFor(ctx.agent.id, leadSession());
 		const pair = transcriptPairOf(ctx);
 		try {
-			const where = record?.binding ? await delegateWhere(nodePlatform, core.shell, event.input.command, ctx.cwd) : undefined;
+			const where = record?.binding ? await delegateWhere(nodePlatform, core.shell, event.input.command, event.input.cwd || event.input.workdir || ctx.cwd, record.binding.workspace) : undefined;
 			const command = core.shell.delegate(event.input.command, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair }, {}, where);
 			return command === event.input.command ? undefined : { input: { ...event.input, command } };
 		}

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { execFile } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { eventually, later } from "./kata-fixture";
 import { siblingThrottle } from "./kata-errors";
@@ -396,6 +396,24 @@ async function delegateStepCloseSessions(name: string, midCall?: (delegate: Retu
   expect((await show(`v2test#${step.short_id}`)).issue.status).toBe("closed");
   return await closeSessions(step.short_id);
 }
+
+test("a delegate's bash call runs its Kata calls in the folder the call names, so another project's folder is not pinned to the plan", async () => {
+  const lead = host({ sid: "folder-lead" });
+  await lead.event("session_start");
+  const ref = await lead.init(["Delegated folder task"]);
+  const sessionFile = `${scratch}/delegate-folder.jsonl`, id = "folder.Delegate";
+  writeFileSync(sessionFile, `{"type":"session","version":3,"id":"folder-delegate"}\n`);
+  lead.emit("task:subagent:lifecycle", { id, status: "started", sessionFile, description: "Delegated folder task" });
+  await eventually(async () => (await show(ref)).children.some((c: any) => c.metadata?.["omp.subagent_id"] === id), true);
+  const delegate = host({ sessionFile, agent: { kind: "sub", id, parentId: lead.ctx.agent.id } });
+  await delegate.event("session_start");
+  const other = `${scratch}/other-project`;
+  mkdirSync(other);
+  writeFileSync(`${other}/.kata.toml`, 'version = 1\n[project]\nname = "elsewhere"\n');
+  const routed = async (input: object) => (await delegate.event("tool_call", { toolName: "bash", input: { command: "kata list", ...input } })).input.command as string;
+  expect(await routed({})).toContain("--project 'v2test'");
+  for (const input of [{ cwd: other }, { workdir: other }]) expect(await routed(input), JSON.stringify(input)).not.toContain("--project");
+});
 
 test("an assigned delegate's shell close of its own step records the delegate's session, not the lead's", async () => {
   expect(await delegateStepCloseSessions("transcript")).toEqual(["transcript-delegate"]);

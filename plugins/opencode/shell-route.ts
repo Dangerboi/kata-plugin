@@ -36,7 +36,7 @@ export function install(seam: Seam): void {
 			const { KATA_AUTHOR } = seam.settings.kataEnv;
 			const binding = role.assignment?.binding;
 			try {
-				const where = binding ? await delegateWhere(nodePlatform, shell, command, seam.ctx.location.directory) : undefined;
+				const where = binding ? await delegateWhere(nodePlatform, shell, command, event.input.cwd || event.input.workdir || seam.ctx.location.directory, binding.workspace) : undefined;
 				command = shell.delegate(command, role.teammate, binding, { env: nodePlatform.env, agent: NAMESPACE, id: event.sessionID }, KATA_AUTHOR ? { KATA_AUTHOR } : {}, where);
 			}
 			catch (error) { throw new CallRefused(error instanceof Error ? error.message : String(error)); }

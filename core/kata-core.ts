@@ -14,7 +14,7 @@ import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeIte
 import { createAttention, type ParentStart } from "./attention";
 import { createPiChild } from "./pi-child";
 import { LIMITS } from "./limits";
-import { projectOfToml, readKataToml } from "./kata-toml";
+import { expandHome, projectOfToml, readKataToml } from "./kata-toml";
 import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, todoNoticeLine, wontfixCommand, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHook, type AgentHook } from "./agent-hook";
@@ -416,7 +416,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const wording = options.wording ?? (options.native ? NATIVE_WORDING : TODO_WORDING);
 	const listName = wording.list ?? "the todo list";
 	const platform = host.platform, path = platform.path;
-	const home = (dir: string) => platform.home && (dir === "~" || dir.startsWith("~/")) ? path.join(platform.home, dir.slice(1)) : dir;
+	const home = (dir: string) => expandHome(platform, dir);
 	const debug = debugTo(options.debugFile, platform.appendFile);
 	const logFailure = (prefix: string) => (error: unknown) => debug(`${prefix}: ${messageOf(error)}`);
 	const bounded = <T>(promise: Promise<T>, ms: number = LIMITS.boundMs) => waitAtMost(promise, ms, debug, platform);

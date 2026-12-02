@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { userMessage, type FakeSession, type OpenCodeInstance } from "./opencode-host";
 import { assignmentOf } from "./kata-fixture";
 import { openCodeKata, qref, todos } from "./opencode-fixture";
@@ -48,6 +51,22 @@ test("a delegate's kata close runs under its teammate with its own transcript pa
 	const close = (await closeEvents()).find(e => e.issue_uid === view.issue.uid);
 	expect(close.payload.transcript).toMatchObject({ agent: "opencode", session_id: childID });
 	expect((view.comments ?? []).map((comment: any) => comment.teammate)).toContain(teammate);
+});
+
+test("a delegate's shell call runs its Kata calls in the workdir the call names, so another project's folder is not pinned to the plan", async () => {
+	const other = mkdtempSync(join(tmpdir(), "opencode-shell-other-"));
+	writeFileSync(join(other, ".kata.toml"), 'version = 1\n[project]\nname = "elsewhere"\n');
+	try {
+		const { host, id } = await startLead({ executable: binary });
+		await host.callTool(id, "todowrite", todos(["Implement shell workdir", "in_progress"]));
+		let planned: any, elsewhere: any;
+		await delegate(host, id, "Please implement shell workdir.", async child => {
+			planned = await shell(host, child.id, "kata list");
+			elsewhere = await host.callTool(child.id, "shell", { command: "kata list", workdir: other }, { execute: () => "ok" });
+		});
+		expect(planned.input.command).toContain("--project");
+		expect(elsewhere.input.command).not.toContain("--project");
+	} finally { rmSync(other, { recursive: true, force: true }); }
 });
 
 test("--as and an assigned author are refused for a delegate and the command does not run", async () => {

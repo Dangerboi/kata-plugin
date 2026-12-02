@@ -7,8 +7,9 @@ import { ASSIGNMENT, assignedName, commandContext, commandSegments, loneCommand,
 
 type Invocation = { executable: ShellWord; words: ShellWord[]; assignments: ShellWord[]; directories: string[]; inject: { at: number; raw: boolean }; proven: boolean; dir: string | null | undefined };
 type Edit = { start: number; end: number; value: string };
-// A delegate call's folder context: where the shell starts, and the project the `.kata.toml` of a folder (the parts `folders` gives) names.
-export type Where = { cwd: string; projectAt: (folder: string[]) => string | undefined };
+// A delegate call's folder context: where the shell starts, the project the `.kata.toml` of a folder (the parts `folders` gives) names, and
+// the project the binding's own workspace names (the lead's folder, which keeps the pin when the binding is a ticket of another project).
+export type Where = { cwd: string; projectAt: (folder: string[]) => string | undefined; workspaceProject?: string };
 type Transcript = { env: Pick<Platform["env"], "get">; agent: string; id: string | undefined };
 
 export const VALUE_OPTIONS = new Set(["--body", "--body-file", "--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed", "--reason", "--idempotency-key", "--parent", "--related", "--blocked-by", "--blocks", "--meta", "--owner", "--label", "--priority", "--if-match", "--if-value", "--workspace", "--project", "--teammate", "--as", "--for", "--format", "--daemon", "--title", "--ttl", "--since", "--kind", "--thread", "--until", "--reply", "--refute", "--supersede", "--re", "--to", "--repeat", "--timezone", "--confirm", "--expect-owner", "--docbank", "--duplicate-of", "--superseded-by", "--refs-from", "--poll-interval", "--timeout", "--connector", "--external", "--use", "--adopt", "--version", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "-o", "--output"]);
@@ -162,13 +163,17 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	}
 
 	// Whether a call's target is the plan's. Not when the command is about its folder (`init`, `doctor`), when it names its own
-	// daemon or store, or when its folder's `.kata.toml` names another project; a folder without one keeps the pin.
-	function pinsToPlan(invocation: Invocation, parsed: ReturnType<typeof shellOptions>, binding: Binding, where: Where | undefined): boolean {
+	// daemon or store, when an `init` earlier in the command made its folder a project of its own, or when its folder's `.kata.toml`
+	// names a project that is neither the binding's nor the one its workspace names; a folder without one keeps the pin.
+	// `inited`: the folders an `init` earlier in the command ran in.
+	function pinsToPlan(invocation: Invocation, parsed: ReturnType<typeof shellOptions>, binding: Binding, where: Where | undefined, inited: Set<string>): boolean {
+		const folder = where && folderOf(invocation, parsed, where.cwd), key = folder && JSON.stringify(folder);
+		if (key && parsed.args[0] === "init") inited.add(key);
 		if (FOLDER_COMMANDS.has(parsed.args[0]) || parsed.options.has("--daemon")) return false;
 		if (invocation.assignments.some(word => OWN_STORE.has(assignedName(word.value)))) return false;
-		const folder = where && folderOf(invocation, parsed, where.cwd);
+		if (key && inited.has(key)) return false;
 		const project = folder && where!.projectAt(folder);
-		return !project || project === projectOf(binding.parent);
+		return !project || project === projectOf(binding.parent) || project === where!.workspaceProject;
 	}
 
 	// What pins a delegate's Kata calls to its teammate: exactly one `--teammate`, `--workspace` and `--project` when it has a binding and the call's
@@ -176,7 +181,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	function delegateEdits(command: string, teammate: string, binding: Binding | undefined, transcript: Transcript | undefined, extraEnv: Record<string, string>, where?: Where): Edit[] {
 		const assigned = identityAssignment(command);
 		if (assigned) throw new Error(`Kata subagents keep the current actor, and the plugin sets your identity. Do not assign ${assigned}; KATA_AUTHOR, KATA_TEAMMATE and KATA_INBOX_USER are not permitted.`);
-		const edits: Edit[] = [];
+		const edits: Edit[] = [], inited = new Set<string>();
 		for (const invocation of commands(command, where?.cwd)) {
 			const parsed = shellOptions(invocation.words);
 			if (parsed.options.has("--as")) throw new Error("Kata subagents keep the current actor. Use your assigned --teammate; --as is not permitted.");
@@ -194,7 +199,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 				}
 				flags += ` --teammate ${quote(teammate)}`;
 			}
-			if (binding && pinsToPlan(invocation, parsed, binding, where)) {
+			if (binding && pinsToPlan(invocation, parsed, binding, where, inited)) {
 				if (!parsed.options.has("--workspace")) flags += ` --workspace ${quote(binding.workspace)}`;
 				if (!parsed.options.has("--project")) flags += ` --project ${quote(projectOf(binding.parent))}`;
 			}
