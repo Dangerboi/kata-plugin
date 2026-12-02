@@ -241,6 +241,8 @@ interface DelegatesEnv {
 	create(job: Job, key: string, args: string[], cwd: string): Promise<{ ref: string; issue: KataIssue } | undefined>;
 	// Arms the settlement timer: a settle Kata throttled (a mission's close) runs again on the next drain, turn end or not.
 	retryLater(): void;
+	// A `kata close` run through the settlement, so a throttled one is probed and backed off like the plugin's other retries.
+	close(job: Job, args: string[], cwd: string): Promise<string>;
 	debug(error: unknown): void;
 }
 
@@ -762,7 +764,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		r.mission = { ref, workspace: where.workspace };
 		save(job, r);
 		await commentReport(job, r, ref, where.workspace);
-		if (issue.status === "open") await env.kata.run(job, missionCloseArgs(ref), where.workspace);
+		if (issue.status === "open") await env.close(job, missionCloseArgs(ref), where.workspace);
 	}
 
 	// A delegate that exited with no issue (untracked, or never decided) and a report leaves its run on record: a mission, or for

@@ -95,6 +95,64 @@ test("the timer wakes the core, and a close that is throttled again is pending a
   expect(s.settlement.snapshot().retries.map(([ref]) => ref)).toEqual([child]);
 });
 
+test("a throttled close is retried with --dry, backs off by doubling, and the real close runs once the dry run passes", async () => {
+  const child = await create("Backoff task");
+  let elapsed = 0;
+  const s = build({ fail: args => args[0] === "close" && elapsed < 400_000 ? throttled() : undefined });
+  const advance = (ms: number) => { elapsed += ms; s.advance(ms); };
+  s.handlers.task = async pending => {
+    s.performed.push(pending.task.ref);
+    try { await s.settlement.close(NO_JOB, ["close", pending.task.ref, "--done", "--message", message, "--evidence", EVIDENCE[0]], pending.cwd); }
+    catch (error) { s.settlement.pendTaskClose(pending.task, pending.to, pending.change, pending.cwd); throw error; }
+  };
+  const task = await taskOf(child);
+  const pendingWait = () => s.settlement.snapshot().retries[0][1].at - (1_000_000 + elapsed);
+  // The first refusal comes from the close the model asked for; each drain after it is a retry.
+  await s.handlers.task({ task, to: "completed", change, cwd, at: 0 }).catch(() => {});
+  const waits = [pendingWait()];
+  for (let i = 0; i < 2; i++) { advance(waits[i] + 1); await s.settlement.drain(NO_JOB); waits.push(pendingWait()); }
+  expect(waits).toEqual([LIMITS.retryMs, 2 * LIMITS.retryMs, 4 * LIMITS.retryMs]);
+  advance(waits[2] + 1); await s.settlement.drain(NO_JOB);
+  const closes = s.calls.filter(args => args[0] === "close");
+  expect(closes.filter(args => args.includes("--dry"))).toHaveLength(3);
+  expect(closes.filter(args => !args.includes("--dry"))).toHaveLength(2);
+  expect(closes.at(-1)).not.toContain("--dry");
+  expect((await show(child)).issue.status).toBe("closed");
+  expect(s.settlement.snapshot().retries).toEqual([]);
+});
+
+test("the wait stops doubling at the cap", async () => {
+  const child = await create("Capped task");
+  const s = build({ fail: args => args[0] === "close" ? throttled() : undefined });
+  const task = await taskOf(child);
+  const args = ["close", child, "--done", "--message", message, "--evidence", EVIDENCE[0]];
+  const waits: number[] = [];
+  for (let i = 0; i < 8; i++) {
+    await s.settlement.close(NO_JOB, args, cwd).catch(() => {});
+    s.settlement.pendTaskClose(task, "completed", change, cwd);
+    waits.push(s.settlement.snapshot().retries[0][1].at - 1_000_000 - i * (LIMITS.retryMaxMs + 1));
+    s.advance(LIMITS.retryMaxMs + 1);
+  }
+  expect(waits.slice(0, 5)).toEqual([60_000, 120_000, 240_000, 480_000, LIMITS.retryMaxMs]);
+  expect(waits.slice(4)).toEqual(new Array(4).fill(LIMITS.retryMaxMs));
+});
+
+test("after one sibling is refused in a drain, the parent's other children wait for the next drain", async () => {
+  const parent = await create("Plan");
+  const first = await create("First", { parent }), second = await create("Second", { parent });
+  const s = build();
+  s.handlers.task = async pending => {
+    s.performed.push(pending.task.ref);
+    s.settlement.pendTaskClose(pending.task, pending.to, pending.change, pending.cwd, parent);
+    throw new Error("deferred again");
+  };
+  s.settlement.pendTaskClose(await taskOf(first), "completed", change, cwd, parent);
+  s.settlement.pendTaskClose(await taskOf(second), "completed", change, cwd, parent);
+  s.advance(LIMITS.retryMs + 1);
+  await s.settlement.drain(NO_JOB);
+  expect(s.performed).toEqual([first]);
+});
+
 test("a pending close that Kata no longer needs is dropped without running", async () => {
   const child = await create("Closed elsewhere");
   const s = build();

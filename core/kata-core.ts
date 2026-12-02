@@ -499,6 +499,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			return "deleted" in created ? undefined : created;
 		},
 		retryLater: () => settlement.schedule(),
+		close: (job, args, cwd) => settlement.close(job, args, cwd),
 		debug,
 		clock: now,
 	});
@@ -1355,7 +1356,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	}
 
 	async function closeWith(job: Job, ticket: string, decision: KataIssue, request: PendingClose) {
-		await kata.run(job, doneCloseArgs(ticket, decision.revision, request.message, request.evidence, { key: request.key }), request.cwd);
+		await settlement.close(job, doneCloseArgs(ticket, decision.revision, request.message, request.evidence, { key: request.key }), request.cwd);
 		ticketClosed.set(ticket, true);
 		await tidy(job, ticket, request.cwd, afterClose(decision, "done")).then(() => { state.tidied.add(ticket); }, debug);
 	}
@@ -1529,7 +1530,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	class ClosePending extends Error {}
 	async function closeTask(job: Job, args: string[], task: Task, to: Status, change: Change, cwd: string) {
-		try { await kata.run(job, args, cwd); }
+		try { await settlement.close(job, args, cwd); }
 		catch (error) {
 			if (!isKataCode(error, "sibling_throttle")) throw error;
 			const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent);

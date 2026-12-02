@@ -234,7 +234,7 @@ function adoptIsolatedKata(binary: string, home: string): () => void {
 }
 
 /** What a deferred close tells the model about its retry, as the core words it. */
-export const retryNote = `retry after ${LIMITS.retryMs / 1000} seconds`;
+export const retryNote = "the plugin retries until the throttle window clears";
 
 /** A retry deadline passes while `fn` runs, without sleeping: a throttled close is due again. */
 export async function later<T>(fn: () => Promise<T>): Promise<T> {
