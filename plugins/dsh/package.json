@@ -11,5 +11,6 @@
   "files": ["*.ts", "README.md", "LICENSE", "CHANGELOG.md"],
   "engines": { "dsh": ">=0.2.3-alpha.3 <0.3.0" },
   "scripts": { "prepack": "cp ../../LICENSE .", "postpack": "rm -f LICENSE" },
-  "publishConfig": { "access": "public" }
+  "publishConfig": { "access": "public" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 }

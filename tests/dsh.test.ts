@@ -37,7 +37,11 @@ test("DeepSeek adapter applies lifecycle hooks and keeps native todo projection 
 	const ctx = {
 		on(event: string, handler: (...args: any[]) => any) { handlers.set(event, handler); },
 		system: { add(text: string) { system.push(text); } },
-		subprocess: { run: async (_file: string, args: string[]) => { calls.push(args); return { code: 0, stdout: "" }; } },
+		subprocess: { run: async (_file: string, args: string[]) => {
+			calls.push(args);
+			if (args[0] === "todo" && args[1] === "view") return { code: 0, stdout: JSON.stringify({ tasks: [{ content: "ship adapter", status: "pending", ref: "demo#abcd" }] }) };
+			return { code: 0, stdout: "" };
+		} },
 	};
 	const plugin = createPlugin(ctx, { liveInbox: false });
 	expect(plugin.name).toBe("kata");
@@ -46,4 +50,49 @@ test("DeepSeek adapter applies lifecycle hooks and keeps native todo projection 
 	expect(calls.some(args => args.includes("attention-native") && args.includes("start"))).toBe(true);
 	await handlers.get("agent/disposed")!({ agent: { id: "s2" } });
 	expect(calls.some(args => args.includes("attention-native") && args.includes("end"))).toBe(true);
+});
+
+test("DeepSeek adapter uses Cordis session and lifecycle payloads for delegate metadata", async () => {
+	const handlers = new Map<string, (...args: any[]) => any>();
+	const calls: string[][] = [];
+	const ctx = {
+		on(event: string, handler: (...args: any[]) => any) { handlers.set(event, handler); },
+		subprocess: { run: async (_file: string, args: string[]) => {
+			calls.push(args);
+			if (args[0] === "todo" && args[1] === "view") return { code: 0, stdout: JSON.stringify({ tasks: [{ content: "ship adapter", status: "pending", ref: "demo#abcd" }] }) };
+			return { code: 0, stdout: "" };
+		} },
+	};
+	const plugin = createPlugin(ctx, { liveInbox: false, ref: "demo#abcd" });
+	await handlers.get("agent/created")!({ agent: { session: { id: "lead-session" } } });
+	await handlers.get("tools/pre-execute")!({
+		name: "subagent",
+		agent: { session: { id: "lead-session" } },
+		arguments: { prompt: "ship adapter", description: "ship adapter" },
+	});
+	await handlers.get("subagent/start")!({ runId: "run-1", id: "child-session", parentSessionId: "lead-session" });
+	await handlers.get("subagent/end")!({ runId: "run-1", id: "child-session", parentSessionId: "lead-session", stopReason: "completed" });
+	expect(calls.some(args => args[0] === "claim" && args[1] === "demo#abcd")).toBe(true);
+	expect(calls.some(args => args[0] === "meta" && args[1] === "set" && args[3] === "dsh.subagent_id" && args[4] === "child-session")).toBe(true);
+	expect(calls.some(args => args[0] === "meta" && args[1] === "unset" && args[3] === "dsh.subagent_id")).toBe(true);
+	await handlers.get("agent/disposed")!({ agent: { session: { id: "lead-session" } } });
+});
+
+test("DeepSeek adapter throttles inbox reads and emits Cordis user message blocks", async () => {
+	const handlers = new Map<string, (...args: any[]) => any>();
+	let reads = 0;
+	const ctx = {
+		on(event: string, handler: (...args: any[]) => any) { handlers.set(event, handler); },
+		subprocess: { run: async (_file: string, args: string[]) => {
+			if (args[0] === "inbox") { reads++; return { code: 0, stdout: "incoming" }; }
+			return { code: 0, stdout: "" };
+		} },
+	};
+	createPlugin(ctx, { refGuard: false });
+	const step = handlers.get("agent/pre-step")!;
+	const first = await step({ agent: { session: { id: "inbox-session" } }, messages: [] }, async () => ({ kind: "accept", messages: [] }));
+	const second = await step({ agent: { session: { id: "inbox-session" } }, messages: [] }, async () => ({ kind: "accept", messages: [] }));
+	expect(reads).toBe(1);
+	expect(first.messages[0]).toMatchObject({ role: "user", content: [{ type: "text", text: "incoming" }] });
+	expect(second.messages).toEqual([]);
 });

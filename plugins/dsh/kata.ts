@@ -1,6 +1,7 @@
 import { resolveSettings, type DshSettings } from "./settings";
 import { createTodoGate, type KataResult, type TodoGate } from "./todo-gate";
 import type { PlanItem } from "./plan-copies";
+import { qualify, wholeRef } from "./refs";
 
 export const name = "kata";
 export const inject = ["tools", "sessionProjections", "commands"];
@@ -13,30 +14,38 @@ export interface DshContext {
 	commands?: { register?: ((definition: any) => unknown) | ((name: string, command: any) => unknown) };
 	subprocess?: { run?: (file: string, args: string[], options?: any) => Promise<KataResult> };
 	storageDomain?: any;
+	agents?: { get?: (id: string) => any };
 	system?: { add?: (text: string) => unknown; section?: (text: string) => unknown };
 }
 
-type SessionState = { plan: PlanItem[]; accepted: Set<string>; pending: PendingDelegate[]; delegates: Map<string, Delegate> };
+type SessionState = { plan: PlanItem[]; accepted: Set<string>; pending: PendingDelegate[]; delegates: Map<string, Delegate>; loaded: boolean; saved?: Promise<void>; inbox?: { at: number; pending?: Promise<string> } };
 type PendingDelegate = { content: string; ref?: string; key?: string };
-type Delegate = PendingDelegate & { id: string; parent: string; teammate: string };
+type Delegate = PendingDelegate & { id: string; runId?: string; parent: string; teammate: string };
 
 const states = new Map<string, SessionState>();
+const sessionTeammates = new Map<string, string>();
 const stateFor = (id: string) => {
 	const existing = states.get(id);
 	if (existing) return existing;
-	const created: SessionState = { plan: [], accepted: new Set(), pending: [], delegates: new Map() };
+	const created: SessionState = { plan: [], accepted: new Set(), pending: [], delegates: new Map(), loaded: false };
 	states.set(id, created);
 	return created;
 };
 
 async function restoreState(ctx: DshContext, id: string) {
+	const state = stateFor(id);
+	if (state.loaded) return;
+	state.loaded = true;
 	const storage = ctx.storageDomain;
 	try {
-		const raw = typeof storage === "function" ? await storage("kata-dsh").get?.(id) : await storage?.get?.(id);
+		const domain = typeof storage?.open === "function" ? await storage.open({ name: "kata-dsh" }) : typeof storage === "function" ? storage("kata-dsh") : storage;
+		const table = domain?.table?.("sessions") ?? domain?.table?.("state");
+		const raw = await (table?.get?.(id) ?? domain?.get?.(id));
 		if (!raw || typeof raw !== "object") return;
-		const state = stateFor(id);
-		if (Array.isArray(raw.plan)) state.plan = raw.plan;
-		if (Array.isArray(raw.accepted)) state.accepted = new Set(raw.accepted);
+		if (Array.isArray(raw.plan)) state.plan = raw.plan.filter((task: any) => task && typeof task.content === "string");
+		if (Array.isArray(raw.accepted)) state.accepted = new Set(raw.accepted.filter((value: unknown): value is string => typeof value === "string"));
+		if (Array.isArray(raw.pending)) state.pending = raw.pending.filter((item: any) => item && typeof item.content === "string");
+		if (Array.isArray(raw.delegates)) state.delegates = new Map(raw.delegates.filter((item: any) => item && typeof item.id === "string").map((item: any) => [item.id, item]));
 	} catch { /* storage is optional in lightweight dsh profiles */ }
 }
 
@@ -44,15 +53,21 @@ async function persistState(ctx: DshContext, id: string) {
 	const storage = ctx.storageDomain;
 	if (!storage) return;
 	const state = stateFor(id);
-	const value = { plan: state.plan, accepted: [...state.accepted] };
-	try {
-		if (typeof storage === "function") await storage("kata-dsh").set?.(id, value);
-		else await storage.set?.(id, value);
-	} catch { /* a failed optional persistence layer must not stop the agent */ }
+	const value = { plan: state.plan.map(task => ({ ...task })), accepted: [...state.accepted], pending: state.pending.map(item => ({ ...item })), delegates: [...state.delegates.values()].map(delegate => ({ ...delegate })) };
+	const write = async () => {
+		try {
+			const domain = typeof storage?.open === "function" ? await storage.open({ name: "kata-dsh" }) : typeof storage === "function" ? storage("kata-dsh") : storage;
+			const table = domain?.table?.("sessions") ?? domain?.table?.("state");
+			if (table?.put) await table.put(id, value);
+			else await domain?.set?.(id, value);
+		} catch { /* a failed optional persistence layer must not stop the agent */ }
+	};
+	state.saved = (state.saved ?? Promise.resolve()).then(write, write);
+	await state.saved;
 }
 
 const resultText = (result: KataResult) => typeof result.stdout === "string" ? result.stdout : result.stdout ? String(result.stdout) : "";
-const sessionIdOf = (event: any) => String(event?.sessionId ?? event?.sessionID ?? event?.agent?.sessionId ?? event?.agent?.id ?? "default");
+const sessionIdOf = (event: any) => String(event?.agent?.session?.id ?? event?.sessionId ?? event?.sessionID ?? event?.id ?? "default");
 const eventArguments = (event: any) => event?.arguments ?? event?.input ?? event?.args ?? {};
 const eventText = (event: any) => {
 	const args = eventArguments(event);
@@ -66,7 +81,7 @@ function register(ctx: DshContext, event: string, handler: (...args: any[]) => u
 	else if (event === "tools/post-execute") ctx.tools?.after?.(handler as any);
 }
 
-function parsePlan(result: KataResult): PlanItem[] {
+function parsePlan(result: KataResult, project?: string): PlanItem[] {
 	if (result.code !== 0) return [];
 	let value: any;
 	try { value = JSON.parse(resultText(result)); } catch { return []; }
@@ -75,7 +90,8 @@ function parsePlan(result: KataResult): PlanItem[] {
 	return candidates.flatMap((task: any) => {
 		if (!task || typeof task !== "object" || typeof task.content !== "string") return [];
 		const status = task.status === "completed" || task.status === "abandoned" || task.status === "blocked" || task.status === "in_progress" ? task.status : "pending";
-		return [{ content: task.content, status, blocker: typeof task.blocker === "string" ? task.blocker : undefined, ref: task.ref ?? task.qualified_id ?? task.issue_ref }];
+		const rawRef = task.ref ?? task.qualified_id ?? task.issue_ref;
+		return [{ content: task.content, status, blocker: typeof task.blocker === "string" ? task.blocker : undefined, ref: typeof rawRef === "string" && rawRef.trim() ? qualify(rawRef.trim(), project) : undefined }];
 	});
 }
 
@@ -83,7 +99,7 @@ function runFor(ctx: DshContext, settings: DshSettings, sessionId: string, cwd?:
 	return async (args: string[]): Promise<KataResult> => {
 		const env = {
 			...(settings.author ? { KATA_AUTHOR: settings.author } : {}),
-			...(settings.teammate ? { KATA_TEAMMATE: settings.teammate } : {}),
+			...((sessionTeammates.get(sessionId) ?? settings.teammate) ? { KATA_TEAMMATE: sessionTeammates.get(sessionId) ?? settings.teammate } : {}),
 			...(settings.defaultProject ? { KATA_DEFAULT_PROJECT: settings.defaultProject } : {}),
 			KATA_TRANSCRIPT_AGENT: "dsh",
 			KATA_TRANSCRIPT_SESSION_ID: sessionId,
@@ -93,23 +109,62 @@ function runFor(ctx: DshContext, settings: DshSettings, sessionId: string, cwd?:
 	};
 }
 
+const attentionArgs = (mode: "start" | "end", settings: DshSettings, id: string) =>
+	["agent-hook", "attention-native", "dsh", mode, "--session", id, "--host-pid", String(process.pid), "--ref", settings.ref ?? ""];
+
+async function readInbox(ctx: DshContext, settings: DshSettings, id: string, cwd?: string): Promise<string> {
+	const state = stateFor(id), now = Date.now();
+	if (state.inbox?.pending) return state.inbox.pending;
+	if (state.inbox && now - state.inbox.at < 500) return "";
+	const pending = runFor(ctx, settings, id, cwd)(["inbox", "read", "--json"]).then(result => resultText(result).trim()).catch(() => "");
+	state.inbox = { at: now, pending };
+	const text = await pending;
+	state.inbox = { at: Date.now() };
+	return text;
+}
+
+async function assignDelegate(ctx: DshContext, settings: DshSettings, delegate: Delegate, cwd?: string) {
+	if (!delegate.ref) return;
+	const run = runFor(ctx, settings, delegate.parent, cwd);
+	const teammate = delegate.teammate;
+	await run(["claim", delegate.ref, "--if-unowned", "--teammate", teammate]);
+	for (const args of [
+		["meta", "set", delegate.ref, "teammate", teammate],
+		["meta", "set", delegate.ref, "dsh.subagent_id", delegate.id],
+		["meta", "set", delegate.ref, "dsh.parent_agent_id", delegate.parent],
+		["meta", "set", delegate.ref, "dsh.status", "running"],
+		["meta", "set", delegate.ref, "todo.status", "in_progress"],
+	]) await run(args);
+}
+
+async function finishDelegate(ctx: DshContext, settings: DshSettings, delegate: Delegate, outcome: string, cwd?: string) {
+	if (!delegate.ref) return;
+	const run = runFor(ctx, settings, delegate.parent, cwd);
+	await run(["meta", "set", delegate.ref, "dsh.status", outcome]);
+	await run(["meta", "unset", delegate.ref, "dsh.subagent_id"]);
+	await run(["meta", "unset", delegate.ref, "dsh.parent_agent_id"]);
+}
+
 async function readPlan(ctx: DshContext, settings: DshSettings, id: string, cwd?: string) {
 	const state = stateFor(id);
 	const result = await runFor(ctx, settings, id, cwd)(["todo", "view", "--json"]);
-	const plan = parsePlan(result);
+	const plan = parsePlan(result, settings.defaultProject);
 	if (plan.length) state.plan = plan;
 	return { plan: state.plan, accepted: [...state.accepted] };
 }
 
-const refPattern = /(?:[A-Za-z0-9_][\w.-]*#[0-9a-hjkmnp-tv-z]{4,26}|KATA_REF)/i;
 const writeTools = new Set(["write", "edit", "apply_patch", "str_replace_editor"]);
 const shellTools = new Set(["bash", "shell", "pwsh", "powershell", "tool-bash", "tool-pwsh"]);
-function guardRef(settings: DshSettings, event: any) {
+function guardRef(settings: DshSettings, state: SessionState, event: any) {
 	if (!settings.refGuard) return undefined;
 	const name = toolName(event).toLowerCase();
 	const text = eventText(event);
-	if (writeTools.has(name) && refPattern.test(text)) return "Refused: do not add or rewrite Kata refs in files; use the Kata issue command instead.";
-	if (shellTools.has(name) && /\b(?:git\s+(?:commit|merge|tag|notes)|kata)\b/i.test(text) && refPattern.test(text)) return "Refused: do not add or rewrite Kata refs in files or git history; use the Kata issue command instead.";
+	const known = state.plan.flatMap(task => task.ref ? [task.ref, task.ref.split("#").at(-1)!] : []);
+	const project = settings.defaultProject?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const qualified = project ? new RegExp(`(?<![\\w./#-])${project}#[0-9a-hjkmnp-tv-z]{4,26}(?![\\w-])`, "i").test(text) : false;
+	const hasKnownRef = qualified || known.some(ref => wholeRef(ref, "i").test(text));
+	if (writeTools.has(name) && hasKnownRef) return "Refused: do not add or rewrite Kata refs in files; use the Kata issue command instead.";
+	if (shellTools.has(name) && /\b(?:git\s+(?:commit|merge|tag|notes)|kata)\b/i.test(text) && hasKnownRef) return "Refused: do not add or rewrite Kata refs in files or git history; use the Kata issue command instead.";
 	if (shellTools.has(name) && /(?:^|\s)(?:kata|\$KATA_EXECUTABLE)(?:\s|$)/i.test(text)) {
 		if (/--as(?:=|\s)/i.test(text)) return "Refused: do not use --as. Run the command with the session teammate identity.";
 		if (!settings.teammate && !settings.author && !/KATA_(?:TEAMMATE|AUTHOR)=/i.test(text) && !/--teammate(?:=|\s)/i.test(text)) return "Refused: run Kata with --teammate <session identity> so the work is attributed to this dsh session.";
@@ -145,7 +200,8 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 	})();
 	const preExecute = async (exec: any, next?: () => Promise<any>) => {
 		const id = sessionIdOf(exec);
-		const refusal = guardRef(settings, exec);
+		const state = stateFor(id);
+		const refusal = guardRef(settings, state, exec);
 		if (refusal) return { kind: "deny", allow: "deny", reason: refusal };
 		const name = toolName(exec);
 		if (name === "todo_write") {
@@ -153,7 +209,7 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 			if (!checked.allow) return { kind: "deny", allow: "deny", reason: checked.reason };
 			await persistState(ctx, id);
 		}
-		if (/^(?:subagent|delegate)$/i.test(name)) {
+		if (/^(?:subagent|subagent_fork|delegate)$/i.test(name)) {
 			const state = stateFor(id);
 			if (!state.plan.length) await readPlan(ctx, settings, id, exec?.cwd);
 			const match = delegateMatch(state, eventArguments(exec));
@@ -169,11 +225,11 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 	register(ctx, "tools/post-execute", async (exec: any, result: any, next?: () => Promise<any>) => {
 		const decision = next ? await next() : undefined;
 		if (!settings.liveInbox) return decision;
-		const inbox = await runFor(ctx, settings, sessionIdOf(exec), exec?.cwd)(["inbox", "read", "--json"]);
-		const text = (resultText(inbox)).trim();
+		const text = await readInbox(ctx, settings, sessionIdOf(exec), exec?.agent?.session?.cwd ?? exec?.cwd);
 		if (!text) return decision;
-		if (decision && typeof decision === "object") return { ...decision, additionalContexts: [...(decision.additionalContexts ?? []), { role: "system", content: text }] };
-		return { kind: "accept", additionalContexts: [{ role: "system", content: text }] };
+		const message = { role: "user", content: [{ type: "text", text }], source: { kind: "plugin", plugin: "kata-dsh" } };
+		if (decision && typeof decision === "object") return { ...decision, additionalContexts: [...(decision.additionalContexts ?? []), message] };
+		return { kind: "accept", additionalContexts: [message] };
 	});
 
 	register(ctx, "agent/created", async (event: any) => {
@@ -185,17 +241,17 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 			ctx.system?.add?.(text);
 			ctx.system?.section?.(text);
 		}
-		await runFor(ctx, settings, id, event?.agent?.cwd)(["agent-hook", "attention-native", "start", "dsh"]);
+		await runFor(ctx, settings, id, event?.agent?.session?.cwd ?? event?.agent?.cwd)(attentionArgs("start", settings, id));
 	});
 	register(ctx, "agent/pre-step", async (event: any, next?: () => Promise<any>) => {
 		const id = sessionIdOf(event);
 		const decision = next ? await next() : undefined;
 		if (!settings.liveInbox) return decision;
-		const inbox = await runFor(ctx, settings, id, event?.agent?.cwd)(["inbox", "read", "--json"]);
-		const text = resultText(inbox).trim();
-		if (text) event?.messages?.push?.({ role: "system", content: text });
-		if (text && decision && typeof decision === "object") return { ...decision, additionalContexts: [...(decision.additionalContexts ?? []), { role: "system", content: text }] };
-		return text ? { kind: "accept", additionalContexts: [{ role: "system", content: text }] } : decision;
+		const text = await readInbox(ctx, settings, id, event?.agent?.session?.cwd ?? event?.agent?.cwd);
+		if (!text) return decision;
+		const message = { role: "user", content: [{ type: "text", text }], source: { kind: "plugin", plugin: "kata-dsh" } };
+		if (decision && typeof decision === "object") return { ...decision, messages: [...(decision.messages ?? event?.messages ?? []), message] };
+		return { kind: "accept", messages: [...(event?.messages ?? []), message] };
 	});
 	register(ctx, "agent/turn-stopping", async (event: any) => {
 		const state = stateFor(sessionIdOf(event));
@@ -208,33 +264,31 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 	});
 	register(ctx, "agent/disposed", async (event: any) => {
 		const id = sessionIdOf(event);
-		await runFor(ctx, settings, id, event?.agent?.cwd)(["agent-hook", "attention-native", "end", "dsh"]);
+		await runFor(ctx, settings, id, event?.agent?.session?.cwd ?? event?.agent?.cwd)(attentionArgs("end", settings, id));
 		states.delete(id);
 		gates.delete(id);
 	});
 	register(ctx, "subagent/start", async (event: any) => {
 		const parent = String(event?.parentSessionId ?? "default");
 		const state = stateFor(parent);
-		const pending = event?.id ? state.pending.find(item => item.key === event.id) : state.pending.shift();
+		const pending = state.pending.shift();
 		if (!pending) return;
-		const id = String(event.id ?? event.runId ?? pending.content);
+		const id = String(event.id);
 		const teammate = "dsh-" + id.replace(/[^a-z0-9-]/gi, "-").slice(-24);
-		state.delegates.set(id, { ...pending, id, parent, teammate });
+		sessionTeammates.set(id, teammate);
+		state.delegates.set(id, { ...pending, id, runId: String(event.runId ?? id), parent, teammate });
 		await persistState(ctx, parent);
-		await runFor(ctx, settings, parent, event?.agent?.cwd)(["delegate", "start", id, "--", pending.content]);
-		const agent = event?.agent;
-		const assignment = "Your Kata issue is " + (pending.ref ?? pending.content) + ". Work only on that issue and report verification before finishing.";
-		if (typeof agent?.followup === "function") await agent.followup(assignment);
-		else if (typeof agent?.steer === "function") await agent.steer({ role: "user", content: assignment });
+		await assignDelegate(ctx, settings, state.delegates.get(id)!, event?.cwd ?? ctx.cwd);
 	});
 	register(ctx, "subagent/end", async (event: any) => {
 		const parent = String(event?.parentSessionId ?? "default");
 		const state = stateFor(parent);
-		const id = String(event?.id ?? event?.runId ?? "");
+		const id = String(event?.id ?? "");
 		const delegate = state.delegates.get(id);
 		if (!delegate) return;
-		await runFor(ctx, settings, parent)(["delegate", "end", id, "--outcome", String(event?.stopReason ?? "completed"), "--message", lastMessageText(event?.lastAssistantMessage)]);
+		await finishDelegate(ctx, settings, delegate, String(event?.stopReason ?? "completed"), event?.cwd ?? ctx.cwd);
 		state.delegates.delete(id);
+		sessionTeammates.delete(id);
 		await persistState(ctx, parent);
 	});
 	const registerCommand = ctx.commands?.register as any;
