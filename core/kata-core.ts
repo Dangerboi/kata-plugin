@@ -1162,7 +1162,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const args = [
 			"--parent", state.plan.parent!, "--project", projectOf(state.plan.parent!), "--owner", owner,
 			"--body", `Todo task in phase "${phase}".`,
-			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
+			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(ownTeammate() ? ["--meta", `${META.teammate}=${ownTeammate()}`] : []), ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
 			...(state.plan.label ? ["--label", state.plan.label] : []), "--", content,
 		];
 		const priority = state.planPriority === undefined ? "" : state.planPriority === null ? "none" : String(state.planPriority);

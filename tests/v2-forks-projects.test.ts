@@ -279,6 +279,20 @@ test("plan tasks carry lead ownership and phase dependency links", async () => {
   expect(verifyDroppedShown.links.some((link: any) => link.type === "blocks" && link.from.uid === build.uid && link.to.uid === verifyAfterDrop.uid)).toBe(false);
 });
 
+test("plan tasks keep a lead teammate marker", async () => {
+  const previous = process.env.KATA_TEAMMATE;
+  process.env.KATA_TEAMMATE = "lead-teammate";
+  try {
+    const app = host(); await app.event("session_start");
+    const parent = await app.init(["Teammate-owned task"]);
+    const child = (await show(parent)).children.find((c: any) => c.title === "Teammate-owned task");
+    expect(child.metadata.teammate).toBe("lead-teammate");
+    expect((await app.call({ op: "start", task: "Teammate-owned task" })).isError).toBeUndefined();
+  } finally {
+    if (previous === undefined) delete process.env.KATA_TEAMMATE; else process.env.KATA_TEAMMATE = previous;
+  }
+});
+
 // Just before the plugin's first create that `matches`, runs that create as an earlier version did: without `--priority`,
 // so the issue takes the default. A person then changes its priority, as people may.
 function earlierVersion(matches: (args: string[]) => boolean) {
