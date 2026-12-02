@@ -8,7 +8,7 @@ import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { assignmentText, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PROOF_MIN, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { assignmentText, CLAIM_EXPIRED, closedTaskStatus, digest, doneCloseArgs, evidenceValue, hasLabel, heldBySession, heldMessage, isAutomaticParent, itemTicket, LEAVE_OPEN, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, PROOF_MIN, proofProblem, retiredBy, reviewLabelArgs, SESSION_KEY, sessionParentKeys, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
@@ -1230,11 +1230,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (task.review) await markReview(job, task, false, cwd, decision.revision);
 				break;
 			}
-			case "abandoned":
+			case "abandoned": {
 				task.revision = decision.revision;
-				await closeTask(job, ["close", ref, "--wontfix", "--if-match", String(decision.revision), "--message", wontfix("Dropped", task, change)], task, to, change, cwd);
-				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, "wontfix"));
+				const retired = retiredBy(change.evidence);
+				// A plan item's text names its issue as a ref does.
+				const by = retired && (state.plan.tasks.find(t => t.content === retired.ref)?.ref ?? retired.ref);
+				await closeTask(job, ["close", ref, ...(retired ? [retired.flag, by!] : ["--wontfix"]), "--if-match", String(decision.revision), "--message", wontfix("Dropped", task, change)], task, to, change, cwd);
+				decision = await tidyAfterClose(job, ref, cwd, afterClose(decision, retired?.reason ?? "wontfix"));
 				break;
+			}
 		}
 		task.revision = decision.revision;
 		task.status = to;

@@ -23,7 +23,7 @@ const SCHEMA: Schema = {
 					content: { type: "string", description: "Exact task text; also the item's identity." },
 					status: { type: "string", enum: LIST_STATUSES },
 					message: { type: "string", description: `completed: what changed and how it was verified (${PROOF_MIN}+ characters).` },
-					evidence: { type: "array", items: { type: "string" }, description: `completed: ${RULES.evidence}. ${OPEN_PR_HOLD}` },
+					evidence: { type: "array", items: { type: "string" }, description: `completed: ${RULES.evidence}. ${OPEN_PR_HOLD} cancelled: superseded-by:<ref> or duplicate-of:<ref> closes as that, not wontfix` },
 					reason: { type: "string", description: "cancelled: why." },
 					blocker: { type: "string", description: "in_progress: what the item is waiting on." },
 				},
@@ -77,7 +77,7 @@ function coreOp(op: ListOp, init: { ref?: string } | undefined, takeover: boolea
 		case "append": return init ? ["init", { items: op.items, ...(init.ref ? { ref: init.ref } : {}) }] : ["append", { items: op.items }];
 		case "start": return ["start", { task: op.task, ...taken }];
 		case "done": return ["done", { task: op.task, message: op.message, evidence: op.evidence, ...taken }];
-		case "drop": return ["drop", { task: op.task, message: op.message, ...taken }];
+		case "drop": return ["drop", { task: op.task, message: op.message, evidence: op.evidence, ...taken }];
 		case "block": return ["block", { task: op.task, reason: op.reason, ...taken }];
 		case "unblock": return ["unblock", { task: op.task, ...taken }];
 	}

@@ -249,6 +249,35 @@ test("an automatic parent whose children are only recorded subagent runs and ret
   expect(s.settlement.owes()).toBe(false);
 });
 
+test("a superseded child leaves the parent's done close to its other children's evidence", async () => {
+  const parent = await create("Plan", { auto: true });
+  const other = await create("Replacement", { parent });
+  await closeDone(other);
+  const old = await create("Replaced task", { parent });
+  await kata(["close", old, "--superseded-by", other, "--message", "Replaced by the other task."]);
+  const s = build();
+  s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
+  await s.settlement.drain(NO_JOB);
+  expect((await show(parent)).issue.closed_reason).toBe("done");
+  const [close] = await closesOf(parent);
+  expect(close.payload.evidence.map((e: any) => e.type)).toEqual(["test"]);
+  expect(await labels(parent)).not.toContain("needs-review");
+});
+
+test("a parent of only audit-no-change children closes as an audit and keeps their reviewed paths", async () => {
+  const parent = await create("Plan", { auto: true });
+  for (const title of ["First audit", "Second audit"]) {
+    await kata(["close", await create(title, { parent }), "--audit-no-change", "--message", message, "--evidence", "no-change-audit:nothing to change", "--reviewed", "core/a.ts"]);
+  }
+  const s = build();
+  s.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
+  await s.settlement.drain(NO_JOB);
+  expect((await show(parent)).issue.closed_reason).toBe("audit-no-change");
+  const [close] = await closesOf(parent);
+  expect(close.payload.evidence.map((e: any) => e.type).sort()).toEqual(["no-change-audit", "reviewed-paths"]);
+  expect(await labels(parent)).not.toContain("needs-review");
+});
+
 test("missions beside plan tasks leave the parent's done close to the plan tasks' evidence", async () => {
   const parent = await create("Plan", { auto: true });
   await closeMission(await create("Subagent scout run", { parent, mission: true }));

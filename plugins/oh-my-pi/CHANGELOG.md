@@ -39,6 +39,9 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Delegates
 
 - A delegate's `kata` call keeps the plan's `--workspace` and `--project` only when it targets the plan. `kata init` and `kata doctor`, a call with `--daemon` or a `KATA_HOME`, `KATA_SERVER` or `KATA_DSN` assignment, and a call run in a folder whose `.kata.toml` names another project are left as written, so a delegate's `kata init` in a scratch repository no longer binds the lead's workspace ([#169](https://github.com/Dangerboi/kata-plugin/issues/169)). `--teammate` is still added to every call.
+#### Plans
+
+- An automatic parent whose children include one closed as duplicate or superseded, or as an audit that found nothing to change, now closes: duplicate and superseded children count as retired like wontfix ones, and the parent no longer carries their evidence kinds, which Kata rejects under `done`. A parent whose children are all audits closes as an audit, with their reviewed paths. Before, such a parent was left `needs-review` ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
 
 ## [4.1.1] - 2026-12-01
 

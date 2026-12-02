@@ -68,11 +68,15 @@ export interface Settlement {
 
 export const openChildren = (view: KataShow, ticket: string): string[] => (view.children ?? []).filter(c => c.status !== "closed").map(c => qualifiedRef(c, ticket));
 
-// The work an automatic parent's closed children show: those that prove a change (a wontfix close proves none) and the missions that record a delegate's run.
+// The work an automatic parent's closed children show: those that prove a change (a wontfix, duplicate or superseded close proves none) and the missions that record a delegate's run.
+const RETIRED_REASONS: ReadonlySet<string> = new Set(["wontfix", "duplicate", "superseded"]);
+// Kata takes these kinds only under their own close reason, never under the parent's `--done`.
+const OWN_REASON_EVIDENCE: ReadonlySet<string> = new Set(["duplicate-of", "superseded-by", "no-change-audit"]);
+
 function workOf(namespace: string, children: readonly KataIssue[]): { proven: KataIssue[]; missionCount: number } {
 	const proven: KataIssue[] = [];
 	let missionCount = 0;
-	for (const c of children) if (isMission(namespace, c)) missionCount++; else if (c.closed_reason !== "wontfix") proven.push(c);
+	for (const c of children) if (isMission(namespace, c)) missionCount++; else if (!RETIRED_REASONS.has(c.closed_reason ?? "")) proven.push(c);
 	return { proven, missionCount };
 }
 
@@ -91,7 +95,7 @@ export function autoParentCloses(namespace: string, view: KataShow, binding: Pic
 function proofArgs(items: any[]): string[] {
 	const values = new Set<string>();
 	for (const item of items) {
-		if (item.type === "attachment") continue; // Kata only accepts attachments linked on the closed issue itself, so a child's never carries over.
+		if (item.type === "attachment" || OWN_REASON_EVIDENCE.has(item.type)) continue; // Kata only accepts attachments linked on the closed issue itself, so a child's never carries over.
 		const value = item[EVIDENCE.find(spec => spec.kind === item.type)?.field ?? ""];
 		if (typeof value === "string" && value.trim()) values.add(evidenceValue(item.type, value));
 		else if (item.type === "reviewed-paths" && Array.isArray(item.paths) && item.paths.length) for (const file of item.paths) { if (typeof file !== "string" || !file.trim()) throw new Error("Malformed Kata evidence"); values.add(evidenceValue("reviewed-paths", file)); }
@@ -216,6 +220,9 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				if (!proven.length && missionCount) {
 					verdict = ["--done", "--evidence", MISSION_EVIDENCE];
 					basis = `The plan had no work of its own beyond ${runsPhrase}; any change a run made is the lead's to verify.`;
+				} else if (proven.length && proven.every(c => c.closed_reason === "audit-no-change")) {
+					verdict = ["--audit-no-change", "--evidence", evidenceValue("no-change-audit", "every child issue was closed as an audit that found nothing to change"), ...proofArgs(evidence)];
+					basis = "Every child was an audit that found nothing to change; their reviewed paths are carried over.";
 				} else {
 					const proof = proofArgs(evidence);
 					if (!proof.length) throw new Error("Kata child close evidence union is empty");

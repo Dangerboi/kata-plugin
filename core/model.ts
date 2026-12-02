@@ -7,7 +7,8 @@ export type Status = "pending" | "in_progress" | "completed" | "abandoned" | "bl
 export const OPEN: ReadonlySet<Status> = new Set(["pending", "in_progress", "blocked"]);
 export const WORKING: ReadonlySet<Status> = new Set(["in_progress", "blocked"]);
 const openTaskStatus = (value: unknown): Status => value === "in_progress" || value === "blocked" ? value : "pending";
-export const closedTaskStatus = (closedReason?: string): "completed" | "abandoned" => closedReason === "wontfix" ? "abandoned" : "completed";
+// A task closed as wontfix, duplicate or superseded was retired, not completed.
+export const closedTaskStatus = (closedReason?: string): "completed" | "abandoned" => closedReason === "wontfix" || closedReason === "duplicate" || closedReason === "superseded" ? "abandoned" : "completed";
 // `released`: started in Kata but marked by no session (its session released it).
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession).
 export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; revision?: number; proof?: { message?: string; evidence?: string[] } };
@@ -165,7 +166,7 @@ export const EVIDENCE: readonly EvidenceSpec[] = [
 	{ kind: "test", field: "command", flag: "--test", hint: "<cmd>" },
 	{ kind: "pr", field: "url", flag: "--pr", hint: "<url>", note: "a merged PR only" },
 	{ kind: "reviewed-paths", field: "paths", flag: "--reviewed", hint: "<path>" },
-	{ kind: "external", field: "account" },
+	{ kind: "external", field: "account", hint: "<where the work was done>" },
 	{ kind: "no-change-audit", field: "rationale" },
 	{ kind: "duplicate-of", field: "issue_ref" },
 	{ kind: "superseded-by", field: "issue_ref" },
@@ -175,9 +176,21 @@ export const evidenceValue = (kind: string, value: string) => `${kind}:${value}`
 // where the work was done, here a subagent run whose report is in the comments.
 export const MISSION_EVIDENCE = evidenceValue("external", "subagent-run");
 export const evidenceArgs = (values: Iterable<string>) => [...values].flatMap(value => ["--evidence", value]);
+// What a drop or rm may cite to close its task as something other than wontfix: the evidence kind, Kata's close flag and the reason it records.
+const RETIRING: Record<string, { flag: string; reason: string }> = {
+	"superseded-by": { flag: "--superseded-by", reason: "superseded" },
+	"duplicate-of": { flag: "--duplicate-of", reason: "duplicate" },
+};
+// The `superseded-by:<ref>` or `duplicate-of:<ref>` a drop or rm cites, as Kata's close flag, its ref and the reason it records; undefined when it cites neither.
+export function retiredBy(evidence?: readonly string[]): { flag: string; ref: string; reason: string } | undefined {
+	const found = (evidence ?? []).flatMap(e => { const at = e.indexOf(":"), spec = at > 0 ? RETIRING[e.slice(0, at).trim()] : undefined, ref = e.slice(at + 1).trim(); return spec && ref ? [{ ...spec, ref }] : []; });
+	if (found.length > 1) throw new Error("A drop or rm cites one of superseded-by:<ref> or duplicate-of:<ref>, not several; nothing changed.");
+	return found[0];
+}
 // What Kata's close as done takes: the revision it must still be at, the message, an optional idempotency key and comment, and the evidence.
+// A `no-change-audit:<rationale>` evidence makes it an audit that found nothing to change, which Kata takes under its own reason.
 export const doneCloseArgs = (ref: string, revision: number, message: string, evidence: readonly string[], extra: { key?: string; comment?: string } = {}) =>
-	["close", ref, "--done", "--if-match", String(revision), ...(extra.key ? ["--idempotency-key", extra.key] : []), "--message", message, ...(extra.comment ? ["--comment", extra.comment] : []), ...evidenceArgs(evidence)];
+	["close", ref, evidence.some(e => e.startsWith("no-change-audit:")) ? "--audit-no-change" : "--done", "--if-match", String(revision), ...(extra.key ? ["--idempotency-key", extra.key] : []), "--message", message, ...(extra.comment ? ["--comment", extra.comment] : []), ...evidenceArgs(evidence)];
 
 export const assignmentText = (ref: string, teammate: string) => `Your Kata issue is ${ref}; your teammate is ${teammate}.`;
 export function parseAssignment(text: string): { ref: string; teammate: string } | undefined {

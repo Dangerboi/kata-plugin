@@ -95,7 +95,7 @@ export const TODO_PARAMS = {
 	replace: "init: replace a plan that still has open tasks (they close as wontfix); without it init refuses",
 	takeover: "start/done/drop/rm/block/unblock: take over the named tasks from another session that started them and crashed or was killed (a session that ends normally releases its tasks); recorded on each issue",
 	message: `done: what changed and how it was verified (${PROOF_MIN}+ characters); drop/rm: reason; init without ref: title for the automatic parent`,
-	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
+	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK} drop/rm: superseded-by:<ref> or duplicate-of:<ref> closes as that, not wontfix`,
 };
 
 export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its exact text or Kata ref, never a generated ID; lost it: view.

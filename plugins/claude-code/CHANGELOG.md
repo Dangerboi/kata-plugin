@@ -51,6 +51,9 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A teammate that goes idle between turns keeps its issue ([#157](https://github.com/Dangerboi/kata-plugin/issues/157)).
   - Its turn end posts the turn's report but no longer raises the "exited without closing" comment, `needs-review` or `needs-human`, and the issue stays assigned to it until it is stopped, the session ends or the issue closes.
   - A delegate whose issue was handed back or settled and that then starts a turn or calls a tool is taken up again the way a resume does: its issue is re-assigned, its `todo` works again, and its next turn end is reported.
+#### Plans
+
+- An automatic parent whose children include one closed as duplicate or superseded, or as an audit that found nothing to change, now closes: duplicate and superseded children count as retired like wontfix ones, and the parent no longer carries their evidence kinds, which Kata rejects under `done`. A parent whose children are all audits closes as an audit, with their reviewed paths. Before, such a parent was left `needs-review` ([#153](https://github.com/Dangerboi/kata-plugin/issues/153)).
 
 ## [1.4.1] - 2026-12-01
 

@@ -380,6 +380,18 @@ test("an unclaimed pending task can retire, re-add and complete without being cl
   expect(final.owner).toBeFalsy();
   expect(final.metadata["todo.status"]).toBe("completed");
 });
+test("drop with superseded-by closes the task as superseded, and done with an audit rationale closes it as an audit", async () => {
+  const a = app(); const p = await init(a, ["First", "Second", "Third"]);
+  const [first, second, third] = [await child(p, "First"), await child(p, "Second"), await child(p, "Third")];
+  expect((await a.call({ op: "drop", task: "Second", message: "Replaced by the first task.", evidence: [`superseded-by:${first}`] })).isError).toBeUndefined();
+  const retired = await issueOf(second);
+  expect(retired.closed_reason).toBe("superseded");
+  expect((await a.call({ op: "drop", task: "Third", message: "Same work as the first task.", evidence: [`duplicate-of:First`] })).isError).toBeUndefined();
+  expect((await issueOf(third)).closed_reason).toBe("duplicate");
+  const audit = await a.call({ ...done, task: "First", evidence: ["no-change-audit:read the module, nothing needed to change"] });
+  expect(audit.isError).toBeUndefined();
+  expect((await issueOf(first)).closed_reason).toBe("audit-no-change");
+});
 test("matching qualified init resolves a short explicit binding in its pinned workspace", async () => {
   const origin = app(); const parent = await init(origin), short = parent.split("#")[1];
   const bound = app({ ref: short }); await init(bound);

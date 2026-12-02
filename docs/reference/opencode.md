@@ -33,7 +33,7 @@ An item's identity is its exact `content`. The plugin reloads the Kata plan on e
 | New content | Appended as a child issue of the parent. A new item may arrive `pending`, `in_progress`, `completed` or blocked, but not `cancelled`. |
 | `pending` to `in_progress` | The task starts (claimed by the session). |
 | `completed` | Done, with `message` (at least 40 characters, after collapsing whitespace) and a non-blank `evidence` entry (`pr:<url>` only for a merged PR; for an open PR keep the item `in_progress` with a `blocker` and run `kata meta set <ref> work.pr_url <url>`). Kata validates the close as in [closing rules](closing-rules.md). |
-| `cancelled` | Dropped, with a `reason`. The issue stays in Kata. |
+| `cancelled` | Dropped, with a `reason`. The issue stays in Kata. With `evidence` of `superseded-by:<ref>` or `duplicate-of:<ref>` it closes as superseded or duplicate instead of wontfix; `completed` with `no-change-audit:<rationale>` evidence closes as an audit that found nothing to change. |
 | `blocker` on an open item | The task is blocked with that reason, and the list shows it as `in_progress` with the `blocker` field. Removing `blocker` unblocks it. |
 
 Nothing starts on its own, and several items may be `in_progress` at once; the list says what is in progress. Closes apply first, then unblocks, blocks and starts. `message`/`evidence` and `reason` are required only on the transition into `completed` or `cancelled`.
