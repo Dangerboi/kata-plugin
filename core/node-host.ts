@@ -2,7 +2,8 @@ import { execFile, spawn, type SpawnOptions } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { InboxStream } from "./inbox";
 import { appendFileSync, realpathSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { ownedBy, teammateOf } from "./model";
@@ -21,6 +22,25 @@ export const nodePlatform: Platform = {
 	realpath: async file => realpathSync(file),
 	appendFile: appendFileSync,
 	readFile: file => readFile(file, "utf8"),
+	async readRegularFile(file, maxBytes) {
+		// Look before opening: opening a pipe frees a writer waiting on it and loses its data, and opening a serial device resets it.
+		const before = await stat(file);
+		if (!before.isFile()) return "";
+		const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
+		try {
+			const info = await handle.stat();
+			if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino) return "";
+			// To the end of the file, one byte past the cap showing a file too large (or one that grew since the stat).
+			const chunks: Buffer[] = [];
+			let length = 0;
+			while (length <= maxBytes) {
+				const chunk = Buffer.alloc(Math.min(65536, maxBytes + 1 - length)), { bytesRead } = await handle.read(chunk, 0, chunk.length, length);
+				if (!bytesRead) break;
+				chunks.push(chunk.subarray(0, bytesRead)); length += bytesRead;
+			}
+			return length > maxBytes ? "" : Buffer.concat(chunks).toString("utf8");
+		} finally { await handle.close(); }
+	},
 	home: homedir(),
 };
 
