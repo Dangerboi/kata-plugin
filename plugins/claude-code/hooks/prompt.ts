@@ -47,7 +47,7 @@ export const onCompact: Hook<"session.compact"> = async ($, e, next) => {
 };
 
 // The end-of-turn Stop of a settings hook: open tasks come back as a reminder that keeps the model working. Skipped by Claude
-// Code where a managed-settings guard loads; the turn's settle above still runs there.
+// Code where a managed-settings guard loads, as every classic hook is; the turn's settle above still runs there.
 export const onStop: Hook<"classic.Stop"> = async ($, e, next) => {
 	if (e.agent_id === undefined) {
 		try {

@@ -192,7 +192,7 @@ test("/kata is registered beside /todo and answers for the person only", async (
 	expect(status).toMatchObject({ isTextDisplayOnly: true });
 	expect(status.text).toMatch(/^workspace  /);
 	expect(status.text).toContain("contract   none — run kata agent setup claude");
-	expect(status.text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+ · claude 2\.1\.332\nMore: kata doctor$/);
+	expect(status.text).toMatch(/\nversions   plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+ · claude 2\.1\.334\nMore: kata doctor$/);
 	expect(await run("refresh")).toEqual({ text: "Usage: /kata [status|inbox]", isTextDisplayOnly: true });
 });
 

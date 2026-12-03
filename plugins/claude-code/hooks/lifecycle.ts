@@ -28,19 +28,26 @@ export const onStart: Hook<"session.start"> = async ($, e, next) => {
 	return next(e);
 };
 
-// /resume, /branch and /clear fire no `session.start`, but this settings event does (unless a managed-settings guard skips
-// it: then the next hook finds the new session id, `enter`). In Claude Code 2.1.334 only /clear's event already sees its new
-// id; /resume's and /branch's still see the old one, and the switch happens at the next hook that finds the new id. A /branch
-// passes the fork's own id (`session_id`), so only that id binds as a fork of its source; any other id drops such a hint. A fork
-// in a process that holds no session yet (`--fork-session`) is left to the hook that binds first: the value its transcript
-// kept names its source, and a bind here would be the fresh one that `session.start` then finds done.
-export const onSessionSwitch: Hook<"classic.SessionStart"> = async ($, e, next) => {
+// Every swap of this process's conversation (/resume, /clear, /branch, /btw, /rewind, a plan's) raises `session.load`, also
+// where a managed-settings guard skips the mod's classic hooks, and `next` resolves once the new session is bound: the switch
+// happens here, not at the next hook. A load under no id that keeps rows of the running conversation is a /branch: the session
+// it leaves is marked, so the new id binds as its fork. A plan's load, whose rows are its own text (no `handle`), starts fresh
+// like a /clear; a rewind keeps the session's id, so nothing switches. A `--fork-session` process raises no load: its first
+// hook finds its source in the value its transcript kept.
+export const onSessionLoad: Hook<"session.load"> = async ($, e, next) => {
+	const rt = runtime();
+	const branch = e.id === undefined && (e.messages ?? []).some(row => row.handle !== undefined || row.role !== "user");
+	// The engine's own id of the session the branch leaves: a switch the plugin has not bound yet must not seed the fork.
+	const leaving = rt && branch ? await $.session.id() : undefined;
+	if (rt && leaving) rt.branching = leaving;
 	try {
-		if (e.source !== "fork" || runtime()?.latest) await enter($, e.source === "fork" ? { fork: e.session_id } : undefined);
-	} catch (error) {
-		runtime()?.debug(error);
+		const result = await next(e);
+		if (result.id !== undefined) await enter($).catch(error => runtime()?.debug(error));
+		return result;
+	} finally {
+		// Bound by now, or the swap did not happen: the mark must not make a later switch a fork.
+		if (rt && rt.branching === leaving) rt.branching = undefined;
 	}
-	return next(e);
 };
 
 // The whole chain of session.end hooks has 1.5 s. The core's shutdown gets at most SHUTDOWN_MS of what the chain has left,

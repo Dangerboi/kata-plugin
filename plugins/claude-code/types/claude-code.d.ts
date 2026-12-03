@@ -64,8 +64,10 @@ declare module "claude-code" {
 	// One entry per event the plugin hooks, or a test answers: [what `e` is, what the hook answers].
 	export interface EventTable {
 		"session.start": [{ cwd: string; surface: string; isInteractive: boolean }, { cwd: string }];
-		"classic.SessionStart": [{ source: "startup" | "resume" | "clear" | "fork" | "compact"; session_id: string }, Record<string, unknown>];
 		"session.end": [{ reason: "clear" | "resume" | "logout" | "prompt_input_exit" | "other" }, Record<string, unknown>];
+		// `{ id }` resumes, `{ messages: [] }` clears, `{ messages }` branches, both rewind. A row the running conversation keeps
+		// shows its `role` and `handle`; a plan's own text rows carry no handle. `next` resolves `{ id }` once the new one is bound.
+		"session.load": [{ id?: string; messages?: readonly { role: "user" | "assistant"; handle?: string }[] }, { id: string; skip?: undefined } | { skip: string; id?: undefined }];
 		"session.compact": [Record<string, unknown>, Record<string, unknown>];
 		"session.id": [Record<string, never>, { value: string }];
 		"session.cwd": [Record<string, never>, { value: string }];
@@ -172,7 +174,7 @@ declare module "claude-code" {
 		state: {
 			get<P extends keyof PluginState, K extends keyof PluginState[P]>(address: StateAddress<P, K>): Promise<{ value: StateValue<P, K>; version: number }>;
 			// `ifVersion`: write only while the value stands at that version; `isSet` is false when another write beat it.
-			// `lasts: "transcript"` (2.1.333 and later; 2.1.332 refuses it): a resume or a fork brings the value back, a rewind puts back
+			// `lasts: "transcript"`: a resume or a fork brings the value back, a rewind puts back
 			// what stood, compaction carries it and `/clear` starts without it. The last write decides: one without `lasts` stops it.
 			set<P extends keyof PluginState, K extends keyof PluginState[P]>(
 				address: StateAddress<P, K>,
