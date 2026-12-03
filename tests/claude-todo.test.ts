@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { forkable } from "../plugins/claude-code/hooks/origin";
+import { supportsLasts } from "../plugins/claude-code/hooks/lasts";
 import { runtime } from "../plugins/claude-code/hooks/lead";
 import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE } from "./kata-fixture";
 import { quote } from "../core/shell-lex";
@@ -553,7 +553,7 @@ const viewOf = async (h: ClaudeHost) => (await h.todo({ op: "view" })).result as
 
 test.each([["2.1.333", true], ["2.1.334", true], ["2.1.334-dev", true], ["2.2.0", true], ["3.0.0", true], ["2.1.332", false], ["2.0.999", false], ["abc", false], ["", false]])(
 	"Claude Code %p shares a fork's plan: %p",
-	(version, shares) => expect(forkable(version)).toBe(shares)
+	(version, shares) => expect(supportsLasts(version)).toBe(shares)
 );
 
 test("a --fork-session process binds as a fork of the session its transcript names: same plan and parent, no new automatic parent", async () => {
@@ -789,7 +789,7 @@ test("a /clear in the process starts fresh and every session writes its own id o
 	h.writes.length = 0;
 	expect(await viewOf(h)).not.toContain("Before the clear");
 	expect(originWrites(h)).toEqual([{ key: "origin", value: h.state.session, lasts: "transcript" }]);
-	expect(h.writes.every(w => w.key === "origin" || w.lasts === undefined)).toBe(true);
+	expect(h.writes.every(w => w.key === "origin" || w.key === "sent" || w.lasts === undefined)).toBe(true);
 });
 
 test.each([
@@ -1759,4 +1759,23 @@ test("a [create] section Kata rejects fails the first list with Kata's message a
 			expect(result.result).not.toContain("Session-local plan");
 		} finally { writeFileSync(config, ""); }
 	}
+});
+
+test("the sent-plan record lasts with the transcript from 2.1.333, so a rewind restores the record of that point; below the gate it is the process's", async () => {
+	const sentWrites = (h: ClaudeHost) => h.writes.filter(w => w.key === "sent");
+	const modern = host({ version: FORKS });
+	await modern.start();
+	await modern.todo({ op: "init", items: ["Rewind the plan"] });
+	await modern.prompt();
+	await modern.fire("session.compact", { trigger: "auto", messages: [] });
+	expect(sentWrites(modern).length).toBeGreaterThan(1);
+	expect(sentWrites(modern).every(w => w.lasts === "transcript")).toBe(true);
+	expect(modern.kept().has("sent")).toBe(true);
+	const old = host({ version: "2.1.332" });
+	await old.start();
+	await old.todo({ op: "init", items: ["Plain plan"] });
+	await old.prompt();
+	await old.fire("session.compact", { trigger: "auto", messages: [] });
+	expect(sentWrites(old).length).toBeGreaterThan(1);
+	expect(sentWrites(old).every(w => w.lasts === undefined)).toBe(true);
 });

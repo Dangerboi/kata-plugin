@@ -328,6 +328,26 @@ test("a child that worked but left its plan task open hands it back for review",
   expect(closed.labels.some((l: any) => l.label === "needs-review")).toBe(false);
 });
 
+test("a child's hand-back notice goes to the lead's session inbox, which its marker carries, and the lead's plan marks the task", async () => {
+  process.env.KATA_INBOX_USER = "pi-builder/lead";
+  try {
+    const parent = await host(); await parent.event("session_start", { reason: "startup" });
+    const ref = await parent.init(["Implement inbox handback", "Write inbox handback tests"]);
+    expect(JSON.parse(process.env.KATA_PI_PARENT!).inbox).toBe("pi-builder/lead");
+    const child = await childOf();
+    delete process.env.KATA_INBOX_USER;
+    await child.event("before_agent_start", { prompt: "Write inbox handback tests", systemPromptOptions: { sections: {} } });
+    await child.event("tool_call", { toolName: "bash", input: { command: "ls" } });
+    await child.event("session_shutdown");
+    leaveChild();
+    const task = (await show(ref)).children.find((c: any) => c.title === "Write inbox handback tests");
+    expect((await kata(["inbox", "--for", "pi-builder/lead", "--json"])).requests.some((r: any) => r.ref.endsWith(task.short_id))).toBe(true);
+    expect((await kata(["inbox", "--for", "pi-builder", "--json"])).requests.some((r: any) => r.ref.endsWith(task.short_id))).toBe(false);
+    const view = await parent.call({ op: "view" });
+    expect(JSON.stringify(view)).toMatch(/Write inbox handback tests.*handed back by [^:]+: review its report/);
+  } finally { delete process.env.KATA_INBOX_USER; }
+});
+
 test("a child that closed its plan task leaves it closed and returned to the lead, with no child marker", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   const ref = await parent.init(["Implement closed fixture", "Write closed fixture tests"]);
@@ -531,7 +551,7 @@ test("Pi child creates a new automatic parent when the lead's was deleted before
   leaveChild();
 });
 
-test("a resumed child whose first run closed its plan task reports its next run on that task", async () => {
+test("a resumed child whose first run closed its plan task posts nothing more on that task", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Implement resumed fixture", "Write resumed fixture tests"]);
   const marker = process.env.KATA_PI_PARENT!;
@@ -549,7 +569,7 @@ test("a resumed child whose first run closed its plan task reports its next run 
   await resumed.event("before_agent_start", event);
   expect(event.systemPromptOptions.sections.kata_binding).toContain(record.ref);
   await endWithReport(resumed, "Empty input is covered now.");
-  expect(await reportsOn(record.ref)).toEqual([[record.teammate, `Report from subagent ${record.name} (after a follow-up):\n\nEmpty input is covered now.`]]);
+  expect(await reportsOn(record.ref)).toEqual([]);
   expect((await show(record.ref)).issue.status).toBe("closed");
 });
 

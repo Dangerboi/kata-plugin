@@ -5,6 +5,8 @@ import { archiveId, slug, type Binding, type KataIssue } from "./model";
 import type { CoreEnvName, Platform } from "./platform";
 
 export type ChildParent = { sessionId: string; ref?: string; workspace: string; label?: string; teammate: string;
+	// The lead's session inbox (`<actor>/<name>`) when it has one: where a hand-back's notice goes.
+	inbox?: string;
 	// The teammate of the child that re-exported the lead's marker.
 	via?: string };
 
@@ -72,7 +74,7 @@ export function createPiChild(deps: PiChildDeps) {
 		const known = deps.delegateStore.of(ctx);
 		if (known) {
 			// The child runs again as the delegate its session saved: on what that record holds, or anew when it holds nothing.
-			await start(ctx, known.teammate, { cwd: known.binding?.workspace ?? parent.workspace, ref: known.ref ?? parent.ref }, { type: "started", id: known.id, sessionId: known.sessionId, leadSessionId: known.leadSessionId, leadTeammate: known.leadTeammate, teammate: known.teammate, text: prompt,
+			await start(ctx, known.teammate, { cwd: known.binding?.workspace ?? parent.workspace, ref: known.ref ?? parent.ref }, { type: "started", id: known.id, sessionId: known.sessionId, leadSessionId: known.leadSessionId, leadTeammate: known.leadTeammate, leadInbox: known.leadInbox, teammate: known.teammate, text: prompt,
 				name: known.name, parent: known.parent, workspace: known.workspace, parentLabel: known.parentLabel, refused: known.refused });
 			return;
 		}
@@ -96,7 +98,7 @@ export function createPiChild(deps: PiChildDeps) {
 		catch (error) { deps.debug(error); if (error instanceof Refusal) refused = { targets: error.targets }; else if (!isUnusable(error)) untracked = true; }
 		const name = childName(deps.sessionName(), reserved, id);
 		const teammate = kept ?? teammateFor(name, salt);
-		await start(ctx, teammate, { cwd: binding.workspace, ref: binding.parent }, { type: "started", id, sessionId: id, archiveId: archiveId(deps.namespace, id), leadSessionId: parent.sessionId, leadTeammate: parent.teammate, teammate, text: prompt,
+		await start(ctx, teammate, { cwd: binding.workspace, ref: binding.parent }, { type: "started", id, sessionId: id, archiveId: archiveId(deps.namespace, id), leadSessionId: parent.sessionId, leadTeammate: parent.teammate, leadInbox: parent.inbox, teammate, text: prompt,
 			name, parent: binding.parent, workspace: binding.workspace, parentLabel: binding.label, call: id, untracked, refused });
 	}
 

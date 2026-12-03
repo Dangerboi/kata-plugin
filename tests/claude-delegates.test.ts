@@ -3,8 +3,13 @@ import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, pausedClock, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE } from "./kata-fixture";
 import { backgroundOf } from "../plugins/claude-code/hooks/host";
+import { runtime } from "../plugins/claude-code/hooks/lead";
 import { quote } from "../core/shell-lex";
 import { kataMcp } from "./mcp-fixture";
+import { slotAddress } from "../core/inbox";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 // Subagents and Workflow agents on the Claude mod, against a real Kata: a hand-made `$` stands in for the engine.
 const fixture = claudeKata("claude-delegates");
@@ -782,7 +787,7 @@ test("a delegate that takes its issue back after a hand back clears the review l
 	expect(Object.keys(back.issue.metadata).filter(key => key.startsWith("notify"))).toEqual([]);
 });
 
-test("an ended teammate whose issue is closed is not taken back, and its later idle report is posted on the closed issue as a follow-up", async () => {
+test("an ended teammate whose issue is closed is not taken back, and its later turn ends post nothing on the closed issue", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", isTeammate: true }, "agent-closed");
 	const { ref, close, teammate } = assignmentOf(tagged(spawned.prompt));
@@ -795,7 +800,7 @@ test("an ended teammate whose issue is closed is not taken back, and its later i
 	await h.agentTurn("agent-closed", "Later words after the close.");
 	expect((await show(ref)).issue).toMatchObject({ status: "closed" });
 	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
-	expect((await commentsOf(ref)).join("\n")).toContain("Report from subagent Parser (after a follow-up):\n\nLater words after the close.");
+	expect((await commentsOf(ref)).join("\n")).not.toContain("Later words after the close.");
 });
 
 test("an idle settle that Kata refused is finished by the session end, which hands the teammate's issue back", async () => {
@@ -1078,4 +1083,556 @@ test("a subagent the lead does not track gets the teammate derived for it on its
 	const h = await started();
 	const out = await h.agentCall("agent-stranger", "mcp__kata__kata_create", { title: "Untracked find", idempotency_key: `mcp-untracked-${Date.now()}` });
 	expect(out.teammate).toMatch(/^[a-z0-9._-]+$/);
+});
+
+test("a delegate's todo done on its own assigned issue names the command that closes it, by ref or by title", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-own-done");
+	const { ref, close, teammate } = assignmentOf(tagged(spawned.prompt));
+	for (const task of [ref, "Implement parser module"]) {
+		const refused = await h.todo({ op: "done", task, message: MESSAGE, evidence: EVIDENCE }, "agent-own-done");
+		expect(refused.isError).toBe(true);
+		expect(refused.result).toContain(`is your assigned issue ${ref}`);
+		expect(refused.result).toContain(`--teammate '${teammate}' close '${ref}' --done`);
+		expect(refused.result).not.toContain("Tasks: none");
+	}
+	const other = await h.todo({ op: "done", task: "No such task", message: MESSAGE, evidence: EVIDENCE }, "agent-own-done");
+	expect(other.result).toContain('No task "No such task"');
+	expect((await show(ref)).issue.status).toBe("open");
+});
+
+test("a delegate's done, drop or block of its own issue is refused before a sub-task whose title contains it is matched; other ops are left as they were", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-own-fuzzy");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	const added = await h.todo({ op: "init", ref, items: ["Implement parser module tests", "Implement parser module docs"] }, "agent-own-fuzzy");
+	expect(added.isError, added.result).toBeUndefined();
+	for (const op of ["done", "drop", "block"]) {
+		const refused = await h.todo({ op, task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE, reason: "stuck" }, "agent-own-fuzzy");
+		expect(refused.isError, op).toBe(true);
+		expect(refused.result, op).toContain(`is your assigned issue ${ref}`);
+	}
+	const children = ((await show(ref)).children as any[]).map(child => child.status);
+	expect(children).toEqual(["open", "open"]);
+	const start = await h.todo({ op: "start", task: "Implement parser module tests" }, "agent-own-fuzzy");
+	expect(start.isError, start.result).toBeUndefined();
+	const sub = await h.todo({ op: "start", task: "Implement parser module" }, "agent-own-fuzzy");
+	expect(sub.result).not.toContain("is your assigned issue");
+});
+
+test("a teammate's report is not posted after its own comment of the turn or after its issue closed, and the next turn that left none is", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", isTeammate: true }, "agent-quiet");
+	const { ref, close } = assignmentOf(tagged(spawned.prompt));
+	const base = close!.replace(/ close .*$/, "");
+	const reports = async () => (await commentsOf(ref)).filter(body => body.startsWith("Report from subagent"));
+	await h.agentCall("agent-quiet", "Read");
+	await h.agentTurn("agent-quiet", "First idle words.");
+	expect(await reports()).toHaveLength(1);
+	const own = await sh(`${base} comment ${quote(ref)} --body ${quote("My own note of the turn.")}`);
+	expect(own.code, own.stderr).toBe(0);
+	await h.turnStart("agent-quiet");
+	await h.agentTurn("agent-quiet", "Same words as my note.");
+	expect(await reports()).toHaveLength(1);
+	await h.turnStart("agent-quiet");
+	await h.agentTurn("agent-quiet", "A turn with no note of its own.");
+	expect(await reports()).toHaveLength(2);
+	const closed = await sh(`${close} --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`);
+	expect(closed.code, closed.stderr).toBe(0);
+	await h.turnStart("agent-quiet");
+	await h.agentTurn("agent-quiet", "Chatter after the close.");
+	expect(await reports()).toHaveLength(2);
+	expect((await commentsOf(ref)).join("\n")).not.toContain("Chatter after the close.");
+});
+
+test("the plan marks a task a delegate handed back, and the hand-back notice goes to the lead's session inbox", async () => {
+	const h = await started({ env: { KATA_INBOX_USER: "claude-builder/lead" } });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-back");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-back", "Read");
+	await h.agentTurn("agent-back", "Stopped without closing.");
+	const view = (await h.todo({ op: "view" })).result as string;
+	expect(view).toMatch(/\[ \] Implement parser module \(.*\) — handed back by Parser: review its report/);
+	expect(view).not.toMatch(/Document the parser output \(.*\) — handed back/);
+	expect(((await h.stop()).block ?? "")).toMatch(/Implement parser module \(.*\) — pending — handed back by Parser/);
+	const slots = Object.keys((await show(ref)).issue.metadata).flatMap(key => slotAddress(key) ?? []);
+	expect(slots).toEqual(["claude-builder/lead"]);
+});
+
+test("an Agent call with isolation remote gets no plan task: its agent is untracked and its item stays the lead's", async () => {
+	const h = await started();
+	const call = `toolu_${crypto.randomUUID()}`;
+	const spawned = await h.fire(
+		"tool.call",
+		{ tool: "Agent", tool_use_id: call, isolation: "remote", prompt: "Implement parser module" },
+		() => h.spawn({ tool_use_id: call, prompt: "Implement parser module", description: "Remote parser" }, "agent-remote")
+	);
+	expect(tagged(spawned.prompt)).toContain("you have no Kata issue");
+	const issue = await issueOf(h, "Implement parser module");
+	expect(issue.metadata["claude.subagent_id"]).toBeUndefined();
+	expect(issue.metadata.teammate).toBeUndefined();
+	expect((await h.todo({ op: "view" })).result).not.toMatch(/Implement parser module \(.*\) — delegated/);
+	expect([...runtime()!.bound!.records.values()].every(record => record.exited)).toBe(true);
+	const local = await h.spawn({ prompt: "Implement parser module", description: "Local parser" }, "agent-local");
+	expect(tagged(local.prompt)).toContain("You are subagent Local parser.");
+});
+
+test("a delegate that runs in another folder has its kata commands read there, not in the lead's folder", async () => {
+	const other = mkdtempSync(path.join(tmpdir(), "claude-delegate-other-"));
+	writeFileSync(path.join(other, ".kata.toml"), 'version = 1\n[project]\nname = "elsewhere"\n');
+	try {
+		const h = await started();
+		await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-home");
+		const home = await h.agentCall("agent-home", "Bash", { command: "kata list --agent" });
+		expect(home.command).toContain("--project");
+		await h.spawn({ prompt: "Document the parser output", description: "Docs", cwd: other }, "agent-docs");
+		const away = await h.agentCall("agent-docs", "Bash", { command: "kata list --agent" });
+		expect(away.command).not.toContain("--project");
+	} finally { rmSync(other, { recursive: true, force: true }); }
+});
+
+test("a worktree agent's own folder, as the engine lists it, is where its kata commands are read", async () => {
+	const other = mkdtempSync(path.join(tmpdir(), "claude-delegate-tree-"));
+	writeFileSync(path.join(other, ".kata.toml"), 'version = 1\n[project]\nname = "elsewhere"\n');
+	try {
+		const h = await started();
+		h.agents.push({ id: "agent-tree", status: "running", cwd: other });
+		await h.spawn({ prompt: "Implement parser module", description: "Tree" }, "agent-tree");
+		const away = await h.agentCall("agent-tree", "Bash", { command: "kata list --agent" });
+		expect(away.command).not.toContain("--project");
+	} finally { rmSync(other, { recursive: true, force: true }); }
+});
+
+test("a subagent whose turn ends while the engine holds it for background work is idle: its report is posted and it keeps its issue", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-waits");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-waits", "Read");
+	// The engine shows `running` when it raises turn.complete and `waiting` once the task is finalized: the decision reads it after the window.
+	await h.agentTurn("agent-waits", "Build started, waiting on it.", { hold: true });
+	h.agents[0]!.status = "waiting";
+	await h.settled();
+	let issue = (await show(ref)).issue;
+	expect(issue.metadata.teammate).toBe(teammate);
+	expect(issue.metadata["todo.status"]).toBe("in_progress");
+	expect(issue.metadata["claude.subagent_id"]).toBeDefined();
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+	const idle = (await commentsOf(ref)).join("\n");
+	expect(idle).toContain("Build started, waiting on it.");
+	expect(idle).not.toContain("without closing");
+	expect((await h.todo({ op: "view" })).result).toMatch(/Implement parser module \(.*\) — delegated/);
+	h.agents[0]!.status = "completed";
+	await h.turnStart("agent-waits");
+	await h.agentTurn("agent-waits", "Build passed, stopping.");
+	issue = (await show(ref)).issue;
+	expect(issue.metadata.teammate).not.toBe(teammate);
+	expect(await labelsOf(ref)).toContain("needs-review");
+	expect((await commentsOf(ref)).join("\n")).toContain("Build passed, stopping.");
+});
+
+const reportsOn = async (ref: string) => (await commentsOf(ref)).filter(body => body.startsWith("Report from subagent"));
+
+test("a subagent the engine lists as idle, not waiting, exits: an ended agent that can be resumed holds no issue", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-resumable");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-resumable", "Read");
+	await h.agentTurn("agent-resumable", "Done, nothing closed.", { hold: true });
+	h.agents[0]!.status = "idle";
+	await h.settled();
+	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+	expect(await labelsOf(ref)).toContain("needs-review");
+});
+
+test("a subagent whose next turn starts inside the settle window never ended: nothing is posted or handed back", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-quick-wake");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-quick-wake", "Read");
+	await h.agentTurn("agent-quick-wake", "Started the build.", { hold: true });
+	await h.turnStart("agent-quick-wake");
+	await h.settled();
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+	expect(await reportsOn(ref)).toHaveLength(0);
+});
+
+test("a subagent held on background work posts no second report after its own comment, and none once it closed its issue", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg");
+	const { ref, close } = assignmentOf(tagged(spawned.prompt));
+	const base = close!.replace(/ close .*$/, "");
+	const wait = async (words: string) => {
+		await h.turnStart("agent-bg");
+		h.agents[0]!.status = "running";
+		await h.agentTurn("agent-bg", words, { hold: true });
+		h.agents[0]!.status = "waiting";
+		await h.settled();
+	};
+	await h.agentCall("agent-bg", "Read");
+	await wait("First: build started.");
+	expect(await reportsOn(ref)).toHaveLength(1);
+	await wait("Second: still building.");
+	expect(await reportsOn(ref)).toHaveLength(2);
+	const own = await sh(`${base} comment ${quote(ref)} --body ${quote("My own note of the turn.")}`);
+	expect(own.code, own.stderr).toBe(0);
+	await h.turnStart("agent-bg");
+	h.agents[0]!.status = "completed";
+	await h.agentTurn("agent-bg", "Build passed, I wrote my note.");
+	expect(await reportsOn(ref)).toHaveLength(2);
+	expect((await commentsOf(ref)).join("\n")).not.toContain("Build passed, I wrote my note.");
+
+	const next = await h.spawn({ prompt: "Document the parser output", description: "Docs" }, "agent-bg-closed");
+	const second = assignmentOf(tagged(next.prompt));
+	await h.agentCall("agent-bg-closed", "Read");
+	h.agents[1]!.status = "running";
+	await h.agentTurn("agent-bg-closed", "Docs under way.", { hold: true });
+	h.agents[1]!.status = "waiting";
+	await h.settled();
+	const closed = await sh(`${second.close} --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`);
+	expect(closed.code, closed.stderr).toBe(0);
+	await h.turnStart("agent-bg-closed");
+	h.agents[1]!.status = "completed";
+	await h.agentTurn("agent-bg-closed", "Chatter after the close.");
+	expect(await reportsOn(second.ref)).toHaveLength(1);
+	expect((await commentsOf(second.ref)).join("\n")).not.toContain("Chatter after the close.");
+});
+
+test("a teammate's first turn that closes its issue posts no report on it", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", isTeammate: true }, "agent-first-close");
+	const { ref, close } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-first-close", "Read");
+	const closed = await sh(`${close} --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`);
+	expect(closed.code, closed.stderr).toBe(0);
+	await h.agentTurn("agent-first-close", "Closed it, here is what I did.");
+	expect(await reportsOn(ref)).toHaveLength(0);
+});
+
+test("a follow-up turn of a teammate whose earlier report is unknown posts its report although an older comment of its own exists", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", isTeammate: true }, "agent-unknown-finding");
+	const { ref, close } = assignmentOf(tagged(spawned.prompt));
+	const base = close!.replace(/ close .*$/, "");
+	await h.agentCall("agent-unknown-finding", "Read");
+	const own = await sh(`${base} comment ${quote(ref)} --body ${quote("An early note.")}`);
+	expect(own.code, own.stderr).toBe(0);
+	await h.agentTurn("agent-unknown-finding", "Idle after the note.");
+	for (const record of runtime()!.bound!.records.values()) record.finding = undefined;
+	await h.turnStart("agent-unknown-finding");
+	await h.agentTurn("agent-unknown-finding", "A later turn with no note of its own.");
+	expect((await reportsOn(ref)).join("\n")).toContain("A later turn with no note of its own.");
+});
+
+test("an exit that arrives while an idle settle is posting is queued behind it and settles with its own report", async () => {
+	let gateRef = "";
+	const gate = holdNext(argv => argv.includes("show") && argv.includes(gateRef));
+	const h = host({ before: gate.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-queue");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-queue", "Read");
+	await h.agentTurn("agent-queue", "First turn: build started.", { hold: true });
+	h.agents[0]!.status = "waiting";
+	gateRef = ref;
+	gate.arm();
+	const idling = h.settled();
+	await gate.entered;
+	const woke = h.turnStart("agent-queue");
+	await h.agentTurn("agent-queue", "Second turn: build passed.", { hold: true });
+	h.agents[0]!.status = "completed";
+	const ending = h.settled();
+	await eventually(async () => [...runtime()!.bound!.records.values()][0]?.queuedExit?.outcome, "completed");
+	gate.release();
+	await Promise.all([idling, ending, woke]);
+	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+	expect(await labelsOf(ref)).toContain("needs-review");
+	// The idle settle read the newest report when it posted (a report is the latest turn's answer), and the queued exit settled without posting it again.
+	const reports = await reportsOn(ref);
+	expect(reports).toHaveLength(1);
+	expect(reports[0]).toContain("Second turn: build passed.");
+}, 30_000);
+
+test("a non-Workflow agent the engine's list does not show (an agent type that is remote itself) is untracked: its task is rolled back and it does not keep the session busy", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Remote parser" }, "agent-wf-remote", e => ({ model: "haiku", agentId: "agent-wf-remote", prompt: e.prompt }));
+	expect(spawned.prompt).toContain("Implement parser module");
+	await eventually(async () => (await issueOf(h, "Implement parser module")).metadata["claude.subagent_id"], undefined);
+	expect((await h.todo({ op: "view" })).result).not.toMatch(/Implement parser module \(.*\) — delegated/);
+	expect(h.agents.some(row => row.id === "agent-wf-remote")).toBe(false);
+	expect([...runtime()!.bound!.records.values()].every(record => record.exited)).toBe(true);
+});
+
+test("a stale hand-back mark is not shown once the lead started the task or a new delegate holds it, and it names who handed back", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "First parser" }, "agent-stale");
+	assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-stale", "Read");
+	await h.agentTurn("agent-stale", "Stopped without closing.");
+	expect((await h.todo({ op: "view" })).result).toMatch(/Implement parser module \(.*\) — handed back by First parser: review its report/);
+	const again = await h.spawn({ prompt: "Implement parser module", description: "Second parser" }, "agent-stale-2");
+	assignmentOf(tagged(again.prompt));
+	const delegated = (await h.todo({ op: "view" })).result as string;
+	expect(delegated).toMatch(/Implement parser module \(.*\) — delegated/);
+	expect(delegated).not.toContain("handed back");
+	await h.agentCall("agent-stale-2", "Read");
+	await h.agentTurn("agent-stale-2", "Stopped too.", { });
+	expect((await h.todo({ op: "view" })).result).toMatch(/handed back by Second parser/);
+	await h.todo({ op: "start", task: "Implement parser module" });
+	expect((await h.todo({ op: "view" })).result).not.toContain("handed back");
+});
+
+test("a delegate's folder given as ~/dir is read from the home folder", async () => {
+	const dir = `claude-tilde-${crypto.randomUUID()}`;
+	const other = path.join(fixture.home, dir);
+	mkdirSync(other, { recursive: true });
+	writeFileSync(path.join(other, ".kata.toml"), 'version = 1\n[project]\nname = "elsewhere"\n');
+	try {
+		const h = await started();
+		await h.spawn({ prompt: "Document the parser output", description: "Docs", cwd: `~/${dir}` }, "agent-tilde");
+		const away = await h.agentCall("agent-tilde", "Bash", { command: "kata list --agent" });
+		expect(away.command).not.toContain("--project");
+	} finally { rmSync(other, { recursive: true, force: true }); }
+});
+
+test("a Workflow agent the engine's list never shows stays tracked", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ tool_use_id: "toolu_wf_tracked", workflow: { runId: "wf_9", agentIndex: 1 }, prompt: "Implement parser module", description: "" }, "wf-tracked");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	expect(h.agents).toHaveLength(0);
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	await h.agentCall("wf-tracked", "Read");
+	expect((await show(ref)).issue.metadata["claude.subagent_id"]).toBeDefined();
+});
+
+test("a turn that starts while the settle's list read is pending means the turn end was no exit", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-read-race");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-read-race", "Read");
+	await h.agentTurn("agent-read-race", "Started the build.", { hold: true });
+	const release = h.holdList();
+	const deciding = h.settled();
+	await h.turnStart("agent-read-race");
+	release();
+	await deciding;
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+});
+
+test("a resume spawn while the settle's list read is pending also cancels it", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-resume-race");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-resume-race", "Read");
+	await h.agentTurn("agent-resume-race", "Started the build.", { hold: true });
+	const release = h.holdList();
+	const deciding = h.settled();
+	const resumed = h.spawn({ prompt: "Go on", description: "Parser", resume: { agentId: "agent-resume-race" } }, "agent-resume-race");
+	release();
+	await Promise.all([deciding, resumed]);
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+});
+
+test("a subagent turn end decided by the clock's timer, with nobody calling for it, is settled when the window ends", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-timer");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-timer", "Read");
+	await h.agentTurn("agent-timer", "Done without closing.", { hold: true });
+	h.agents[0]!.status = "completed";
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true, 10_000);
+});
+
+test("a session end inside the window decides the pending turn end first", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-end-window");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-end-window", "Read");
+	await h.agentTurn("agent-end-window", "Waiting on a build.", { hold: true });
+	h.agents[0]!.status = "waiting";
+	await h.end();
+	await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true);
+	expect((await show(ref)).issue.metadata["claude.subagent_id"]).toBeUndefined();
+	expect((await commentsOf(ref)).join("\n")).toContain("Waiting on a build.");
+});
+
+for (const reason of ["clear", "resume"]) {
+	test(`a /${reason} inside the window decides the pending turn end for the session it leaves, before the session switches`, async () => {
+		const h = await started();
+		const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, `agent-${reason}-window`);
+		const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+		await h.agentCall(`agent-${reason}-window`, "Read");
+		await h.agentTurn(`agent-${reason}-window`, "Finished without closing.", { hold: true });
+		h.agents[0]!.status = "completed";
+		await h.end(reason);
+		// The session switches long before the 1 s timer would have fired: only the early decision can find the record.
+		h.state.session = crypto.randomUUID();
+		await h.prompt("after the switch");
+		await eventually(async () => (await show(ref)).issue.metadata.teammate !== teammate, true);
+		expect(await labelsOf(ref)).toContain("needs-review");
+	});
+}
+
+test("the report of a turn end that was cancelled stays ahead of the next turn's report", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-interim");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-interim", "Read");
+	await h.agentTurn("agent-interim", "Interim words.", { hold: true });
+	await h.turnStart("agent-interim");
+	h.agents[0]!.status = "completed";
+	await h.agentTurn("agent-interim", "Final words.");
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports).toContain("Interim words.");
+	expect(reports).toContain("Final words.");
+});
+
+test("a delegate's done on the full id of its own issue is refused, and the title is read once", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-full-id");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	const full = (await show(ref)).issue.uid;
+	const refused = await h.todo({ op: "done", task: full, message: MESSAGE, evidence: EVIDENCE }, "agent-full-id");
+	expect(refused.isError).toBe(true);
+	expect(refused.result).toContain(`is your assigned issue ${ref}`);
+	const shows = () => h.calls.filter(call => call.argv.includes("show") && call.argv.includes(ref)).length;
+	const byTitle = () => h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE }, "agent-full-id");
+	expect((await byTitle()).isError).toBe(true);
+	// The three refusals read the issue as often as three calls that name no task do: the title is read once, not per call.
+	let before = shows();
+	for (const op of ["done", "drop", "block"]) expect((await h.todo({ op, task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE, reason: "x" }, "agent-full-id")).isError).toBe(true);
+	const refusals = shows() - before;
+	before = shows();
+	for (let n = 0; n < 3; n++) await h.todo({ op: "view" }, "agent-full-id");
+	expect(refusals).toBe(shows() - before);
+});
+
+const longReport = "x".repeat(4000);
+
+test("a cancelled turn's report of any length stays ahead of the next turn's whole report", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-long-interim");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-long-interim", "Read");
+	await h.agentTurn("agent-long-interim", longReport, { hold: true });
+	await h.turnStart("agent-long-interim");
+	h.agents[0]!.status = "completed";
+	await h.agentTurn("agent-long-interim", "Final words.");
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports).toContain("Final words.");
+	expect(reports).toContain("xxxxxxxx");
+});
+
+test("an aborted turn after a cancelled one keeps the cancelled turn's report", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-abort-interim");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-abort-interim", "Read");
+	await h.agentTurn("agent-abort-interim", "Interim words.", { hold: true });
+	await h.turnStart("agent-abort-interim");
+	await h.agentTurn("agent-abort-interim", "", { isAborted: true });
+	expect((await reportsOn(ref)).join("\n")).toContain("Interim words.");
+});
+
+test("a turn that starts and ends before the settle of the turn before runs is reported in order", async () => {
+	let gateRef = "";
+	const gate = holdNext(argv => argv.includes("show") && argv.includes(gateRef));
+	const h = host({ before: gate.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-order");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-order", "Read");
+	h.agents[0]!.status = "completed";
+	gateRef = ref;
+	gate.arm();
+	const first = h.agentTurn("agent-order", "Turn one words.");
+	await gate.entered;
+	await h.agentTurn("agent-order", "Turn two words.", { hold: true });
+	gate.release();
+	await first;
+	await h.settled();
+	await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true);
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports.indexOf("Turn one words.")).toBeGreaterThanOrEqual(0);
+	expect(reports.indexOf("Turn two words.")).toBeGreaterThan(reports.indexOf("Turn one words."));
+}, 30_000);
+
+// What the engine answers a background Bash call with (Claude Code 2.1.334): the structured result and its text.
+const backgroundStarted = (id: string) => (e: any) => ({
+	ref: 1,
+	result: { stdout: "", stderr: "", interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: id, backgroundOutputPath: `/tmp/tasks/${id}.output` },
+	text: `Command running in background with ID: ${id}. Output is being written to: /tmp/tasks/${id}.output. You will be notified when it completes.`
+});
+
+test("a subagent that ends its turn with a background Bash command running is waiting although the engine's list has no row for it, and its final turn posts nothing after its close", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-real");
+	const { ref, teammate, close } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-bg-real", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("bg1"));
+	// What Claude Code 2.1.334 does: the row of an agent whose turn ended is gone, the whole wait.
+	h.agents.length = 0;
+	await h.agentTurn("agent-bg-real", "Started sleep 15 in the background.");
+	let issue = (await show(ref)).issue;
+	expect(issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+	expect((await commentsOf(ref)).join("\n")).not.toContain("without closing");
+	expect(await reportsOn(ref)).toHaveLength(1);
+	await h.turnStart("agent-bg-real");
+	const closed = await sh(`${close} --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`);
+	expect(closed.code, closed.stderr).toBe(0);
+	await h.agentTurn("agent-bg-real", "The sleep ended, I closed the issue.");
+	expect(await reportsOn(ref)).toHaveLength(1);
+	expect((await commentsOf(ref)).join("\n")).not.toContain("I closed the issue.");
+	issue = (await show(ref)).issue;
+	expect(issue.status).toBe("closed");
+});
+
+test("a subagent that stopped its background command before its turn ended is not waiting", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-killed");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-bg-killed", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("bg1"));
+	await h.agentCall("agent-bg-killed", "KillShell", { shell_id: "bg1" });
+	h.agents.length = 0;
+	await h.agentTurn("agent-bg-killed", "Stopped it, nothing closed.");
+	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+	expect(await labelsOf(ref)).toContain("needs-review");
+});
+
+test("a background Bash call the engine or the hook refused marks nothing: the turn end hands the issue back", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-refused");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-bg-refused", "Bash", { command: "sleep 15 && echo x > x.txt", run_in_background: true }, () => ({ deny: "Output redirection needs approval" }));
+	await h.agentCall("agent-bg-refused", "Bash", { command: "sleep 15", run_in_background: true }, () => ({ isError: true, result: "failed to start" }));
+	h.agents.length = 0;
+	await h.agentTurn("agent-bg-refused", "Could not start it, nothing closed.");
+	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+	expect(await labelsOf(ref)).toContain("needs-review");
+});
+
+test("a subagent with two background commands stays waiting until both are stopped, and a TaskStop of an id that is no command changes nothing", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-two");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-bg-two", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("one"));
+	await h.agentCall("agent-bg-two", "Bash", { command: "sleep 16", run_in_background: true }, backgroundStarted("two"));
+	await h.agentCall("agent-bg-two", "TaskStop", { task_id: "one" });
+	expect([...runtime()!.backgrounded.get("agent-bg-two")!]).toEqual(["two"]);
+	await h.agentCall("agent-bg-two", "TaskStop", { task_id: "some-subagent-task" });
+	h.agents.length = 0;
+	await h.agentTurn("agent-bg-two", "One stopped, one still running.");
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+	await h.turnStart("agent-bg-two");
+	await h.agentCall("agent-bg-two", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("three"));
+	await h.agentCall("agent-bg-two", "TaskStop", { task_id: "three" });
+	await h.agentTurn("agent-bg-two", "Everything stopped, nothing closed.");
+	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+	expect(await labelsOf(ref)).toContain("needs-review");
 });

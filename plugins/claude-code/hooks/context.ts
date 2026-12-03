@@ -22,6 +22,11 @@ export interface Runtime {
 	forking?: { source: string; fork: string };
 	// Spawn hooks still running: a subagent's first call can arrive before its spawn hook has recorded its agent id.
 	spawning: Set<Promise<unknown>>;
+	// A subagent's turn end, by agent id, whose exit waits for the engine to finalize the task (see `decideLater`).
+	deciding: Map<string, Deferred>;
+	// Subagents, with the ids of the background `Bash` commands they started in their current run and did not stop: the engine finishes such an agent's turn
+	// with no row left in `$.agent.list()`, and wakes it with a new turn when the command ends, so this is the only sign that the turn end is a wait.
+	backgrounded: Map<string, Set<string>>;
 	busy: boolean;
 	rewrites: Map<string, string>;
 	cards: CardQueue;
@@ -33,6 +38,8 @@ export const TODO_TOOL_NAME = "todo";
 // What a `todo` call answers: the core's result as text and whether it failed.
 export const todoAnswer = (out: Parameters<typeof todoText>[0] & { isError?: boolean }) => ({ text: todoText(out), isError: out.isError === true });
 export const todoFailed = (error: unknown) => `Kata todo could not run: ${messageOf(error)}`;
+
+export type Deferred = { cancel(): void; fire(): Promise<void> };
 
 export type Entered = { rt: Runtime; ctx: RunContext };
 

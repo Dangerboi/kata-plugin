@@ -21,9 +21,11 @@ import {
 	closeEvidence,
 	closeTranscript,
 	closingTeammate,
+	commentsOn,
 	delegateKeys,
 	eventsOf,
 	kataProject,
+	labelled,
 	lastLines,
 	option,
 	report,
@@ -45,6 +47,7 @@ const PROJECT = "claude-smoke";
 const TIMEOUT_MS = 600_000;
 const WRITE = "Write notes",
 	VERIFY = "Verify notes",
+	BUILD = "Await build",
 	SHELL = "Shell close";
 
 const login = spawnSync("claude", ["auth", "status"], { encoding: "utf8", timeout: 30_000 });
@@ -66,12 +69,21 @@ const project = kataProject(env, work, PROJECT);
 
 const prompt = [
 	"Plan with your todo tool only, never the Task tools or TodoWrite.",
-	`1. Make a plan of exactly two tasks, titled "${WRITE}" and "${VERIFY}".`,
+	`1. Make a plan of exactly three tasks, titled "${WRITE}", "${VERIFY}" and "${BUILD}".`,
 	`2. Start "${WRITE}", create notes.txt in this folder containing the line smoke-ok, then mark the task done with a message of at least 40 characters and the command \`cat notes.txt\` as its evidence.`,
 	`3. Hand "${VERIFY}" to a subagent: call the Agent tool (general-purpose) with a prompt that starts with the exact words "${VERIFY}" and asks it to check with \`grep smoke-ok notes.txt\` that notes.txt holds smoke-ok. It must follow the Kata assignment it is given: comment on its issue what it did and close that issue with the grep as evidence.`,
-	`4. When it reports back, run \`kata create "${SHELL}" --body "Made by the smoke." --agent\` in the shell, then close that issue in the shell with \`kata close <its ref> --done --message "<at least 40 characters>" --test "cat notes.txt" --agent\`.`,
-	"5. Answer DONE. Do nothing else."
+	`4. Hand "${BUILD}" to a second subagent the same way (the Agent tool, general-purpose, a prompt that starts with the exact words "${BUILD}"). Tell it to start exactly \`sleep 15\` as a BACKGROUND Bash command (run_in_background: true; no redirection, no \`&&\`), to end its turn right after starting it without polling or sleeping itself, and, when it is told the command finished, to check \`cat notes.txt\`, comment on its Kata issue what it did, and close that issue with the cat as evidence.`,
+	`5. Never end your turn while a subagent has not reported back: a headless run ends with your turn, and ends the subagent with it. While you wait for the reports, run \`sleep 10\` in the shell and look again, as often as needed.`,
+	`6. When both report back, run \`kata create "${SHELL}" --body "Made by the smoke." --agent\` in the shell, then close that issue in the shell with \`kata close <its ref> --done --message "<at least 40 characters>" --test "cat notes.txt" --agent\`.`,
+	"7. Answer DONE. Do nothing else."
 ].join("\n");
+
+// The events an issue got after its first close.
+const afterClose = (issue: Issue | undefined) => {
+	const events = issue?.events ?? [];
+	const closed = events.findIndex(e => e.type === "issue.closed");
+	return closed < 0 ? [] : events.slice(closed + 1);
+};
 
 function checks(issues: Issue[], exit: { code: number | null; output: string }): Check[] {
 	const parents = issues.filter(i => i.metadata[CLAUDE.auto] === true);
@@ -79,6 +91,7 @@ function checks(issues: Issue[], exit: { code: number | null; output: string }):
 	const tasks = issues.filter(i => i !== parent);
 	const write = tasks.find(i => i.title.includes(WRITE)),
 		verify = tasks.find(i => i.title.includes(VERIFY)),
+		build = tasks.find(i => i.title.includes(BUILD)),
 		shell = tasks.find(i => i.title.includes(SHELL));
 	const bySession = (issue: Issue | undefined) => closeTranscript(issue)?.agent === "claude" && closeTranscript(issue)?.session_id === sessionId;
 	return [
@@ -88,7 +101,7 @@ function checks(issues: Issue[], exit: { code: number | null; output: string }):
 			ok: parents.length === 1 && parent.metadata[CLAUDE.session] === sessionId,
 			detail: JSON.stringify(parents.map(p => [p.ref, p.metadata]))
 		},
-		{ name: "the plan has its two tasks under the parent", ok: !!write && !!verify, detail: JSON.stringify(issues.map(i => [i.ref, i.title, i.status])) },
+		{ name: "the plan has its three tasks under the parent", ok: !!write && !!verify && !!build, detail: JSON.stringify(issues.map(i => [i.ref, i.title, i.status])) },
 		{
 			name: `"${WRITE}" is closed with evidence and the session's transcript`,
 			ok: write?.status === "closed" && closeEvidence(write).length > 0 && bySession(write),
@@ -108,6 +121,22 @@ function checks(issues: Issue[], exit: { code: number | null; output: string }):
 				eventsOf(verify, "issue.commented").some(e => ownComment(e.payload, closingTeammate(verify))) &&
 				bySession(verify),
 			detail: JSON.stringify(verify?.events)
+		},
+		{
+			// The subagent ends its turn while its own background command runs. The engine leaves it no row in its agent list, and the mod, which saw
+			// it start a background Bash command, must not settle that turn end as an exit: the issue is neither handed back nor noted as "exited without closing" while it works, and the report of its final
+			// turn is not posted again after its own comment and close.
+			name: `the subagent that waited on its own background command closed "${BUILD}" itself, once, and left no hand-back, exit note or report after the close`,
+			ok:
+				build?.status === "closed" &&
+				closeCount(build) === 1 &&
+				eventsOf(build, "issue.commented").some(e => ownComment(e.payload, closingTeammate(build))) &&
+				!labelled(build) &&
+				!commentsOn(build).some(body => body.includes("without closing")) &&
+				!afterClose(build).some(e => e.type === "issue.commented") &&
+				build.metadata[CLAUDE.subagent] === undefined &&
+				bySession(build),
+			detail: JSON.stringify(build?.events)
 		},
 		{
 			name: `the lead closed "${SHELL}" in Bash with the session's transcript, past the \`Bash(kata *)\` allow rule`,
@@ -155,6 +184,7 @@ try {
 		"Bash(echo *)",
 		"Bash(cd *)",
 		"Bash(ls *)",
+		"Bash(sleep *)",
 		"Read",
 		"Write",
 		"Edit",

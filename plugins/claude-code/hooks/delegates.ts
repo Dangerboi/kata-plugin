@@ -1,10 +1,11 @@
-import type { AgentSpawnResult, EngineInterface, Hook, Next } from "claude-code";
+import type { AgentInfo, AgentSpawnResult, EngineInterface, Hook, Next } from "claude-code";
 import { NO_JOB } from "../core/kata-cli";
 import { isUntracked, spawnText, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
-import { delegateWhere } from "../core/kata-toml";
+import { delegateWhere, expandHome } from "../core/kata-toml";
+import { LIMITS } from "../core/limits";
 import { archiveId, type Binding } from "../core/model";
 import { PROMPT_SECTIONS, tagged } from "../core/kata-core";
-import { contextOf, todoAnswer, TODO_TOOL_NAME, waitFor, type Entered, type Runtime } from "./context";
+import { contextOf, todoAnswer, TODO_TOOL_NAME, waitFor, type Deferred, type Entered, type Runtime } from "./context";
 import type { Session } from "./host";
 import { enter, runtime } from "./lead";
 import { runChanged, runRewritten } from "./shell";
@@ -69,21 +70,56 @@ async function assignmentNote($: EngineInterface, rt: Runtime, session: Session,
 	}).join("\n\n") || undefined;
 }
 
+// What a turn end tells the core: how the turn ended and its answer, which is the report. `waiting`: the turn ended while the engine holds
+// the agent for background work of its own, so it is no exit (see `delegateTurn`).
+type Turn = { outcome: DelegateOutcome; report: string; waiting?: boolean };
+
+const reported = (rt: Runtime, id: string, report: string) => rt.core.delegates.apply({ type: "reported", id, text: report, turn: true }, NO_JOB);
+const exited = (rt: Runtime, id: string, { outcome, waiting }: Pick<Turn, "outcome" | "waiting">) =>
+	rt.core.delegates.apply({ type: "exited", id, outcome, ...(waiting ? { waiting } : {}) }, NO_JOB);
+
 // The exit saves the report, so it goes first.
-async function finish(rt: Runtime, id: string, outcome: DelegateOutcome, report: string) {
-	if (report) await rt.core.delegates.apply({ type: "reported", id, text: report }, NO_JOB);
-	await rt.core.delegates.apply({ type: "exited", id, outcome }, NO_JOB);
+async function finish(rt: Runtime, id: string, turn: Turn) {
+	if (turn.report) await reported(rt, id, turn.report);
+	await exited(rt, id, turn);
 }
 
 async function abandon($: EngineInterface, rt: Runtime, id: string, ms = EVENT_MS) {
 	rt.core.delegates.release(id);
-	await waitFor($, rt, finish(rt, id, "failed", ""), ms);
+	await waitFor($, rt, finish(rt, id, { outcome: "failed", report: "" }), ms);
 }
 
 // The delegate ran a tool: the core records its first, and a use after the run ended (or while its assignment failed) retries
 // the assignment, which only this host does; the wait is bounded.
 function used($: EngineInterface, rt: Runtime, id: string) {
 	return waitFor($, rt, rt.core.delegates.retryAssignment(id, NO_JOB), EVENT_MS);
+}
+
+// The isolation an Agent call asked for, by its call id: the spawn event carries the call's id but not its `isolation`. Held only while the call runs.
+const isolations = new Map<string, unknown>();
+export const onAgentCall: Hook<"tool.call"> = async ($, e, next) => {
+	if (e.agentId !== undefined || !e.isolation) return next(e);
+	isolations.set(e.tool_use_id, e.isolation);
+	try {
+		return await next(e);
+	} finally {
+		isolations.delete(e.tool_use_id);
+	}
+};
+
+// The engine's list of agent loops. A build without the list, a failing read or a wait that runs out answers nothing.
+async function agentRows($: EngineInterface, rt: Runtime, ms: number): Promise<AgentInfo[] | undefined> {
+	try {
+		return await waitFor($, rt, $.agent.list(), ms);
+	} catch (error) {
+		rt.debug(error);
+		return undefined;
+	}
+}
+
+// The agent's row: where it works and what its loop is doing.
+async function listed($: EngineInterface, rt: Runtime, agentId: string, ms: number) {
+	return (await agentRows($, rt, ms))?.find(agent => agent.id === agentId);
 }
 
 export const onSpawn: Hook<"agent.spawn"> = async ($, e, next) => {
@@ -112,6 +148,7 @@ type Spawn = Parameters<Hook<"agent.spawn">>[1];
 async function resumed($: EngineInterface, { rt, ctx }: Entered, e: Spawn, agentId: string, next: Next<"agent.spawn">, spend: Spend) {
 	const known = rt.bound && recordOf(rt.bound, agentId);
 	if (!known) return next(e);
+	rt.deciding.get(agentId)?.cancel();
 	await waitFor(
 		$,
 		rt,
@@ -132,11 +169,14 @@ async function resumed($: EngineInterface, { rt, ctx }: Entered, e: Spawn, agent
 async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next: Next<"agent.spawn">, spend: Spend) {
 	// The session the spawn belongs to, taken before the waits below: a /resume during them must not name another.
 	const lead = ctx.held.id;
+	// A nested spawn, and an agent the call made remote (it has no local loop and never ends: nothing would settle its task), are untracked.
+	const remote = isolations.get(e.tool_use_id ?? "") === "remote";
 	const nested = e.parentAgentId !== undefined;
+	const untracked = nested || remote;
 	const base = e.workflow ? `${e.tool_use_id || e.workflow.runId}.${e.workflow.agentIndex}` : e.tool_use_id || "spawn";
 	const id = `${base}-${(await $.clock.now()).toString(36)}`;
 	const text = spawnText({ prompt: e.prompt, description: e.description, name: e.name });
-	if (!nested) {
+	if (!untracked) {
 		await waitFor($, rt, rt.core.tools.call(ctx, { startsChild: true }), await within(spend, ENGINE_MS));
 		const refusal = await waitFor($, rt, rt.core.delegates.reserve([text], id, NO_JOB), await within(spend, ENGINE_MS));
 		if (refusal) return { deny: refusal };
@@ -151,7 +191,8 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		parentAgentId: e.parentAgentId,
 		isTeammate: e.isTeammate,
 		call: id,
-		untracked: nested
+		dir: e.cwd,
+		untracked
 	};
 	await waitFor($, rt, rt.core.delegates.start(host, NO_JOB), await within(spend, ENGINE_MS));
 	if (e.permissionMode === "auto") rt.bound?.autoMode.add(id);
@@ -176,8 +217,55 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	// From here the engine's own id finds the record. A second `started` for a record that goes on moves its session and brings the id
 	// AgentsView lists a subagent under (a teammate's archive id form is not confirmed, so it gets none).
 	const archive = e.isTeammate ? undefined : archiveId(NAMESPACE, agentId);
-	await waitFor($, rt, rt.core.delegates.start({ ...host, sessionId: agentId, archiveId: archive }, NO_JOB), await within(spend, RETURN_MS));
+	// A worktree agent works in a folder of its own, which only the engine's list says.
+	const rows = await agentRows($, rt, await within(spend, RETURN_MS));
+	const row = rows?.find(agent => agent.id === agentId);
+	const dir = row?.cwd ?? e.cwd;
+	await waitFor($, rt, rt.core.delegates.start({ ...host, sessionId: agentId, archiveId: archive, dir }, NO_JOB), await within(spend, RETURN_MS));
+	// A remote agent has no loop here, so nothing ends it or settles its task: the call said so (`isolation`), or the engine's list, which
+	// answered, has no row for the agent just spawned (an agent type that sets `isolation: remote` itself; the list never shows a Workflow's agents, so those are left to the call's `isolation`).
+	if (remote || (rows && !row && result.agentId && !e.isTeammate && !e.workflow)) await abandon($, rt, id, await spend(RETURN_MS));
 	return result;
+}
+
+// A turn end of a subagent with a background `Bash` command outstanding is a wait at once (`Runtime.backgrounded`). Any other that may be a wait is decided after the engine finalized the task: `turn.complete` is raised while the agent still reads
+// `running`, and `waiting` (held on background work of its own) shows only a moment later. Each pending decision, by agent id, can be fired
+// early (the session ends, or a /clear or /resume leaves the session the turn belongs to) or dropped (the agent's next turn, tool call or resume spawn shows it never ended).
+function decideLater($: EngineInterface, rt: Runtime, agentId: string, id: string): void {
+	rt.deciding.get(agentId)?.cancel();
+	let timer: { cancel(): void } | undefined, cancelled = false, run: Promise<void> | undefined;
+	const leave = () => { if (rt.deciding.get(agentId) === entry) rt.deciding.delete(agentId); };
+	const entry: Deferred = {
+		// The turn that ended was no exit after all (a turn or call of the agent began). A decision whose list read is in flight checks this after it.
+		cancel() {
+			cancelled = true;
+			timer?.cancel();
+			if (!run) leave();
+		},
+		// Resolves once the exit is noted; a decision already in flight is the same one.
+		fire() {
+			if (cancelled) return Promise.resolve();
+			return run ??= (async () => {
+				timer?.cancel();
+				try {
+					// Only `waiting` holds the delegate: `idle` is every ended agent that can be resumed, which is no hold on its issue.
+					const status = (await listed($, rt, agentId, EVENT_MS))?.status;
+					if (!cancelled) await waitFor($, rt, exited(rt, id, { outcome: "completed", waiting: status === "waiting" }), EVENT_MS);
+				} catch (error) {
+					rt.debug(error);
+				} finally {
+					leave();
+				}
+			})();
+		}
+	};
+	rt.deciding.set(agentId, entry);
+	timer = $.clock.after(LIMITS.agentSettleMs, () => void entry.fire());
+}
+
+// Every turn end still waiting for its decision is decided now: the session is ending, or a test settles it.
+export async function decideNow(): Promise<void> {
+	await Promise.allSettled([...(runtime()?.deciding.values() ?? [])].map(entry => entry.fire()));
 }
 
 export async function delegateTurn($: EngineInterface, e: TurnEnd) {
@@ -189,7 +277,15 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		const outcome: DelegateOutcome = e.isAborted || e.reason === "aborted" ? "aborted" : e.reason === "answer" ? "completed" : "failed";
 		const answer = e.answer.trim();
 		const report = answer || (outcome === "completed" ? "" : `Failed: ${e.reason}`);
-		await waitFor($, rt, finish(rt, record.id, outcome, report), EVENT_MS);
+		// A subagent whose loop holds it for work of its own (a background command) is no exit: a teammate's rule, which always idles. Its
+		// next turn takes the issue up again, so the report is posted and the issue is kept. Whether it is held is read after the engine
+		// finalized the turn, so the exit waits for that.
+		if (outcome !== "completed" || record.isTeammate) await waitFor($, rt, finish(rt, record.id, { outcome, report }), EVENT_MS);
+		else if (rt.backgrounded.get(e.agentId)?.size) await waitFor($, rt, finish(rt, record.id, { outcome, report, waiting: true }), EVENT_MS);
+		else {
+			if (report) await waitFor($, rt, reported(rt, record.id, report), EVENT_MS);
+			decideLater($, rt, e.agentId, record.id);
+		}
 	} catch (error) {
 		runtime()?.debug(error);
 	}
@@ -198,6 +294,10 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 // A turn of a delegate began. One whose issue was handed back while it idled (a teammate woken by a message) is taken up again.
 export async function delegateWoken($: EngineInterface, agentId: string) {
 	try {
+		// The turn that ended was no exit after all: a wait the engine had not shown yet.
+		runtime()?.deciding.get(agentId)?.cancel();
+		// The run it waited for goes on: a new background command starts the wait again.
+		runtime()?.backgrounded.delete(agentId);
 		const found = await find($, agentId);
 		if (found?.record) await waitFor($, found.rt, found.rt.core.delegates.woken(found.record.id, NO_JOB), EVENT_MS);
 	} catch (error) {
@@ -207,8 +307,8 @@ export async function delegateWoken($: EngineInterface, agentId: string) {
 
 // A close records the lead's session: a delegate has none of its own (its transcript is inside the lead's). Changes nothing,
 // so a refusal can name the exact command to run.
-async function shellRoute(rt: Runtime, session: Session, command: string, teammate: string, binding?: Binding): Promise<string> {
-	const where = binding ? await delegateWhere(rt.platform, rt.core.shell, command, rt.platform.cwd(), binding.workspace) : undefined;
+async function shellRoute(rt: Runtime, session: Session, command: string, teammate: string, binding?: Binding, dir?: string): Promise<string> {
+	const where = binding ? await delegateWhere(rt.platform, rt.core.shell, command, dir ? rt.platform.path.resolve(rt.platform.cwd(), expandHome(rt.platform, dir)) : rt.platform.cwd(), binding.workspace) : undefined;
 	return rt.core.shell.delegate(command, teammate, binding, { env: rt.platform.env, agent: NAMESPACE, id: session.id }, {}, where);
 }
 
@@ -217,6 +317,38 @@ async function shellRoute(rt: Runtime, session: Session, command: string, teamma
 // hook leaves them alone, so the order the two are registered in does not matter.
 export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	if (e.agentId === undefined || e.tool === TODO_TOOL_NAME) return next(e);
+	const live = runtime();
+	live?.deciding.get(e.agentId)?.cancel();
+	const result = await delegateCall($, e, next);
+	if (live) noteBackground(live, e, result);
+	return result;
+};
+
+// A background command is one the engine accepted and started. The result of the call the hook gets back is the engine's: `{ result: { backgroundTaskId, … }, text: "Command
+// running in background with ID: <id>. …" }` (Claude Code 2.1.334). The agent stops one with `TaskStop` (`task_id`, or its deprecated `shell_id`) or the older
+// `KillShell`; a stop of any other id (a task that is no command) changes nothing.
+const BACKGROUND_ID = /Command running in background with ID: ([^\s.]+)/;
+function backgroundId(result: { result?: unknown; text?: unknown }): string | undefined {
+	const out = result.result;
+	if (out && typeof out === "object" && typeof (out as { backgroundTaskId?: unknown }).backgroundTaskId === "string") return (out as { backgroundTaskId: string }).backgroundTaskId;
+	for (const text of [result.text, out]) if (typeof text === "string") return BACKGROUND_ID.exec(text)?.[1];
+}
+function noteBackground(rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result: { deny?: string; isError?: boolean; result?: unknown; text?: unknown }) {
+	const agentId = e.agentId;
+	if (agentId === undefined || result.deny !== undefined || result.isError) return;
+	if (e.tool === "Bash" && e.run_in_background === true) {
+		const commands = rt.backgrounded.get(agentId) ?? new Set<string>();
+		commands.add(backgroundId(result) ?? e.tool_use_id);
+		rt.backgrounded.set(agentId, commands);
+	} else if (e.tool === "TaskStop" || e.tool === "KillShell") {
+		const stopped = e.task_id ?? e.shell_id;
+		const commands = rt.backgrounded.get(agentId);
+		if (typeof stopped === "string" && commands?.delete(stopped) && !commands.size) rt.backgrounded.delete(agentId);
+	}
+}
+
+async function delegateCall($: EngineInterface, e: Parameters<Hook<"tool.call">>[1], next: Parameters<Hook<"tool.call">>[2]) {
+	if (e.agentId === undefined) return next(e);
 	let found: Found | undefined;
 	try {
 		found = await find($, e.agentId);
@@ -240,7 +372,7 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	if (indirect) return { deny: `Write each kata call out in full, starting with kata: a variable that holds the command ($${indirect}) is not a kata call the plugin or a \`Bash(kata *)\` allow rule can recognise. Run Kata as: ${record?.binding ? "the command your Kata assignment gives" : "kata"} <command>.` };
 	let routed: string;
 	try {
-		routed = await shellRoute(rt, session, e.command, teammate, record?.binding);
+		routed = await shellRoute(rt, session, e.command, teammate, record?.binding, record?.dir);
 	} catch (error) {
 		return { deny: error instanceof Error ? error.message : String(error) };
 	}
