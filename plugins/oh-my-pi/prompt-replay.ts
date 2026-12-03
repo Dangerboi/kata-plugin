@@ -68,7 +68,11 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 			const plan = useTodo ? sections.plan ?? previous.plan : "";
 			const updates: string[] = [];
 			const send = (current: string, last: string) => current !== last || (crossed && !!current);
-			if (send(inbox, previous.inbox)) updates.push(inbox ? tagged("inbox", `Current Kata inbox (replaces earlier inbox messages):\n${inbox}`) : "The Kata inbox is now empty or disabled; earlier inbox messages no longer apply.");
+			// Requests the live inbox delivered to the model as separate messages are not in the section, and they still stand.
+			const apart = sections.inboxTold ? " Requests delivered to you as separate messages still stand." : "";
+			if (send(inbox, previous.inbox)) updates.push(inbox ? tagged("inbox", `Current Kata inbox (replaces earlier inbox section messages${sections.inboxTold ? "; requests delivered to you as separate messages still stand" : ""}):\n${inbox}`)
+				: sections.inboxTold ? `The Kata inbox section no longer lists any request.${apart}`
+				: "The Kata inbox is now empty or disabled; earlier inbox messages no longer apply.");
 			if (send(plan, previous.plan)) updates.push(plan ? tagged("todo", `This is the current plan and replaces earlier plan messages.\n${plan}`) : "The current Kata plan has been cleared; earlier plan messages no longer apply.");
 			// The message carries the inbox (or its clear) to the model, so a tool result does not announce it again.
 			if (sections.inbox !== undefined && send(inbox, previous.inbox)) tools.delivered(ctx, inbox);

@@ -17,6 +17,7 @@ export const FULL_ID_REF = new RegExp(`(?:^|#)${ID_CHAR}{26}$`, "i");
 
 export const projectOf = (ref: string) => ref.split("#")[0];
 export const shortIdOf = (ref: string) => ref.slice(ref.lastIndexOf("#") + 1);
+export const isQualifiedRef = (ref: string) => ref.includes("#");
 export const qualify = (ref: string, project?: string) => ref.includes("#") || !project ? ref : `${project}#${ref}`;
 export const qualifiedRef = (issue: { qualified_id?: string; short_id: string }, parent: string) => issue.qualified_id || qualify(issue.short_id, projectOf(parent));
 

@@ -34,6 +34,24 @@ test("OMP publishes the native marker before session_start returns", async () =>
   await app.event("session_shutdown"); expect(process.env.KATA_ATTENTION_HOST).toBeUndefined();
 });
 
+test("the attention start and daemon locate waits follow Kata's own KATA_HTTP_TIMEOUT where it is longer, up to the host's shutdown bound", async () => {
+  for (const [timeout, start, locate] of [[undefined, LIMITS.attentionStartHookMs, LIMITS.daemonLocateMs], ["2s", LIMITS.attentionStartHookMs, 2000], ["5m", LIMITS.httpWaitCapMs, LIMITS.httpWaitCapMs]] as const) {
+    const ref = await issue(); process.env.KATA_REF = ref;
+    if (timeout) process.env.KATA_HTTP_TIMEOUT = timeout; else delete process.env.KATA_HTTP_TIMEOUT;
+    const waits = new Map<string, number>();
+    const app = host((args, opts) => {
+      const name = args[0] === "daemon" ? "locate" : args[1] === "attention-native" ? args[3] : undefined;
+      if (name && !waits.has(name)) waits.set(name, opts.timeout);
+      return undefined;
+    });
+    await app.event("session_start");
+    await app.event("session_shutdown");
+    delete process.env.KATA_HTTP_TIMEOUT;
+    expect(waits.get("start")).toBe(start);
+    expect(waits.get("locate")).toBe(locate);
+  }
+});
+
 function switched(app: ReturnType<typeof host>, id: string, parentSession?: string) {
   const sm = app.ctx.sessionManager;
   return { ...app.ctx, sessionManager: { getSessionFile: () => sm.getSessionFile(), getEntries: () => sm.getEntries(), getBranch: () => sm.getBranch(), getHeader: () => parentSession ? { parentSession } : sm.getHeader(), getSessionId: () => id } };

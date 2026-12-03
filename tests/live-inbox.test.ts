@@ -17,6 +17,7 @@ function fakeStream() {
 		killed: 0,
 		push(line: string) { queue.push(line); wake?.(); },
 		end() { done = true; wake?.(); finish(); },
+		isEnded: () => done,
 		exited,
 		async *lines() {
 			for (;;) {
@@ -31,12 +32,15 @@ function fakeStream() {
 function slotLine(id: number, issue: string, to: object | null, o: { from?: object | null } = {}) {
 	return JSON.stringify({ event_id: id, type: "issue.metadata_updated", project_name: "proj", issue_short_id: issue, payload: { diff: { [KEY]: { from: o.from ?? null, to } } } });
 }
-const summary = (text: string) => text.split("\n").filter(l => l.startsWith("- ")).map(l => `${/issue="([^"]*)"/.exec(l)![1]}:${JSON.parse(/ message=(".*")$/.exec(l)![1])}`).join("|");
+// A streamed request names its project (`proj#abcd`); the rows below compare the short id.
+const summary = (text: string) => text.split("\n").filter(l => l.startsWith("- ")).map(l => `${/issue="(?:[^"#]*#)?([^"]*)"/.exec(l)![1]}:${JSON.parse(/ message=(".*")$/.exec(l)![1])}`).join("|");
+// What the follower holds, delivered or not: the requests `/kata inbox` lists. `published` is what a prompt carries, which leaves out a request already delivered.
+const held = (t: { snapshots: { requests: any[]; mine: string; told: number }[] }) => t.snapshots.at(-1)!.requests.map(r => `${String(r.ref).replace(/^.*#/, "")}:${r.message}`).join("|");
 const slot = (message: string, extra: object = {}) => ({ from: "lead", message, ...extra });
 
-function follower(options: { requests?: () => unknown[]; read?: () => Promise<unknown>; head?: () => Promise<number>; actor?: () => Promise<string>; spawn?: (cursor?: number) => any; replies?: InboxFollowerDeps["replies"]; replied?: () => void } = {}) {
+function follower(options: { requests?: () => unknown[]; read?: () => Promise<unknown>; head?: () => Promise<number>; actor?: () => Promise<string>; spawn?: (cursor?: number) => any; replies?: InboxFollowerDeps["replies"]; replied?: () => void; deliver?: InboxFollowerDeps["deliver"] } = {}) {
 	const streams: ReturnType<typeof fakeStream>[] = [], cursors: (number | undefined)[] = [];
-	const delivered: string[] = [], published: string[] = [], timers: (() => void)[] = [], delays: number[] = [], debugged: unknown[] = [];
+	const delivered: string[] = [], published: string[] = [], texts: string[] = [], snapshots: { requests: any[]; mine: string; told: number }[] = [], timers: (() => void)[] = [], delays: number[] = [], debugged: unknown[] = [];
 	let reads = 0;
 	const clock = { now: 0 };
 	const deps: InboxFollowerDeps = {
@@ -50,8 +54,8 @@ function follower(options: { requests?: () => unknown[]; read?: () => Promise<un
 			streams.push(s);
 			return { lines: s.lines(), exited: s.exited, kill: () => { s.killed++; s.end(); } };
 		},
-		deliver: text => delivered.push(text),
-		publish: text => published.push(summary(text)),
+		deliver: (text, done) => { delivered.push(text); if (options.deliver) options.deliver(text, done); else done(true); },
+		publish: (text, snapshot) => { published.push(summary(text)); texts.push(text); snapshots.push(snapshot); },
 		head: options.head ?? (async () => 0),
 		now: () => clock.now,
 		setTimer: (fn, ms) => { timers.push(fn); delays.push(ms); return timers.length; },
@@ -60,7 +64,7 @@ function follower(options: { requests?: () => unknown[]; read?: () => Promise<un
 		replies: options.replies,
 		replied: options.replied,
 	};
-	return { follow: createInboxFollower(deps), streams, cursors, delivered, published, timers, delays, clock, debugged, reads: () => reads };
+	return { follow: createInboxFollower(deps), streams, cursors, delivered, texts, snapshots, published, timers, delays, clock, debugged, reads: () => reads };
 }
 
 test("a stream line that is a reply to a comment asks for a verdict read; other comments and slot writes do not", async () => {
@@ -79,7 +83,7 @@ test("a stream line that is a reply to a comment asks for a verdict read; other 
 });
 
 test("parseStreamLine reads a slot write, a clear and a reset frame, and ignores other keys", () => {
-	expect(parseStreamLine(slotLine(5, "abcd", slot("hi", { re: "c:1", kind: "reply" })), KEY)).toMatchObject({ type: "slot", key: "abcd", ref: "proj#abcd", eventId: 5, to: { from: "lead", message: "hi", re: "c:1", kind: "reply" } });
+	expect(parseStreamLine(slotLine(5, "abcd", slot("hi", { re: "c:1", kind: "reply" })), KEY)).toMatchObject({ type: "slot", ref: "proj#abcd", eventId: 5, to: { from: "lead", message: "hi", re: "c:1", kind: "reply" } });
 	expect(parseStreamLine(slotLine(6, "abcd", null), KEY)).toMatchObject({ type: "slot", eventId: 6, to: null });
 	expect(parseStreamLine('{"reset_required":true,"reset_after_id":42}', KEY)).toEqual({ type: "reset", after: 42 });
 	expect(parseStreamLine(slotLine(7, "abcd", slot("x")), slotKey("other/addr"))).toBeUndefined();
@@ -99,7 +103,7 @@ test("a new trusted request is delivered once; a replay and an unchanged value a
 	t.streams[0].push(slotLine(7, "abcd", slot("second")));
 	await tick();
 	expect(t.delivered).toHaveLength(2);
-	expect(t.published.at(-1)).toBe("abcd:second");
+	expect(held(t)).toBe("abcd:second");
 	t.follow.stop();
 });
 
@@ -135,7 +139,7 @@ test("a deleted or restored issue re-reads the inbox, which then omits or lists 
 	inbox = [{ ref: "abcd", ...slot("pending") }];
 	t.streams[0].push(slotLine(5, "abcd", slot("pending")));
 	await tick();
-	expect(t.published.at(-1)).toBe("abcd:pending");
+	expect(held(t)).toBe("abcd:pending");
 	inbox = [];
 	t.streams[0].push(JSON.stringify({ event_id: 6, type: "issue.soft_deleted", project_name: "proj", issue_short_id: "abcd", payload: {} }));
 	await tick();
@@ -266,8 +270,176 @@ test("a read that began before a stream change does not overwrite it", async () 
 	await tick();
 	expect(t.delivered).toHaveLength(1);
 	release(); await tick();
-	expect(t.published.at(-1)).toBe("abcd:new");
+	expect(held(t)).toBe("abcd:new");
 	expect(t.delivered).toHaveLength(1);
+	t.follow.stop();
+});
+
+test("a streamed request keeps the project in its ref and the inbox read fills in its title", async () => {
+	let titled = false;
+	const t = follower({ requests: () => titled ? [{ ref: "abcd", title: "Add multiply() to calc.py", ...slot("please reply ACK") }] : [] });
+	t.follow.start(); await tick();
+	titled = true;
+	t.streams[0].push(slotLine(5, "abcd", slot("please reply ACK")));
+	await tick();
+	expect(t.delivered).toHaveLength(1);
+	expect(t.snapshots.at(-1)!.requests[0].ref).toBe("proj#abcd");
+	expect(t.snapshots.at(-1)!.requests[0].title).toBeUndefined();
+	// The next read (a reconnect, a reset, a delete) names the title without touching the delivered request.
+	t.streams[0].push('{"reset_required":true,"reset_after_id":9}');
+	await tick();
+	expect(t.delivered).toHaveLength(1);
+	expect(t.delivered[0]).toContain("Message from lead on proj#abcd");
+	expect(t.delivered[0]).toContain("kata notify proj#abcd --to lead/worker --clear");
+	expect(t.snapshots.at(-1)!.requests[0]).toMatchObject({ ref: "proj#abcd", title: "Add multiply() to calc.py" });
+	t.follow.stop();
+});
+
+test("a request delivered as a notice is left out of the section until its value changes, and a clear needs no notice of its own", async () => {
+	const t = follower();
+	t.follow.start(); await tick();
+	t.streams[0].push(slotLine(5, "abcd", slot("first")));
+	await tick();
+	expect(t.delivered).toHaveLength(1);
+	// The model holds it: the section is empty, while the snapshot (what `/kata inbox` lists) still has it.
+	expect(t.published.at(-1)).toBe("");
+	expect(t.snapshots.at(-1)!.requests).toHaveLength(1);
+	t.streams[0].push(slotLine(6, "wxyz", slot("second")));
+	await tick();
+	expect(t.published.at(-1)).toBe("");
+	expect(t.snapshots.at(-1)!.requests).toHaveLength(2);
+	t.streams[0].push(slotLine(7, "abcd", slot("first, changed")));
+	await tick();
+	expect(t.delivered).toHaveLength(3);
+	expect(t.published.at(-1)).toBe("");
+	t.streams[0].push(slotLine(8, "abcd", null));
+	await tick();
+	expect(t.published.at(-1)).toBe("");
+	expect(t.snapshots.at(-1)!.requests).toHaveLength(1);
+	t.follow.stop();
+});
+
+test("a request counts as delivered only when the host says so: while it is pending, and after it reports a drop, the section's content follows the outcome", async () => {
+	const reports: ((committed: boolean) => void)[] = [];
+	const t = follower({ deliver: (_text, done) => { reports.push(done); } });
+	t.follow.start(); await tick();
+	t.streams[0].push(slotLine(5, "abcd", slot("first")));
+	await tick();
+	// Pending: a prompt now would carry the request and the aside would then repeat it.
+	expect(t.delivered).toHaveLength(1);
+	expect(t.published.at(-1)).toBe("");
+	reports[0]!(false);
+	// Dropped: the section carries the request, the model was never told.
+	expect(t.published.at(-1)).toBe("abcd:first");
+	expect(t.snapshots.at(-1)!.told).toBe(0);
+	t.streams[0].push(slotLine(6, "wxyz", slot("second")));
+	await tick();
+	expect(t.published.at(-1)).toBe("abcd:first");
+	reports[1]!(true);
+	// The outcome is applied where it is reported: no tick between the report and the section.
+	expect(t.published.at(-1)).toBe("abcd:first");
+	expect(t.snapshots.at(-1)!.told).toBe(1);
+	t.follow.stop();
+});
+
+test("a request waiting on its reply notice's lookup is already kept out of the section", async () => {
+	const lookup = Promise.withResolvers<null>();
+	const replies = { get: () => undefined, load: () => lookup.promise };
+	const t = follower({ replies });
+	t.follow.start(); await tick();
+	t.streams[0].push(slotLine(5, "cq8s", reply({ from: "lead" })));
+	await tick();
+	expect(t.delivered).toHaveLength(0);
+	expect(t.published.at(-1)).toBe("");
+	lookup.resolve(null); await tick(); await tick();
+	expect(t.delivered).toHaveLength(1);
+	t.follow.stop();
+});
+
+test("forgetTold puts the requests delivered so far back in the section", async () => {
+	const t = follower({ requests: () => [{ ref: "seed", title: "S", ...slot("waiting") }] });
+	t.follow.start(); await tick();
+	t.streams[0].push(slotLine(5, "abcd", slot("live")));
+	await tick();
+	expect(t.published.at(-1)).toBe("seed:waiting");
+	t.follow.forgetTold();
+	expect(t.published.at(-1)).toBe("seed:waiting|abcd:live");
+	expect(t.snapshots.at(-1)!.told).toBe(0);
+	expect(t.delivered).toHaveLength(1);
+	t.follow.stop();
+});
+
+test("two restreams racing while the stream is being spawned leave one stream, and the replaced ones are killed", async () => {
+	const spawns: { gate: PromiseWithResolvers<void>; killed: number }[] = [];
+	const t = follower({ spawn: () => {
+		const entry = { gate: Promise.withResolvers<void>(), killed: 0 }, s = fakeStream();
+		spawns.push(entry);
+		return entry.gate.promise.then(() => ({ lines: s.lines(), exited: s.exited, kill: () => { entry.killed++; s.end(); } }));
+	} });
+	t.follow.start(); await tick();
+	spawns[0]!.gate.resolve(); await tick(); await tick();
+	t.follow.restream(); t.follow.restream();
+	expect(spawns).toHaveLength(3);
+	for (const entry of spawns.slice(1)) entry.gate.resolve();
+	await tick(); await tick();
+	expect(spawns.map(e => e.killed)).toEqual([1, 1, 0]);
+	t.follow.stop();
+	expect(spawns[2]!.killed).toBe(1);
+});
+
+test("a restream while a restart waits on the actor does not leave two streams: one runs, none after stop", async () => {
+	const gate = Promise.withResolvers<string>();
+	let calls = 0;
+	const t = follower({ actor: () => ++calls >= 2 ? gate.promise : Promise.resolve("lead") });
+	t.follow.start(); await tick();
+	expect(t.streams).toHaveLength(1);
+	// The stream drops: the restart timer fires and boot waits on the actor.
+	t.streams[0].end(); await tick();
+	t.timers[0]!(); await tick();
+	t.follow.restream(); await tick();
+	expect(t.streams).toHaveLength(2);
+	gate.resolve("lead"); await tick(); await tick();
+	expect(t.streams).toHaveLength(2);
+	expect(t.streams.filter(s => !s.isEnded())).toHaveLength(1);
+	t.follow.stop();
+	expect(t.streams.filter(s => !s.isEnded())).toHaveLength(0);
+});
+
+test("two projects' issues with one short id are two requests when a read lists every project, and a clear of one leaves the other", async () => {
+	let listed = [{ ref: "alpha#abcd", title: "A", ...slot("one") }, { ref: "beta#abcd", title: "B", ...slot("two") }];
+	const t = follower({ requests: () => listed });
+	t.follow.start(); await tick();
+	expect(t.snapshots.at(-1)!.requests.map(r => r.ref).sort()).toEqual(["alpha#abcd", "beta#abcd"]);
+	const line = (id: number, project: string, to: object | null) => JSON.stringify({ event_id: id, type: "issue.metadata_updated", project_name: project, issue_short_id: "abcd", payload: { diff: { [KEY]: { from: null, to } } } });
+	t.streams[0].push(line(7, "alpha", null));
+	await tick();
+	expect(t.snapshots.at(-1)!.requests.map(r => r.ref)).toEqual(["beta#abcd"]);
+	t.streams[0].push(line(8, "beta", slot("three")));
+	await tick();
+	expect(t.snapshots.at(-1)!.requests.map(r => `${r.ref}:${r.message}`)).toEqual(["beta#abcd:three"]);
+	expect(t.delivered).toHaveLength(1);
+	t.follow.stop();
+});
+
+test("a request seeded at start, and one that is not delivered (a blank message), stay in the section", async () => {
+	const t = follower({ requests: () => [{ ref: "seed", title: "S", ...slot("waiting") }] });
+	t.follow.start(); await tick();
+	t.streams[0].push(slotLine(5, "abcd", slot("   ")));
+	t.streams[0].push(slotLine(6, "wxyz", slot("live")));
+	await tick();
+	expect(t.delivered).toHaveLength(1);
+	expect(t.published.at(-1)).toBe("seed:waiting|abcd:   ");
+	t.follow.stop();
+});
+
+test("a read that lists every project names each request by its qualified ref, and the stream's short id finds the same request", async () => {
+	const t = follower({ requests: () => [{ ref: "proj#abcd", title: "T", ...slot("one") }] });
+	t.follow.start(); await tick();
+	expect(t.published.at(-1)).toBe("abcd:one");
+	expect(t.texts.at(-1)).toContain('issue="proj#abcd"');
+	t.streams[0].push(slotLine(5, "abcd", slot("two")));
+	await tick();
+	expect(held(t)).toBe("abcd:two");
 	t.follow.stop();
 });
 
@@ -413,6 +585,19 @@ test("a later session start pages forward from the head already known for its pr
 	expect(calls.filter(c => c.workspace === b)).toEqual([{ workspace: b, after: "0" }]);
 });
 
+test("the head cache is kept per daemon: another daemon with the same project does not reuse a head that is not its own", async () => {
+	const daemon = (head: number, uid: string) => async (args: string[]) => {
+		const after = Number(args[args.indexOf("--after") + 1]);
+		const events = after < head ? [{ event_id: head, project_uid: uid }] : [];
+		return JSON.stringify({ reset_required: false, events, next_after_id: Math.max(after, head) });
+	};
+	const hub = daemon(500_000, "P1"), spoke = daemon(40, "P1");
+	const home = `/kata-home-${unique()}`, ws = { spoke: `/ws/spoke-${unique()}`, hub: `/ws/hub-${unique()}` };
+	expect(await knownProjectHead(ws.spoke, spoke, home, "http://spoke")).toBe(40);
+	expect(await knownProjectHead(ws.hub, hub, home, "http://hub")).toBe(500_000);
+	expect(await knownProjectHead(ws.spoke, spoke, home, "http://spoke")).toBe(40);
+});
+
 test("a live delivery cuts a long message on a character boundary and says it is untrusted data", () => {
 	const text = deliveryText("proj#abcd", ADDRESS, slot("é".repeat(2000)));
 	const message = text.split("\n\n")[1]!;
@@ -530,7 +715,7 @@ test("the section row of a reply notice carries the same facts on one line, or t
 	expect(replyFactsLines({ replier: "a", kind: "refute", ...TARGET }, s => s)[1]).toBe("Read it: kata show demo#xvfk --thread c:qnb1mp");
 });
 
-test("a live reply notice is delivered with its target, once, and its section row names the facts", async () => {
+test("a live reply notice is delivered with its target, once, and the listing row names the facts", async () => {
 	const lookups: string[] = [];
 	const replies = createReplyStore();
 	const comment = { uid: RE, issue_short_id: "cq8s", project_name: "demo", project_uid: "p1", reply: { handle: "xvfk:qnb1mp", issue_short_id: "xvfk", project_uid: "p1" } };
@@ -545,7 +730,10 @@ test("a live reply notice is delivered with its target, once, and its section ro
 	expect(t.delivered[0]).toContain("lead/verifier-1 refuted your comment c:qnb1mp on demo#xvfk (reply cq8s:52q392 on demo#cq8s).");
 	expect(t.delivered[0]).toContain("Clear: `kata notify proj#cq8s --to lead/worker --clear`");
 	expect(lookups).toEqual(["proj#cq8s"]);
-	expect(t.published.at(-1)).toContain("lead/verifier-1 refuted your comment c:qnb1mp");
+	// The section leaves the delivered notice out; what `/kata inbox` lists carries the same facts on one row.
+	expect(t.published.at(-1)).toBe("");
+	const { requests, mine } = t.snapshots.at(-1)!;
+	expect(trustedInbox(requests, mine, ADDRESS, "", replies.get)).toContain("lead/verifier-1 refuted your comment c:qnb1mp");
 	t.follow.stop();
 });
 
@@ -609,7 +797,7 @@ test("a live follower publishes no partial snapshot before its seed read complet
 	expect(t.published).toEqual([]);
 	seed.resolve({ kata_api_version: 1, requests: [{ ref: "proj#pending", ...slot("waiting") }] });
 	await tick();
-	expect(t.published.at(-1)).toBe("proj#pending:waiting");
+	expect(t.published.at(-1)).toBe("pending:waiting");
 	t.follow.stop();
 });
 

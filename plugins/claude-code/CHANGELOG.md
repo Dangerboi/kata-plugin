@@ -4,6 +4,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Added
+
+#### Status
+
+- `/kata status` shows Kata's error code when the inbox read fails (`read failed: project_not_initialized`). Thanks to @salmonumbrella ([#196](https://github.com/Dangerboi/kata-plugin/issues/196)).
+
 ### Changed
 
 #### Contract
@@ -19,6 +25,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Repository content
 
 - The refusal for a call that puts a Kata ref into the repository reads `Refused: this <tool> call puts <ref> into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.` and no longer mentions `KATA_REF_GUARD`; the setting is unchanged and still shown by `/kata status`. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
+
+#### Status
+
+- `/kata status` words the note on an actor Kata has not reported `(not confirmed by Kata yet)`, in place of the long fallback explanation. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 
 ### Fixed
 
@@ -43,6 +53,18 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A default inside the value: `K="${KATA:-kata} --teammate t"`, and a nested one, `${K:-${J:-kata}}`.
   - A substitution inside the value: `K="$(which kata) --teammate t"`, `K=$(realpath $(which kata))`.
   - A lookup with a fallback or a filter: `K=$(command -v kata || echo kata)`, `K=$(which kata | head -1)`.
+- A subagent's rollback no longer waits on the hub before it releases the issue: the subagent's keys clear first, and giving the lead's claim its deadline back has its own bounded wait (5 s, longer when `KATA_HTTP_TIMEOUT` is), so a slow spoke does not hold the lead's queue or leave the issue marked as delegated. A re-time that fails is tried again at the next settle. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
+
+#### Inbox and attention
+
+- The live inbox works in a folder with no `.kata.toml`: it follows the stream and reads the inbox with a project Kata can resolve, so requests arrive there as they do in a Kata workspace. Thanks to @salmonumbrella ([#196](https://github.com/Dangerboi/kata-plugin/issues/196)).
+  - Once a plan exists the reads and the stream name its project, and the stream restarts when the plan appears; before one exists they read every project (`kata inbox --for <address> --all`).
+- A request the live inbox delivers into the session is no longer repeated in the next prompt's inbox section the `contract` option adds, and its clear needs no notice of its own. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).
+  - The request leaves the section only once the host has taken it; one the host refuses stays in the section.
+  - `/kata inbox` still lists every request waiting, and after a compaction the section carries the delivered requests again.
+- A request the live inbox streams keeps its qualified ref (`demo#c4fz`) and gets its title from the next inbox read, in place of an empty title. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).
+- A process that talks to two daemons for one federated project (a spoke and its hub, or a workspace whose `[server]` URL changed) no longer starts the live inbox's stream at the other daemon's event id, which left it silent. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
+- `kata daemon locate`, which the live inbox uses to tell daemons apart, waits as long as Kata's own `KATA_HTTP_TIMEOUT` when that is longer than its 1.5 s, up to 10 s. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
 
 #### Repository content
 
@@ -54,6 +76,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Display
 
 - The `todo` card counts done tasks only, like the band, the result and Kata: a dropped task no longer counts as done. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+
+#### Status
+
+- `/kata status` shows ` (project <name>)` on the workspace row whenever the folder resolves to a project, a bound folder with no plan yet included. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
+- `/kata status` drops the actor's note once a Kata call has returned the actor. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 
 ## [2.0.0] - 2026-12-03
 

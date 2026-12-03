@@ -165,7 +165,9 @@ async function liveRefute(deliver: (text: string) => void | Promise<unknown>, ad
 	const core = createKataCore({
 		platform: nodePlatform, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }), exec: async (_file, args, opts) => fault.failing?.(args) ? { code: 1, stdout: "", stderr: "kata is down" } : run(args, opts.cwd),
 		isMain: ctx => ctx.agent?.kind === "main", delegateStore: store,
-		liveInbox: { spawn: () => (spawned.push(1), { exited, kill: finish, lines: (async function* () { for (;;) { if (lines.length) { yield lines.shift()!; continue; } await new Promise<void>(resolve => { wake = resolve; }); } })() }), deliver },
+		liveInbox: { spawn: () => (spawned.push(1), { exited, kill: finish, lines: (async function* () { for (;;) { if (lines.length) { yield lines.shift()!; continue; } await new Promise<void>(resolve => { wake = resolve; }); } })() }),
+			// A host that takes the text at once says so; one that answers with a promise says it by settling it.
+			deliver: (text, done) => { const answer = deliver(text); if (answer) return answer; done(true); } },
 	}, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], env: name => name === "KATA_INBOX_USER" ? address : name === "KATA_INBOX_POLL_SECONDS" ? o.pollSeconds : undefined, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" } });
 	const id = o.resume?.id ?? `live-verdicts-${Math.random()}`;
 	const ctx = { cwd, agent: { kind: "main", id: "lead" }, sessionManager: { getSessionId: () => id, getBranch: () => entries, getHeader: () => ({}) } };
@@ -245,6 +247,15 @@ test("a live delivery the host refuses leaves the verdict for a later todo resul
 	const attempts: string[] = [];
 	const { core, ctx } = await liveRefute(text => { attempts.push(text); return Promise.reject(new Error("host refused")); });
 	expect(await until(() => attempts.length === 1)).toBe(true);
+	expect(await resultsUntil(core, ctx, "refuted live-builder's comment")).toContain("refuted live-builder's comment");
+	await core.session.shutdown(ctx);
+});
+
+test("a live delivery the host never answers is queued for a later todo result once the follower stops", async () => {
+	const attempts: string[] = [];
+	const { core, ctx } = await liveRefute(text => { attempts.push(text); return new Promise(() => {}); });
+	expect(await until(() => attempts.length === 1)).toBe(true);
+	core.session.stopInbox();
 	expect(await resultsUntil(core, ctx, "refuted live-builder's comment")).toContain("refuted live-builder's comment");
 	await core.session.shutdown(ctx);
 });
