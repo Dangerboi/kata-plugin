@@ -158,6 +158,7 @@ async function readPlan(ctx: DshContext, settings: DshSettings, id: string, cwd?
 		const result = await runFor(ctx, settings, id, cwd)(["todo", "view", "--json"]);
 		const plan = parsePlan(result, settings.defaultProject);
 		if (result.code === 0) state.plan = plan;
+		else state.plan = [];
 	} catch {
 		state.plan = [];
 	}
@@ -268,7 +269,8 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 			const match = delegateMatch(state, eventArguments(exec));
 			if (match) {
 				if ([...state.delegates.values()].some(delegate => delegate.content === match.content) || state.pending.some(delegate => delegate.content === match.content)) return { kind: "deny", allow: "deny", reason: "Refused: \"" + match.content + "\" is already delegated and still active." };
-				state.pending.push({ ...match, key: exec?.id ?? exec?.callId ?? exec?.toolCallId ?? exec?.runId, createdAt: Date.now() });
+				const key = exec?.id ?? exec?.callId ?? exec?.toolCallId ?? exec?.runId;
+				if (key) state.pending.push({ ...match, key, createdAt: Date.now() });
 			}
 		}
 		return next ? next() : undefined;
@@ -338,6 +340,8 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 		const state = stateFor(id);
 		for (const delegate of state.delegates.values()) await finishDelegate(ctx, settings, delegate, "aborted", event?.agent?.session?.cwd ?? event?.agent?.cwd).catch(() => {});
 		for (const delegate of state.delegates.values()) sessionTeammates.delete(delegate.id);
+		state.delegates.clear(); state.pending = [];
+		await persistState(ctx, id);
 		await runFor(ctx, settings, id, event?.agent?.session?.cwd ?? event?.agent?.cwd)(attentionArgs("end", settings, id));
 		states.delete(id);
 		gates.delete(id);
