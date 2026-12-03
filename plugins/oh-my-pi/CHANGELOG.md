@@ -20,7 +20,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Contract
 
-- The text a delegate reads about its issue says the issue is already claimed for it and not to run `kata claim`, so a delegate that follows Kata's own "claim before you work" step no longer runs a refused `kata claim --if-unowned` and gives up. Thanks to @salmonumbrella ([#194](https://github.com/Dangerboi/kata-plugin/issues/194)).
+- The text a delegate reads about its issue says the issue is already claimed for it and not to run `kata claim`, so a delegate that follows Kata's own "claim before you work" step is told not to run a `kata claim --if-unowned` that would be refused. Thanks to @salmonumbrella ([#194](https://github.com/Dangerboi/kata-plugin/issues/194)).
+  - A subagent's `<todo>` rules no longer tell it to run `kata claim` for the plan parent; that rule is the main session's.
 - The same text no longer lists `ok` among the `work.attention` values to set, so a delegate stops writing `ok` after it closes. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 
 #### Plans
@@ -30,11 +31,11 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Delegates
 
 - The line that tells the lead a subagent marked a ticket done is shorter: it names the subagent and the ticket, says the ticket stays open, and gives `kata close` with the message and `--test` flags. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
-  - The other evidence flags stay in the `todo` description and in Kata's own refusal.
+  - The other evidence flags stay in the `<todo>` rules of the prompt and in Kata's own refusal.
 
 #### Inbox and attention
 
-- The notice that an inbox which had requests is now empty is shorter: `Kata inbox: empty now; the earlier requests need no action.` Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
+- The notice on a tool result that an inbox which had requests is now empty is shorter: `Kata inbox: empty now; the earlier requests need no action.` Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
 
 #### Repository content
 

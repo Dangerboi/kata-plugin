@@ -134,7 +134,8 @@ export const WONTFIX_OPTION = "Kata: closed as wontfix. To close a task as super
 export const WONTFIX_DEFERRED_OPTION = "Kata: to close it as superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` and send it again (a ref, or a plan item's text).";
 export const wontfixCommand = (ref: string) => `kata close ${ref} --wontfix --message '<${WONTFIX_MIN}+ characters>'`;
 
-// The rule the model is told for running `kata claim` so the plugin reads it as the plan parent: a narrower form than core/shell.ts `proven` accepts, which is what the model is asked to do, not what the plugin tolerates.
+// How the model is told to run `kata claim` so the plugin reads it as the plan parent, in the prompt rule and in the claim notice: a narrower form than
+// core/shell.ts `proven` accepts (a command before the claim is read too), so the notice understates what the plugin reads; the wording is the issue's own.
 const CLAIM_SHAPE = "alone or with only `&&` commands after it";
 
 // The Kata lines a todo result carries after the list: what the plugin did in Kata for the call. One kind per sentence; `ref` is the

@@ -15,7 +15,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 #### Contract
 
 - The `todo` description is shorter: it says `init and done start the next pending plain task.`, and no longer says "never alone", "(one item each)" or that a task is named by its "exact" text; the rule that names the plan's Kata issue is unchanged.
-- The text a delegate reads about its issue says the issue is already claimed for it and not to run `kata claim`, so a delegate that follows Kata's own "claim before you work" step no longer runs a refused `kata claim --if-unowned` and gives up. Thanks to @salmonumbrella ([#194](https://github.com/Dangerboi/kata-plugin/issues/194)).
+- The text a delegate reads about its issue says the issue is already claimed for it and not to run `kata claim`, so a delegate that follows Kata's own "claim before you work" step is told not to run a `kata claim --if-unowned` that would be refused. Thanks to @salmonumbrella ([#194](https://github.com/Dangerboi/kata-plugin/issues/194)).
 - The same text no longer lists `ok` among the `work.attention` values to set, so a delegate stops writing `ok` after it closes. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 
 #### Plans
@@ -32,7 +32,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Inbox and attention
 
-- The notice that an inbox which had requests is now empty is shorter: `Kata inbox: empty now; the earlier requests need no action.` Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
+- The notice on a tool result that an inbox which had requests is now empty is shorter: `Kata inbox: empty now; the earlier requests need no action.` Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
 
 #### Repository content
 
