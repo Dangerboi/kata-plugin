@@ -6,7 +6,7 @@
 
 import { isKataCode } from "./kata-cli";
 import { LIMITS } from "./limits";
-import { qualify, shortIdOf } from "./refs";
+import { isQualifiedRef, qualify, shortIdOf } from "./refs";
 import { quoteIfNeeded } from "./shell-lex";
 
 const INBOX_MESSAGE_LIMIT = 1024;
@@ -182,23 +182,32 @@ export type InboxStream = { lines: AsyncIterable<string>; exited: Promise<unknow
 export type LiveInbox = {
 	/** Runs `argv` (the core's Kata executable, then `events --tail --json …`, which the follower parses) in `cwd`: its output lines, a promise of its exit, a way to stop it. */
 	spawn(argv: string[], cwd: string): InboxStream;
+	/** Resolves once the session has the text (the model is told); rejects when it could not be delivered. */
 	deliver(text: string): void | Promise<unknown>;
 };
-type SlotState = { eventId?: number; identity: string | null; slot?: Slot; title?: string; ref: string; streamed: number; seeded: boolean };
+// `ref`: the qualified ref once known, else the short id a single-project read lists; it is also the key in the follower's map. `uid`: stable while `ref` is upgraded.
+// `told`/`sending`: the identity of the value the session was delivered, or is being delivered right now.
+type SlotState = { uid: number; eventId?: number; identity: string | null; slot?: Slot; title?: string; ref: string; streamed: number; seeded: boolean; told?: string; sending?: string };
 type StreamEvent = { type: "reset"; after: number } | { type: "reread" } | { type: "slot"; key: string; ref: string; eventId: number; to: Slot | null };
-export type InboxFollower = { start(): void; stop(): void };
+export type InboxFollower = {
+	start(): void;
+	stop(): void;
+	/** The model may no longer hold what was delivered to it (a compaction, a branch move): the section carries those requests again. */
+	forgetTold(): void;
+};
 export type InboxFollowerDeps = {
 	address: string;
 	/** The session's own actor: only requests it wrote are trusted. */
 	actor(): Promise<string>;
 	/** The parsed output of `kata inbox --for <address> --json`; rejects when Kata cannot answer. */
 	read(): Promise<unknown>;
-	spawn(cursor: number | undefined): InboxStream;
-	deliver(text: string): void;
+	spawn(cursor: number | undefined): InboxStream | Promise<InboxStream>;
+	/** Hands the notice to the host. Resolves once it went out; a rejection leaves the request in the section. */
+	deliver(text: string): void | Promise<unknown>;
 	/** A reply to a comment (a stream line with a `reply_kind`) was seen: the core reads the verdicts it may hold. */
 	replied?(): void;
-	/** The trusted requests rendered for the `<kata_inbox>` section ("" when there are none), and the requests and actor it was rendered from. The text leaves out a request already delivered to the session; the requests are all of them. */
-	publish(text: string, snapshot: { requests: unknown[]; mine: string }): void;
+	/** The trusted requests rendered for the `<kata_inbox>` section ("" when there are none), and the requests and actor it was rendered from. The text leaves out a request delivered (or being delivered) to the session; `requests` has all of them, and `told` counts the delivered ones. */
+	publish(text: string, snapshot: { requests: unknown[]; mine: string; told: number }): void;
 	/** The id of the newest event of the project: the stream is tailed from there, so history never replays. */
 	head(): Promise<number>;
 	/** Milliseconds on a monotonic clock. */
@@ -371,8 +380,7 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 	const states = new Map<string, SlotState>();
 	let running = false, generation = 0, mine: string | undefined, seededOnce = false, headed = false;
 	let child: InboxStream | undefined, timer: unknown, cursor = 0, backoff: number = LIMITS.streamBackoffMinMs;
-	// The requests delivered to the session (by identity, per issue): the model holds them, so the section a prompt carries leaves them out until their value changes or they clear.
-	const told = new Map<string, string>();
+	let uids = 0;
 	let reading = false, readAgain = false, readTimer: unknown, readBackoff: number = LIMITS.streamBackoffMinMs;
 	// Counts slot events from the stream, so a read leaves alone the issues the stream changed while it ran.
 	let streamed = 0;
@@ -398,62 +406,77 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 		}
 	}
 
+	const byUid = (uid: number) => [...states.values()].find(s => s.uid === uid);
+	const isToldValue = (s: SlotState) => s.told !== undefined && s.told === s.identity;
+	const isSendingValue = (s: SlotState) => s.sending !== undefined && s.sending === s.identity;
+	// The state a ref names. Single-project reads and the stream name an issue differently (short id, qualified ref): a qualified ref
+	// upgrades the short-id state it matches, and a short id finds the one state it can only mean. Two projects' issues with one short id stay apart.
+	function keyFor(ref: string): string {
+		if (states.has(ref)) return ref;
+		const short = shortIdOf(ref);
+		if (isQualifiedRef(ref)) {
+			const old = states.get(short);
+			if (old) { states.delete(short); old.ref = ref; states.set(ref, old); }
+			return ref;
+		}
+		const same = [...states.keys()].filter(k => shortIdOf(k) === short);
+		return same.length === 1 ? same[0]! : ref;
+	}
+
 	function publish() {
 		if (mine === undefined || !seededOnce) return;
-		const held = [...states].filter(([, s]) => s.slot);
-		const requests = held.map(([, s]) => ({ ref: s.ref, title: s.title, ...s.slot }));
-		const unseen = held.filter(([issue, s]) => told.get(issue) !== s.identity).map(([, s]) => ({ ref: s.ref, title: s.title, ...s.slot }));
-		deps.publish(trustedInbox(unseen, mine, deps.address, undefined, deps.replies?.get), { requests, mine });
+		const held = [...states.values()].filter(s => s.slot);
+		const row = (s: SlotState) => ({ ref: s.ref, title: s.title, ...s.slot });
+		// A delivered request is in the model's context already, and one being delivered would reach it twice: the section carries neither.
+		const unseen = held.filter(s => !isToldValue(s) && !isSendingValue(s));
+		deps.publish(trustedInbox(unseen.map(row), mine, deps.address, undefined, deps.replies?.get), { requests: held.map(row), mine, told: held.filter(s => isToldValue(s) || isSendingValue(s)).length });
 		warm();
 	}
 
 	// Notices go out one after another, so a lookup that takes a while never lets a later notice overtake an earlier one.
 	let delivering: Promise<void> = Promise.resolve();
-	function deliver(issue: string, ref: string, slot: Slot) {
-		const gen = generation;
+	function deliver(uid: number, slot: Slot) {
+		const gen = generation, identity = identityOf(slot);
 		delivering = delivering.then(async () => {
-			const target = slot.kind && slot.re && !slot.broadcast ? await deps.replies?.load(ref, slot.re) : undefined;
-			if (gen !== generation) return;
-			const state = states.get(issue);
-			// The notice tells the model the request, so the section stops carrying it; a value that changed meanwhile is another request, told by its own notice.
-			deps.deliver(deliveryText(state?.ref ?? ref, deps.address, slot, target));
-			if (state && state.identity === identityOf(slot)) { told.set(issue, state.identity); publish(); }
+			let delivered = false;
+			try {
+				const before = byUid(uid);
+				const target = before && slot.kind && slot.re && !slot.broadcast ? await deps.replies?.load(before.ref, slot.re) : undefined;
+				if (gen !== generation) return;
+				const now = byUid(uid);
+				// A value that changed or cleared meanwhile is no longer this notice's to tell.
+				if (!now || now.identity !== identity) return;
+				await deps.deliver(deliveryText(now.ref, deps.address, slot, target));
+				delivered = true;
+			} finally {
+				const now = gen === generation ? byUid(uid) : undefined;
+				if (now?.sending === identity) {
+					now.sending = undefined;
+					if (delivered && now.identity === identity) now.told = identity;
+					publish();
+				}
+			}
 		}).catch(deps.debug);
 	}
 
-	// What a stream event leaves out (the title) comes from the next inbox read.
-	function fillFrom(requests: unknown[]) {
-		let changed = false;
-		for (const request of requests) {
-			const r = asRecord(request);
-			if (!r || typeof r.ref !== "string") continue;
-			const issue = shortIdOf(r.ref), stored = states.get(issue);
-			if (!stored) continue;
-			const title = stored.title ?? (typeof r.title === "string" ? r.title : undefined), ref = r.ref.includes("#") && !stored.ref.includes("#") ? r.ref : stored.ref;
-			if (title === stored.title && ref === stored.ref) continue;
-			states.set(issue, { ...stored, title, ref });
-			changed = true;
-		}
-		if (changed) publish();
-	}
-
-	function apply(issue: string, slot: Slot | null, o: { eventId?: number; quiet: boolean; ref?: string; title?: string; read?: boolean }) {
-		const stored = states.get(issue);
+	function apply(ref: string, slot: Slot | null, o: { eventId?: number; quiet: boolean; title?: string; read?: boolean }) {
+		const issue = keyFor(ref), stored = states.get(issue);
 		if (o.eventId !== undefined && stored?.eventId !== undefined && o.eventId <= stored.eventId) return;
 		const identity = slot ? identityOf(slot) : null;
 		const same = stored ? stored.identity === identity : identity === null;
 		// A value the start read recorded may be the very event now arriving live (it landed between the head and the read); the stream confirms it once.
 		const confirm = same && stored?.seeded === true && !o.quiet && !o.read && slot !== null;
+		const send = (!same || confirm) && slot !== null && !o.quiet && isTrusted(slot, mine) && !!slot.message.trim();
+		const uid = stored?.uid ?? ++uids;
 		states.set(issue, {
-			eventId: o.eventId ?? stored?.eventId, identity, slot: slot ?? undefined, title: o.title ?? stored?.title ?? (o.read ? "" : undefined), ref: o.ref ?? stored?.ref ?? issue,
+			uid, eventId: o.eventId ?? stored?.eventId, identity, slot: slot ?? undefined, title: o.title ?? stored?.title ?? (o.read ? "" : undefined), ref: stored?.ref ?? issue,
 			streamed: o.read ? (stored?.streamed ?? 0) : ++streamed,
 			seeded: same && !confirm ? stored?.seeded === true : slot !== null && !!o.read && o.quiet,
+			told: same && identity !== null && stored?.told === identity ? identity : undefined,
+			sending: send ? identity! : same && stored?.sending === identity ? stored.sending : undefined,
 		});
-		if (same && !confirm) return publish();
 		publish();
-		if (slot === null) told.delete(issue);
-		if (slot === null || o.quiet || !isTrusted(slot, mine) || !slot.message.trim()) return;
-		deliver(issue, o.ref ?? stored?.ref ?? issue, slot);
+		if (slot !== null && send) deliver(uid, slot);
 	}
 
 	async function readOnce(gen: number, forceQuiet: boolean) {
@@ -470,12 +493,12 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 		for (const request of requests) {
 			const r = asRecord(request), slot = toSlot(request);
 			if (!r || !slot || typeof r.ref !== "string" || !r.ref) continue;
-			// A read of every project names the project; the stream names it too, and both key one request by its short id.
-			const issue = shortIdOf(r.ref);
+			const issue = keyFor(r.ref), title = typeof r.title === "string" ? r.title : undefined;
 			listed.add(issue);
-			if (!newer(issue)) apply(issue, slot, { quiet, read: true, title: typeof r.title === "string" ? r.title : undefined, ref: r.ref.includes("#") ? r.ref : undefined });
+			if (!newer(issue)) apply(r.ref, slot, { quiet, read: true, title });
+			// The stream changed this request while the read ran: its value stands, but the read still names its title.
+			else { const stored = states.get(issue); if (stored && !stored.title && title) stored.title = title; }
 		}
-		fillFrom(requests);
 		for (const [issue, state] of states) if (state.identity !== null && !listed.has(issue) && !newer(issue)) apply(issue, null, { quiet: true, read: true });
 		publish();
 	}
@@ -506,9 +529,9 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 		if (!event) return;
 		if (event.type === "reread") { void readInbox(true); return; }
 		if (event.type === "reset") { cursor = event.after; void readInbox(); return; }
-		const { key: slotId, to, eventId, ref } = event, gen = generation;
+		const { to, eventId, ref } = event, gen = generation;
 		// The actor is resolved again before each event, in arrival order, so a plan that appeared since the last read counts.
-		pending = pending.then(async () => { await refreshActor(); if (gen === generation) apply(slotId, to, { eventId, ref, quiet: false }); }).catch(deps.debug);
+		pending = pending.then(async () => { await refreshActor(); if (gen === generation) apply(ref, to, { eventId, quiet: false }); }).catch(deps.debug);
 	}
 
 	async function follow(gen: number, stream: InboxStream) {
@@ -531,10 +554,13 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 		timer = deps.setTimer(() => { timer = undefined; if (gen === generation) void boot(gen); }, delay);
 	}
 
-	function launch(gen: number) {
-		try { child = deps.spawn(cursor > 0 ? cursor : undefined); }
-		catch (error) { deps.debug(error); return scheduleRestart(gen, false); }
-		void follow(gen, child);
+	async function launch(gen: number) {
+		let stream: InboxStream;
+		try { stream = await deps.spawn(cursor > 0 ? cursor : undefined); }
+		catch (error) { deps.debug(error); if (gen === generation) scheduleRestart(gen, false); return; }
+		if (gen !== generation) { try { stream.kill(); } catch { /* already gone */ } return; }
+		child = stream;
+		void follow(gen, stream);
 	}
 
 	async function boot(gen: number) {
@@ -544,8 +570,8 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 			if (!headed) { const head = await deps.head(); if (gen !== generation) return; cursor = Math.max(cursor, head); headed = true; }
 		} catch (error) { deps.debug(error); if (gen === generation) scheduleRestart(gen, false); return; }
 		if (gen !== generation) return;
-		launch(gen);
-		void readInbox();
+		await launch(gen);
+		if (gen === generation) void readInbox();
 	}
 
 	return {
@@ -566,6 +592,11 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 			readTimer = undefined;
 			try { child?.kill(); } catch { /* already gone */ }
 			child = undefined;
+		},
+		forgetTold() {
+			let changed = false;
+			for (const s of states.values()) if (s.told !== undefined) { s.told = undefined; changed = true; }
+			if (changed) publish();
 		},
 	};
 }

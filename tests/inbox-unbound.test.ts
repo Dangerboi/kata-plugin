@@ -63,3 +63,15 @@ test("/kata status names Kata's error code when the inbox read fails", async () 
 	const status = await app.status();
 	expect(status).toContain("requests   read failed: project_not_initialized");
 });
+
+test("the live inbox follows the plan's project once a plan exists, and a request in it is delivered", async () => {
+	const address = "v2-builder/plain-rescope", app = await open(address);
+	expect(await until(() => inboxCalls(app).some(call => call.includes("--all")))).toBe(true);
+	const parent = await app.init(["Plain folder task"]);
+	const project = parent.split("#")[0];
+	expect(await until(() => inboxCalls(app).some(call => call[call.indexOf("--project") + 1] === project))).toBe(true);
+	await kata(["notify", parent, "--to", address, "--message", "plain-rescope-ping-4471", "--json"]);
+	expect(await until(() => app.sent.length === 1)).toBe(true);
+	expect(String(app.sent[0][0])).toContain("plain-rescope-ping-4471");
+	await kata(["notify", parent, "--to", address, "--clear", "--json"]);
+});

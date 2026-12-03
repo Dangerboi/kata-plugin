@@ -102,8 +102,8 @@ export const LIMITS = {
 	seenTextMax: 160,
 	// How many lists' outcomes the lead's todo results keep per session (applied-lists.ts): enough that a result still finds the pass that covered its list.
 	appliedListsKept: 16,
-	// A delegate's claim that is given back is re-timed to what is left of its deadline, between these two bounds, in seconds.
-	// What each Kata call of that re-time may take before the rollback goes on without it.
+	// A delegate's claim that is given back is re-timed to what is left of its deadline: each Kata call of that re-time waits at most `retimeMs`
+	// (`kataWait` lengthens it for a slow daemon), and a failed one is tried again by the next settle. The new TTL is kept between these two bounds, in seconds.
 	retimeMs: 5000,
 	retimeMinS: 60,
 	retimeMaxS: 24 * 60 * 60,

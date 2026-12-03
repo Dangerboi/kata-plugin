@@ -146,6 +146,20 @@ test("with the contract option the live section carries a request waiting at sta
 	await clear(ref, address);
 });
 
+test("a request the host refuses to deliver stays in the inbox section, so the model still learns of it", async () => {
+	const address = addressOf("refused");
+	const refusing = host({ env: { KATA_INBOX_USER: address }, options: { kataExecutable: binary, contract: true }, dropSubmit: () => "the person pressed Stop" });
+	await refusing.start();
+	expect(await until(() => refusing.spawned.length === 1)).toBe(true);
+	const ref = await newIssue();
+	await notify(ref, address, "refused-note-5207");
+	expect(await until(() => refusing.submitted.length === 1)).toBe(true);
+	// A section the model was sent is not sent again, so the prompts' contexts are collected until the request shows.
+	let carried = "";
+	await eventually(async () => { carried += ((await refusing.prompt("go")).context ?? []).join("\n"); return carried.includes("refused-note-5207"); }, true);
+	await clear(ref, address);
+});
+
 test("with the live stream off by environment or by option, the per-prompt section still carries a request", async () => {
 	for (const [extra, options] of [
 		[{ KATA_CLAUDE_LIVE_INBOX: "0" }, {}],

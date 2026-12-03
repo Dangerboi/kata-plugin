@@ -9,7 +9,7 @@ import { messageOf } from "./platform";
 export type SessionView = {
 	workspace: string; scope: string; outage: string; project?: string;
 	actor?: string; actorError?: string; actorLocal?: boolean; teammate: string;
-	inbox: { address?: string; none?: "unset" | "personal"; delivery?: "live" | "per prompt" | "failed" | "kata"; /** Kata's error code of the failed read. */ error?: string };
+	inbox: { address?: string; none?: "unset" | "personal"; delivery?: "live" | "per prompt" | "failed" | "kata"; /** Kata's error code of the failed read. */ code?: string };
 	refs: string[]; contract: "off" | "not-fetched" | number; contractError?: string; contractSource?: string; counts?: InboxCounts;
 	settings: { executable: string; refGuard: boolean; liveInbox: boolean; debug: boolean; contractSource?: string };
 	// What Kata's own hook reports, read only when the plugin leaves the contract (or the inbox) to it; `hookHarness` names the harness asked.
@@ -71,7 +71,7 @@ export function statusText(view: SessionView): string {
 	const counts = view.counts;
 	const requests = !view.inbox.address ? "none"
 		: view.inbox.delivery === "kata" ? supplies(view.hook) || !supplied ? "Kata supplies the inbox, without this plugin's actor filter" : supplied
-		: view.inbox.delivery === "failed" ? `read failed${view.inbox.error ? `: ${view.inbox.error}` : ""}`
+		: view.inbox.delivery === "failed" ? `read failed${view.inbox.code ? `: ${view.inbox.code}` : ""}`
 		: !counts ? "not read yet"
 		: !counts.trusted && !counts.foreign ? "none"
 		: [`${counts.trusted} trusted`, ...counts.foreign ? [others(counts.foreign)] : []].join(" · ");

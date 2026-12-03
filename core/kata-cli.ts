@@ -1,4 +1,4 @@
-import { LIMITS } from "./limits";
+import { kataWait, LIMITS } from "./limits";
 import type { KataIssue, KataShow } from "./model";
 import { messageOf, type Exec, type ExecResult, type PathOps } from "./platform";
 import { projectOf } from "./refs";
@@ -39,7 +39,7 @@ function meetsMinimum(version: string): boolean | undefined {
 
 type Project = { id: number; name: string };
 
-const READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit"]);
+const READS = new Set(["show", "list", "status", "whoami", "version", "agent-contract-hook", "inbox", "events", "audit"]);
 export const isRead = (args: string[]) => READS.has(args[0]) || (args[0] === "projects" && args[1] === "list") || (args[0] === "agent-hook" && args[1] === "status");
 // Writes any runner on this thread made (the lead's core, a delegate's, another plugin copy's): each one ends every
 // operation's reuse of earlier reads. A Kata command an agent runs in its shell is another process, and an omp subagent on
@@ -86,6 +86,13 @@ export interface Kata {
 	operation<T>(from: Job, fn: (job: Job) => Promise<T>): Promise<T>;
 	// The job with every read going to Kata, for a check that must see changes made elsewhere since the operation began.
 	fresh(job: Job): Job;
+}
+
+/** The daemon a folder's requests go to (`kata daemon locate`'s `request_base_url`, else its address); undefined when Kata names none. Rejects when the call fails. */
+export async function locateDaemon(run: Kata["run"], job: Job, cwd: string, httpTimeout: string | undefined): Promise<string | undefined> {
+	const route = JSON.parse(await run(job, ["daemon", "locate"], cwd, { timeout: kataWait(LIMITS.daemonLocateMs, httpTimeout) }));
+	const daemon = route?.request_base_url || route?.address;
+	return typeof daemon === "string" && daemon ? daemon : undefined;
 }
 
 export function createKata(env: {

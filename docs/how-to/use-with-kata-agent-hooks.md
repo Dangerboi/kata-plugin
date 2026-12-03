@@ -19,7 +19,7 @@ Where Kata's hook supplies the inbox and where the plugin does, the rules differ
 
 | | Kata's hook | This plugin |
 | --- | --- | --- |
-| Who writes the inbox section | OpenCode; Claude Code with `kata agent setup claude` (its default); pi under the native adapter | oh-my-pi; pi without the native adapter; Claude Code with its `contract` or live inbox option on |
+| Who writes the inbox section | OpenCode; Claude Code unless its `contract` option is on (`kata agent setup claude`); pi under the native adapter | oh-my-pi; pi without the native adapter; Claude Code only with `contract` on (its live inbox, when on, keeps the section current; with `contract` off it only delivers requests as messages) |
 | Addresses read | Any: whatever `KATA_INBOX_USER` names, a bare `<actor>` included | Only `<actor>/<name>`; a bare `<actor>` is a personal inbox and the session reads none |
 | Senders shown | Every request, whoever wrote it | Only requests whose `from` is the session's own actor |
 

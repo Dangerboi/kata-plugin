@@ -4,23 +4,40 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Status
+
+- `/kata status` shows Kata's error code when the inbox read fails (`read failed: project_not_initialized`). Thanks to @salmonumbrella ([#196](https://github.com/Dangerboi/kata-plugin/issues/196)).
+
+### Changed
+
+#### Status
+
+- `/kata status` words the note on an actor Kata has not reported `(not confirmed by Kata yet)`, in place of the long fallback explanation. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
+
 ### Fixed
+
+#### Delegates
+
+- A delegate's rollback no longer waits on the hub before it releases the issue: the delegate's keys clear first, and giving the lead's claim its deadline back has its own bounded wait (5 s, longer when `KATA_HTTP_TIMEOUT` is), so a slow spoke does not hold the lead's queue or leave the issue marked as delegated. A re-time that fails is tried again at the next settle. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
 
 #### Inbox and attention
 
 - The live inbox works in a folder with no `.kata.toml`: it follows the stream and reads the inbox with a project Kata can resolve, so requests arrive there as they do in a Kata workspace. Thanks to @salmonumbrella ([#196](https://github.com/Dangerboi/kata-plugin/issues/196)).
-  - Once a plan exists the reads and the stream name its project; before one exists they read every project (`kata inbox --for <address> --all`).
-- A request the live inbox delivers as an aside counts as told: the next prompt's `<kata_inbox>` section leaves it out instead of repeating it, and its clear needs no notice of its own. A streamed request keeps its qualified ref in the section, and its title comes from the next inbox read. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).
-  - `/kata inbox` still lists every request waiting.
+  - Once a plan exists the reads and the stream name its project, and the stream restarts when the plan appears; before one exists they read every project (`kata inbox --for <address> --all`).
+- A request the live inbox delivers as an aside is no longer repeated in the next prompt's `<kata_inbox>` section, and its clear needs no notice of its own. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).
+  - The request leaves the section only once the host has taken it; one the host refuses stays in the section.
+  - `/kata inbox` still lists every request waiting, and after a compaction or a `/tree` the section carries the delivered requests again.
+  - When the section empties only because its requests were delivered or cleared, the prompt says the delivered requests still stand, not that the inbox is empty.
+- A request the live inbox streams keeps its qualified ref (`demo#c4fz`) and gets its title from the next inbox read, in place of an empty title. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).
 - A process that talks to two daemons for one federated project (a spoke and its hub, or a workspace whose `[server]` URL changed) no longer starts the live inbox's stream at the other daemon's event id, which left it silent. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
-- A subagent's rollback no longer waits on the hub before it releases the issue: the delegate's keys clear first, and giving the lead's claim its deadline back has its own 5 s wait, so a slow spoke does not hold the lead's queue. A re-time that fails leaves the claim untimed. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
-- The attention start hook and `kata daemon locate` wait as long as Kata's own `KATA_HTTP_TIMEOUT` when that is longer than their 3 s and 1.5 s, up to 10 s, and so do the attention end hook and the ownership read before it, so a slow or remote daemon keeps session attention and the attention host marker. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
+- The attention start hook, the attention end hook, the ownership read before it and `kata daemon locate` wait as long as Kata's own `KATA_HTTP_TIMEOUT` when that is longer than their 3 s and 1.5 s, up to 10 s, so a slow or remote daemon no longer cuts session attention off. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
 
 #### Status
 
 - `/kata status` shows ` (project <name>)` on the workspace row whenever the folder resolves to a project, a bound folder with no plan yet included. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
-- `/kata status` drops the actor's fallback note once Kata has reported the actor, and the note reads `(not confirmed by Kata yet)`. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
-- `/kata status` shows Kata's error code when the inbox read fails (`read failed: project_not_initialized`). Thanks to @salmonumbrella ([#196](https://github.com/Dangerboi/kata-plugin/issues/196)).
+- `/kata status` drops the actor's note once Kata has reported the actor, and asks `kata whoami` when it has not, so a resumed session shows no note. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 
 ## [5.0.0] - 2026-12-03
 

@@ -304,7 +304,8 @@ export default async function piKata(pi: ExtensionAPI) {
 		follow(next, ctx);
 	});
 	// A compaction or another branch changes what the conversation holds: the plan is handed to pi as it is next time.
-	pi.on("session_compact", forgetTodo);
+	// The requests the live inbox delivered are in that conversation too: after a compaction the section carries them again.
+	pi.on("session_compact", () => { forgetTodo(); core.session.forgetTold(); });
 	pi.on("session_tree", async (_event, ctx) => {
 		forgetTodo();
 		follow(await core.session.tree(ctx), ctx);

@@ -7,13 +7,19 @@ const store = realKata({ prefix: "live", author: "v2-builder", project: "omp-v2-
 const { scratch, cwd, run, kata } = store;
 const issue = () => store.issue(`Live inbox ${unique()}`);
 const children = () => inboxChildren(cwd);
+// The follower's seed read is the second `kata inbox` call, after the prefetch's: a request sent before it may predate the stream's head.
+const followed = (app: { calls: string[][] }) => app.calls.filter(a => a[0] === "inbox").length >= 2;
 
-function host(options: { agent?: object; sessionFile?: string } = {}) {
+function host(options: { agent?: object; sessionFile?: string; before?: (args: string[]) => unknown } = {}) {
 	const sid = `live-${unique()}`, sent: any[][] = [];
-	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), cwd, sid, sessionFile: options.sessionFile ?? `${scratch}/${sid}.jsonl`, agent: options.agent,
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), before: options.before, cwd, sid, sessionFile: options.sessionFile ?? `${scratch}/${sid}.jsonl`, agent: options.agent,
 		sendUserMessage: (...args) => { sent.push(args); },
 		afterEvent: clearTranscriptEnv });
-	const section = async () => await app.event("before_agent_start", { systemPrompt: ["base"] }).then((result: any) => [...(result?.systemPrompt ?? []), result?.message?.content ?? ""].join("\n"));
+	// The hidden message is committed to the branch, as omp does, so the next prompt is compared with it.
+	const section = async () => await app.event("before_agent_start", { systemPrompt: ["base"] }).then((result: any) => {
+		if (result?.message) app.ctx.sessionManager.getBranch().push({ type: "custom_message", ...result.message });
+		return [...(result?.systemPrompt ?? []), result?.message?.content ?? ""].join("\n");
+	});
 	Object.assign(app.ctx, { hasUI: true });
 	const shown = async () => { await app.commands.get("kata").handler("inbox", app.ctx); return String(app.notices.filter((n: any[]) => n[1] === "info").at(-1)?.[0]); };
 	return { sent, calls: app.calls, event: app.event, section, shown, emit: app.emit, ctx: app.ctx };
@@ -32,7 +38,7 @@ test("a notify reaches the main session as an aside, the section is current with
 	const address = "v2-builder/live-main";
 	const app = await open(address);
 	const ref = await issue();
-	expect(await until(() => app.calls.some(a => a[0] === "inbox"))).toBe(true);
+	expect(await until(() => followed(app))).toBe(true);
 	await kata(["notify", ref, "--to", address, "--message", "live-ping-8841", "--json"]);
 	expect(await until(() => app.sent.length === 1)).toBe(true);
 	expect(app.sent[0][1]).toEqual({ deliverAs: "aside", attribution: "agent" });
@@ -56,7 +62,7 @@ test("a notify reaches the main session as an aside, the section is current with
 test("a tool result reads no inbox while the live follower runs", async () => {
 	const address = "v2-builder/live-tool-result";
 	const app = await open(address);
-	expect(await until(() => app.calls.some(a => a[0] === "inbox"))).toBe(true);
+	expect(await until(() => followed(app))).toBe(true);
 	const reads = app.calls.filter(a => a[0] === "inbox").length;
 	process.env.KATA_INBOX_POLL_SECONDS = "0";
 	expect(await app.event("tool_result", { toolName: "read", content: [], isError: false })).toBeUndefined();
@@ -66,7 +72,7 @@ test("a tool result reads no inbox while the live follower runs", async () => {
 test("a refute of the lead's comment is delivered saying who refuted which comment, and the section row says the same", async () => {
 	const address = "v2-builder/live-reply", app = await open(address);
 	const target = await issue(), verifier = await issue();
-	expect(await until(() => app.calls.some(a => a[0] === "inbox"))).toBe(true);
+	expect(await until(() => followed(app))).toBe(true);
 	const finding = (await kata(["comment", target, "-m", "the finding", "--json"], undefined, { KATA_TEAMMATE: "live-reply" })).comment;
 	const suffix = finding.uid.toLowerCase().slice(-6);
 	const answer = (await kata(["comment", verifier, "--refute", `${target}:${suffix}`, "-m", "x".repeat(60), "--json"], undefined, { KATA_TEAMMATE: "verifier-1" })).comment;
@@ -79,11 +85,65 @@ test("a refute of the lead's comment is delivered saying who refuted which comme
 	await kata(["notify", verifier, "--to", address, "--clear", "--json"]);
 });
 
+test("a section that empties because its requests were cleared or delivered as asides never says the inbox is empty while a delivered request stands", async () => {
+	const address = "v2-builder/live-told-a";
+	const [seeded, live] = [await issue(), await issue()];
+	await kata(["notify", seeded, "--to", address, "--message", "seeded-a-3301", "--json"]);
+	const app = await open(address);
+	expect(await until(() => followed(app))).toBe(true);
+	let carried = "";
+	await eventually(async () => { carried += await app.section(); return carried.includes("seeded-a-3301"); }, true);
+	await kata(["notify", live, "--to", address, "--message", "live-b-3302", "--json"]);
+	expect(await until(() => app.sent.length === 1)).toBe(true);
+	await kata(["notify", seeded, "--to", address, "--clear", "--json"]);
+	carried = "";
+	await eventually(async () => { carried += await app.section(); return carried.includes("section is now empty"); }, true);
+	expect(carried).not.toContain("empty or disabled");
+	expect(carried).not.toContain("no longer apply");
+	expect(carried).toContain("separate messages still stand");
+	await kata(["notify", live, "--to", address, "--clear", "--json"]);
+});
+
+test("a seeded request that is written again and delivered as an aside leaves the section without calling the inbox empty", async () => {
+	const address = "v2-builder/live-told-b";
+	const ref = await issue();
+	await kata(["notify", ref, "--to", address, "--message", "seeded-c-3311", "--json"]);
+	const app = await open(address);
+	expect(await until(() => followed(app))).toBe(true);
+	let seen = "";
+	await eventually(async () => { seen += await app.section(); return seen.includes("seeded-c-3311"); }, true);
+	await kata(["notify", ref, "--to", address, "--message", "again-c-3312", "--json"]);
+	expect(await until(() => app.sent.length === 1)).toBe(true);
+	let carried = "";
+	await eventually(async () => { carried += await app.section(); return carried.includes("section is now empty"); }, true);
+	expect(carried).not.toContain("empty or disabled");
+	expect(carried).toContain("separate messages still stand");
+	expect(carried).not.toContain("again-c-3312");
+	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+});
+
+test("the head found for a project is kept per daemon, and not kept at all when Kata names no daemon", async () => {
+	const firstEvents = (app: { calls: string[][] }) => app.calls.find(a => a[0] === "events")!;
+	const after = (call: string[]) => call[call.indexOf("--after") + 1];
+	const located = await open("v2-builder/live-head-a");
+	expect(await until(() => followed(located))).toBe(true);
+	await issue();
+	await located.event("session_shutdown");
+	const again = await open("v2-builder/live-head-b");
+	expect(await until(() => followed(again))).toBe(true);
+	// The daemon is known, so the second start begins where the first one found the head.
+	expect(Number(after(firstEvents(again)))).toBeGreaterThan(0);
+	await again.event("session_shutdown");
+	const unlocated = await open("v2-builder/live-head-c", { before: args => args[0] === "daemon" ? { code: 1, stdout: "", stderr: "no daemon" } : undefined });
+	expect(await until(() => followed(unlocated))).toBe(true);
+	expect(after(firstEvents(unlocated))).toBe("0");
+});
+
 test("nothing is delivered after session shutdown", async () => {
 	const address = "v2-builder/live-shutdown";
 	const app = await open(address);
 	const ref = await issue();
-	expect(await until(() => app.calls.some(a => a[0] === "inbox"))).toBe(true);
+	expect(await until(() => followed(app))).toBe(true);
 	await app.event("session_shutdown");
 	await kata(["notify", ref, "--to", address, "--message", "after-shutdown-2207", "--json"]);
 	// A stopped stream child cannot deliver.
@@ -159,7 +219,7 @@ test("/kata inbox lists every request the live follower holds, the next prompt c
 	await notify(second, "seeded-view-2", "helper-a");
 	await notify(first, "seeded-view-1");
 	const app = await open(address);
-	expect(await until(() => app.calls.some(a => a[0] === "inbox"))).toBe(true);
+	expect(await until(() => followed(app))).toBe(true);
 	await notify(late, "arrived-view-3", "helper-b");
 	expect(await until(() => app.sent.length === 1)).toBe(true);
 	const lines = (text: string) => text.split("\n").filter(line => line.startsWith("- issue="));

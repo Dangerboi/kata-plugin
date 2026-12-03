@@ -19,6 +19,7 @@ Plugin options sit next to the package in `opencode.json`. Each option falls bac
 | `teammate` | `KATA_TEAMMATE` | Optional teammate for the lead; also set in the environment of every Kata process. |
 | `refGuard` | `KATA_REF_GUARD` | `off`, `0`, `false`, `no` or the JSON `false` stops the refusal of writes and Git messages that name a Kata ref ([below](#kata-refs-in-repository-content)). On by default. |
 | | `KATA_AGENTSVIEW_LABELS` | `off`, `0`, `false` or `no` in the server's environment stops the labels the plugin puts on AgentsView sessions ([below](#agentsview-labels)); on by default. No option. |
+| | `KATA_HTTP_TIMEOUT` | Kata's own per-request wait for a slow daemon (`30s`, `2m`), read from the server's environment. A delegate rollback's claim re-time takes it when it is longer than its 5 s, up to 10 s ([limits](../explanation/limits.md)). No option. |
 | `debugFile` | `KATA_OPENCODE_DEBUG` | Optional append-only diagnostic log. |
 
 Variables come from the OpenCode server process, not from the shell that starts a client. The default background service does not see variables set in the launching shell; only `opencode run --standalone` does. Use plugin options, or the service's own environment. `KATA_CLOSE_TRANSCRIPT_ENABLED` is read from the same server environment at each close (see below).

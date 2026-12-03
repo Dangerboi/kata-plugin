@@ -484,6 +484,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	const replay = promptReplay(core.tools);
 	// omp discards the result of a revive and nothing needs the work.
 	on("before_agent_start", async (event, ctx) => {
+		// A compaction or a reset leaves the model without the requests delivered to it as separate messages: the section carries them again.
+		if (main(ctx) && replay.crossed(ctx)) core.session.forgetTold();
 		const { sections } = await core.session.beforePrompt(ctx, { after: !main(ctx) ? nextUseOf(ctx) : undefined });
 		const backend = await kataBackend();
 		offNotice(ctx, backend);
