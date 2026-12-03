@@ -5,8 +5,8 @@
 // Events are read from a cursor saved with the lead's snapshot, so a verdict is handed over once, by event id.
 import { verdictText } from "./inbox";
 import { LIMITS } from "./limits";
-import { isExitNote, REPORT_HEADING } from "./model";
-import { qualify, sameRef, shortIdOf } from "./refs";
+import { asRecord, isExitNote, REPORT_HEADING } from "./model";
+import { commentHandle, qualify, sameRef } from "./refs";
 
 const KINDS = new Set(["confirm", "refute", "supersede", "reply"]);
 export type Verdict = { id: number; text: string };
@@ -42,7 +42,6 @@ export type VerdictDeps = {
 };
 
 type Author = { author: string; teammate: string } | null;
-const asRecord = (value: unknown): Record<string, unknown> | undefined => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const str = (value: unknown) => typeof value === "string" ? value : "";
 
 type Reply = { id: number; actor: string; teammate: string; kind: string; body: string; replyUid: string; targetUid: string; targetShort: string; targetIssue: string; replyIssue: string };
@@ -64,9 +63,6 @@ export function isVerdict(reply: Pick<Reply, "kind" | "teammate" | "body">, targ
 	if (!reply.teammate) return !!lead;
 	return reply.teammate !== target.teammate && reply.teammate !== lead;
 }
-
-// Kata's handle of a comment is `<issue>:<suffix of its uid>`, 6 characters or more (lengthened until unique in the project): `kata show` carries it, an event does not, so a comment whose issue was not read gets the last 6 characters of its uid.
-const handleOf = (issue: string, uid: string, handle: string | undefined) => `${shortIdOf(issue)}:${handle?.slice(handle.lastIndexOf(":") + 1) || uid.toLowerCase().slice(-6)}`;
 
 export function createVerdicts(deps: VerdictDeps) {
 	// Who wrote each comment seen, by uid: one `kata show` of the target's issue fills every comment of it.
@@ -156,7 +152,7 @@ export function createVerdicts(deps: VerdictDeps) {
 					if (deps.session() !== session) return false;
 					const delegate = target && target.author === mine ? names.get(target.teammate) : undefined;
 					if (delegate && !handed.has(reply.id) && isVerdict(reply, target!, deps.leadTeammate())) {
-						const targetHandle = handleOf(reply.targetIssue, reply.targetUid, handles.get(reply.targetUid)), replyHandle = handleOf(reply.replyIssue, reply.replyUid, handles.get(reply.replyUid));
+						const targetHandle = commentHandle(reply.targetIssue, reply.targetUid, handles.get(reply.targetUid)), replyHandle = commentHandle(reply.replyIssue, reply.replyUid, handles.get(reply.replyUid));
 						const text = verdictText({ of: delegate, replier: reply.teammate ? `${reply.actor}/${reply.teammate}` : reply.actor, kind: reply.kind,
 							targetHandle, targetIssue: reply.targetIssue, replyHandle, replyIssue: reply.replyIssue }, reply.body);
 						if (again) handed.add(reply.id);

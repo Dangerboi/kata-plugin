@@ -808,10 +808,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// earlier report word for word, and then replies to a newer finding). A retry of a report that landed keeps the key and the
 	// target the landed one used, not the comment it made.
 	async function commentReport(job: Job, r: DelegateRecord, ref: string, cwd: string, note?: string, replying = false): Promise<Posted> {
-		const same = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", r.report!)}:`;
-		const landed = replying && r.finding?.key?.startsWith(same);
+		const keyPrefix = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", r.report!)}:`;
+		const landed = replying && r.finding?.key?.startsWith(keyPrefix);
 		const target = !replying ? undefined : landed ? r.finding!.after : replyTarget(r, ref);
-		const key = landed ? r.finding!.key! : `${same}${target ?? ""}`;
+		const key = landed ? r.finding!.key! : `${keyPrefix}${target ?? ""}`;
 		const { out, replied } = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key,
 			"--body", `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:\n\n${r.report}`], target);
 		try { return { uid: JSON.parse(out).comment?.uid, key, after: replied }; } catch { return { uid: undefined, key, after: replied }; }

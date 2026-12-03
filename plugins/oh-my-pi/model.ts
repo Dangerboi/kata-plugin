@@ -303,3 +303,6 @@ export function slug(text: string | undefined, keepCase = false): string | undef
 export function digest(...parts: string[]): string {
 	return sha256Hex(parts.join("\u0000")).slice(0, 24);
 }
+
+export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+export const asRecord = (value: unknown): Record<string, unknown> | undefined => isRecord(value) ? value : undefined;

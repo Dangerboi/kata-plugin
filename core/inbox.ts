@@ -5,7 +5,8 @@
 
 import { isKataCode } from "./kata-cli";
 import { LIMITS } from "./limits";
-import { isQualifiedRef, qualify, shortIdOf } from "./refs";
+import { asRecord } from "./model";
+import { commentHandle, handleSuffix, isQualifiedRef, qualify, shortIdOf, uidSuffix } from "./refs";
 import { quoteIfNeeded } from "./shell-lex";
 
 const INBOX_MESSAGE_LIMIT = 1024;
@@ -73,7 +74,7 @@ export function trustedInbox(requests: unknown, mine: string, recipient: string,
 			: !re ? r.message
 			: !r.kind ? `re ${re}: ${r.message}`
 			: target ? [...r.message.trim() && !r.message.startsWith("latest: ") ? [r.message] : [], ...replyFactsLines({ replier: String(from), kind: String(r.kind), ...target }, s => s)].join(" ")
-			: `${r.message.startsWith("latest: ") ? r.message : `latest: ${r.kind} c:${replySuffix(re)} by ${from}: ${r.message}`} ${replyReadLine(r.ref, re, s => s)}`;
+			: `${r.message.startsWith("latest: ") ? r.message : `latest: ${r.kind} c:${uidSuffix(re)} by ${from}: ${r.message}`} ${replyReadLine(r.ref, re, s => s)}`;
 		const text = `- issue=${cut(r.ref, INBOX_LIMITS.ref)}${r.teammate ? ` teammate=${cut(r.teammate, INBOX_LIMITS.teammate)}` : ""} title=${cut(r.title, INBOX_LIMITS.title)} from=${cut(r.from, INBOX_LIMITS.from)} message=${cut(attention, INBOX_LIMITS.message)}\n`;
 		return { text, truncated: cuts.some(c => c.truncated) };
 	});
@@ -108,8 +109,6 @@ export type ReplyFacts = { replier: string; kind: string; targetHandle: string; 
 /** The part of `ReplyFacts` a notice slot does not carry: what the reply comment says it answers. */
 export type ReplyTarget = Omit<ReplyFacts, "replier" | "kind">;
 const REPLY_VERBS: Record<string, string> = { confirm: "confirmed", refute: "refuted", supersede: "superseded", reply: "replied to" };
-const replySuffix = (uid: string) => uid.toLowerCase().slice(-6);
-const handleSuffix = (handle: string) => handle.slice(handle.lastIndexOf(":") + 1);
 
 /**
  * The two lines every reply states: who answered which of the reader's comments on which issue, then the command that reads it.
@@ -138,7 +137,7 @@ async function lookupReply(show: (ref: string) => Promise<string>, ref: string, 
 	const reply = asRecord(comment?.reply);
 	if (!comment || !reply || typeof reply.handle !== "string" || typeof reply.issue_short_id !== "string" || typeof comment.issue_short_id !== "string") return null;
 	const project = typeof comment.project_name === "string" ? comment.project_name : undefined;
-	return { targetHandle: reply.handle, targetIssue: qualify(reply.issue_short_id, reply.project_uid === comment.project_uid ? project : undefined), replyHandle: `${comment.issue_short_id}:${typeof comment.handle === "string" && comment.handle ? handleSuffix(comment.handle) : replySuffix(re)}`, replyIssue: qualify(comment.issue_short_id, project) };
+	return { targetHandle: reply.handle, targetIssue: qualify(reply.issue_short_id, reply.project_uid === comment.project_uid ? project : undefined), replyHandle: commentHandle(String(comment.issue_short_id), re, typeof comment.handle === "string" ? comment.handle : undefined), replyIssue: qualify(comment.issue_short_id, project) };
 }
 
 /** One lookup per reply notice: the answers Kata gave (null when the issue has no such reply) are kept, so no prompt or section render asks Kata again; a lookup that failed is not kept and is asked again, unless Kata said the issue is not found. */
@@ -239,7 +238,6 @@ export function slotAddress(key: string): string | undefined {
 	return new TextDecoder().decode(Uint8Array.from(bytes));
 }
 const identityOf = (slot: Slot) => JSON.stringify([slot.from, slot.message, slot.re ?? "", slot.kind ?? "", slot.broadcast ?? false]);
-const asRecord = (value: unknown): Record<string, unknown> | undefined => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
 export function toSlot(value: unknown): Slot | undefined {
 	const r = asRecord(value);
