@@ -531,7 +531,10 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			const parent = headerOf(event.targetSessionFile)?.parentSession;
 			if (typeof parent === "string" && (parent === id || (current && path.resolve(parent) === path.resolve(current)))) return;
 		}
-		const audit = core.session.leave(ctx).catch(debug);
+		const abandon = new AbortController(), began = Promise.withResolvers<true>();
+		const audit = core.session.leave(ctx, { abandon: abandon.signal, started: () => began.resolve(true) }).catch(debug);
+		// Behind a Kata call of the session that is still running, the audit is not worth holding the switch for.
+		if (!await waitAtMost(began.promise, LIMITS.switchAuditStartMs, debug, nodePlatform)) { abandon.abort(); return; }
 		leaving = audit;
 		await waitAtMost(audit, LIMITS.shutdownMs, debug, nodePlatform);
 	});

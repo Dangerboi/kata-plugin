@@ -11,6 +11,8 @@ export const LIMITS = {
 	// omp stops waiting for the handler after 2 s whatever this says (docs/explanation/limits.md, Shutdown budget); pi
 	// waits for it with no limit of its own, so this only keeps a stuck Kata call from holding pi's exit forever.
 	shutdownMs: 10_000,
+	// How long a switch waits for the audit of the session it leaves to get its turn in the queue, behind a Kata call of that session still running: past it the audit is skipped.
+	switchAuditStartMs: 2000,
 	// How long a switch's `session_switch` handler waits for the audit of the session it left, still running when `session_before_switch` stopped waiting at `shutdownMs`:
 	// omp stops waiting for a handler after 30 s, and the new session must not bind and export its transcript earlier than the leaving session's last close.
 	switchAuditMs: 25_000,

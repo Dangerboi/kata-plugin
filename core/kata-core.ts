@@ -3777,11 +3777,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// The lead's session is about to be left for another one, and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`):
 			// its automatic parents get the audit of a session's end, while the context, settings and records the Kata calls read are still its own. A host that
 			// can cancel the switch has the session go on with a parent the audit closed. Not for a delegate, a local plan or a session the core does not hold.
-			// Resolves when the audit has ended; the host decides how long to wait for it.
-			async leave(ctx: HostContext): Promise<void> {
+			// Resolves when the audit has ended; the host decides how long to wait for it. `abandon` aborted before the audit's turn in the queue comes skips it
+			// (a call of the session is still running), and `started` is called when that turn comes.
+			async leave(ctx: HostContext, { abandon, started }: { abandon?: AbortSignal; started?: () => void } = {}): Promise<void> {
 				if (!main(ctx)) return;
 				see(ctx);
 				await serial(async job => {
+					if (abandon?.aborted) return;
+					started?.();
 					if (!state.bound || state.plan.local || !currentId || sid(ctx) !== currentId) return;
 					await endLead(job).catch(debug);
 				});
