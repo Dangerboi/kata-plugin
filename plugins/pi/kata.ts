@@ -113,16 +113,18 @@ export default async function piKata(pi: ExtensionAPI) {
 	const executable = firstSet(ENV.executable) || "kata";
 	// The folder of a main session that may follow the live inbox, set at session start.
 	let liveCwd: string | undefined, liveCtx: ExtensionContext | undefined;
+	// A turn is running between the end of our `before_agent_start` and `agent_end`. pi reports itself busy during a turn start's setup too, where a message is queued into the run that is starting and so cannot be judged by that same turn start.
+	let running = false;
 	const asides = createAsides();
 	const core = createKataCore({
 		platform: nodePlatform,
 		get liveInbox() {
 			const cwd = liveCwd;
 			if (cwd === undefined || switchValue(process.env[ENV.liveInbox]) === false) return undefined;
-			// pi gives no answer for a message (and no signal when it drops one): a request counts as delivered once the message is on the session branch (see `before_agent_start`), and is dropped when the session changes.
+			// pi gives no answer for a message (and no signal when it drops one, as on Esc, which clears its queues): a request counts as delivered once the message is on the session branch (see `before_agent_start`); one sent during a turn must be there by the next turn start, one sent otherwise by the turn start after its own.
 			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => {
 				if (nativeSupplies(cwd)) return done(false);
-				asides.deliver(() => { pi.sendMessage({ customType: "kata.inbox", content: text, display: true }, { triggerTurn: true, deliverAs: "steer" }); }, text, liveCtx?.sessionManager.getBranch().length ?? 0, liveCtx?.isIdle?.() === false, done);
+				asides.deliver(() => { pi.sendMessage({ customType: "kata.inbox", content: text, display: true }, { triggerTurn: true, deliverAs: "steer" }); }, text, liveCtx?.sessionManager.getBranch().length ?? 0, running && liveCtx?.isIdle?.() !== true, done);
 			} };
 		},
 		exec: (file, args, { ctx: _ctx, ...options }) => pi.exec(file, args, options),
@@ -260,7 +262,9 @@ export default async function piKata(pi: ExtensionAPI) {
 			if (text.todo) sections[PROMPT_TAGS.todo] = placed = text.todo;
 			else { delete sections[PROMPT_TAGS.todo]; placed = null; }
 		}
+		if (role.kind !== "child") running = true;
 	});
+	pi.on("agent_end", () => { running = false; });
 
 	pi.on("agent_before_settle", async (event, ctx) => {
 		if (event.outcome !== "completed") return;

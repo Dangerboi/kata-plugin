@@ -1,8 +1,9 @@
 // Generated from core/asides.ts; edit there.
 // Messages a host sends into the session without waiting for the model. The host gives no answer when it takes one: the message is told only
 // once it is a committed entry of the session branch, after the point it was sent from and after the last compaction or reset (what came before
-// may be gone from the model's context). It is dropped only when the host says so (the send's promise rejects) or the session changes; until
-// then it stays pending, and the caller keeps the request out of the section.
+// may be gone from the model's context). Until then it is pending, and the caller keeps the request out of the section. It is given up when the
+// send's promise rejects, when a turn start after its turn finds it missing (see `deliver`), and when the session changes, the branch moves or
+// the context is compacted or cleared (`drop`).
 
 export type Asides = {
 	/**

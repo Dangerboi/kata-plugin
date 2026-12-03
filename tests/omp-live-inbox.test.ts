@@ -181,7 +181,7 @@ test("a compaction right after an aside was sent puts the request back in the se
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 
-test("a /clear forgets what was said before it like a compaction: the delivered request is back in the section", async () => {
+test("a /clear forgets what was said before it: a delivered request and one whose aside was never committed are both in the next section", async () => {
 	const address = "v2-builder/live-clear";
 	const app = await open(address);
 	expect(await until(() => followed(app))).toBe(true);
@@ -192,6 +192,28 @@ test("a /clear forgets what was said before it like a compaction: the delivered 
 	await app.event("session_clear", {});
 	let carried = "";
 	await eventually(async () => { carried += await app.section(); return carried.includes("pre-clear-3441"); }, true);
+	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+
+	// The aside that was queued and never committed would otherwise stay hidden: it is dropped at the clear.
+	const silent = await open("v2-builder/live-clear-pending", { drop: "silent" });
+	expect(await until(() => followed(silent))).toBe(true);
+	const other = await issue();
+	await kata(["notify", other, "--to", "v2-builder/live-clear-pending", "--message", "pending-clear-3442", "--json"]);
+	expect(await until(() => silent.sent.length === 1)).toBe(true);
+	await silent.event("session_clear", {});
+	expect(await silent.section()).toContain("pending-clear-3442");
+	await kata(["notify", other, "--to", "v2-builder/live-clear-pending", "--clear", "--json"]);
+});
+
+test("an aside sent while a turn ran that is not on the branch by the next turn start is back in the section", async () => {
+	const address = "v2-builder/live-working";
+	const app = await open(address, { drop: "silent" });
+	expect(await until(() => followed(app))).toBe(true);
+	await app.section();
+	const ref = await issue();
+	await kata(["notify", ref, "--to", address, "--message", "working-aside-3451", "--json"]);
+	expect(await until(() => app.sent.length === 1)).toBe(true);
+	expect(await app.section()).toContain("working-aside-3451");
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 

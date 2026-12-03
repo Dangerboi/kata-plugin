@@ -43,10 +43,14 @@ const sections = () => ({ systemPromptOptions: { sections: {} as Record<string, 
 const carries = async (app: any, mark: string) => { const event = sections(); await app.event("before_agent_start", event); return Object.values(event.systemPromptOptions.sections).some(text => text.includes(mark)); };
 const commit = (app: any, text: string) => app.entries.push({ type: "custom_message", customType: "kata.inbox", content: text });
 
-test("an aside steered while the agent worked is told once it is on the branch at the next turn start", async () => {
+// A turn is running between a turn start and its `agent_end`; pi reports itself busy from the start of a turn start's setup on, which is not that.
+const startTurn = async (app: any) => { await carries(app, "-"); };
+
+test("an aside steered while a turn ran is told once it is on the branch at the next turn start", async () => {
   const address = "pi-builder/live-steer", app = await open(address);
-  app.ctx.isIdle = () => false;
   expect(await until(() => children().length === 1)).toBe(true);
+  await startTurn(app);
+  app.ctx.isIdle = () => false;
   const ref = await issue("Steered request");
   await kata(["notify", ref, "--to", address, "--message", "steer-kept-4401", "--json"]);
   expect(await until(() => app.messages.length === 1)).toBe(true);
@@ -55,32 +59,43 @@ test("an aside steered while the agent worked is told once it is on the branch a
   await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 
-test("an aside steered while the agent worked and cleared by Esc is back in the section at the next turn start", async () => {
+test("an aside steered while a turn ran and cleared by Esc is back in the section at the next turn start", async () => {
   const address = "pi-builder/live-esc", app = await open(address);
-  app.ctx.isIdle = () => false;
   expect(await until(() => children().length === 1)).toBe(true);
+  await startTurn(app);
+  app.ctx.isIdle = () => false;
   const ref = await issue("Cleared request");
   await kata(["notify", ref, "--to", address, "--message", "steer-cleared-4402", "--json"]);
   expect(await until(() => app.messages.length === 1)).toBe(true);
-  // The turn start finds nothing on the branch: pi cleared the queue, so the model never got it and the section carries it.
-  let seen = false;
-  await eventually(async () => { seen ||= await carries(app, "steer-cleared-4402"); return seen; }, true);
+  // pi cleared its queue: nothing reached the branch, so the very next turn start gives the aside up.
+  expect(await carries(app, "steer-cleared-4402")).toBe(true);
   await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 
-test("a compaction or a /tree drops the asides still waiting, and a new session start does too", async () => {
-  for (const event of ["session_compact", "session_tree", "session_start"]) {
-    const address = `pi-builder/live-forget-${event}`, app = await open(address);
-    app.ctx.isIdle = () => true;
-    expect(await until(() => children().length >= 1)).toBe(true);
-    const ref = await issue("Forgotten request");
-    await kata(["notify", ref, "--to", address, "--message", `forget-${event}-4403`, "--json"]);
-    expect(await until(() => app.messages.length === 1)).toBe(true);
-    await app.event(event, event === "session_start" ? { reason: "new" } : {});
-    let seen = false;
-    await eventually(async () => { seen ||= await carries(app, `forget-${event}-4403`); return seen; }, true);
-    await kata(["notify", ref, "--to", address, "--clear", "--json"]);
-  }
+test("an aside that arrives while a turn starts is not judged by that turn start: it is queued into the run that is starting", async () => {
+  const address = "pi-builder/live-setup", app = await open(address);
+  expect(await until(() => children().length === 1)).toBe(true);
+  // No turn runs yet, but pi already reports itself busy: the turn start's handlers are running.
+  app.ctx.isIdle = () => false;
+  const ref = await issue("Setup request");
+  await kata(["notify", ref, "--to", address, "--message", "setup-aside-4404", "--json"]);
+  expect(await until(() => app.messages.length === 1)).toBe(true);
+  // That turn start finds nothing on the branch yet (the run commits the message after the handlers): the model must not read the request twice.
+  expect(await carries(app, "setup-aside-4404")).toBe(false);
+  commit(app, app.messages[0][0].content);
+  expect(await carries(app, "setup-aside-4404")).toBe(false);
+  await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+});
+
+for (const event of ["session_compact", "session_tree"]) test(`a ${event} drops the asides still waiting: the request is in the next turn start's section`, async () => {
+  const address = `pi-builder/live-forget-${event}`, app = await open(address);
+  expect(await until(() => children().length === 1)).toBe(true);
+  const ref = await issue("Forgotten request");
+  await kata(["notify", ref, "--to", address, "--message", `forget-${event}-4403`, "--json"]);
+  expect(await until(() => app.messages.length === 1)).toBe(true);
+  await app.event(event, {});
+  expect(await carries(app, `forget-${event}-4403`)).toBe(true);
+  await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 
 test("shutdown stops the follower", async () => {

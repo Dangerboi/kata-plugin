@@ -70,6 +70,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	let resolved = resolveSettings({});
 	const reload = async (ctx: any) => { resolved = resolveSettings(await loadPluginSettings(ctx.cwd, debug)); };
 	const asides = createAsides();
+	// A turn is running between the end of our `before_agent_start` and `agent_end`: an aside sent then is judged by the next turn start. One sent while a turn starts (other handlers, our own setup) or while idle starts a turn of its own, and is judged one turn start later. The host's own `isIdle` is no help: it is false during a turn start's setup.
+	let running = false;
+	const working = () => running && seen?.isIdle?.() !== true;
 	const core = createKataCore({
 		platform: nodePlatform,
 		detached: (file, args, opts) => runtime.spawnDetached(file, args, opts, error => debug(`Kata attention skipped: ${String(error)}`)),
@@ -95,8 +98,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		delegateStore: store,
 		get liveInbox() {
 			if (!resolved.liveInbox || typeof pi.sendUserMessage !== "function") return undefined;
-			// omp gives no answer for an aside and clears its queue on Esc: a request counts as delivered once the aside is on the session branch (see `before_agent_start`).
-			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => asides.deliver(() => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }), text, seen?.sessionManager?.getBranch?.()?.length ?? 0, seen?.isIdle?.() === false, done) };
+			// omp gives no answer when it takes an aside (it keeps a queued one through Esc, but drops one it cannot queue, which rejects the send): a request counts as delivered once the aside is on the session branch (see `before_agent_start`).
+			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => asides.deliver(() => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }), text, seen?.sessionManager?.getBranch?.()?.length ?? 0, working(), done) };
 		},
 	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: process.env.KATA_OMP_DEBUG, attentionHarness: "pi", prefetch: true,
 		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status } });
@@ -492,7 +495,9 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const backend = await kataBackend();
 		offNotice(ctx, backend);
 		oldNotice(ctx, backend);
-		return replay.build(event, ctx, sections, main(ctx) && backend === BACKEND_ID);
+		const update = replay.build(event, ctx, sections, main(ctx) && backend === BACKEND_ID);
+		if (main(ctx)) running = true;
+		return update;
 	}, { skip: event => event.reason === "revive" });
 
 	async function begin(ctx: any) {
@@ -516,9 +521,11 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	on("session_branch", async (_event, ctx) => { if (main(ctx)) asides.drop(); await reload(ctx); await core.session.branch(ctx); });
 	on("session_tree", (_event, ctx) => { if (main(ctx)) asides.drop(); return core.session.tree(ctx); });
 	// The model no longer holds what was said to it before the compaction: the section carries the delivered requests again.
-	on("session_compact", (_event, ctx) => { if (main(ctx)) { asides.drop(); core.session.forgetTold(); } });
 	// `/clear` resets the context in the same session: what was said before it is gone, as after a compaction.
-	on("session_clear", (_event, ctx) => { if (main(ctx)) { asides.drop(); core.session.forgetTold(); } });
+	const forgetSaid = (_event: unknown, ctx: any) => { if (main(ctx)) { asides.drop(); core.session.forgetTold(); } };
+	on("session_compact", forgetSaid);
+	on("session_clear", forgetSaid);
+	on("agent_end", (_event, ctx) => { if (main(ctx)) running = false; });
 	// The transcript pair is left for the next session_start to overwrite: clearing after a slow cleanup could delete the pair of an instance omp already started in this process.
 	// A main session's shutdown runs the job sync beside the core's shutdown, which omp gives only a short budget.
 	on("session_shutdown", async (_event, ctx) => {

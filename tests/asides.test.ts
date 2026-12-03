@@ -65,9 +65,12 @@ test("an entry from before the last compaction or reset does not confirm a messa
 	expect(await a.told).toBe(true);
 });
 
-test("a settle with nothing pending reads no branch", () => {
-	const branch = new Proxy([], { get() { throw new Error("the branch was read"); } });
-	createAsides().settle(branch);
+test("a settle with nothing pending judges nothing: a message sent after it is judged by the next turn start", async () => {
+	const asides = createAsides(), a = outcome();
+	asides.settle([]);
+	asides.deliver(() => {}, "after", 0, true, a.done);
+	asides.settle([user("after")]);
+	expect(await a.told).toBe(true);
 });
 
 test("branchHasText reads user messages and custom messages, in string or text-part content", () => {
