@@ -6,7 +6,9 @@ import { mcpCarriesTeammate, mcpDelegateInput } from "./mcp";
 import { delegateWhere } from "./kata-toml";
 import { execKata, exportedTranscript, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
 import { NO_JOB } from "./kata-cli";
-import { closeEnv, debugTo } from "./platform";
+import { closeEnv, debugTo, waitAtMost } from "./platform";
+import { LIMITS } from "./limits";
+import path from "node:path";
 import { isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
 import { archiveId, delegateKeys, itemTicket, textOf } from "./model";
 import { sessionIdOf as sessionId } from "./host-types";
@@ -396,24 +398,25 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 
 	// A delegate's session file starts with a header carrying its own session id, the one AgentsView lists it under.
+	// The header line of a session file, or undefined while the file is not readable or flushed.
+	function headerOf(file: string): Record<string, unknown> | undefined {
+		try {
+			const fd = openSync(file, "r"), buffer = Buffer.alloc(4096);
+			let length: number;
+			try { length = readSync(fd, buffer, 0, buffer.length, 0); } finally { closeSync(fd); }
+			for (const line of buffer.toString("utf8", 0, length).split("\n")) if (line.startsWith('{"type":"session"')) return JSON.parse(line);
+		} catch (error) {
+			// The file may not be flushed yet; try again on the next close.
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error);
+		}
+		return undefined;
+	}
 	const childSessions = new Map<string, string>();
 	function childSession(file?: string) {
 		if (!file) return undefined;
 		if (!childSessions.has(file)) {
-			let id = "";
-			try {
-				const fd = openSync(file, "r"), buffer = Buffer.alloc(4096);
-				let length: number;
-				try { length = readSync(fd, buffer, 0, buffer.length, 0); } finally { closeSync(fd); }
-				for (const line of buffer.toString("utf8", 0, length).split("\n")) {
-					const header = line.startsWith('{"type":"session"') ? JSON.parse(line) : undefined;
-					if (header) { id = typeof header.id === "string" ? header.id : ""; break; }
-				}
-			} catch (error) {
-				// The file may not be flushed yet; try again on the next close.
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error);
-			}
-			if (!id) return undefined;
+			const id = headerOf(file)?.id;
+			if (typeof id !== "string" || !id) return undefined;
 			childSessions.set(file, id);
 		}
 		return { agent: NAMESPACE, id: childSessions.get(file)! };
@@ -507,14 +510,30 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 
 	on("session_start", (_event, ctx) => begin(ctx));
-	on("session_switch", (_event, ctx) => begin(ctx));
+	// The audit of the session a switch leaves, until it has ended: `begin` waits for it, so the new session's settings, records and transcript
+	// never replace the leaving session's while one of its Kata calls is still to run.
+	let leaving: Promise<void> | undefined;
+	// Registered without `on`: its `enter` would move the latest context to the new session before the wait.
+	pi.on("session_switch", async (_event: any, ctx: any) => {
+		const audit = leaving;
+		if (audit) { await waitAtMost(audit, LIMITS.switchAuditMs, debug, nodePlatform); if (leaving === audit) leaving = undefined; }
+		await enter(ctx);
+		return begin(ctx);
+	});
 	// omp emits no shutdown for the session `/new` or `/resume` leaves. This runs while it is still the live one (omp awaits it before the switch), so
-	// the audit of its automatic parents reads its own context, settings, records and transcript. A fork keeps the session's plan, and a resume of
-	// the session itself leaves nothing.
+	// the audit of its automatic parents reads its own context, settings, records and transcript. Not for a fork, nor a resume of the session itself
+	// or of a fork of it, which keep the plan. A `/new` that omp makes a fork (`parentSession`) says so nowhere in this event: it is audited like a quit.
 	on("session_before_switch", async (event, ctx) => {
 		if (!main(ctx) || event.reason === "fork") return;
-		if (event.reason === "resume" && event.targetSessionFile && event.targetSessionFile === ctx.sessionManager?.getSessionFile?.()) return;
-		await core.session.leave(ctx);
+		if (event.reason === "resume" && typeof event.targetSessionFile === "string") {
+			const current = ctx.sessionManager?.getSessionFile?.(), id = sessionId(ctx);
+			if (current && path.resolve(event.targetSessionFile) === path.resolve(current)) return;
+			const parent = headerOf(event.targetSessionFile)?.parentSession;
+			if (typeof parent === "string" && (parent === id || (current && path.resolve(parent) === path.resolve(current)))) return;
+		}
+		const audit = core.session.leave(ctx).catch(debug);
+		leaving = audit;
+		await waitAtMost(audit, LIMITS.shutdownMs, debug, nodePlatform);
 	});
 	on("session_branch", async (_event, ctx) => { await reload(ctx); await core.session.branch(ctx); });
 	on("session_tree", (_event, ctx) => core.session.tree(ctx));

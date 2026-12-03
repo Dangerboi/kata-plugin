@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { eventually } from "./kata-fixture";
+import { eventually, holdNext } from "./kata-fixture";
+import { writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { execKata } from "../core/node-host";
+import { LIMITS } from "../plugins/oh-my-pi/limits";
 import { v2Fixture } from "./v2-fixture";
 
 // omp emits no shutdown for the session a `/new` or `/resume` leaves: its `session_before_switch` runs the end-of-session audit of the session's automatic parents.
@@ -10,10 +13,11 @@ const apps: Host[] = [];
 const closed = new Map<Host, (string | undefined)[]>();
 afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); });
 
-async function start(): Promise<Host> {
+// `before`: the host's hook ahead of each Kata call the fake runs.
+async function start(before?: (args: string[], opts: any) => Promise<unknown>): Promise<Host> {
   // Every close the plugin spawns itself, with the transcript session its environment names.
   const closes: (string | undefined)[] = [];
-  const app = host({ transcript: true, execKata: (...call: Parameters<typeof execKata>) => { const [, args, options] = call; if (args[0] === "close") closes.push(options.env?.KATA_TRANSCRIPT_SESSION_ID); return execKata(...call); } });
+  const app = host({ transcript: true, before, execKata: (...call: Parameters<typeof execKata>) => { const [, args, options] = call; if (args[0] === "close") closes.push(options.env?.KATA_TRANSCRIPT_SESSION_ID); return execKata(...call); } });
   apps.push(app); closed.set(app, closes);
   await app.event("session_start"); await app.contractReady;
   return app;
@@ -124,4 +128,44 @@ test("a switch with a task close held back by Kata's limit releases the other ta
   expect(after.find((c: any) => c.uid === dropped.uid).status).toBe("open");
   expect(after.find((c: any) => c.uid === held.uid).metadata["todo.session"]).toBeUndefined();
   lift();
+});
+
+test("a close of the leaving session that runs after omp stopped waiting for it still carries that session", async () => {
+  const slow = holdNext(args => args[0] === "show");
+  const app = await start(slow.before);
+  const left = app.sid;
+  const parent = await leaveReport(app, "switch-scout-slow");
+  const waited = LIMITS.shutdownMs;
+  LIMITS.shutdownMs = 200;
+  slow.arm();
+  try {
+    const switching = app.switchSession("omp-switch-audit-slow");
+    await slow.entered;
+    await Bun.sleep(600);
+    slow.release();
+    await switching;
+  } finally { LIMITS.shutdownMs = waited; }
+  await settled(app);
+  expect((await show(parent)).issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
+  expect(closed.get(app)).toEqual([left]);
+});
+
+test("a resume of the session itself audits nothing", async () => {
+  const app = await start();
+  const parent = await leaveReport(app, "switch-scout-itself");
+  await app.switchSession(app.sid!, { resume: true });
+  await settled(app);
+  expect(await status(parent)).toBe("open");
+  expect(closed.get(app)).toEqual([]);
+});
+
+test("a resume into the session's own earlier fork audits nothing", async () => {
+  const app = await start();
+  const current = app.ctx.sessionManager.getSessionFile();
+  const parent = await leaveReport(app, "switch-scout-own-fork");
+  writeFileSync(`${dirname(current)}/omp-switch-audit-own-fork.jsonl`, `${JSON.stringify({ type: "session", version: 3, id: "omp-switch-audit-own-fork", parentSession: current })}\n`);
+  await app.switchSession("omp-switch-audit-own-fork", { resume: true });
+  await settled(app);
+  expect(await status(parent)).toBe("open");
+  expect(closed.get(app)).toEqual([]);
 });

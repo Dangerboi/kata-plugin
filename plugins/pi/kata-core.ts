@@ -1932,7 +1932,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// Tasks a pi source left for the fork that replaces it, by source session id: the fork runs in a new plugin instance.
 	const forkSources = ((globalThis as Record<symbol, unknown>)[Symbol.for(`kata.${namespace}.forkSources`)] ??= new Map<string, Leaving>()) as Map<string, Leaving>;
 
-	// The end-of-session audit of the lead whose plan is bound (a shutdown of kind `end`, or `session.leave`): the plan is read, `prepare` runs
+	// The end-of-session audit of the lead whose plan is bound (a shutdown of kind `end` or `delegate`, or `session.leave`): the plan is read, `prepare` runs
 	// (teammates end, a parent probe), then every automatic parent is swept as the session's end. Returns the tasks the lead leaves.
 	async function endLead(job: Job, prepare?: () => Promise<void> | void): Promise<Leaving | undefined> {
 		await load(job, state.plan.workspace).catch(debug);
@@ -3778,13 +3778,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// The lead's session is about to be left for another one, and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`):
 			// its automatic parents get the audit of a session's end, while the context, settings and records the Kata calls read are still its own. A host that
 			// can cancel the switch has the session go on with a parent the audit closed. Not for a delegate, a local plan or a session the core does not hold.
+			// Resolves when the audit has ended; the host decides how long to wait for it.
 			async leave(ctx: HostContext): Promise<void> {
 				if (!main(ctx)) return;
 				see(ctx);
-				await bounded(serial(async job => {
+				await serial(async job => {
 					if (!state.bound || state.plan.local || !currentId || sid(ctx) !== currentId) return;
 					await endLead(job).catch(debug);
-				}), LIMITS.shutdownMs);
+				});
 			},
 			// A branch switch reloads the host's settings first, so the live inbox follows the address they now give; a tree move stays in one session and only rebinds.
 			async branch(ctx: HostContext) { const lead = await rebind(ctx); if (main(ctx)) reconcileFollower(ctx); return lead; },

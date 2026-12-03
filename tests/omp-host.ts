@@ -1,6 +1,7 @@
 import { SESSION_KEY, sessionParentKeys } from "../core/model";
 import { TRANSCRIPT_ENV } from "../core/platform";
 import { mock } from "bun:test";
+import { dirname } from "node:path";
 import ompKata from "../plugins/oh-my-pi/kata";
 import { EVIDENCE, EXEC_TIMEOUT, fakeHost, MESSAGE, registry, type FakeHostOptions } from "./kata-fixture";
 import { clonePhases, executeTodo, type TodoPhase, type TodoResult } from "./omp-native-todo";
@@ -74,7 +75,7 @@ class FakeSessionManager {
   getEntries() { return this.#branch; }
   getHeader() { return this.#header; }
   getSessionFile() { return this.#file; }
-  switchTo(id: string, header: any) { this.#id = id; this.#header = header; }
+  switchTo(id: string, header: any, file?: string) { this.#id = id; this.#header = header; if (file !== undefined) this.#file = file; }
 }
 
 /** The notice that says todo.backend is not Kata: a warning, but not a failed mirror. */
@@ -377,8 +378,10 @@ export function ompHost(options: OmpHostOptions) {
      */
     async switchSession(next: string, { listFirst = false, fork = false, resume = false }: { listFirst?: boolean; fork?: boolean; resume?: boolean } = {}) {
       const previous = manager.getSessionId();
-      await app.event("session_before_switch", { type: "session_before_switch", reason: fork ? "fork" : resume ? "resume" : "new", ...resume && { targetSessionFile: `${next}.jsonl` } });
-      manager.switchTo(next, fork ? { parentSession: previous } : {});
+      // The session file moves with the session, as omp's does: `<dir>/<id>.jsonl` beside the current one.
+      const current = manager.getSessionFile();
+      const file = current ? `${dirname(current)}/${next}.jsonl` : undefined;
+      await app.event("session_before_switch", { type: "session_before_switch", reason: fork ? "fork" : resume ? "resume" : "new", ...resume && { targetSessionFile: file ?? `${next}.jsonl` } });      manager.switchTo(next, fork ? { parentSession: previous } : {}, file);
       if (!fork) lists.delete(mainId);
       if (listFirst) await flush(sync(ctx));
       return app.event("session_switch", { type: "session_switch", reason: fork ? "fork" : "new" });
