@@ -2794,7 +2794,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			state.toldClaims.add(note.ref);
 			// A bare id names a ticket only with the project of the folder it ran in: the plan's, when that folder is the plan's.
 			const itemRef = QUALIFIED_REF_ONLY.test(note.ref) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
-			notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, auto: !!state.plan.auto, why: claimWhy(note), reason: note.reason });
+			notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, why: claimWhy(note), reason: note.reason });
 		}
 		for (const d of dropped) {
 			if (notices.some(n => n.kind !== "lead" && n.ref === d.ref)) continue;
@@ -4106,7 +4106,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				let notice: string | undefined;
 				if (inbox !== (entry.delivered ?? "")) {
 					entry.delivered = inbox;
-					notice = tagged("inbox", inbox || "The Kata inbox is now empty: the requests shown earlier were handled or withdrawn, so they no longer need action.");
+					notice = tagged("inbox", inbox || "Kata inbox: empty now; the earlier requests need no action.");
 				}
 				const interval = inboxIntervalMs();
 				if (!entry.inboxPending && (entry.polledAt === undefined || performance.now() - entry.polledAt >= interval)) void warm(ctx, reads, { contract: false });
