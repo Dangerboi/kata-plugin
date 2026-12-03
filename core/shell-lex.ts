@@ -424,7 +424,7 @@ export function links(segments: Segment[]) {
 // followed by `&`. The folder is unknown (`null`) after `cd -`, a bare `cd`, `pushd`, `popd`, a cd the text does not show, a cd
 // that runs only when the command before it fails or whose own failure the list tolerates (`cd a || cd b`; not `cd a || exit 1`,
 // after which the rest runs only when the cd worked), and, once its list ends or at a `||`, a cd after `&&` that follows a command other than a cd.
-export function segmentFolders(segments: Segment[], callFolder?: string): { dir: Folder; before: string }[] {
+export function segmentFolders(segments: Segment[], callFolder?: Folder): { dir: Folder; before: string }[] {
 	const folders: Folder[] = [callFolder], ends: string[] = [""], starts: Folder[] = [callFolder], groups: ({ saved: Folder; start: Folder; piped: boolean; conditional: boolean; outerConditional: boolean }[] | undefined)[] = [];
 	// Per brace frame: whether the folder is a cd that may not have run, and whether the last command was a cd.
 	const conditional: boolean[] = [], afterCd: boolean[] = [];
