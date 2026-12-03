@@ -14,6 +14,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - The line for a drop or removal (`Kata: closed as wontfix. …`) comes before the line that says the plan has no open task left. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
 - An automatic parent the plugin made for another session, which `init` with `ref` adopts after a crash, is the plugin's from then on: it closes with its last task like the session's own parent, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
 - The plan section on the next prompt is read from Kata first when a task is in progress or delegated, so a child's close shows as done instead of `delegated`; a read that fails or runs out sends no section. Thanks to @salmonumbrella ([#186](https://github.com/Dangerboi/kata-plugin/issues/186)).
+- A delegate's `todowrite` `done`, `drop` or `block` that names its own assigned issue, by ref or by title, is refused with the Kata command that closes it (and the one that flags it for a person), where it said only `No task`. Thanks to @salmonumbrella ([#198](https://github.com/Dangerboi/kata-plugin/issues/198)).
+- A task a subagent handed back shows `— handed back by its subagent: review its report` in the plan and in the stop reminder, instead of looking like one nobody started. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
+
+#### Inbox and attention
+
+- A subagent's hand-back notice goes to the lead's session inbox (`KATA_INBOX_USER` when it is `<actor>/<name>`) instead of the bare actor's personal inbox, which a session never reads. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
 
 ## [2.0.0] - 2026-12-03
 

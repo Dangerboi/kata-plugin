@@ -20,6 +20,20 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - The line for a drop or removal (`Kata: closed as wontfix. …`) comes before the line that says the plan has no open task left. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
 - An automatic parent the plugin made for another session, which `init` with `ref` adopts after a crash, is the plugin's from then on: it closes with its last task like the session's own parent, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
 - The plan section on the next prompt is read from Kata first when a task is in progress or delegated, so a child's close shows as done instead of `delegated`; a read that fails or runs out sends no section. Thanks to @salmonumbrella ([#186](https://github.com/Dangerboi/kata-plugin/issues/186)).
+- A delegate's `todo` `done`, `drop` or `block` that names its own assigned issue, by ref or by title, is refused with the Kata command that closes it (and the one that flags it for a person), where it said only `No task`. Thanks to @salmonumbrella ([#198](https://github.com/Dangerboi/kata-plugin/issues/198)).
+- A task a subagent handed back shows `— handed back by its subagent: review its report` in the plan and in the stop reminder, instead of looking like one nobody started. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
+- On Claude Code 2.1.333 and later, `/rewind` keeps the record of which plan sections the model holds in step with the conversation: a rewind to before the plan was sent sends it again with the next prompt. Thanks to @salmonumbrella ([#180](https://github.com/Dangerboi/kata-plugin/issues/180)).
+
+#### Delegates
+
+- A teammate's turn-end report is posted only when the turn left no comment of its own since its last report and the issue is still open: its own comment and its close are no longer followed by the same words as a `Report from subagent` comment, and nothing is posted after the close. Thanks to @salmonumbrella ([#198](https://github.com/Dangerboi/kata-plugin/issues/198)).
+- A subagent whose turn ends while Claude Code holds it for background work of its own (`waiting`, or `idle` in the engine's agent list) is treated like a teammate's idle: its report is posted and it keeps its issue, with no `needs-review`, `needs-human` or notice. The turn that ends its run settles it as usual. Thanks to @salmonumbrella ([#180](https://github.com/Dangerboi/kata-plugin/issues/180)).
+- An `Agent` call with `isolation: "remote"` is untracked: it gets no plan task, so no task stays in progress under an agent that never ends. Thanks to @salmonumbrella ([#180](https://github.com/Dangerboi/kata-plugin/issues/180)).
+- A delegate's `kata` commands are read in the folder its spawn set (`cwd`), or the worktree the engine lists for it, instead of the lead's folder, so a delegate in another repository is not pinned to the lead's project. Thanks to @salmonumbrella ([#180](https://github.com/Dangerboi/kata-plugin/issues/180)).
+
+#### Inbox and attention
+
+- A subagent's hand-back notice goes to the lead's session inbox (`KATA_INBOX_USER` when it is `<actor>/<name>`) instead of the bare actor's personal inbox, which a session never reads. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
 
 #### Display
 

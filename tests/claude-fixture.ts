@@ -118,10 +118,13 @@ function claudeHost(options: {
 		submitted: any[] = [],
 		appended: any[] = [];
 	const env = { ...options.env };
+	// What `$.agent.list()` answers: a test sets the rows (`id`, `status`, `cwd`).
+	const agents: { id: string; status: string; cwd: string }[] = [];
 	const rules = options.rules ?? (() => ({ decision: "ask" as const }));
 	const $: any = {
 		plugin: { name: PLUGIN, root: "/plugin" },
 		env: { get: async (name: string) => env[name] ?? process.env[name], set: async () => ({}) },
+		agent: { list: async () => structuredClone(agents) },
 		// A query runs the tool.check chain as the engine does (the asking hook finds no rewrite for the command it asks about).
 		tool: { check: (input: { tool: string; input: unknown }) => fire("tool.check", input, rules) },
 		session: {
@@ -339,6 +342,8 @@ function claudeHost(options: {
 		held,
 		/** Every `$.state.set`, in order. */
 		writes,
+		/** The rows `$.agent.list()` answers. */
+		agents,
 		/** The `$.state` values a new process of this session (a resume or a fork) starts with: pass it as `held`. */
 		kept: () => new Map([...held].filter(([key]) => keptKeys.has(key)).map(([key, value]) => [key, structuredClone(value)])),
 		calls,

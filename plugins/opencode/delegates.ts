@@ -149,6 +149,8 @@ export interface DelegateRecord {
 	archived?: { ref: string; id: string };
 	leadSessionId: string;
 	leadTeammate: string;
+	// The lead's session inbox (`<actor>/<name>`, what it reads), when it has one: a hand-back's notice goes there, else to the lead's teammate.
+	leadInbox?: string;
 	teammate: string;
 	// Everything the lead gave the spawn (its task, description and name), read for what it names.
 	text: string;
@@ -164,6 +166,11 @@ export interface DelegateRecord {
 	// A named agent of the session's team: it goes idle between turns and wakes on a message, so a turn that ends is not an exit
 	// (see settleOne).
 	isTeammate?: boolean;
+	// Its latest turn ended while its loop held it for something of its own (a subagent's background work): it is treated as a teammate's idle,
+	// so its report is posted and it keeps its issue. Set by each exit, so the turn that ends the run clears it.
+	waiting?: boolean;
+	// The folder it runs in when that is not the lead's (a spawn's own directory, a worktree): the one its kata commands are read in.
+	dir?: string;
 	// Where the lead's plan lives when the delegate cannot read it from the lead's session (a pi child).
 	parent?: string;
 	workspace?: string;
@@ -219,14 +226,16 @@ const leavesOpen = (spawn: { text: string; context?: string }) => !refusesOpen(s
 export const delegateTeammates = (store: Pick<DelegateStore, "records">, lead: string): string[] => store.records(lead).filter(r => r.leadSessionId === lead).map(r => r.teammate);
 
 export const nameOf = (r: Pick<DelegateRecord, "id" | "name">) => r.name || r.id;
+// A delegate whose turn end is no exit: a teammate idles between messages, a subagent waits on its own background work.
+const idles = (r: Pick<DelegateRecord, "isTeammate" | "waiting">) => !!r.isTeammate || !!r.waiting;
 
 export type DelegateEvent =
 	// A run of the delegate began. Its first makes its record; `call` and `index` say which spawn of which checked call it is
 	// (see Delegates.check), and what that spawn reserved is the record's. `untracked`: it is never matched and works no issue.
 	// A later one (a follow-up, a revival, a resumed child) goes on with the record there is: its issue when that is still open
 	// (a closed one is never reopened and only takes the run's report as a comment), or the plan parent its report went on.
-	| { type: "started"; id: string; sessionId: string; archiveId?: string; leadSessionId: string; leadTeammate: string; teammate: string; text: string; context?: string; agent?: string;
-		name?: string; parentAgentId?: string; isTeammate?: boolean; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
+	| { type: "started"; id: string; sessionId: string; archiveId?: string; leadSessionId: string; leadTeammate: string; leadInbox?: string; teammate: string; text: string; context?: string; agent?: string;
+		name?: string; parentAgentId?: string; isTeammate?: boolean; dir?: string; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
 	// The id AgentsView lists the delegate's own session under became known, or changed.
 	| { type: "archived"; id: string; archiveId: string }
 	// The delegate ran a tool: blocks rollback at exit.
@@ -235,7 +244,7 @@ export type DelegateEvent =
 	| { type: "nextUse"; id: string }
 	// What it reported last, superseding an earlier report.
 	| { type: "reported"; id: string; text: string }
-	| { type: "exited"; id: string; outcome: DelegateOutcome };
+	| { type: "exited"; id: string; outcome: DelegateOutcome; waiting?: boolean };
 type DelegateStart = Omit<Extract<DelegateEvent, { type: "started" }>, "type" | "leadTeammate" | "teammate">;
 
 export type DelegateAssignment = { ref: string; workspace: string; teammate: string; binding: Binding; leaveOpen?: boolean };
@@ -277,6 +286,8 @@ interface DelegatesEnv {
 	drain(job: Job): Promise<void>;
 	cwd(): string;
 	teammate(): string;
+	// The lead's session inbox address, when it has one.
+	inbox(): string | undefined;
 	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
 	// plan waits for its replay.
@@ -662,7 +673,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
 		if (!quiet) {
 			await env.kata.run(job, reviewLabelArgs(ref), cwd);
-			await env.kata.run(job, ["notify", ref, "--to", `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`, "--message", handBackNotice(nameOf(r), r.exited!, ref)], cwd);
+			await env.kata.run(job, ["notify", ref, "--to", r.leadInbox ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`, "--message", handBackNotice(nameOf(r), r.exited!, ref)], cwd);
 		}
 		if (holding(r, issue)) await env.kata.run(job, ["meta", "unset", ref, keySubagent], cwd);
 	}
@@ -799,10 +810,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	async function postReport(job: Job, r: DelegateRecord, ref: string, cwd: string, shown: KataShow, outcome: DelegateOutcome) {
-		const mine = (shown.comments ?? []).filter(c => c.teammate === r.teammate && !!r.teammate);
-		if (r.report && (r.followUp || !mine.some(c => ownComment(c, r.teammate)))) return readFinding(job, r, ref, cwd, outcome, await commentReport(job, r, ref, cwd, r.followUp ? "after a follow-up" : "it left no comment of its own", r.followUp));
+		const comments = shown.comments ?? [];
+		const mine = comments.filter(c => c.teammate === r.teammate && !!r.teammate);
+		// A teammate's turn ends many times: only one that left no comment of its own since its last report is reported.
+		const since = idles(r) && r.followUp && r.finding ? comments.findIndex(c => c.uid === r.finding!.uid) + 1 : 0;
+		const commented = idles(r) && r.followUp ? comments.slice(since).some(c => ownComment(c, r.teammate)) : false;
+		if (r.report && !commented && (r.followUp || !mine.some(c => ownComment(c, r.teammate)))) return readFinding(job, r, ref, cwd, outcome, await commentReport(job, r, ref, cwd, r.followUp ? "after a follow-up" : "it left no comment of its own", r.followUp));
 		// Its own comment stands as its record: the newest of its comments, read from what is in hand.
-		if (!r.followUp && !shown.comments_truncated) noteFinding(job, r, ref, outcome, mine.at(-1));
+		if ((!r.followUp || commented) && !shown.comments_truncated) noteFinding(job, r, ref, outcome, mine.at(-1));
 	}
 
 	async function reportOn(job: Job, r: DelegateRecord, ref: string, cwd: string, note: string | undefined, finding?: DelegateOutcome, replying = false) {
@@ -861,7 +876,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// cut-off assignment never did).
 		if (issue.status === "closed") {
 			if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue);
-			if (r.state === "assigned") await postReport(job, r, ref, cwd, shown, exited);
+			// A teammate that already reported turns again after its issue closed: that turn's report is no news.
+			if (r.state === "assigned" && !(idles(r) && r.followUp)) await postReport(job, r, ref, cwd, shown, exited);
 			return settled();
 		}
 		// A delegate whose assignment was written ends by dropping its subagent id (rollback and hand back both write it last),
@@ -869,10 +885,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (r.state === "assigned" && !holding(r, issue)) return settled();
 		// A failed or cut-off assignment the issue's holder refused (another delegate holds it) has nothing to hand back.
 		if ((r.state === "failed" || r.state === "started") && heldBy(issue.metadata) && !holding(r, issue)) return settled();
-		// A teammate's turn end leaves it idle, waiting for a message: its report is posted and it keeps the issue; nothing is raised.
+		// A teammate's turn end leaves it idle, waiting for a message (a subagent's, waiting on its own background work): its report is posted and it keeps the issue; nothing is raised.
 		// Its stop or the session's end exits it as aborted or ended, and settles the usual way. A report that changed while this one
 		// was posting belongs to a turn that already ended: its exit stays set for the settle queued behind this one.
-		if (r.isTeammate && r.state === "assigned" && exited === "completed") {
+		if (idles(r) && r.state === "assigned" && exited === "completed") {
 			const posted = r.report;
 			await postReport(job, r, ref, cwd, shown, exited);
 			r.followUp = true;
@@ -944,7 +960,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return r;
 	}
 
-	const idleTeammate = (r: DelegateRecord) => !!r.isTeammate && r.state === "assigned" && r.exited === "completed";
+	const idleTeammate = (r: DelegateRecord) => idles(r) && r.state === "assigned" && r.exited === "completed";
 	// An exit not yet settled is taken back. A teammate's idle first posts its report: no wake drops a turn's.
 	async function takeBackExit(job: Job, r: DelegateRecord) {
 		if (!r.exited) return;
@@ -996,6 +1012,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (known && (!FINAL.has(known.state) || resumable(known))) {
 			// At once, so the delegate is found by its session before the queued wake runs.
 			if (known.sessionId !== event.sessionId) { known.sessionId = event.sessionId; save(job, known); }
+			if (event.dir && known.dir !== event.dir) { known.dir = event.dir; save(job, known); }
 			if (event.archiveId && known.archiveId !== event.archiveId) { known.archiveId = event.archiveId; save(job, known); labelSession(known); }
 			return track(waking, event.id, env.serial(queued => wake(queued, event), job).catch(env.debug));
 		}
@@ -1016,6 +1033,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			case "exited":
 				if (r && !r.exited) {
 					r.exited = event.outcome;
+					r.waiting = event.waiting && event.outcome === "completed" ? true : undefined;
 					save(job, r);
 				}
 				return r;
@@ -1071,7 +1089,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	return {
 		apply,
-		start: (host, within) => apply({ type: "started", leadTeammate: env.teammate(), teammate: teammateFor(host.id, host.leadSessionId), ...host }, within),
+		start: (host, within) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox(), teammate: teammateFor(host.id, host.leadSessionId), ...host }, within),
 		check,
 		release: call => { reservations.delete(call); checks.delete(call); },
 		async reserve(texts, call, within) {
@@ -1152,7 +1170,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		endTeammates(job) {
 			// A turn's exit still waiting to settle becomes the end too: the ended settle posts that report and returns the issue.
-			for (const r of unfinished()) if (r.isTeammate && (!r.exited || r.exited === "completed")) { r.exited = "ended"; save(job, r); }
+			for (const r of unfinished()) if (idles(r) && (!r.exited || r.exited === "completed")) { r.exited = "ended"; save(job, r); }
 		},
 		settle,
 	};

@@ -146,6 +146,7 @@ export default async function piKata(pi: ExtensionAPI) {
 			workspace: child ? current?.binding?.workspace || child.workspace : lead.workspace || path.resolve(ctx.cwd),
 			label: child ? current?.binding?.label || child.label : lead.label,
 			teammate: process.env.KATA_TEAMMATE || "",
+			inbox: /^[^/]+\/[^/]/.test(process.env.KATA_INBOX_USER || "") ? process.env.KATA_INBOX_USER : undefined,
 			...(ctx.model ? { provider: ctx.model.provider, model: ctx.model.id, thinking: pi.getThinkingLevel?.() } : {}) });
 	}
 

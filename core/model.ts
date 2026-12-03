@@ -12,7 +12,7 @@ export const NO_PROOF_REASONS: ReadonlySet<string> = new Set(["wontfix", "duplic
 export const closedTaskStatus = (closedReason?: string): "completed" | "abandoned" => NO_PROOF_REASONS.has(closedReason ?? "") ? "abandoned" : "completed";
 // `released`: started in Kata but marked by no session (its session released it).
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession).
-export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string };
+export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; handedBack?: boolean; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string };
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
 // `linked`: the Docbank selector each `attachment:<id>` in `evidence` came from (a `docbank:` value the plugin linked before the close), kept so the record can show both.
@@ -166,6 +166,7 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 				holder: rule.holder(c),
 				released: status === "in_progress" && !meta[SESSION_KEY] ? true : undefined,
 				review: hasLabel(c, NEEDS_REVIEW),
+				handedBack: status !== "completed" && status !== "abandoned" && hasLabel(c, NEEDS_REVIEW) && isHandBackAttention(meta[META.attentionMsg]) ? true : undefined,
 				status,
 				blocker: status === "blocked" ? meta[META.attentionMsg] as string | undefined : undefined,
 				pr: status === "blocked" ? parkedOn(meta) : undefined,

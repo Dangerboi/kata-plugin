@@ -25,7 +25,7 @@ let gate: Promise<boolean> | undefined;
 export function forgetGate() {
 	gate = undefined;
 }
-function gated($: EngineInterface): Promise<boolean> {
+export function gated($: EngineInterface): Promise<boolean> {
 	return (gate ??= $.session.version().then(read => forkable(read.version), () => false));
 }
 

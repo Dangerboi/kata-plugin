@@ -788,7 +788,7 @@ test("a /clear in the process starts fresh and every session writes its own id o
 	h.writes.length = 0;
 	expect(await viewOf(h)).not.toContain("Before the clear");
 	expect(originWrites(h)).toEqual([{ key: "origin", value: h.state.session, lasts: "transcript" }]);
-	expect(h.writes.every(w => w.key === "origin" || w.lasts === undefined)).toBe(true);
+	expect(h.writes.every(w => w.key === "origin" || w.key === "sent" || w.lasts === undefined)).toBe(true);
 });
 
 test.each([
@@ -1743,4 +1743,23 @@ test("a [create] section Kata rejects fails the first list with Kata's message a
 			expect(result.result).not.toContain("Session-local plan");
 		} finally { writeFileSync(config, ""); }
 	}
+});
+
+test("the sent-plan record lasts with the transcript from 2.1.333, so a rewind restores the record of that point; below the gate it is the process's", async () => {
+	const sentWrites = (h: ClaudeHost) => h.writes.filter(w => w.key === "sent");
+	const modern = host({ version: FORKS });
+	await modern.start();
+	await modern.todo({ op: "init", items: ["Rewind the plan"] });
+	await modern.prompt();
+	await modern.fire("session.compact", { trigger: "auto", messages: [] });
+	expect(sentWrites(modern).length).toBeGreaterThan(1);
+	expect(sentWrites(modern).every(w => w.lasts === "transcript")).toBe(true);
+	expect(modern.kept().has("sent")).toBe(true);
+	const old = host({ version: "2.1.332" });
+	await old.start();
+	await old.todo({ op: "init", items: ["Plain plan"] });
+	await old.prompt();
+	await old.fire("session.compact", { trigger: "auto", messages: [] });
+	expect(sentWrites(old).length).toBeGreaterThan(1);
+	expect(sentWrites(old).every(w => w.lasts === undefined)).toBe(true);
 });

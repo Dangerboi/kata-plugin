@@ -243,8 +243,12 @@ export const TODO_SCHEMA = {
 	required: ["op"],
 };
 
+// The kata command a bound delegate runs, pinned to its workspace, project and teammate.
+const delegateCommand = (executable: string, teammate: string, binding: Binding) =>
+	`${quote(executable)} --workspace ${quote(binding.workspace)} --project ${quote(projectOf(binding.parent))} --teammate ${quote(teammate)}`;
+
 function delegateContext(executable: string, name: string, ref: string, teammate: string, binding: Binding, inbox?: string, citesHandle?: boolean): string {
-	const command = `${quote(executable)} --workspace ${quote(binding.workspace)} --project ${quote(projectOf(binding.parent))} --teammate ${quote(teammate)}`;
+	const command = delegateCommand(executable, teammate, binding);
 	return `You are subagent ${name}. ${assignmentText(ref, teammate)} Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>\nBefore you finish, whatever the outcome, comment what changed, how verified, what remains (others may continue): comment ${quote(ref)} --body-stdin <<'EOF'\n<report>\nEOF\nWhen verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). Set work.attention (meta set ${quote(ref)} work.attention <value>) to needs-human or stuck when you need someone, ok when you don't. Leave it open if unfinished, waits on an unmerged PR (record it: meta set ${quote(ref)} work.pr_url <url>) or your task says "${LEAVE_OPEN}".${citesHandle ? ` ${HANDLE_REPLY}` : ""}${inboxLine(inbox)}`;
 }
 
@@ -317,6 +321,9 @@ function blockersFor(phase: string, tasks: Task[]): string[] {
 	return [];
 }
 
+// What an open task a subagent handed back shows: it is no plain pending item, a report waits for the lead.
+const handedBackMark = (t: Task) => t.handedBack && OPEN.has(t.status) ? " — handed back by its subagent: review its report" : "";
+
 // `delegation` returns the mark for a task its subagent holds (empty for any other).
 function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string): string {
 	if (plan.error) return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
@@ -326,7 +333,7 @@ function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => st
 	const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${done}/${plan.tasks.length} done`];
 	for (const phase of phasesOf(plan.tasks)) {
 		lines.push(`${phase.name}:`);
-		for (const t of phase.tasks) lines.push(`  ${MARK[t.status]} ${listedName(t)}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t)}`);
+		for (const t of phase.tasks) lines.push(`  ${MARK[t.status]} ${listedName(t)}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t)}${handedBackMark(t)}`);
 	}
 	return lines.join("\n");
 }
@@ -417,6 +424,7 @@ type SessionState = {
 	boundAgent?: string;
 	sessionTeammate?: string;
 	assignedRef?: string;
+	assignedBinding?: Binding;
 	requestedRef?: string;
 	plan: Plan;
 	// Items that name an existing ticket. They live in the session's snapshot, not in Kata: the ticket can sit under any parent or
@@ -566,6 +574,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		namespace, host: options.delegateHost ?? {}, wording, store: host.delegateStore, persist, kata,
 		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
 		load, drain, cwd: () => path.resolve(currentCtx?.cwd ?? platform.cwd()), teammate: ownTeammate,
+		inbox: () => { const mode = inboxMode(); return mode.kind === "session" ? mode.user : undefined; },
 		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
@@ -1070,6 +1079,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		state.boundAgent = agentKey(ctx);
 		state.sessionTeammate = assigned?.teammate;
 		state.assignedRef = assigned?.ref;
+		state.assignedBinding = assigned?.binding;
 		const sources = parentSources(ctx, initRef, assigned);
 		const requested = explicitParent(sources)?.parent;
 		state.requestedRef = requested;
@@ -1734,6 +1744,21 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (next) await transition(job, next, "in_progress", {}, cwd);
 	}
 
+	// A delegate's `todo` plans under its own issue, so that issue is no task of it. A name that is the issue's ref or its title gets the
+	// commands that finish it, not the generic refusal.
+	async function namesOwnIssue(job: Job, target: string): Promise<string | undefined> {
+		const ref = state.assignedRef, binding = state.assignedBinding, teammate = state.sessionTeammate;
+		if (!ref || !binding || !teammate) return undefined;
+		let named = hasRef(ref, target);
+		if (!named) {
+			try { named = (await kata.show(job, ref, binding.workspace)).issue.title.trim().toLowerCase() === target.trim().toLowerCase(); }
+			catch { return undefined; }
+		}
+		if (!named) return undefined;
+		const command = delegateCommand(options.executable, teammate, binding);
+		return `"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. Finish it with Kata: ${command} close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'. If you cannot finish it, ${command} meta set ${quote(ref)} work.attention needs-human (or stuck), and say why in a comment.`;
+	}
+
 	async function resolve(job: Job, target: string | undefined, phase: string | undefined, fallback: "active" | "none"): Promise<Task[]> {
 		if (phase && !target) {
 			const tasks = state.plan.tasks.filter(t => t.phase === phase);
@@ -1769,6 +1794,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const needle = target.toLowerCase();
 		const fuzzy = state.plan.tasks.filter(t => t.content.toLowerCase().includes(needle));
 		if (fuzzy.length === 1) return fuzzy;
+		const own = await namesOwnIssue(job, target);
+		if (own) throw new Error(own);
 		throw new Error(
 			`${fuzzy.length ? "Ambiguous" : "No"} task "${target}". Tasks: ${state.plan.tasks.map(t => `"${t.content}"${refSuffix(t)}`).join(", ") || "none"}`,
 		);
@@ -3434,7 +3461,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		reminders++;
 		progressed = false;
 		const head = `Open Kata todo tasks${state.plan.parent ? ` under ${state.plan.parent}` : ""} (reminder ${reminders}/${LIMITS.maxReminders}):`;
-		const list = open.map(t => `- ${listedName(t)} — ${t.status}`);
+		const list = open.map(t => `- ${listedName(t)} — ${t.status}${handedBackMark(t)}`);
 		// A host that escapes markup in the text it shows the model gets plain text and one instruction line.
 		if (plain) return [head, ...list, "Continue, or update the plan: done with evidence, block or drop with a reason. If the user asked you to stop, block them with that reason."].join("\n");
 		return [
