@@ -29,6 +29,8 @@ type Scenario = {
 	prompt: string;
 	/** Scripted turns keyed by a marker that appears in the agent's first user message (the lead's prompt; a subagent's prompt). */
 	scripts: Record<string, Turn[]>;
+	/** Steps that follow the first run on its session, in order: a prompt (`opencode run --session`) or a compaction of the session (`session.compact` through `opencode api`; `opencode run` sends `/compact` as plain text). */
+	followUps?: ({ prompt: string } | { compact: true })[];
 	check?(store: Store): Promise<Check[]>;
 };
 
@@ -258,6 +260,44 @@ SCENARIOS.push({
 	},
 });
 
+// ---- Compaction: the plan section comes back once the request window no longer holds the todowrite result ----
+// OpenCode's compaction asks the model for a summary in a fixed template and replaces the history with it. The lead's first user
+// message is then the summary checkpoint, so the agent after the compaction is keyed by that checkpoint, not by the prompt marker.
+const SUMMARY = ["Objective", "Requirements", "Decisions", "Work State", "Next Move", "Relevant Files", "Important Context"].map(h => `## ${h}\n- (none)`).join("\n");
+const CHECKPOINT = "<conversation-checkpoint>";
+SCENARIOS.push({
+	name: "compaction",
+	prompt: "[smoke:compact] Plan the parser work.",
+	followUps: [{ compact: true }, { prompt: "Carry on." }],
+	scripts: {
+		"[smoke:compact]": [
+			[{ tool: "todowrite", args: { todos: PLAN.slice(0, 2).map((content, n) => ({ content, status: n ? "pending" : "in_progress" })) } }],
+			["planned"],
+			[SUMMARY],
+		],
+		// A todowrite the host refuses before Kata answers (an error result, not a plan) leaves the window without a plan too.
+		[CHECKPOINT]: [
+			[{ tool: "todowrite", args: { todos: "not a list" } }],
+			["done for now"],
+		],
+	},
+	async check(store) {
+		const all = store.requests();
+		const lead = all.filter(r => r.agent === "[smoke:compact]");
+		const after = all.filter(r => r.agent === CHECKPOINT);
+		const plan = (r: Request | undefined) => r?.system.includes("Current plan:") ?? false;
+		const summarising = lead.find(r => r.users.at(-1)?.includes("You MUST summarize the conversation above"));
+		return [
+			{ name: "the lead planned with todowrite and the history held that result", ok: lead.length >= 3 && lead[1]!.toolResults.some(t => t.startsWith("Kata parent")), detail: JSON.stringify(lead.map(r => r.roles)) },
+			{ name: "OpenCode asked for a summary of the history", ok: !!summarising && summarising.toolResults.some(t => t.startsWith("Kata parent")), detail: JSON.stringify(lead.map(r => r.users.at(-1)?.slice(0, 60))) },
+			{ name: "no request before the compaction carried the plan section", ok: lead.every(r => !plan(r)), detail: JSON.stringify(lead.map(plan)) },
+			{ name: "the first request after the compaction held the summary and no todowrite result", ok: after.length >= 1 && after[0]!.toolResults.length === 0 && after[0]!.users[0]!.includes(SUMMARY.slice(0, 40)), detail: JSON.stringify(after.map(r => [r.roles, r.toolResults])) },
+			{ name: "the first request after the compaction carried the plan section", ok: plan(after[0]), detail: after[0]?.system.slice(-400) },
+			{ name: "a request whose window holds only a todowrite error still carried the plan section", ok: after.length >= 2 && after[1]!.toolResults.length === 1 && !after[1]!.toolResults[0]!.startsWith("Kata parent") && plan(after[1]), detail: JSON.stringify(after.map(r => [plan(r), r.toolResults])) },
+		];
+	},
+});
+
 const SHARED = "shared-server";
 const root = path.resolve(import.meta.dirname, "..");
 const pluginDir = path.join(root, "plugins/opencode");
@@ -304,6 +344,15 @@ async function run(scenario: Scenario) {
 		writeConfig(work, provider.url);
 		const { code, output, events } = await opencodeRun(env, work, ["--standalone"], scenario.prompt);
 		report("opencode exited cleanly", code === 0, `exit ${code}\n${lastLines(output)}`);
+		const sessionID = events.find(e => e.sessionID)?.sessionID;
+		for (const step of scenario.followUps ?? []) {
+			const next = "compact" in step
+				? await runToEnd("opencode", ["api", "--standalone", "session.compact", "--param", `sessionID=${sessionID}`, "-d", "{}"], { env, cwd: work, timeout: TIMEOUT_MS }).then(r => ({ ...r, events: [] as any[] }))
+				: await opencodeRun(env, work, ["--standalone", "--session", sessionID], step.prompt);
+			const label = "compact" in step ? "the compaction" : `a follow-up prompt`;
+			report(`${label} ended cleanly`, next.code === 0, `exit ${next.code}\n${lastLines(next.output)}`);
+			events.push(...next.events);
+		}
 		report("the provider saw a request", provider.requests.length > 0, "no model request reached the scripted provider");
 		const store: Store = { requests: () => provider.requests, events: () => events, children: project.children, issues: project.issues };
 		await reportChecks(() => scenario.check?.(store) ?? []);
