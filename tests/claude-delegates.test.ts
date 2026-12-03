@@ -1559,8 +1559,12 @@ test("a turn that starts and ends before the settle of the turn before runs is r
 	expect(reports.indexOf("Turn two words.")).toBeGreaterThan(reports.indexOf("Turn one words."));
 }, 30_000);
 
-// What the engine answers a background Bash call with.
-const backgroundStarted = (id: string) => (e: any) => ({ ...e, result: `Command running in background with ID: ${id}. Output is being written to: /tmp/${id}.output` });
+// What the engine answers a background Bash call with (Claude Code 2.1.334): the structured result and its text.
+const backgroundStarted = (id: string) => (e: any) => ({
+	ref: 1,
+	result: { stdout: "", stderr: "", interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: id, backgroundOutputPath: `/tmp/tasks/${id}.output` },
+	text: `Command running in background with ID: ${id}. Output is being written to: /tmp/tasks/${id}.output. You will be notified when it completes.`
+});
 
 test("a subagent that ends its turn with a background Bash command running is waiting although the engine's list has no row for it, and its final turn posts nothing after its close", async () => {
 	const h = await started();
@@ -1616,6 +1620,7 @@ test("a subagent with two background commands stays waiting until both are stopp
 	await h.agentCall("agent-bg-two", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("one"));
 	await h.agentCall("agent-bg-two", "Bash", { command: "sleep 16", run_in_background: true }, backgroundStarted("two"));
 	await h.agentCall("agent-bg-two", "TaskStop", { task_id: "one" });
+	expect([...runtime()!.backgrounded.get("agent-bg-two")!]).toEqual(["two"]);
 	await h.agentCall("agent-bg-two", "TaskStop", { task_id: "some-subagent-task" });
 	h.agents.length = 0;
 	await h.agentTurn("agent-bg-two", "One stopped, one still running.");

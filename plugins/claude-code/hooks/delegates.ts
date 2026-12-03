@@ -324,16 +324,21 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	return result;
 };
 
-// A background command is one the engine accepted and started: its result says `Command running in background with ID: <id>`. The agent stops one
-// with `TaskStop` (`task_id`, or its deprecated `shell_id`; Claude Code 2.1.334's binary) or the older `KillShell`; a stop of any other id (a task that is no command) changes nothing.
+// A background command is one the engine accepted and started. The result of the call the hook gets back is the engine's: `{ result: { backgroundTaskId, … }, text: "Command
+// running in background with ID: <id>. …" }` (Claude Code 2.1.334). The agent stops one with `TaskStop` (`task_id`, or its deprecated `shell_id`) or the older
+// `KillShell`; a stop of any other id (a task that is no command) changes nothing.
 const BACKGROUND_ID = /Command running in background with ID: ([^\s.]+)/;
-function noteBackground(rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result: { deny?: string; isError?: boolean; result?: unknown }) {
+function backgroundId(result: { result?: unknown; text?: unknown }): string | undefined {
+	const out = result.result;
+	if (out && typeof out === "object" && typeof (out as { backgroundTaskId?: unknown }).backgroundTaskId === "string") return (out as { backgroundTaskId: string }).backgroundTaskId;
+	for (const text of [result.text, out]) if (typeof text === "string") return BACKGROUND_ID.exec(text)?.[1];
+}
+function noteBackground(rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result: { deny?: string; isError?: boolean; result?: unknown; text?: unknown }) {
 	const agentId = e.agentId;
 	if (agentId === undefined || result.deny !== undefined || result.isError) return;
 	if (e.tool === "Bash" && e.run_in_background === true) {
-		const text = typeof result.result === "string" ? result.result : JSON.stringify(result.result ?? "");
 		const commands = rt.backgrounded.get(agentId) ?? new Set<string>();
-		commands.add(BACKGROUND_ID.exec(text)?.[1] ?? e.tool_use_id);
+		commands.add(backgroundId(result) ?? e.tool_use_id);
 		rt.backgrounded.set(agentId, commands);
 	} else if (e.tool === "TaskStop" || e.tool === "KillShell") {
 		const stopped = e.task_id ?? e.shell_id;

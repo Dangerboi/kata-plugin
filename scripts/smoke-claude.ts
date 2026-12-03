@@ -73,8 +73,9 @@ const prompt = [
 	`2. Start "${WRITE}", create notes.txt in this folder containing the line smoke-ok, then mark the task done with a message of at least 40 characters and the command \`cat notes.txt\` as its evidence.`,
 	`3. Hand "${VERIFY}" to a subagent: call the Agent tool (general-purpose) with a prompt that starts with the exact words "${VERIFY}" and asks it to check with \`grep smoke-ok notes.txt\` that notes.txt holds smoke-ok. It must follow the Kata assignment it is given: comment on its issue what it did and close that issue with the grep as evidence.`,
 	`4. Hand "${BUILD}" to a second subagent the same way (the Agent tool, general-purpose, a prompt that starts with the exact words "${BUILD}"). Tell it to start exactly \`sleep 15\` as a BACKGROUND Bash command (run_in_background: true; no redirection, no \`&&\`), to end its turn right after starting it without polling or sleeping itself, and, when it is told the command finished, to check \`cat notes.txt\`, comment on its Kata issue what it did, and close that issue with the cat as evidence.`,
-	`5. When both report back, run \`kata create "${SHELL}" --body "Made by the smoke." --agent\` in the shell, then close that issue in the shell with \`kata close <its ref> --done --message "<at least 40 characters>" --test "cat notes.txt" --agent\`.`,
-	"6. Answer DONE. Do nothing else."
+	`5. Never end your turn while a subagent has not reported back: a headless run ends with your turn, and ends the subagent with it. While you wait for the reports, run \`sleep 10\` in the shell and look again, as often as needed.`,
+	`6. When both report back, run \`kata create "${SHELL}" --body "Made by the smoke." --agent\` in the shell, then close that issue in the shell with \`kata close <its ref> --done --message "<at least 40 characters>" --test "cat notes.txt" --agent\`.`,
+	"7. Answer DONE. Do nothing else."
 ].join("\n");
 
 // The events an issue got after its first close.
