@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { branchHasText, createAsides } from "./asides";
+import { createAsides } from "./asides";
 import { createKataCore, entryName, PROMPT_TAGS, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
 import { mcpCarriesTeammate } from "./mcp";
 import { delegateWhere } from "./kata-toml";
@@ -119,7 +119,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		get liveInbox() {
 			const cwd = liveCwd;
 			if (cwd === undefined || switchValue(process.env[ENV.liveInbox]) === false) return undefined;
-			// pi gives no answer for a message and may drop a queued one: a request counts as delivered once the message is on the session branch (see `before_agent_start`).
+			// pi gives no answer for a message (and no signal when it drops one): a request counts as delivered once the message is on the session branch (see `before_agent_start`), and is dropped when the session changes.
 			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => {
 				if (nativeSupplies(cwd)) return done(false);
 				asides.deliver(() => { pi.sendMessage({ customType: "kata.inbox", content: text, display: true }, { triggerTurn: true, deliverAs: "steer" }); }, text, liveCtx?.sessionManager.getBranch().length ?? 0, done);
@@ -242,7 +242,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		exportParent(ctx);
 		const native = nativeSupplies(ctx.cwd);
 		if (native) core.session.stopInbox();
-		if (role.kind !== "child") asides.settle((sent, at) => startingText(event).trim() === sent.trim() || branchHasText(ctx.sessionManager.getBranch(), sent, at));
+		if (role.kind !== "child") asides.settle(ctx.sessionManager.getBranch());
 		const { sections: text, lead: next } = await core.session.beforePrompt(ctx, { context: !native });
 		if (role.kind !== "child") lead = next;
 		const sections = event.systemPromptOptions.sections;
@@ -274,6 +274,7 @@ export default async function piKata(pi: ExtensionAPI) {
 
 	pi.on("session_start", async (event, ctx) => {
 		forgetTodo();
+		asides.drop();
 		// A child replaces the session its lead exported.
 		exportTranscriptSession(NAMESPACE, ctx.sessionManager.getSessionId());
 		// A child that fell back to main is a main session again in a session that replaces it.
@@ -311,9 +312,10 @@ export default async function piKata(pi: ExtensionAPI) {
 	});
 	// A compaction or another branch changes what the conversation holds: the plan is handed to pi as it is next time.
 	// The requests the live inbox delivered are in that conversation too: after a compaction the section carries them again.
-	pi.on("session_compact", () => { forgetTodo(); core.session.forgetTold(); });
+	pi.on("session_compact", () => { forgetTodo(); asides.forget(); core.session.forgetTold(); });
 	pi.on("session_tree", async (_event, ctx) => {
 		forgetTodo();
+		asides.forget();
 		follow(await core.session.tree(ctx), ctx);
 	});
 	// A child's shutdown is its last act; give its own issue cleanup time to finish.

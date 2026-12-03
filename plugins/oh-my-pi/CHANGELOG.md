@@ -27,7 +27,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - The live inbox works in a folder with no `.kata.toml`: it follows the stream and reads the inbox with a project Kata can resolve, so requests arrive there as they do in a Kata workspace. Thanks to @salmonumbrella ([#196](https://github.com/Dangerboi/kata-plugin/issues/196)).
   - Once a plan exists the reads and the stream name its project, and the stream restarts when the plan appears; before one exists they read every project (`kata inbox --for <address> --all`).
 - A request the live inbox delivers as an aside is no longer repeated in the next prompt's `<kata_inbox>` section, and its clear needs no notice of its own. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).
-  - The request leaves the section only once its aside is on the session branch; one omp dropped (Esc) stays in the section.
+  - The request leaves the section only once its aside is on the session branch; until then it is kept out, and one omp reports as dropped (a rewind or a session change) goes back into the section.
   - `/kata inbox` still lists every request waiting, and after a compaction, a `/tree` or a branch move the section carries the delivered requests again.
   - When the section empties only because its requests were delivered or cleared, the prompt says the delivered requests still stand, not that the inbox is empty.
 - A request the live inbox streams keeps its qualified ref (`demo#c4fz`) and gets its title from the next inbox read, in place of an empty title. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).

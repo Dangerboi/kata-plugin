@@ -542,8 +542,8 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 
 	// Bumped when the stream is replaced on purpose: the old one's end schedules no restart.
 	let streamId = 0;
-	async function follow(gen: number, stream: InboxStream) {
-		const startedAt = deps.now(), id = streamId;
+	async function follow(gen: number, stream: InboxStream, id: number) {
+		const startedAt = deps.now();
 		try {
 			for await (const line of stream.lines) {
 				if (gen !== generation || id !== streamId) return;
@@ -563,12 +563,14 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 	}
 
 	async function launch(gen: number) {
+		// A stream replaced while it was being spawned (`restream`, `stop`) is killed the moment it arrives: one child follows at a time.
+		const id = streamId;
 		let stream: InboxStream;
 		try { stream = await deps.spawn(cursor > 0 ? cursor : undefined); }
-		catch (error) { deps.debug(error); if (gen === generation) scheduleRestart(gen, false); return; }
-		if (gen !== generation) { try { stream.kill(); } catch { /* already gone */ } return; }
+		catch (error) { deps.debug(error); if (gen === generation && id === streamId) scheduleRestart(gen, false); return; }
+		if (gen !== generation || id !== streamId) { try { stream.kill(); } catch { /* already gone */ } return; }
 		child = stream;
-		void follow(gen, stream);
+		void follow(gen, stream, id);
 	}
 
 	async function boot(gen: number) {

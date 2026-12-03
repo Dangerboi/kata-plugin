@@ -3608,8 +3608,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// ------------------------------------------------------------ live inbox
 
 	// A host answers a delivery by settling the promise it returns, or (for a message it can only confirm later) by calling `done` and returning nothing.
-	function deliverLive(live: LiveInbox, text: string, done: (committed: boolean) => void) {
-		const outcome = live.deliver(text, done);
+	// An answer that never comes is a drop when the follower stops (the session ended or changed): no delivery is left neither told nor queued.
+	const unanswered = new Set<() => void>();
+	function deliverLive(live: LiveInbox, text: string, report: (committed: boolean) => void) {
+		let answered = false;
+		const drop = () => done(false);
+		const done = (committed: boolean) => { if (answered) return; answered = true; unanswered.delete(drop); report(committed); };
+		unanswered.add(drop);
+		let outcome: void | Promise<unknown>;
+		try { outcome = live.deliver(text, done); } catch (error) { done(false); throw error; }
 		if (outcome && typeof (outcome as Promise<unknown>).then === "function") (outcome as Promise<unknown>).then(() => done(true), error => { debug(error); done(false); });
 	}
 	// While the follower runs, `liveInbox` is the main session's `<kata_inbox>` text and the per-turn read is skipped for it.
@@ -3619,6 +3626,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		follower?.stop();
 		follower = undefined;
 		followed = undefined;
+		for (const drop of [...unanswered]) drop();
 		liveInbox = undefined;
 		liveRequests = undefined;
 	}
@@ -3636,6 +3644,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const scope = await knownScope(NO_JOB, path.resolve(at.ctx.cwd));
 		if (followed !== at || !scope || scopeKey(scope) === at.scope) return;
 		// The stream follows the new scope from where it was; the requests and what the model was told stay.
+		// Claimed before the stream restarts, so two racing calls restart it once.
+		at.scope = scopeKey(scope);
 		follower.restream();
 	}
 

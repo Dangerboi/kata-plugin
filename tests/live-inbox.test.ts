@@ -368,6 +368,24 @@ test("forgetTold puts the requests delivered so far back in the section", async 
 	t.follow.stop();
 });
 
+test("two restreams racing while the stream is being spawned leave one stream, and the replaced ones are killed", async () => {
+	const spawns: { gate: PromiseWithResolvers<void>; killed: number }[] = [];
+	const t = follower({ spawn: () => {
+		const entry = { gate: Promise.withResolvers<void>(), killed: 0 }, s = fakeStream();
+		spawns.push(entry);
+		return entry.gate.promise.then(() => ({ lines: s.lines(), exited: s.exited, kill: () => { entry.killed++; s.end(); } }));
+	} });
+	t.follow.start(); await tick();
+	spawns[0]!.gate.resolve(); await tick(); await tick();
+	t.follow.restream(); t.follow.restream();
+	expect(spawns).toHaveLength(3);
+	for (const entry of spawns.slice(1)) entry.gate.resolve();
+	await tick(); await tick();
+	expect(spawns.map(e => e.killed)).toEqual([1, 1, 0]);
+	t.follow.stop();
+	expect(spawns[2]!.killed).toBe(1);
+});
+
 test("two projects' issues with one short id are two requests when a read lists every project, and a clear of one leaves the other", async () => {
 	let listed = [{ ref: "alpha#abcd", title: "A", ...slot("one") }, { ref: "beta#abcd", title: "B", ...slot("two") }];
 	const t = follower({ requests: () => listed });
