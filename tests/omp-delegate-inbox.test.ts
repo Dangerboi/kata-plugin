@@ -177,7 +177,7 @@ test("a request a delegate saw on a tool result is not sent again by its next pr
   await eventually(async () => (await resultText(worker)).includes("agree-ping-5101"), true);
   expect(await committing(worker)).not.toContain("agree-ping-5101");
   await kata(["notify", ref, "--to", address, "--clear", "--json"]);
-  await eventually(async () => (await resultText(worker)).includes("now empty"), true);
+  await eventually(async () => (await resultText(worker)).includes("empty now"), true);
   expect(await committing(worker)).not.toContain("empty");
 });
 
@@ -196,7 +196,7 @@ test("a clear a delegate's prompt announced is not announced again on its tool r
   await notify(ref, address, "clear-after-5202");
   const seen: string[] = [];
   await eventually(async () => { const text = await resultText(worker); seen.push(text); return text.includes("clear-after-5202"); }, true);
-  expect(seen.some(text => text.includes("now empty"))).toBe(false);
+  expect(seen.some(text => text.includes("empty now"))).toBe(false);
   await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 

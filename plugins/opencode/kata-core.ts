@@ -247,7 +247,7 @@ const delegateCommand = (executable: string, teammate: string, binding: Binding)
 
 function delegateContext(executable: string, name: string, ref: string, teammate: string, binding: Binding, inbox?: string, citesHandle?: boolean): string {
 	const command = delegateCommand(executable, teammate, binding);
-	return `You are subagent ${name}. ${assignmentText(ref, teammate)} Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>\nBefore you finish, whatever the outcome, comment what changed, how verified, what remains (others may continue): comment ${quote(ref)} --body-stdin <<'EOF'\n<report>\nEOF\nWhen verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). Set work.attention (meta set ${quote(ref)} work.attention <value>) to needs-human or stuck when you need someone, ok when you don't. Leave it open if unfinished, waits on an unmerged PR (record it: meta set ${quote(ref)} work.pr_url <url>) or your task says "${LEAVE_OPEN}".${citesHandle ? ` ${HANDLE_REPLY}` : ""}${inboxLine(inbox)}`;
+	return `You are subagent ${name}. ${assignmentText(ref, teammate)} It is already claimed for you: do not run kata claim. Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>\nBefore you finish, whatever the outcome, comment what changed, how verified, what remains (others may continue): comment ${quote(ref)} --body-stdin <<'EOF'\n<report>\nEOF\nWhen verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). Set work.attention (meta set ${quote(ref)} work.attention <value>) to needs-human or stuck when you need someone. Leave it open if unfinished, waits on an unmerged PR (record it: meta set ${quote(ref)} work.pr_url <url>) or your task says "${LEAVE_OPEN}".${citesHandle ? ` ${HANDLE_REPLY}` : ""}${inboxLine(inbox)}`;
 }
 
 const inboxLine = (address?: string) => address ? ` Your Kata inbox is ${address}; requests sent there reach you.` : "";
@@ -2810,7 +2810,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			state.toldClaims.add(note.ref);
 			// A bare id names a ticket only with the project of the folder it ran in: the plan's, when that folder is the plan's.
 			const itemRef = QUALIFIED_REF_ONLY.test(note.ref) ? note.ref : note.workspace && note.workspace === state.plan.workspace && state.plan.parent ? qualify(note.ref, projectOf(state.plan.parent)) : undefined;
-			notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, auto: !!state.plan.auto, why: claimWhy(note), reason: note.reason });
+			notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, why: claimWhy(note), reason: note.reason });
 		}
 		for (const d of dropped) {
 			if (notices.some(n => n.kind !== "lead" && n.ref === d.ref)) continue;
@@ -4122,7 +4122,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				let notice: string | undefined;
 				if (inbox !== (entry.delivered ?? "")) {
 					entry.delivered = inbox;
-					notice = tagged("inbox", inbox || "The Kata inbox is now empty: the requests shown earlier were handled or withdrawn, so they no longer need action.");
+					notice = tagged("inbox", inbox || "Kata inbox: empty now; the earlier requests need no action.");
 				}
 				const interval = inboxIntervalMs();
 				if (!entry.inboxPending && (entry.polledAt === undefined || performance.now() - entry.polledAt >= interval)) void warm(ctx, reads, { contract: false });

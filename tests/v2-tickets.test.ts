@@ -731,6 +731,8 @@ test("a delegate's done on the last item of the ticket it was assigned is refuse
   expect(refused.isError).toBe(true);
   expect(resultText(refused)).toContain("Close the ticket first");
   expect(await todoStatusOf(a)).not.toBe("completed");
+  expect(nativeTodoRules(false)).not.toContain("Plan parent:");
+  expect(nativeTodoRules(true)).toContain("Plan parent: before the first init, run `kata claim <ref>` (alone or with only `&&` commands after it)");
   expect(nativeTodoRules(false)).toContain("needs the ticket closed first");
   expect(nativeTodoRules(false)).not.toContain("stays open");
   expect(nativeTodoRules(true)).toContain("the ticket stays open");
@@ -846,7 +848,7 @@ test("a delegate's done on a ticket it was not assigned tells the delegate to le
   const again = await worker.call({ op: "view" });
   expect(resultText(again)).not.toContain("Leave closing it to the lead");
   const lead = await app.call({ op: "start", task: `v2test#${a}: write the widget parser` });
-  expect(resultText(lead)).toContain(`Kata: subagent Parser marked ticket v2test#${b} ("${other}") done, and it stays open; close it with kata close v2test#${b}`);
+  expect(resultText(lead)).toContain(`Kata: subagent Parser marked ticket v2test#${b} ("${other}") done; it stays open. Once its work is reviewed and merged, close it: kata close v2test#${b} --done --message '<what changed, how verified>' --test '<command>'`);
   expect((await show(b)).issue.status).toBe("open");
 });
 
