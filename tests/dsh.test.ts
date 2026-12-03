@@ -146,6 +146,6 @@ test("DeepSeek adapter requires explicit teammate attribution for shell Kata cal
 	const pre = handlers.get("tools/pre-execute")!;
 	const denied = await pre({ name: "bash", sessionId: "shell-session", arguments: { command: "kata close demo#abcd --done" } });
 	expect(denied).toMatchObject({ kind: "deny" });
-	const allowed = await pre({ name: "bash", sessionId: "shell-session", arguments: { command: "KATA_TEAMMATE=dsh-shell kata close demo#abcd --done" } });
+	const allowed = await pre({ name: "bash", sessionId: "shell-session", arguments: { command: "KATA_TEAMMATE=dsh-shell-session kata close demo#abcd --done" } });
 	expect(allowed).toBeUndefined();
 });

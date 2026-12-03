@@ -159,7 +159,7 @@ async function readPlan(ctx: DshContext, settings: DshSettings, id: string, cwd?
 		const plan = parsePlan(result, settings.defaultProject);
 		if (result.code === 0) state.plan = plan;
 	} catch {
-		// A transient Kata read must not erase the last usable plan or abort the host hook.
+		state.plan = [];
 	}
 	return { plan: state.plan, accepted: [...state.accepted] };
 }
@@ -204,7 +204,8 @@ function guardRef(settings: DshSettings, state: SessionState, event: any, sessio
 				if (call.args.some(arg => arg === "--as" || arg.startsWith("--as="))) return "Refused: do not use --as. Run the command with the session teammate identity.";
 				const assigned = call.assignments.find(word => assignedName(word) === "KATA_TEAMMATE");
 				const optionTeammate = optionValue(call.args, "--teammate");
-				if (!assigned && optionTeammate === undefined) {
+				const assignedTeammate = assigned?.slice(assigned.indexOf("=") + 1);
+				if (assignedTeammate !== teammate && optionTeammate !== teammate) {
 					return `Refused: run Kata with --teammate ${teammate} so the work is attributed to this dsh session.`;
 				}
 			}
@@ -249,6 +250,7 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 	const preExecute = async (exec: any, next?: () => Promise<any>) => {
 		const id = sessionIdOf(exec);
 		const state = stateFor(id);
+		await readPlan(ctx, settings, id, exec?.cwd);
 		const refusal = guardRef(settings, state, exec, id);
 		if (refusal) return { kind: "deny", allow: "deny", reason: refusal };
 		const name = toolName(exec);
@@ -265,7 +267,7 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 			if (!state.plan.length) await readPlan(ctx, settings, id, exec?.cwd);
 			const match = delegateMatch(state, eventArguments(exec));
 			if (match) {
-				if ([...state.delegates.values()].some(delegate => delegate.content === match.content)) return { kind: "deny", allow: "deny", reason: "Refused: \"" + match.content + "\" is already delegated and still active." };
+				if ([...state.delegates.values()].some(delegate => delegate.content === match.content) || state.pending.some(delegate => delegate.content === match.content)) return { kind: "deny", allow: "deny", reason: "Refused: \"" + match.content + "\" is already delegated and still active." };
 				state.pending.push({ ...match, key: exec?.id ?? exec?.callId ?? exec?.toolCallId ?? exec?.runId, createdAt: Date.now() });
 			}
 		}
@@ -321,7 +323,9 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 		return { kind: "accept", messages: [...(event?.messages ?? []), message] };
 	});
 	register(ctx, "agent/turn-stopping", async (event: any) => {
-		const state = stateFor(sessionIdOf(event));
+		const id = sessionIdOf(event);
+		const state = stateFor(id);
+		await readPlan(ctx, settings, id, event?.agent?.cwd);
 		const open = state.plan.filter(task => task.status !== "completed" && task.status !== "abandoned");
 		if (!open.length) return;
 		const message = "Kata still has open work: " + open.map(task => task.content).join(", ") + ". Continue the plan or explain the blocker.";
@@ -331,6 +335,9 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 	});
 	register(ctx, "agent/disposed", async (event: any) => {
 		const id = sessionIdOf(event);
+		const state = stateFor(id);
+		for (const delegate of state.delegates.values()) await finishDelegate(ctx, settings, delegate, "aborted", event?.agent?.session?.cwd ?? event?.agent?.cwd).catch(() => {});
+		for (const delegate of state.delegates.values()) sessionTeammates.delete(delegate.id);
 		await runFor(ctx, settings, id, event?.agent?.session?.cwd ?? event?.agent?.cwd)(attentionArgs("end", settings, id));
 		states.delete(id);
 		gates.delete(id);
