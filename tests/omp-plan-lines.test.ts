@@ -41,6 +41,21 @@ test("a first list whose ticket items are all refused still starts the plan with
   await app.event("session_shutdown");
 });
 
+test("a first list of only ticket items starts the plan with the ones Kata can track and tells the one it cannot", async () => {
+  const app = host(); await app.event("session_start"); await app.contractReady;
+  const ghost = "v2test#zzzzzz", real = `v2test#${await issue("Real first ticket")}`;
+  const first = textOf(await app.call({ op: "init", items: [`${ghost}: a`, `${real}: b`] }));
+  expect(first).toContain(`Kata: item "${ghost}: a" is not tracked`);
+  expect(first).toContain(`${real}: b`);
+  expect(first.match(/is not tracked/g)).toHaveLength(1);
+  await app.settled();
+  // The plan started with the ticket Kata can track: the next prompt's plan section holds it and not the other.
+  const sent = (await app.event("before_agent_start", { systemPrompt: ["base"] }))?.message?.content ?? "";
+  expect(sent).toContain(real);
+  expect(sent).not.toContain(ghost);
+  await app.event("session_shutdown");
+});
+
 test("a ticket item removed from the list and added again is told again", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one"]);
@@ -89,12 +104,8 @@ test("the stop reminder is followed by a steered hidden message with the ref of 
   const parent = await app.init(["Patch parser", "Ship it", "Closed outside", `${ticket}: ticket step`]);
   const refOf = async (title: string) => `${parent.split("#")[0]}#${(await kata(["show", parent, "--json"])).children.find((c: any) => c.title === title).short_id}`;
   const [patch, outside] = [await refOf("Patch parser"), await refOf("Closed outside")];
-  // A delegate holds "Closed outside" as far as this session's plan knows, and closes it before the reminder fires: the reminder reads Kata first.
-  const child = outside.split("#")[1]!;
-  await kata(["meta", "set", child, "omp.subagent_id", `omp-${child}`, "--json"]);
-  await kata(["meta", "set", child, "teammate", `omp-worker-${child}`, "--json"]);
-  await app.call({ op: "append", items: ["Extra step"] });
-  await kata(["close", outside, "--done", "--message", "Closed by its delegate before the reminder fired, with its evidence.", "--test", "setup", "--teammate", `omp-worker-${child}`, "--json"]);
+  // Closed from the shell, with the plan's memory unaware: the reminder reads Kata first, so it does not list the task.
+  await kata(["close", outside, "--done", "--message", "Closed in the shell before the reminder fired, with its evidence.", "--test", "setup", "--json"]);
   const todos: [string, string][] = [["Patch parser", "in_progress"], ["Ship it", "completed"], ["Closed outside", "pending"], [`${ticket}: ticket step`, "pending"]];
   await app.event("todo_reminder", reminderBlock("r1", ...todos).event);
   expect(sent).toHaveLength(1);

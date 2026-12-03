@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { LIMITS } from "../core/limits";
 import { attachmentIdOf, EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, until } from "./kata-fixture";
 import { currentList, openCodeKata, PROJECT, qref, SAVED, statusOf, todos, write } from "./opencode-fixture";
 import { PR_BLOCK } from "./open-pr";
@@ -76,6 +77,12 @@ test("the context hook shows the plan only while the history holds no todowrite 
 });
 
 test("the context hook reads Kata for the plan section only when it sends one, and shows a task its subagent closed as done", async () => {
+	// A read the prompt waits for is bounded by `boundMs`: a loaded machine must not turn an answered read into one that ran out.
+	const limits = LIMITS as { boundMs: number }, saved = limits.boundMs;
+	limits.boundMs = 10_000;
+	try { await readsForPlanSection(); } finally { limits.boundMs = saved; }
+});
+async function readsForPlanSection() {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Closed by a subagent", "pending"], ["Still to do", "pending"]));
 	const parent = await parentOf(id);
@@ -94,7 +101,7 @@ test("the context hook reads Kata for the plan section only when it sends one, a
 	forgetCalls();
 	expect((await host.context(id)).system).toEqual([]);
 	expect(kataCalls().filter(line => /^show\b/.test(line))).toEqual([]);
-});
+}
 
 test("a later list starts, completes and cancels items; the closes carry the evidence and the opencode transcript pair", async () => {
 	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "true";

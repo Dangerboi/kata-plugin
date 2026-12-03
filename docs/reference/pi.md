@@ -31,7 +31,7 @@ The plugin's `todo` tool supports `init`, `append`, `start`, `block`, `unblock`,
 
 A `/todo` with no subcommand shows the plan to the person only (`ctx.ui.notify`), as `/kata` does; the model never sees it, and a refused or failed `/todo` answers the same way. A `/todo` subcommand that changes the plan sends one `kata.todo.command` message, which the model reads, and that message counts as the plan's delivery: the next prompt carries no `kata_todo` section unless the plan changed again after it.
 
-While a task is delegated (to a child pi process or a subagent) or held by another session, the plugin reads Kata before it builds the `kata_todo` section, so a task a child closed shows as done. The prompt waits for that read at most 250 ms; a read that fails or runs out sends no `kata_todo` section that turn, rather than one from memory that may still show the task as delegated.
+While a task is delegated (to a child pi process or a subagent), the plugin reads Kata before it builds the `kata_todo` section, so a task a child closed shows as done. The prompt waits for that read at most 250 ms; a read that fails or runs out sends no `kata_todo` section that turn, rather than one from memory that may still show the task as delegated.
 
 `done` also takes `docbank:<node-id|/absolute/path>` evidence for a Docbank file: the plugin links it to the closing issue (`kata docbank attachments link … --reuse-existing`) and closes with `attachment:<id>`, keeping the revision guard and idempotency key. A failed link refuses the `done` with Kata's error code, and a close that fails after a link leaves the task open and names the attachment; see [closing rules](closing-rules.md).
 

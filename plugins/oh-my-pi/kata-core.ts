@@ -290,8 +290,8 @@ const needsParent = (contents: string[]) => contents.some(content => !itemTicket
 // The plan view lists an item as '<content> (<ticket or ref>)'; a name copied from it names that item.
 // A ticket item's text already starts with its ticket's ref, so the suffix would print it twice.
 const withRef = (task: Task) => `${task.content} (${task.ticket ?? task.ref})`;
-const refSuffix = (task: Task) => task.content.startsWith(task.ticket ?? task.ref) ? "" : withRef(task).slice(task.content.length);
-const listedName = (task: Task) => `${task.content}${refSuffix(task)}`;
+const startsWithRef = (task: Task) => task.content.startsWith(task.ticket ?? task.ref);
+const listedName = (task: Task) => startsWithRef(task) ? task.content : withRef(task);
 const whyDropped = (change: Change) => change.message || change.reason || "no longer needed";
 // The comment a ticket gets when its item leaves the plan: a drop never closes a ticket.
 const leftPlan = (verb: "Dropped" | "Removed", task: Task, change: Change) => `${verb} from the todo plan: "${task.content}". Reason: ${whyDropped(change)}. The ticket stays open.`;
@@ -1791,7 +1791,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const fuzzy = state.plan.tasks.filter(t => t.content.toLowerCase().includes(needle));
 		if (fuzzy.length === 1) return fuzzy;
 		throw new Error(
-			`${fuzzy.length ? "Ambiguous" : "No"} task "${target}". Tasks: ${state.plan.tasks.map(t => `"${t.content}"${refSuffix(t)}`).join(", ") || "none"}`,
+			`${fuzzy.length ? "Ambiguous" : "No"} task "${target}". Tasks: ${state.plan.tasks.map(t => `"${t.content}"${startsWithRef(t) ? "" : ` (${t.ticket ?? t.ref})`}`).join(", ") || "none"}`,
 		);
 	}
 
@@ -1892,11 +1892,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// How many plan tasks the call being applied closed as wontfix, for the result of a drop or rm.
 	let wontfixClosed = 0, wontfixDeferred = 0;
 	class ClosePending extends Error {}
+	// How many block, drop and rm calls this session ran, and its value when each deferred done was told: the retry of a done starts the next task only if it is unchanged.
+	let stopOps = 0;
+	const deferredDone = new Map<string, number>();
 	async function closeTask(job: Job, args: string[], task: Task, to: Status, change: Change, cwd: string) {
 		try { await settlement.close(job, args, cwd); }
 		catch (error) {
 			if (!isKataCode(error, "sibling_throttle")) throw error;
 			const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent);
+			if (to === "completed") deferredDone.set(task.ref, stopOps);
 			persist(job);
 			throw new ClosePending(text);
 		}
@@ -1906,7 +1910,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const { task, change, cwd } = pending;
 		if (change.remove) await remove(job, task, change, cwd);
 		else await transition(job, task, pending.to, change, cwd);
-		if (state.plan.tasks.some(t => t.ref === task.ref)) { await load(job, state.plan.workspace); }
+		// A deferred done auto-starts the next task at its retry only when no block, drop or rm ran since it (those mean "not this one"); nextTask starts nothing while a task is in progress.
+		const quiet = deferredDone.get(task.ref) === stopOps;
+		deferredDone.delete(task.ref);
+		if (state.plan.tasks.some(t => t.ref === task.ref)) { await load(job, state.plan.workspace); if (pending.to === "completed" && quiet) await advance(job, state.plan.workspace); }
 	}
 
 	async function flagDropped(job: Job, ref: string, cwd: string, error: unknown) {
@@ -2097,6 +2104,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			await advance(job, cwd);
 			return render(state.plan, wording, delegation);
 		}
+		if (op === "block" || op === "drop" || op === "rm") stopOps++;
 		let children = await load(job, cwd);
 		if (!state.plan.parent && !state.plan.local && !state.named.length && !(op === "append" && state.endedParent)) throw new Error(`No todo plan yet. ${wording.planFirst}`);
 		let taken: Set<string> | undefined;
@@ -2309,12 +2317,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}, { ...within, ctx });
 	}
 
-	// A task a delegate holds is closed by its delegate, which may run in another process (a pi child), and one another session started by that session: this
-	// session's memory of the plan is behind once either has. So a prompt's plan section and a stop reminder's refs are built after a read of Kata when the plan has
-	// an open task of either kind. The returned promise ends with the read (true: the plan is as Kata has it; false: the read failed, and a plan error it set is
-	// undone); the drain that follows is not waited for. undefined: nothing to read.
-	function reloadOutOfDate(ctx: HostContext): Promise<boolean> | undefined {
-		if (!main(ctx) || currentId !== sid(ctx) || state.plan.local || !state.plan.tasks.some(t => OPEN.has(t.status) && (delegatedTask(t) || t.holder))) return undefined;
+	// A task a delegate holds is closed by its delegate, which may run in another process (a pi child): this session's memory of the plan is behind once it
+	// has. So a prompt's plan section is built after a read of Kata when the plan has an open delegated task (`delegated`); a stop reminder reads on every
+	// call (`always`), as Kata may have closed any open task from the shell. The returned promise ends with the read (true: the plan is as Kata has it; false:
+	// the read failed, and a plan error it set is undone); the drain that follows is not waited for. undefined: nothing to read.
+	function reloadPlan(ctx: HostContext, when: "delegated" | "always"): Promise<boolean> | undefined {
+		if (!main(ctx) || currentId !== sid(ctx) || state.plan.local || (when === "delegated" && !state.plan.tasks.some(t => OPEN.has(t.status) && delegatedTask(t)))) return undefined;
 		return new Promise<boolean>(resolve => {
 			void serial(async job => {
 				const before = state.plan.error;
@@ -3907,7 +3915,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (!main(ctx)) await bounded(Promise.resolve(prompt.after), LIMITS.delegateBindMs);
 				const turnReads = context ? warmFor(ctx, prompt.inbox !== false) : undefined;
 				let fresh: boolean | undefined;
-				const read = prompt.plan !== false && !options.native ? reloadOutOfDate(ctx)?.then(ok => { fresh = ok; }) : undefined;
+				const read = prompt.plan !== false && !options.native ? reloadPlan(ctx, "delegated")?.then(ok => { fresh = ok; }) : undefined;
 				await bounded(Promise.all([
 					main(ctx) && currentId !== sid(ctx) ? serial(job => enter(job, ctx)) : undefined,
 					turnReads?.done,
@@ -4011,11 +4019,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			view: viewNotice,
 			applyRefusal,
 			guard,
-			// The hidden message for a native host's stop-time reminder: the Kata refs of the open items it names, from the plan as read from Kata now when it has a task a delegate or another session holds (a read that fails or runs out uses the plan as last read).
+			// The hidden message for a native host's stop-time reminder: the Kata refs of the open items it names, from the plan as read from Kata now (a read that fails or runs out restores the plan error and uses the plan as last read).
 			// A task a delegate holds, another session started or Kata already closed is not listed; undefined when no listed item has a ref.
 			async remind(ctx: HostContext, todos: { content: string; status: string }[]): Promise<string | undefined> {
 				if (!main(ctx) || currentId !== sid(ctx) || state.plan.local) return undefined;
-				await bounded(reloadOutOfDate(ctx) ?? Promise.resolve(true));
+				await bounded(reloadPlan(ctx, "always") ?? Promise.resolve(true));
 				const rows = todos.filter(todo => todo.status === "pending" || todo.status === "in_progress").flatMap(todo => {
 					const task = state.plan.tasks.find(t => t.content === todo.content && OPEN.has(t.status));
 					return task && leads(task) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref), ticket: !!task.ticket }] : [];

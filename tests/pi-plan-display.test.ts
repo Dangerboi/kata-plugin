@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { eventually } from "./kata-fixture";
+import { eventually, later } from "./kata-fixture";
+import { siblingThrottle } from "./kata-errors";
 import { piFixture } from "./pi-fixture";
 
 // How the todo tool names and shows plan tasks, and what it starts by itself: naming `<ref>: <text>`, the listed ref, auto-start, a delegated task's mark, the order
@@ -139,3 +140,23 @@ test("a takeover whose parent step fails leaves the tasks with their holder, and
   expect((await child()).metadata["todo.session"]).toBe(next.sid);
   expect((await show(parent)).issue.metadata["pi.session_id"]).toBe(next.sid);
 });
+
+// The retry of a done whose close Kata deferred auto-starts the next pending plain task only when no block, drop or rm ran in between.
+for (const [title, between, started] of [["starts the next task", false, "Plain two"], ["starts nothing after a block ran in between", true, undefined]] as const) {
+  test(`a deferred done's retry ${title}`, async () => {
+    let throttle = true;
+    const app = await start({ before: (args: string[]) => args[0] === "close" && throttle ? siblingThrottle() : undefined });
+    const parent = await app.init(["Plain one", "Plain two", "Plain three"]);
+    const done = await app.call({ op: "done", task: "Plain one", message, evidence });
+    expect(done.isError, text(done)).toBeUndefined();
+    if (between) await app.call({ op: "block", task: "Plain three", reason: "Waiting for a reply" });
+    throttle = false;
+    await later(async () => {
+      await app.call({ op: "view" });
+      await eventually(async () => (await show(parent)).children.find((c: any) => c.title === "Plain one").status, "closed");
+    });
+    const states = (await show(parent)).children.map((c: any) => [c.title, c.metadata["todo.status"]]);
+    const running = states.filter(([, status]: string[]) => status === "in_progress").map(([title]: string[]) => title);
+    expect(running).toEqual(started ? [started] : []);
+  });
+}

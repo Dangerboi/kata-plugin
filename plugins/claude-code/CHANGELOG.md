@@ -6,15 +6,15 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Changed
 
+#### Contract
+
+- The `todo` description is shorter: it says `init and done start the next pending plain task.`, and no longer says "never alone", "(one item each)" or that a task is named by its "exact" text; the rule that names the plan's Kata issue is unchanged.
+
 #### Plans
 
 - Auto-start runs on `init` and `done` only, and never starts a ticket item: only an explicit `start` claims a ticket. Thanks to @salmonumbrella ([#197](https://github.com/Dangerboi/kata-plugin/issues/197)).
   - `append`, `unblock`, `block`, `drop` and `rm` start nothing; the `todo` description says `init and done start the next pending plain task.`
   - A block that parks a task on its PR no longer names a started task.
-
-#### Contract
-
-- The `todo` description is shorter: it says `init and done start the next pending plain task.`, and no longer says tasks are named by their "exact" text, "never alone", "(one item each)" or "never a generated ID"; the rule that names the plan's Kata issue is unchanged.
 
 ### Fixed
 
