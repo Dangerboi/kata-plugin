@@ -16,9 +16,11 @@ export type Request = {
 	roles: string[];
 	/** Content of every tool-role message (tool results), in order. */
 	toolResults: string[];
+	/** The same tool-role messages with the name of the tool the call named and whether the result is an error (`{"error": …}`). */
+	results: { tool: string; error: boolean; text: string }[];
 	tools: string[];
 };
-type ChatMessage = { role: string; content?: string | { text?: string }[]; tool_calls?: { function?: { name?: string; arguments?: string } }[] };
+type ChatMessage = { role: string; tool_call_id?: string; content?: string | { text?: string }[]; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] };
 type ChatRequest = { model: string; messages?: ChatMessage[]; tools?: { function?: { name?: string } }[] };
 
 export const PROVIDER = "smoke";
@@ -48,7 +50,14 @@ export async function startProvider(scripts: Record<string, Turn[]>): Promise<Pr
 		const textsOf = (role: string) => messages.filter(m => m.role === role).map(m => m.text);
 		const system = textsOf("system").join("\n");
 		const { agent, blocks } = pickTurn(scripts, messages);
-		requests.push({ agent, system, users: textsOf("user"), roles: messages.map(m => m.role), toolResults: textsOf("tool"), tools: body.tools.map(t => t.function?.name ?? "") });
+		const names = new Map((body.messages ?? []).flatMap(m => (m.tool_calls ?? []).map(c => [c.id, c.function?.name ?? ""] as const)));
+		const results = (body.messages ?? []).filter(m => m.role === "tool").map(m => {
+			const text = textOf(m);
+			let error = false;
+			try { error = "error" in JSON.parse(text); } catch {}
+			return { tool: names.get(m.tool_call_id) ?? "", error, text };
+		});
+		requests.push({ agent, system, users: textsOf("user"), roles: messages.map(m => m.role), toolResults: textsOf("tool"), results, tools: body.tools.map(t => t.function?.name ?? "") });
 		const turn = answerOf(blocks({ texts: messages.map(m => m.text), system }));
 		if (!turn) return undefined;
 		const chunks: unknown[] = [delta({ role: "assistant", content: "" })];
