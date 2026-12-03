@@ -109,11 +109,21 @@ const PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
 const MAX_NESTING = 32;
 // A command word longer than this (in source characters) names none of the programs that print a path; `basename` would read all of it.
 const MAX_PROGRAM = 256;
-// Whether the `${` at the start of `text` closes at the end of `text` (nested `${…}` counted).
-function closesAtEnd(text: string): boolean {
-	for (let n = 0, depth = 0; n < text.length; n++) {
-		if (text[n] === "$" && text[n + 1] === "{") { depth++; n++; }
-		else if (text[n] === "}" && --depth === 0) return n === text.length - 1;
+// Whether the `${` at the start of `source` (a word as written, outer quotes dropped) closes at its end: nested `${…}` counted, a `}` in quotes,
+// behind a backslash or inside `$( )` not.
+function closesAtEnd(source: string): boolean {
+	const text = /^(["']).*\1$/s.test(source) ? source.slice(1, -1) : source;
+	if (!text.startsWith("${")) return false;
+	let depth = 0, parens = 0;
+	for (let n = 0; n < text.length; n++) {
+		const char = text[n];
+		if (char === "\\") n++;
+		else if (char === "'") { n = text.indexOf("'", n + 1); if (n < 0) return false; }
+		else if (char === '"') { for (n++; n < text.length && text[n] !== '"'; n++) if (text[n] === "\\") n++; }
+		else if (char === "$" && text[n + 1] === "(") { parens++; n++; }
+		else if (parens) { if (char === "(") parens++; else if (char === ")") parens--; }
+		else if (char === "$" && text[n + 1] === "{") { depth++; n++; }
+		else if (char === "}" && --depth === 0) return n === text.length - 1;
 	}
 	return false;
 }
@@ -258,7 +268,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 			if (context && !setter) {
 				const word = words[context.index], plain = /^\$(?:(\w+)|\{(\w+)(?:\[[@*0-9]+\])?\})$/.exec(word.value);
 				const name = plain ? plain[1] ?? plain[2] : /^\$\{(\w+):?[-=]/.exec(word.value)?.[1];
-				if (name && (plain ? set.get(name) : closesAtEnd(word.value) && (set.get(name) || namesKata(word.value, at, word)))) return name;
+				if (name && (plain ? set.get(name) : closesAtEnd(command.slice(word.start, word.end)) && (set.get(name) || namesKata(word.value, at, word)))) return name;
 				continue;
 			}
 			for (const word of words) if (ASSIGNMENT.test(word.value)) set.set(assignedName(word.value), namesKata(word.value.slice(word.value.indexOf("=") + 1), at, word));
