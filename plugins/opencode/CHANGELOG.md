@@ -19,7 +19,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Status
 
 - `/kata status` shows ` (project <name>)` on the workspace row whenever the folder resolves to a project, a bound folder with no plan yet included. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
-- `/kata status` drops the actor's note once Kata has reported the actor, and asks `kata whoami` when it has not, so a resumed session shows no note. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
+- `/kata status` drops the actor's note once a Kata call has returned the actor. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 
 ## [2.0.0] - 2026-12-03
 

@@ -619,7 +619,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// workspace, project and author setting. With no ref (no plan parent yet) it is the author setting or the user, else
 	// git's user name, kept the same way. A failed read is not kept. Ownership checks and the inbox's trust rule share it.
 	const actors = new Map<string, Promise<string>>();
-	// The actor Kata itself reported for each session (`kata status <ref>`, or `kata whoami` for `/kata status`): an actor shown that is not this one is unconfirmed.
+	// The actor Kata itself reported for each session (`kata status <ref>`): an actor shown that is not this one is unconfirmed.
 	const actorConfirmed = new Map<string | undefined, string>();
 	async function actor(job: Job, cwd: string, ref = state.plan.parent): Promise<string> {
 		const author = setting("KATA_AUTHOR") || setting("USER");
@@ -3510,25 +3510,30 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// before a plan exists (`--all` and `--workspace` exclude each other). The probe says whether the folder is one; a plan bound without a probe (a
 	// restored parent, `KATA_REF`) leaves it unsaid, and then one `kata list --limit 1` asks. A verdict is kept per folder, except one taken while Kata was down.
 	const unboundFolders = new Map<string, boolean>();
-	async function unboundFolder(job: Job, cwd: string): Promise<boolean> {
+	async function unboundFolder(job: Job, cwd: string): Promise<boolean | undefined> {
 		const folder = path.resolve(cwd);
-		await probe(job, folder);
-		if (state.scope === "down") return false;
+		// A verdict taken while Kata answered stands through an outage.
 		const kept = unboundFolders.get(folder);
 		if (kept !== undefined) return kept;
+		await probe(job, folder);
+		if (state.scope === "down") return undefined;
 		let unbound = state.refusal !== undefined;
 		if (!unbound && state.scope === "bound") {
 			try { await kata.run(job, ["list", "--limit", "1"], folder, { timeout: LIMITS.probeMs }); }
-			catch (error) { if (isKataCode(error, "project_not_initialized")) unbound = true; else if (isUnusable(error)) return false; else throw error; }
+			catch (error) { if (isKataCode(error, "project_not_initialized")) unbound = true; else if (isUnusable(error)) return undefined; else throw error; }
 		}
 		unboundFolders.set(folder, unbound);
 		return unbound;
 	}
 	type InboxScope = { args: string[]; workspace: boolean };
-	async function inboxScope(job: Job, cwd: string): Promise<InboxScope> {
-		if (!await unboundFolder(job, cwd)) return { args: [], workspace: true };
+	// Undefined while Kata cannot say whether the folder is a workspace (it is down and no verdict was taken yet).
+	async function knownScope(job: Job, cwd: string): Promise<InboxScope | undefined> {
+		const unbound = await unboundFolder(job, cwd);
+		if (unbound === undefined) return undefined;
+		if (!unbound) return { args: [], workspace: true };
 		return state.plan.parent ? { args: ["--project", projectOf(state.plan.parent)], workspace: true } : { args: ["--all"], workspace: false };
 	}
+	const inboxScope = async (job: Job, cwd: string): Promise<InboxScope> => await knownScope(job, cwd) ?? { args: [], workspace: true };
 	const inboxRecord = async (job: Job, cwd: string, address: string): Promise<unknown> => {
 		const { args, workspace } = await inboxScope(job, cwd);
 		return JSON.parse(await kata.run(job, ["inbox", "--for", address, ...args], cwd, { workspace }));
@@ -3590,7 +3595,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const session = state, queue = () => tellLead(`verdict:${id}`, text, undefined, session, true);
 			// A verdict delivered live is told under its key too, and a told key is not delivered again: a resume that reads it again (the cursor was held before an unreadable reply) does not tell it twice, live or queued.
 			if (session.lead.has(`verdict:${id}`)) return;
-			if (live && follower && host.liveInbox) { try { Promise.resolve(host.liveInbox.deliver(text)).then(() => session.lead.told(`verdict:${id}`), error => { debug(error); queue(); }); } catch (error) { debug(error); queue(); } }
+			if (live && follower && host.liveInbox) { try { deliverLive(host.liveInbox, text, committed => committed ? session.lead.told(`verdict:${id}`) : queue()); } catch (error) { debug(error); queue(); } }
 			else queue();
 		},
 		setTimer: (fn, ms) => platform.setTimer(fn, ms),
@@ -3602,6 +3607,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// ------------------------------------------------------------ live inbox
 
+	// A host answers a delivery by settling the promise it returns, or (for a message it can only confirm later) by calling `done` and returning nothing.
+	function deliverLive(live: LiveInbox, text: string, done: (committed: boolean) => void) {
+		const outcome = live.deliver(text, done);
+		if (outcome && typeof (outcome as Promise<unknown>).then === "function") (outcome as Promise<unknown>).then(() => done(true), error => { debug(error); done(false); });
+	}
 	// While the follower runs, `liveInbox` is the main session's `<kata_inbox>` text and the per-turn read is skipped for it.
 	// `liveRequests`: every request the follower holds, so `/kata inbox` lists those the model was told by a notice as well as the ones `liveInbox` (the section) still carries.
 	let liveInbox: string | undefined, liveRequests: { requests: unknown[]; mine: string; told: number } | undefined, follower: InboxFollower | undefined;
@@ -3623,10 +3633,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	async function rescopeFollower() {
 		const at = followed;
 		if (!follower || !at || at.scope === undefined) return;
-		const now = scopeKey(await inboxScope(NO_JOB, path.resolve(at.ctx.cwd)));
-		if (followed !== at || now === at.scope) return;
-		stopFollower();
-		startFollower(at.ctx, at.address);
+		const scope = await knownScope(NO_JOB, path.resolve(at.ctx.cwd));
+		if (followed !== at || !scope || scopeKey(scope) === at.scope) return;
+		// The stream follows the new scope from where it was; the requests and what the model was told stay.
+		follower.restream();
 	}
 
 	// Requests are delivered by the host: an idle session starts a turn on them, a working one takes them at its
@@ -3637,17 +3647,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		follower = createInboxFollower({
 			address,
 			actor: () => actor(job, cwd),
-			read: async () => {
-				const scope = await inboxScope(job, cwd);
-				at.scope ??= scopeKey(scope);
-				return inboxRecord(job, cwd, address);
-			},
+			read: () => inboxRecord(job, cwd, address),
 			spawn: async cursor => {
-				const { args, workspace } = await inboxScope(job, cwd);
-				at.scope = scopeKey({ args, workspace });
+				const known = await knownScope(job, cwd), { args, workspace } = known ?? { args: [], workspace: true };
+				// A scope guessed while Kata is down is not what the stream follows: the next change of a known one restarts it.
+				at.scope = known ? scopeKey(known) : undefined;
 				return live.spawn([options.executable, "events", "--tail", "--json", ...workspace ? ["--workspace", cwd] : [], ...args, ...(cursor ? ["--last-event-id", String(cursor)] : [])], cwd);
 			},
-			deliver: text => live.deliver(text),
+			deliver: (text, done) => deliverLive(live, text, done),
 			publish: (text, snapshot) => { liveInbox = text; liveRequests = snapshot; },
 			head: async () => {
 				const { args: scope, workspace } = await inboxScope(job, cwd);
@@ -3778,11 +3785,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// Read once, before the awaits: the actor and the project describe the same plan.
 		const parent = state.plan.parent, down = state.scope === "down";
 		const identity: { who?: string; error?: string } = down ? { error: state.outage } : await actor(NO_JOB, ctx.cwd).then(who => ({ who, error: undefined }), error => ({ who: undefined, error: messageOf(error) }));
-		// An actor Kata has not reported in this session (a resume that made no Kata call yet, a folder with no plan) is asked once: `kata whoami` names the actor Kata resolves.
-		if (identity.who !== undefined && actorConfirmed.get(currentId) !== identity.who) {
-			const named = await kata.run(NO_JOB, ["whoami"], ctx.cwd, { timeout: LIMITS.probeMs }).then(out => JSON.parse(out)?.actor, error => { debug(error); return undefined; });
-			if (typeof named === "string" && named.trim()) { actorConfirmed.set(currentId, named); identity.who = named; }
-		}
 		const read = down || opts.nativeInbox ? undefined : await sessionInbox(ctx);
 		const inbox = inboxAddress();
 		if (inbox.address && opts.nativeInbox) inbox.delivery = "kata";

@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { branchHasText, createAsides } from "./asides";
 import { createKataCore, entryName, PROMPT_TAGS, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
 import { mcpCarriesTeammate } from "./mcp";
 import { delegateWhere } from "./kata-toml";
@@ -111,14 +112,17 @@ export default async function piKata(pi: ExtensionAPI) {
 	const EXECUTABLE_VARS = [...ENV.executable];
 	const executable = firstSet(ENV.executable) || "kata";
 	// The folder of a main session that may follow the live inbox, set at session start.
-	let liveCwd: string | undefined;
+	let liveCwd: string | undefined, liveCtx: ExtensionContext | undefined;
+	const asides = createAsides();
 	const core = createKataCore({
 		platform: nodePlatform,
 		get liveInbox() {
 			const cwd = liveCwd;
 			if (cwd === undefined || switchValue(process.env[ENV.liveInbox]) === false) return undefined;
-			return { spawn: spawnEvents, deliver: (text: string) => {
-				if (!nativeSupplies(cwd)) pi.sendMessage({ customType: "kata.inbox", content: text, display: true }, { triggerTurn: true, deliverAs: "steer" });
+			// pi gives no answer for a message and may drop a queued one: a request counts as delivered once the message is on the session branch (see `before_agent_start`).
+			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => {
+				if (nativeSupplies(cwd)) return done(false);
+				asides.deliver(() => { pi.sendMessage({ customType: "kata.inbox", content: text, display: true }, { triggerTurn: true, deliverAs: "steer" }); }, text, liveCtx?.sessionManager.getBranch().length ?? 0, done);
 			} };
 		},
 		exec: (file, args, { ctx: _ctx, ...options }) => pi.exec(file, args, options),
@@ -238,6 +242,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		exportParent(ctx);
 		const native = nativeSupplies(ctx.cwd);
 		if (native) core.session.stopInbox();
+		if (role.kind !== "child") asides.settle((sent, at) => startingText(event).trim() === sent.trim() || branchHasText(ctx.sessionManager.getBranch(), sent, at));
 		const { sections: text, lead: next } = await core.session.beforePrompt(ctx, { context: !native });
 		if (role.kind !== "child") lead = next;
 		const sections = event.systemPromptOptions.sections;
@@ -283,6 +288,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		// A /fork replaces the source session in this process: the fork takes the tasks the source holds.
 		const forked = event?.reason === "fork";
 		liveCwd = role.kind === "main" && (ctx.mode === "tui" || ctx.mode === "rpc") && !nativeSupplies(ctx.cwd) ? ctx.cwd : undefined;
+		liveCtx = ctx;
 		const started = childParent();
 		let next = await core.session.start(ctx, { child: started && !started.ref ? started.workspace : undefined, forked });
 		if (!next) { // Kata does not answer from the child's workspace: this is a main session now, but KATA_INBOX_USER is still the lead's address. Dropping it keeps this process's follower, tool results, prompts and /kata inbox, and a session that replaces this one here, off the lead's inbox. Its own children set theirs when they join.
@@ -313,6 +319,7 @@ export default async function piKata(pi: ExtensionAPI) {
 	// A child's shutdown is its last act; give its own issue cleanup time to finish.
 	// A reload continues the same session, so it is not an ending; neither is a fork, which goes on with the source's tasks.
 	pi.on("session_shutdown", async (event, ctx) => {
+		asides.drop();
 		// The transcript pair is not cleared here: pi fires this on the old instance for reload/new/resume/fork, then the new instance's session_start in the same process, and a slow cleanup would delete the new pair. session_start overwrites it and process exit ends the rest.
 		const record = childParent() ? current : undefined;
 		// A fork into a saved session gets the source's tasks at its start (its header names the source); an in-memory one cannot, so they are released.

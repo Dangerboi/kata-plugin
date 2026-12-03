@@ -181,18 +181,23 @@ export type InboxStream = { lines: AsyncIterable<string>; exited: Promise<unknow
 export type LiveInbox = {
 	/** Runs `argv` (the core's Kata executable, then `events --tail --json …`, which the follower parses) in `cwd`: its output lines, a promise of its exit, a way to stop it. */
 	spawn(argv: string[], cwd: string): InboxStream;
-	/** Resolves once the session has the text (the model is told); rejects when it could not be delivered. */
-	deliver(text: string): void | Promise<unknown>;
+	/**
+	 * Hands the text to the session. The request counts as told when the host says so: a host that knows the outcome later calls `done(true)` (the
+	 * model has the text) or `done(false)` (it was dropped) and returns nothing; one that returns a promise says it by settling it.
+	 */
+	deliver(text: string, done: (committed: boolean) => void): void | Promise<unknown>;
 };
 // `ref`: the qualified ref once known, else the short id a single-project read lists; it is also the key in the follower's map. `uid`: stable while `ref` is upgraded.
 // `told`/`sending`: the identity of the value the session was delivered, or is being delivered right now.
 type SlotState = { uid: number; eventId?: number; identity: string | null; slot?: Slot; title?: string; ref: string; streamed: number; seeded: boolean; told?: string; sending?: string };
-type StreamEvent = { type: "reset"; after: number } | { type: "reread" } | { type: "slot"; key: string; ref: string; eventId: number; to: Slot | null };
+type StreamEvent = { type: "reset"; after: number } | { type: "reread" } | { type: "slot"; ref: string; eventId: number; to: Slot | null };
 export type InboxFollower = {
 	start(): void;
 	stop(): void;
 	/** The model may no longer hold what was delivered to it (a compaction, a branch move): the section carries those requests again. */
 	forgetTold(): void;
+	/** Opens the event stream again from the cursor it had (the scope it follows changed), keeping every request, what was told and the cursor. */
+	restream(): void;
 };
 export type InboxFollowerDeps = {
 	address: string;
@@ -201,8 +206,8 @@ export type InboxFollowerDeps = {
 	/** The parsed output of `kata inbox --for <address> --json`; rejects when Kata cannot answer. */
 	read(): Promise<unknown>;
 	spawn(cursor: number | undefined): InboxStream | Promise<InboxStream>;
-	/** Hands the notice to the host. Resolves once it went out; a rejection leaves the request in the section. */
-	deliver(text: string): void | Promise<unknown>;
+	/** Hands the notice to the host. `done(true)` once the session has it, `done(false)` when it could not be delivered (the request stays in the section); both run at once, in the caller's turn. */
+	deliver(text: string, done: (committed: boolean) => void): void;
 	/** A reply to a comment (a stream line with a `reply_kind`) was seen: the core reads the verdicts it may hold. */
 	replied?(): void;
 	/** The trusted requests rendered for the `<kata_inbox>` section ("" when there are none), and the requests and actor it was rendered from. The text leaves out a request delivered (or being delivered) to the session; `requests` has all of them, and `told` counts the delivered ones. */
@@ -261,9 +266,9 @@ export function parseStreamLine(line: string, key: string): StreamEvent | undefi
 	const change = asRecord(asRecord(asRecord(parsed.payload)?.diff)?.[key]);
 	if (!change) return undefined;
 	const ref = qualify(parsed.issue_short_id, typeof parsed.project_name === "string" ? parsed.project_name : undefined);
-	if (change.to === null) return { type: "slot", key: parsed.issue_short_id, ref, eventId: parsed.event_id, to: null };
+	if (change.to === null) return { type: "slot", ref, eventId: parsed.event_id, to: null };
 	const to = toSlot(change.to);
-	return to ? { type: "slot", key: parsed.issue_short_id, ref, eventId: parsed.event_id, to } : undefined;
+	return to ? { type: "slot", ref, eventId: parsed.event_id, to } : undefined;
 }
 
 // The issue's qualified ref when it is a plain word; else its short id, which resolves in the workspace's own project.
@@ -436,25 +441,26 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 	let delivering: Promise<void> = Promise.resolve();
 	function deliver(uid: number, slot: Slot) {
 		const gen = generation, identity = identityOf(slot);
+		// What the host reported, applied where it is reported: the section built next sees it.
+		let reported = false;
+		const done = (committed: boolean) => {
+			if (reported) return;
+			reported = true;
+			const now = gen === generation ? byUid(uid) : undefined;
+			if (now?.sending !== identity) return;
+			now.sending = undefined;
+			if (committed && now.identity === identity) now.told = identity;
+			publish();
+		};
 		delivering = delivering.then(async () => {
-			let delivered = false;
 			try {
 				const before = byUid(uid);
 				const target = before && slot.kind && slot.re && !slot.broadcast ? await deps.replies?.load(before.ref, slot.re) : undefined;
-				if (gen !== generation) return;
-				const now = byUid(uid);
-				// A value that changed or cleared meanwhile is no longer this notice's to tell.
-				if (!now || now.identity !== identity) return;
-				await deps.deliver(deliveryText(now.ref, deps.address, slot, target));
-				delivered = true;
-			} finally {
 				const now = gen === generation ? byUid(uid) : undefined;
-				if (now?.sending === identity) {
-					now.sending = undefined;
-					if (delivered && now.identity === identity) now.told = identity;
-					publish();
-				}
-			}
+				// A value that changed or cleared meanwhile is no longer this notice's to tell.
+				if (!now || now.identity !== identity) return done(false);
+				deps.deliver(deliveryText(now.ref, deps.address, slot, target), done);
+			} catch (error) { done(false); throw error; }
 		}).catch(deps.debug);
 	}
 
@@ -533,16 +539,18 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 		pending = pending.then(async () => { await refreshActor(); if (gen === generation) apply(ref, to, { eventId, quiet: false }); }).catch(deps.debug);
 	}
 
+	// Bumped when the stream is replaced on purpose: the old one's end schedules no restart.
+	let streamId = 0;
 	async function follow(gen: number, stream: InboxStream) {
-		const startedAt = deps.now();
+		const startedAt = deps.now(), id = streamId;
 		try {
 			for await (const line of stream.lines) {
-				if (gen !== generation) return;
+				if (gen !== generation || id !== streamId) return;
 				onLine(line);
 			}
 			await stream.exited;
 		} catch (error) { deps.debug(error); }
-		if (gen !== generation) return;
+		if (gen !== generation || id !== streamId) return;
 		scheduleRestart(gen, deps.now() - startedAt >= LIMITS.streamHealthyMs);
 	}
 
@@ -591,6 +599,17 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 			readTimer = undefined;
 			try { child?.kill(); } catch { /* already gone */ }
 			child = undefined;
+		},
+		restream() {
+			if (!running || !headed) return;
+			streamId++;
+			if (timer !== undefined) deps.clearTimer(timer);
+			timer = undefined;
+			try { child?.kill(); } catch { /* already gone */ }
+			child = undefined;
+			void launch(generation);
+			// What changed while no stream followed the new scope is in the next read.
+			void readInbox(true);
 		},
 		forgetTold() {
 			let changed = false;

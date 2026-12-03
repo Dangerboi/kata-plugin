@@ -53,7 +53,7 @@ function follower(options: { requests?: () => unknown[]; read?: () => Promise<un
 			streams.push(s);
 			return { lines: s.lines(), exited: s.exited, kill: () => { s.killed++; s.end(); } };
 		},
-		deliver: text => { delivered.push(text); return options.deliver?.(text); },
+		deliver: (text, done) => { delivered.push(text); if (options.deliver) options.deliver(text, done); else done(true); },
 		publish: (text, snapshot) => { published.push(summary(text)); texts.push(text); snapshots.push(snapshot); },
 		head: options.head ?? (async () => 0),
 		now: () => clock.now,
@@ -82,7 +82,7 @@ test("a stream line that is a reply to a comment asks for a verdict read; other 
 });
 
 test("parseStreamLine reads a slot write, a clear and a reset frame, and ignores other keys", () => {
-	expect(parseStreamLine(slotLine(5, "abcd", slot("hi", { re: "c:1", kind: "reply" })), KEY)).toMatchObject({ type: "slot", key: "abcd", ref: "proj#abcd", eventId: 5, to: { from: "lead", message: "hi", re: "c:1", kind: "reply" } });
+	expect(parseStreamLine(slotLine(5, "abcd", slot("hi", { re: "c:1", kind: "reply" })), KEY)).toMatchObject({ type: "slot", ref: "proj#abcd", eventId: 5, to: { from: "lead", message: "hi", re: "c:1", kind: "reply" } });
 	expect(parseStreamLine(slotLine(6, "abcd", null), KEY)).toMatchObject({ type: "slot", eventId: 6, to: null });
 	expect(parseStreamLine('{"reset_required":true,"reset_after_id":42}', KEY)).toEqual({ type: "reset", after: 42 });
 	expect(parseStreamLine(slotLine(7, "abcd", slot("x")), slotKey("other/addr"))).toBeUndefined();
@@ -318,23 +318,24 @@ test("a request delivered as a notice is left out of the section until its value
 	t.follow.stop();
 });
 
-test("a request counts as delivered only once the host's delivery resolves: while it is pending, and after it fails, the section's content is decided by the outcome", async () => {
-	const gate = Promise.withResolvers<void>();
-	let attempt = 0;
-	const t = follower({ deliver: () => { attempt++; return attempt === 1 ? gate.promise : Promise.resolve(); } });
+test("a request counts as delivered only when the host says so: while it is pending, and after it reports a drop, the section's content follows the outcome", async () => {
+	const reports: ((committed: boolean) => void)[] = [];
+	const t = follower({ deliver: (_text, done) => { reports.push(done); } });
 	t.follow.start(); await tick();
 	t.streams[0].push(slotLine(5, "abcd", slot("first")));
 	await tick();
 	// Pending: a prompt now would carry the request and the aside would then repeat it.
 	expect(t.delivered).toHaveLength(1);
 	expect(t.published.at(-1)).toBe("");
-	gate.reject(new Error("host refused"));
-	await tick();
-	// The delivery failed: the section carries the request, the model was never told.
+	reports[0]!(false);
+	// Dropped: the section carries the request, the model was never told.
 	expect(t.published.at(-1)).toBe("abcd:first");
 	expect(t.snapshots.at(-1)!.told).toBe(0);
 	t.streams[0].push(slotLine(6, "wxyz", slot("second")));
 	await tick();
+	expect(t.published.at(-1)).toBe("abcd:first");
+	reports[1]!(true);
+	// The outcome is applied where it is reported: no tick between the report and the section.
 	expect(t.published.at(-1)).toBe("abcd:first");
 	expect(t.snapshots.at(-1)!.told).toBe(1);
 	t.follow.stop();

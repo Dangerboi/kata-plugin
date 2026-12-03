@@ -875,7 +875,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// claim is re-timed), so an id that is no longer its own means the cleanup already ran, maybe in another session.
 		if (r.state === "assigned" && !holding(r, issue)) {
 			// An idle delegate's rollback that cleared its keys and then failed to re-time the claim finishes that step here.
-			if (!r.ranTool && r.restore) await retimeClaim(job, ref, cwd, await env.actor(job, cwd, ref), r.restore);
+			// Only while no delegate holds the issue now: a later one works under the claim as it is.
+			if (!r.ranTool && r.restore && !heldBy(issue.metadata)) await retimeClaim(job, ref, cwd, await env.actor(job, cwd, ref), r.restore);
 			return settled();
 		}
 		// A failed or cut-off assignment the issue's holder refused (another delegate holds it) has nothing to hand back.

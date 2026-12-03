@@ -16,7 +16,7 @@ const open = async (address: string, options: { live?: boolean; before?: (args: 
 	const sent: unknown[][] = [];
 	const sid = `plain-${++sessions}-${Date.now()}`;
 	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), cwd: outside, sid, before: options.before, sessionFile: `${scratch}/${sid}.jsonl`,
-		sendUserMessage: (...args: unknown[]) => { sent.push(args); }, afterEvent: clearTranscriptEnv });
+		sendUserMessage: (...args: unknown[]) => { sent.push(args); app.ctx.sessionManager.getBranch().push({ type: "message", message: { role: "user", content: [{ type: "text", text: String(args[0]) }] } }); }, afterEvent: clearTranscriptEnv });
 	apps.push(app);
 	Object.assign(app.ctx, { hasUI: true });
 	await app.event("session_start");
@@ -74,4 +74,23 @@ test("the live inbox follows the plan's project once a plan exists, and a reques
 	expect(await until(() => app.sent.length === 1)).toBe(true);
 	expect(String(app.sent[0][0])).toContain("plain-rescope-ping-4471");
 	await kata(["notify", parent, "--to", address, "--clear", "--json"]);
+});
+
+test("a request delivered before the plan exists is not repeated once the stream follows the plan's project", async () => {
+	// The plan goes to the project the request lives in, so the new scope still lists it.
+	process.env.KATA_DEFAULT_PROJECT = "v2test";
+	const address = "v2-builder/plain-told", app = await open(address);
+	expect(await until(() => inboxCalls(app).some(call => call.includes("--all")))).toBe(true);
+	const ref = await issue();
+	await kata(["notify", ref, "--to", address, "--message", "plain-told-5501", "--json"]);
+	expect(await until(() => app.sent.length === 1)).toBe(true);
+	const parent = await app.init(["Plain folder task"]);
+	const project = parent.split("#")[0];
+	expect(await until(() => inboxCalls(app).some(call => call[call.indexOf("--project") + 1] === project))).toBe(true);
+	// The follower and what the model was told survived the new scope: the request is still listed by `/kata inbox`, and no prompt carries it.
+	const turn = await app.event("before_agent_start", { systemPrompt: ["base"] });
+	expect(promptText(turn)).not.toContain("plain-told-5501");
+	await app.commands.get("kata").handler("inbox", app.ctx);
+	expect(String(app.notices.filter((n: unknown[]) => n[1] === "info").at(-1)?.[0])).toContain("plain-told-5501");
+	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
