@@ -270,7 +270,6 @@ export function schemaProblem(value: unknown, schema: Shape, path = ""): string 
 	return undefined;
 }
 
-
 const needsParent = (contents: string[]) => contents.some(content => !itemTicket(content));
 // The plan view lists an item as '<content> (<ticket or ref>)'; a name copied from it names that item.
 // A ticket item's text already starts with its ticket's ref, so the suffix would print it twice.
@@ -2713,33 +2712,28 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// One line per delegate of this lead whose finding (the comment that holds its report) was not told yet, in record order; `finding.told` goes into the
 	// lead's snapshot, so a resumed lead does not tell it again. A later report replaces the finding, which is then told again.
 	function findingNotices(ctx: HostContext): TodoNotice[] {
-		return tellOnce(ctx, r => {
-			if (!r.finding || r.finding.told) return undefined;
-			r.finding.told = true;
-			return { kind: "finding", name: nameOf(r), ref: r.finding.ref, handle: r.finding.handle, outcome: r.finding.outcome };
-		});
+		return tellOnce(ctx, r => r.finding, r => ({ kind: "finding", name: nameOf(r), ref: r.finding!.ref, handle: r.finding!.handle, outcome: r.finding!.outcome }));
 	}
 
 	// One line per delegate of this lead that ran untracked (its text named no plan item or ticket) and exited, told once; `unnamed.told` goes into the lead's snapshot.
 	// The item it resembles is named only while it is still open; otherwise the line is the generic one.
 	function untrackedNotices(ctx: HostContext): TodoNotice[] {
-		return tellOnce(ctx, r => {
-			if (!r.unnamed || r.unnamed.told || !r.exited || !isUntracked(r)) return undefined;
-			r.unnamed.told = true;
-			const match = r.unnamed.match && resemblanceOpen(state.plan.tasks, r.unnamed.match) ? r.unnamed.match : undefined;
+		return tellOnce(ctx, r => r.exited && isUntracked(r) ? r.unnamed : undefined, r => {
+			const match = r.unnamed!.match && resemblanceOpen(state.plan.tasks, r.unnamed!.match) ? r.unnamed!.match : undefined;
 			return { kind: "untracked", name: nameOf(r), ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) };
 		});
 	}
 
-	// The notices of the lead's delegate records that `notice` makes (it marks a record told and returns its line, or nothing to skip it): each told record is saved, and the lead's snapshot with them.
-	function tellOnce(ctx: HostContext, notice: (record: DelegateRecord) => TodoNotice | undefined): TodoNotice[] {
+	// The notices of the lead's delegate records whose `slot` (the part of the record that tells, if any) is not told yet: each is marked told, saved with the lead's snapshot, and `notice` makes its line.
+	function tellOnce(ctx: HostContext, slot: (record: DelegateRecord) => { told?: boolean } | undefined, notice: (record: DelegateRecord) => TodoNotice): TodoNotice[] {
 		if (!main(ctx) || sid(ctx) !== currentId) return [];
 		const out: TodoNotice[] = [];
 		for (const r of host.delegateStore.records().filter(r => r.leadSessionId === currentId)) {
-			const line = notice(r);
-			if (!line) continue;
+			const s = slot(r);
+			if (!s || s.told) continue;
+			s.told = true;
 			host.delegateStore.put(r);
-			out.push(line);
+			out.push(notice(r));
 		}
 		if (out.length) void serial(async job => { persist(job); }).catch(debug);
 		return out;
@@ -4083,7 +4077,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// Known once the inbox read resolved it; a read still running leaves the line out.
 				const inboxAddress = record ? turnReads?.entry.address : undefined;
 				if (record && assigned) sections.assignment = delegateContext(options.executable, nameOf(record), assigned.ref, assigned.teammate, assigned.binding, { inbox: inboxAddress, citesHandle: record.citesHandle });
-				else if (isUntracked(record)) sections.assignment = untrackedDelegateContext(nameOf(record), inboxAddress);
+				else if (isUntracked(record)) sections.assignment = untrackedDelegateContext(nameOf(record), { inbox: inboxAddress });
 				if (options.native) {
 					sections.todoRules = nativeTodoRules(main(ctx));
 					// Known only once this session's plan was read: a rebind still running, or a Kata that is down, leaves it out.

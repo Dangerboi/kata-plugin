@@ -380,7 +380,7 @@ export const spawnText = ({ prompt, description, name }: { prompt?: string; desc
 const REPORT_LIMIT = 4000;
 const cut = (text: string) => text.length > REPORT_LIMIT ? `${text.slice(0, REPORT_LIMIT)}\n\n(cut at ${REPORT_LIMIT} characters)` : text;
 // The handle of a comment as the lead can use it from any issue: Kata's `c:<suffix>` reads only on the comment's own issue, so it is put behind `ref`,
-// qualified or not as the delegate's ref is.
+// qualified or not as the delegate's ref is. Not `commentHandle`: that shortens the issue and keeps what follows the last colon, this keeps the ref as given and strips only a leading `c:`.
 export const findingHandle = (ref: string, handle: string) => `${ref}:${handle.replace(/^c:/, "")}`;
 // A delegate's own comment is the better record; its report only stands in for a delegate that left none. A report the
 // plugin posted for it earlier carries its teammate too, but is not its own.

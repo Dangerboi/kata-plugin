@@ -41,5 +41,5 @@ export function qualifiedRefs(text: string, projects?: ReadonlySet<string>): str
 export const handleSuffix = (handle: string) => handle.slice(handle.lastIndexOf(":") + 1);
 /** What Kata's handle suffix is made of when `kata show` did not give the handle: the last 6 characters of the comment's uid. */
 export const uidSuffix = (uid: string) => uid.toLowerCase().slice(-6);
-/** Kata's handle of a comment, `<issue>:<suffix>`: its own suffix when `kata show` carried the handle (lengthened until unique in the project), else the uid's last 6 characters (an event carries no handle). */
-export const commentHandle = (issue: string, uid: string, handle?: string) => `${shortIdOf(issue)}:${(handle && handleSuffix(handle)) || uidSuffix(uid)}`;
+/** Kata's handle of a comment, `<issue>:<suffix>`: its own suffix when `kata show` carried a handle (lengthened until unique in the project), else the uid's last 6 characters (an event carries no handle). */
+export const commentHandle = (issue: string, uid: string, handle?: string) => `${shortIdOf(issue)}:${handle ? handleSuffix(handle) : uidSuffix(uid)}`;
