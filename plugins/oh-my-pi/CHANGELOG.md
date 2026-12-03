@@ -46,10 +46,6 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A delegate's `todo` `done`, `drop` or `block` that names its own assigned issue, by ref or by title, is refused with the Kata command that closes it (and the one that flags it for a person). The refusal comes before a looser match, so a sub-task whose title only contains the issue's title never takes the call; a sub-task with exactly that name does. Thanks to @salmonumbrella ([#198](https://github.com/Dangerboi/kata-plugin/issues/198)).
 - A pending plain task a delegate handed back shows `— handed back by <name>: review its report` in the plan and in the stop reminder, until the lead starts it or another delegate takes it; a ticket item gets no mark. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
 
-#### Inbox and attention
-
-- A delegate's hand-back notice goes to the lead's session inbox (`KATA_INBOX_USER` when it is `<actor>/<name>`); without one it goes to `<actor>/<teammate>` when the lead has a `KATA_TEAMMATE`, else to the bare actor's personal inbox as before. A session reads its session inbox, not a person's. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
-
 #### Delegates
 
 - A delegate's rollback no longer waits on the hub before it releases the issue: the delegate's keys clear first, and giving the lead's claim its deadline back has its own bounded wait (5 s, longer when `KATA_HTTP_TIMEOUT` is), so a slow spoke does not hold the lead's queue or leave the issue marked as delegated. A re-time that fails is tried again at the next settle. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
@@ -65,6 +61,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A request the live inbox streams keeps its qualified ref (`demo#c4fz`) and gets its title from the next inbox read, in place of an empty title. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).
 - A process that talks to two daemons for one federated project (a spoke and its hub, or a workspace whose `[server]` URL changed) no longer starts the live inbox's stream at the other daemon's event id, which left it silent. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
 - The attention start hook, the attention end hook, the ownership read before it and `kata daemon locate` wait as long as Kata's own `KATA_HTTP_TIMEOUT` when that is longer than their 3 s and 1.5 s, up to 10 s, so a slow or remote daemon no longer cuts session attention off. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
+- A delegate's hand-back notice goes to the lead's session inbox (`KATA_INBOX_USER` when it is `<actor>/<name>`); without one it goes to `<actor>/<teammate>` when the lead has a `KATA_TEAMMATE`, else to the bare actor's personal inbox as before. A session reads its session inbox, not a person's. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
 
 #### Repository content
 
