@@ -4,7 +4,7 @@ export const quoteIfNeeded = (value: string, plain: RegExp) => plain.test(value)
 
 export const isShellTool = (tool: string) => /^(bash|shell)$/i.test(tool);
 
-// `literal`: the word starts with a quote, so the shell expands no `~` in it.
+// `literal`: the word starts with a quote or a backslash (not one that continues the line), so the shell expands no `~` in it.
 export type ShellWord = { value: string; start: number; end: number; literal?: boolean };
 // A redirection of a segment: its leading fd (`""` when none), operator (`>`, `>>`, `>|`, `<`, ...) and target word. `literal`: the target is not tilde-expanded.
 type Redirect = { fd: string; op: string; target: string; literal: boolean };
@@ -20,6 +20,8 @@ const REDIRECT_PARTS = new RegExp(`^(${FD_TEXT})?([<>][<>|&]*)([^]*)$`);
 const isRedirect = (word: string) => { const parts = REDIRECT_PARTS.exec(word); return !!parts && !parts[3]; };
 // Whether a word starts with a quote or backslash, so the shell expands no `~` in it.
 const LITERAL_START = /^\$?["'\\]/;
+// `text` is the start of a word; a backslash before a newline joins lines and is no part of it.
+const literalStart = (text: string) => LITERAL_START.test(text.replace(/\\\n/g, ""));
 const ANSI_ESCAPES: Record<string, string> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
 // The text of the `$'…'` escape at `at` (a backslash) and where it ends; an unknown or out-of-range escape keeps its backslash, as the
 // shell does (`\U110000` stays as written; the shell's bytes for it depend on the locale), and a NUL (`\0`, `\x00`, `\c@`) is returned
@@ -204,6 +206,8 @@ export function commandSegments(command: string): Segment[] {
 	let awaitingTarget: Segment | undefined, processAt = -1, pending: { fd: string; op: string } | undefined;
 	const addRedirect = (fd: string, op: string, target: string, literal: boolean) => (cur.redirects ??= []).push({ fd, op, target, literal });
 	const pendingHereStrings = new Set<ShellWord>();
+	// The fd of a here-string whose word waits for the rest of its quote, which a substitution inside may have interrupted.
+	const stringFds = new Map<ShellWord, string>();
 	const readWord = () => {
 		const arith = arithmetic.at(-1);
 		const resumed = joinable?.end === i ? joinable : undefined;
@@ -249,8 +253,9 @@ export function commandSegments(command: string): Segment[] {
 			hereString = false;
 			const word = resumed ?? { value, start, end: i };
 			if (resumed) { resumed.value = value; resumed.end = i; }
-			if (stopped) { pendingHereStrings.add(word); resume.set(word, { inQuote: true, brace }); lastWord = word; }
-			else { pendingHereStrings.delete(word); if (stdinFd(stringFd)) addBody(cur, value); }
+			const fd = stringFds.get(word) ?? stringFd;
+			if (stopped) { pendingHereStrings.add(word); stringFds.set(word, fd); resume.set(word, { inQuote: true, brace }); lastWord = word; }
+			else { pendingHereStrings.delete(word); stringFds.delete(word); if (stdinFd(fd)) addBody(cur, value); }
 			return;
 		}
 		if (resumed) { resumed.value = value; resumed.end = i; lastWord = resumed; }
@@ -269,13 +274,13 @@ export function commandSegments(command: string): Segment[] {
 				else if (command[i] !== "`") {
 					// An attached target is literal when the text after the operator starts with a quote (`>"~/m"`).
 					const attached = REDIRECT_PARTS.exec(value);
-					if (attached?.[3]) addRedirect(attached[1] ?? "", attached[2], attached[3], LITERAL_START.test(REDIRECT_PARTS.exec(command.slice(start, i))?.[3] ?? ""));
+					if (attached?.[3]) addRedirect(attached[1] ?? "", attached[2], attached[3], literalStart(REDIRECT_PARTS.exec(command.slice(start, i))?.[3] ?? ""));
 				}
 			}
-		} else if (awaitingTarget === cur) { awaitingTarget = undefined; lastWord = { value, start, end: i }; if (pending) addRedirect(pending.fd, pending.op, value, LITERAL_START.test(command.slice(start, start + 2))); }
+		} else if (awaitingTarget === cur) { awaitingTarget = undefined; lastWord = { value, start, end: i }; if (pending) addRedirect(pending.fd, pending.op, value, literalStart(command.slice(start, start + 8))); }
 		else {
 			caseWord(value); lastWord = { value, start, end: i };
-			if (LITERAL_START.test(command.slice(start, start + 2))) lastWord.literal = true;
+			if (literalStart(command.slice(start, start + 8))) lastWord.literal = true;
 			addWord(cur, lastWord);
 		}
 		if (stopped || brace) resume.set(lastWord!, { inQuote: stopped, brace });

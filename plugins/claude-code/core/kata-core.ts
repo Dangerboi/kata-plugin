@@ -3199,7 +3199,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					return role !== "message" && canonical.slice(base.length).split(separator).includes(".git") ? undefined : canonical;
 				},
 				read: file => platform.readFile(file),
-				message: file => platform.readRegularFile(home(file), LIMITS.messageFileBytes),
+				// A `~` left in the path (`~user/m`, or no home known) is not a path to read from the process's folder.
+				message: async file => { const at = home(file); return at.startsWith("~") ? "" : platform.readRegularFile(at, LIMITS.messageFileBytes); },
+				resolve: (base, dir) => path.resolve(base, home(dir)),
 			});
 			if (!found.length) return undefined;
 			return `Refused: this ${call.tool} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;

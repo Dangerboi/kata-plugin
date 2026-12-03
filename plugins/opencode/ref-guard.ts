@@ -92,12 +92,12 @@ const OTHER_FD = /^\/(?:dev\/fd|proc\/(?:self|thread-self|\d+)\/fd)\/\d+$/;
 const FILE_OPTION = /^--fil(?:e)?$/;
 
 // Messages and trailers supplied to Git, including heredocs and here-strings read from stdin, and the files `-F`/`--file` name. Other words
-// such as --author and pathspecs are not messages. `cwd`: where the bash call runs, relative to `folder`, the session's folder, where it runs when `cwd` is unknown.
+// such as --author and pathspecs are not messages. `cwd`: where the bash call names it runs, resolved against `folder`, the session's folder, with `resolve`; `folder` is where it runs when it names none.
 // A file an earlier command of the same call writes (a redirection, `tee`) is not read: shell file writes are not checked.
-function gitMessages(command: string, cwd: string | undefined, folder: string | undefined): Added[] {
+function gitMessages(command: string, cwd: string | undefined, folder: string | undefined, resolve: Resolve): Added[] {
 	const added: Added[] = [];
 	// Where each command runs: the call's folder, moved by a `cd` before it in its own shell, then by `git -C` values in order (absolute replaces, relative appends).
-	const segments = commandSegments(command), folders = segmentFolders(segments, cwd === undefined ? folder : folder === undefined ? cwd : foldDir(folder, cwd));
+	const segments = commandSegments(command), folders = segmentFolders(segments, cwd === undefined || folder === undefined ? cwd ?? folder : resolve(folder, cwd));
 	// The nearest segment before each at its own depth: a substitution's inner segments come after their word's segment, so the one just before may belong to it.
 	const { previous } = links(segments);
 	// Stdin is the heredoc or here-string of this command, or the heredoc of the command piped into it (`cat <<EOF | git commit -F -`).
@@ -177,7 +177,11 @@ function gitMessages(command: string, cwd: string | undefined, folder: string | 
 	return added;
 }
 
-function addedBy(tool: string, input: unknown, folder: string | undefined): Added[] {
+// Where `dir` lies when set against the folder `base`, by the host's path rules.
+export type Resolve = (base: string, dir: string) => string;
+const joinFolder: Resolve = (base, dir) => foldDir(base, dir) ?? dir;
+
+function addedBy(tool: string, input: unknown, folder: string | undefined, resolve: Resolve): Added[] {
 	const call = fields(input), file = asString(call.path) ?? asString(call.file_path) ?? asString(call.notebook_path);
 	const files = file ? [file] : undefined;
 	const whole = (value: unknown): Added[] => typeof value === "string" ? [{ files, text: value }] : [];
@@ -186,7 +190,7 @@ function addedBy(tool: string, input: unknown, folder: string | undefined): Adde
 		const added = asString(edit.newText) ?? asString(edit.new_string) ?? asString(edit.newString) ?? asString(edit.new_text) ?? asString(edit.new_str);
 		return added === undefined ? [] : [{ files, text: added, old: asString(edit.oldText) ?? asString(edit.old_string) ?? asString(edit.oldString) ?? asString(edit.old_text) ?? asString(edit.old_str) }];
 	};
-	if (isShellTool(tool)) return typeof call.command === "string" ? gitMessages(call.command, asString(call.cwd) || asString(call.workdir), folder) : [];
+	if (isShellTool(tool)) return typeof call.command === "string" ? gitMessages(call.command, asString(call.cwd) || asString(call.workdir), folder, resolve) : [];
 	switch (tool.toLowerCase()) {
 		case "write": return whole(call.content);
 		case "edit": case "multiedit": {
@@ -212,6 +216,8 @@ function addedBy(tool: string, input: unknown, folder: string | undefined): Adde
 export interface RefGuardCall {
 	// The session's folder: where a shell command runs when the call names no folder, and what a relative message file is read from.
 	folder?: string;
+	// A folder the call names, set against another by the host's path rules (drive letters and UNC paths included); by default `/` rules.
+	resolve?: Resolve;
 	tool: string;
 	input: unknown;
 	// The canonical path of a file or folder as the call wrote it, when it lies in the session's workspace; undefined outside it, and for a
@@ -239,7 +245,7 @@ function refsIn(body: string, projects: ReadonlySet<string>, shortIds: readonly 
 // The refs a call would add to repository content, in order of appearance; empty when it adds none. Files outside the workspace, files
 // inside a `.git` directory and internal URLs are not repository content.
 export async function offendingRefs(call: RefGuardCall): Promise<string[]> {
-	const adds = (await Promise.all(addedBy(call.tool, call.input, call.folder).map(async added => {
+	const adds = (await Promise.all(addedBy(call.tool, call.input, call.folder, call.resolve ?? joinFolder).map(async added => {
 		// A message file that cannot be read adds nothing.
 		const fromFiles = await Promise.all((added.messageFiles ?? []).map(file => call.message(file).catch(() => "")));
 		return { ...added, text: [added.text, ...fromFiles].filter(Boolean).join("\n") };
