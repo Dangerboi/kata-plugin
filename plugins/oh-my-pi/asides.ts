@@ -6,30 +6,25 @@
 
 export type Asides = {
 	/**
-	 * Sends `text` through `send`; `at` is where the session's branch ends now, so only entries after it can be this message. `done(true)` runs in
-	 * the `settle` that finds it committed, `done(false)` when `send`'s promise rejects, or in `drop`/`forget`.
+	 * Sends `text` through `send`; `at` is where the session's branch ends now, so only entries after it can be this message. `working`: the agent
+	 * was running a turn when it was sent, so it is committed by the next turn start or it is gone (the host clears its queues, pi on Esc); a message
+	 * sent while idle starts a turn of its own and gets one more turn start. `done(true)` runs in the `settle` that finds it committed, `done(false)`
+	 * in the one that gives it up, when `send`'s promise rejects, or in `drop`.
 	 */
-	deliver(send: () => void | Promise<unknown>, text: string, at: number, done: (committed: boolean) => void): void;
-	/** A turn is starting: reports, synchronously, every pending message the branch now holds; the others stay pending. */
+	deliver(send: () => void | Promise<unknown>, text: string, at: number, working: boolean, done: (committed: boolean) => void): void;
+	/** A turn is starting: reports, synchronously, every pending message the branch now holds, and gives up on those past their turn. */
 	settle(branch: unknown): void;
-	/** The model may no longer hold what was sent (a compaction, a reset): nothing pending can be told any more. */
-	forget(): void;
-	/** The session ended or changed: what is pending was never confirmed. */
+	/** What was sent may be gone from the model's context (a compaction, a reset, a branch move, a session change): nothing pending can be told any more. */
 	drop(): void;
 };
 
 const BOUNDARIES: ReadonlySet<string> = new Set(["compaction", "reset_boundary"]);
 
 export function createAsides(): Asides {
-	let pending: { text: string; at: number; done(committed: boolean): void }[] = [];
-	const end = (committed: boolean) => {
-		const turn = pending;
-		pending = [];
-		for (const p of turn) p.done(committed);
-	};
+	let pending: { text: string; at: number; grace: number; done(committed: boolean): void }[] = [];
 	return {
-		deliver(send, text, at, done) {
-			const entry = { text, at, done };
+		deliver(send, text, at, working, done) {
+			const entry = { text, at, grace: working ? 0 : 1, done };
 			pending.push(entry);
 			const dropped = () => { const kept = pending.indexOf(entry); if (kept >= 0) { pending.splice(kept, 1); done(false); } };
 			let sent: void | Promise<unknown>;
@@ -37,6 +32,7 @@ export function createAsides(): Asides {
 			if (sent && typeof (sent as Promise<unknown>).then === "function") (sent as Promise<unknown>).then(undefined, dropped);
 		},
 		settle(branch) {
+			if (!pending.length) return;
 			const entries = Array.isArray(branch) ? branch : [];
 			let boundary = -1;
 			entries.forEach((entry, i) => { if (BOUNDARIES.has(entry?.type)) boundary = i; });
@@ -44,11 +40,15 @@ export function createAsides(): Asides {
 			pending = [];
 			for (const p of waiting) {
 				if (branchHasText(entries, p.text, Math.max(p.at, boundary + 1))) p.done(true);
-				else pending.push(p);
+				else if (p.grace > 0) { p.grace--; pending.push(p); }
+				else p.done(false);
 			}
 		},
-		forget: () => end(false),
-		drop: () => end(false),
+		drop() {
+			const turn = pending;
+			pending = [];
+			for (const p of turn) p.done(false);
+		},
 	};
 }
 

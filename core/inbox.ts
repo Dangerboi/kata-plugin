@@ -573,12 +573,14 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 	}
 
 	async function boot(gen: number) {
+		// A `restream` while this waits has already opened the stream: this boot must not open a second one.
+		const id = streamId;
 		try {
 			// A lookup that fails again keeps the actor already known, so the stream still starts.
 			try { mine = await deps.actor(); } catch (error) { if (mine === undefined) throw error; deps.debug(error); }
 			if (!headed) { const head = await deps.head(); if (gen !== generation) return; cursor = Math.max(cursor, head); headed = true; }
-		} catch (error) { deps.debug(error); if (gen === generation) scheduleRestart(gen, false); return; }
-		if (gen !== generation) return;
+		} catch (error) { deps.debug(error); if (gen === generation && id === streamId) scheduleRestart(gen, false); return; }
+		if (gen !== generation || id !== streamId) return;
 		await launch(gen);
 		if (gen === generation) void readInbox();
 	}

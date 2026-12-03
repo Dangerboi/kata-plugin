@@ -122,7 +122,7 @@ export default async function piKata(pi: ExtensionAPI) {
 			// pi gives no answer for a message (and no signal when it drops one): a request counts as delivered once the message is on the session branch (see `before_agent_start`), and is dropped when the session changes.
 			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => {
 				if (nativeSupplies(cwd)) return done(false);
-				asides.deliver(() => { pi.sendMessage({ customType: "kata.inbox", content: text, display: true }, { triggerTurn: true, deliverAs: "steer" }); }, text, liveCtx?.sessionManager.getBranch().length ?? 0, done);
+				asides.deliver(() => { pi.sendMessage({ customType: "kata.inbox", content: text, display: true }, { triggerTurn: true, deliverAs: "steer" }); }, text, liveCtx?.sessionManager.getBranch().length ?? 0, liveCtx?.isIdle?.() === false, done);
 			} };
 		},
 		exec: (file, args, { ctx: _ctx, ...options }) => pi.exec(file, args, options),
@@ -312,10 +312,10 @@ export default async function piKata(pi: ExtensionAPI) {
 	});
 	// A compaction or another branch changes what the conversation holds: the plan is handed to pi as it is next time.
 	// The requests the live inbox delivered are in that conversation too: after a compaction the section carries them again.
-	pi.on("session_compact", () => { forgetTodo(); asides.forget(); core.session.forgetTold(); });
+	pi.on("session_compact", () => { forgetTodo(); asides.drop(); core.session.forgetTold(); });
 	pi.on("session_tree", async (_event, ctx) => {
 		forgetTodo();
-		asides.forget();
+		asides.drop();
 		follow(await core.session.tree(ctx), ctx);
 	});
 	// A child's shutdown is its last act; give its own issue cleanup time to finish.

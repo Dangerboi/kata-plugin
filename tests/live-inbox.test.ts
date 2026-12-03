@@ -17,6 +17,7 @@ function fakeStream() {
 		killed: 0,
 		push(line: string) { queue.push(line); wake?.(); },
 		end() { done = true; wake?.(); finish(); },
+		isEnded: () => done,
 		exited,
 		async *lines() {
 			for (;;) {
@@ -384,6 +385,24 @@ test("two restreams racing while the stream is being spawned leave one stream, a
 	expect(spawns.map(e => e.killed)).toEqual([1, 1, 0]);
 	t.follow.stop();
 	expect(spawns[2]!.killed).toBe(1);
+});
+
+test("a restream while a restart waits on the actor does not leave two streams: one runs, none after stop", async () => {
+	const gate = Promise.withResolvers<string>();
+	let calls = 0;
+	const t = follower({ actor: () => ++calls >= 2 ? gate.promise : Promise.resolve("lead") });
+	t.follow.start(); await tick();
+	expect(t.streams).toHaveLength(1);
+	// The stream drops: the restart timer fires and boot waits on the actor.
+	t.streams[0].end(); await tick();
+	t.timers[0]!(); await tick();
+	t.follow.restream(); await tick();
+	expect(t.streams).toHaveLength(2);
+	gate.resolve("lead"); await tick(); await tick();
+	expect(t.streams).toHaveLength(2);
+	expect(t.streams.filter(s => !s.isEnded())).toHaveLength(1);
+	t.follow.stop();
+	expect(t.streams.filter(s => !s.isEnded())).toHaveLength(0);
 });
 
 test("two projects' issues with one short id are two requests when a read lists every project, and a clear of one leaves the other", async () => {

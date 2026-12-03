@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { inboxChildren, settle, until } from "./kata-fixture";
+import { eventually, inboxChildren, settle, until } from "./kata-fixture";
 import { piFixture } from "./pi-fixture";
 
 const { cwd, host, issue, kata, nativeKey, globalRegistry, asChild, down } = piFixture({ adopt: true });
@@ -36,6 +36,51 @@ test("a refute of the lead's comment steers Pi with who refuted which comment", 
   const answer = (await kata(["comment", verifier, "--refute", `${target}:${suffix}`, "-m", "x".repeat(60), "--json"], undefined, { KATA_TEAMMATE: "verifier-1" })).comment;
   expect(await until(() => app.messages.length === 1)).toBe(true);
   expect(app.messages[0][0].content).toContain(`pi-builder/verifier-1 refuted your comment c:${suffix} on pitest#${target} (reply ${verifier}:${answer.uid.toLowerCase().slice(-6)} on pitest#${verifier}).\nRead it: kata show pitest#${target} --thread c:${suffix}`);
+});
+
+// pi clears every queue on Esc without a signal, and puts nothing on the branch for what it cleared.
+const sections = () => ({ systemPromptOptions: { sections: {} as Record<string, string> } });
+const carries = async (app: any, mark: string) => { const event = sections(); await app.event("before_agent_start", event); return Object.values(event.systemPromptOptions.sections).some(text => text.includes(mark)); };
+const commit = (app: any, text: string) => app.entries.push({ type: "custom_message", customType: "kata.inbox", content: text });
+
+test("an aside steered while the agent worked is told once it is on the branch at the next turn start", async () => {
+  const address = "pi-builder/live-steer", app = await open(address);
+  app.ctx.isIdle = () => false;
+  expect(await until(() => children().length === 1)).toBe(true);
+  const ref = await issue("Steered request");
+  await kata(["notify", ref, "--to", address, "--message", "steer-kept-4401", "--json"]);
+  expect(await until(() => app.messages.length === 1)).toBe(true);
+  commit(app, app.messages[0][0].content);
+  expect(await carries(app, "steer-kept-4401")).toBe(false);
+  await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+});
+
+test("an aside steered while the agent worked and cleared by Esc is back in the section at the next turn start", async () => {
+  const address = "pi-builder/live-esc", app = await open(address);
+  app.ctx.isIdle = () => false;
+  expect(await until(() => children().length === 1)).toBe(true);
+  const ref = await issue("Cleared request");
+  await kata(["notify", ref, "--to", address, "--message", "steer-cleared-4402", "--json"]);
+  expect(await until(() => app.messages.length === 1)).toBe(true);
+  // The turn start finds nothing on the branch: pi cleared the queue, so the model never got it and the section carries it.
+  let seen = false;
+  await eventually(async () => { seen ||= await carries(app, "steer-cleared-4402"); return seen; }, true);
+  await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+});
+
+test("a compaction or a /tree drops the asides still waiting, and a new session start does too", async () => {
+  for (const event of ["session_compact", "session_tree", "session_start"]) {
+    const address = `pi-builder/live-forget-${event}`, app = await open(address);
+    app.ctx.isIdle = () => true;
+    expect(await until(() => children().length >= 1)).toBe(true);
+    const ref = await issue("Forgotten request");
+    await kata(["notify", ref, "--to", address, "--message", `forget-${event}-4403`, "--json"]);
+    expect(await until(() => app.messages.length === 1)).toBe(true);
+    await app.event(event, event === "session_start" ? { reason: "new" } : {});
+    let seen = false;
+    await eventually(async () => { seen ||= await carries(app, `forget-${event}-4403`); return seen; }, true);
+    await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+  }
 });
 
 test("shutdown stops the follower", async () => {

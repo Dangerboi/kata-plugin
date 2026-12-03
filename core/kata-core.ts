@@ -3608,7 +3608,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// ------------------------------------------------------------ live inbox
 
 	// A host answers a delivery by settling the promise it returns, or (for a message it can only confirm later) by calling `done` and returning nothing.
-	// An answer that never comes is a drop when the follower stops (the session ended or changed): no delivery is left neither told nor queued.
+	// An answer that never comes is a drop when the follower stops (the session ended or changed): every delivery ends up told or queued.
 	const unanswered = new Set<() => void>();
 	function deliverLive(live: LiveInbox, text: string, report: (committed: boolean) => void) {
 		let answered = false;

@@ -160,9 +160,11 @@ test("an aside omp rejects as dropped stays in the section; one still pending is
 	const other = await issue();
 	await kata(["notify", other, "--to", "v2-builder/live-pending", "--message", "pending-aside-3402", "--json"]);
 	expect(await until(() => pending.sent.length === 1)).toBe(true);
-	// Neither committed nor rejected: not told yet, and not in the section either, or the model would read it twice.
+	// Neither committed nor rejected, sent while idle: it starts a turn of its own, so it is kept out of the section for that turn start (not told, and not
+	// in the section either, or the model would read it twice); a turn start after it that still finds it missing gives it up.
 	expect(await pending.section()).not.toContain("pending-aside-3402");
-	expect(await pending.section()).not.toContain("pending-aside-3402");
+	let later = "";
+	await eventually(async () => { later += await pending.section(); return later.includes("pending-aside-3402"); }, true);
 	await kata(["notify", other, "--to", "v2-builder/live-pending", "--clear", "--json"]);
 });
 
@@ -176,6 +178,20 @@ test("a compaction right after an aside was sent puts the request back in the se
 	await app.event("session_compact", {});
 	let carried = "";
 	await eventually(async () => { carried += await app.section(); return carried.includes("pre-pending-3431"); }, true);
+	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+});
+
+test("a /clear forgets what was said before it like a compaction: the delivered request is back in the section", async () => {
+	const address = "v2-builder/live-clear";
+	const app = await open(address);
+	expect(await until(() => followed(app))).toBe(true);
+	const ref = await issue();
+	await kata(["notify", ref, "--to", address, "--message", "pre-clear-3441", "--json"]);
+	expect(await until(() => app.sent.length === 1)).toBe(true);
+	expect(await app.section()).not.toContain("pre-clear-3441");
+	await app.event("session_clear", {});
+	let carried = "";
+	await eventually(async () => { carried += await app.section(); return carried.includes("pre-clear-3441"); }, true);
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 });
 

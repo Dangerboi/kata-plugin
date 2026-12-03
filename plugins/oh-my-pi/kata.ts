@@ -96,7 +96,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		get liveInbox() {
 			if (!resolved.liveInbox || typeof pi.sendUserMessage !== "function") return undefined;
 			// omp gives no answer for an aside and clears its queue on Esc: a request counts as delivered once the aside is on the session branch (see `before_agent_start`).
-			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => asides.deliver(() => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }), text, seen?.sessionManager?.getBranch?.()?.length ?? 0, done) };
+			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => asides.deliver(() => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }), text, seen?.sessionManager?.getBranch?.()?.length ?? 0, seen?.isIdle?.() === false, done) };
 		},
 	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: process.env.KATA_OMP_DEBUG, attentionHarness: "pi", prefetch: true,
 		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status } });
@@ -513,10 +513,12 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	on("session_start", (_event, ctx) => begin(ctx));
 	on("session_switch", (_event, ctx) => { if (main(ctx)) asides.drop(); return begin(ctx); });
 	// A branch move leaves the branch the asides were sent from.
-	on("session_branch", async (_event, ctx) => { if (main(ctx)) asides.forget(); await reload(ctx); await core.session.branch(ctx); });
-	on("session_tree", (_event, ctx) => { if (main(ctx)) asides.forget(); return core.session.tree(ctx); });
+	on("session_branch", async (_event, ctx) => { if (main(ctx)) asides.drop(); await reload(ctx); await core.session.branch(ctx); });
+	on("session_tree", (_event, ctx) => { if (main(ctx)) asides.drop(); return core.session.tree(ctx); });
 	// The model no longer holds what was said to it before the compaction: the section carries the delivered requests again.
-	on("session_compact", (_event, ctx) => { if (main(ctx)) { asides.forget(); core.session.forgetTold(); } });
+	on("session_compact", (_event, ctx) => { if (main(ctx)) { asides.drop(); core.session.forgetTold(); } });
+	// `/clear` resets the context in the same session: what was said before it is gone, as after a compaction.
+	on("session_clear", (_event, ctx) => { if (main(ctx)) { asides.drop(); core.session.forgetTold(); } });
 	// The transcript pair is left for the next session_start to overwrite: clearing after a slow cleanup could delete the pair of an instance omp already started in this process.
 	// A main session's shutdown runs the job sync beside the core's shutdown, which omp gives only a short budget.
 	on("session_shutdown", async (_event, ctx) => {
