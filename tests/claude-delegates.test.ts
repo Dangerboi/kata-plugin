@@ -351,14 +351,29 @@ test("a subagent's kata call through a variable is refused with the way to write
 		`"\${K=kata}" comment ${ref} --body x`,
 		`K=$(which kata 2>/dev/null); $K comment ${ref} --body x`,
 		`K=$(type -P kata); $K comment ${ref} --body x`,
-		`\${K:-$(which kata)} comment ${ref} --body x`
+		`\${K:-$(which kata)} comment ${ref} --body x`,
+		`K="\${KATA:-kata} --teammate ${teammate}"; $K comment ${ref} --body x`,
+		`K="$(which kata) --teammate ${teammate}"; $K comment ${ref} --body x`,
+		`\${K:-\${J:-kata}} comment ${ref} --body x`,
+		`K=$(command -v kata || echo kata); $K comment ${ref} --body x`,
+		`K=$(which kata | head -1); $K comment ${ref} --body x`,
+		`K=$(realpath $(which kata)); $K comment ${ref} --body x`,
+		`K=$(echo kata comment); $K comment ${ref} --body x`,
+		`K=$(command -v -- kata); $K comment ${ref} --body x`,
+		`K=$(/usr/bin/which kata); $K comment ${ref} --body x`,
+		`K=$(type -ap kata); $K comment ${ref} --body x`,
+		`K=$(type -Pa kata | tail -1); $K comment ${ref} --body x`,
+		`A=$(date) K=$(which kata); $K comment ${ref} --body x`
 	]) {
 		const refused = await h.agentCall("agent-var", "Bash", { command });
 		expect(refused.deny).toContain("Write each kata call out in full");
 	}
 	for (const command of [`K=value; echo $K`, `K=value; $K`, `export K=ls; $K -l`, `K="kata a"; K=ls; $K`, `K="kata a" env | head`, `echo $K; K="kata a"`,
 		`K=$(command -v ls); $K -l`, `K=(ls -l); "\${K[@]}"`, `K=(ls kata); "\${K[@]}"`, `\${K:-ls} -l`, `K=\${KATA:-ls}; $K -l`, `\${K:=ls} -l`, `K=$(which ls 2>/dev/null); $K`, `\${K:-$(which ls)} -l`, `K=(kata a); K=(ls); "\${K[@]}"`, `eval "$K comment x"`, `sudo $K comment x`,
-		`K=$(which kata2>/dev/null); $K -l`, `K=$(which kata >/dev/null && echo ls); $K -l`]) {
+		`K=$(which kata2>/dev/null); $K -l`, `K=$(which kata >/dev/null && echo ls); $K -l`,
+		`K="\${KATA:-ls} --teammate t"; $K -l`, `K="$(which git) --teammate t"; $K -l`, `\${K:-\${J:-ls}} -l`, `K=$(command -v ls || echo kata); $K -l`, `K=$(which git | head -1); $K -l`, `K=$(realpath $(which git)); $K -l`,
+		`K=$(echo "kata)"); $K x`, `J=\${K:-"kata}"}; $J x`, `K=$(echo git kata); $K status`, `K=$(which kata | sed s/a/b/); $K x`, `K=$(which kata || echo ls); $K x`,
+		`K=$(which kata)-wrapper; $K x`, `K=\${KATA:-kata}x; $K x`, `K="$(which kata)x --teammate t"; $K x`]) {
 		expect((await h.agentCall("agent-var", "Bash", { command })).deny).toBeUndefined();
 	}
 	expect((await h.agentCall("agent-var", "Bash", { command: `kata comment ${ref} --body 'x'` })).deny).toBeUndefined();
@@ -724,6 +739,8 @@ test("an idle teammate is ended with the session: its issue is handed back for r
 	await h.agentTurn("agent-idle-end", "Waiting for the lead's answer.");
 	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
 	await h.end();
+	// The end waits only so long for Kata (the engine's 1.5 s chain); what it leaves unfinished completes after it returns.
+	await eventually(async () => { const issue = (await show(ref)).issue; return !issue.metadata["claude.subagent_id"] && (await labelsOf(ref)).includes("needs-review"); }, true);
 	const after = await show(ref);
 	expect(after.issue.status).toBe("open");
 	expect(after.issue.metadata.teammate).not.toBe(teammate);
@@ -793,6 +810,7 @@ test("an idle settle that Kata refused is finished by the session end, which han
 	await h.agentTurn("agent-pending-end", "Idle while Kata is busy.");
 	failFor = "";
 	await h.end();
+	await eventually(async () => { const issue = (await show(ref)).issue; return !issue.metadata["claude.subagent_id"] && (await labelsOf(ref)).includes("needs-review") && (await commentsOf(ref)).join("\n").includes("Idle while Kata is busy."); }, true);
 	const after = await show(ref);
 	expect(after.issue.metadata.teammate).not.toBe(teammate);
 	expect(after.issue.metadata["claude.subagent_id"]).toBeUndefined();

@@ -109,6 +109,17 @@ test("a todo call leaves a card, and the band follows the plan it changed", asyn
 	expect(await cardText(h, "tu-block")).toMatch(/⏸ Test the parser[\s\S]*waiting for a fixture/);
 });
 
+test("the card counts done tasks only, as the band does: a dropped task is not done", async () => {
+	const h = host();
+	engineUi(h);
+	await h.start();
+	await h.todo({ op: "init", items: ["Kept task", "Dropped task", "Open task"] });
+	await h.todo({ op: "done", task: "Kept task", message: MESSAGE, evidence: EVIDENCE });
+	await h.todo({ op: "drop", task: "Dropped task", message: "Not needed any more" }, undefined, "tu-drop");
+	expect(await cardText(h, "tu-drop")).toMatch(/^Todo 1 \/ 3 /);
+	expect(shown(await band(h))).toMatch(/Kata plan 1\/3/);
+});
+
 test("a failed todo call keeps the engine's row: no card is drawn for it", async () => {
 	const h = host();
 	engineUi(h);

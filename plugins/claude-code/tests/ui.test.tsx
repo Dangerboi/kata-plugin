@@ -82,7 +82,7 @@ for (const surface of SURFACES) {
 			props: { tool_use_id: "tu1", tool: "todo", output: "the plan", isErrored: false }
 		} as any);
 		for (const text of [
-			/Todo 2\/4/,
+			/Todo 1\/4/,
 			/proj#top1/,
 			/Wire the CLI/,
 			/proj#bb22/,

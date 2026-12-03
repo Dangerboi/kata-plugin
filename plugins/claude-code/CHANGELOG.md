@@ -12,6 +12,16 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Changed
 
+#### Contract
+
+- The `todo` description is shorter: it says `init and done start the next pending plain task.`, and no longer says "never alone", "(one item each)" or that a task is named by its "exact" text; the rule that names the plan's Kata issue is unchanged.
+
+#### Plans
+
+- Auto-start runs on `init` and `done` only, and never starts a ticket item: only an explicit `start` claims a ticket. Thanks to @salmonumbrella ([#197](https://github.com/Dangerboi/kata-plugin/issues/197)).
+  - `append`, `unblock`, `block`, `drop` and `rm` start nothing; the `todo` description says `init and done start the next pending plain task.`
+  - A block that parks a task on its PR no longer names a started task.
+
 #### Repository content
 
 - The refusal for a call that puts a Kata ref into the repository reads `Refused: this <tool> call puts <ref> into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.` and no longer mentions `KATA_REF_GUARD`; the setting is unchanged and still shown by `/kata status`. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
@@ -22,10 +32,27 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Fixed
 
+#### Plans
+
+- A task named `<ref>: <text>`, the way a ticket item is written, is found by its ref and text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+  - A name copied from an earlier result with its ref after it (`<text> (<ref>)`) is found too.
+- The refusal for an unknown task lists each task as the plan shows it, `"<text>" (<ref>)`, so the ref is there to copy. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+- A ticket item's ref is printed once in the plan, not again after its text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+- A `todo` `init` with `replace: true` that would remove tasks a subagent holds is refused whole with `init refused: <n> tasks are delegated (<refs>). Wait for them, or append instead.` Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- A task that is completed or abandoned no longer reads `delegated` in the plan. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- The line for a drop or removal (`Kata: closed as wontfix. …`) comes before every other line of the result, including the line that says the plan has no open task left. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- `takeover` of a task of a crashed session's automatic parent takes the parent too: it closes with its last task like the session's own, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- The plan section sent with the next prompt is read from Kata first when a task is open and delegated, so a task a subagent closed shows as done, not `delegated`. Thanks to @salmonumbrella ([#186](https://github.com/Dangerboi/kata-plugin/issues/186)).
+  - A read that fails or runs out sends no plan section, rather than one from memory that may still show the task as delegated.
+
 #### Delegates
 
 - A subagent's Kata MCP `kata_create` or `kata_comment` call no longer gets a teammate on another MCP server's tool that only looks like it: once that server's `kata_create` or `kata_comment` returns a result that is not Kata's, the plugin leaves its calls alone for the session.
   - A server that has not answered yet, and any server that answers in Kata's shape, keeps the teammate. A failed call changes nothing, unless its error says `teammate` is an unexpected property; another Kata tool such as `kata_show` changes nothing.
+- A subagent that runs Kata through a variable set in more spellings is refused with the message to write the call out in full, not Claude Code's bare denial. The plugin reads the variable's value for the program it starts with, inside substitutions and defaults too; a variable set to another program (`K=$(which git)`) stays untouched.
+  - A default inside the value: `K="${KATA:-kata} --teammate t"`, and a nested one, `${K:-${J:-kata}}`.
+  - A substitution inside the value: `K="$(which kata) --teammate t"`, `K=$(realpath $(which kata))`.
+  - A lookup with a fallback or a filter: `K=$(command -v kata || echo kata)`, `K=$(which kata | head -1)`.
 - A subagent's rollback no longer waits on the hub before it releases the issue: the subagent's keys clear first, and giving the lead's claim its deadline back has its own bounded wait (5 s, longer when `KATA_HTTP_TIMEOUT` is), so a slow spoke does not hold the lead's queue or leave the issue marked as delegated. A re-time that fails is tried again at the next settle. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
 
 #### Inbox and attention
@@ -45,6 +72,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A relative file is read from the folder the Git command runs in; only a regular file of up to 1 MiB is read, so a device, a pipe, and a missing, unreadable or larger-than-1 MiB file are let through.
   - Text a shell command writes to a file is not checked: a message file the same call writes first with `>`, `>>` or `tee` is not read.
 - A heredoc or here-string for another descriptor (`git commit -F - 3<<EOF`) and one given to `git merge -F -` (which names a file called `-`) are no longer refused, since Git does not read them as the message. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
+
+#### Display
+
+- The `todo` card counts done tasks only, like the band, the result and Kata: a dropped task no longer counts as done. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
 
 #### Status
 

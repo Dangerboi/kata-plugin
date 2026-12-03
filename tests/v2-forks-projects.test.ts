@@ -55,6 +55,14 @@ for (const form of ["id", "file"] as const) test(`a fork (parentSession as ${for
   expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual(["Fork gamma", "Shared alpha", "Shared beta"]);
 });
 
+test("a fork that names its current automatic parent with /todo ref makes it explicit, and the parent is not taken as another session's", async () => {
+  const source = host(); await source.event("session_start"); const parent = await source.init(["Shared alpha"]);
+  const next = await forkWithList(source, "id");
+  await next.event("input", { text: `/todo ref ${parent}`, source: "interactive" });
+  expect(next.entries.filter(e => e.customType === "io.kata.omp.parent").at(-1).data.auto).toBe(false);
+  expect((await show(parent)).issue.metadata["omp.session_id"]).toBe(source.sid);
+});
+
 test("a fork does not replay the source's pending close retries", async () => {
   const { app: source, lift } = throttledClose();
   await source.event("session_start");
