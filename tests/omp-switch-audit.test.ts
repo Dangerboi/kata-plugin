@@ -13,7 +13,7 @@ afterEach(async () => { for (const app of apps.splice(0)) await app.event("sessi
 async function start(): Promise<Host> {
   // Every close the plugin spawns itself, with the transcript session its environment names.
   const closes: (string | undefined)[] = [];
-  const app = host({ transcript: true, execKata: (file, args, options) => { if (args[0] === "close") closes.push(options.env?.KATA_TRANSCRIPT_SESSION_ID); return execKata(file, args, options); } });
+  const app = host({ transcript: true, execKata: (...call: Parameters<typeof execKata>) => { const [, args, options] = call; if (args[0] === "close") closes.push(options.env?.KATA_TRANSCRIPT_SESSION_ID); return execKata(...call); } });
   apps.push(app); closed.set(app, closes);
   await app.event("session_start"); await app.contractReady;
   return app;
@@ -59,7 +59,7 @@ test("the audit also runs when a list reaches the new session before its session
 
 test("a resume into a session with its own plan closes the leaving session's parent and leaves the target's alone", async () => {
   const app = await start();
-  const first = app.sid;
+  const first = app.sid!;
   const own = await app.init(["Own task", "Second"]);
   await app.switchSession("omp-switch-audit-other");
   await settled(app);
