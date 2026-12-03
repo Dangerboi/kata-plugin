@@ -23,7 +23,7 @@ import { createLabels } from "./agentsview";
 import { LIMITS } from "./limits";
 import { expandHome, projectOfToml, readKataToml } from "./kata-toml";
 import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
-import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
+import { forkSourceOf, sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHook, type AgentHook } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
 
@@ -1059,13 +1059,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (id && !local) return automaticParentOf(job, id, ctx.cwd);
 	}
 
-	// omp records the fork source in the session header: its id, or its session file `<timestamp>_<id>.jsonl`.
-	function forkSource(ctx: HostContext): string | undefined {
-		const parentSession = ctx.sessionManager?.getHeader?.()?.parentSession;
-		if (typeof parentSession !== "string" || !parentSession) return undefined;
-		const name = path.basename(parentSession);
-		return name.endsWith(".jsonl") ? name.slice(name.indexOf("_") + 1, -".jsonl".length) || undefined : parentSession;
-	}
+	const forkSource = (ctx: HostContext): string | undefined => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
 
 	type BindOptions = { replay?: boolean; initRef?: string };
 	async function bind(job: Job, ctx: HostContext, { replay = true, initRef }: BindOptions = {}) {
@@ -2001,6 +1995,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// Tasks a pi source left for the fork that replaces it, by source session id: the fork runs in a new plugin instance.
 	const forkSources = ((globalThis as Record<symbol, unknown>)[Symbol.for(`kata.${namespace}.forkSources`)] ??= new Map<string, Leaving>()) as Map<string, Leaving>;
 
+	// The end-of-session audit of the lead whose plan is bound (a shutdown of kind `end` or `delegate`, or `session.leave`): the plan is read, `prepare` runs
+	// (teammates end, a parent probe), then every automatic parent is swept as the session's end. Returns the tasks the lead leaves.
+	async function endLead(job: Job, prepare?: () => Promise<void> | void): Promise<Leaving | undefined> {
+		await load(job, state.plan.workspace).catch(debug);
+		await prepare?.();
+		await sweep(job, true, true);
+		return leaving();
+	}
 	// A main session starts: the session it replaces ends (its attention, its tasks) or hands its tasks to this fork, then this one binds and its attention
 	// starts. `session.start` runs it, and so does every other entry of a native host that finds a new main session first (a mirrored list, a guarded call,
 	// `/todo ref`, a prompt: omp may deliver any of them before `session_start`), so the switch is handled once, whichever comes first.
@@ -3778,17 +3780,21 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		await bounded((async () => {
 			await serial(async job => {
 				const endAttention = attention.release();
-				await load(job, state.plan.workspace).catch(debug);
 				const ends = main(ctx) && (reason.kind === "end" || reason.kind === "delegate");
-				if (main(ctx) && reason.kind === "end") delegates.endTeammates(job);
-				// A pi child that started before this lead had a plan made the session's automatic parent itself (see `join` in pi-child.ts),
-				// and may have left reports on it: an ending lead with no plan binds that parent, so its close is audited.
-				if (ends && !state.plan.parent && !state.plan.local) {
-					const found = await probedSession(job, ctx).catch(error => { debug(error); return undefined; });
-					if (found && found !== "down") { setParent(found); await load(job, found.workspace).catch(debug); }
+				let ending: Leaving | undefined;
+				if (ends) ending = await endLead(job, async () => {
+					if (reason.kind === "end") delegates.endTeammates(job);
+					// A pi child that started before this lead had a plan made the session's automatic parent itself (see `join` in pi-child.ts),
+					// and may have left reports on it: an ending lead with no plan binds that parent, so its close is audited.
+					if (!state.plan.parent && !state.plan.local) {
+						const found = await probedSession(job, ctx).catch(error => { debug(error); return undefined; });
+						if (found && found !== "down") { setParent(found); await load(job, found.workspace).catch(debug); }
+					}
+				});
+				else {
+					await load(job, state.plan.workspace).catch(debug);
+					await sweep(job, options.closeParent !== "shutdown", false);
 				}
-				await sweep(job, options.closeParent !== "shutdown" || ends, ends);
-				const ending = ends ? leaving() : undefined;
 				await endAttention(job);
 				await moveMarks(job, ending, undefined);
 			});
@@ -3883,6 +3889,21 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// OMP snapshots the bash environment after this handler returns.
 				await bounded(switching, explicit && attention.enabled && id ? LIMITS.attentionStartMs : begin.wait);
 				return lead();
+			},
+			// The lead's session is about to be left for another one, and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`):
+			// its automatic parents get the audit of a session's end, while the context, settings and records the Kata calls read are still its own. A host that
+			// can cancel the switch has the session go on with a parent the audit closed. Not for a delegate, a local plan or a session the core does not hold.
+			// Resolves when the audit has ended; the host decides how long to wait for it. `abandon` aborted before the audit's turn in the queue comes skips it
+			// (a call of the session is still running), and `started` is called when that turn comes.
+			async leave(ctx: HostContext, { abandon, started }: { abandon?: AbortSignal; started?: () => void } = {}): Promise<void> {
+				if (!main(ctx)) return;
+				see(ctx);
+				await serial(async job => {
+					if (abandon?.aborted) return;
+					started?.();
+					if (!state.bound || state.plan.local || !currentId || sid(ctx) !== currentId) return;
+					await endLead(job).catch(debug);
+				});
 			},
 			// A branch switch reloads the host's settings first, so the live inbox follows the address they now give; a tree move stays in one session and only rebinds.
 			async branch(ctx: HostContext) { const lead = await rebind(ctx); if (main(ctx)) reconcileFollower(ctx); return lead; },
