@@ -851,8 +851,8 @@ test("a claim piped before the first init is not the parent: the init result nam
   expect(init.isError, init.content[0].text).toBeUndefined();
   const [line] = notices(textOf(init));
   expect(line).toContain(`Kata: ${claimed} is not the plan parent`);
-  expect(line).toContain("only when it runs alone or with only `&&` commands after it");
   const used = /which stays (\S+?):/.exec(line)![1];
+  expect(line).toBe(`Kata: ${claimed} is not the plan parent, which stays ${used}: the plugin reads \`kata claim\` only when it runs alone or with only \`&&\` commands after it. To work ${claimed} here, add an item \`${claimed}: <action>\`.`);
   expect(used).not.toBe(claimed);
   expect(await titles(used)).toEqual(["Write parser"]);
   expect(await titles(claimed)).toEqual([]);

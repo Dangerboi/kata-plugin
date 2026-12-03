@@ -4,10 +4,11 @@ import { escapeMarkup } from "./inbox";
 // What the model is told of Kata's evidence: the `<kind>:<value>` forms of the types it supplies, and the close flags that take them,
 // the test form first, the rest as alternatives, the limited ones last.
 const EVIDENCE_FORMS = EVIDENCE.filter(e => e.hint).map(e => `${e.kind}:${e.hint}${e.note ? ` (${e.note})` : ""}`).join(", ");
+const TEST_FLAG = "--test '<command>'";
 const CLOSE_EVIDENCE_FLAGS = (() => {
 	const others = EVIDENCE.filter(e => e.flag && e.kind !== "test");
 	const flags = [...others.filter(e => !e.note), ...others.filter(e => e.note)].map(e => e.note ? `${e.flag} for ${e.note}` : e.flag!);
-	return `--test '<command>' (or ${flags.slice(0, -1).join(", ")}, or ${flags.at(-1)})`;
+	return `${TEST_FLAG} (or ${flags.slice(0, -1).join(", ")}, or ${flags.at(-1)})`;
 })();
 
 // The words every host's model reads about the todo tool and the Kata rules behind it: the tool wording, the shared rule
@@ -84,7 +85,7 @@ export const RULES = {
 	openPrBlock: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, with \`evidence: ["pr:<url>"]\`; the plugin records it, and closes the task when gh reports the PR merged at the start of a resumed session (a new session on an automatic parent does not look at an earlier session's tasks).`,
 	// `how` follows the clause: a host whose tool has no `takeover` parameter gives "" and names the user's command in `repeat`.
 	takeover: (repeat: string, how = " with `takeover: true`") => `If that session crashed or was killed (or the user says so), ${repeat}${how}; never take over work another session may still be doing.`,
-	// When a ticket item's ticket is closed: the prompt rule, the todo result's line and the ticket comment all say it this way.
+	// When a ticket item's ticket is closed: the prompt rule, the lead's own ticket-done line and the native-done note all say it this way (a subagent's ticket-done line says it in fewer words).
 	ticketClose: "once its work is reviewed and merged into the base branch",
 };
 
@@ -111,7 +112,9 @@ Init before work with 3+ steps or several requests (one item each), and ${RULES.
 - ${RULES.delegate({ list: "plan", where: "the delegate's task text", title: "title", agent: "delegate" })}
 ${RULES.refusal}`;
 
-export const closeCommand = (ref: string) => `kata close ${ref} --done --message '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${CLOSE_EVIDENCE_FLAGS}`;
+// The start of every close command the model is told to run.
+const closeStart = (ref: string) => `kata close ${ref} --done --message`;
+export const closeCommand = (ref: string) => `${closeStart(ref)} '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${CLOSE_EVIDENCE_FLAGS}`;
 // The line a drop or rm result adds when it closed a plan task as wontfix: the other reasons Kata has for it.
 export const WONTFIX_OPTION = "Kata: closed as wontfix. To close a task as superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` (a ref, or a plan item's text).";
 // The same pointer for a drop or rm whose wontfix close Kata deferred: nothing is closed yet.
@@ -192,7 +195,7 @@ export function todoNoticeLine(n: TodoNotice): string {
 		case "closed": return `Kata: closed ${named} as wontfix (reopen with ${reopen}).`;
 		case "ticket-open": return `Kata: ticket ${named} stays open; dropping its item only left a comment on it.`;
 		case "ticket-done": return n.by
-			? `Kata: subagent ${n.by} marked ticket ${named} done; it stays open. Once its work is reviewed and merged, close it: kata close ${n.ref} --done --message '<what changed, how verified>' --test '<command>'`
+			? `Kata: subagent ${n.by} marked ticket ${named} done; it stays open. Once its work is reviewed and merged, close it: ${closeStart(n.ref)} '<what changed, how verified>' ${TEST_FLAG}`
 			: `Kata: ticket ${named} stays open; close it with ${closeCommand(n.ref)} ${RULES.ticketClose}.`;
 		case "ticket-leave": return `Kata: ticket ${named} stays open: your done does not close it. Leave closing it to the lead, and say so in your report.`;
 		case "closing": return n.ticket
@@ -217,7 +220,7 @@ export const nativeTodoRules = (lead: boolean) => [
 	`- ${RULES.openPr("leave the task and its issue open")}`,
 	"- todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
 	`- ${RULES.contract("a task", "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`", false)}`,
-	`- Plan parent: ${RULES.parent("before the first init, run `kata claim <ref>` (alone or last in its command) or ask the user to run `/todo ref <ref>` for")}`,
+	`- Plan parent: ${RULES.parent(`before the first init, run \`kata claim <ref>\` (${CLAIM_SHAPE}) or ask the user to run \`/todo ref <ref>\` for`)}`,
 	`- ${RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" })}`,
 	"- There is no blocked status. Record a wait by running `kata comment <ref> --body-stdin <<'EOF'` with what you wait for on the next line and a line holding only `EOF` after it, and leave the task as it is.",
 	RULES.refusal,

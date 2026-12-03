@@ -24,6 +24,13 @@ test("pi child receives its own inbox on a tool result", async () => {
   }, true);
   expect(delivered.content[0].text).toBe("original");
   expect(delivered.content[1].text).toContain("<kata_inbox>");
+  await pi.kata(["notify", ref, "--to", `pi-builder/${record.teammate}`, "--clear", "--json"]);
+  let cleared: any;
+  await eventually(async () => {
+    cleared = await child.event("tool_result", { toolName: "read", content: [{ type: "text", text: "original" }], isError: false });
+    return JSON.stringify(cleared ?? {}).includes("Kata inbox: empty now");
+  }, true);
+  expect(cleared.content[0].text).toBe("original");
 });
 
 test("a native pi main gets nothing on tool results: Kata's adapter owns its inbox", async () => {

@@ -846,7 +846,7 @@ test("a delegate's done on a ticket it was not assigned tells the delegate to le
   const again = await worker.call({ op: "view" });
   expect(resultText(again)).not.toContain("Leave closing it to the lead");
   const lead = await app.call({ op: "start", task: `v2test#${a}: write the widget parser` });
-  expect(resultText(lead)).toContain(`Kata: subagent Parser marked ticket v2test#${b} ("${other}") done; it stays open. Once its work is reviewed and merged, close it: kata close v2test#${b}`);
+  expect(resultText(lead)).toContain(`Kata: subagent Parser marked ticket v2test#${b} ("${other}") done; it stays open. Once its work is reviewed and merged, close it: kata close v2test#${b} --done --message '<what changed, how verified>' --test '<command>'`);
   expect((await show(b)).issue.status).toBe("open");
 });
 
