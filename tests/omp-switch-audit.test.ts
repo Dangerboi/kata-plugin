@@ -124,9 +124,10 @@ test("a switch with a task close held back by Kata's limit releases the other ta
   expect(held.metadata["todo.session"]).toBe(app.sid);
   await app.switchSession("omp-switch-audit-throttle");
   await settled(app);
+  // The switch's bind waits only so long; the release of the session's marks completes in the queue after it.
+  await eventually(async () => (await show(parent)).children.find((c: any) => c.uid === held.uid).metadata["todo.session"], undefined);
   const after = (await show(parent)).children;
   expect(after.find((c: any) => c.uid === dropped.uid).status).toBe("open");
-  expect(after.find((c: any) => c.uid === held.uid).metadata["todo.session"]).toBeUndefined();
   lift();
 });
 
