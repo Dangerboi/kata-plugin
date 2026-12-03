@@ -71,8 +71,11 @@ export const onToolCall: Hook<"tool.call"> = async ($, e, next) => {
 	const done = await next(e);
 	const rt = runtime();
 	const latest = rt?.latest;
-	// Any caller's result teaches which server is Kata's.
-	if (rt?.bound && done?.isError !== true && done?.deny === undefined) mcpLearn(rt.bound.kataServers, String(e.tool), { result: done?.result });
+	// Any caller's result, a subagent's too, shows what its server answers with. Content blocks in an array are read as the model sees them.
+	if (rt?.bound && done?.isError !== true && done?.deny === undefined) {
+		const result = done?.result;
+		mcpLearn(rt.bound.kataServers, String(e.tool), { result, content: typeof result === "string" || Array.isArray(result) ? result : (result as { stdout?: string } | undefined)?.stdout });
+	}
 	// A subagent's calls are its own: they never adopt an issue as the lead's plan parent or count as the lead's progress.
 	if (!rt?.bound || !latest || e.agentId !== undefined) return done;
 	try {

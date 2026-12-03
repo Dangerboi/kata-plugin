@@ -1,3 +1,4 @@
+import { mcpServers } from "../core/mcp";
 import type { EngineInterface } from "claude-code";
 import { debugTo } from "../core/platform";
 import { LIMITS } from "../core/limits";
@@ -134,7 +135,7 @@ async function attach($: EngineInterface, hint: { fork?: string }): Promise<Ente
 		writer: sessionWriter($, id, () => $.clock.now(), rt.debug, own, source?.entries),
 		records: new Map(),
 		autoMode: new Set(),
-		kataServers: new Set()
+		kataServers: mcpServers()
 	};
 	const ctx = (rt.latest = contextOf($, rt, session));
 	// The saved plan, pending closes and unfinished delegates of a resumed session are picked up by the core's bind.

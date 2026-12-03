@@ -1,16 +1,20 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { assignmentOf, EVIDENCE as evidence, eventually, MESSAGE as message, until } from "./kata-fixture";
 import { userMessage, type FakeSession, type OpenCodeInstance } from "./opencode-host";
+import { kataMcp } from "./mcp-fixture";
 import { openCodeKata, qref, statusOf, todos, write } from "./opencode-fixture";
 import opencode from "../plugins/opencode/kata";
 import { SUBAGENT_PREFIX } from "../plugins/opencode/subagents";
 
+const fixture = openCodeKata("opencode-delegates");
+const mcp = kataMcp(fixture);
+afterAll(() => mcp.stop());
 const {
 	show, startLead, restart, parentOf, ticketRef, itemsOf, labelsOf, commentsOf, closeAs, savedOf, forgotten,
 	kata, kataCalls, holdCalls, releaseCalls, kataDown,
-} = openCodeKata("opencode-delegates");
+} = fixture;
 
 async function item(id: string, title: string): Promise<any> {
 	const found = (await itemsOf(id)).find(child => child.title === title);
@@ -913,7 +917,8 @@ test("AgentsView labels: OpenCode runs the label with the Kata settings in its e
 test("a delegate's Kata MCP create and comment run under its teammate, direct or nested in Code Mode; claim, close and the lead's calls run as written, and an untracked child gets its derived teammate", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "in_progress"], ["Document the parser output", "pending"]));
-	const ran = async (sessionID: string, tool: string, input: object) => { let seen: any; await host.callTool(sessionID, tool, input, { execute: given => { seen = given; return "ok"; } }); return seen; };
+	// The call fails once it has been seen, so its answer teaches the plugin nothing about the server.
+	const ran = async (sessionID: string, tool: string, input: object) => { let seen: any; await host.callTool(sessionID, tool, input, { execute: given => { seen = given; throw new Error("not run"); } }); return seen; };
 	const create = { title: "Found a bug", idempotency_key: "k1" };
 	expect(await ran(id, "kata_kata_create", create)).toEqual(create);
 	await spawn(host, id, { prompt: "Please implement parser module.", description: "Parser work" }, async (child, system) => {
@@ -931,37 +936,46 @@ test("a delegate's Kata MCP create and comment run under its teammate, direct or
 	expect((await ran(untracked.id, "kata_kata_create", create)).teammate).toMatch(/^[a-z0-9._-]+$/);
 });
 
-const kataResult = { output: { changed: true, issue: { ref: "ab12", qualified_ref: "demo#ab12" }, project: { name: "demo" } }, content: "ok" };
+const answered = (structured: unknown) => ({ output: structured, content: JSON.stringify(structured) });
 
-test("once a result of Kata's shape has come back, a delegate's look-alike create on another MCP server gets no teammate while Kata's own does", async () => {
+test("a look-alike MCP server's create gets a delegate's teammate until its first successful answer of another shape; Kata's servers and failed answers do not change it", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "in_progress"]));
-	const ran = async (sessionID: string, tool: string, input: object) => { let seen: any; await host.callTool(sessionID, tool, input, { execute: given => { seen = given; return "ok"; } }); return seen; };
+	const ran = async (sessionID: string, tool: string, input: object) => { let seen: any; await host.callTool(sessionID, tool, input, { execute: given => { seen = given; throw new Error("not run"); } }); return seen; };
 	const create = { title: "Found a bug", idempotency_key: "k1" };
+	const shown = (await mcp.call("show", { ref: await fixture.issue("Shown through MCP") })).structuredContent;
 	await spawn(host, id, { prompt: "Please implement parser module.", description: "Parser work" }, async (child, system) => {
 		const { teammate } = assignmentOf(system);
 		expect((await ran(child.id, "lookalike_kata_create", create)).teammate).toBe(teammate);
-		await host.callTool(id, "kata_kata_create", create, { execute: () => kataResult });
+		await host.callTool(id, "lookalike_kata_show", { ref: "ab12" }, { execute: () => { throw new Error("boom"); } });
+		expect((await ran(child.id, "lookalike_kata_create", create)).teammate).toBe(teammate);
+		await host.callTool(id, "lookalike_kata_show", { ref: "ab12" }, { execute: () => answered({ ok: true }) });
 		expect(await ran(child.id, "lookalike_kata_create", create)).toEqual(create);
+		await host.callTool(id, "kata_kata_show", { ref: "ab12" }, { execute: () => answered(shown) });
+		await host.callTool(id, "second_kata_show", { ref: "ab12" }, { execute: () => JSON.stringify(shown) });
 		expect((await ran(child.id, "kata_kata_create", create)).teammate).toBe(teammate);
+		expect((await ran(child.id, "second_kata_create", create)).teammate).toBe(teammate);
+		expect(await ran(child.id, "lookalike_kata_create", create)).toEqual(create);
 		await closeAs(system);
 		return "done";
 	});
 });
 
-test("once a result of Kata's shape has come back, the lead's look-alike create gets no teammate setting while Kata's own does", async () => {
+test("the lead's look-alike create gets no teammate setting after its first successful answer of another shape; Kata's servers keep it", async () => {
 	const { host, id } = await startLead({ teammate: "lead-mate" });
-	const ran = async (tool: string, input: object) => { let seen: any; await host.callTool(id, tool, input, { execute: given => { seen = given; return "ok"; } }); return seen; };
+	const ran = async (tool: string, input: object) => { let seen: any; await host.callTool(id, tool, input, { execute: given => { seen = given; throw new Error("not run"); } }); return seen; };
 	const create = { title: "Found a bug", idempotency_key: "k1" };
+	const shown = (await mcp.call("show", { ref: await fixture.issue("Shown to the lead") })).structuredContent;
 	expect(await ran("lookalike_kata_create", create)).toEqual({ ...create, teammate: "lead-mate" });
-	await host.callTool(id, "kata_kata_create", create, { execute: () => kataResult });
+	await host.callTool(id, "lookalike_kata_show", { ref: "ab12" }, { execute: () => answered({ ok: true }) });
 	expect(await ran("lookalike_kata_create", create)).toEqual(create);
-	expect(await ran("kata_kata_create", create)).toEqual({ ...create, teammate: "lead-mate" });
+	await host.callTool(id, "second_kata_show", { ref: "ab12" }, { execute: () => JSON.stringify(shown) });
+	expect(await ran("second_kata_create", create)).toEqual({ ...create, teammate: "lead-mate" });
 });
 
 test("the lead's Kata MCP create and comment carry the teammate setting when the call names none; other tools and a named teammate run as written", async () => {
 	const { host, id } = await startLead({ teammate: "lead-mate" });
-	const ran = async (tool: string, input: object) => { let seen: any; await host.callTool(id, tool, input, { execute: given => { seen = given; return "ok"; } }); return seen; };
+	const ran = async (tool: string, input: object) => { let seen: any; await host.callTool(id, tool, input, { execute: given => { seen = given; throw new Error("not run"); } }); return seen; };
 	const create = { title: "Found a bug", idempotency_key: "k1" };
 	const comment = { ref: "ab12", body: "reply", idempotency_key: "k2", reply_to: "c:1" };
 	expect(await ran("kata_kata_create", create)).toEqual({ ...create, teammate: "lead-mate" });

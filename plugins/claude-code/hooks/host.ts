@@ -2,6 +2,7 @@ import type { EngineInterface } from "claude-code";
 import { closeEnv, type ExecResult, type Platform, type Timers } from "../core/platform";
 import type { DelegateRecord } from "../core/delegates";
 import { sessionIdOf, type HostContext } from "../core/host-types";
+import type { McpServers } from "../core/mcp";
 import { posixPath } from "../core/posix-path";
 import type { sessionWriter } from "./saved";
 import { NAMESPACE } from "./settings";
@@ -13,8 +14,8 @@ export interface Session {
 	records: Map<string, DelegateRecord>;
 	// Delegates whose spawn arrived under auto mode, which refuses a hook's rewrite of a tool call (see `runRewritten`).
 	autoMode: Set<string>;
-	// The Kata MCP server prefixes a result of Kata's shape has come from (see `mcpLearn`); in memory, as the hook process holds the session.
-	kataServers: Set<string>;
+	// What the session's tool results show of the MCP servers whose tools end in `kata_<verb>` (see `mcpLearn`); in memory, for this session.
+	kataServers: McpServers;
 }
 
 // The context the core gets with each event: the core's HostContext plus the event's own `$.process.run`, so a call made

@@ -16,28 +16,37 @@ export function mcpVerb(tool: string): McpVerb | undefined {
 // The part of a tool name before its `kata_<verb>` ending: the server's prefix (`mcp__kata__`, `kata_`, `mcp__`), or undefined when the name has no verb.
 export function mcpPrefix(tool: string): string | undefined {
 	const match = VERB_NAME.exec(tool);
-	return match && mcpVerb(tool) ? tool.slice(0, match.index + (match[0].startsWith("kata_") ? 0 : 1)) : undefined;
+	return match && mcpVerb(tool) ? tool.slice(0, tool.length - match[1].length - "kata_".length) : undefined;
 }
 
-// The Kata server prefixes a session has seen a Kata-shaped result from. Until one has been seen a name's ending and a call's input stand in for it,
-// so a miss never takes the teammate off Kata's own create; after, only a tool under a learned prefix is Kata's.
-export type McpServers = Set<string>;
+// What a host has seen of the servers whose tools end in `kata_<verb>`, by prefix: `kata` the ones that returned a result of Kata's shape, `foreign` the
+// ones that returned another shape. A prefix is in at most one: a Kata-shaped result makes it Kata's for good, so a second Kata server is never foreign.
+export type McpServers = { kata: Set<string>; foreign: Set<string> };
+export const mcpServers = (): McpServers => ({ kata: new Set(), foreign: new Set() });
 
-// Learns the prefix of `tool` when its (successful) result has the shape Kata gives its verb.
+// Learns from the result of `tool`, which the caller has checked did not fail: its prefix is Kata's when the result has the shape Kata gives the verb,
+// foreign when it has another; a result that carries nothing teaches nothing. A prefix already known to be Kata's is not parsed again.
 export function mcpLearn(servers: McpServers, tool: string, source: McpSource): void {
 	const verb = mcpVerb(tool), prefix = mcpPrefix(tool);
-	if (verb && prefix !== undefined && mcpOutcome(verb, source)) servers.add(prefix);
+	if (!verb || prefix === undefined || servers.kata.has(prefix)) return;
+	if (source.structuredContent === undefined && source.result === undefined && source.details === undefined && !textOfContent(source.content).trim()) return;
+	if (mcpOutcome(verb, source)) { servers.kata.add(prefix); servers.foreign.delete(prefix); }
+	else servers.foreign.add(prefix);
 }
+
+// What a host knows that tells Kata's tool from a look-alike: the tool's input schema (`undefined`: the host gives none), and the servers it has seen
+// results from. A tool whose schema does not require the call's fields and declare `teammate`, as Kata's create and comment do, is another server's
+// look-alike; so is a tool under a prefix that has answered with another shape.
+export type McpEvidence = { schema?: unknown; servers?: McpServers };
 
 // Whether a call is a `kata_create` or `kata_comment` a delegate's teammate goes on. The call has no result yet, so the name's ending and the
 // input's fit stand in for the result shape: create takes `title` and `idempotency_key`, comment `ref`, `body` and `idempotency_key`. Kata's claim
-// and close take no teammate. A host that lists a tool's input schema passes it too (`undefined`: the host gives none): a tool whose schema does
-// not require those fields and declare `teammate`, as Kata's create and comment do, is another server's look-alike. A host without schemas passes the
-// prefixes it has learned (`servers`): once there is one, a tool under another prefix is a look-alike.
-export function mcpCarriesTeammate(tool: string, input: unknown, schema?: unknown, servers?: McpServers): boolean {
-	if (servers?.size && !servers.has(mcpPrefix(tool) ?? "\0")) return false;
+// and close take no teammate. Evidence only takes a look-alike out: a server nothing is known of keeps the rule, so a miss never takes the teammate off Kata's own create.
+export function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence = {}): boolean {
 	const verb = mcpVerb(tool), fields = verb === "create" ? ["title", "idempotency_key"] : verb === "comment" ? ["ref", "body", "idempotency_key"] : undefined;
 	if (!fields || !isObject(input) || !fields.every(field => typeof input[field] === "string")) return false;
+	if (evidence.servers?.foreign.size && evidence.servers.foreign.has(mcpPrefix(tool)!)) return false;
+	const { schema } = evidence;
 	if (schema === undefined) return true;
 	const required = isObject(schema) && Array.isArray(schema.required) ? schema.required : [], properties = isObject(schema) && isObject(schema.properties) ? schema.properties : {};
 	return "teammate" in properties && fields.every(field => required.includes(field));
@@ -45,8 +54,8 @@ export function mcpCarriesTeammate(tool: string, input: unknown, schema?: unknow
 
 // A delegate's `kata_create` or `kata_comment` input under its teammate (every other field as the agent set it), or undefined when the call
 // is neither or already carries it.
-export function mcpDelegateInput<T extends object>(tool: string, input: T, teammate: string, schema?: unknown, servers?: McpServers): (T & { teammate: string }) | undefined {
-	return mcpCarriesTeammate(tool, input, schema, servers) && (input as { teammate?: unknown }).teammate !== teammate ? { ...input, teammate } : undefined;
+export function mcpDelegateInput<T extends object>(tool: string, input: T, teammate: string, evidence?: McpEvidence): (T & { teammate: string }) | undefined {
+	return mcpCarriesTeammate(tool, input, evidence) && (input as { teammate?: unknown }).teammate !== teammate ? { ...input, teammate } : undefined;
 }
 
 // What a recognised result tells: the issue it names (`issue`, qualified), every issue it lists, the projects it names, and
