@@ -393,7 +393,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (kindOf(ctx) !== "sub" || !mcpCarriesTeammate(event.toolName, event.input)) return;
 		const listed: { name: string; parameters?: unknown } | undefined = typeof pi.getAllTools === "function" ? pi.getAllTools().find((tool: { name: string }) => tool.name === event.toolName) : undefined;
 		const schema = listed && (listed.parameters ?? null);
-		const input = mcpDelegateInput(event.toolName, event.input, record?.teammate || teammateFor(ctx.agent.id, leadSession()), schema);
+		const input = mcpDelegateInput(event.toolName, event.input, record?.teammate || teammateFor(ctx.agent.id, leadSession()), { schema });
 		return input && { input };
 	}
 

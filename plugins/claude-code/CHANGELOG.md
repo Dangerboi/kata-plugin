@@ -31,6 +31,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - The plan section sent with the next prompt is read from Kata first when a task is open and delegated, so a task a subagent closed shows as done, not `delegated`. Thanks to @salmonumbrella ([#186](https://github.com/Dangerboi/kata-plugin/issues/186)).
   - A read that fails or runs out sends no plan section, rather than one from memory that may still show the task as delegated.
 
+#### Delegates
+
+- A subagent's Kata MCP `kata_create` or `kata_comment` call no longer gets a teammate on another MCP server's tool that only looks like it: once that server's `kata_create` or `kata_comment` returns a result that is not Kata's, the plugin leaves its calls alone for the session.
+  - A server that has not answered yet, and any server that answers in Kata's shape, keeps the teammate. A failed call changes nothing, unless its error says `teammate` is an unexpected property; another Kata tool such as `kata_show` changes nothing.
+
 #### Display
 
 - The `todo` card counts done tasks only, like the band, the result and Kata: a dropped task no longer counts as done. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
