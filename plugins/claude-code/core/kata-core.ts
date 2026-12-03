@@ -2713,20 +2713,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// One line per delegate of this lead whose finding (the comment that holds its report) was not told yet, in record order; `finding.told` goes into the
 	// lead's snapshot, so a resumed lead does not tell it again. A later report replaces the finding, which is then told again.
 	function findingNotices(ctx: HostContext): TodoNotice[] {
-		return tellOnce(ctx, r => r.finding, r => ({ kind: "finding", name: nameOf(r), ref: r.finding!.ref, handle: r.finding!.handle, outcome: r.finding!.outcome }));
+		return tellOnce(ctx, r => r.finding, (r, f) => ({ kind: "finding", name: nameOf(r), ref: f.ref, handle: f.handle, outcome: f.outcome }));
 	}
 
 	// One line per delegate of this lead that ran untracked (its text named no plan item or ticket) and exited, told once; `unnamed.told` goes into the lead's snapshot.
 	// The item it resembles is named only while it is still open; otherwise the line is the generic one.
 	function untrackedNotices(ctx: HostContext): TodoNotice[] {
-		return tellOnce(ctx, r => r.exited && isUntracked(r) ? r.unnamed : undefined, r => {
-			const match = r.unnamed!.match && resemblanceOpen(state.plan.tasks, r.unnamed!.match) ? r.unnamed!.match : undefined;
+		return tellOnce(ctx, r => r.exited && isUntracked(r) ? r.unnamed : undefined, (r, u) => {
+			const match = u.match && resemblanceOpen(state.plan.tasks, u.match) ? u.match : undefined;
 			return { kind: "untracked", name: nameOf(r), ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) };
 		});
 	}
 
 	// The notices of the lead's delegate records whose `slot` (the part of the record that tells, if any) is not told yet: each is marked told, saved with the lead's snapshot, and `notice` makes its line.
-	function tellOnce(ctx: HostContext, slot: (record: DelegateRecord) => { told?: boolean } | undefined, notice: (record: DelegateRecord) => TodoNotice): TodoNotice[] {
+	function tellOnce<S extends { told?: boolean }>(ctx: HostContext, slot: (record: DelegateRecord) => S | undefined, notice: (record: DelegateRecord, slot: S) => TodoNotice): TodoNotice[] {
 		if (!main(ctx) || sid(ctx) !== currentId) return [];
 		const out: TodoNotice[] = [];
 		for (const r of host.delegateStore.records().filter(r => r.leadSessionId === currentId)) {
@@ -2734,7 +2734,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (!s || s.told) continue;
 			s.told = true;
 			host.delegateStore.put(r);
-			out.push(notice(r));
+			out.push(notice(r, s));
 		}
 		if (out.length) void serial(async job => { persist(job); }).catch(debug);
 		return out;

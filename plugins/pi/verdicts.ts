@@ -6,7 +6,7 @@
 import { verdictText } from "./inbox";
 import { LIMITS } from "./limits";
 import { asRecord, isExitNote, REPORT_HEADING } from "./model";
-import { commentHandle, handleSuffix, qualify, sameRef } from "./refs";
+import { commentHandle, handleSuffix, qualify, sameRef, shortIdOf } from "./refs";
 
 const KINDS = new Set(["confirm", "refute", "supersede", "reply"]);
 export type Verdict = { id: number; text: string };
@@ -155,7 +155,7 @@ export function createVerdicts(deps: VerdictDeps) {
 					if (deps.session() !== session) return false;
 					const delegate = target && target.author === mine ? names.get(target.teammate) : undefined;
 					if (delegate && !handed.has(reply.id) && isVerdict(reply, target!, deps.leadTeammate())) {
-						const targetHandle = commentHandle(reply.targetIssue, reply.targetUid, withSuffix(handles.get(reply.targetUid))), replyHandle = commentHandle(reply.replyIssue, reply.replyUid, withSuffix(handles.get(reply.replyUid)));
+						const targetHandle = commentHandle(shortIdOf(reply.targetIssue), reply.targetUid, withSuffix(handles.get(reply.targetUid))), replyHandle = commentHandle(shortIdOf(reply.replyIssue), reply.replyUid, withSuffix(handles.get(reply.replyUid)));
 						const text = verdictText({ of: delegate, replier: reply.teammate ? `${reply.actor}/${reply.teammate}` : reply.actor, kind: reply.kind,
 							targetHandle, targetIssue: reply.targetIssue, replyHandle, replyIssue: reply.replyIssue }, reply.body);
 						if (again) handed.add(reply.id);
