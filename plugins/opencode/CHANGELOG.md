@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- A delegate's or the lead's Kata MCP `kata_create` or `kata_comment` call no longer gets a teammate when it is another server's tool that only looks like it: once a result of Kata's shape has come back, the plugin knows which MCP server is Kata's and rewrites only that server's calls. Before the first such result the tool's name and input still decide.
+
 ## [2.0.0] - 2026-12-03
 
 ### Added

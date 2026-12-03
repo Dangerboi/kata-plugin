@@ -13,6 +13,8 @@ export interface Session {
 	records: Map<string, DelegateRecord>;
 	// Delegates whose spawn arrived under auto mode, which refuses a hook's rewrite of a tool call (see `runRewritten`).
 	autoMode: Set<string>;
+	// The Kata MCP server prefixes a result of Kata's shape has come from (see `mcpLearn`); in memory, as the hook process holds the session.
+	kataServers: Set<string>;
 }
 
 // The context the core gets with each event: the core's HostContext plus the event's own `$.process.run`, so a call made

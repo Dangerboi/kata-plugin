@@ -969,6 +969,19 @@ test("a subagent's Kata MCP create and comment carry its teammate, overwriting a
 	expect((await h.fire("tool.call", { tool: "mcp__kata__kata_create", tool_use_id: "t", ...create })).teammate).toBeUndefined();
 });
 
+test("once a result of Kata's shape has come back, a look-alike create on another MCP server gets no teammate while Kata's own does", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-mcp-learn");
+	const { teammate } = assignmentOf(tagged(spawned.prompt));
+	const create = { title: "Found while parsing", idempotency_key: `mcp-learn-${Date.now()}` };
+	expect((await h.agentCall("agent-mcp-learn", "mcp__lookalike__kata_create", create)).teammate).toBe(teammate);
+	const made = { changed: true, issue: { ref: "ab12", qualified_ref: "demo#ab12" }, project: { name: "demo" } };
+	await h.fire("tool.call", { tool: "mcp__kata__kata_create", tool_use_id: "t-learn", ...create }, () => ({ result: made }));
+	expect((await h.agentCall("agent-mcp-learn", "mcp__lookalike__kata_create", create)).teammate).toBeUndefined();
+	expect((await h.agentCall("agent-mcp-learn", "mcp__lookalike__kata_comment", { ref: "ab12", body: "b", idempotency_key: "k" })).teammate).toBeUndefined();
+	expect((await h.agentCall("agent-mcp-learn", "mcp__kata__kata_create", create)).teammate).toBe(teammate);
+});
+
 test("under auto mode a subagent's Kata MCP create is refused with the exact call carrying its teammate, and the repeat passes", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", permissionMode: "auto" }, "agent-mcp-auto");

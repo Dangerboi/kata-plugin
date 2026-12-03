@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { jsonBlocks, mcpBlocks, mcpDelegateInput, mcpOutcome, mcpVerb } from "../core/mcp";
+import { jsonBlocks, mcpBlocks, mcpDelegateInput, mcpLearn, mcpOutcome, mcpPrefix, mcpVerb } from "../core/mcp";
 import { kataShell } from "../core/shell";
 
 const shell = kataShell({ basename: file => file.split("/").pop()!, executable: "kata", vars: [] });
@@ -114,4 +114,19 @@ test("omp's bash form of a delegate's create or comment carries exactly one --te
 	expect(shell.mcpDelegate("mcp__kata_create -j '{\"title\":\"T\"}' && mcp__kata_comment 8nch --body b", "ana")).toBe("mcp__kata_create --teammate 'ana' -j '{\"title\":\"T\"}' && mcp__kata_comment --teammate 'ana' 8nch --body b");
 	expect(shell.mcpDelegate("KATA_TEAMMATE=x mcp__kata_create 'T'", "ana")).toBe("KATA_TEAMMATE=x mcp__kata_create --teammate 'ana' 'T'");
 	for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason x", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "echo mcp__kata_create", "kata comment 8nch --body b", "other_kata_create T"]) expect(shell.mcpDelegate(command, "ana"), command).toBe(command);
+});
+
+test("a learned server prefix limits the teammate to that server's tools; with none learned the name and input decide", () => {
+	const created = { title: "T", idempotency_key: "k" };
+	const made = { issue: { ref: "ab12", qualified_ref: "demo#ab12" }, project: { name: "demo" } };
+	expect(["mcp__kata__kata_create", "kata_kata_create", "mcp__kata_create", "kata_create"].map(mcpPrefix)).toEqual(["mcp__kata__", "kata_", "mcp__", ""]);
+	const servers = new Set<string>();
+	mcpLearn(servers, "mcp__kata__kata_create", { result: { ok: true } });
+	mcpLearn(servers, "mcp__other__kata_list", { result: made });
+	expect([...servers]).toEqual([]);
+	expect(mcpDelegateInput("mcp__other__kata_create", created, "ana", undefined, servers)).toEqual({ ...created, teammate: "ana" });
+	mcpLearn(servers, "mcp__kata__kata_create", { result: made });
+	expect([...servers]).toEqual(["mcp__kata__"]);
+	expect(mcpDelegateInput("mcp__other__kata_create", created, "ana", undefined, servers)).toBeUndefined();
+	expect(mcpDelegateInput("mcp__kata__kata_create", created, "ana", undefined, servers)).toEqual({ ...created, teammate: "ana" });
 });

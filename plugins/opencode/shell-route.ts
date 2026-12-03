@@ -1,4 +1,4 @@
-import { mcpCarriesTeammate, mcpDelegateInput, mcpVerb } from "./mcp";
+import { mcpCarriesTeammate, mcpDelegateInput, mcpLearn, mcpVerb, type McpServers } from "./mcp";
 import { nodePlatform } from "./node-host";
 import { delegateWhere } from "./kata-toml";
 import { NAMESPACE } from "./settings";
@@ -11,8 +11,14 @@ import { CallRefused, type Seam } from "./seam";
 // written, so bare `kata` stays `kata`; the configured executable only lets the plugin recognise Kata invocations here and
 // runs its own Kata calls. Registered after the write guard (kata.ts), which sees the command as the agent wrote it.
 export function install(seam: Seam): void {
+	// The Kata MCP server prefixes a result of Kata's shape has come from, from any session's call; in memory for the plugin's life.
+	const servers: McpServers = new Set();
 	seam.after(async event => {
 		if (mcpVerb(event.tool)) {
+			if (event.status !== "error" && !event.error) {
+				const done = typeof event.result === "string" ? undefined : event.result;
+				mcpLearn(servers, event.tool, { content: typeof event.result === "string" ? event.result : done?.content, structuredContent: done?.output });
+			}
 			// Kata's MCP tool, direct or nested in Code Mode: its result's `output` is the structured content; a failed call has an `error` and no result.
 			const role = await seam.roleOf(event.sessionID);
 			if (role.kind !== "lead") return;
@@ -36,10 +42,10 @@ export function install(seam: Seam): void {
 		// A child's Kata MCP create or comment, direct or nested in Code Mode, carries its teammate; the input is replaced, as for `shell`.
 		// The lead's carries the `teammate` setting when it sets one and the call names none: Kata's MCP server takes the teammate of a call
 		// that names none from its own environment, which may not hold the setting.
-		if (mcpCarriesTeammate(event.tool, event.input)) {
+		if (mcpCarriesTeammate(event.tool, event.input, undefined, servers)) {
 			const role = await seam.roleOf(event.sessionID);
 			const lead = seam.settings.kataEnv.KATA_TEAMMATE;
-			const input = role.kind === "delegate" ? mcpDelegateInput(event.tool, event.input, role.teammate)
+			const input = role.kind === "delegate" ? mcpDelegateInput(event.tool, event.input, role.teammate, undefined, servers)
 				: role.kind === "lead" && lead && !event.input.teammate ? { ...event.input, teammate: lead } : undefined;
 			if (input) event.input = input;
 			return;

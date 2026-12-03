@@ -931,6 +931,34 @@ test("a delegate's Kata MCP create and comment run under its teammate, direct or
 	expect((await ran(untracked.id, "kata_kata_create", create)).teammate).toMatch(/^[a-z0-9._-]+$/);
 });
 
+const kataResult = { output: { changed: true, issue: { ref: "ab12", qualified_ref: "demo#ab12" }, project: { name: "demo" } }, content: "ok" };
+
+test("once a result of Kata's shape has come back, a delegate's look-alike create on another MCP server gets no teammate while Kata's own does", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "in_progress"]));
+	const ran = async (sessionID: string, tool: string, input: object) => { let seen: any; await host.callTool(sessionID, tool, input, { execute: given => { seen = given; return "ok"; } }); return seen; };
+	const create = { title: "Found a bug", idempotency_key: "k1" };
+	await spawn(host, id, { prompt: "Please implement parser module.", description: "Parser work" }, async (child, system) => {
+		const { teammate } = assignmentOf(system);
+		expect((await ran(child.id, "lookalike_kata_create", create)).teammate).toBe(teammate);
+		await host.callTool(id, "kata_kata_create", create, { execute: () => kataResult });
+		expect(await ran(child.id, "lookalike_kata_create", create)).toEqual(create);
+		expect((await ran(child.id, "kata_kata_create", create)).teammate).toBe(teammate);
+		await closeAs(system);
+		return "done";
+	});
+});
+
+test("once a result of Kata's shape has come back, the lead's look-alike create gets no teammate setting while Kata's own does", async () => {
+	const { host, id } = await startLead({ teammate: "lead-mate" });
+	const ran = async (tool: string, input: object) => { let seen: any; await host.callTool(id, tool, input, { execute: given => { seen = given; return "ok"; } }); return seen; };
+	const create = { title: "Found a bug", idempotency_key: "k1" };
+	expect(await ran("lookalike_kata_create", create)).toEqual({ ...create, teammate: "lead-mate" });
+	await host.callTool(id, "kata_kata_create", create, { execute: () => kataResult });
+	expect(await ran("lookalike_kata_create", create)).toEqual(create);
+	expect(await ran("kata_kata_create", create)).toEqual({ ...create, teammate: "lead-mate" });
+});
+
 test("the lead's Kata MCP create and comment carry the teammate setting when the call names none; other tools and a named teammate run as written", async () => {
 	const { host, id } = await startLead({ teammate: "lead-mate" });
 	const ran = async (tool: string, input: object) => { let seen: any; await host.callTool(id, tool, input, { execute: given => { seen = given; return "ok"; } }); return seen; };
