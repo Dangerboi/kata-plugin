@@ -128,7 +128,8 @@ function gitMessages(command: string, cwd: string | undefined): Added[] {
 	const source = (index: number, file: string, parts: string[], files: string[]) => {
 		const wanted = sameFile(file), earlier: Write[] = [];
 		for (let before = 0; before < index; before++) for (const write of writes(before)) if (sameFile(write.file) === wanted) earlier.push(write);
-		const cut = earlier.findLastIndex(write => !write.append);
+		let cut = earlier.length - 1;
+		while (cut >= 0 && earlier[cut].append) cut--;
 		parts.push(...earlier.slice(Math.max(cut, 0)).map(write => write.text));
 		if (cut < 0) files.push(file);
 	};
@@ -163,7 +164,7 @@ function gitMessages(command: string, cwd: string | undefined): Added[] {
 		// Git takes the last `-F` of a commit, merge or tag; `git notes add` joins them all.
 		for (const file of subcommand === "notes" ? named : named.slice(-1)) {
 			if (STDIN.has(file.value)) {
-				const input = redirects?.findLast(redirect => redirect.op === "<");
+				const input = redirects?.filter(redirect => redirect.op === "<").at(-1);
 				const from = input && foldFile(folders[index].dir, { value: input.target });
 				if (from != null) source(index, from, parts, messageFiles);
 				else if (!input) parts.push(...stdinOf(index));
