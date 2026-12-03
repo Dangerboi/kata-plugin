@@ -1,7 +1,7 @@
 import { escapeRegExp, qualifiedRef, qualifiedRefs, QUALIFIED_REF, QUALIFIED_REF_ONLY, SHORT_ID_ONLY } from "./refs";
 import { sha256Hex } from "./sha256";
 
-// The plan vocabulary every core module shares: tasks, plan parents, Kata's issue shape, metadata keys, evidence and the assignment.
+// The plan vocabulary every core module shares: tasks, plan parents, Kata's issue shape, metadata keys, evidence and the assignment, and the record guards `isRecord` and `asRecord`.
 
 export type Status = "pending" | "in_progress" | "completed" | "abandoned" | "blocked";
 export const OPEN: ReadonlySet<Status> = new Set(["pending", "in_progress", "blocked"]);
@@ -302,3 +302,6 @@ export function slug(text: string | undefined, keepCase = false): string | undef
 export function digest(...parts: string[]): string {
 	return sha256Hex(parts.join("\u0000")).slice(0, 24);
 }
+
+export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+export const asRecord = (value: unknown): Record<string, unknown> | undefined => isRecord(value) ? value : undefined;

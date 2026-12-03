@@ -36,3 +36,10 @@ export function qualifiedRefs(text: string, projects?: ReadonlySet<string>): str
 	const refs = [...new Set([...text.matchAll(new RegExp(QUALIFIED_REF, "g"))].map(match => match[0]))];
 	return projects ? refs.filter(ref => projects.has(projectOf(ref))) : refs;
 }
+
+/** The part of a comment handle after its last colon. */
+export const handleSuffix = (handle: string) => handle.slice(handle.lastIndexOf(":") + 1);
+/** What Kata's handle suffix is made of when `kata show` did not give the handle: the last 6 characters of the comment's uid. */
+export const uidSuffix = (uid: string) => uid.toLowerCase().slice(-6);
+/** Kata's handle of a comment, `<issue>:<suffix>` (`issue` as given, not shortened): its own suffix when `kata show` carried a handle (lengthened until unique in the project), else the uid's last 6 characters (an event carries no handle). */
+export const commentHandle = (issue: string, uid: string, handle?: string) => `${issue}:${handle ? handleSuffix(handle) : uidSuffix(uid)}`;

@@ -10,7 +10,7 @@ function replyEvent(id: number, target: number, o: { kind?: string; teammate?: s
 	return { event_id: id, type: "issue.commented", project_name: "proj", issue_short_id: "vrfy", related_issue_short_id: o.issue ?? `t${String(target).padStart(3, "0")}x`, actor: o.actor ?? "lead-actor",
 		payload: { reply_to_uid: uid(target), reply_kind: o.kind ?? "refute", comment_uid: uid(id), teammate: o.teammate ?? "verifier", body: o.body ?? "no" } };
 }
-function harness(o: { session?: () => string | undefined; headGate?: Promise<void>; afterFetch?: (read: number) => Promise<void> | undefined; events?: any[]; authors?: Record<string, string>; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; findingHandles?: Record<string, string>; issues?: string[]; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number } = {}) {
+function harness(o: { session?: () => string | undefined; headGate?: Promise<void>; afterFetch?: (read: number) => Promise<void> | undefined; events?: any[]; authors?: Record<string, string>; handle?: string; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; findingHandles?: Record<string, string>; issues?: string[]; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number } = {}) {
 	const delivered: { verdict: Verdict; live: boolean }[] = [], shows: string[] = [], reads: number[] = [], debugged: unknown[] = [];
 	let cursor: number | undefined, clock = 0;
 	const timers: { fn: () => void; ms: number }[] = [];
@@ -30,7 +30,7 @@ function harness(o: { session?: () => string | undefined; headGate?: Promise<voi
 			shows.push(ref);
 			if (o.showFails?.()) throw new Error("show failed");
 			const short = ref.slice(ref.indexOf("#") + 1), teammate = o.authors?.[short.slice(0, 4)];
-			return JSON.stringify({ comments: teammate ? [{ uid: uid(Number(short.slice(1, 4))), author: "lead-actor", teammate }] : [] });
+			return JSON.stringify({ comments: teammate ? [{ uid: uid(Number(short.slice(1, 4))), author: "lead-actor", teammate, ...(o.handle !== undefined ? { handle: o.handle } : {}) }] : [] });
 		},
 		actor: async () => "lead-actor", issues: () => o.issues ?? Array.from({ length: 99 }, (_, i) => `proj#t${String(i + 1).padStart(3, "0")}x`), finding: found => o.findings?.[found] === undefined ? undefined : { teammate: o.findings[found], handle: o.findingHandles?.[found] }, delegates: () => new Map(o.delegates ?? [["builder", "Builder"]]), leadTeammate: () => LEAD,
 		setTimer: (fn, ms) => { const timer = { fn, ms }; timers.push(timer); return timer; }, clearTimer: handle => { const at = timers.indexOf(handle as (typeof timers)[number]); if (at >= 0) timers.splice(at, 1); },
@@ -70,6 +70,14 @@ test("a read hands over each verdict once and moves the cursor; the same events 
 	expect(t.cursor()).toBe(6);
 	await t.v.poll({ force: true });
 	expect(t.delivered).toHaveLength(2);
+});
+
+test("a comment handle with nothing after its colon is named by its uid tail", async () => {
+	const t = harness({ events: [replyEvent(5, 1)], authors, handle: "c:" });
+	t.v.arm(); await t.v.poll({ force: true });
+	const text = t.delivered[0].verdict.text;
+	expect(text).toContain(`c:${uid(1).toLowerCase().slice(-6)}`);
+	expect(text).not.toMatch(/c:(\s|$)/);
 });
 
 test("nothing is read while the lead has no delegate, and reads are an interval apart unless forced", async () => {

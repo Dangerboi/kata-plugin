@@ -381,7 +381,7 @@ export const spawnText = ({ prompt, description, name }: { prompt?: string; desc
 const REPORT_LIMIT = 4000;
 const cut = (text: string) => text.length > REPORT_LIMIT ? `${text.slice(0, REPORT_LIMIT)}\n\n(cut at ${REPORT_LIMIT} characters)` : text;
 // The handle of a comment as the lead can use it from any issue: Kata's `c:<suffix>` reads only on the comment's own issue, so it is put behind `ref`,
-// qualified or not as the delegate's ref is.
+// qualified or not as the delegate's ref is. Not `commentHandle`: that keeps what follows the last colon, this strips only a leading `c:`.
 export const findingHandle = (ref: string, handle: string) => `${ref}:${handle.replace(/^c:/, "")}`;
 // A delegate's own comment is the better record; its report only stands in for a delegate that left none. A report the
 // plugin posted for it earlier carries its teammate too, but is not its own.
@@ -809,10 +809,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// earlier report word for word, and then replies to a newer finding). A retry of a report that landed keeps the key and the
 	// target the landed one used, not the comment it made.
 	async function commentReport(job: Job, r: DelegateRecord, ref: string, cwd: string, note?: string, replying = false): Promise<Posted> {
-		const same = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", r.report!)}:`;
-		const landed = replying && r.finding?.key?.startsWith(same);
+		const keyPrefix = `${ns}-report:${r.leadSessionId}:${r.id}:${digest(ref, note ?? "", r.report!)}:`;
+		const landed = replying && r.finding?.key?.startsWith(keyPrefix);
 		const target = !replying ? undefined : landed ? r.finding!.after : replyTarget(r, ref);
-		const key = landed ? r.finding!.key! : `${same}${target ?? ""}`;
+		const key = landed ? r.finding!.key! : `${keyPrefix}${target ?? ""}`;
 		const { out, replied } = await commentOrReply(job, ref, cwd, ["--teammate", r.teammate, "--idempotency-key", key,
 			"--body", `${REPORT_HEADING} ${nameOf(r)}${note ? ` (${note})` : ""}:\n\n${r.report}`], target);
 		try { return { uid: JSON.parse(out).comment?.uid, key, after: replied }; } catch { return { uid: undefined, key, after: replied }; }

@@ -1,3 +1,4 @@
+import { isRecord } from "./model";
 import { projectOf, QUALIFIED_REF_ONLY } from "./refs";
 
 // Kata's MCP tools as a host reports them: the tool name ends in `kata_<verb>` whatever the server is called (Claude Code and pi
@@ -23,14 +24,14 @@ export type McpServers = { kata: Set<string>; foreign: Set<string> };
 export const mcpServers = (): McpServers => ({ kata: new Set(), foreign: new Set() });
 
 // Whether a result reports a failure: the host's flag, or MCP's `isError` on the result record.
-const failed = (source: McpSource): boolean => !!source.isError || (isObject(source.result) && source.result.isError === true);
+const failed = (source: McpSource): boolean => !!source.isError || (isRecord(source.result) && source.result.isError === true);
 // Whether a result delivers anything at all: structure, a result or text.
 const delivered = (source: McpSource): boolean => source.structuredContent !== undefined || source.result !== undefined || source.details !== undefined || !!textOfContent(source.content).trim();
 // What a failed create or comment says, for the one thing it can tell of its server: that it takes no `teammate`.
 const REFUSES_TEAMMATE = /teammate/i, UNEXPECTED = /unexpected|unknown|additional propert/i;
 function refusesTeammate(source: McpSource): boolean {
 	const result = source.result;
-	const text = [textOfContent(source.content), typeof result === "string" ? result : isObject(result) ? textOfContent(result.content) : ""].join("\n");
+	const text = [textOfContent(source.content), typeof result === "string" ? result : isRecord(result) ? textOfContent(result.content) : ""].join("\n");
 	return REFUSES_TEAMMATE.test(text) && UNEXPECTED.test(text);
 }
 
@@ -57,11 +58,11 @@ export type McpEvidence = { schema?: unknown; servers?: McpServers };
 // and close take no teammate. Evidence only takes a look-alike out: a server nothing is known of keeps the rule, so a miss never takes the teammate off Kata's own create.
 export function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence = {}): boolean {
 	const verb = mcpVerb(tool), fields = verb === "create" ? ["title", "idempotency_key"] : verb === "comment" ? ["ref", "body", "idempotency_key"] : undefined;
-	if (!fields || !isObject(input) || !fields.every(field => typeof input[field] === "string")) return false;
+	if (!fields || !isRecord(input) || !fields.every(field => typeof input[field] === "string")) return false;
 	if (evidence.servers?.foreign.size && evidence.servers.foreign.has(mcpPrefix(tool)!)) return false;
 	const { schema } = evidence;
 	if (schema === undefined) return true;
-	const required = isObject(schema) && Array.isArray(schema.required) ? schema.required : [], properties = isObject(schema) && isObject(schema.properties) ? schema.properties : {};
+	const required = isRecord(schema) && Array.isArray(schema.required) ? schema.required : [], properties = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
 	return "teammate" in properties && fields.every(field => required.includes(field));
 }
 
@@ -75,15 +76,14 @@ export function mcpDelegateInput<T extends object>(tool: string, input: T, teamm
 // whether the call changed anything (a repeated close or claim reports `changed: false`).
 export type McpOutcome = { verb: McpVerb; issue: string | undefined; issues: string[]; projects: string[]; changed: boolean };
 
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 // An issue of Kata's: `qualified_ref` is `<project>#<ref>` of its own `ref`.
-const issueRef = (value: unknown): string | undefined => isObject(value) && typeof value.qualified_ref === "string" && typeof value.ref === "string" && QUALIFIED_REF_ONLY.test(value.qualified_ref) && value.qualified_ref.endsWith(`#${value.ref}`) ? value.qualified_ref : undefined;
-const projectName = (value: unknown): string | undefined => isObject(value) && typeof value.name === "string" && value.name ? value.name : undefined;
+const issueRef = (value: unknown): string | undefined => isRecord(value) && typeof value.qualified_ref === "string" && typeof value.ref === "string" && QUALIFIED_REF_ONLY.test(value.qualified_ref) && value.qualified_ref.endsWith(`#${value.ref}`) ? value.qualified_ref : undefined;
+const projectName = (value: unknown): string | undefined => isRecord(value) && typeof value.name === "string" && value.name ? value.name : undefined;
 
 // The result of `verb` if `value` has its shape: create, claim, close and show `{issue, project}`; next `{issue}`; list `{issues[], project}`;
 // search `{results[].issue, project}`; comment `{comment, issue}`.
 export function mcpShape(verb: McpVerb, value: unknown): McpOutcome | undefined {
-	if (!isObject(value)) return undefined;
+	if (!isRecord(value)) return undefined;
 	const issue = issueRef(value.issue), project = projectName(value.project), changed = value.changed !== false;
 	switch (verb) {
 		case "create": case "claim": case "close": case "show":
@@ -91,11 +91,11 @@ export function mcpShape(verb: McpVerb, value: unknown): McpOutcome | undefined 
 		case "next":
 			return issue ? { verb, issue, issues: [issue], projects: [projectOf(issue)], changed } : undefined;
 		case "comment":
-			return issue && isObject(value.comment) ? { verb, issue, issues: [issue], projects: [projectOf(issue)], changed } : undefined;
+			return issue && isRecord(value.comment) ? { verb, issue, issues: [issue], projects: [projectOf(issue)], changed } : undefined;
 		case "list": case "search": {
 			const rows = verb === "list" ? value.issues : value.results;
 			if (!Array.isArray(rows) || !project) return undefined;
-			const issues = rows.map(row => issueRef(verb === "list" ? row : isObject(row) ? row.issue : undefined)).filter((ref): ref is string => !!ref);
+			const issues = rows.map(row => issueRef(verb === "list" ? row : isRecord(row) ? row.issue : undefined)).filter((ref): ref is string => !!ref);
 			return { verb, issue: undefined, issues, projects: [project], changed };
 		}
 	}
@@ -109,7 +109,7 @@ export function jsonBlocks(text: string): unknown[] {
 	return [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)\n\s*```/g)].flatMap(match => parse(match[1]));
 }
 
-const textOfContent = (content: unknown): string => typeof content === "string" ? content : Array.isArray(content) ? content.map(part => isObject(part) && typeof part.text === "string" ? part.text : "").join("\n") : "";
+const textOfContent = (content: unknown): string => typeof content === "string" ? content : Array.isArray(content) ? content.map(part => isRecord(part) && typeof part.text === "string" ? part.text : "").join("\n") : "";
 
 // Where a host may carry a result's structure: `structuredContent` on the event, a `result` object, `details`, or JSON in the text.
 export type McpSource = { structuredContent?: unknown; result?: unknown; details?: unknown; content?: unknown; isError?: boolean };
@@ -118,7 +118,7 @@ function* candidates(source: McpSource): Generator<unknown> {
 	for (const holder of holders) {
 		if (holder === undefined) continue;
 		yield holder;
-		if (isObject(holder)) { yield holder.structuredContent; yield* jsonBlocks([holder.text, holder.stdout, textOfContent(holder.content)].filter((part): part is string => typeof part === "string").join("\n")); }
+		if (isRecord(holder)) { yield holder.structuredContent; yield* jsonBlocks([holder.text, holder.stdout, textOfContent(holder.content)].filter((part): part is string => typeof part === "string").join("\n")); }
 		else if (typeof holder === "string") yield* jsonBlocks(holder);
 	}
 	yield* jsonBlocks(textOfContent(source.content));
@@ -141,11 +141,11 @@ export function mcpBlocks(verb: McpVerb, text: string): McpOutcome[] {
 // input): each executed call that succeeded, with the issue it named (`ref`) when it names one. Undefined when the result carries no record, so the
 // caller falls back to reading the command text. Help calls and failed calls print no result.
 export function mcpToolCommands(details: unknown): { verb: McpVerb; ref: string | undefined }[] | undefined {
-	const record = isObject(details) ? details.toolCommands : undefined;
+	const record = isRecord(details) ? details.toolCommands : undefined;
 	if (!Array.isArray(record)) return undefined;
 	return record.flatMap(entry => {
-		const verb = isObject(entry) && entry.mode === "execute" && entry.exitCode === 0 && typeof entry.tool === "string" && /^mcp__/.test(entry.tool) ? mcpVerb(entry.tool) : undefined;
-		const ref = verb && isObject(entry) && isObject(entry.args) && typeof entry.args.ref === "string" && entry.args.ref ? entry.args.ref : undefined;
+		const verb = isRecord(entry) && entry.mode === "execute" && entry.exitCode === 0 && typeof entry.tool === "string" && /^mcp__/.test(entry.tool) ? mcpVerb(entry.tool) : undefined;
+		const ref = verb && isRecord(entry) && isRecord(entry.args) && typeof entry.args.ref === "string" && entry.args.ref ? entry.args.ref : undefined;
 		return verb ? [{ verb, ref }] : [];
 	});
 }
