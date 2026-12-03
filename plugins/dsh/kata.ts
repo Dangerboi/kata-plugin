@@ -3,6 +3,7 @@ import { createTodoGate, type KataResult, type TodoGate } from "./todo-gate";
 import type { PlanItem } from "./plan-copies";
 import { qualify, wholeRef } from "./refs";
 import type { InboxCounts } from "./inbox";
+import { assignedName, commandContext, commandSegments } from "./shell-lex";
 
 export const name = "kata";
 export const inject = ["tools", "sessionProjections", "commands"];
@@ -153,14 +154,38 @@ async function finishDelegate(ctx: DshContext, settings: DshSettings, delegate: 
 
 async function readPlan(ctx: DshContext, settings: DshSettings, id: string, cwd?: string) {
 	const state = stateFor(id);
-	const result = await runFor(ctx, settings, id, cwd)(["todo", "view", "--json"]);
-	const plan = parsePlan(result, settings.defaultProject);
-	if (result.code === 0) state.plan = plan;
+	try {
+		const result = await runFor(ctx, settings, id, cwd)(["todo", "view", "--json"]);
+		const plan = parsePlan(result, settings.defaultProject);
+		if (result.code === 0) state.plan = plan;
+	} catch {
+		// A transient Kata read must not erase the last usable plan or abort the host hook.
+	}
 	return { plan: state.plan, accepted: [...state.accepted] };
 }
 
 const writeTools = new Set(["write", "edit", "tool-write", "tool-edit", "apply_patch", "str_replace_editor"]);
 const shellTools = new Set(["bash", "shell", "pwsh", "powershell", "tool-bash", "tool-pwsh"]);
+const kataExecutable = (word: string, settings: DshSettings) => word === "kata" || word === settings.executable || word.endsWith("/kata") || word === "$KATA_EXECUTABLE";
+const optionValue = (words: string[], name: string): string | undefined => {
+	for (let index = 0; index < words.length; index++) {
+		const word = words[index]!;
+		if (word.startsWith(`${name}=`)) return word.slice(name.length + 1);
+		if (word === name) return words[index + 1];
+	}
+	return undefined;
+};
+function shellKataCalls(text: string, settings: DshSettings) {
+	try {
+		return commandSegments(text).flatMap(segment => {
+			const context = commandContext(segment.words), executable = context && segment.words[context.index]?.value;
+			if (!context || !executable || !kataExecutable(executable, settings)) return [];
+			return [{ assignments: context.assignments.map(word => word.value), args: segment.words.slice(context.index + 1).map(word => word.value) }];
+		});
+	} catch {
+		return [];
+	}
+}
 function guardRef(settings: DshSettings, state: SessionState, event: any, sessionId: string) {
 	if (!settings.refGuard) return undefined;
 	const name = toolName(event).toLowerCase();
@@ -171,11 +196,18 @@ function guardRef(settings: DshSettings, state: SessionState, event: any, sessio
 	const hasKnownRef = qualified || known.some(ref => wholeRef(ref, "i").test(text));
 	if (writeTools.has(name) && hasKnownRef) return "Refused: do not add or rewrite Kata refs in files; use the Kata issue command instead.";
 	if (shellTools.has(name) && /\bgit\s+(?:commit|merge|tag|notes)\b/i.test(text) && hasKnownRef) return "Refused: do not add or rewrite Kata refs in files or git history; use the Kata issue command instead.";
-	if (shellTools.has(name) && /(?:^|\s)(?:kata|\$KATA_EXECUTABLE)(?:\s|$)/i.test(text)) {
-		if (/--as(?:=|\s)/i.test(text)) return "Refused: do not use --as. Run the command with the session teammate identity.";
-		if (!/KATA_TEAMMATE=/i.test(text) && !/--teammate(?:=|\s)/i.test(text)) {
+	if (shellTools.has(name)) {
+		const calls = shellKataCalls(text, settings);
+		if (calls.length) {
 			const teammate = sessionTeammates.get(sessionId) ?? settings.teammate ?? `dsh-${sessionId}`;
-			return `Refused: run Kata with --teammate ${teammate} so the work is attributed to this dsh session.`;
+			for (const call of calls) {
+				if (call.args.some(arg => arg === "--as" || arg.startsWith("--as="))) return "Refused: do not use --as. Run the command with the session teammate identity.";
+				const assigned = call.assignments.find(word => assignedName(word) === "KATA_TEAMMATE");
+				const optionTeammate = optionValue(call.args, "--teammate");
+				if (!assigned && optionTeammate === undefined) {
+					return `Refused: run Kata with --teammate ${teammate} so the work is attributed to this dsh session.`;
+				}
+			}
 		}
 	}
 	return undefined;
@@ -183,7 +215,14 @@ function guardRef(settings: DshSettings, state: SessionState, event: any, sessio
 
 function delegateMatch(state: SessionState, args: any): PlanItem | undefined {
 	const text = typeof args === "string" ? args : JSON.stringify(args ?? {});
-	return state.plan.find(task => text.includes(task.content) || (task.ref && text.includes(task.ref)));
+	const lower = text.toLowerCase();
+	const matches = state.plan.filter(task => {
+		const content = task.content.trim(), title = content.toLowerCase(), escaped = content.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		const titleNamed = lower.trim() === title || new RegExp(`["']\\s*${escaped}\\s*["']`, "i").test(text)
+			|| content.split(/\s+/).length >= 3 && new RegExp(`(?<![\\w])${escaped}(?![\\w])`, "i").test(text);
+		return titleNamed || !!task.ref && wholeRef(task.ref, "i").test(text);
+	});
+	return matches.sort((a, b) => b.content.length - a.content.length)[0];
 }
 
 function lastMessageText(value: any) {
