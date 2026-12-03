@@ -7,8 +7,9 @@ import { projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 
 // Text a call adds. `files` are the places it goes: undefined means anywhere, and files that lie outside the workspace make it no
 // repository content. `old` is the text it replaces; the call's refs are held by that and by what the files already say. `role`: "message" when the
-// files are the folder a git message is placed in, not files written.
-type Added = { files?: string[]; text: string; old?: string; role?: "message" };
+// files are the folder a git message is placed in, not files written. `messageFiles`: files Git reads the message from, each below the folder
+// the command runs in.
+type Added = { files?: string[]; text: string; old?: string; role?: "message"; messageFiles?: string[] };
 
 const asString = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
 const fields = (value: unknown): Record<string, unknown> => value && typeof value === "object" ? value as Record<string, unknown> : {};
@@ -71,18 +72,68 @@ const GIT_MESSAGE_OPTIONS = new Map<string, { values: RegExp; trailer?: boolean 
   ["tag", { values: /[u]/, trailer: true }], ["notes", { values: /[Cc]/ }],
 ]);
 
-// Messages and trailers supplied to Git, including heredocs and here-strings read from stdin. Other words
-// such as --author and pathspecs are not messages. `cwd`: where the bash call runs.
-function gitMessages(command: string, cwd: string | undefined): Added[] {
+// Where a message file or redirection target `value` lies below `place`: a Windows drive or UNC path is absolute, and a quoted `~` is no home.
+const DRIVE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+const foldFile = (place: string | null | undefined, word: { value: string; literal?: boolean }) => DRIVE.test(word.value) ? word.value : foldDir(place, word.literal && word.value.startsWith("~") ? `./${word.value}` : word.value);
+// A path without `.`, empty and resolvable `..` parts, so that two spellings of one file compare equal.
+function sameFile(file: string): string {
+	const out: string[] = [];
+	for (const part of file.split("/")) {
+		if (part === "" || part === ".") continue;
+		if (part === ".." && out.length && out.at(-1) !== "..") out.pop(); else out.push(part);
+	}
+	return (file.startsWith("/") ? "/" : "") + out.join("/");
+}
+// A stdin path: a hyphen, or what a Linux process reads as its own stdin.
+const STDIN = new Set(["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/thread-self/fd/0"]);
+// Another descriptor of this or any process (`/dev/fd/3`, `/proc/self/fd/3`, `/proc/123/fd/3`): never read.
+const OTHER_FD = /^\/(?:dev\/fd|proc\/(?:self|thread-self|\d+)\/fd)\/\d+$/;
+// The `-F`/`--file` option under its own name: `--fil` and `--file` (`--fi` is also `--fixup`).
+const FILE_OPTION = /^--fil(?:e)?$/;
+
+// Messages and trailers supplied to Git, including heredocs and here-strings read from stdin, and the files `-F`/`--file` name. Other words
+// such as --author and pathspecs are not messages. `cwd`: the folder the call names to run in, set against `folder`, the session's folder, with `resolve`; a call that names none runs in `folder`.
+// A file an earlier command of the same call writes (a redirection, `tee`) is not read: shell file writes are not checked.
+function gitMessages(command: string, cwd: string | undefined, folder: string | undefined, resolve: Resolve): Added[] {
 	const added: Added[] = [];
 	// Where each command runs: the call's folder, moved by a `cd` before it in its own shell, then by `git -C` values in order (absolute replaces, relative appends).
-	const segments = commandSegments(command), folders = segmentFolders(segments, cwd);
+	const segments = commandSegments(command), folders = segmentFolders(segments, cwd === undefined || folder === undefined ? cwd ?? folder : resolve(folder, cwd));
 	// The nearest segment before each at its own depth: a substitution's inner segments come after their word's segment, so the one just before may belong to it.
 	const { previous } = links(segments);
-	for (const [index, { words, bodies: own }] of segments.entries()) {
-		const earlier = segments[previous[index]];
-		// Stdin is the heredoc of this command, or of the one before it (`cat <<EOF | git commit -F -`).
-		const bodies = own.length ? own : earlier?.bodies ?? [];
+	// Stdin is the heredoc or here-string of this command, or the heredoc of the command piped into it (`cat <<EOF | git commit -F -`).
+	const stdinOf = (index: number) => {
+		if (segments[index].bodies.length) return segments[index].bodies;
+		const piped = segments[previous[index]];
+		return piped && ["|", "|&"].includes(piped.end) ? piped.bodies : [];
+	};
+	// The files the segment writes: output redirection targets and `tee` operands.
+	const written: (Set<string> | undefined)[] = [];
+	const writes = (index: number): Set<string> => written[index] ??= (() => {
+		const { words, redirects } = segments[index], out = new Set<string>();
+		for (const { op, target, literal } of redirects ?? []) {
+			if (!op.includes(">") || (op.endsWith("&") && /^(?:\d+|-)$/.test(target))) continue;
+			const file = foldFile(folders[index].dir, { value: target, literal });
+			if (file != null) out.add(sameFile(file));
+		}
+		const context = commandContext(words);
+		if (context && /(^|\/)tee$/.test(words[context.index]?.value ?? "")) {
+			let operands = false;
+			for (const word of words.slice(context.index + 1)) {
+				if (!operands && word.value === "--") { operands = true; continue; }
+				if (!operands && word.value.startsWith("-")) continue;
+				const file = foldFile(foldDirs(folders[index].dir, context.directories), word);
+				if (file != null) out.add(sameFile(file));
+			}
+		}
+		return out;
+	})();
+	// Reads `file` for the command at `index` unless an earlier command of the call writes it.
+	const source = (index: number, file: string, files: string[]) => {
+		const wanted = sameFile(file);
+		for (let before = 0; before < index; before++) if (writes(before).has(wanted)) return;
+		files.push(file);
+	};
+	for (const [index, { words, redirects }] of segments.entries()) {
 		const context = commandContext(words);
 		if (!context) continue;
 		let at = context.index;
@@ -95,27 +146,42 @@ function gitMessages(command: string, cwd: string | undefined): Added[] {
 			for (at++; words[at]?.value.startsWith("-"); at += words[at].value === "--ref" ? 2 : 1) { /* notes options precede its action */ }
 			if (!["add", "append"].includes(words[at]?.value)) continue;
 		}
-		const rest = words.slice(at + 1).map(word => word.value), parts: string[] = [];
+		const rest = words.slice(at + 1), parts: string[] = [], messageFiles: string[] = [], named: { value: string; literal?: boolean }[] = [];
 		for (let n = 0; n < rest.length; n++) {
-			const word = rest[n];
+			const word = rest[n].value;
 			if (word === "--") break;
 			if (subcommand === "commit" && word === "--author") { n++; continue; }
 			const cluster = /^-([a-zA-Z]*?)([mF])([\s\S]*)$/.exec(word);
 			const long = /^(--[a-z-]+)(?:=([\s\S]*))?$/.exec(word);
-			const flag = cluster && !options.values.test(cluster[1]) ? cluster[2] : long?.[1];
+			const flag = cluster && !options.values.test(cluster[1]) ? cluster[2] : long && FILE_OPTION.test(long[1]) ? "--file" : long?.[1];
 			if (flag !== "m" && flag !== "F" && flag !== "--message" && flag !== "--file" && !(flag === "--trailer" && options.trailer)) continue;
 			const attached = cluster ? cluster[3] || undefined : long?.[2];
-			const value = attached ?? rest[++n];
+			const value = attached ?? rest[++n]?.value;
 			if (value === undefined) continue;
-			if (flag === "F" || flag === "--file") { if (value === "-" || value === "/dev/stdin") parts.push(...bodies); }
+			// Only a word-initial `~` is home: after `-F` or `--file=` it is a folder name.
+			if (flag === "F" || flag === "--file") named.push({ value, literal: attached !== undefined || rest[n].literal });
 			else parts.push(value);
 		}
-		added.push({ files: place == null ? undefined : [place], text: parts.join("\n"), role: "message" });
+		// Git takes the last `-F` of a commit or tag; `git merge` and `git notes add` join them all.
+		for (const file of subcommand === "commit" || subcommand === "tag" ? named.slice(-1) : named) {
+			// `git merge -F -` names a file called `-`.
+			if (STDIN.has(file.value) && !(subcommand === "merge" && file.value === "-")) {
+				const input = redirects?.filter(redirect => redirect.op === "<" && (redirect.fd === "" || redirect.fd === "0")).at(-1);
+				const from = input && foldFile(folders[index].dir, { value: input.target, literal: input.literal });
+				if (from != null) source(index, from, messageFiles);
+				else if (!input) parts.push(...stdinOf(index));
+			} else if (!OTHER_FD.test(file.value)) { const from = foldFile(place, file); if (from != null) source(index, from, messageFiles); }
+		}
+		added.push({ files: place == null ? undefined : [place], text: parts.join("\n"), role: "message", messageFiles });
 	}
 	return added;
 }
 
-function addedBy(tool: string, input: unknown): Added[] {
+// Where `dir` lies when set against the folder `base`, by the host's path rules.
+export type Resolve = (base: string, dir: string) => string;
+const joinFolder: Resolve = (base, dir) => foldDir(base, dir) as string;
+
+function addedBy(tool: string, input: unknown, folder: string | undefined, resolve: Resolve): Added[] {
 	const call = fields(input), file = asString(call.path) ?? asString(call.file_path) ?? asString(call.notebook_path);
 	const files = file ? [file] : undefined;
 	const whole = (value: unknown): Added[] => typeof value === "string" ? [{ files, text: value }] : [];
@@ -124,7 +190,7 @@ function addedBy(tool: string, input: unknown): Added[] {
 		const added = asString(edit.newText) ?? asString(edit.new_string) ?? asString(edit.newString) ?? asString(edit.new_text) ?? asString(edit.new_str);
 		return added === undefined ? [] : [{ files, text: added, old: asString(edit.oldText) ?? asString(edit.old_string) ?? asString(edit.oldString) ?? asString(edit.old_text) ?? asString(edit.old_str) }];
 	};
-	if (isShellTool(tool)) return typeof call.command === "string" ? gitMessages(call.command, asString(call.cwd) ?? asString(call.workdir)) : [];
+	if (isShellTool(tool)) return typeof call.command === "string" ? gitMessages(call.command, asString(call.cwd) || asString(call.workdir), folder, resolve) : [];
 	switch (tool.toLowerCase()) {
 		case "write": return whole(call.content);
 		case "edit": case "multiedit": {
@@ -148,15 +214,22 @@ function addedBy(tool: string, input: unknown): Added[] {
 }
 
 export interface RefGuardCall {
+	// The session's folder: where a shell command runs when the call names no folder, and what a relative message file is read from.
+	folder?: string;
+	// A folder the call names, set against another by the host's path rules (drive letters and UNC paths included); by default `/` rules.
+	resolve?: Resolve;
 	tool: string;
 	input: unknown;
 	// The canonical path of a file or folder as the call wrote it, when it lies in the session's workspace; undefined outside it, and for a
 	// file inside a `.git` directory, which is not repository content. `role: "message"`: the path is where a git message is placed, so a `.git` one still counts.
 	locate(file: string, role?: "message"): Promise<string | undefined>;
-	// A file's current text; rejects when it cannot be read, which counts as empty.
+	// A file's current text, by the canonical path `locate` gave; rejects when it cannot be read, which counts as empty.
 	read(file: string): Promise<string>;
-	// The qualified refs the session knows; a bare short id counts when it is the id of one of these. Asked only when the call adds text, so
-	// a host that has to wait for them (a delegate on another thread) never does for a call that adds none.
+	// A message file's text, as `messageFiles` names it (below `folder`, or starting with `~`): empty unless it is a regular file of at most `LIMITS.messageFileBytes`
+	// (never a device or pipe, opened without blocking); rejects when it cannot be read, which counts as empty.
+	message(file: string): Promise<string>;
+	// The qualified refs the session knows; a bare short id counts when it is the id of one of these. Asked only when the call adds text (message
+	// files read first, an empty or unreadable one adds none), so a host that has to wait for them (a delegate on another thread) never does for a call that adds none.
 	known(): Promise<ReadonlySet<string>>;
 	projects?(): Promise<Iterable<string>>;
 }
@@ -172,7 +245,11 @@ function refsIn(body: string, projects: ReadonlySet<string>, shortIds: readonly 
 // The refs a call would add to repository content, in order of appearance; empty when it adds none. Files outside the workspace, files
 // inside a `.git` directory and internal URLs are not repository content.
 export async function offendingRefs(call: RefGuardCall): Promise<string[]> {
-	const adds = addedBy(call.tool, call.input).filter(added => added.text);
+	const adds = (await Promise.all(addedBy(call.tool, call.input, call.folder, call.resolve ?? joinFolder).map(async added => {
+		// A message file that cannot be read adds nothing.
+		const fromFiles = await Promise.all((added.messageFiles ?? []).map(file => call.message(file).catch(() => "")));
+		return { ...added, text: [added.text, ...fromFiles].filter(Boolean).join("\n") };
+	}))).filter(added => added.text);
 	if (!adds.length) return [];
 	const known = [...await call.known()];
 	const shortIds = [...new Set(known.map(shortIdOf))];

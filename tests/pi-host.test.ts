@@ -533,7 +533,8 @@ test("pi refuses a write or commit that names a ref of the plan until KATA_REF_G
   const refused = await write(`// tracked as ${ref}`);
   expect(refused).toMatchObject({ block: true });
   expect(refused.reason).toContain(ref);
-  expect(refused.reason).toContain("KATA_REF_GUARD=off");
+  expect(refused.reason).toContain("where Kata refs do not resolve");
+  expect(refused.reason).not.toContain("KATA_REF_GUARD");
   expect(await app.event("tool_call", { toolName: "edit", input: { path: path.join(cwd, "a.ts"), edits: [{ oldText: "x", newText: `// ${ref}` }] } })).toMatchObject({ block: true });
   expect(await app.event("tool_call", { toolName: "bash", input: { command: `git commit -m "fix ${ref}"` } })).toMatchObject({ block: true });
   expect(await write("// tracked as README.md#tasks")).toBeUndefined();

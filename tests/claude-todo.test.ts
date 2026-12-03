@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
@@ -925,6 +926,20 @@ test("a switch ends the session it leaves with that session's own debts, also wh
 	await eventually(async () => ((store.get(`session/${a}`) as any)?.endedAt ?? 0) > 0, true);
 });
 
+test("a git commit -F file naming a ref of the plan is denied, a clean file passes", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Guarded plan item"] });
+	const ref = `${PROJECT}#${(await parentOf(h.state.session)).short_id}`;
+	const folder = mkdtempSync(path.join(tmpdir(), "claude-ref-guard-"));
+	try {
+		writeFileSync(path.join(folder, "ref.txt"), `fix\n\nCloses ${ref}\n`); writeFileSync(path.join(folder, "clean.txt"), "fix the thing\n");
+		const fire = (command: string) => h.fire("tool.call", { tool: "Bash", tool_use_id: `g-${crypto.randomUUID()}`, command }, () => ({ result: "ok", text: "ok" }));
+		for (const command of [`git commit -F ${path.join(folder, "ref.txt")}`, `git commit --file=${path.join(folder, "ref.txt")}`]) expect((await fire(command)).deny, command).toContain(ref);
+		for (const command of [`git commit -F ${path.join(folder, "clean.txt")}`, `git commit -F ${path.join(folder, "missing.txt")}`]) expect((await fire(command)).deny, command).toBeUndefined();
+	} finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
 test("Write, Edit and a git commit that name a ref of the plan are denied until the refGuard option is off", async () => {
 	for (const off of [false, true]) {
 		const h = host(off ? { options: { kataExecutable: binary, refGuard: false } } : {});
@@ -943,7 +958,8 @@ test("Write, Edit and a git commit that name a ref of the plan are denied until 
 			const result = await fire(attempt);
 			if (off) { expect(result.deny).toBeUndefined(); continue; }
 			expect(result.deny).toContain(ref);
-			expect(result.deny).toContain("KATA_REF_GUARD=off");
+			expect(result.deny).toContain("where Kata refs do not resolve");
+			expect(result.deny).not.toContain("KATA_REF_GUARD");
 		}
 		for (const attempt of [{ tool: "Write", file_path: file, content: "// README.md#tasks" }, { tool: "Write", file_path: "/tmp/outside-notes.ts", content: ref }, { tool: "Bash", command: `kata comment ${ref} -m "note ${ref}"` }]) {
 			expect((await fire(attempt)).deny).toBeUndefined();

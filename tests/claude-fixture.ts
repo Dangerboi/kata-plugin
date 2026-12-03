@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "bun:test";
 import { eventually, realKata, unique } from "./kata-fixture";
@@ -144,8 +144,9 @@ function claudeHost(options: {
 		},
 		fs: {
 			stat: async (p: string, o?: any) => {
-				const real = realpathSync(p);
-				return { kind: "dir", size: 0, mtimeMs: 0, isLink: false, ...(o?.resolve ? { realPath: real } : {}) };
+				let info;
+				try { info = statSync(p); } catch { return { kind: "other", size: 0, mtimeMs: 0, isLink: false }; }
+				return { kind: info.isFile() ? "file" : info.isDirectory() ? "dir" : "other", size: info.size, mtimeMs: info.mtimeMs, isLink: false, ...(o?.resolve ? { realPath: realpathSync(p) } : {}) };
 			},
 			read: async (p: string) => readFileSync(p, "utf8"),
 			write: async (p: string, text: string) => writeFileSync(p, text)

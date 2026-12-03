@@ -16,6 +16,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - `append`, `unblock`, `block`, `drop` and `rm` start nothing; the `todo` description says `init and done start the next pending plain task.`
   - A block that parks a task on its PR no longer names a started task.
 
+#### Repository content
+
+- The refusal for a call that puts a Kata ref into the repository reads `Refused: this <tool> call puts <ref> into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.` and no longer mentions `KATA_REF_GUARD`; the setting is unchanged and still shown by `/kata status`. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
+
 ### Fixed
 
 #### Plans
@@ -35,6 +39,17 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - A subagent's Kata MCP `kata_create` or `kata_comment` call no longer gets a teammate on another MCP server's tool that only looks like it: once that server's `kata_create` or `kata_comment` returns a result that is not Kata's, the plugin leaves its calls alone for the session.
   - A server that has not answered yet, and any server that answers in Kata's shape, keeps the teammate. A failed call changes nothing, unless its error says `teammate` is an unexpected property; another Kata tool such as `kata_show` changes nothing.
+- A subagent that runs Kata through a variable set in more spellings is refused with the message to write the call out in full, not Claude Code's bare denial. The plugin reads the variable's value for the program it starts with, inside substitutions and defaults too; a variable set to another program (`K=$(which git)`) stays untouched.
+  - A default inside the value: `K="${KATA:-kata} --teammate t"`, and a nested one, `${K:-${J:-kata}}`.
+  - A substitution inside the value: `K="$(which kata) --teammate t"`, `K=$(realpath $(which kata))`.
+  - A lookup with a fallback or a filter: `K=$(command -v kata || echo kata)`, `K=$(which kata | head -1)`.
+
+#### Repository content
+
+- A `Bash` call running `git commit`, `git merge`, `git tag` or `git notes add` with `-F <file>`, `--file <file>`, `--file=<file>` or `-F<file>` (or `-F -` with stdin redirected from a file, for `git commit`, `git tag` and `git notes add`) is refused when that message file names a Kata ref the session works. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
+  - A relative file is read from the folder the Git command runs in; only a regular file of up to 1 MiB is read, so a device, a pipe, and a missing, unreadable or larger-than-1 MiB file are let through.
+  - Text a shell command writes to a file is not checked: a message file the same call writes first with `>`, `>>` or `tee` is not read.
+- A heredoc or here-string for another descriptor (`git commit -F - 3<<EOF`) and one given to `git merge -F -` (which names a file called `-`) are no longer refused, since Git does not read them as the message. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
 
 #### Display
 
