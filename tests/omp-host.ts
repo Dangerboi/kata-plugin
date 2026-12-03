@@ -381,7 +381,8 @@ export function ompHost(options: OmpHostOptions) {
       // The session file moves with the session, as omp's does: `<dir>/<id>.jsonl` beside the current one.
       const current = manager.getSessionFile();
       const file = current ? `${dirname(current)}/${next}.jsonl` : undefined;
-      await app.event("session_before_switch", { type: "session_before_switch", reason: fork ? "fork" : resume ? "resume" : "new", ...resume && { targetSessionFile: file ?? `${next}.jsonl` } });      manager.switchTo(next, fork ? { parentSession: previous } : {}, file);
+      await app.event("session_before_switch", { type: "session_before_switch", reason: fork ? "fork" : resume ? "resume" : "new", ...resume && { targetSessionFile: file ?? `${next}.jsonl` } });
+      manager.switchTo(next, fork ? { parentSession: previous } : {}, file);
       if (!fork) lists.delete(mainId);
       if (listFirst) await flush(sync(ctx));
       return app.event("session_switch", { type: "session_switch", reason: fork ? "fork" : "new" });

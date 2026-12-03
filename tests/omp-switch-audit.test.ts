@@ -169,3 +169,37 @@ test("a resume into the session's own earlier fork audits nothing", async () => 
   expect(await status(parent)).toBe("open");
   expect(closed.get(app)).toEqual([]);
 });
+
+test("a switch behind the session's queued work gives the audit up after the start wait and leaves the parent open", async () => {
+  const hold = holdNext();
+  const app = await start(hold.before);
+  const parent = await leaveReport(app, "switch-scout-giveup");
+  const limits = LIMITS as { switchAuditStartMs: number };
+  const waited = limits.switchAuditStartMs;
+  limits.switchAuditStartMs = 300;
+  hold.arm();
+  // A second subagent's report is being posted: its Kata calls hold the session's queue.
+  await app.emit("task:subagent:lifecycle", { id: "switch-scout-giveup-2", agent: "scout", status: "started", description: "Survey the tests" });
+  await app.emit("task:subagent:event", { id: "switch-scout-giveup-2", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "The tests are flat." }] } } });
+  await app.emit("task:subagent:lifecycle", { id: "switch-scout-giveup-2", agent: "scout", status: "completed", description: "Survey the tests" });
+  await hold.entered;
+  try {
+    const began = performance.now();
+    await app.switchSession("omp-switch-audit-giveup");
+    expect(performance.now() - began).toBeLessThan(300 + 5000);
+  } finally { limits.switchAuditStartMs = waited; hold.release(); }
+  await settled(app);
+  expect(await status(parent)).toBe("open");
+  expect(closed.get(app)).toEqual([]);
+});
+
+test("a resume into a fork whose header names the session by id audits nothing", async () => {
+  const app = await start();
+  const current = app.ctx.sessionManager.getSessionFile();
+  const parent = await leaveReport(app, "switch-scout-fork-by-id");
+  writeFileSync(`${dirname(current)}/omp-switch-audit-fork-id.jsonl`, `${JSON.stringify({ type: "session", version: 3, id: "omp-switch-audit-fork-id", parentSession: app.sid })}\n`);
+  await app.switchSession("omp-switch-audit-fork-id", { resume: true });
+  await settled(app);
+  expect(await status(parent)).toBe("open");
+  expect(closed.get(app)).toEqual([]);
+});

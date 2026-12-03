@@ -22,7 +22,7 @@ import { createLabels } from "./agentsview";
 import { LIMITS } from "./limits";
 import { expandHome, projectOfToml, readKataToml } from "./kata-toml";
 import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, startedLine, LOOKALIKES_NAMED, todoNoticeLine, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
-import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
+import { forkSourceOf, sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHook, type AgentHook } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
 
@@ -1047,13 +1047,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (id && !local) return automaticParentOf(job, id, ctx.cwd);
 	}
 
-	// omp records the fork source in the session header: its id, or its session file `<timestamp>_<id>.jsonl`.
-	function forkSource(ctx: HostContext): string | undefined {
-		const parentSession = ctx.sessionManager?.getHeader?.()?.parentSession;
-		if (typeof parentSession !== "string" || !parentSession) return undefined;
-		const name = path.basename(parentSession);
-		return name.endsWith(".jsonl") ? name.slice(name.indexOf("_") + 1, -".jsonl".length) || undefined : parentSession;
-	}
+	const forkSource = (ctx: HostContext): string | undefined => forkSourceOf(ctx.sessionManager?.getHeader?.()?.parentSession);
 
 	type BindOptions = { replay?: boolean; initRef?: string };
 	async function bind(job: Job, ctx: HostContext, { replay = true, initRef }: BindOptions = {}) {

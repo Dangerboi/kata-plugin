@@ -11,7 +11,7 @@ import { LIMITS } from "./limits";
 import path from "node:path";
 import { isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
 import { archiveId, delegateKeys, itemTicket, textOf } from "./model";
-import { sessionIdOf as sessionId } from "./host-types";
+import { forkSourceOf, sessionIdOf as sessionId } from "./host-types";
 import { loadPluginSettings, resolveSettings } from "./settings";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 import { selectedBackend, watchBackend } from "./backend-setting";
@@ -397,7 +397,6 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		return childSession(store.of(ctx)?.sessionId) ?? { agent: NAMESPACE, id: undefined };
 	}
 
-	// A delegate's session file starts with a header carrying its own session id, the one AgentsView lists it under.
 	// The header line of a session file, or undefined while the file is not readable or flushed.
 	function headerOf(file: string): Record<string, unknown> | undefined {
 		try {
@@ -411,6 +410,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		}
 		return undefined;
 	}
+	// A delegate's session file starts with a header carrying its own session id, the one AgentsView lists it under.
 	const childSessions = new Map<string, string>();
 	function childSession(file?: string) {
 		if (!file) return undefined;
@@ -528,8 +528,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		if (event.reason === "resume" && typeof event.targetSessionFile === "string") {
 			const current = ctx.sessionManager?.getSessionFile?.(), id = sessionId(ctx);
 			if (current && path.resolve(event.targetSessionFile) === path.resolve(current)) return;
-			const parent = headerOf(event.targetSessionFile)?.parentSession;
-			if (typeof parent === "string" && (parent === id || (current && path.resolve(parent) === path.resolve(current)))) return;
+			const source = forkSourceOf(headerOf(event.targetSessionFile)?.parentSession);
+			if (source && source === id) return;
 		}
 		const abandon = new AbortController();
 		let start!: () => void;
