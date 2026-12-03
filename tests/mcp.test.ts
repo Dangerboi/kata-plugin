@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { jsonBlocks, mcpBlocks, mcpDelegateInput, mcpOutcome, mcpVerb } from "../core/mcp";
+import { jsonBlocks, mcpBlocks, mcpDelegateInput, mcpLearn, mcpOutcome, mcpPrefix, mcpServers, mcpVerb } from "../core/mcp";
 import { kataShell } from "../core/shell";
 
 const shell = kataShell({ basename: file => file.split("/").pop()!, executable: "kata", vars: [] });
@@ -96,13 +96,13 @@ const kataCreate = { type: "object", required: ["title", "idempotency_key"], pro
 const kataComment = { type: "object", required: ["ref", "body", "idempotency_key"], properties: { ref: {}, body: {}, idempotency_key: {}, teammate: {} } };
 
 test("with the tool's schema in hand, only a tool that declares Kata's fields and a teammate gets one; a look-alike with the same input fields is left alone", () => {
-	expect(mcpDelegateInput("mcp__kata_create", created, "ana", kataCreate)).toEqual({ ...created, teammate: "ana" });
-	expect(mcpDelegateInput("mcp__kata_comment", commented, "ana", kataComment)).toEqual({ ...commented, teammate: "ana" });
+	expect(mcpDelegateInput("mcp__kata_create", created, "ana", { schema: kataCreate })).toEqual({ ...created, teammate: "ana" });
+	expect(mcpDelegateInput("mcp__kata_comment", commented, "ana", { schema: kataComment })).toEqual({ ...commented, teammate: "ana" });
 	const widget = { type: "object", required: ["title", "idempotency_key"], properties: { title: {}, idempotency_key: {} } };
-	expect(mcpDelegateInput("mcp__other__kata_create", created, "ana", widget)).toBeUndefined();
-	expect(mcpDelegateInput("mcp__other__kata_create", created, "ana", { ...kataCreate, required: ["title"] })).toBeUndefined();
-	expect(mcpDelegateInput("mcp__other__kata_comment", commented, "ana", kataCreate)).toBeUndefined();
-	expect(mcpDelegateInput("mcp__other__kata_create", created, "ana", null)).toBeUndefined();
+	expect(mcpDelegateInput("mcp__other__kata_create", created, "ana", { schema: widget })).toBeUndefined();
+	expect(mcpDelegateInput("mcp__other__kata_create", created, "ana", { schema: { ...kataCreate, required: ["title"] } })).toBeUndefined();
+	expect(mcpDelegateInput("mcp__other__kata_comment", commented, "ana", { schema: kataCreate })).toBeUndefined();
+	expect(mcpDelegateInput("mcp__other__kata_create", created, "ana", { schema: null })).toBeUndefined();
 });
 
 test("omp's bash form of a delegate's create or comment carries exactly one --teammate; claim, close, prefixed commands and other programs stay as written", () => {
@@ -114,4 +114,37 @@ test("omp's bash form of a delegate's create or comment carries exactly one --te
 	expect(shell.mcpDelegate("mcp__kata_create -j '{\"title\":\"T\"}' && mcp__kata_comment 8nch --body b", "ana")).toBe("mcp__kata_create --teammate 'ana' -j '{\"title\":\"T\"}' && mcp__kata_comment --teammate 'ana' 8nch --body b");
 	expect(shell.mcpDelegate("KATA_TEAMMATE=x mcp__kata_create 'T'", "ana")).toBe("KATA_TEAMMATE=x mcp__kata_create --teammate 'ana' 'T'");
 	for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason x", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "echo mcp__kata_create", "kata comment 8nch --body b", "other_kata_create T"]) expect(shell.mcpDelegate(command, "ana"), command).toBe(command);
+});
+
+test("a create or comment prefix that answers in another shape stops carrying the teammate; one that answers in Kata's shape never does; other verbs and failures teach nothing", () => {
+	const created = { title: "T", idempotency_key: "k" };
+	const made = { issue: { ref: "ab12", qualified_ref: "demo#ab12" }, project: { name: "demo" } };
+	expect(["mcp__kata__kata_create", "kata_kata_create", "mcp__kata_create", "kata_create", "mcp__KATA_create", "X_Kata_create"].map(mcpPrefix)).toEqual(["mcp__kata__", "kata_", "mcp__", "", "mcp__", "X_"]);
+	expect(mcpPrefix("mcp__kata__kata_load_issue_mutation")).toBeUndefined();
+	const servers = mcpServers(), carries = (tool: string) => !!mcpDelegateInput(tool, created, "ana", { servers });
+	// An empty `kata_next` (`{}`) or list, a failed call and an error result are no evidence.
+	mcpLearn(servers, "mcp__kata__kata_next", { structuredContent: {}, content: [] });
+	mcpLearn(servers, "mcp__kata__kata_list", { structuredContent: { issues: [] } });
+	mcpLearn(servers, "mcp__other__kata_create", { result: { ok: true }, isError: true });
+	mcpLearn(servers, "mcp__other__kata_create", { result: { content: [{ type: "text", text: "404 issue_not_found" }], isError: true } });
+	mcpLearn(servers, "mcp__other__kata_create", {});
+	expect([servers.kata.size, servers.foreign.size]).toEqual([0, 0]);
+	// A failure that says `teammate` is an unexpected property is another server's; one that does not, and a success shaped `{data, error: null}` with it, are not the same.
+	mcpLearn(servers, "mcp__strict__kata_create", { isError: true, content: [{ type: "text", text: 'validating "arguments": unexpected additional properties ["teammate"]' }] });
+	mcpLearn(servers, "mcp__strict__kata_comment", { result: { isError: true, content: [{ type: "text", text: "Unknown field: teammate" }] } });
+	mcpLearn(servers, "mcp__fails__kata_create", { isError: true, content: [{ type: "text", text: "unexpected additional properties [\"title\"]" }] });
+	mcpLearn(servers, "mcp__envelope__kata_create", { structuredContent: { data: { id: 1 }, error: null } });
+	expect([[...servers.kata], [...servers.foreign]]).toEqual([[], ["mcp__strict__", "mcp__envelope__"]]);
+	servers.foreign.clear();
+	expect(carries("mcp__kata__kata_create") && carries("mcp__other__kata_create")).toBe(true);
+	mcpLearn(servers, "mcp__other__kata_create", { result: { ok: true } });
+	mcpLearn(servers, "mcp__second__kata_comment", { result: { ok: true } });
+	expect(carries("mcp__other__kata_create")).toBe(false);
+	expect(carries("mcp__kata__kata_create")).toBe(true);
+	// A prefix is Kata's for good once it answers in Kata's shape, and is not parsed again.
+	mcpLearn(servers, "mcp__second__kata_create", { structuredContent: made });
+	expect([[...servers.kata], [...servers.foreign]]).toEqual([["mcp__second__"], ["mcp__other__"]]);
+	expect(carries("mcp__second__kata_create")).toBe(true);
+	mcpLearn(servers, "mcp__second__kata_create", { result: { ok: true } });
+	expect(carries("mcp__second__kata_create")).toBe(true);
 });

@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "bun:test";
 import { eventually, realKata, unique } from "./kata-fixture";
@@ -88,6 +88,8 @@ function claudeHost(options: {
 	/** Runs before a Kata call (`holdKata(…).before`): the call waits for it, and an answer it returns stands in for Kata's. */
 	before?: (argv: string[], init: any) => Promise<unknown> | undefined;
 	/** The engine's own permission decision at `tool.check` (a query has no `tool_use_id`): rules, mode and PreToolUse hooks; default: ask. */
+	/** The reason the host drops a prompt a plugin submits (the person pressed Stop): none, and the prompt goes through. */
+	dropSubmit?: () => string | undefined;
 	rules?: (e: { tool: string; input: any; tool_use_id?: string }) => { decision: "allow" | "ask" | "deny"; reason?: string; hook?: string };
 }) {
 	reset();
@@ -139,13 +141,16 @@ function claudeHost(options: {
 		prompt: {
 			submit: async (args: any) => {
 				submitted.push(args);
+				const drop = options.dropSubmit?.();
+				if (drop) return { drop };
 				return { text: args.text, origin: { kind: "plugin", name: PLUGIN } };
 			}
 		},
 		fs: {
 			stat: async (p: string, o?: any) => {
-				const real = realpathSync(p);
-				return { kind: "dir", size: 0, mtimeMs: 0, isLink: false, ...(o?.resolve ? { realPath: real } : {}) };
+				let info;
+				try { info = statSync(p); } catch { return { kind: "other", size: 0, mtimeMs: 0, isLink: false }; }
+				return { kind: info.isFile() ? "file" : info.isDirectory() ? "dir" : "other", size: info.size, mtimeMs: info.mtimeMs, isLink: false, ...(o?.resolve ? { realPath: realpathSync(p) } : {}) };
 			},
 			read: async (p: string) => readFileSync(p, "utf8"),
 			write: async (p: string, text: string) => writeFileSync(p, text)
@@ -386,8 +391,11 @@ function claudeHost(options: {
 				},
 				answer
 			),
-		/** A tool call of a subagent; the engine's own answer is the call as it would run. */
-		agentCall: (agentId: string, tool: string, input: Record<string, unknown> = {}, terminal: (e: any) => any = e => e) =>
+		/**
+		 * A tool call of a subagent; the engine's own answer is the call as it would run (a test reads the rewritten input from it), with the result Kata's server
+		 * gives a create or a comment (as `kata mcp serve` returns them) when the tool is one.
+		 */
+		agentCall: (agentId: string, tool: string, input: Record<string, unknown> = {}, terminal: (e: any) => any = e => (/kata_(create|comment)$/.test(e.tool) ? { ...e, result: KATA_ANSWERS[e.tool.endsWith("comment") ? "comment" : "create"] } : e)) =>
 			fire("tool.call", { tool, tool_use_id: `toolu_${unique()}`, agentId, ...input }, terminal),
 		check: (command: string, agentId?: string) =>
 			fire("tool.check", { tool: "Bash", input: { command }, tool_use_id: `toolu_${unique()}`, ...(agentId ? { agentId } : {}) }, rules),
@@ -431,3 +439,9 @@ export function claudeKata(prefix: string) {
 	}
 	return { ...store, author: AUTHOR, home, host, sh };
 }
+
+/** What `kata mcp serve` answers a create and a comment with (trimmed to the fields that name the issue, its project and the comment). */
+const KATA_ANSWERS = {
+	create: { content: [], structuredContent: { changed: true, event: { type: "issue.created" }, issue: { qualified_ref: "claudetest#3c9a", ref: "3c9a", status: "open", title: "t" }, project: { id: 2, name: "claudetest" } } },
+	comment: { content: [], structuredContent: { changed: true, comment: { author: "claude-builder", body: "b" }, event: { type: "issue.commented" }, issue: { qualified_ref: "claudetest#m5df", ref: "m5df", status: "open", title: "t" } } }
+};

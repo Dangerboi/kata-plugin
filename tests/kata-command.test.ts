@@ -78,7 +78,7 @@ test("/kata status names each missing piece", () => {
 	expect(lines(view({ inbox: { none: "personal" }, counts: undefined })).inbox).toBe("none — KATA_INBOX_USER names a personal inbox; set it to <user>/<name>");
 	expect(lines(view({ inbox: { address: "alice/lead", delivery: "live" }, counts: { trusted: 0, foreign: 0 } }))).toMatchObject({ inbox: "alice/lead · live", requests: "none" });
 	expect(lines(view({ inbox: { address: "alice/lead", delivery: "failed" } }))).toMatchObject({ inbox: "alice/lead · last read failed", requests: "read failed" });
-	expect(lines(view({ inbox: { address: "alice/lead", delivery: "failed", error: "project_not_initialized" } })).requests).toBe("read failed: project_not_initialized");
+	expect(lines(view({ inbox: { address: "alice/lead", delivery: "failed", code: "project_not_initialized" } })).requests).toBe("read failed: project_not_initialized");
 	expect(lines(view({ contract: "off" })).contract).toBe("off — kata agent-hook supplies it");
 	expect(lines(view({ inbox: { address: "alice/lead", delivery: "kata" }, counts: undefined }))).toMatchObject({ inbox: "alice/lead · kata supplies it", requests: "Kata supplies the inbox, without this plugin's actor filter" });
 	expect(lines(view({ settings: { executable: "/opt/kata", refGuard: false, liveInbox: true, debug: true } })).settings).toBe("executable=/opt/kata · ref guard off · live inbox on · debug on · contract source built-in");
@@ -239,4 +239,24 @@ test("omp /kata status shows the stored live inbox and ref guard settings", asyn
 	};
 	expect(await settingsLine({ liveInbox: true, refGuard: "off" })).toContain("· ref guard off · live inbox on ·");
 	expect(await settingsLine({ liveInbox: false, refGuard: "block" })).toContain("· ref guard on · live inbox off ·");
+});
+
+const statusRows = async (app: ReturnType<typeof omp>) => {
+	await app.command("status");
+	return Object.fromEntries(app.notes().at(-1)!.split("\n").map(line => [line.slice(0, 11).trim(), line.slice(11)]));
+};
+
+test("omp /kata status names the project of a bound folder before any plan exists", async () => {
+	const app = omp();
+	await app.event("session_start");
+	expect((await statusRows(app)).workspace).toMatch(/ \(project omp-v2-kcmd\)$/);
+});
+
+test("omp /kata status keeps the actor unconfirmed until a Kata call has returned it, makes no call to confirm it, and drops the note once a plan has", async () => {
+	const app = omp();
+	await app.event("session_start");
+	expect((await statusRows(app)).actor).toBe("v2-builder (not confirmed by Kata yet)");
+	expect(app.calls.some(a => a[0] === "whoami")).toBe(false);
+	await app.init(["Confirm the actor"]);
+	expect((await statusRows(app)).actor).toBe("v2-builder");
 });

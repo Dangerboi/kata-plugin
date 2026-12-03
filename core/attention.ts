@@ -1,4 +1,4 @@
-import type { Job, Kata } from "./kata-cli";
+import { locateDaemon, type Job, type Kata } from "./kata-cli";
 import { kataWait, LIMITS } from "./limits";
 import { ownedBy, META, sweepMarked, teammateOf, type KataIssue } from "./model";
 import type { OwnerGuard, Platform } from "./platform";
@@ -84,9 +84,8 @@ export function createAttention(deps: AttentionDeps) {
 			session.guard = ownGuard(ref, session.cwd, await deps.owned(job, ref, session.cwd));
 			await hook(job, mode, session.id, ref, session.cwd);
 			if (mode === "start" && session.hostRef) {
-				const route = JSON.parse(await kata.run(job, ["daemon", "locate"], session.hostCwd, { timeout: wait(LIMITS.daemonLocateMs) }));
-				const daemon = route.request_base_url || route.address;
-				if (typeof daemon === "string" && daemon) {
+				const daemon = await locateDaemon(kata.run, job, session.hostCwd, platform.env.get("KATA_HTTP_TIMEOUT"));
+				if (daemon) {
 					const identity = JSON.stringify({ ref: session.hostRef.trim(), daemon, cwd: session.hostCwd });
 					platform.env.set(HOST_MARKER, session.marker = JSON.stringify({ pid: platform.pid, identity }));
 				}

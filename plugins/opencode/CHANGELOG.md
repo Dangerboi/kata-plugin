@@ -17,15 +17,37 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - The line that tells the lead a subagent marked a ticket done is shorter: it names the subagent and the ticket, says the ticket stays open, and gives `kata close` with the message and `--test` flags. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
   - The other evidence flags stay in the `todo` description and in Kata's own refusal.
 
+#### Repository content
+
+- The refusal for a call that puts a Kata ref into the repository reads `Refused: this <tool> call puts <ref> into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.` and no longer mentions `KATA_REF_GUARD`; the setting is unchanged and still shown by `/kata status`. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
+
+#### Status
+
+- `/kata status` words the note on an actor Kata has not reported `(not confirmed by Kata yet)`, in place of the long fallback explanation. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
+
 ### Fixed
+
+#### Delegates
+
+- A subagent's or the lead's Kata MCP `kata_create` or `kata_comment` call no longer gets a teammate on another MCP server's tool that only looks like it: once that server's `kata_create` or `kata_comment` returns a result that is not Kata's, the plugin leaves its calls alone until the plugin reloads.
+  - A server that has not answered yet, and any server that answers in Kata's shape, keeps the teammate. A failed call changes nothing, unless its error says `teammate` is an unexpected property; another Kata tool such as `kata_show` changes nothing.
+- A subagent's rollback no longer waits on the hub before it releases the issue: the subagent's keys clear first, and giving the lead's claim its deadline back has its own bounded wait (5 s, longer when `KATA_HTTP_TIMEOUT` is), so a slow spoke does not hold the lead's queue or leave the issue marked as delegated. A re-time that fails is tried again at the next settle. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
 
 #### Inbox and attention
 
 - A subagent's rollback no longer waits on the hub before it releases the issue: the delegate's keys clear first, and giving the lead's claim its deadline back has its own 5 s wait, so a slow spoke does not hold the lead's queue. A re-time that fails leaves the claim untimed. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
 
+#### Repository content
+
+- A `shell` call running `git commit`, `git merge`, `git tag` or `git notes add` with `-F <file>`, `--file <file>`, `--file=<file>` or `-F<file>` (or `-F -` with stdin redirected from a file, for `git commit`, `git tag` and `git notes add`) is refused when that message file names a Kata ref the session works. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
+  - A relative file is read from the folder the Git command runs in; only a regular file of up to 1 MiB is read, so a device, a pipe, and a missing, unreadable or larger-than-1 MiB file are let through.
+  - Text a shell command writes to a file is not checked: a message file the same call writes first with `>`, `>>` or `tee` is not read.
+- A heredoc or here-string for another descriptor (`git commit -F - 3<<EOF`) and one given to `git merge -F -` (which names a file called `-`) are no longer refused, since Git does not read them as the message. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
+
 #### Status
 
 - `/kata status` shows ` (project <name>)` on the workspace row whenever the folder resolves to a project, a bound folder with no plan yet included. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
+- `/kata status` drops the actor's note once a Kata call has returned the actor. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 - `/kata status` drops the actor's fallback note once Kata has reported the actor, and the note reads `(not confirmed by Kata yet)`. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 
 ## [2.0.0] - 2026-12-03

@@ -352,7 +352,8 @@ test("omp refuses a write or commit that names a ref of the plan, for the lead a
   const refused = await write(app, `// tracked as ${ref}`);
   expect(refused).toMatchObject({ block: true });
   expect(refused.reason).toContain(ref);
-  expect(refused.reason).toContain("KATA_REF_GUARD=off");
+  expect(refused.reason).toContain("where Kata refs do not resolve");
+  expect(refused.reason).not.toContain("KATA_REF_GUARD");
   expect(await write(app, "// tracked as README.md#tasks")).toBeUndefined();
   expect(await app.event("tool_call", { toolName: "write", input: { path: `${outside}/notes.ts`, content: ref } })).toBeUndefined();
   expect(await app.event("tool_call", { toolName: "bash", input: { command: `git commit -m "fix ${ref}"` } })).toMatchObject({ block: true });

@@ -252,17 +252,19 @@ test("a rollback releases the delegate's keys before it re-times the lead's clai
   expect(waited).toBe(LIMITS.retimeMs);
 });
 
-test("a rollback whose re-time fails still ends: the delegate's keys are gone, the claim stays untimed and nothing is owed", async () => {
-  const a = lead(); const { ref } = await leadClaim(a, "Build the tau widget");
+test("a rollback whose re-time fails has already cleared the delegate's keys, and the next settle re-times the claim", async () => {
+  const a = lead(); const { ref, expires } = await leadClaim(a, "Build the tau widget");
   await a.delegates.apply(a.started("tau", "Build the tau widget"), NO_JOB);
   let failed = 0;
   fault.failing = args => args[0] === "claim" && args.includes("--ttl") && ++failed === 1;
   await a.delegates.apply({ type: "exited", id: "tau", outcome: "ended" }, NO_JOB);
   expect(failed).toBe(1);
-  const view = (await show(ref)).issue;
-  expect(view.assignment_expires_on).toBeFalsy();
-  expect(view.owner).toBe("lead-actor");
-  expect(view.metadata["omp.subagent_id"]).toBeUndefined();
+  const first = (await show(ref)).issue;
+  expect(first.assignment_expires_on).toBeFalsy();
+  expect(first.metadata["omp.subagent_id"]).toBeUndefined();
+  fault.failing = undefined;
+  await a.view();
+  expect(sameDeadline(Date.parse((await show(ref)).issue.assignment_expires_on), expires)).toBe(true);
   expect(a.core.session.owes()).toBe(false);
 });
 
@@ -410,7 +412,7 @@ test("an assignment is refused, with no delegate keys left, when someone closes 
   expect(view.metadata.teammate).toBe(before.teammate);
 });
 
-test("a write between the rollback's read and its re-time makes the revision check fail: the claim stays as the person left it and the rollback is done", async () => {
+test("a write between the rollback's read and its re-time makes the revision check throw, and the next settle does not re-time again", async () => {
   const a = lead(); const { ref } = await leadClaim(a, "Build the sho widget");
   await a.delegates.apply(a.started("sho2", "Build the sho widget"), NO_JOB);
   let claims = 0, wrote = false;
@@ -425,5 +427,24 @@ test("a write between the rollback's read and its re-time makes the revision che
   await a.view();
   fault.holding = undefined;
   expect(claims).toBe(1);
+  const view = (await show(ref)).issue;
+  expect(view.assignment_expires_on).toBeTruthy();
   expect(a.core.session.owes()).toBe(false);
+});
+
+test("a retried re-time does nothing once another delegate holds the issue", async () => {
+  const a = lead(); const { ref } = await leadClaim(a, "Build the rho widget");
+  await a.delegates.apply(a.started("rho", "Build the rho widget"), NO_JOB);
+  fault.failing = args => args[0] === "claim" && args.includes("--ttl");
+  await a.delegates.apply({ type: "exited", id: "rho", outcome: "ended" }, NO_JOB);
+  fault.failing = undefined;
+  expect((await show(ref)).issue.assignment_expires_on).toBeFalsy();
+  // Another delegate works the issue under the claim as it stands.
+  await kata(["meta", "set", ref, "omp.subagent_id", "other-delegate", "--json"]);
+  let claims = 0;
+  fault.holding = async args => { if (args[0] === "claim" && args.includes("--ttl")) claims++; };
+  await a.view();
+  fault.holding = undefined;
+  expect(claims).toBe(0);
+  expect((await show(ref)).issue.assignment_expires_on).toBeFalsy();
 });

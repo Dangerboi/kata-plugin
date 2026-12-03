@@ -255,7 +255,8 @@ export const SCENARIOS: Scenario[] = [{
 		checks.push({ name: "the delivered message names the sender, the issue and how to clear it", ok: text.includes("smoke-user") && text.includes(qual(target)) && text.includes(`kata notify ${qual(target)} --to smoke-user/lead --clear`), detail: text });
 		await sleep(1500);
 		await session.prompt("after the idle delivery");
-		checks.push({ name: "the inbox section shows the request on the next prompt", ok: shows("smoke-idle-marker"), detail: JSON.stringify(main().at(-1)?.messages) });
+		// The delivered message already told the model: the next prompt's inbox section does not repeat the request.
+		checks.push({ name: "the next prompt's inbox section does not repeat the delivered request", ok: !shows("smoke-idle-marker"), detail: JSON.stringify(main().at(-1)?.messages) });
 		// Later requests keep the delivered message in their history, so a second delivery shows as a second copy there.
 		const copies = (mark: string) => main().at(-1)?.users.filter(u => u.includes(mark)).length ?? 0;
 		checks.push({ name: "the idle request was delivered once", ok: copies("smoke-idle-marker") === 1, detail: `${copies("smoke-idle-marker")} copies` });

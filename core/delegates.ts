@@ -3,7 +3,7 @@ import type { ToolWording } from "./wording";
 import { escapeRegExp, hasRef, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
-import { LIMITS } from "./limits";
+import { kataWait, LIMITS } from "./limits";
 import { messageOf } from "./platform";
 
 // The delegate lifecycle, shared by every host: an omp or OpenCode lead and the pi child (see GLOSSARY.md: Delegate,
@@ -265,6 +265,8 @@ interface DelegatesEnv {
 	// Saves the lead's snapshot: called after every change to a record, so a cleanup the process never finished survives it.
 	persist(job: Job): void;
 	kata: Pick<Kata, "run" | "show" | "projectNames">;
+	// Kata's own `KATA_HTTP_TIMEOUT`, when set.
+	httpTimeout(): string | undefined;
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
 	owned(job: Job, ref: string, cwd: string, options?: OwnedOptions): Promise<KataIssue>;
 	work(job: Job, ref: string, key: string, value: string | boolean | undefined, cwd: string, expected: KataIssue): Promise<KataIssue>;
@@ -586,6 +588,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// A delegate that exited having run no tool did nothing: put the issue back as it was (a hand back keeps the lead's claim untimed).
 	// `issue` is the current state: each step runs only while it is still undone, so a rollback that failed partway finishes on the next settle.
+	// The delegate's keys are the second to last step: the issue stops showing a delegate that is gone before the lead's claim gets its deadline back.
 	async function rollback(job: Job, r: DelegateRecord, issue: KataIssue, restore: Restore) {
 		const ref = refOf(r)!, cwd = r.binding!.workspace;
 		const set = (key: string) => restore.meta[key] === undefined ? ["meta", "unset", ref, key] : ["meta", "set", ref, key, String(restore.meta[key])];
@@ -608,24 +611,25 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// The issue stops showing the delegate as soon as these local writes land: the re-time below may wait on a slow hub.
 		for (const key of RELEASED) await env.kata.run(job, set(key), cwd);
 		r.archived = undefined;
-		// The lead's claim lost its TTL when the delegate was assigned: give it the time left to the saved deadline. `claim --ttl` has no
-		// owner guard and takes an unowned issue, so it runs only after a read taken right before it shows the actor still owns the issue
-		// and the claim still untimed (a renewal the lead made since keeps its own deadline). Its output must show the owner and the
-		// revision of that read + 1, as `dropExpiry` checks; what remains is the single call between that read and the claim. A restore
-		// point saved by an earlier version has no deadline and leaves the claim untimed. The reads and the claim get `retimeMs` each, and
-		// a re-time that fails or times out leaves the claim untimed,: the rollback is done
-		// (the delegate's keys are gone), and the lead's queue must not wait on a hub that answers slowly.
-		if (!restore.claimed && restore.expires) {
-			try {
-				const last = (await env.kata.show(job, ref, cwd, { timeout: LIMITS.retimeMs })).issue;
-				if (last.status === "open" && last.owner === actor && !last.assignment_expires_on) {
-					const left = Math.ceil((Date.parse(restore.expires) - env.clock()) / 1000);
-					const ttl = Number.isFinite(left) ? Math.min(LIMITS.retimeMaxS, Math.max(LIMITS.retimeMinS, left)) : LIMITS.retimeMinS;
-					const out: { issue: KataIssue } = JSON.parse(await env.kata.run(job, ["claim", ref, "--ttl", `${ttl}s`], cwd, { timeout: LIMITS.retimeMs }));
-					if (!ownWriteLanded(out.issue, actor, last)) throw new Error(`Kata issue ${ref} changed while its claim was re-timed; the claim stays untimed.`);
-				}
-			} catch (error) { env.debug(error); }
-		}
+		await retimeClaim(job, ref, cwd, actor, restore);
+	}
+
+	// The lead's claim lost its TTL when the delegate was assigned: give it the time left to the saved deadline. `claim --ttl` has no
+	// owner guard and takes an unowned issue, so it runs only after a read taken right before it shows the actor still owns the issue
+	// and the claim still untimed (a renewal the lead made since keeps its own deadline). Its output must show the owner and the
+	// revision of that read + 1, as `dropExpiry` checks, or it throws; what remains is the single call between that read and the claim.
+	// A restore point saved by an earlier version has no deadline and leaves the claim untimed. Each call waits at most `retimeMs`
+	// (longer on a slow daemon, see `kataWait`), so a slow hub does not hold the lead's queue; a failure throws, and the next settle
+	// tries again, finding the claim timed (and doing nothing) once a claim landed.
+	async function retimeClaim(job: Job, ref: string, cwd: string, actor: string, restore: Restore) {
+		if (restore.claimed || !restore.expires) return;
+		const timeout = kataWait(LIMITS.retimeMs, env.httpTimeout());
+		const last = (await env.kata.show(job, ref, cwd, { timeout })).issue;
+		if (last.status !== "open" || last.owner !== actor || last.assignment_expires_on) return;
+		const left = Math.ceil((Date.parse(restore.expires) - env.clock()) / 1000);
+		const ttl = Number.isFinite(left) ? Math.min(LIMITS.retimeMaxS, Math.max(LIMITS.retimeMinS, left)) : LIMITS.retimeMinS;
+		const out: { issue: KataIssue } = JSON.parse(await env.kata.run(job, ["claim", ref, "--ttl", `${ttl}s`], cwd, { timeout }));
+		if (!ownWriteLanded(out.issue, actor, last)) throw new Error(`Kata issue ${ref} changed while its claim was re-timed; the next settle retries.`);
 	}
 
 	// Writes the teammate under the revision of the read it was checked against.
@@ -867,9 +871,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (r.state === "assigned") await postReport(job, r, ref, cwd, shown, exited);
 			return settled();
 		}
-		// A delegate whose assignment was written ends by dropping its subagent id (rollback and hand back both write it last),
-		// so an id that is no longer its own means the cleanup already ran, maybe in another session.
-		if (r.state === "assigned" && !holding(r, issue)) return settled();
+		// A delegate whose assignment was written ends by dropping its subagent id (a hand back writes it last; a rollback, before the lead's
+		// claim is re-timed), so an id that is no longer its own means the cleanup already ran, maybe in another session.
+		if (r.state === "assigned" && !holding(r, issue)) {
+			// An idle delegate's rollback that cleared its keys and then failed to re-time the claim finishes that step here.
+			// Only while no delegate holds the issue now: a later one works under the claim as it is.
+			if (!r.ranTool && r.restore && !heldBy(issue.metadata)) await retimeClaim(job, ref, cwd, await env.actor(job, cwd, ref), r.restore);
+			return settled();
+		}
 		// A failed or cut-off assignment the issue's holder refused (another delegate holds it) has nothing to hand back.
 		if ((r.state === "failed" || r.state === "started") && heldBy(issue.metadata) && !holding(r, issue)) return settled();
 		// A teammate's turn end leaves it idle, waiting for a message: its report is posted and it keeps the issue; nothing is raised.

@@ -17,6 +17,7 @@ function fakeStream() {
 		killed: 0,
 		push(line: string) { queue.push(line); wake?.(); },
 		end() { done = true; wake?.(); finish(); },
+		isEnded: () => done,
 		exited,
 		async *lines() {
 			for (;;) {
@@ -34,12 +35,12 @@ function slotLine(id: number, issue: string, to: object | null, o: { from?: obje
 // A streamed request names its project (`proj#abcd`); the rows below compare the short id.
 const summary = (text: string) => text.split("\n").filter(l => l.startsWith("- ")).map(l => `${/issue="(?:[^"#]*#)?([^"]*)"/.exec(l)![1]}:${JSON.parse(/ message=(".*")$/.exec(l)![1])}`).join("|");
 // What the follower holds, delivered or not: the requests `/kata inbox` lists. `published` is what a prompt carries, which leaves out a request already delivered.
-const held = (t: { snapshots: { requests: any[]; mine: string }[] }) => t.snapshots.at(-1)!.requests.map(r => `${String(r.ref).replace(/^.*#/, "")}:${r.message}`).join("|");
+const held = (t: { snapshots: { requests: any[]; mine: string; told: number }[] }) => t.snapshots.at(-1)!.requests.map(r => `${String(r.ref).replace(/^.*#/, "")}:${r.message}`).join("|");
 const slot = (message: string, extra: object = {}) => ({ from: "lead", message, ...extra });
 
-function follower(options: { requests?: () => unknown[]; read?: () => Promise<unknown>; head?: () => Promise<number>; actor?: () => Promise<string>; spawn?: (cursor?: number) => any; replies?: InboxFollowerDeps["replies"]; replied?: () => void } = {}) {
+function follower(options: { requests?: () => unknown[]; read?: () => Promise<unknown>; head?: () => Promise<number>; actor?: () => Promise<string>; spawn?: (cursor?: number) => any; replies?: InboxFollowerDeps["replies"]; replied?: () => void; deliver?: InboxFollowerDeps["deliver"] } = {}) {
 	const streams: ReturnType<typeof fakeStream>[] = [], cursors: (number | undefined)[] = [];
-	const delivered: string[] = [], published: string[] = [], texts: string[] = [], snapshots: { requests: any[]; mine: string }[] = [], timers: (() => void)[] = [], delays: number[] = [], debugged: unknown[] = [];
+	const delivered: string[] = [], published: string[] = [], texts: string[] = [], snapshots: { requests: any[]; mine: string; told: number }[] = [], timers: (() => void)[] = [], delays: number[] = [], debugged: unknown[] = [];
 	let reads = 0;
 	const clock = { now: 0 };
 	const deps: InboxFollowerDeps = {
@@ -53,7 +54,7 @@ function follower(options: { requests?: () => unknown[]; read?: () => Promise<un
 			streams.push(s);
 			return { lines: s.lines(), exited: s.exited, kill: () => { s.killed++; s.end(); } };
 		},
-		deliver: text => delivered.push(text),
+		deliver: (text, done) => { delivered.push(text); if (options.deliver) options.deliver(text, done); else done(true); },
 		publish: (text, snapshot) => { published.push(summary(text)); texts.push(text); snapshots.push(snapshot); },
 		head: options.head ?? (async () => 0),
 		now: () => clock.now,
@@ -82,7 +83,7 @@ test("a stream line that is a reply to a comment asks for a verdict read; other 
 });
 
 test("parseStreamLine reads a slot write, a clear and a reset frame, and ignores other keys", () => {
-	expect(parseStreamLine(slotLine(5, "abcd", slot("hi", { re: "c:1", kind: "reply" })), KEY)).toMatchObject({ type: "slot", key: "abcd", ref: "proj#abcd", eventId: 5, to: { from: "lead", message: "hi", re: "c:1", kind: "reply" } });
+	expect(parseStreamLine(slotLine(5, "abcd", slot("hi", { re: "c:1", kind: "reply" })), KEY)).toMatchObject({ type: "slot", ref: "proj#abcd", eventId: 5, to: { from: "lead", message: "hi", re: "c:1", kind: "reply" } });
 	expect(parseStreamLine(slotLine(6, "abcd", null), KEY)).toMatchObject({ type: "slot", eventId: 6, to: null });
 	expect(parseStreamLine('{"reset_required":true,"reset_after_id":42}', KEY)).toEqual({ type: "reset", after: 42 });
 	expect(parseStreamLine(slotLine(7, "abcd", slot("x")), slotKey("other/addr"))).toBeUndefined();
@@ -315,6 +316,108 @@ test("a request delivered as a notice is left out of the section until its value
 	await tick();
 	expect(t.published.at(-1)).toBe("");
 	expect(t.snapshots.at(-1)!.requests).toHaveLength(1);
+	t.follow.stop();
+});
+
+test("a request counts as delivered only when the host says so: while it is pending, and after it reports a drop, the section's content follows the outcome", async () => {
+	const reports: ((committed: boolean) => void)[] = [];
+	const t = follower({ deliver: (_text, done) => { reports.push(done); } });
+	t.follow.start(); await tick();
+	t.streams[0].push(slotLine(5, "abcd", slot("first")));
+	await tick();
+	// Pending: a prompt now would carry the request and the aside would then repeat it.
+	expect(t.delivered).toHaveLength(1);
+	expect(t.published.at(-1)).toBe("");
+	reports[0]!(false);
+	// Dropped: the section carries the request, the model was never told.
+	expect(t.published.at(-1)).toBe("abcd:first");
+	expect(t.snapshots.at(-1)!.told).toBe(0);
+	t.streams[0].push(slotLine(6, "wxyz", slot("second")));
+	await tick();
+	expect(t.published.at(-1)).toBe("abcd:first");
+	reports[1]!(true);
+	// The outcome is applied where it is reported: no tick between the report and the section.
+	expect(t.published.at(-1)).toBe("abcd:first");
+	expect(t.snapshots.at(-1)!.told).toBe(1);
+	t.follow.stop();
+});
+
+test("a request waiting on its reply notice's lookup is already kept out of the section", async () => {
+	const lookup = Promise.withResolvers<null>();
+	const replies = { get: () => undefined, load: () => lookup.promise };
+	const t = follower({ replies });
+	t.follow.start(); await tick();
+	t.streams[0].push(slotLine(5, "cq8s", reply({ from: "lead" })));
+	await tick();
+	expect(t.delivered).toHaveLength(0);
+	expect(t.published.at(-1)).toBe("");
+	lookup.resolve(null); await tick(); await tick();
+	expect(t.delivered).toHaveLength(1);
+	t.follow.stop();
+});
+
+test("forgetTold puts the requests delivered so far back in the section", async () => {
+	const t = follower({ requests: () => [{ ref: "seed", title: "S", ...slot("waiting") }] });
+	t.follow.start(); await tick();
+	t.streams[0].push(slotLine(5, "abcd", slot("live")));
+	await tick();
+	expect(t.published.at(-1)).toBe("seed:waiting");
+	t.follow.forgetTold();
+	expect(t.published.at(-1)).toBe("seed:waiting|abcd:live");
+	expect(t.snapshots.at(-1)!.told).toBe(0);
+	expect(t.delivered).toHaveLength(1);
+	t.follow.stop();
+});
+
+test("two restreams racing while the stream is being spawned leave one stream, and the replaced ones are killed", async () => {
+	const spawns: { gate: PromiseWithResolvers<void>; killed: number }[] = [];
+	const t = follower({ spawn: () => {
+		const entry = { gate: Promise.withResolvers<void>(), killed: 0 }, s = fakeStream();
+		spawns.push(entry);
+		return entry.gate.promise.then(() => ({ lines: s.lines(), exited: s.exited, kill: () => { entry.killed++; s.end(); } }));
+	} });
+	t.follow.start(); await tick();
+	spawns[0]!.gate.resolve(); await tick(); await tick();
+	t.follow.restream(); t.follow.restream();
+	expect(spawns).toHaveLength(3);
+	for (const entry of spawns.slice(1)) entry.gate.resolve();
+	await tick(); await tick();
+	expect(spawns.map(e => e.killed)).toEqual([1, 1, 0]);
+	t.follow.stop();
+	expect(spawns[2]!.killed).toBe(1);
+});
+
+test("a restream while a restart waits on the actor does not leave two streams: one runs, none after stop", async () => {
+	const gate = Promise.withResolvers<string>();
+	let calls = 0;
+	const t = follower({ actor: () => ++calls >= 2 ? gate.promise : Promise.resolve("lead") });
+	t.follow.start(); await tick();
+	expect(t.streams).toHaveLength(1);
+	// The stream drops: the restart timer fires and boot waits on the actor.
+	t.streams[0].end(); await tick();
+	t.timers[0]!(); await tick();
+	t.follow.restream(); await tick();
+	expect(t.streams).toHaveLength(2);
+	gate.resolve("lead"); await tick(); await tick();
+	expect(t.streams).toHaveLength(2);
+	expect(t.streams.filter(s => !s.isEnded())).toHaveLength(1);
+	t.follow.stop();
+	expect(t.streams.filter(s => !s.isEnded())).toHaveLength(0);
+});
+
+test("two projects' issues with one short id are two requests when a read lists every project, and a clear of one leaves the other", async () => {
+	let listed = [{ ref: "alpha#abcd", title: "A", ...slot("one") }, { ref: "beta#abcd", title: "B", ...slot("two") }];
+	const t = follower({ requests: () => listed });
+	t.follow.start(); await tick();
+	expect(t.snapshots.at(-1)!.requests.map(r => r.ref).sort()).toEqual(["alpha#abcd", "beta#abcd"]);
+	const line = (id: number, project: string, to: object | null) => JSON.stringify({ event_id: id, type: "issue.metadata_updated", project_name: project, issue_short_id: "abcd", payload: { diff: { [KEY]: { from: null, to } } } });
+	t.streams[0].push(line(7, "alpha", null));
+	await tick();
+	expect(t.snapshots.at(-1)!.requests.map(r => r.ref)).toEqual(["beta#abcd"]);
+	t.streams[0].push(line(8, "beta", slot("three")));
+	await tick();
+	expect(t.snapshots.at(-1)!.requests.map(r => `${r.ref}:${r.message}`)).toEqual(["beta#abcd:three"]);
+	expect(t.delivered).toHaveLength(1);
 	t.follow.stop();
 });
 

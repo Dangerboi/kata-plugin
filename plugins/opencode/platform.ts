@@ -70,6 +70,8 @@ export interface Platform {
 	appendFile(file: string, text: string): void;
 	// A file's text, rejecting when it cannot be read (the ref guard compares an edit with what the file holds). Read whole: callers bound the wait.
 	readFile(file: string): Promise<string>;
+	// A Git message file's text for the ref guard: the file is opened once without blocking and only a regular file of at most `maxBytes` is read (a device, pipe, folder or larger file gives ""); rejects when it cannot be opened.
+	readRegularFile(file: string, maxBytes: number): Promise<string>;
 	// The user's home folder, where a leading `~` of a path points; absent when the host knows none.
 	home?: string;
 }

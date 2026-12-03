@@ -44,7 +44,7 @@ interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   /** Tool call id passed to `execute`. */
   callId?: string;
   /** Receives the adapter's `sendUserMessage` calls; omitted: the host offers none. */
-  sendUserMessage?: (...args: any[]) => void;
+  sendUserMessage?: (...args: any[]) => void | Promise<unknown>;
   /** Runs after each `event`, e.g. to undo process-level side effects of the handler. */
   afterEvent?: () => void;
   /** omp's queue never makes a tool result wait for `replace`; lists collapse newest-wins while one runs. By default the harness's `call`, `batch`, `edit` and `backend` return once the queue is drained, so a test reads Kata right after; with `queuedReplace` they return at once and `settled()` awaits the queue, except that `init` still waits for the queue (it returns the plan parent, which the backend's `replace` makes) unless it is held. `holdReplace()` pauses the queue either way. */
