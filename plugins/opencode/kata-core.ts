@@ -3186,6 +3186,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			let asked: Promise<Known | undefined> | undefined; const more = () => asked ??= Promise.resolve(also());
 			const found = await offendingRefs({
 				...call,
+				folder: cwd,
 				async projects() { return [...state.learnedProjects, ...(await more())?.projects ?? [], ...(await Promise.all(workspaces.map(workspaceProject))).filter((name): name is string => !!name)]; },
 				async known() { return new Set([...knownRefs(ctx), ...(await more())?.refs ?? []]); },
 				async locate(file, role) {
@@ -3200,9 +3201,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					return role !== "message" && canonical.slice(base.length).split(separator).includes(".git") ? undefined : canonical;
 				},
 				read: file => platform.readFile(file),
+				// A `~` left in the path (`~user/m`, or no home known) is not a path to read from the process's folder.
+				message: async file => { const at = home(file); return at.startsWith("~") ? "" : platform.readRegularFile(at, LIMITS.messageFileBytes); },
+				resolve: (base, dir) => { const at = home(dir); return at.startsWith("~") ? dir : path.resolve(base, at); },
 			});
 			if (!found.length) return undefined;
-			return `Refused: this ${call.tool} call puts ${found.join(", ")} into the repository. Kata refs only resolve in the local tracker, so code, comments, tests, docs and commit messages should describe the behaviour instead. Rewrite it without the ref and retry. To turn this check off, set KATA_REF_GUARD=off.`;
+			return `Refused: this ${call.tool} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;
 		})(), LIMITS.refGuardMs);
 	}
 

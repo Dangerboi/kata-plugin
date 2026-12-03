@@ -51,6 +51,8 @@ export const LIMITS = {
 	// so the wait ends 1 s earlier, and past it the call is accepted unchecked instead of failing with nothing saved.
 	todoApplyMs: 9000,
 	refGuardMs: 2000,
+	// The most bytes of a Git message file (`git commit -F <file>`) the ref guard reads; a larger file is not read.
+	messageFileBytes: 1 << 20,
 	// How long the read of a named plan parent (for the lines a todo result says about it) may take: past it the lines stay unsaid and come with the next result.
 	parentReadMs: 3000,
 	// What the probe and `/kata status` give `kata list --limit 1`, and what `git config user.name` gets for an actor with no ref.
