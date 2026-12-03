@@ -65,10 +65,11 @@ export default {
 			await role.lead.revive("alive");
 			await role.lead.ready();
 			const { lead } = role;
-			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { context: false });
 			// The plan section changes with almost every plan change, and a changed system prompt breaks the provider's cache for the
-			// whole history after it. While the request window holds a `todowrite` result the model has the plan already.
-			if (sections.todo && !holdsPlan(event.messages, "todowrite")) event.system.push({ type: "text", text: sections.todo });
+			// whole history after it. While the request window holds a `todowrite` result the model has the plan already, so no section is built and Kata is not read for it.
+			const held = holdsPlan(event.messages, "todowrite");
+			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { context: false, plan: !held });
+			if (sections.todo && !held) event.system.push({ type: "text", text: sections.todo });
 		});
 		const onLead = (types: readonly string[], act: (lead: Lead, type: string) => Promise<unknown>) => seam.events(types, async (event, role) => {
 			if (role.kind === "lead") await act(role.lead, event.type);

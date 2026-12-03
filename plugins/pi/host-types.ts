@@ -23,3 +23,10 @@ export type SavedEntry = { type: "custom"; customType: string; data: unknown };
 
 // The id of the session a context belongs to, when the host gives one.
 export const sessionIdOf = (ctx: HostContext | undefined): string | undefined => ctx?.sessionManager?.getSessionId?.();
+
+// omp records the fork source in the session header's `parentSession`: its id, or its session file `<timestamp>_<id>.jsonl`.
+export function forkSourceOf(parentSession: unknown): string | undefined {
+	if (typeof parentSession !== "string" || !parentSession) return undefined;
+	const name = parentSession.split(/[\\/]/).pop()!;
+	return name.endsWith(".jsonl") ? name.slice(name.indexOf("_") + 1, -".jsonl".length) || undefined : parentSession;
+}

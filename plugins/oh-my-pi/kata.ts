@@ -3,14 +3,17 @@
 import { closeSync, openSync, readSync } from "node:fs";
 import { createAsides } from "./asides";
 import { createKataCore, NATIVE_TODO_COMMANDS, snapshotEntry } from "./kata-core";
+import { itemRow } from "./wording";
 import { mcpCarriesTeammate, mcpDelegateInput } from "./mcp";
 import { delegateWhere } from "./kata-toml";
 import { execKata, exportedTranscript, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
 import { NO_JOB } from "./kata-cli";
-import { closeEnv, debugTo } from "./platform";
+import { closeEnv, debugTo, waitAtMost } from "./platform";
+import { LIMITS } from "./limits";
+import path from "node:path";
 import { isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
-import { archiveId, delegateKeys, itemTicket, textOf } from "./model";
-import { sessionIdOf as sessionId } from "./host-types";
+import { archiveId, delegateKeys, textOf } from "./model";
+import { forkSourceOf, sessionIdOf as sessionId } from "./host-types";
 import { loadPluginSettings, resolveSettings } from "./settings";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 import { selectedBackend, watchBackend } from "./backend-setting";
@@ -232,7 +235,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				// A ticket item's text already starts with its ticket's ref, so a row that prints a ref shows the action after it; a row with no ref shows the text as written.
 				const rows = open.map(todo => {
 					const ref = plan.refs.get(todo.content);
-					return [ref, ref ? itemTicket(todo.content)?.action ?? todo.content : todo.content, `(${todo.status.replace("_", " ")})`].filter(Boolean).join(" ");
+					const row = ref ? itemRow(todo.content, ref) : { ref: undefined, text: todo.content };
+					return [row.ref, row.text, `(${todo.status.replace("_", " ")})`].filter(Boolean).join(" ");
 				});
 				return { compact: { label: plan.parent ? `Kata plan ${plan.parent}` : "Kata", rows } };
 			})();
@@ -240,6 +244,14 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			return answer;
 		});
 	}
+
+	// omp's own stop-time reminder names the open items by text only, and its text cannot be reworded. With Kata as the backend the plugin steers a hidden message
+	// with the Kata ref of each open item into the turn the reminder continues, so the model closes the issue by ref without searching Kata for it.
+	on("todo_reminder", async (event, ctx) => {
+		if (!main(ctx) || await kataBackend() !== BACKEND_ID || typeof pi.sendMessage !== "function" || !Array.isArray(event.todos)) return;
+		const content = await core.todo.remind(ctx, event.todos);
+		if (content) pi.sendMessage({ customType: "kata-reminder", content, display: false, attribution: "agent" }, { deliverAs: "steer" });
+	});
 
 	// /todo is built in and omp reserves its name; intercept the Kata subcommands before its dispatcher. Every other /todo is omp's.
 	on("input", async (event, ctx) => {
@@ -401,25 +413,26 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		return childSession(store.of(ctx)?.sessionId) ?? { agent: NAMESPACE, id: undefined };
 	}
 
+	// The header line of a session file, or undefined while the file is not readable or flushed.
+	function headerOf(file: string): Record<string, unknown> | undefined {
+		try {
+			const fd = openSync(file, "r"), buffer = Buffer.alloc(4096);
+			let length: number;
+			try { length = readSync(fd, buffer, 0, buffer.length, 0); } finally { closeSync(fd); }
+			for (const line of buffer.toString("utf8", 0, length).split("\n")) if (line.startsWith('{"type":"session"')) return JSON.parse(line);
+		} catch (error) {
+			// The file may not be flushed yet; try again on the next close.
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error);
+		}
+		return undefined;
+	}
 	// A delegate's session file starts with a header carrying its own session id, the one AgentsView lists it under.
 	const childSessions = new Map<string, string>();
 	function childSession(file?: string) {
 		if (!file) return undefined;
 		if (!childSessions.has(file)) {
-			let id = "";
-			try {
-				const fd = openSync(file, "r"), buffer = Buffer.alloc(4096);
-				let length: number;
-				try { length = readSync(fd, buffer, 0, buffer.length, 0); } finally { closeSync(fd); }
-				for (const line of buffer.toString("utf8", 0, length).split("\n")) {
-					const header = line.startsWith('{"type":"session"') ? JSON.parse(line) : undefined;
-					if (header) { id = typeof header.id === "string" ? header.id : ""; break; }
-				}
-			} catch (error) {
-				// The file may not be flushed yet; try again on the next close.
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") debug(error);
-			}
-			if (!id) return undefined;
+			const id = headerOf(file)?.id;
+			if (typeof id !== "string" || !id) return undefined;
 			childSessions.set(file, id);
 		}
 		return { agent: NAMESPACE, id: childSessions.get(file)! };
@@ -516,7 +529,37 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	}
 
 	on("session_start", (_event, ctx) => begin(ctx));
-	on("session_switch", (_event, ctx) => { if (main(ctx)) asides.drop(); return begin(ctx); });
+	// The audit of the session a switch leaves, until it has ended: `begin` waits for it, so the new session's settings, records and transcript
+	// never replace the leaving session's while one of its Kata calls is still to run.
+	let leaving: Promise<void> | undefined;
+	// Registered without `on`: its `enter` would move the latest context to the new session before the wait.
+	pi.on("session_switch", async (_event: any, ctx: any) => {
+		if (main(ctx)) asides.drop();
+		const audit = leaving;
+		if (audit) { await waitAtMost(audit, LIMITS.switchAuditMs, debug, nodePlatform); if (leaving === audit) leaving = undefined; }
+		await enter(ctx);
+		return begin(ctx);
+	});
+	// omp emits no shutdown for the session `/new` or `/resume` leaves. This runs while it is still the live one (omp awaits it before the switch), so
+	// the audit of its automatic parents reads its own context, settings, records and transcript. Not for a fork, nor a resume of the session itself
+	// or of a fork of it, which keep the plan. A `/new` that omp makes a fork (`parentSession`) says so nowhere in this event: it is audited like a quit.
+	on("session_before_switch", async (event, ctx) => {
+		if (!main(ctx) || event.reason === "fork") return;
+		if (event.reason === "resume" && typeof event.targetSessionFile === "string") {
+			const current = ctx.sessionManager?.getSessionFile?.(), id = sessionId(ctx);
+			if (current && path.resolve(event.targetSessionFile) === path.resolve(current)) return;
+			const source = forkSourceOf(headerOf(event.targetSessionFile)?.parentSession);
+			if (source && source === id) return;
+		}
+		const abandon = new AbortController();
+		let start!: () => void;
+		const began = new Promise<true>(resolve => { start = () => resolve(true); });
+		const audit = core.session.leave(ctx, { abandon: abandon.signal, started: () => start() }).catch(debug);
+		// Behind a Kata call of the session that is still running, the audit is not worth holding the switch for.
+		if (!await waitAtMost(began, LIMITS.switchAuditStartMs, debug, nodePlatform)) { abandon.abort(); return; }
+		leaving = audit;
+		await waitAtMost(audit, LIMITS.shutdownMs, debug, nodePlatform);
+	});
 	// A branch move leaves the branch the asides were sent from.
 	on("session_branch", async (_event, ctx) => { if (main(ctx)) asides.drop(); await reload(ctx); await core.session.branch(ctx); });
 	on("session_tree", (_event, ctx) => { if (main(ctx)) asides.drop(); return core.session.tree(ctx); });

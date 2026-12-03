@@ -30,6 +30,16 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ### Fixed
 
+#### Plans
+
+- A ticket item's ref is printed once in the plan, not again after its text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+- A task that is completed or abandoned no longer reads `delegated` in the plan. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- The line for a drop or removal (`Kata: closed as wontfix. …`) comes before every other line of the result, including the line that says the plan has no open task left. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- A `todowrite` `takeover: true` of an item of a crashed session's automatic parent takes the parent too: it closes with its last item when that session ends, like the session's own. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- The plan section sent with the next request is read from Kata first when a task is open and delegated, so a task a subagent closed shows as done, not `delegated`. Thanks to @salmonumbrella ([#186](https://github.com/Dangerboi/kata-plugin/issues/186)).
+  - A read that fails or runs out sends no plan section, rather than one from memory that may still show the task as delegated.
+  - OpenCode reads Kata only when the section is sent: not while the request holds a `todowrite` result.
+
 #### Delegates
 
 - A subagent's or the lead's Kata MCP `kata_create` or `kata_comment` call no longer gets a teammate on another MCP server's tool that only looks like it: once that server's `kata_create` or `kata_comment` returns a result that is not Kata's, the plugin leaves its calls alone until the plugin reloads.

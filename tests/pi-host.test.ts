@@ -207,6 +207,102 @@ test("pi hands the plan section on only when the plan changed outside the model'
   expect(await prompt()).toContain("Second item");
 });
 
+// A delegate of another process (a pi child) closes its task there: this session's memory still holds the task as delegated.
+async function delegated(app: Awaited<ReturnType<typeof host>>) {
+  const ref = await app.init(["Closed by a child", "Still to do"]);
+  const child = (await show(ref)).children.find((c: any) => c.title === "Closed by a child");
+  await kata(["meta", "set", child.short_id, "omp.subagent_id", `omp-${child.short_id}`, "--json"]);
+  await kata(["meta", "set", child.short_id, "teammate", `omp-worker-${child.short_id}`, "--json"]);
+  expect((await app.call({ op: "view" })).content[0].text).toMatch(/\[\/\] Closed by a child .* — delegated/);
+  return { child, ref, teammate: `omp-worker-${child.short_id}` };
+}
+const sectionOf = (app: Awaited<ReturnType<typeof host>>) => async () => { const event: any = { systemPromptOptions: { sections: {} } }; await app.event("before_agent_start", event); return event.systemPromptOptions.sections.kata_todo as string | undefined; };
+
+// The read the prompt waits for is bounded by `boundMs`; a loaded machine must not turn a read that answers into one that ran out.
+const limits = LIMITS as { boundMs: number };
+async function withBound<T>(ms: number, run: () => Promise<T>): Promise<T> {
+  const saved = limits.boundMs; limits.boundMs = ms;
+  try { return await run(); } finally { limits.boundMs = saved; }
+}
+
+test("pi reads the plan from Kata before it builds the plan section, so a task its delegate closed elsewhere shows as done, not delegated", async () => {
+  await withBound(10000, async () => {
+    process.env.KATA_PI_LIVE_INBOX = "0";
+    const app = await host(); await app.event("session_start", { reason: "startup" });
+    const prompt = sectionOf(app);
+    await prompt();
+    const { child, teammate } = await delegated(app);
+    expect(await prompt()).toBeUndefined();
+    await kata(["close", child.short_id, "--done", "--message", message, "--test", "external verifier", "--teammate", teammate, "--json"]);
+    const section = await prompt();
+    expect(section).toMatch(/\[x\] Closed by a child/);
+    expect(section).not.toContain("delegated");
+  });
+});
+
+test("pi reads Kata for the plan section only while a task is open and delegated: an own task in progress costs no read", async () => {
+  process.env.KATA_PI_LIVE_INBOX = "0";
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  await app.init(["Own task", "Other task"]);
+  const before = app.calls.length;
+  await sectionOf(app)();
+  expect(app.calls.slice(before).filter(a => a[0] === "show")).toEqual([]);
+});
+
+// A compaction makes the section due, and the read that precedes it fails or runs out: no section is sent rather than the stale one.
+test("a plan section whose read fails is not sent from memory, and the next prompt sends it once the read answers", async () => {
+  await withBound(10000, async () => {
+    process.env.KATA_PI_LIVE_INBOX = "0";
+    let away = false;
+    const app = await host({ before: (args: string[]) => away && args[0] === "show" ? down() : undefined }); await app.event("session_start", { reason: "startup" });
+    const prompt = sectionOf(app);
+    await prompt();
+    const { child, teammate } = await delegated(app);
+    expect(await prompt()).toBeUndefined();
+    await kata(["close", child.short_id, "--done", "--message", message, "--test", "external verifier", "--teammate", teammate, "--json"]);
+    await app.event("session_compact", {});
+    away = true;
+    expect(await prompt()).toBeUndefined();
+    away = false;
+    const section = await prompt();
+    expect(section).toMatch(/\[x\] Closed by a child/);
+  });
+});
+
+test("a plan section whose read runs out is not sent from memory either", async () => {
+  process.env.KATA_PI_LIVE_INBOX = "0";
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let hold = false;
+  const app = await host({ before: async (args: string[]) => { if (hold && args[0] === "show") await held; return undefined; } }); await app.event("session_start", { reason: "startup" });
+  const prompt = sectionOf(app);
+  await prompt();
+  const { child, teammate } = await delegated(app);
+  expect(await prompt()).toBeUndefined();
+  await kata(["close", child.short_id, "--done", "--message", message, "--test", "external verifier", "--teammate", teammate, "--json"]);
+  await app.event("session_compact", {});
+  hold = true;
+  expect(await prompt()).toBeUndefined();
+  hold = false; release();
+  await app.event("session_compact", {});
+  await withBound(10000, async () => expect(await prompt()).toMatch(/\[x\] Closed by a child/));
+});
+
+test("a replay after an outage starts no task that a local block, drop or rm left unstarted", async () => {
+  const dir = path.join(scratch, "pi-replay-no-start"); mkdirSync(dir); execFileSync("git", ["init", "-q"], { cwd: dir }); execFileSync("git", ["remote", "add", "origin", "https://github.com/someone/pi-replay-no-start.git"], { cwd: dir });
+  let offline = true;
+  const app = await host({ cwd: dir, before: () => offline ? down() : undefined }); await app.event("session_start", { reason: "startup" });
+  await app.init(["First", "Second", "Third"]);
+  await app.call({ op: "done", task: "First", message, evidence });
+  await app.call({ op: "block", task: "Second", reason: "Waiting for a reply" });
+  offline = false;
+  await app.call({ op: "append", items: ["Online again"] });
+  const parent = (await kata(["list", "--project", "pi-replay-no-start", "--status", "all", "--json"])).issues.find((i: any) => !["First", "Second", "Third", "Online again"].includes(i.title));
+  const children = (await show(`pi-replay-no-start#${parent.short_id}`)).children;
+  expect(children.find((c: any) => c.title === "Third").metadata["todo.status"]).not.toBe("in_progress");
+  expect(children.filter((c: any) => c.metadata["todo.status"] === "in_progress")).toEqual([]);
+});
+
 for (const [scope, workspace, enabled, expected] of [
   ["user", "", true, true], ["project", cwd, true, true],
   ["project", path.dirname(cwd), true, true], ["project", cwd + "-sibling", true, false],

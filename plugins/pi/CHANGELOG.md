@@ -14,11 +14,15 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Contract
 
+- The `todo` description is shorter: it says `init and done start the next pending plain task.`, and no longer says "never alone", "(one item each)" or that a task is named by its "exact" text; the rule that names the plan's Kata issue is unchanged.
 - The text a delegate reads about its issue says the issue is already claimed for it and not to run `kata claim`, so a delegate that follows Kata's own "claim before you work" step no longer runs a refused `kata claim --if-unowned` and gives up. Thanks to @salmonumbrella ([#194](https://github.com/Dangerboi/kata-plugin/issues/194)).
 - The same text no longer lists `ok` among the `work.attention` values to set, so a delegate stops writing `ok` after it closes. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 
 #### Plans
 
+- Auto-start runs on `init` and `done` only, and never starts a ticket item: only an explicit `start` claims a ticket. Thanks to @salmonumbrella ([#197](https://github.com/Dangerboi/kata-plugin/issues/197)).
+  - `append`, `unblock`, `block`, `drop` and `rm` start nothing; the `todo` description says `init and done start the next pending plain task.`
+  - A block that parks a task on its PR no longer names a started task.
 - The notice for a `kata claim` that did not become the plan parent is shorter: it says which issue stays the parent and how to work the claimed one (`add an item`), and drops the examples of command shapes. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
 
 #### Delegates
@@ -39,6 +43,19 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - `/kata status` words the note on an actor Kata has not reported `(not confirmed by Kata yet)`, in place of the long fallback explanation. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 
 ### Fixed
+
+#### Plans
+
+- A task named `<ref>: <text>`, the way a ticket item is written, is found by its ref and text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+  - A name copied from an earlier result with its ref after it (`<text> (<ref>)`) is found too.
+- The refusal for an unknown task lists each task as the plan shows it, `"<text>" (<ref>)`, so the ref is there to copy. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+- A ticket item's ref is printed once in the plan, not again after its text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+- A `todo` `init` with `replace: true` that would remove tasks a child holds is refused whole with `init refused: <n> tasks are delegated (<refs>). Wait for them, or append instead.` Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- A task that is completed or abandoned no longer reads `delegated` in the plan. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- The line for a drop or removal (`Kata: closed as wontfix. …`) comes before every other line of the result, including the line that says the plan has no open task left. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- `takeover` of a task of a crashed session's automatic parent takes the parent too: it closes with its last task like the session's own, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- The plan section sent with the next prompt is read from Kata first when a task is open and delegated, so a task a child pi process closed shows as done, not `delegated`. Thanks to @salmonumbrella ([#186](https://github.com/Dangerboi/kata-plugin/issues/186)).
+  - A read that fails or runs out sends no plan section, rather than one from memory that may still show the task as delegated.
 
 #### Delegates
 

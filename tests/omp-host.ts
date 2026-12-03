@@ -1,6 +1,7 @@
 import { SESSION_KEY, sessionParentKeys } from "../core/model";
 import { TRANSCRIPT_ENV } from "../core/platform";
 import { mock } from "bun:test";
+import { dirname } from "node:path";
 import ompKata from "../plugins/oh-my-pi/kata";
 import { EVIDENCE, EXEC_TIMEOUT, fakeHost, MESSAGE, registry, type FakeHostOptions } from "./kata-fixture";
 import { clonePhases, executeTodo, type TodoPhase, type TodoResult } from "./omp-native-todo";
@@ -45,6 +46,8 @@ interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   callId?: string;
   /** Receives the adapter's `sendUserMessage` calls; omitted: the host offers none. */
   sendUserMessage?: (...args: any[]) => void | Promise<unknown>;
+  /** Receives the adapter's `sendMessage` calls; omitted: the host offers none. */
+  sendMessage?: (...args: any[]) => void;
   /** Runs after each `event`, e.g. to undo process-level side effects of the handler. */
   afterEvent?: () => void;
   /** omp's queue never makes a tool result wait for `replace`; lists collapse newest-wins while one runs. By default the harness's `call`, `batch`, `edit` and `backend` return once the queue is drained, so a test reads Kata right after; with `queuedReplace` they return at once and `settled()` awaits the queue, except that `init` still waits for the queue (it returns the plan parent, which the backend's `replace` makes) unless it is held. `holdReplace()` pauses the queue either way. */
@@ -74,7 +77,7 @@ class FakeSessionManager {
   getEntries() { return this.#branch; }
   getHeader() { return this.#header; }
   getSessionFile() { return this.#file; }
-  switchTo(id: string, header: any) { this.#id = id; this.#header = header; }
+  switchTo(id: string, header: any, file?: string) { this.#id = id; this.#header = header; if (file !== undefined) this.#file = file; }
 }
 
 /** The notice that says todo.backend is not Kata: a warning, but not a failed mirror. */
@@ -107,7 +110,7 @@ function loadAdapter(options: OmpHostOptions, makeManager?: (entries: any[]) => 
   };
   // omp's pi.exec ignores the env option; the separate runtime port is the path that can carry it.
   const exec = (file: string, args: string[], { env: _env, ...opts }: any) => host.api.exec(file, args, opts);
-  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), ...!options.noTranscriptPresenters && { registerTranscriptPresenter: (presenter: (block: any) => unknown) => { presenters.push(presenter); return () => { presenters.splice(presenters.indexOf(presenter), 1); }; } }, ...options.tools && { getAllTools: () => options.tools }, ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage } }, runtime);
+  ompKata({ ...host.api, registerCommand: (name: string, value: any) => commands.set(name, value), ...!options.noTranscriptPresenters && { registerTranscriptPresenter: (presenter: (block: any) => unknown) => { presenters.push(presenter); return () => { presenters.splice(presenters.indexOf(presenter), 1); }; } }, ...options.tools && { getAllTools: () => options.tools }, ...extra, exec, pi: { settings, VERSION: options.ompVersion ?? "19.3.0" }, events: { on: bus.on }, ...options.sendUserMessage && { sendUserMessage: options.sendUserMessage }, ...options.sendMessage && { sendMessage: options.sendMessage } }, runtime);
   const event = host.event;
   host.event = async (...args: Parameters<typeof event>) => { const result = await event(...args); await Promise.all(detached.splice(0)); return result; };
   return { host, bus, commands, presenters };
@@ -372,12 +375,16 @@ export function ompHost(options: OmpHostOptions) {
       return release;
     },
     /**
-     * The main session changes to another one (omp `/new`, or a fork with `fork`): a new id, and for a fork a header naming the
+     * The main session changes to another one (omp `/new`, `/resume` with `resume`, or a fork with `fork`); omp's `session_before_switch` comes first: a new id, and for a fork a header naming the
      * source and the list carried over. With `listFirst` omp sends the new session's list to the backend before `session_switch`.
      */
-    async switchSession(next: string, { listFirst = false, fork = false }: { listFirst?: boolean; fork?: boolean } = {}) {
+    async switchSession(next: string, { listFirst = false, fork = false, resume = false }: { listFirst?: boolean; fork?: boolean; resume?: boolean } = {}) {
       const previous = manager.getSessionId();
-      manager.switchTo(next, fork ? { parentSession: previous } : {});
+      // The session file moves with the session, as omp's does: `<dir>/<id>.jsonl` beside the current one.
+      const current = manager.getSessionFile();
+      const file = current ? `${dirname(current)}/${next}.jsonl` : undefined;
+      await app.event("session_before_switch", { type: "session_before_switch", reason: fork ? "fork" : resume ? "resume" : "new", ...resume && { targetSessionFile: file ?? `${next}.jsonl` } });
+      manager.switchTo(next, fork ? { parentSession: previous } : {}, file);
       if (!fork) lists.delete(mainId);
       if (listFirst) await flush(sync(ctx));
       return app.event("session_switch", { type: "session_switch", reason: fork ? "fork" : "new" });

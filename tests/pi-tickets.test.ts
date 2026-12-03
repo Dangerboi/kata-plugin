@@ -117,6 +117,7 @@ test("a done replayed after the close failed leaves one comment and closes once"
   const app = await start({ before: (args: string[]) => args[0] === "close" && outage ? down() : undefined });
   const a = await issue("Ticket A");
   await app.call({ op: "init", items: [`pitest#${a}: only step`] });
+  await app.call({ op: "start", task: `pitest#${a}: only step` });
   const failed = await app.call({ op: "done", message, evidence });
   expect(failed.isError).toBe(true);
   expect(await commentsOf(a)).toHaveLength(1);
@@ -135,8 +136,9 @@ test("the item-to-ticket record survives a resumed session", async () => {
   await first.call({ op: "done", task: `pitest#${a}: first step`, message, evidence });
   const resumed = await start({ sid: first.sid, entries: copy(first.entries) });
   const view = (await resumed.call({ op: "view" })).content[0].text;
-  expect(view).toContain(`[x] pitest#${a}: first step (pitest#${a})`);
-  expect(view).toContain(`pitest#${a}: second step (pitest#${a})`);
+  expect(view).toContain(`[x] pitest#${a}: first step\n`);
+  expect(view).not.toContain(`first step (pitest#${a})`);
+  expect(view).toMatch(new RegExp(`\\[ \\] pitest#${a}: second step$`));
   expect((await resumed.call({ op: "done", task: `pitest#${a}: second step`, message, evidence })).isError).toBeUndefined();
   expect((await show(a)).issue.status).toBe("closed");
   expect(await commentsOf(a)).toHaveLength(2);
@@ -351,7 +353,7 @@ test("another item of the ticket starting clears the parked item's mark, keeps w
   expect((await show(t)).issue.status).toBe("open");
 });
 
-test("a block that parks a task on its PR leaves a pending ticket item pending; a block without pr: starts it", async () => {
+test("a block, parked on a PR or not, starts neither a pending ticket item nor a pending plain task", async () => {
   const app = await start();
   const t = await issue("Ticket after a parked block");
   await app.call({ op: "init", items: ["Ship it", `pitest#${t}: next step`] });
@@ -363,11 +365,12 @@ test("a block that parks a task on its PR leaves a pending ticket item pending; 
   const t2 = await issue("Ticket after a plain block");
   await app.call({ op: "init", items: ["Ship two", `pitest#${t2}: next step`], replace: true });
   const plain = await app.call({ op: "block", task: "Ship two", reason: "waiting" });
-  expect(plain.content[0].text).toMatch(/\[\/\] .*next step/);
-  expect(plain.content[0].text).toContain("Started");
+  expect(plain.content[0].text).toMatch(/\[ \] .*next step/);
+  expect(plain.content[0].text).not.toContain("Started");
+  expect((await show(t2)).issue.metadata["todo.status"]).not.toBe("in_progress");
 });
 
-test("while a task is parked on its PR, a later plan change does not claim a pending ticket item either", async () => {
+test("while a task is parked on its PR, a later append starts nothing and does not claim a pending ticket item", async () => {
   const app = await start();
   const t = await issue("Ticket after a parked block and an append");
   await app.call({ op: "init", items: ["Ship it", `pitest#${t}: next step`] });
@@ -375,14 +378,17 @@ test("while a task is parked on its PR, a later plan change does not claim a pen
   const appended = await app.call({ op: "append", items: ["Write notes"] });
   expect(appended.isError, appended.content?.[0]?.text).toBeUndefined();
   expect(appended.content[0].text).toMatch(/\[ \] .*next step/);
-  expect(appended.content[0].text).toMatch(/\[\/\] Write notes/);
+  expect(appended.content[0].text).toMatch(/\[ \] Write notes/);
   expect((await show(t)).issue.metadata["todo.status"]).not.toBe("in_progress");
 });
 
-test("a block that parks a task on its PR starts the next plain task and the result names it", async () => {
+test("a block that parks a task on its PR leaves the next plain task pending, and done starts it", async () => {
   const app = await start();
-  await app.call({ op: "init", items: ["Ship it", "Plain follow-up"] });
+  await app.call({ op: "init", items: ["Ship it", "Plain follow-up", "Last one"] });
   const parked = await app.call({ op: "block", task: "Ship it", reason: "review", evidence: [`pr:${PR}`] });
-  expect(parked.content[0].text).toMatch(/\[\/\] Plain follow-up/);
-  expect(parked.content[0].text).toContain('Started "Plain follow-up" next.');
+  expect(parked.content[0].text).toMatch(/\[ \] Plain follow-up/);
+  expect(parked.content[0].text).not.toContain("Started");
+  await app.call({ op: "start", task: "Plain follow-up" });
+  const done = await app.call({ op: "done", task: "Plain follow-up", message, evidence });
+  expect(done.content[0].text).toMatch(/\[\/\] Last one/);
 });

@@ -12,7 +12,7 @@ test("local plan and blockers survive extension recreation through session entri
   const resumed = await host({ cwd: outside, before: down, sid: app.sid, entries }); await resumed.event("session_start", { reason: "resume" });
   const view = await resumed.call({ op: "view" });
   expect(view.content[0].text).toContain("Waiting on a durable dependency");
-  expect(view.details.kata.phases[0].tasks.map((t: any) => t.status)).toEqual(["blocked", "in_progress"]);
+  expect(view.details.kata.phases[0].tasks.map((t: any) => t.status)).toEqual(["blocked", "pending"]);
   const other = await host({ cwd: outside, before: down, entries }); await other.event("session_start", { reason: "startup" });
   expect((await other.call({ op: "view" })).content[0].text).toContain("No todo plan");
 });
