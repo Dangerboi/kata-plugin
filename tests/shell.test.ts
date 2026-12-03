@@ -591,6 +591,19 @@ test("an adversarial command lexes in linear time", async () => {
   expect(await nonLinear(cases)).toEqual([]);
 }, 60_000);
 
+test("a variable set to kata is read through defaults, newlines and backticks, and not through text that only looks like it", () => {
+  const named = (command: string) => withBin.variableCommand(command) !== undefined;
+  for (const command of [
+    'K="${KATA:-kata --teammate t}"; $K x', "K=${X:-${KATA_BIN}}; $K x", "${K:-${KATA_BIN}} x",
+    "K=$(which kata\n); $K x", "K=`which kata\n`; $K x", "K=$(which kata | head -1\n); $K x",
+    "K=`realpath $(which kata)`; $K x", "K=`echo $(which kata)`; $K x",
+  ]) expect([command, named(command)]).toEqual([command, true]);
+  for (const command of [
+    "K=$(echo -- kata); $K x", "K=$(echo kata)-wrapper; $K x", "K=${KATA:-kata}x; $K x", "K=$(which kata\necho x); $K x",
+    'K=$(echo "kata)"); $K x', 'J=${K:-"kata}"}; $J x', "K=${X:-${HOME}}; $K x",
+  ]) expect([command, named(command)]).toEqual([command, false]);
+});
+
 test("a variable set from nested forms is read in linear time", async () => {
   const shapes: [string, (n: number) => string, number][] = [
     ["K=$(K=$(", n => "K=$(".repeat(n) + "which kata" + ")".repeat(n), 2_000],
@@ -600,6 +613,7 @@ test("a variable set from nested forms is read in linear time", async () => {
     ["${K:-$(", n => "K=" + "${K:-".repeat(n) + "$(which kata)" + "}".repeat(n) + "; $K x", 8_000],
     ["| head", n => "K=$(which kata" + " | head -1".repeat(n) + "); $K x", 8_000],
     ["|| echo", n => "K=$(command -v kata" + " || echo kata".repeat(n) + "); $K x", 8_000],
+    ["A=$(x) ×", n => "A=$(x) ".repeat(n) + "; $A y", 8_000],
     ["K=$(which git) ×", n => "K=$(which git); ".repeat(n) + "$K x", 8_000],
   ];
   const cases = shapes.map(([name, make, size]): [string, () => Promise<number>] => [name, () => growth(n => shell.variableCommand(make(n)), size)]);

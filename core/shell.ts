@@ -108,25 +108,30 @@ const PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
 const MAX_NESTING = 32;
 // A command word longer than this (in source characters) names none of the programs that print a path; `basename` would read all of it.
 const MAX_PROGRAM = 256;
-const DEFAULT = /\$\{\w+:?[-=]/y;
-// What the lexer's nested segments say about substitutions, found in one pass: for each segment the first segment of the body of each
-// substitution its words hold (`children`), for the first segment of a body its last (`last`), and for each segment the next one of its depth (`next`, -1 if none).
+// A variable's own default `${NAME:-` (also `-`, `:=`, `=`), the name captured.
+const DEFAULT = /\$\{(\w+):?[-=]/y;
+// What may follow a word that names the program: the end, whitespace, an operator, a closing quote or backtick.
+const boundary = (char: string | undefined) => char === undefined || /[\s;|&<>()`"']/.test(char);
+// What the lexer's nested segments say about substitutions, found in one pass: for each segment the first segment of each body listed after it
+// (`children`: the bodies of the substitutions its words hold, and any subshell, which no word's range holds), for the first segment of a body its
+// last segment that holds a word (`lastWords`), and for each segment the next one of its depth (`next`, -1 if none).
 function substitutionLayout(segments: ReturnType<typeof commandSegments>) {
-	const children = new Map<number, number[]>(), last = new Map<number, number>(), next = new Int32Array(segments.length).fill(-1);
-	const latest: number[] = [], start: number[] = [], pending: number[] = [];
-	segments.forEach(({ depth, fresh, end }, at) => {
+	const children = new Map<number, number[]>(), lastWords = new Map<number, number>(), next = new Int32Array(segments.length).fill(-1);
+	const latest: number[] = [], start: number[] = [], tail: number[] = [], pending: number[] = [];
+	segments.forEach(({ depth, fresh, end, words }, at) => {
 		while (pending.length && segments[pending[pending.length - 1]].depth > depth) pending.pop();
 		if (pending.length && segments[pending[pending.length - 1]].depth === depth) next[pending.pop()!] = at;
 		pending.push(at);
 		if (fresh && depth > 0) {
-			start[depth] = at;
+			start[depth] = at; delete tail[depth];
 			const owner = latest[depth - 1];
 			if (owner !== undefined) { const list = children.get(owner); if (list) list.push(at); else children.set(owner, [at]); }
 		}
-		if (end === ")" && depth > 0 && start[depth] !== undefined) last.set(start[depth], at);
+		if (words.length) tail[depth] = at;
+		if (end === ")" && depth > 0 && start[depth] !== undefined && tail[depth] !== undefined) lastWords.set(start[depth], tail[depth]);
 		latest[depth] = at;
 	});
-	return { children, last, next };
+	return { children, lastWords, next };
 }
 
 // `executable` and `vars` (names without `$`) are the spellings of Kata besides a path ending in `kata`, which `basename` tells.
@@ -164,10 +169,10 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	// command (`K="kata ..."`, also behind `export`, `declare` and the like, or on an earlier line; `K=$(command -v kata)`, `K=\`which kata\``;
 	// an array `K=(kata ...)`), or where the word's own default (`:-`, `-`, `:=`, `=`) is Kata. A host's allow rule for `kata *` does not match any of these.
 	function variableCommand(command: string): string | undefined {
-		const set = new Map<string, boolean>(), segments = commandSegments(command), { children, last, next } = substitutionLayout(segments);
+		const set = new Map<string, boolean>(), segments = commandSegments(command), { children, lastWords, next } = substitutionLayout(segments), cursor = new Int32Array(segments.length);
 		// Where the `)` (or backtick) that closes the substitution body starting at segment `first` stands in `command`, or -1.
 		const closeAt = (first: number, ticks: boolean): number => {
-			const end = segments[last.get(first) ?? -1]?.words.at(-1)?.end;
+			const end = segments[lastWords.get(first) ?? -1]?.words.at(-1)?.end;
 			return end === undefined ? -1 : command.indexOf(ticks ? "`" : ")", end);
 		};
 		// Whether the substitution body starting at segment `first` prints Kata as its first word: `command -v kata`, `which kata`, `type -p kata`,
@@ -182,20 +187,31 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 				else {
 					const flags: string[] = [];
 					let n = 1;
-					while (words[n]?.value.startsWith("-")) { flags.push(words[n++].value); if (flags.at(-1) === "--") break; }
+					while (words[n] && (program === "echo" ? /^-[neE]+$/ : /^-/).test(words[n].value)) { flags.push(words[n++].value); if (flags.at(-1) === "--") break; }
 					const listed = program === "command" ? flags.includes("-v") : program === "type" ? flags.some(flag => /^-a*[pP][apP]*$/.test(flag)) : PRINTERS.has(program);
 					if (!listed || !words[n] || !namesKata(words[n].value, at, words[n], level + 1)) return false;
 				}
 				if (end === "|") filter = true;
 				else if (end === "||") filter = false;
-				else return end === "" || end === ")";
+				else return end === "" || end === ")" || end === "\n" && next[at] >= 0 && segments[next[at]].words.length === 0 && segments[next[at]].end === ")";
 				at = next[at];
 				if (at < 0) return false;
 			}
 		};
+		// The first segment of the body of the substitution `word` (of segment `at`) starts with, or undefined: the lexer lists the bodies of a segment's
+		// substitutions after it, in word order, so a cursor per segment finds each in turn.
+		const bodyOf = (at: number, word: ShellWord): number | undefined => {
+			const list = children.get(at);
+			if (!list) return undefined;
+			let n = cursor[at];
+			while (n < list.length && (segments[list[n]].words[0]?.start ?? -1) < word.start) n++;
+			cursor[at] = n;
+			const start = n < list.length ? segments[list[n]].words[0]?.start : undefined;
+			return start !== undefined && start < word.end ? list[n] : undefined;
+		};
 		// Whether `text` (a word's value, or the text after `NAME=`) starts with the program Kata: `kata`, a substitution that prints it, or a default that
-		// names it (`${KATA:-kata}`, `${K:=$(which kata)}`, `${K:-${J:-kata}}`), each followed by whitespace or the end, not by more word (`$(which kata)-x`).
-		// `at` is the segment and `word` the word holding `text`: the lexer lists the bodies of its substitutions as the segments after it.
+		// names it (`${KATA:-kata}`, `${K:=$(which kata)}`, `${K:-${J:-kata}}`, `${KATA:-kata --teammate t}`), each followed by a boundary, not by more word (`$(which kata)-x`).
+		// `at` is the segment and `word` the word holding `text`.
 		const namesKata = (text: string | undefined, at: number, word: ShellWord, level = 0): boolean => {
 			if (text === undefined || level > MAX_NESTING) return false;
 			let pos = text.length - text.trimStart().length, opens = 0;
@@ -205,31 +221,38 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 				pos = DEFAULT.lastIndex; opens++;
 			}
 			if (text.startsWith("$(", pos) || text[pos] === "`") {
-				const ticks = text[pos] === "`";
-				const body = children.get(at)?.find(child => { const start = segments[child].words[0]?.start; return start !== undefined && start >= word.start && start < word.end; });
+				const ticks = text[pos] === "`", body = bodyOf(at, word);
 				if (body === undefined || !printsKata(body, level)) return false;
-				// What follows the substitution in the source: closing quotes, the `}` of each default, then a word boundary.
+				// What follows the substitution in the source: closing quotes, the `}` of each default, then a boundary.
 				let close = closeAt(body, ticks);
 				if (close < 0) return false;
 				const quotes = () => { while (command[close + 1] === '"' || command[close + 1] === "'") close++; };
 				quotes();
 				for (let n = 0; n < opens; n++) { if (command[++close] !== "}") return false; quotes(); }
-				return command[close + 1] === undefined || /[\s;|&<>()]/.test(command[close + 1]);
+				return boundary(command[close + 1]);
 			}
-			const token = opens ? /[^\s}]*/y : /\S*/y;
-			token.lastIndex = pos;
-			let at2 = token.lastIndex + (token.exec(text)?.[0].length ?? 0);
-			const named = isKata(text.slice(pos, at2));
-			for (let n = 0; n < opens; n++) if (text[at2++] !== "}") return false;
-			return named && (opens === 0 || text[at2] === undefined || /\s/.test(text[at2]));
+			// A plain word: its first word is where whitespace ends it, and a default ends at its own `}` (a `${…}` inside it does not).
+			let end = pos, depth = 0, first = -1;
+			for (; end < text.length; end++) {
+				const char = text[end];
+				if (char === "$" && text[end + 1] === "{") { depth++; end++; }
+				else if (char === "}") { if (depth) depth--; else if (opens) break; }
+				else if (depth === 0 && first < 0 && /\s/.test(char)) { first = end; if (!opens) break; }
+			}
+			if (!isKata(text.slice(pos, first < 0 ? end : first))) return false;
+			if (!opens) return true;
+			for (let n = 0; n < opens; n++) if (text[end + n] !== "}") return false;
+			return boundary(text[end + opens]);
 		};
 		for (let at = 0; at < segments.length; at++) {
 			const { words, end } = segments[at];
 			const context = commandContext(words);
 			const setter = SETTERS.has(words[0]?.value);
 			if (context && !setter) {
-				const word = words[context.index], found = /^\$(?:(\w+)$|\{(\w+)(\}$|\[[@*0-9]+\]\}$|:?[-=]))/.exec(word.value), name = found?.[1] ?? found?.[2];
-				if (name && (set.get(name) || found![3] !== undefined && !found![3].endsWith("}") && namesKata(word.value, at, word))) return name;
+				const word = words[context.index], plain = /^\$(?:(\w+)|\{(\w+)(?:\[[@*0-9]+\])?\})$/.exec(word.value);
+				DEFAULT.lastIndex = 0;
+				const name = plain ? plain[1] ?? plain[2] : DEFAULT.exec(word.value)?.[1];
+				if (name && (set.get(name) || !plain && namesKata(word.value, at, word))) return name;
 				continue;
 			}
 			for (const word of words) if (ASSIGNMENT.test(word.value)) set.set(assignedName(word.value), namesKata(word.value.slice(word.value.indexOf("=") + 1), at, word));
