@@ -6,11 +6,34 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Changed
 
+#### Contract
+
+- The `todo` description is shorter: it says `init and done start the next pending plain task.`, and no longer says "never alone", "(one item each)" or that a task is named by its "exact" text; the rule that names the plan's Kata issue is unchanged.
+
+#### Plans
+
+- Auto-start runs on `init` and `done` only, and never starts a ticket item: only an explicit `start` claims a ticket. Thanks to @salmonumbrella ([#197](https://github.com/Dangerboi/kata-plugin/issues/197)).
+  - `append`, `unblock`, `block`, `drop` and `rm` start nothing; the `todo` description says `init and done start the next pending plain task.`
+  - A block that parks a task on its PR no longer names a started task.
+
 #### Repository content
 
 - The refusal for a call that puts a Kata ref into the repository reads `Refused: this <tool> call puts <ref> into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.` and no longer mentions `KATA_REF_GUARD`; the setting is unchanged and still shown by `/kata status`. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
 
 ### Fixed
+
+#### Plans
+
+- A task named `<ref>: <text>`, the way a ticket item is written, is found by its ref and text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+  - A name copied from an earlier result with its ref after it (`<text> (<ref>)`) is found too.
+- The refusal for an unknown task lists each task as the plan shows it, `"<text>" (<ref>)`, so the ref is there to copy. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+- A ticket item's ref is printed once in the plan, not again after its text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+- A `todo` `init` with `replace: true` that would remove tasks a subagent holds is refused whole with `init refused: <n> tasks are delegated (<refs>). Wait for them, or append instead.` Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- A task that is completed or abandoned no longer reads `delegated` in the plan. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- The line for a drop or removal (`Kata: closed as wontfix. …`) comes before every other line of the result, including the line that says the plan has no open task left. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- `takeover` of a task of a crashed session's automatic parent takes the parent too: it closes with its last task like the session's own, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- The plan section sent with the next prompt is read from Kata first when a task is open and delegated, so a task a subagent closed shows as done, not `delegated`. Thanks to @salmonumbrella ([#186](https://github.com/Dangerboi/kata-plugin/issues/186)).
+  - A read that fails or runs out sends no plan section, rather than one from memory that may still show the task as delegated.
 
 #### Delegates
 
@@ -27,6 +50,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A relative file is read from the folder the Git command runs in; only a regular file of up to 1 MiB is read, so a device, a pipe, and a missing, unreadable or larger-than-1 MiB file are let through.
   - Text a shell command writes to a file is not checked: a message file the same call writes first with `>`, `>>` or `tee` is not read.
 - A heredoc or here-string for another descriptor (`git commit -F - 3<<EOF`) and one given to `git merge -F -` (which names a file called `-`) are no longer refused, since Git does not read them as the message. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
+
+#### Display
+
+- The `todo` card counts done tasks only, like the band, the result and Kata: a dropped task no longer counts as done. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
 
 ## [2.0.0] - 2026-12-03
 

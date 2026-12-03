@@ -13,6 +13,7 @@ type Render<C extends string> = MatchedHook<"ui.render", { readonly component: C
 type Task = PlanView["phases"][number]["tasks"][number];
 const GLYPHS: Record<Task["status"], string> = { pending: "☐", in_progress: "▶", blocked: "⏸", completed: "✔", abandoned: "✗" };
 const closed = (task: Task) => task.status === "completed" || task.status === "abandoned";
+const doneCount = (tasks: Task[]) => tasks.filter(task => task.status === "completed").length;
 const clip = (text: string, width: number) => (text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text);
 
 export const onBand: Render<"AbovePrompt"> = async ($, e, next) => {
@@ -23,7 +24,7 @@ export const onBand: Render<"AbovePrompt"> = async ($, e, next) => {
 	if (shown.error) return <Text dimColor>{clip(`Kata: ${shown.error.split("\n")[0]}`, e.props.bodyColumns)}</Text>;
 	const tasks = shown.phases.flatMap(phase => phase.tasks);
 	if (tasks.length === 0) return next(e);
-	const done = tasks.filter(task => task.status === "completed").length;
+	const done = doneCount(tasks);
 	const blocked = tasks.filter(task => task.status === "blocked").length;
 	const active = tasks.find(task => task.status === "in_progress");
 	const head = `Kata plan ${done}/${tasks.length}${blocked ? ` · ${blocked} blocked` : ""}`;
@@ -69,7 +70,7 @@ export const onTodoCard: Render<"ToolResult"> = async ($, e, next) => {
 		<Box flexDirection="column">
 			<Box>
 				<Text bold>
-					Todo {tasks.filter(closed).length}/{tasks.length}{" "}
+					Todo {doneCount(tasks)}/{tasks.length}{" "}
 				</Text>
 				<Text dimColor>{view.local ? "session-local" : (view.parent ?? "tickets")}</Text>
 			</Box>

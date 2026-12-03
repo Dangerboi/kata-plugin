@@ -2,6 +2,7 @@
 
 import { closeSync, openSync, readSync } from "node:fs";
 import { createKataCore, NATIVE_TODO_COMMANDS, snapshotEntry } from "./kata-core";
+import { itemRow } from "./wording";
 import { mcpCarriesTeammate, mcpDelegateInput } from "./mcp";
 import { delegateWhere } from "./kata-toml";
 import { execKata, exportedTranscript, exportTranscriptSession, nodePlatform, sessionKey, spawnDetached, spawnEvents } from "./node-host";
@@ -10,7 +11,7 @@ import { closeEnv, debugTo, waitAtMost } from "./platform";
 import { LIMITS } from "./limits";
 import path from "node:path";
 import { isUntracked, recordStore, spawnText, teammateFor } from "./delegates";
-import { archiveId, delegateKeys, itemTicket, textOf } from "./model";
+import { archiveId, delegateKeys, textOf } from "./model";
 import { forkSourceOf, sessionIdOf as sessionId } from "./host-types";
 import { loadPluginSettings, resolveSettings } from "./settings";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
@@ -228,7 +229,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 				// A ticket item's text already starts with its ticket's ref, so a row that prints a ref shows the action after it; a row with no ref shows the text as written.
 				const rows = open.map(todo => {
 					const ref = plan.refs.get(todo.content);
-					return [ref, ref ? itemTicket(todo.content)?.action ?? todo.content : todo.content, `(${todo.status.replace("_", " ")})`].filter(Boolean).join(" ");
+					const row = ref ? itemRow(todo.content, ref) : { ref: undefined, text: todo.content };
+					return [row.ref, row.text, `(${todo.status.replace("_", " ")})`].filter(Boolean).join(" ");
 				});
 				return { compact: { label: plan.parent ? `Kata plan ${plan.parent}` : "Kata", rows } };
 			})();
@@ -236,6 +238,14 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			return answer;
 		});
 	}
+
+	// omp's own stop-time reminder names the open items by text only, and its text cannot be reworded. With Kata as the backend the plugin steers a hidden message
+	// with the Kata ref of each open item into the turn the reminder continues, so the model closes the issue by ref without searching Kata for it.
+	on("todo_reminder", async (event, ctx) => {
+		if (!main(ctx) || await kataBackend() !== BACKEND_ID || typeof pi.sendMessage !== "function" || !Array.isArray(event.todos)) return;
+		const content = await core.todo.remind(ctx, event.todos);
+		if (content) pi.sendMessage({ customType: "kata-reminder", content, display: false, attribution: "agent" }, { deliverAs: "steer" });
+	});
 
 	// /todo is built in and omp reserves its name; intercept the Kata subcommands before its dispatcher. Every other /todo is omp's.
 	on("input", async (event, ctx) => {

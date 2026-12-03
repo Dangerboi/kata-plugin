@@ -4,6 +4,14 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Plans
+
+- A `todo` call that adds a task still waiting for Kata ends with `Kata: refs not assigned yet; they come with the next prompt.` Thanks to @salmonumbrella ([#188](https://github.com/Dangerboi/kata-plugin/issues/188)).
+- omp's stop-time reminder is followed by a hidden message with the Kata ref of each open item, so the model closes the issue by ref without searching Kata. Thanks to @salmonumbrella ([#188](https://github.com/Dangerboi/kata-plugin/issues/188)).
+  - A ticket item is marked done once its work is done here; a task a subagent holds, and one Kata already closed, is not listed.
+
 ### Changed
 
 #### Repository content
@@ -17,6 +25,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - `/new` and `/resume` to another session now end the session they leave the way quitting does: an automatic parent that holds only untracked delegates' reports closes as wontfix instead of staying open, and the close records the leaving session.
   - A switch to the session's own fork leaves it open, and so does a delegate still running when the session is left.
   - When the session is still busy (posting reports, handing back a delegate's issue, saving its todo list) and the end-of-session closes cannot start within 2 seconds, they are skipped and the parent stays open until the session is resumed and quit, as quitting does under omp's 2-second shutdown cut.
+- A ticket item's ref is printed once in the plan, not again after its text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+- A task that is completed or abandoned no longer reads `delegated` in the plan. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- The `Kata:` line for a dropped or removed task comes before every other line of the result. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- `/todo takeover` of a task of a crashed session's automatic parent takes the parent too: it closes with its last task like the session's own, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- A ticket item the mirror leaves out of Kata ends the `todo` result of the call that added it with one `Kata:` line, once. Thanks to @salmonumbrella ([#191](https://github.com/Dangerboi/kata-plugin/issues/191)).
+  - The line names every such item, with the reason (the ticket is not found, is closed, or is held by another) and the way out.
 
 #### Repository content
 
