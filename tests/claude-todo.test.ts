@@ -943,7 +943,8 @@ test("Write, Edit and a git commit that name a ref of the plan are denied until 
 			const result = await fire(attempt);
 			if (off) { expect(result.deny).toBeUndefined(); continue; }
 			expect(result.deny).toContain(ref);
-			expect(result.deny).toContain("KATA_REF_GUARD=off");
+			expect(result.deny).toContain("where Kata refs do not resolve");
+			expect(result.deny).not.toContain("KATA_REF_GUARD");
 		}
 		for (const attempt of [{ tool: "Write", file_path: file, content: "// README.md#tasks" }, { tool: "Write", file_path: "/tmp/outside-notes.ts", content: ref }, { tool: "Bash", command: `kata comment ${ref} -m "note ${ref}"` }]) {
 			expect((await fire(attempt)).deny).toBeUndefined();

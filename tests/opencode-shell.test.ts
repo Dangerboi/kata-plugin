@@ -243,7 +243,8 @@ test("a write, patch or commit that names a ref of the plan is refused until the
 			expect(result.status).toBe("error");
 			expect(result.executed).toBe(false);
 			expect(result.text).toContain(ref);
-			expect(result.text).toContain("KATA_REF_GUARD=off");
+			expect(result.text).toContain("where Kata refs do not resolve");
+			expect(result.text).not.toContain("KATA_REF_GUARD");
 		}
 		for (const [tool, input] of [["write", { path: file, content: "// README.md#tasks" }], ["write", { path: "/tmp/outside-notes.ts", content: ref }], ["shell", { command: `kata comment ${ref} -m "note ${ref}"` }]] as const) {
 			const result = await call(host, id, tool, { ...input });

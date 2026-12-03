@@ -4,6 +4,19 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Changed
+
+#### Ref guard
+
+- The refusal for a call that puts a Kata ref into the repository now reads `Refused: this <tool> call puts <ref> into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.` and no longer mentions `KATA_REF_GUARD`; the setting is unchanged and still shown by `/kata status`. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
+- The reference says that text a shell command writes to a file (redirection, a heredoc into a file, `tee`) is not checked. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
+
+### Fixed
+
+#### Ref guard
+
+- A `Bash` call running `git commit -F <file>`, `--file <file>`, `--file=<file>` or `-F<file>` is refused when the message file names a Kata ref the session works; a relative file is read from the folder the command runs in, and a file that cannot be read is let through. Only `-F -` and `-F /dev/stdin` were read before. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
+
 ## [2.0.0] - 2026-12-03
 
 ### Added

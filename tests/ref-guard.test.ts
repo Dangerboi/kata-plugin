@@ -9,7 +9,7 @@ assertIsolated();
 const refs = new Set(["demo#ab3d", "demo#k9m2"]);
 const files: Record<string, string> = {};
 const locate = async (file: string) => { const at = posix.resolve("/work", file); return at === "/work" || at.startsWith("/work/") ? at : undefined; };
-const read = async (file: string) => { const name = file.replace(/^\/work\//, ""); if (name in files) return files[name]; throw new Error("no such file"); };
+const read = async (file: string) => { const name = posix.resolve("/work", file).replace(/^\/work\//, ""); if (name in files) return files[name]; throw new Error("no such file"); };
 const check = (tool: string, input: unknown) => offendingRefs({ tool, input, known: async () => refs, locate, read });
 
 test("each way of adding text to a file flags a known ref", async () => {
@@ -201,6 +201,16 @@ test("a commit message attached to its flag, or given as a here-string, is check
     expect(await check("bash", { command }), command).toEqual(["demo#ab3d"]);
   expect(await check("bash", { command: `git commit -m"fix" -- ab3d.ts` })).toEqual([]);
   expect(await check("bash", { command: `git commit -F msg.txt <<< "demo#ab3d"` })).toEqual([]);
+});
+
+test("a commit message file named by -F or --file is read", async () => {
+  files["msg.txt"] = "fix\n\nCloses demo#ab3d\n"; files["clean.txt"] = "fix the thing\n"; files["sub/msg.txt"] = "demo#k9m2";
+  for (const command of [`git commit -F msg.txt`, `git commit --file msg.txt`, `git commit --file=msg.txt`, `git commit -Fmsg.txt`, `git commit -a -F /work/msg.txt`, `git commit -F ./msg.txt`])
+    expect(await check("bash", { command, cwd: "/work" }), command).toEqual(["demo#ab3d"]);
+  for (const command of [`git commit -F clean.txt`, `git commit --file=clean.txt`, `git commit -F missing.txt`, `git commit -F msg.txt -- x`.replace("msg", "clean")])
+    expect(await check("bash", { command, cwd: "/work" }), command).toEqual([]);
+  expect(await check("bash", { command: `git -C sub commit -F msg.txt`, cwd: "/work" })).toEqual(["demo#k9m2"]);
+  expect(await check("bash", { command: `cd sub && git commit -F msg.txt`, cwd: "/work" })).toEqual(["demo#k9m2"]);
 });
 
 test("each patch format is read with its own grammar", async () => {

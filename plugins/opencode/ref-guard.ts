@@ -7,8 +7,8 @@ import { projectOf, qualifiedRefs, shortIdOf, wholeRef } from "./refs";
 
 // Text a call adds. `files` are the places it goes: undefined means anywhere, and files that lie outside the workspace make it no
 // repository content. `old` is the text it replaces; the call's refs are held by that and by what the files already say. `role`: "message" when the
-// files are the folder a git message is placed in, not files written.
-type Added = { files?: string[]; text: string; old?: string; role?: "message" };
+// files are the folder a git message is placed in, not files written. `messageFiles`: files, as the call names them, that Git reads the message from.
+type Added = { files?: string[]; text: string; old?: string; role?: "message"; messageFiles?: string[] };
 
 const asString = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
 const fields = (value: unknown): Record<string, unknown> => value && typeof value === "object" ? value as Record<string, unknown> : {};
@@ -95,7 +95,7 @@ function gitMessages(command: string, cwd: string | undefined): Added[] {
 			for (at++; words[at]?.value.startsWith("-"); at += words[at].value === "--ref" ? 2 : 1) { /* notes options precede its action */ }
 			if (!["add", "append"].includes(words[at]?.value)) continue;
 		}
-		const rest = words.slice(at + 1).map(word => word.value), parts: string[] = [];
+		const rest = words.slice(at + 1).map(word => word.value), parts: string[] = [], messageFiles: string[] = [];
 		for (let n = 0; n < rest.length; n++) {
 			const word = rest[n];
 			if (word === "--") break;
@@ -107,10 +107,13 @@ function gitMessages(command: string, cwd: string | undefined): Added[] {
 			const attached = cluster ? cluster[3] || undefined : long?.[2];
 			const value = attached ?? rest[++n];
 			if (value === undefined) continue;
-			if (flag === "F" || flag === "--file") { if (value === "-" || value === "/dev/stdin") parts.push(...bodies); }
+			if (flag === "F" || flag === "--file") {
+				if (value === "-" || value === "/dev/stdin") parts.push(...bodies);
+				else { const file = foldDir(place, value); if (file != null) messageFiles.push(file); }
+			}
 			else parts.push(value);
 		}
-		added.push({ files: place == null ? undefined : [place], text: parts.join("\n"), role: "message" });
+		added.push({ files: place == null ? undefined : [place], text: parts.join("\n"), role: "message", messageFiles });
 	}
 	return added;
 }
@@ -153,7 +156,7 @@ export interface RefGuardCall {
 	// The canonical path of a file or folder as the call wrote it, when it lies in the session's workspace; undefined outside it, and for a
 	// file inside a `.git` directory, which is not repository content. `role: "message"`: the path is where a git message is placed, so a `.git` one still counts.
 	locate(file: string, role?: "message"): Promise<string | undefined>;
-	// A file's current text; rejects when it cannot be read, which counts as empty.
+	// A file's current text, a relative name read from the call's working directory; rejects when it cannot be read, which counts as empty.
 	read(file: string): Promise<string>;
 	// The qualified refs the session knows; a bare short id counts when it is the id of one of these. Asked only when the call adds text, so
 	// a host that has to wait for them (a delegate on another thread) never does for a call that adds none.
@@ -172,7 +175,7 @@ function refsIn(body: string, projects: ReadonlySet<string>, shortIds: readonly 
 // The refs a call would add to repository content, in order of appearance; empty when it adds none. Files outside the workspace, files
 // inside a `.git` directory and internal URLs are not repository content.
 export async function offendingRefs(call: RefGuardCall): Promise<string[]> {
-	const adds = addedBy(call.tool, call.input).filter(added => added.text);
+	const adds = addedBy(call.tool, call.input).filter(added => added.text || added.messageFiles?.length);
 	if (!adds.length) return [];
 	const known = [...await call.known()];
 	const shortIds = [...new Set(known.map(shortIdOf))];
@@ -181,7 +184,9 @@ export async function offendingRefs(call: RefGuardCall): Promise<string[]> {
 	if (!shortIds.length && !projects.size) return [];
 	const found = new Set<string>();
 	for (const added of adds) {
-		const candidates = refsIn(added.text, projects, shortIds);
+		// A message file that cannot be read adds nothing.
+		const fromFiles = await Promise.all((added.messageFiles ?? []).map(file => call.read(file).catch(() => "")));
+		const candidates = refsIn([added.text, ...fromFiles].join("\n"), projects, shortIds);
 		if (!candidates.length) continue;
 		const located: string[] = [];
 		if (added.files) {

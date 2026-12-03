@@ -3197,10 +3197,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					const base = prefix(root), separator = base.at(-1)!;
 					return role !== "message" && canonical.slice(base.length).split(separator).includes(".git") ? undefined : canonical;
 				},
-				read: file => platform.readFile(file),
+				read: file => platform.readFile(path.resolve(cwd, home(file))),
 			});
 			if (!found.length) return undefined;
-			return `Refused: this ${call.tool} call puts ${found.join(", ")} into the repository. Kata refs only resolve in the local tracker, so code, comments, tests, docs and commit messages should describe the behaviour instead. Rewrite it without the ref and retry. To turn this check off, set KATA_REF_GUARD=off.`;
+			return `Refused: this ${call.tool} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;
 		})(), LIMITS.refGuardMs);
 	}
 
