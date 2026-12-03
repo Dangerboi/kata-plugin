@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- `/new` and `/resume` to another session run the same end-of-session check of the session they leave that quitting does, so an automatic parent holding only untracked subagents' reports closes as wontfix instead of staying open. A switch to the session's own fork leaves it open.
+
 ## [5.0.0] - 2026-12-03
 
 ### Added

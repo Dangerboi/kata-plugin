@@ -1940,11 +1940,21 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// A switch away from a bound lead ends it; a switch to its own fork hands its tasks on (settleFork).
 		const forkOf = forkSource(ctx);
 		const switchedToFork = !!currentId && forkOf === currentId && state.bound;
-		const ending = currentId && id && currentId !== id && state.bound && !switchedToFork ? leaving() : undefined;
+		const ends = !!currentId && !!id && currentId !== id && state.bound && !switchedToFork;
+		const ending = ends ? leaving() : undefined;
 		let source: Leaving | undefined;
 		if (switchedToFork) source = leaving();
 		// pi: the source's instance left its tasks at its fork shutdown (read below, after bind, if it did not).
 		else if (begin.forked && forkOf) { source = forkSources.get(forkOf); forkSources.delete(forkOf); }
+		// The leaving session's end-of-session audit (what `shutdown` does for an ending lead) runs before the bind replaces its settlement state:
+		// omp emits no shutdown for it. A failed audit must not keep the new session from binding.
+		if (ends) {
+			try {
+				await load(job, state.plan.workspace).catch(debug);
+				delegates.endTeammates(job);
+				await sweep(job, true, true);
+			} catch (error) { debug(error); }
+		}
 		// The previous session ended whether or not this one binds: its attention, its tasks and its fork's share go either way.
 		const unbound = await bind(job, ctx, opts).then(() => undefined, (error: unknown) => ({ error }));
 		reminders = 0;
