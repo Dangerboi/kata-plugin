@@ -122,8 +122,8 @@ function checks(issues: Issue[], exit: { code: number | null; output: string }):
 			detail: JSON.stringify(verify?.events)
 		},
 		{
-			// The subagent ends its turn while its own background command runs. The engine holds it `waiting`, and the mod must not settle that
-			// turn end as an exit: the issue is neither handed back nor noted as "exited without closing" while it works, and the report of its final
+			// The subagent ends its turn while its own background command runs. The engine leaves it no row in its agent list, and the mod, which saw
+			// it start a background Bash command, must not settle that turn end as an exit: the issue is neither handed back nor noted as "exited without closing" while it works, and the report of its final
 			// turn is not posted again after its own comment and close.
 			name: `the subagent that waited on its own background command closed "${BUILD}" itself, once, and left no hand-back, exit note or report after the close`,
 			ok:

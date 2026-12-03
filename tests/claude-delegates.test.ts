@@ -1559,11 +1559,14 @@ test("a turn that starts and ends before the settle of the turn before runs is r
 	expect(reports.indexOf("Turn two words.")).toBeGreaterThan(reports.indexOf("Turn one words."));
 }, 30_000);
 
+// What the engine answers a background Bash call with.
+const backgroundStarted = (id: string) => (e: any) => ({ ...e, result: `Command running in background with ID: ${id}. Output is being written to: /tmp/${id}.output` });
+
 test("a subagent that ends its turn with a background Bash command running is waiting although the engine's list has no row for it, and its final turn posts nothing after its close", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-real");
 	const { ref, teammate, close } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-bg-real", "Bash", { command: "sleep 15", run_in_background: true });
+	await h.agentCall("agent-bg-real", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("bg1"));
 	// What Claude Code 2.1.334 does: the row of an agent whose turn ended is gone, the whole wait.
 	h.agents.length = 0;
 	await h.agentTurn("agent-bg-real", "Started sleep 15 in the background.");
@@ -1586,10 +1589,42 @@ test("a subagent that stopped its background command before its turn ended is no
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-killed");
 	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-bg-killed", "Bash", { command: "sleep 15", run_in_background: true });
+	await h.agentCall("agent-bg-killed", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("bg1"));
 	await h.agentCall("agent-bg-killed", "KillShell", { shell_id: "bg1" });
 	h.agents.length = 0;
 	await h.agentTurn("agent-bg-killed", "Stopped it, nothing closed.");
+	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+	expect(await labelsOf(ref)).toContain("needs-review");
+});
+
+test("a background Bash call the engine or the hook refused marks nothing: the turn end hands the issue back", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-refused");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-bg-refused", "Bash", { command: "sleep 15 && echo x > x.txt", run_in_background: true }, () => ({ deny: "Output redirection needs approval" }));
+	await h.agentCall("agent-bg-refused", "Bash", { command: "sleep 15", run_in_background: true }, () => ({ isError: true, result: "failed to start" }));
+	h.agents.length = 0;
+	await h.agentTurn("agent-bg-refused", "Could not start it, nothing closed.");
+	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+	expect(await labelsOf(ref)).toContain("needs-review");
+});
+
+test("a subagent with two background commands stays waiting until both are stopped, and a TaskStop of an id that is no command changes nothing", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-two");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-bg-two", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("one"));
+	await h.agentCall("agent-bg-two", "Bash", { command: "sleep 16", run_in_background: true }, backgroundStarted("two"));
+	await h.agentCall("agent-bg-two", "TaskStop", { task_id: "one" });
+	await h.agentCall("agent-bg-two", "TaskStop", { task_id: "some-subagent-task" });
+	h.agents.length = 0;
+	await h.agentTurn("agent-bg-two", "One stopped, one still running.");
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+	await h.turnStart("agent-bg-two");
+	await h.agentCall("agent-bg-two", "Bash", { command: "sleep 15", run_in_background: true }, backgroundStarted("three"));
+	await h.agentCall("agent-bg-two", "TaskStop", { task_id: "three" });
+	await h.agentTurn("agent-bg-two", "Everything stopped, nothing closed.");
 	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
 	expect(await labelsOf(ref)).toContain("needs-review");
 });

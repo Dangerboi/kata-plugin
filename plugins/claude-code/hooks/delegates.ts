@@ -281,7 +281,7 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		// next turn takes the issue up again, so the report is posted and the issue is kept. Whether it is held is read after the engine
 		// finalized the turn, so the exit waits for that.
 		if (outcome !== "completed" || record.isTeammate) await waitFor($, rt, finish(rt, record.id, { outcome, report }), EVENT_MS);
-		else if (rt.backgrounded.has(e.agentId)) await waitFor($, rt, finish(rt, record.id, { outcome, report, waiting: true }), EVENT_MS);
+		else if (rt.backgrounded.get(e.agentId)?.size) await waitFor($, rt, finish(rt, record.id, { outcome, report, waiting: true }), EVENT_MS);
 		else {
 			if (report) await waitFor($, rt, reported(rt, record.id, report), EVENT_MS);
 			decideLater($, rt, e.agentId, record.id);
@@ -317,10 +317,33 @@ async function shellRoute(rt: Runtime, session: Session, command: string, teamma
 // hook leaves them alone, so the order the two are registered in does not matter.
 export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	if (e.agentId === undefined || e.tool === TODO_TOOL_NAME) return next(e);
-	runtime()?.deciding.get(e.agentId)?.cancel();
 	const live = runtime();
-	if (live && e.tool === "Bash" && e.run_in_background === true) live.backgrounded.add(e.agentId);
-	else if (live && (e.tool === "KillShell" || e.tool === "TaskStop")) live.backgrounded.delete(e.agentId);
+	live?.deciding.get(e.agentId)?.cancel();
+	const result = await delegateCall($, e, next);
+	if (live) noteBackground(live, e, result);
+	return result;
+};
+
+// A background command is one the engine accepted and started: its result says `Command running in background with ID: <id>`. The agent stops one
+// with `TaskStop` (`task_id`, or its deprecated `shell_id`; Claude Code 2.1.334's binary) or the older `KillShell`; a stop of any other id (a task that is no command) changes nothing.
+const BACKGROUND_ID = /Command running in background with ID: ([^\s.]+)/;
+function noteBackground(rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result: { deny?: string; isError?: boolean; result?: unknown }) {
+	const agentId = e.agentId;
+	if (agentId === undefined || result.deny !== undefined || result.isError) return;
+	if (e.tool === "Bash" && e.run_in_background === true) {
+		const text = typeof result.result === "string" ? result.result : JSON.stringify(result.result ?? "");
+		const commands = rt.backgrounded.get(agentId) ?? new Set<string>();
+		commands.add(BACKGROUND_ID.exec(text)?.[1] ?? e.tool_use_id);
+		rt.backgrounded.set(agentId, commands);
+	} else if (e.tool === "TaskStop" || e.tool === "KillShell") {
+		const stopped = e.task_id ?? e.shell_id;
+		const commands = rt.backgrounded.get(agentId);
+		if (typeof stopped === "string" && commands?.delete(stopped) && !commands.size) rt.backgrounded.delete(agentId);
+	}
+}
+
+async function delegateCall($: EngineInterface, e: Parameters<Hook<"tool.call">>[1], next: Parameters<Hook<"tool.call">>[2]) {
+	if (e.agentId === undefined) return next(e);
 	let found: Found | undefined;
 	try {
 		found = await find($, e.agentId);

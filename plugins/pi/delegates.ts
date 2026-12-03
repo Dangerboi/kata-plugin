@@ -785,7 +785,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function commentOrReply(job: Job, ref: string, cwd: string, args: string[], target: string | undefined): Promise<{ out: string; replied?: string }> {
 		if (target) {
 			try { return { out: await env.kata.run(job, ["comment", ref, ...args, "--reply", target], cwd), replied: target }; }
-			catch (error) { if (!REPLY_REFUSED.some(code => isKataCode(error, code))) throw error; }
+			catch (error) {
+				// An issue closed since it was read takes nothing more: no plain comment stands in for the reply.
+				if (isKataCode(error, "issue_closed")) return { out: "{}" };
+				if (!REPLY_REFUSED.some(code => isKataCode(error, code))) throw error;
+			}
 		}
 		return { out: await env.kata.run(job, ["comment", ref, ...args], cwd) };
 	}
@@ -1109,7 +1113,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	// A delegate that acts after its issue was handed back or settled, with no spawn between (a teammate woken by a message), goes on
-	// as a resume does. A closed issue is not taken again and nothing more is posted on it: the delegate's next report goes nowhere (an untracked one's goes on the parent it went on before).
+	// as a resume does. A closed issue is not taken again and nothing more is posted on it: that run's report is not recorded (an untracked delegate's goes on the parent it went on before).
 	function wakeSettled(id: string, within: Job): Promise<void> {
 		const pending = waking.get(id);
 		if (pending) return pending.then(() => wakeSettled(id, within));
