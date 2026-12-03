@@ -139,23 +139,46 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	// an array `K=(kata ...)`), or where the word's own default (`:-`, `-`, `:=`, `=`) is Kata. A host's allow rule for `kata *` does not match any of these.
 	function variableCommand(command: string): string | undefined {
 		const set = new Map<string, boolean>(), segments = commandSegments(command);
-		// The element that names the program: `kata`, `$(command -v kata)` / `$(which kata)` / `$(type -p kata)` / `$(type -P kata)`, each with
-		// redirections after it (`2>/dev/null`), or a default that names one (quotes are gone from a word's value).
+		// Where the bracket opened just before `from` closes (nesting counted), or -1.
+		const closing = (text: string, from: number, open: string, close: string): number => {
+			for (let n = from, depth = 1; n < text.length; n++) {
+				if (text[n] === open) depth++;
+				else if (text[n] === close && --depth === 0) return n;
+			}
+			return -1;
+		};
+		// Whether the substitution `body` prints Kata: its first command looks Kata up (`command -v kata`, `which kata`, `type -p kata`), resolves
+		// or echoes something that names it (`realpath $(which kata)`, `echo kata`), and whatever follows only filters (`| head -1`) or falls back (`|| echo kata`).
+		const substitutes = (body: string): boolean => {
+			const { words, end } = commandSegments(body)[0];
+			if (end !== "" && end !== "|" && end !== "||") return false;
+			const [program, ...args] = words.map(word => word.value);
+			if (program === "command") return args[0] === "-v" && args.length === 2 && isKata(args[1]);
+			if (program === "type") return /^-[pP]$/.test(args[0] ?? "") && args.length === 2 && isKata(args[1]);
+			if (program === "which") return namesKata(args.filter(arg => !arg.startsWith("-"))[0]);
+			return (program === "realpath" || program === "readlink" || program === "echo") && namesKata(args.filter(arg => !arg.startsWith("-")).at(-1));
+		};
+		// The word that names the program at the start of `word`: `kata`, a substitution that prints it (see `substitutes`), or a variable's own
+		// default that names it (`${KATA:-kata}`, `${K:=$(which kata)}`, nested `${K:-${J:-kata}}`), followed by more words or not (quotes are gone from a word's value).
 		const namesKata = (word: string | undefined): boolean => {
 			if (word === undefined) return false;
-			const found = /^(?:\$\(|`)\s*(?:command\s+-v|which|type\s+-[pP])\s+(\S+?)(?:\s+\d*[<>]&?\s*[^\s)`]+)*\s*(?:\)|`)$/.exec(word);
-			// A variable's own default: `${KATA:-kata}`, `${K:=$(which kata)}`.
-			const defaulted = /^\$\{\w+:?[-=](.*)\}$/.exec(word);
-			if (defaulted) return namesKata(defaulted[1]);
-			return isKata((found ? found[1] : word.trimStart().split(/\s/, 1)[0]));
+			const text = word.trimStart();
+			const defaulted = /^\$\{\w+:?[-=]/.exec(text);
+			if (defaulted) { const end = closing(text, 2, "{", "}"); return end >= 0 && namesKata(text.slice(defaulted[0].length, end)); }
+			if (text.startsWith("$(")) { const end = closing(text, 2, "(", ")"); return end >= 0 && substitutes(text.slice(2, end)); }
+			if (text.startsWith("`")) { const end = text.indexOf("`", 1); return end >= 0 && substitutes(text.slice(1, end)); }
+			return isKata(text.split(/\s/, 1)[0]);
 		};
 		for (let at = 0; at < segments.length; at++) {
 			const { words, end } = segments[at];
 			const context = commandContext(words);
 			const setter = SETTERS.has(words[0]?.value);
 			if (context && !setter) {
-				const found = /^\$(?:(\w+)|\{(\w+)(?:\[[@*0-9]+\]|:?[-=]([^}]*))?\})$/.exec(words[context.index].value), name = found?.[1] ?? found?.[2];
-				if (name && (set.get(name) || found![3] !== undefined && namesKata(found![3]))) return name;
+				const value = words[context.index].value, found = /^\$(?:(\w+)$|\{(\w+)(?:(?:\[[@*0-9]+\])?\}$|(:?[-=])))/.exec(value), name = found?.[1] ?? found?.[2];
+				if (name) {
+					const braced = found![3] !== undefined && closing(value, 2, "{", "}") === value.length - 1;
+					if (set.get(name) || braced && namesKata(value.slice(found![0].length, -1))) return name;
+				}
 				continue;
 			}
 			for (const { value } of words) if (ASSIGNMENT.test(value)) set.set(assignedName(value), namesKata(value.slice(value.indexOf("=") + 1)));
