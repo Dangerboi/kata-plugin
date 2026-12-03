@@ -32,10 +32,12 @@ export const LIMITS = {
 	// passes on when the handler returns, so `KATA_ATTENTION_HOST` must be set by then. Kata's own pi hook allows 10 s per
 	// call; a slower start sets the marker too late for bash, and native children track the issue as before.
 	attentionStartMs: 10_000,
-	// What Kata's attention hook and `daemon locate` are given per call.
+	// What Kata's attention hook and `daemon locate` are given per call; `KATA_HTTP_TIMEOUT` raises them (`kataWait`) up to `httpWaitCapMs`, what the
+	// start (`attentionStartMs`) and a main session's shutdown (`shutdownMs`) allow.
 	attentionStartHookMs: 3000,
 	attentionEndHookMs: 1500,
 	daemonLocateMs: 1500,
+	httpWaitCapMs: 10_000,
 	// An expiry closer than this is not dropped. `assign` has no owner guard, so a claim that lapses and is taken by another actor before
 	// it lands would be overwritten. The margin is checked right before the `assign`, so it covers only how fast that call lands, provided
 	// the daemon clock is no more than 15 s ahead of this host.
@@ -101,6 +103,22 @@ export const LIMITS = {
 	// How many lists' outcomes the lead's todo results keep per session (applied-lists.ts): enough that a result still finds the pass that covered its list.
 	appliedListsKept: 16,
 	// A delegate's claim that is given back is re-timed to what is left of its deadline, between these two bounds, in seconds.
+	// What each Kata call of that re-time may take before the rollback goes on without it.
+	retimeMs: 5000,
 	retimeMinS: 60,
 	retimeMaxS: 24 * 60 * 60,
 } as const;
+
+const GO_UNITS: Record<string, number> = { ns: 1e-6, us: 1e-3, "µs": 1e-3, "μs": 1e-3, ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
+
+/** A Go duration (`30s`, `2m`, `1m30s`) in milliseconds; undefined when it is not one, or is not positive. */
+export function goDurationMs(raw: string | undefined): number | undefined {
+	const text = raw?.trim();
+	if (!text || !/^(\d+(\.\d+)?(ns|us|µs|μs|ms|s|m|h))+$/.test(text)) return undefined;
+	let total = 0;
+	for (const [, amount, unit] of text.matchAll(/(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|s|m|h)/g)) total += Number(amount) * GO_UNITS[unit!]!;
+	return total > 0 ? total : undefined;
+}
+
+/** What a fixed wait on Kata is given: `limit`, or Kata's own `KATA_HTTP_TIMEOUT` when that is longer, never more than `LIMITS.httpWaitCapMs`. */
+export const kataWait = (limit: number, httpTimeout: string | undefined): number => Math.max(limit, Math.min(goDurationMs(httpTimeout) ?? 0, LIMITS.httpWaitCapMs));

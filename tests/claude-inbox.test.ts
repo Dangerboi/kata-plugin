@@ -128,18 +128,22 @@ test("a subagent's turn does not make the lead busy", async () => {
 	await clear(ref, address);
 });
 
-test("with the contract option the live section follows the stream: shown while requested, gone after the clear", async () => {
+test("with the contract option the live section carries a request waiting at start until it is cleared, and a request delivered live is not repeated in it", async () => {
 	const address = addressOf("section");
+	const waiting = await newIssue();
+	await notify(waiting, address, "section-note-8814");
 	const h = live(address, {}, { contract: true });
 	await h.start();
 	expect(await until(() => h.spawned.length === 1)).toBe(true);
-	const ref = await newIssue();
-	await notify(ref, address, "section-note-8814");
-	expect(await until(() => h.submitted.length === 1)).toBe(true);
 	const contextOf = async () => ((await h.prompt("go")).context ?? []).join("\n");
-	expect(await contextOf()).toContain("section-note-8814");
-	await clear(ref, address);
+	await eventually(async () => (await contextOf()).includes("section-note-8814"), true);
+	const ref = await newIssue();
+	await notify(ref, address, "section-live-6420");
+	expect(await until(() => h.submitted.length === 1)).toBe(true);
+	expect(await contextOf()).not.toContain("section-live-6420");
+	await clear(waiting, address);
 	await eventually(async () => (await contextOf()).includes("section-note-8814"), false);
+	await clear(ref, address);
 });
 
 test("with the live stream off by environment or by option, the per-prompt section still carries a request", async () => {

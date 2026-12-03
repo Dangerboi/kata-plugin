@@ -19,7 +19,7 @@ import { createAttention, type ParentStart } from "./attention";
 import { createAppliedLists, listDigest } from "./applied-lists";
 import { createPiChild } from "./pi-child";
 import { createLabels } from "./agentsview";
-import { LIMITS } from "./limits";
+import { kataWait, LIMITS } from "./limits";
 import { expandHome, projectOfToml, readKataToml } from "./kata-toml";
 import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, startedLine, LOOKALIKES_NAMED, todoNoticeLine, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
@@ -618,6 +618,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// workspace, project and author setting. With no ref (no plan parent yet) it is the author setting or the user, else
 	// git's user name, kept the same way. A failed read is not kept. Ownership checks and the inbox's trust rule share it.
 	const actors = new Map<string, Promise<string>>();
+	// The sessions for which Kata itself has reported the actor (a read of `kata status <ref>`): until then `/kata status` calls the actor unconfirmed.
+	const actorConfirmed = new Set<string | undefined>();
 	async function actor(job: Job, cwd: string, ref = state.plan.parent): Promise<string> {
 		const author = setting("KATA_AUTHOR") || setting("USER");
 		if (!ref && author) return author;
@@ -628,6 +630,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				? kata.run(job, ["status", ref], cwd).then(out => {
 					const status = JSON.parse(out);
 					if (typeof status.actor !== "string" || !status.actor.trim()) throw new Error("Kata status returned no effective actor.");
+					actorConfirmed.add(currentId);
 					return status.actor as string;
 				})
 				: host.exec("git", ["config", "user.name"], { cwd, timeout: LIMITS.gitUserMs }).then(result => result.code === 0 && result.stdout.trim() ? result.stdout.trim() : "anonymous");
@@ -3501,7 +3504,29 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return { entry, record, showsInbox: main(ctx) || !!record, inboxEligible: mode.kind === "session" && (main(ctx) || !!record), done };
 	}
 
-	const inboxRecord = async (job: Job, cwd: string, address: string): Promise<unknown> => JSON.parse(await kata.run(job, ["inbox", "--for", address], cwd));
+	// A folder with no `.kata.toml` gives Kata no project to read the inbox or the event stream of: they name the plan's project, and every project
+	// before a plan exists (`--all` and `--workspace` exclude each other). A plan bound before any probe (a restored parent, `KATA_REF`) asks once.
+	const unboundFolders = new Map<string, boolean>();
+	async function unboundFolder(job: Job, cwd: string): Promise<boolean> {
+		const folder = path.resolve(cwd);
+		await probe(job, folder);
+		let unbound = state.refusal !== undefined || unboundFolders.get(folder) === true;
+		if (!unbound && state.scope === "bound" && !unboundFolders.has(folder)) {
+			try { await kata.run(job, ["list", "--limit", "1"], folder, { timeout: LIMITS.probeMs }); }
+			catch (error) { if (isKataCode(error, "project_not_initialized")) unbound = true; else throw error; }
+		}
+		unboundFolders.set(folder, unbound);
+		return unbound;
+	}
+	const inboxScope = (cwd: string): { args: string[]; workspace: boolean } => {
+		if (!unboundFolders.get(path.resolve(cwd))) return { args: [], workspace: true };
+		return state.plan.parent ? { args: ["--project", projectOf(state.plan.parent)], workspace: true } : { args: ["--all"], workspace: false };
+	};
+	const inboxRecord = async (job: Job, cwd: string, address: string): Promise<unknown> => {
+		await unboundFolder(job, cwd);
+		const { args, workspace } = inboxScope(cwd);
+		return JSON.parse(await kata.run(job, ["inbox", "--for", address, ...args], cwd, { workspace }));
+	};
 	// Reply notices name the comment they answer: one `kata show` per notice, kept for the session.
 	const replyStore = createReplyStore();
 	const showFor = (job: Job, cwd: string) => (ref: string) => kata.run(job, ["show", ref, "--json"], cwd);
@@ -3572,13 +3597,22 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// ------------------------------------------------------------ live inbox
 
 	// While the follower runs, `liveInbox` is the main session's `<kata_inbox>` text and the per-turn read is skipped for it.
-	// `liveRequests`: what `liveInbox` was rendered from, so `/kata inbox` shows what the next prompt carries.
+	// `liveRequests`: every request the follower holds, so `/kata inbox` lists those the model was told by a notice as well as the ones `liveInbox` (the section) still carries.
 	let liveInbox: string | undefined, liveRequests: { requests: unknown[]; mine: string } | undefined, follower: InboxFollower | undefined;
 	function stopFollower() {
 		follower?.stop();
 		follower = undefined;
 		liveInbox = undefined;
 		liveRequests = undefined;
+	}
+
+	// Where Kata sends this folder's requests (`kata daemon locate`): event ids belong to that daemon's store. Undefined when Kata does not say.
+	async function daemonOf(job: Job, cwd: string): Promise<string | undefined> {
+		try {
+			const route = JSON.parse(await kata.run(job, ["daemon", "locate"], cwd, { timeout: kataWait(LIMITS.daemonLocateMs, platform.env.get("KATA_HTTP_TIMEOUT")) }));
+			const daemon = route?.request_base_url || route?.address;
+			return typeof daemon === "string" && daemon ? daemon : undefined;
+		} catch (error) { debug(error); return undefined; }
 	}
 
 	// Requests are delivered by the host: an idle session starts a turn on them, a working one takes them at its
@@ -3589,10 +3623,19 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			address,
 			actor: () => actor(job, cwd),
 			read: () => inboxRecord(job, cwd, address),
-			spawn: cursor => live.spawn([options.executable, "events", "--tail", "--json", "--workspace", cwd, ...(cursor ? ["--last-event-id", String(cursor)] : [])], cwd),
+			spawn: cursor => {
+				const { args, workspace } = inboxScope(cwd);
+				return live.spawn([options.executable, "events", "--tail", "--json", ...workspace ? ["--workspace", cwd] : [], ...args, ...(cursor ? ["--last-event-id", String(cursor)] : [])], cwd);
+			},
 			deliver: text => { try { Promise.resolve(live.deliver(text)).catch(debug); } catch (error) { debug(error); } },
 			publish: (text, snapshot) => { liveInbox = text; liveRequests = snapshot; },
-			head: () => knownProjectHead(cwd, args => kata.run(job, args, cwd), platform.env.get("KATA_HOME")),
+			head: async () => {
+				await unboundFolder(job, cwd);
+				const { args: scope, workspace } = inboxScope(cwd);
+				const run = (args: string[]) => kata.run(job, [...args, ...scope], cwd, { workspace });
+				// Every project's events are one log under store-wide ids: its head is not the head of a project.
+				return workspace ? knownProjectHead(cwd, run, platform.env.get("KATA_HOME"), await daemonOf(job, cwd)) : projectHead(run);
+			},
 			now: () => performance.now(),
 			setTimer: (fn, ms) => platform.setTimer(fn, ms),
 			clearTimer: handle => platform.clearTimer(handle),
@@ -3693,12 +3736,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const hook = opts.nativeInbox && opts.harness ? await suppliedBy(ctx, opts.harness, opts.adapterLoaded) : undefined;
 		const native = opts.nativeInbox ? { native: true as const, ...supplies(hook) ? {} : { unsupplied: { kind: hook!.kind as "none" | "unknown", text: hookText(hook!, opts.harness!).replace(/^(none|unknown) — /, "") } } } : {};
 		if (!inbox.address) return { none: inbox.none };
-		// A live follower's snapshot is what the next prompt carries (its order, its fields); without one, a fresh read is.
+		// A live follower's snapshot lists every request it holds (its order, its fields); without one, a fresh read does.
 		if (main(ctx) && follower && liveRequests) return { address: inbox.address, text: trustedInbox(liveRequests.requests, liveRequests.mine, inbox.address, "", replyStore.get), counts: countInbox(liveRequests.requests, liveRequests.mine), ...native };
 		try {
 			const { mine, requests } = await readInboxRequests(NO_JOB, ctx.cwd, inbox.address);
 			return { address: inbox.address, text: trustedInbox(requests, mine, inbox.address, "", replyStore.get), counts: countInbox(requests, mine), ...native };
-		} catch (error) { return { address: inbox.address, failed: messageOf(error), ...native }; }
+		} catch (error) { return { address: inbox.address, failed: messageOf(error), code: error instanceof KataError ? error.code : undefined, ...native }; }
 	}
 	const agentHook = (ctx: HostContext, harness: string) => readAgentHook(args => kata.run(NO_JOB, args, ctx.cwd, { timeout: LIMITS.agentHookMs }), harness);
 
@@ -3716,14 +3759,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const read = down || opts.nativeInbox ? undefined : await sessionInbox(ctx);
 		const inbox = inboxAddress();
 		if (inbox.address && opts.nativeInbox) inbox.delivery = "kata";
-		if (read?.failed !== undefined) inbox.delivery = "failed";
+		if (read?.failed !== undefined) { inbox.delivery = "failed"; inbox.error = read.code; }
 		const reads = leadReads.get(leadKey(sid(ctx))), contract = reads?.contract, contractSource = contractSourceSetting();
 		// Kata's hook is only asked about what the plugin leaves to it: the contract, and with the live inbox off, the inbox.
 		const hook = opts.harness && (opts.context === false || opts.nativeInbox) ? await suppliedBy(ctx, opts.harness, opts.adapterLoaded) : undefined;
 		const release = kata.release();
 		return { hook, hookHarness: opts.harness, versions: { plugin: opts.plugin, kata: release, host: opts.host },
-			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, project: parent ? projectOf(parent) : candidate(ctx.cwd).project,
-			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && !parent, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
+			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, project: parent ? projectOf(parent) : candidate(ctx.cwd).project ?? await workspaceProject(ctx.cwd),
+			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && !parent && !actorConfirmed.has(currentId), teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
 			contractError: opts.context === false || contract ? undefined : reads?.contractError, contractSource: opts.context === false ? undefined : contractSource,
 			settings: { executable: options.executable, refGuard: refGuardOn(), liveInbox: !!host.liveInbox, debug: !!options.debugFile, contractSource } };

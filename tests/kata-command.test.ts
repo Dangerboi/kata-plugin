@@ -63,9 +63,9 @@ test("/kata status shows a Kata below the minimum, one that proves no release, a
 	expect(versions(undefined)).toBe("plugin 1.2.3 · kata unknown");
 });
 
-test("/kata status says when the actor is the local fallback, not one Kata reported", () => {
+test("/kata status says when Kata has not confirmed the actor", () => {
 	const actor = (v: SessionView) => statusText(v).split("\n").find(l => l.startsWith("actor"))!;
-	expect(actor(view({ actorLocal: true }))).toBe("actor      alice (local fallback: KATA_AUTHOR, USER or git, not reported by Kata; Kata reports it once a plan exists)");
+	expect(actor(view({ actorLocal: true }))).toBe("actor      alice (not confirmed by Kata yet)");
 	expect(actor(view({ actorLocal: false }))).toBe("actor      alice");
 });
 
@@ -78,6 +78,7 @@ test("/kata status names each missing piece", () => {
 	expect(lines(view({ inbox: { none: "personal" }, counts: undefined })).inbox).toBe("none — KATA_INBOX_USER names a personal inbox; set it to <user>/<name>");
 	expect(lines(view({ inbox: { address: "alice/lead", delivery: "live" }, counts: { trusted: 0, foreign: 0 } }))).toMatchObject({ inbox: "alice/lead · live", requests: "none" });
 	expect(lines(view({ inbox: { address: "alice/lead", delivery: "failed" } }))).toMatchObject({ inbox: "alice/lead · last read failed", requests: "read failed" });
+	expect(lines(view({ inbox: { address: "alice/lead", delivery: "failed", error: "project_not_initialized" } })).requests).toBe("read failed: project_not_initialized");
 	expect(lines(view({ contract: "off" })).contract).toBe("off — kata agent-hook supplies it");
 	expect(lines(view({ inbox: { address: "alice/lead", delivery: "kata" }, counts: undefined }))).toMatchObject({ inbox: "alice/lead · kata supplies it", requests: "Kata supplies the inbox, without this plugin's actor filter" });
 	expect(lines(view({ settings: { executable: "/opt/kata", refGuard: false, liveInbox: true, debug: true } })).settings).toBe("executable=/opt/kata · ref guard off · live inbox on · debug on · contract source built-in");

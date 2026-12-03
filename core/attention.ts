@@ -1,5 +1,5 @@
 import type { Job, Kata } from "./kata-cli";
-import { LIMITS } from "./limits";
+import { kataWait, LIMITS } from "./limits";
 import { ownedBy, META, sweepMarked, teammateOf, type KataIssue } from "./model";
 import type { OwnerGuard, Platform } from "./platform";
 
@@ -48,6 +48,8 @@ export function createAttention(deps: AttentionDeps) {
 	let departing: Session | undefined;
 	const launcher = `${deps.namespace}-${platform.pid}-${performance.timeOrigin}`;
 	const env = () => ({ KATA_SESSION_ID: launcher });
+	// Kata's CLI waits `KATA_HTTP_TIMEOUT` for a slow daemon; the fixed waits follow it.
+	const wait = (limit: number) => kataWait(limit, platform.env.get("KATA_HTTP_TIMEOUT"));
 	const args = (mode: "start" | "end", id: string, ref: string) =>
 		["agent-hook", "attention-native", harness!, mode, "--session", id, "--host-pid", String(platform.pid), "--ref", ref];
 	const ownerOf = (ref: string, cwd: string, issue: KataIssue) => ({ show: kata.argv(["show", ref], cwd), owner: issue.owner ?? "", teammate: teammateOf(issue) });
@@ -60,10 +62,10 @@ export function createAttention(deps: AttentionDeps) {
 		({ show, owner, teammates: [...new Set([teammate, ...[lead, session.id, ...sessions].flatMap(id => deps.delegateTeammates(id))])] });
 	// The awaited counterpart of the detached script's check, through the same rule (`ownedBy`): a failed read ends nothing.
 	const stillOwned = async (job: Job, ref: string, cwd: string, guard: OwnerGuard) => {
-		try { return ownedBy((await kata.show(kata.fresh(job), ref, cwd, { timeout: LIMITS.attentionEndHookMs })).issue, guard); } catch (err) { deps.log(err); return false; }
+		try { return ownedBy((await kata.show(kata.fresh(job), ref, cwd, { timeout: wait(LIMITS.attentionEndHookMs) })).issue, guard); } catch (err) { deps.log(err); return false; }
 	};
 	const hook = (job: Job, mode: "start" | "end", sessionId: string, ref: string, cwd: string) =>
-		kata.run(job, args(mode, sessionId, ref), cwd, { timeout: mode === "start" ? LIMITS.attentionStartHookMs : LIMITS.attentionEndHookMs, env: env() });
+		kata.run(job, args(mode, sessionId, ref), cwd, { timeout: wait(mode === "start" ? LIMITS.attentionStartHookMs : LIMITS.attentionEndHookMs), env: env() });
 	// A ref's attention start that has not finished: a shutdown leaves its end to the queue, behind that start, and ends every other ref at once.
 	const starting = (session: Session, ref: string, by: 1 | -1) => {
 		const count = (session.starting.get(ref) ?? 0) + by;
@@ -82,7 +84,7 @@ export function createAttention(deps: AttentionDeps) {
 			session.guard = ownGuard(ref, session.cwd, await deps.owned(job, ref, session.cwd));
 			await hook(job, mode, session.id, ref, session.cwd);
 			if (mode === "start" && session.hostRef) {
-				const route = JSON.parse(await kata.run(job, ["daemon", "locate"], session.hostCwd, { timeout: LIMITS.daemonLocateMs }));
+				const route = JSON.parse(await kata.run(job, ["daemon", "locate"], session.hostCwd, { timeout: wait(LIMITS.daemonLocateMs) }));
 				const daemon = route.request_base_url || route.address;
 				if (typeof daemon === "string" && daemon) {
 					const identity = JSON.stringify({ ref: session.hostRef.trim(), daemon, cwd: session.hostCwd });

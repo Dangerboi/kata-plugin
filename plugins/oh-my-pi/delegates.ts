@@ -606,23 +606,27 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Only the actor's own claim is dropped, and only while it is still the actor's.
 		const actor = await env.actor(job, cwd, ref);
 		if (restore.claimed && current.owner === actor) await env.kata.run(job, ["unassign", ref, "--expect-owner", actor], cwd);
+		// The issue stops showing the delegate as soon as these local writes land: the re-time below may wait on a slow hub.
+		for (const key of RELEASED) await env.kata.run(job, set(key), cwd);
+		r.archived = undefined;
 		// The lead's claim lost its TTL when the delegate was assigned: give it the time left to the saved deadline. `claim --ttl` has no
 		// owner guard and takes an unowned issue, so it runs only after a read taken right before it shows the actor still owns the issue
 		// and the claim still untimed (a renewal the lead made since keeps its own deadline). Its output must show the owner and the
-		// revision of that read + 1, as `dropExpiry` checks, or it throws and the next settle retries; what remains is the single call
-		// between that read and the claim. A retry after a failure later in this rollback finds the claim timed and skips it. A restore
-		// point saved by an earlier version has no deadline and leaves the claim untimed.
+		// revision of that read + 1, as `dropExpiry` checks; what remains is the single call between that read and the claim. A restore
+		// point saved by an earlier version has no deadline and leaves the claim untimed. The reads and the claim get `retimeMs` each, and
+		// a re-time that fails or times out leaves the claim untimed,: the rollback is done
+		// (the delegate's keys are gone), and the lead's queue must not wait on a hub that answers slowly.
 		if (!restore.claimed && restore.expires) {
-			const last = (await env.kata.show(job, ref, cwd)).issue;
-			if (last.status === "open" && last.owner === actor && !last.assignment_expires_on) {
-				const left = Math.ceil((Date.parse(restore.expires) - env.clock()) / 1000);
-				const ttl = Number.isFinite(left) ? Math.min(LIMITS.retimeMaxS, Math.max(LIMITS.retimeMinS, left)) : LIMITS.retimeMinS;
-				const out: { issue: KataIssue } = JSON.parse(await env.kata.run(job, ["claim", ref, "--ttl", `${ttl}s`], cwd));
-				if (!ownWriteLanded(out.issue, actor, last)) throw new Error(`Kata issue ${ref} changed while its claim was re-timed; the next settle retries.`);
-			}
+			try {
+				const last = (await env.kata.show(job, ref, cwd, { timeout: LIMITS.retimeMs })).issue;
+				if (last.status === "open" && last.owner === actor && !last.assignment_expires_on) {
+					const left = Math.ceil((Date.parse(restore.expires) - env.clock()) / 1000);
+					const ttl = Number.isFinite(left) ? Math.min(LIMITS.retimeMaxS, Math.max(LIMITS.retimeMinS, left)) : LIMITS.retimeMinS;
+					const out: { issue: KataIssue } = JSON.parse(await env.kata.run(job, ["claim", ref, "--ttl", `${ttl}s`], cwd, { timeout: LIMITS.retimeMs }));
+					if (!ownWriteLanded(out.issue, actor, last)) throw new Error(`Kata issue ${ref} changed while its claim was re-timed; the claim stays untimed.`);
+				}
+			} catch (error) { env.debug(error); }
 		}
-		for (const key of RELEASED) await env.kata.run(job, set(key), cwd);
-		r.archived = undefined;
 	}
 
 	// Writes the teammate under the revision of the read it was checked against.

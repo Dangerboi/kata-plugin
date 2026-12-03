@@ -38,10 +38,11 @@ test("a notify reaches the main session as an aside, the section is current with
 	expect(app.sent[0][1]).toEqual({ deliverAs: "aside", attribution: "agent" });
 	expect(app.sent[0][0]).toContain("live-ping-8841");
 	expect(app.sent[0][0]).toContain(`kata notify omp-v2-live#${ref} --to ${address} --clear`);
-	const shown = await app.section();
-	expect(shown).toContain("<kata_inbox>");
-	expect(shown).toContain("live-ping-8841");
-	await app.section();
+	// The aside told the model the request: the next prompt does not carry it again, in a section or in a message, and `/kata inbox` still lists it.
+	const turn = await app.section();
+	expect(turn).not.toContain("<kata_inbox>");
+	expect(turn).not.toContain("live-ping-8841");
+	expect(await app.shown()).toContain("live-ping-8841");
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 	// The stream is ordered: a later notify is delivered after the clear, so the clear was processed before it reached us.
 	const sentinel = await issue();
@@ -73,7 +74,8 @@ test("a refute of the lead's comment is delivered saying who refuted which comme
 	const facts = `v2-builder/verifier-1 refuted your comment c:${suffix} on omp-v2-live#${target} (reply ${verifier}:${answer.uid.toLowerCase().slice(-6)} on omp-v2-live#${verifier}).`;
 	expect(app.sent[0][0]).toContain(`${facts}\nRead it: kata show omp-v2-live#${target} --thread c:${suffix}`);
 	expect(app.sent[0][0]).toContain(`Clear: \`kata notify omp-v2-live#${verifier} --to ${address} --clear\``);
-	await eventually(async () => (await app.section()).includes(`refuted your comment c:${suffix}`), true);
+	expect(await app.section()).not.toContain(`refuted your comment c:${suffix}`);
+	expect(await app.shown()).toContain(`refuted your comment c:${suffix}`);
 	await kata(["notify", verifier, "--to", address, "--clear", "--json"]);
 });
 
@@ -150,7 +152,7 @@ test("a bare actor address starts no follower", async () => {
 	await kata(["notify", ref, "--to", "v2-builder", "--clear", "--json"]);
 });
 
-test("/kata inbox lists the lines the next prompt carries when the live follower runs, and a fresh read when none does", async () => {
+test("/kata inbox lists every request the live follower holds, the next prompt carries those the model has not been told, and a fresh read lists them when none runs", async () => {
 	const address = "v2-builder/live-view";
 	const [first, second, late] = [await issue(), await issue(), await issue()];
 	const notify = (ref: string, message: string, teammate?: string) => kata([...teammate ? ["--teammate", teammate] : [], "notify", ref, "--to", address, "--message", message, "--json"]);
@@ -159,13 +161,16 @@ test("/kata inbox lists the lines the next prompt carries when the live follower
 	const app = await open(address);
 	expect(await until(() => app.calls.some(a => a[0] === "inbox"))).toBe(true);
 	await notify(late, "arrived-view-3", "helper-b");
-	await eventually(async () => (await app.section()).includes("arrived-view-3"), true);
+	expect(await until(() => app.sent.length === 1)).toBe(true);
 	const lines = (text: string) => text.split("\n").filter(line => line.startsWith("- issue="));
+	// The late request reached the model as an aside, so the prompt carries only the two that waited at start; the person's view lists all three.
 	const carried = lines(await app.section());
-	expect(carried).toHaveLength(3);
+	expect(carried).toHaveLength(2);
+	expect(carried.join("\n")).not.toContain("arrived-view-3");
 	const reads = app.calls.filter(a => a[0] === "inbox").length;
-	const live = await app.shown();
-	expect(lines(live)).toEqual(carried);
+	const live = lines(await app.shown());
+	expect(live).toHaveLength(3);
+	expect(live.filter(line => !line.includes("arrived-view-3"))).toEqual(carried);
 	expect(app.calls.filter(a => a[0] === "inbox").length).toBe(reads);
 	for (const ref of [first, second, late]) await kata(["notify", ref, "--to", address, "--clear", "--json"]);
 

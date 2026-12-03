@@ -1,0 +1,65 @@
+import { afterEach, expect, test } from "bun:test";
+import { until } from "./kata-fixture";
+import { v2Fixture } from "./v2-fixture";
+import { clearTranscriptEnv, ompHost } from "./omp-host";
+
+// The session inbox in a folder with no `.kata.toml`: Kata has no project to resolve there, so the plugin names one (the plan's) or reads every project.
+const { outside, kata, issue, run, scratch } = v2Fixture();
+const promptText = (result: any) => [...(result?.systemPrompt ?? []), result?.message?.content ?? ""].join("\n");
+const inboxCalls = (app: { calls: string[][] }) => app.calls.filter(a => a[0] === "inbox");
+
+const apps: { event(name: string): Promise<unknown> }[] = [];
+let sessions = 0;
+const open = async (address: string, options: { live?: boolean; before?: (args: string[]) => unknown } = {}) => {
+	process.env.KATA_INBOX_USER = address;
+	if (options.live === false) process.env.KATA_OMP_LIVE_INBOX = "0";
+	const sent: unknown[][] = [];
+	const sid = `plain-${++sessions}-${Date.now()}`;
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), cwd: outside, sid, before: options.before, sessionFile: `${scratch}/${sid}.jsonl`,
+		sendUserMessage: (...args: unknown[]) => { sent.push(args); }, afterEvent: clearTranscriptEnv });
+	apps.push(app);
+	Object.assign(app.ctx, { hasUI: true });
+	await app.event("session_start");
+	const status = async () => { await app.commands.get("kata").handler("status", app.ctx); return String(app.notices.filter((n: unknown[]) => n[1] === "info").at(-1)?.[0]); };
+	return Object.assign(app, { sent, status });
+};
+afterEach(async () => { for (const app of apps.splice(0)) await app.event("session_shutdown"); });
+
+test("before a plan exists the live inbox reads and follows every project, and /kata status shows no failed read", async () => {
+	const address = "v2-builder/plain-live", app = await open(address);
+	expect(await until(() => inboxCalls(app).length > 0)).toBe(true);
+	const [first] = inboxCalls(app);
+	expect(first).toContain("--all");
+	expect(first).not.toContain("--workspace");
+	const ref = await issue();
+	await kata(["notify", ref, "--to", address, "--message", "plain-live-ping-3317", "--json"]);
+	// The stream is the only way this reaches the session: nothing reads on a turn while the follower runs.
+	expect(await until(() => app.sent.length === 1)).toBe(true);
+	expect(String(app.sent[0][0])).toContain("plain-live-ping-3317");
+	expect(String(app.sent[0][0])).toContain(`kata notify v2test#${ref} --to ${address} --clear`);
+	const status = await app.status();
+	expect(status).not.toContain("read failed");
+	expect(status).toContain("requests   1 trusted");
+	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+});
+
+test("once the plan exists the inbox read names the plan's project, and a request in it reaches the prompt", async () => {
+	const address = "v2-builder/plain-plan", app = await open(address, { live: false });
+	const parent = await app.init(["Plain folder task"]);
+	const project = parent.split("#")[0];
+	await kata(["notify", parent, "--to", address, "--message", "plain-plan-ping-6102", "--json"]);
+	const turn = await app.event("before_agent_start", { systemPrompt: ["base"] });
+	const read = inboxCalls(app).at(-1)!;
+	expect(read[read.indexOf("--project") + 1]).toBe(project);
+	expect(read).not.toContain("--all");
+	expect(promptText(turn)).toContain("plain-plan-ping-6102");
+	expect(await app.status()).not.toContain("read failed");
+	await kata(["notify", parent, "--to", address, "--clear", "--json"]);
+});
+
+test("/kata status names Kata's error code when the inbox read fails", async () => {
+	const refused = { code: 4, stdout: "", stderr: JSON.stringify({ error: { kind: "not_found", code: "project_not_initialized", message: "no project here", exit_code: 4 } }) };
+	const app = await open("v2-builder/plain-refused", { live: false, before: args => args[0] === "inbox" ? refused : undefined });
+	const status = await app.status();
+	expect(status).toContain("requests   read failed: project_not_initialized");
+});

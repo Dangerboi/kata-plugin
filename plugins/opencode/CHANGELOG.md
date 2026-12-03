@@ -4,6 +4,17 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Fixed
+
+#### Inbox and attention
+
+- A subagent's rollback no longer waits on the hub before it releases the issue: the delegate's keys clear first, and giving the lead's claim its deadline back has its own 5 s wait, so a slow spoke does not hold the lead's queue. A re-time that fails leaves the claim untimed. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
+
+#### Status
+
+- `/kata status` shows ` (project <name>)` on the workspace row whenever the folder resolves to a project, a bound folder with no plan yet included. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
+- `/kata status` drops the actor's fallback note once Kata has reported the actor, and the note reads `(not confirmed by Kata yet)`. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
+
 ## [2.0.0] - 2026-12-03
 
 ### Added

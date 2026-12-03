@@ -4,6 +4,22 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Fixed
+
+#### Inbox and attention
+
+- The live inbox works in a folder with no `.kata.toml`: it follows the stream and reads the inbox with a project Kata can resolve, so requests arrive there as they do in a Kata workspace. Thanks to @salmonumbrella ([#196](https://github.com/Dangerboi/kata-plugin/issues/196)).
+  - Once a plan exists the reads and the stream name its project; before one exists they read every project (`kata inbox --for <address> --all`).
+- A request the live inbox delivers counts as told: the next prompt's `<kata_inbox>` section leaves it out instead of repeating it, and its clear needs no notice of its own. A streamed request keeps its qualified ref in the section, and its title comes from the next inbox read. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).
+  - `/kata inbox` still lists every request waiting.
+- A process that talks to two daemons for one federated project (a spoke and its hub, or a workspace whose `[server]` URL changed) no longer starts the live inbox's stream at the other daemon's event id, which left it silent. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
+
+#### Status
+
+- `/kata status` shows ` (project <name>)` on the workspace row whenever the folder resolves to a project, a bound folder with no plan yet included. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
+- `/kata status` drops the actor's fallback note once Kata has reported the actor, and the note reads `(not confirmed by Kata yet)`. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
+- `/kata status` shows Kata's error code when the inbox read fails (`read failed: project_not_initialized`). Thanks to @salmonumbrella ([#196](https://github.com/Dangerboi/kata-plugin/issues/196)).
+
 ## [3.0.0] - 2026-12-03
 
 ### Added

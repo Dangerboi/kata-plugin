@@ -196,7 +196,7 @@ export type InboxFollowerDeps = {
 	deliver(text: string): void;
 	/** A reply to a comment (a stream line with a `reply_kind`) was seen: the core reads the verdicts it may hold. */
 	replied?(): void;
-	/** The trusted requests rendered for the `<kata_inbox>` section ("" when there are none), and the requests and actor it was rendered from. */
+	/** The trusted requests rendered for the `<kata_inbox>` section ("" when there are none), and the requests and actor it was rendered from. The text leaves out a request already delivered to the session; the requests are all of them. */
 	publish(text: string, snapshot: { requests: unknown[]; mine: string }): void;
 	/** The id of the newest event of the project: the stream is tailed from there, so history never replays. */
 	head(): Promise<number>;
@@ -335,15 +335,19 @@ export async function projectHead(run: (args: string[]) => Promise<string>, from
 	return (await walkHead(run, from)).head;
 }
 
-// Kata has no head-only query, and `kata events` lists one project's events under store-wide ids, so a head is
-// only reusable for the same project. Events name their project, so a workspace learns its project from its
-// first page (no extra Kata call) and then shares the project's head with every other workspace of it.
+// Kata has no head-only query, and `kata events` lists one project's events under store-wide ids, so a head is only reusable for the same
+// project on the same daemon: event ids belong to one store, and a federated project has one `project_uid` on the hub and on every spoke.
+// Events name their project, so a workspace learns its project from its first page (no extra Kata call) and then shares the project's head
+// with every other workspace of it on that daemon.
 const projectHeads = new Map<string, number>();
 const workspaceProjects = new Map<string, string>();
 
-/** `projectHead` for a workspace, remembered per project for the process so a later session start does not page the whole log again. */
-export async function knownProjectHead(workspace: string, run: (args: string[]) => Promise<string>, kataHome: string | undefined): Promise<number> {
-	const home = kataHome ?? "", workspaceKey = `${home}\0${workspace}`;
+/**
+ * `projectHead` for a workspace, remembered per project and daemon for the process so a later session start does not page the whole log
+ * again. `daemon`: where `kata daemon locate` says the workspace's requests go (undefined: it did not say).
+ */
+export async function knownProjectHead(workspace: string, run: (args: string[]) => Promise<string>, kataHome: string | undefined, daemon?: string): Promise<number> {
+	const home = `${kataHome ?? ""}\0${daemon ?? ""}`, workspaceKey = `${home}\0${workspace}`;
 	const headKey = (project: string) => `${home}\0${project}`;
 	const earlier = workspaceProjects.get(workspaceKey);
 	const found = await walkHead(run, earlier ? projectHeads.get(headKey(earlier)) ?? 0 : 0, project => projectHeads.get(headKey(project)));
@@ -366,6 +370,8 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 	const states = new Map<string, SlotState>();
 	let running = false, generation = 0, mine: string | undefined, seededOnce = false, headed = false;
 	let child: InboxStream | undefined, timer: unknown, cursor = 0, backoff: number = LIMITS.streamBackoffMinMs;
+	// The requests delivered to the session (by identity, per issue): the model holds them, so the section a prompt carries leaves them out until their value changes or they clear.
+	const told = new Map<string, string>();
 	let reading = false, readAgain = false, readTimer: unknown, readBackoff: number = LIMITS.streamBackoffMinMs;
 	// Counts slot events from the stream, so a read leaves alone the issues the stream changed while it ran.
 	let streamed = 0;
@@ -393,19 +399,41 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 
 	function publish() {
 		if (mine === undefined || !seededOnce) return;
-		const requests = [...states].filter(([, s]) => s.slot).map(([issue, s]) => ({ ref: issue, title: s.title, ...s.slot }));
-		deps.publish(trustedInbox(requests, mine, deps.address, undefined, deps.replies?.get), { requests, mine });
+		const held = [...states].filter(([, s]) => s.slot);
+		const requests = held.map(([, s]) => ({ ref: s.ref, title: s.title, ...s.slot }));
+		const unseen = held.filter(([issue, s]) => told.get(issue) !== s.identity).map(([, s]) => ({ ref: s.ref, title: s.title, ...s.slot }));
+		deps.publish(trustedInbox(unseen, mine, deps.address, undefined, deps.replies?.get), { requests, mine });
 		warm();
 	}
 
 	// Notices go out one after another, so a lookup that takes a while never lets a later notice overtake an earlier one.
 	let delivering: Promise<void> = Promise.resolve();
-	function deliver(ref: string, slot: Slot) {
+	function deliver(issue: string, ref: string, slot: Slot) {
 		const gen = generation;
 		delivering = delivering.then(async () => {
 			const target = slot.kind && slot.re && !slot.broadcast ? await deps.replies?.load(ref, slot.re) : undefined;
-			if (gen === generation) deps.deliver(deliveryText(ref, deps.address, slot, target));
+			if (gen !== generation) return;
+			const state = states.get(issue);
+			// The notice tells the model the request, so the section stops carrying it; a value that changed meanwhile is another request, told by its own notice.
+			deps.deliver(deliveryText(state?.ref ?? ref, deps.address, slot, target));
+			if (state && state.identity === identityOf(slot)) { told.set(issue, state.identity); publish(); }
 		}).catch(deps.debug);
+	}
+
+	// What a stream event leaves out (the title) comes from the next inbox read.
+	function fillFrom(requests: unknown[]) {
+		let changed = false;
+		for (const request of requests) {
+			const r = asRecord(request);
+			if (!r || typeof r.ref !== "string") continue;
+			const issue = shortIdOf(r.ref), stored = states.get(issue);
+			if (!stored) continue;
+			const title = stored.title ?? (typeof r.title === "string" ? r.title : undefined), ref = r.ref.includes("#") && !stored.ref.includes("#") ? r.ref : stored.ref;
+			if (title === stored.title && ref === stored.ref) continue;
+			states.set(issue, { ...stored, title, ref });
+			changed = true;
+		}
+		if (changed) publish();
 	}
 
 	function apply(issue: string, slot: Slot | null, o: { eventId?: number; quiet: boolean; ref?: string; title?: string; read?: boolean }) {
@@ -416,14 +444,15 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 		// A value the start read recorded may be the very event now arriving live (it landed between the head and the read); the stream confirms it once.
 		const confirm = same && stored?.seeded === true && !o.quiet && !o.read && slot !== null;
 		states.set(issue, {
-			eventId: o.eventId ?? stored?.eventId, identity, slot: slot ?? undefined, title: o.title ?? stored?.title, ref: o.ref ?? stored?.ref ?? issue,
+			eventId: o.eventId ?? stored?.eventId, identity, slot: slot ?? undefined, title: o.title ?? stored?.title ?? (o.read ? "" : undefined), ref: o.ref ?? stored?.ref ?? issue,
 			streamed: o.read ? (stored?.streamed ?? 0) : ++streamed,
 			seeded: same && !confirm ? stored?.seeded === true : slot !== null && !!o.read && o.quiet,
 		});
 		if (same && !confirm) return publish();
 		publish();
+		if (slot === null) told.delete(issue);
 		if (slot === null || o.quiet || !isTrusted(slot, mine) || !slot.message.trim()) return;
-		deliver(o.ref ?? stored?.ref ?? issue, slot);
+		deliver(issue, o.ref ?? stored?.ref ?? issue, slot);
 	}
 
 	async function readOnce(gen: number, forceQuiet: boolean) {
@@ -440,9 +469,12 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 		for (const request of requests) {
 			const r = asRecord(request), slot = toSlot(request);
 			if (!r || !slot || typeof r.ref !== "string" || !r.ref) continue;
-			listed.add(r.ref);
-			if (!newer(r.ref)) apply(r.ref, slot, { quiet, read: true, title: typeof r.title === "string" ? r.title : undefined });
+			// A read of every project names the project; the stream names it too, and both key one request by its short id.
+			const issue = shortIdOf(r.ref);
+			listed.add(issue);
+			if (!newer(issue)) apply(issue, slot, { quiet, read: true, title: typeof r.title === "string" ? r.title : undefined, ref: r.ref.includes("#") ? r.ref : undefined });
 		}
+		fillFrom(requests);
 		for (const [issue, state] of states) if (state.identity !== null && !listed.has(issue) && !newer(issue)) apply(issue, null, { quiet: true, read: true });
 		publish();
 	}
