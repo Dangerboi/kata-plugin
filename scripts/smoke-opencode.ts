@@ -29,8 +29,8 @@ type Scenario = {
 	prompt: string;
 	/** Scripted turns keyed by a marker that appears in the agent's first user message (the lead's prompt; a subagent's prompt). */
 	scripts: Record<string, Turn[]>;
-	/** Steps that follow the first run on its session, in order: a prompt (`opencode run --session`) or a compaction of the session (`session.compact` through `opencode api`; `opencode run` sends `/compact` as plain text). */
-	followUps?: ({ prompt: string } | { compact: true })[];
+	/** Steps on the lead's session after its first run, in order: a prompt (`opencode run --session`) or a queued compaction (`session.compact` through `opencode api`, which only queues it: it runs before the session's next model call; `opencode run` sends `/compact` as plain text). */
+	laterSteps?: ({ prompt: string } | { compact: true })[];
 	check?(store: Store): Promise<Check[]>;
 };
 
@@ -268,7 +268,7 @@ const CHECKPOINT = "<conversation-checkpoint>";
 SCENARIOS.push({
 	name: "compaction",
 	prompt: "[smoke:compact] Plan the parser work.",
-	followUps: [{ compact: true }, { prompt: "Carry on." }],
+	laterSteps: [{ compact: true }, { prompt: "Carry on." }],
 	scripts: {
 		"[smoke:compact]": [
 			[{ tool: "todowrite", args: { todos: PLAN.slice(0, 2).map((content, n) => ({ content, status: n ? "pending" : "in_progress" })) } }],
@@ -293,7 +293,7 @@ SCENARIOS.push({
 			{ name: "no request before the compaction carried the plan section", ok: lead.every(r => !plan(r)), detail: JSON.stringify(lead.map(plan)) },
 			{ name: "the first request after the compaction held the summary and no todowrite result", ok: after.length >= 1 && after[0]!.toolResults.length === 0 && after[0]!.users[0]!.includes(SUMMARY.slice(0, 40)), detail: JSON.stringify(after.map(r => [r.roles, r.toolResults])) },
 			{ name: "the first request after the compaction carried the plan section", ok: plan(after[0]), detail: after[0]?.system.slice(-400) },
-			{ name: "a request whose window holds only a todowrite error still carried the plan section", ok: after.length >= 2 && after[1]!.toolResults.length === 1 && !after[1]!.toolResults[0]!.startsWith("Kata parent") && plan(after[1]), detail: JSON.stringify(after.map(r => [plan(r), r.toolResults])) },
+			{ name: "a request whose window holds only a todowrite error still carried the plan section", ok: after.length >= 2 && after[1]!.toolResults.length === 1 && /"error":\{"type":"tool\.execution".*todowrite/s.test(after[1]!.toolResults[0]!) && plan(after[1]), detail: JSON.stringify(after.map(r => [plan(r), r.toolResults])) },
 		];
 	},
 });
@@ -345,12 +345,12 @@ async function run(scenario: Scenario) {
 		const { code, output, events } = await opencodeRun(env, work, ["--standalone"], scenario.prompt);
 		report("opencode exited cleanly", code === 0, `exit ${code}\n${lastLines(output)}`);
 		const sessionID = events.find(e => e.sessionID)?.sessionID;
-		for (const step of scenario.followUps ?? []) {
-			const next = "compact" in step
-				? await runToEnd("opencode", ["api", "--standalone", "session.compact", "--param", `sessionID=${sessionID}`, "-d", "{}"], { env, cwd: work, timeout: TIMEOUT_MS }).then(r => ({ ...r, events: [] as any[] }))
-				: await opencodeRun(env, work, ["--standalone", "--session", sessionID], step.prompt);
-			const label = "compact" in step ? "the compaction" : `a follow-up prompt`;
-			report(`${label} ended cleanly`, next.code === 0, `exit ${next.code}\n${lastLines(next.output)}`);
+		if (!sessionID && scenario.laterSteps?.length) report("the first run printed a session id", false, lastLines(output));
+		else for (const step of scenario.laterSteps ?? []) {
+			const [label, next] = "compact" in step
+				? ["the compaction was queued", await runToEnd("opencode", ["api", "--standalone", "session.compact", "--param", `sessionID=${sessionID}`, "-d", "{}"], { env, cwd: work, timeout: TIMEOUT_MS }).then(r => ({ ...r, events: [] as any[] }))] as const
+				: ["the later prompt ended cleanly", await opencodeRun(env, work, ["--standalone", "--session", sessionID], step.prompt)] as const;
+			report(label, next.code === 0, `exit ${next.code}\n${lastLines(next.output)}`);
 			events.push(...next.events);
 		}
 		report("the provider saw a request", provider.requests.length > 0, "no model request reached the scripted provider");
