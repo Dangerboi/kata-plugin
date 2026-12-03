@@ -28,8 +28,8 @@ declare module "claude-code" {
 			cardIds: string[];
 			// What the model holds of each prompt section, by section name: a hash of the text its last prompt or `todo` result carried.
 			sent: Record<string, string>;
-			// The id of the session that last bound a plan. Written with `lasts: "transcript"` (Claude Code 2.1.333 and later): a resume or a
-			// fork of the session starts with it, which is how `claude --resume <id> --fork-session` finds its source.
+			// The id of the session that last bound a plan. Written with `lasts: "transcript"`: a resume or a fork of the session starts
+			// with it, which is how `claude --resume <id> --fork-session` finds its source.
 			origin: string;
 		};
 	}

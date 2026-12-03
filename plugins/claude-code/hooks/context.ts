@@ -17,9 +17,9 @@ export interface Runtime {
 	// The session the core is bound to, set only when the core switches to it (the host's `switched`); the core's own binding
 	// lags `latest` until its switch job has run. Its writer and its delegates' records are the ones the core works with.
 	bound?: Session;
-	// A /branch whose classic hook still saw the source's id: the session `fork` is its fork, of the session `source`. Only that
-	// exact id binds as a fork; any other id drops the hint.
-	forking?: { source: string; fork: string };
+	// The session a /branch's `session.load` is leaving: the next other id a hook finds binds as its fork. Set only while that
+	// load runs.
+	branching?: string;
 	// Spawn hooks still running: a subagent's first call can arrive before its spawn hook has recorded its agent id.
 	spawning: Set<Promise<unknown>>;
 	// A subagent's turn end, by agent id, whose exit waits for the engine to finalize the task (see `decideLater`).

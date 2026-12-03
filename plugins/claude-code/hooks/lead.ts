@@ -7,7 +7,6 @@ import type { SavedEntry } from "../core/host-types";
 import { canonicalPath, createKataCore } from "../core/kata-core";
 import { contextOf, waitFor, type Entered, type Runtime } from "./context";
 import { backgroundOf, execOf, platformOf, type RunContext, type Session } from "./host";
-import { forgetLastsGate } from "./lasts";
 import { originOf, rememberOrigin } from "./origin";
 import { cardQueue } from "./plan";
 import { liveInboxOf } from "./live-inbox";
@@ -96,27 +95,22 @@ async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext) {
 }
 
 // A call that finds another session id (/clear, /resume, /branch, which fire no `session.start`) switches the core to it, as
-// omp's session switch does. Calls queue, so parallel hooks bind once. The hint comes from Claude Code's classic `SessionStart`:
-// `fork` is the new session id of a /branch (that hook still reports the source's id, so the hint waits for the hook that shows
-// the new id and binds it as a fork of the source); any other id drops the hint.
-export function enter($: EngineInterface, hint: { fork?: string } = {}): Promise<Entered> {
-	const run = chain.then(() => attach($, hint));
+// omp's session switch does. Calls queue, so parallel hooks bind once. The session a /branch leaves is marked by its
+// `session.load` (`rt.branching`): the next other id binds as its fork.
+export function enter($: EngineInterface): Promise<Entered> {
+	const run = chain.then(() => attach($));
 	chain = run.catch(() => undefined);
 	return run;
 }
 
-async function attach($: EngineInterface, hint: { fork?: string }): Promise<Entered> {
+async function attach($: EngineInterface): Promise<Entered> {
 	const id = await $.session.id();
 	const folder = await $.session.cwd();
 	const rt = (current ??= await create($));
 	const cwd = await canonicalPath(rt.platform, folder, folder);
 	rt.state.cwd = cwd;
 	const before = rt.latest?.held;
-	// The classic hook of a /branch reports the source's id, whatever the plugin held: that id is bound as itself, and the
-	// fork's own id (the hook input's `session_id`) is awaited. A fork id equal to the reported one (`--fork-session`) is no hint.
-	const pending = hint.fork && hint.fork !== id ? { source: id, fork: hint.fork } : undefined;
 	if (before?.id === id) {
-		if (hint.fork) rt.forking = pending;
 		const ctx = (rt.latest = contextOf($, rt, before));
 		return { rt, ctx };
 	}
@@ -124,8 +118,8 @@ async function attach($: EngineInterface, hint: { fork?: string }): Promise<Ente
 	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot
 	// through the header). In a running process the source is the session the process held. A new process (`--fork-session`)
 	// finds it in the value its transcript kept, when it has no record of its own and the named session's record is still saved.
-	const forked = before && rt.forking?.fork === id && rt.forking.source === before.id;
-	rt.forking = pending;
+	const forked = before && rt.branching === before.id;
+	rt.branching = undefined;
 	let source: { id: string; entries?: readonly SavedEntry[] } | undefined = forked ? { id: before.id, entries: before.writer.entries } : undefined;
 	if (!before && !own) {
 		const named = await originOf($).catch(rt.debug);
@@ -151,6 +145,5 @@ async function attach($: EngineInterface, hint: { fork?: string }): Promise<Ente
 // For tests: forget the module's runtime, as a reload does.
 export function reset() {
 	current = undefined;
-	forgetLastsGate();
 	chain = Promise.resolve();
 }

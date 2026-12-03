@@ -12,6 +12,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Changed
 
+#### Requirements
+
+- **Breaking:** the minimum Claude Code is 2.1.334. The plugin switches sessions through `session.load`, which an older Claude Code may not have: 2.1.332 refuses to load the plugin. Update Claude Code. Thanks to @salmonumbrella ([#180](https://github.com/Dangerboi/kata-plugin/issues/180)).
+
 #### Contract
 
 - The `todo` description is shorter: it says `init and done start the next pending plain task.`, and no longer says "never alone", "(one item each)" or that a task is named by its "exact" text; the rule that names the plan's Kata issue is unchanged.
@@ -43,6 +47,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Plans
 
+- Under a managed-settings guard (a machine with managed settings or `managed-mcp.json`, or a Team or Enterprise login) a `/branch` shares its source's plan, as it does elsewhere. Thanks to @salmonumbrella ([#180](https://github.com/Dangerboi/kata-plugin/issues/180)).
+  - `/clear`, `/resume` and `/branch` switch the plan as soon as Claude Code has bound the new session (its `session.load`), not at the next hook.
 - A task named `<ref>: <text>`, the way a ticket item is written, is found by its ref and text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
   - A name copied from an earlier result with its ref after it (`<text> (<ref>)`) is found too.
 - The refusal for an unknown task lists each task as the plan shows it, `"<text>" (<ref>)`, so the ref is there to copy. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
@@ -55,7 +61,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
   - A read that fails or runs out sends no plan section, rather than one from memory that may still show the task as delegated.
 - A delegate's `todo` `done`, `drop` or `block` that names its own assigned issue, by ref or by title, is refused with the Kata command that closes it (and the one that flags it for a person). The refusal comes before a looser match, so a sub-task whose title only contains the issue's title never takes the call; a sub-task with exactly that name does. Thanks to @salmonumbrella ([#198](https://github.com/Dangerboi/kata-plugin/issues/198)).
 - A pending plain task a subagent handed back shows `— handed back by <name>: review its report` in the plan and in the stop reminder, until the lead starts it or another delegate takes it; a ticket item gets no mark. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
-- On Claude Code 2.1.333 and later, `/rewind` keeps the record of which plan sections the model holds in step with the conversation: a rewind to before the plan was sent sends it again with the next prompt. Thanks to @salmonumbrella ([#180](https://github.com/Dangerboi/kata-plugin/issues/180)).
+- `/rewind` keeps the record of which plan sections the model holds in step with the conversation: a rewind to before the plan was sent sends it again with the next prompt. Thanks to @salmonumbrella ([#180](https://github.com/Dangerboi/kata-plugin/issues/180)).
 
 #### Delegates
 
