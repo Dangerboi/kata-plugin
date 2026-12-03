@@ -4,7 +4,7 @@ const OMP_HANDLER_BUDGET_MS = 30_000;
 const DELEGATE_PROMPT_MS = 3000;
 
 export const LIMITS = {
-	// What `bounded` waits when its caller names no budget: a bind, a tool-result hook, a prompt's plan read.
+	// What `bounded` waits when its caller names no budget: a bind, a tool-result hook, a prompt's plan read, a stop reminder's plan read.
 	boundMs: 250,
 	// How long a main session's shutdown waits for Kata: closing an automatic parent takes six or more spawns, and an exit mid-way leaves the parent open.
 	// omp stops waiting for the handler after 2 s whatever this says (docs/explanation/limits.md, Shutdown budget); pi

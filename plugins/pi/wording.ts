@@ -70,7 +70,7 @@ export const RULES = {
 	// Who does not get a done: `hold` is what the host's agent does with the item instead.
 	hold: (hold: string) => `Unverified work, an open PR, or a wait on the user, an agent or a service: ${hold}.`,
 	// `named`: how the host's agent names the issue its plan serves.
-	parent: (named: string) => `${named} the Kata issue the plan serves. KATA_REF, if set, wins; with neither the plan uses the session's parent or a new one.`,
+	parent: (named: string) => `${named} the Kata issue the plan serves (search for it first). KATA_REF, if set, wins; with neither the plan uses the session's parent or a new one.`,
 	// The one rule that settles the tool against the contract, which tells an agent to create, claim and close by hand. `by` says what does it for `item`,
 	// `never` which commands the agent leaves alone; `quickstart` whether to name the command that prints the contract (omp's prompt carries the contract or a stub that does).
 	contract: (item: string, by = "The tool creates, claims and closes its issues", never = "`kata create`, `kata claim` or `kata close`", quickstart = true) => `${by}: never run ${never} for ${item}, whatever the Kata contract says about doing them by hand. Everything else in Kata follows the contract${quickstart ? "; with none in your prompt, read it with `kata quickstart --format contract`" : ""}.`,
@@ -103,7 +103,7 @@ export const TODO_PARAMS = {
 	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
 
-export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its text or ref, no generated IDs; lost it: view. init and done start the next pending plain task, never a ticket item.
+export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its text or ref, no generated IDs; lost it: view. init and done start the next pending plain task.
 Init before work with 3+ steps or several requests, and ${RULES.parent("pass `ref` for")} Call todo alongside other work.
 - done closes the task's issue. It needs \`evidence\` (${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("block with a reason; none if delegated")}
 - drop/rm close the issue as wontfix (ticket item: a comment only); reason in \`message\`.

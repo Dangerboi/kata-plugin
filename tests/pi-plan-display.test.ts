@@ -5,7 +5,7 @@ import { piFixture } from "./pi-fixture";
 // How the todo tool names and shows plan tasks, and what it starts by itself: naming `<ref>: <text>`, the listed ref, auto-start, a delegated task's mark, the order
 // of a drop's lines and an adopted automatic parent.
 const { kata, show, issue, host, evidence, message } = piFixture();
-const start = async (options: { sid?: string } = {}) => {
+const start = async (options: { sid?: string; before?: (args: string[], opts: any) => unknown } = {}) => {
   const app = await host(options);
   await app.event("session_start", { reason: "startup" });
   return app;
@@ -119,4 +119,23 @@ test("a plain init that names another session's automatic parent does not take i
   expect((await show(parent)).issue.metadata["pi.session_id"]).toBe(live.sid);
   await next.call({ op: "drop", task: "Still running here", message: "Not needed any more" });
   expect((await show(parent)).issue.status).toBe("open");
+});
+
+test("a takeover whose parent step fails leaves the tasks with their holder, and the retry takes the task and the parent", async () => {
+  const crashed = await start();
+  const parent = await crashed.init(["Left by the crash"]);
+  let failing = false;
+  const next = await start({ before: (args: string[]) => failing && args[0] === "comment" && args.join(" ").includes("automatic parent")
+    ? { code: 1, stdout: "", stderr: '{"error":{"kind":"internal","code":"internal_error","message":"boom","exit_code":1}}\n' } : undefined });
+  await next.call({ op: "init", items: ["Left by the crash"], ref: parent });
+  failing = true;
+  const refused = await next.call({ op: "start", task: "Left by the crash", takeover: true });
+  expect(refused.isError).toBe(true);
+  const child = () => show(parent).then(shown => shown.children.find((c: any) => c.title === "Left by the crash"));
+  expect((await child()).metadata["todo.session"]).toBe(crashed.sid);
+  failing = false;
+  const taken = await next.call({ op: "start", task: "Left by the crash", takeover: true });
+  expect(taken.isError, text(taken)).toBeUndefined();
+  expect((await child()).metadata["todo.session"]).toBe(next.sid);
+  expect((await show(parent)).issue.metadata["pi.session_id"]).toBe(next.sid);
 });

@@ -288,7 +288,8 @@ function untrackedDelegateContext(name: string, inbox?: string): string {
 const needsParent = (contents: string[]) => contents.some(content => !itemTicket(content));
 // The plan view lists an item as '<content> (<ticket or ref>)'; a name copied from it names that item.
 // A ticket item's text already starts with its ticket's ref, so the suffix would print it twice.
-const refSuffix = (task: Task) => task.content.startsWith(task.ticket ?? task.ref) ? "" : ` (${task.ticket ?? task.ref})`;
+const withRef = (task: Task) => `${task.content} (${task.ticket ?? task.ref})`;
+const refSuffix = (task: Task) => task.content.startsWith(task.ticket ?? task.ref) ? "" : withRef(task).slice(task.content.length);
 const listedName = (task: Task) => `${task.content}${refSuffix(task)}`;
 const whyDropped = (change: Change) => change.message || change.reason || "no longer needed";
 // The comment a ticket gets when its item leaves the plan: a drop never closes a ticket.
@@ -1013,8 +1014,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const task = state.plan.tasks.find(x => itemKey(x) === itemKey(t));
 				if (task) state.seen.carry(windowKey(t), windowKey(task));
 			}
-			// The replay starts the next task only when it replayed a done, as a done does.
-			if (local.some(t => t.status === "completed")) await advance(job, cwd).catch(debug);
 		} catch (error) {
 			// Whatever Kata took stays; the unreplayed plan is retried (creates are idempotent).
 			restartPlan(withNamed(local), true);
@@ -1261,7 +1260,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		await load(job, workspace);
 	}
 
-	// After a takeover: the plan's parent is another session's automatic parent (made by `from`, a session whose task was just taken over, and not by this session
+	// After a takeover: the plan's parent is another session's automatic parent (made by one of `previous`, the sessions whose task was just taken over, and not by this session
 	// or one it descends from), and this session adopted it as an explicit parent. Taking over that session's work takes the parent too: the mark moves to this
 	// session, with a comment on the issue, and the plan closes the parent with its last child as for its own. A parent this actor cannot write to stays explicit;
 	// an outage or a Kata error is not a refusal and propagates.
@@ -1270,7 +1269,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (!parent || state.plan.auto || state.plan.local) return;
 		const shown = (await kata.show(job, parent, cwd)).issue;
 		const made = shown.metadata?.[keys.session];
-		if (shown.status !== "open" || shown.metadata?.[keys.auto] !== true || typeof made !== "string" || !previous.has(made) || made === session || state.ownSessions.includes(made)) return;
+		if (shown.status !== "open" || shown.metadata?.[keys.auto] !== true || typeof made !== "string" || !previous.has(made)) return;
 		let decision: KataIssue;
 		try { decision = await owned(job, parent, cwd, { mayClaim: "check", who: { takeover: true } }); }
 		catch (error) { if (error instanceof KataError || outageOf(error)) throw error; return; }
@@ -1768,7 +1767,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (!state.plan.local && !state.plan.tasks.some(t => t.content === target) && FULL_ID_REF.test(target)) target = await kata.pin(job, target, state.plan.workspace);
 		const name = target;
 		// A name copied from an earlier result lists a ticket item with its ref after it, as `<content> (<ref>)`.
-		const exact = state.plan.tasks.filter(t => t.content === name || hasRef(t.ref, name) || listedName(t) === name || `${t.content} (${t.ticket ?? t.ref})` === name);
+		const exact = state.plan.tasks.filter(t => t.content === name || hasRef(t.ref, name) || listedName(t) === name || withRef(t) === name);
 		if (exact.length === 1) return exact;
 		// `<ref>: <text>`, as a ticket item is written: the ref names the task (itself, its ticket, or the ticket's ref after a move) and the text is its content.
 		const written = /^(\S+):\s+(\S[\s\S]*)$/.exec(name);
@@ -1777,7 +1776,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const text = rest!.trim().toLowerCase();
 			const pinned = QUALIFIED_REF_ONLY.test(ref!) && !state.plan.local ? await kata.pin(job, ref!, state.plan.workspace).catch(() => undefined) : undefined;
 			const names = (t: Task) => hasRef(t.ref, ref!) || (t.ticket !== undefined && hasRef(t.ticket, ref!)) || (pinned !== undefined && (t.ref === pinned || t.ticket === pinned));
-			const bare = (t: Task) => t.content.toLowerCase() === text || `${t.content} (${t.ticket ?? t.ref})`.toLowerCase() === text;
+			const bare = (t: Task) => t.content.toLowerCase() === text || withRef(t).toLowerCase() === text;
 			const named = state.plan.tasks.filter(t => bare(t) && names(t));
 			if (named.length === 1) return named;
 		}
@@ -1906,7 +1905,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const { task, change, cwd } = pending;
 		if (change.remove) await remove(job, task, change, cwd);
 		else await transition(job, task, pending.to, change, cwd);
-		if (state.plan.tasks.some(t => t.ref === task.ref)) { await load(job, state.plan.workspace); if (pending.to === "completed") await advance(job, state.plan.workspace); }
+		if (state.plan.tasks.some(t => t.ref === task.ref)) { await load(job, state.plan.workspace); }
 	}
 
 	async function flagDropped(job: Job, ref: string, cwd: string, error: unknown) {
@@ -1948,19 +1947,22 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (!held.length) return taken;
 		const session = markingSession(job);
 		if (!session) throw new Error("takeover needs a lead session with an id; nothing was taken over.");
-		const who = { takeover: true }, froms = new Set<string>();
+		const who = { takeover: true };
+		// Every check first, then the parent, then the marks: a Kata error before the last step leaves every step undone, so the retry takes them all.
+		const moves: { task: Task; previous: string; first: KataIssue }[] = [];
 		for (const task of held) {
 			const first = await owned(job, task.ref, cwd, { mayClaim: "check", revision: task.revision, who });
 			const previous = heldBySession(first, state.ownSessions);
-			if (!previous) continue;
+			if (previous) moves.push({ task, previous, first });
+		}
+		await takeAutomaticParent(job, session, new Set(moves.map(m => m.previous)), cwd);
+		for (const { task, previous, first } of moves) {
 			await kata.run(job, ["comment", task.ref, "--idempotency-key", `${namespace}-takeover:${digest(task.ref, previous, session, String(first.revision))}`,
 				"--body", `Taken over by session ${session} from session ${previous}, which started it.`], cwd);
 			const current = await owned(job, task.ref, cwd, { mayClaim: "check", who });
 			if (heldBySession(current, state.ownSessions) === previous) await work(job, task.ref, SESSION_KEY, session, cwd, current);
 			taken.add(task.ref);
-			froms.add(previous);
 		}
-		await takeAutomaticParent(job, session, froms, cwd);
 		return taken;
 	}
 
@@ -2306,17 +2308,19 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}, { ...within, ctx });
 	}
 
-	// A task a delegate holds is closed by its delegate, which may run in another process (a pi child): this session's memory of the plan is behind once it
-	// has. So the plan section is built after a read of Kata when the plan has an open delegated task. The returned promise ends with the read; the drain that
-	// follows it is not waited for. A read that fails leaves the plan as it was, and the caller's wait that runs out sends the section from memory.
-	function reloadDelegated(ctx: HostContext): Promise<void> | undefined {
-		if (options.native || !main(ctx) || currentId !== sid(ctx) || state.plan.local || !state.plan.tasks.some(t => OPEN.has(t.status) && delegatedTask(t))) return undefined;
-		return new Promise<void>(resolve => {
+	// A task a delegate holds is closed by its delegate, which may run in another process (a pi child), and one another session started by that session: this
+	// session's memory of the plan is behind once either has. So a prompt's plan section and a stop reminder's refs are built after a read of Kata when the plan has
+	// an open task of either kind. The returned promise ends with the read (true: the plan is as Kata has it; false: the read failed, and a plan error it set is
+	// undone); the drain that follows is not waited for. undefined: nothing to read.
+	function reloadOutOfDate(ctx: HostContext): Promise<boolean> | undefined {
+		if (!main(ctx) || currentId !== sid(ctx) || state.plan.local || !state.plan.tasks.some(t => OPEN.has(t.status) && (delegatedTask(t) || t.holder))) return undefined;
+		return new Promise<boolean>(resolve => {
 			void serial(async job => {
 				const before = state.plan.error;
+				let ok = true;
 				try { await load(job, state.plan.workspace); }
-				catch (error) { debug(error); if (before === undefined) delete state.plan.error; }
-				finally { resolve(); }
+				catch (error) { debug(error); ok = false; if (before === undefined) delete state.plan.error; }
+				finally { resolve(ok); }
 				await drain(job);
 			}).catch(debug);
 		});
@@ -2824,6 +2828,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		await enterPlan(job, ctx, { replay: false });
 		if (state.plan.local) await replayLocal(job, ctx).catch(debug);
 		const items = nativeItems(phases).filter(item => item.content.trim());
+		// An item that left the list is forgotten, so adding it again is told again.
+		for (const key of state.toldUnresolved) if (!items.some(item => item.content === key.split("\0")[1])) state.toldUnresolved.delete(key);
 		await load(job, state.plan.workspace);
 		// A local plan with no task yet (Kata was down when the session bound) starts from omp's list the same way: init builds it locally.
 		if (!state.plan.parent && !state.named.length && (!state.plan.local || !state.plan.tasks.length)) {
@@ -2831,32 +2837,40 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// A session that started on a closed automatic parent makes the new one only for what the list adds: an item omp kept from before
 			// stays with the old parent until its status changes, when the diff appends it again.
 			const added = state.endedParent ? new Set(diffNativeList(state.plan.tasks, state.native.prev, items, leads).flatMap(step => step.step === "append" ? [step.content] : [])) : undefined;
-			const wanted = added ? open.filter(item => added.has(item.content)) : open;
+			let wanted = added ? open.filter(item => added.has(item.content)) : open;
 			if (!wanted.length) { remember(items); return []; }
-			const list: { phase: string; items: string[] }[] = [];
-			for (const item of wanted) {
-				const phase = list.find(p => p.phase === item.phase) ?? list[list.push({ phase: item.phase, items: [] }) - 1];
-				phase.items.push(item.content);
-			}
 			// A parent this plan lands in (adopted, KATA_REF, a restored session's) may hold open tasks omp's list never had: they stay open.
 			// So the parent is established first and the diff below appends what it lacks; an init would refuse to leave them out.
-			try {
-				const creates = needsParent(wanted.map(item => item.content));
-				if (creates || (await decidePlanParent(parentSources(ctx))).parent) {
-					await ensureParent(job, { list }, ctx);
-					// Kata is unreachable: the plan is local, so it takes omp's open items itself, as init does, for the replay to create later. A ticket item
-					// waits: Kata alone can resolve it, so the next mirror once Kata is back appends it (a plain local task would lose its ticket).
-					if (state.plan.local) for (const { phase, content } of wanted) { if (!itemTicket(content) && !state.plan.tasks.some(t => itemKey(t) === itemKey({ phase, content }))) state.plan.tasks.push(localTask(phase, content)); }
-					else await load(job, state.plan.workspace);
-				} else await apply(job, { op: "init", list }, ctx);
-			} catch (error) {
-				// A refusal (not an outage) leaves no parent: the list is not remembered, so the next mirror after a parent exists appends every open item.
-				const refused = failureOf(error);
-				if (refused.outage) throw error;
-				if (error instanceof UnresolvedItem) tellUnresolved(ctx, error);
-				return [refused];
+			// A ticket item Kata cannot track is told, and the plan starts without it: it does not hold back the items that can be tracked.
+			for (let started = false; !started;) {
+				const list: { phase: string; items: string[] }[] = [];
+				for (const item of wanted) {
+					const phase = list.find(p => p.phase === item.phase) ?? list[list.push({ phase: item.phase, items: [] }) - 1];
+					phase.items.push(item.content);
+				}
+				try {
+					const creates = needsParent(wanted.map(item => item.content));
+					if (creates || (await decidePlanParent(parentSources(ctx))).parent) {
+						await ensureParent(job, { list }, ctx);
+						// Kata is unreachable: the plan is local, so it takes omp's open items itself, as init does, for the replay to create later. A ticket item
+						// waits: Kata alone can resolve it, so the next mirror once Kata is back appends it (a plain local task would lose its ticket).
+						if (state.plan.local) for (const { phase, content } of wanted) { if (!itemTicket(content) && !state.plan.tasks.some(t => itemKey(t) === itemKey({ phase, content }))) state.plan.tasks.push(localTask(phase, content)); }
+						else await load(job, state.plan.workspace);
+					} else await apply(job, { op: "init", list }, ctx);
+					started = true;
+				} catch (error) {
+					// A refusal (not an outage) leaves no parent: the list is not remembered, so the next mirror after a parent exists appends every open item.
+					const refused = failureOf(error);
+					if (refused.outage) throw error;
+					if (!(error instanceof UnresolvedItem)) return [refused];
+					tellUnresolved(ctx, error);
+					const left = wanted.filter(item => !error.items.some(u => u.content === item.content));
+					if (!left.length || left.length === wanted.length) return [refused];
+					wanted = left;
+				}
 			}
 		}
+
 		const failures: MirrorFailure[] = [];
 		// An automatic parent a restored session found (its claim never marked it) is marked now, as ensureParent does for a new one.
 		if (state.plan.parent && state.plan.auto && !state.plan.local && items.some(item => nativeOpen(item.status))) {
@@ -3891,7 +3905,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// contract and inbox reads keep their usual budget; a slower read lands in the cache for the next turn.
 				if (!main(ctx)) await bounded(Promise.resolve(prompt.after), LIMITS.delegateBindMs);
 				const turnReads = context ? warmFor(ctx, prompt.inbox !== false) : undefined;
-				const read = prompt.plan !== false ? reloadDelegated(ctx) : undefined;
+				let fresh: boolean | undefined;
+				const read = prompt.plan !== false && !options.native ? reloadOutOfDate(ctx)?.then(ok => { fresh = ok; }) : undefined;
 				await bounded(Promise.all([
 					main(ctx) && currentId !== sid(ctx) ? serial(job => enter(job, ctx)) : undefined,
 					turnReads?.done,
@@ -3927,7 +3942,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					// Known only once this session's plan was read: a rebind still running, or a Kata that is down, leaves it out.
 					sections.plan = nativePlanSection(ctx);
 				}
-				else { const todo = todoSection(); if (todo) sections.todo = todo; }
+				// A plan that had to be read and was not (the read failed or ran out) is not sent from memory, which a close elsewhere may have made stale.
+				else if (!read || fresh) { const todo = todoSection(); if (todo) sections.todo = todo; }
 				return { sections, lead: lead() };
 			},
 		},
@@ -3994,11 +4010,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			view: viewNotice,
 			applyRefusal,
 			guard,
-			// The hidden message for a native host's stop-time reminder: the Kata refs of the open items it names, from the plan as read from Kata now (a read that runs out uses the plan as last read).
+			// The hidden message for a native host's stop-time reminder: the Kata refs of the open items it names, from the plan as read from Kata now when it has a task a delegate or another session holds (a read that fails or runs out uses the plan as last read).
 			// A task a delegate holds, another session started or Kata already closed is not listed; undefined when no listed item has a ref.
 			async remind(ctx: HostContext, todos: { content: string; status: string }[]): Promise<string | undefined> {
 				if (!main(ctx) || currentId !== sid(ctx) || state.plan.local) return undefined;
-				await bounded(serial(async job => { await load(job, state.plan.workspace); }), LIMITS.parentReadMs);
+				await bounded(reloadOutOfDate(ctx) ?? Promise.resolve(true));
 				const rows = todos.filter(todo => todo.status === "pending" || todo.status === "in_progress").flatMap(todo => {
 					const task = state.plan.tasks.find(t => t.content === todo.content && OPEN.has(t.status));
 					return task && leads(task) ? [{ ...itemRow(todo.content, task.ticket ?? task.ref), ticket: !!task.ticket }] : [];

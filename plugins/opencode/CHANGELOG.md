@@ -4,6 +4,18 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Changed
+
+#### Plans
+
+- Auto-start runs on `init` and `done` only, and never starts a ticket item: only an explicit `start` claims a ticket. Thanks to @salmonumbrella ([#197](https://github.com/Dangerboi/kata-plugin/issues/197)).
+  - `append`, `unblock`, `block`, `drop` and `rm` start nothing; the `todo` description says `init and done start the next pending plain task.`
+  - A block that parks a task on its PR no longer names a started task.
+
+#### Contract
+
+- The `todo` description is shorter: it says `init and done start the next pending plain task.`, and no longer says tasks are named by their "exact" text, "never alone", "(one item each)" or "never a generated ID"; the rule that names the plan's Kata issue is unchanged.
+
 ### Fixed
 
 #### Plans
@@ -13,7 +25,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - The line for a drop or removal (`Kata: closed as wontfix. …`) comes before every other line of the result, including the line that says the plan has no open task left. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
 - A `todowrite` `takeover: true` of an item of a crashed session's automatic parent takes the parent too: it closes with its last item when that session ends, like the session's own. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
 - The plan section sent with the next request is read from Kata first when a task is open and delegated, so a task a subagent closed shows as done, not `delegated`. Thanks to @salmonumbrella ([#186](https://github.com/Dangerboi/kata-plugin/issues/186)).
-  - A read that fails or runs out sends the plan as the session last held it.
+  - A read that fails or runs out sends no plan section, rather than one from memory that may still show the task as delegated.
   - OpenCode reads Kata only when the section is sent: not while the request holds a `todowrite` result.
 
 ## [2.0.0] - 2026-12-03
