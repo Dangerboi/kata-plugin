@@ -3,7 +3,8 @@ import { execFile, spawn, type SpawnOptions } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { InboxStream } from "./inbox";
 import { appendFileSync, realpathSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { ownedBy, teammateOf } from "./model";
@@ -22,7 +23,18 @@ export const nodePlatform: Platform = {
 	realpath: async file => realpathSync(file),
 	appendFile: appendFileSync,
 	readFile: file => readFile(file, "utf8"),
-	statFile: async file => { const info = await stat(file); return { regular: info.isFile(), size: info.size }; },
+	async readRegularFile(file, maxBytes) {
+		const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+		try {
+			const info = await handle.stat(), size = info.size;
+			if (!info.isFile() || size > maxBytes) return "";
+			// One byte past the cap shows a file that grew since the stat.
+			const buffer = Buffer.alloc(Math.min(size, maxBytes) + 1);
+			let length = 0;
+			for (let read = 1; read && length < buffer.length; length += read) read = (await handle.read(buffer, length, buffer.length - length, length)).bytesRead;
+			return length > maxBytes ? "" : buffer.toString("utf8", 0, length);
+		} finally { await handle.close(); }
+	},
 	home: homedir(),
 };
 

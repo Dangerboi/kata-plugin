@@ -270,9 +270,8 @@ test("a git commit -F file is read from disk: outside the workspace, relative to
 			expect(result.text).toContain(ref);
 		}
 		for (const command of [`git commit -F ${join(outside, "clean.txt")}`, `git commit -F ${join(outside, "missing.txt")}`, "git commit -F /dev/zero"]) expect((await run(command)).status, command).toBe("completed");
-		// A file the same call rewrites is judged by its new text.
-		expect((await run(`printf 'fix' > ref-guard-msg.txt && git commit -F ref-guard-msg.txt`)).status).toBe("completed");
-		expect((await run(`printf 'Closes ${ref}' > ${join(outside, "clean.txt")} && git commit -F ${join(outside, "clean.txt")}`)).status).toBe("error");
+		// A file the same call writes is a shell file write, which is not checked.
+		expect((await run(`printf 'Closes ${ref}' > ${join(outside, "clean.txt")} && git commit -F ${join(outside, "clean.txt")}`)).status).toBe("completed");
 	} finally { rmSync(outside, { recursive: true, force: true }); rmSync(inside, { force: true }); }
 });
 

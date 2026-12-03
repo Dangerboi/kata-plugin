@@ -59,7 +59,15 @@ export function platformOf($: EngineInterface, env: Map<string, string>, state: 
 			const read = await $.fs.read(file);
 			return typeof read === "string" ? read : new TextDecoder().decode(read);
 		},
-		statFile: async file => { const info = await $.fs.stat(file, { resolve: true }); return { regular: info.kind === "file", size: info.size }; },
+		// `$.fs` has no handle: the file is statted (a missing one has no `realPath`), then read whole, so a file that changes in between is read as it is then. A larger one is dropped after the read.
+		readRegularFile: async (file, maxBytes) => {
+			const info = await $.fs.stat(file, { resolve: true });
+			if (!info.realPath) throw new Error(`${file} does not exist`);
+			if (info.kind !== "file" || info.size > maxBytes) return "";
+			const read = await $.fs.read(file);
+			const bytes = typeof read === "string" ? new TextEncoder().encode(read) : read;
+			return bytes.length > maxBytes ? "" : typeof read === "string" ? read : new TextDecoder().decode(bytes);
+		},
 		home: env.get("HOME"),
 		// `$.fs.write` replaces a file, so an append reads the old text first; one at a time.
 		appendFile(file, text) {

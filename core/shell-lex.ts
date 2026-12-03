@@ -5,8 +5,8 @@ export const isShellTool = (tool: string) => /^(bash|shell)$/i.test(tool);
 
 // `literal`: the word starts with a quote, so the shell expands no `~` in it.
 export type ShellWord = { value: string; start: number; end: number; literal?: boolean };
-// A file redirection of a segment: its operator (`>`, `>>`, `>|`, `<`, ...) and the target word.
-export type Redirect = { op: string; target: string };
+// A redirection of a segment: its leading fd (`""` when none), operator (`>`, `>>`, `>|`, `<`, ...) and target word. `literal`: the target is not tilde-expanded.
+type Redirect = { fd: string; op: string; target: string; literal: boolean };
 export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 export const assignedName = (word: string) => word.slice(0, word.indexOf("=")).replace(/\+$/, "");
 type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean; fresh?: boolean; holdsRedirection?: boolean; redirects?: Redirect[] };
@@ -14,6 +14,8 @@ type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: numbe
 const FD_TEXT = String.raw`\d+|\{[A-Za-z_]\w*\}`;
 const FD = new RegExp(`^(?:${FD_TEXT})$`);
 const REDIRECT = new RegExp(`^(?:${FD_TEXT})?[<>][<>|&]*$`);
+const REDIRECT_PARTS = new RegExp(`^(${FD_TEXT})?([<>][<>|&]*)$`);
+const ATTACHED_REDIRECT = new RegExp(`^(${FD_TEXT})?([<>][<>|&]*)([^]+)$`);
 const ANSI_ESCAPES: Record<string, string> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
 // The text of the `$'…'` escape at `at` (a backslash) and where it ends; an unknown or out-of-range escape keeps its backslash, as the
 // shell does (`\U110000` stays as written; the shell's bytes for it depend on the locale), and a NUL (`\0`, `\x00`, `\c@`) is returned
@@ -193,8 +195,8 @@ export function commandSegments(command: string): Segment[] {
 	// What a word cut by a substitution goes on with: inside its double quote, and the `${` depth it was left in.
 	const resume = new Map<ShellWord, { inQuote: boolean; brace: number }>();
 	// A segment's words leave out redirections; the word after a bare redirection operator is its target and is left out too.
-	let awaitingTarget: Segment | undefined, processAt = -1, pendingOp = "";
-	const addRedirect = (op: string, target: string) => (cur.redirects ??= []).push({ op, target });
+	let awaitingTarget: Segment | undefined, processAt = -1, pending: { fd: string; op: string } | undefined;
+	const addRedirect = (fd: string, op: string, target: string, literal: boolean) => (cur.redirects ??= []).push({ fd, op, target, literal });
 	const pendingHereStrings = new Set<ShellWord>();
 	const readWord = () => {
 		const arith = arithmetic.at(-1);
@@ -256,10 +258,10 @@ export function commandSegments(command: string): Segment[] {
 			else {
 				cur.holdsRedirection = true;
 				if (substituting) awaitingTarget = undefined;
-				else if (command[i] !== "`" && REDIRECT.test(value)) { awaitingTarget = cur; pendingOp = value.replace(new RegExp(`^(?:${FD_TEXT})`), ""); }
-				else if (command[i] !== "`") { const attached = new RegExp(`^(?:${FD_TEXT})?([<>][<>|&]*)([^]+)$`).exec(value); if (attached) addRedirect(attached[1], attached[2]); }
+				else if (command[i] !== "`" && REDIRECT.test(value)) { awaitingTarget = cur; const [, fd, op] = REDIRECT_PARTS.exec(value)!; pending = { fd: fd ?? "", op }; }
+				else if (command[i] !== "`") { const attached = ATTACHED_REDIRECT.exec(value); if (attached) addRedirect(attached[1] ?? "", attached[2], attached[3], true); }
 			}
-		} else if (awaitingTarget === cur) { awaitingTarget = undefined; lastWord = { value, start, end: i }; addRedirect(pendingOp, value); }
+		} else if (awaitingTarget === cur) { awaitingTarget = undefined; lastWord = { value, start, end: i }; if (pending) addRedirect(pending.fd, pending.op, value, quoted && /^\$?["']/.test(command.slice(start, start + 2))); }
 		else {
 			caseWord(value); lastWord = { value, start, end: i };
 			if (quoted && /^\$?["']/.test(command.slice(start, start + 2))) lastWord.literal = true;

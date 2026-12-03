@@ -3183,6 +3183,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			let asked: Promise<Known | undefined> | undefined; const more = () => asked ??= Promise.resolve(also());
 			const found = await offendingRefs({
 				...call,
+				folder: cwd,
 				async projects() { return [...state.learnedProjects, ...(await more())?.projects ?? [], ...(await Promise.all(workspaces.map(workspaceProject))).filter((name): name is string => !!name)]; },
 				async known() { return new Set([...knownRefs(ctx), ...(await more())?.refs ?? []]); },
 				async locate(file, role) {
@@ -3196,11 +3197,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					const base = prefix(root), separator = base.at(-1)!;
 					return role !== "message" && canonical.slice(base.length).split(separator).includes(".git") ? undefined : canonical;
 				},
-				read: file => platform.readFile(path.resolve(cwd, home(file))),
-				async message(file) {
-					const at = path.resolve(cwd, home(file)), info = await platform.statFile(at);
-					return info.regular && info.size <= LIMITS.messageFileBytes ? platform.readFile(at) : "";
-				},
+				read: file => platform.readFile(file),
+				message: file => platform.readRegularFile(path.resolve(cwd, home(file)), LIMITS.messageFileBytes),
 			});
 			if (!found.length) return undefined;
 			return `Refused: this ${call.tool} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;
