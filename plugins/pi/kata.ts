@@ -9,7 +9,7 @@ import { NO_JOB } from "./kata-cli";
 import { debugTo, switchValue } from "./platform";
 import { exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host";
 import { recordStore, type DelegateRecord } from "./delegates";
-import { delegateKeys, lastText } from "./model";
+import { delegateKeys, isSessionAddress, lastText } from "./model";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 
 const NAMESPACE = "pi";
@@ -146,7 +146,7 @@ export default async function piKata(pi: ExtensionAPI) {
 			workspace: child ? current?.binding?.workspace || child.workspace : lead.workspace || path.resolve(ctx.cwd),
 			label: child ? current?.binding?.label || child.label : lead.label,
 			teammate: process.env.KATA_TEAMMATE || "",
-			inbox: /^[^/]+\/[^/]/.test(process.env.KATA_INBOX_USER || "") ? process.env.KATA_INBOX_USER : undefined,
+			inbox: isSessionAddress(process.env.KATA_INBOX_USER || "") ? process.env.KATA_INBOX_USER : undefined,
 			...(ctx.model ? { provider: ctx.model.provider, model: ctx.model.id, thinking: pi.getThinkingLevel?.() } : {}) });
 	}
 

@@ -13,7 +13,7 @@ import { offendingRefs } from "./ref-guard";
 import { mcpBlocks, mcpOutcome, mcpToolCommands, mcpVerb, type McpOutcome } from "./mcp";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { assignmentText, attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, HANDLE_REPLY, itemTicket, LEAVE_OPEN, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { assignmentText, attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, HANDLE_REPLY, itemTicket, LEAVE_OPEN, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
@@ -209,9 +209,6 @@ function inferredName(path: PathOps, data: Record<string, unknown> | undefined, 
 	return slug((text(data?.project) ?? alias ?? path.basename(path.resolve(cwd))).replace(/\.git$/, ""), true) ?? slug(path.basename(path.resolve(cwd)), true) ?? "workspace";
 }
 
-// `<actor>/<teammate>` with both parts non-empty is a session inbox; anything else is a person's.
-const isSessionAddress = (address: string) => /^[^/]+\/[^/]/.test(address);
-
 const MARK: Record<Status, string> = { pending: "[ ]", in_progress: "[/]", completed: "[x]", abandoned: "[~]", blocked: "[!]" };
 const itemKey = (item: { phase: string; content: string }) => `${item.phase}\u0000${item.content}`;
 
@@ -322,8 +319,9 @@ function blockersFor(phase: string, tasks: Task[]): string[] {
 	return [];
 }
 
-// What an open task a subagent handed back shows: it is no plain pending item, a report waits for the lead.
-const handedBackMark = (t: Task) => t.handedBack && OPEN.has(t.status) ? " — handed back by its subagent: review its report" : "";
+// What a pending plain task a subagent handed back shows: it is no plain pending item, a report waits for the lead. A task the lead started or
+// a new delegate holds is no longer the hand-back's (its label and message stay until that run closes or hands back again).
+const handedBackMark = (t: Task) => t.handedBack && t.status === "pending" ? ` — handed back by ${t.handedBack}: review its report` : "";
 
 // `delegation` returns the mark for a task its subagent holds (empty for any other).
 function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string): string {
@@ -334,7 +332,7 @@ function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => st
 	const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${done}/${plan.tasks.length} done`];
 	for (const phase of phasesOf(plan.tasks)) {
 		lines.push(`${phase.name}:`);
-		for (const t of phase.tasks) lines.push(`  ${MARK[t.status]} ${listedName(t)}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t)}${handedBackMark(t)}`);
+		for (const t of phase.tasks) lines.push(`  ${MARK[t.status]} ${listedName(t)}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
 	}
 	return lines.join("\n");
 }
@@ -1745,19 +1743,22 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (next) await transition(job, next, "in_progress", {}, cwd);
 	}
 
-	// A delegate's `todo` plans under its own issue, so that issue is no task of it. A name that is the issue's ref or its title gets the
-	// commands that finish it, not the generic refusal.
-	async function namesOwnIssue(job: Job, target: string): Promise<string | undefined> {
+	// A delegate's `todo` plans under its own issue, so that issue is no task of it. A `done`, `drop` or `block` that names it, by its ref or
+	// its title, is refused with the commands that finish it (before any looser match, which could pick a sub-task whose title only contains
+	// it). A sub-task that bears that exact name is what the call means.
+	async function refuseOwnIssue(job: Job, target: string | undefined): Promise<void> {
+		if (!target) return;
 		const ref = state.assignedRef, binding = state.assignedBinding, teammate = state.sessionTeammate;
-		if (!ref || !binding || !teammate) return undefined;
+		if (!ref || !binding || !teammate) return;
+		if (state.plan.tasks.some(t => t.content === target || hasRef(t.ref, target) || listedName(t) === target)) return;
 		let named = hasRef(ref, target);
 		if (!named) {
 			try { named = (await kata.show(job, ref, binding.workspace)).issue.title.trim().toLowerCase() === target.trim().toLowerCase(); }
-			catch { return undefined; }
+			catch { return; }
 		}
-		if (!named) return undefined;
+		if (!named) return;
 		const command = delegateCommand(options.executable, teammate, binding);
-		return `"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. Finish it with Kata: ${command} close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'. If you cannot finish it, ${command} meta set ${quote(ref)} work.attention needs-human (or stuck), and say why in a comment.`;
+		throw new Error(`"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. Finish it with Kata: ${command} close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'. If you cannot finish it, ${command} meta set ${quote(ref)} work.attention needs-human (or stuck), and say why in a comment.`);
 	}
 
 	async function resolve(job: Job, target: string | undefined, phase: string | undefined, fallback: "active" | "none"): Promise<Task[]> {
@@ -1795,8 +1796,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const needle = target.toLowerCase();
 		const fuzzy = state.plan.tasks.filter(t => t.content.toLowerCase().includes(needle));
 		if (fuzzy.length === 1) return fuzzy;
-		const own = await namesOwnIssue(job, target);
-		if (own) throw new Error(own);
 		throw new Error(
 			`${fuzzy.length ? "Ambiguous" : "No"} task "${target}". Tasks: ${state.plan.tasks.map(t => `"${t.content}"${refSuffix(t)}`).join(", ") || "none"}`,
 		);
@@ -2168,6 +2167,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			}
 			case "done":
 			case "drop": {
+				await refuseOwnIssue(job, params.task);
 				const tasks = (await resolve(job, params.task, params.phase, "active")).filter(t => OPEN.has(t.status));
 				refuseBeforeChanging(tasks, op === "done" ? "completed" : "abandoned", change);
 				for (const task of tasks) await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd);
@@ -2183,6 +2183,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			case "block": {
 				// Refused before anything changes: a `pr:` that is not one https URL.
 				change.pr = parkedPr(change.evidence);
+				await refuseOwnIssue(job, params.task);
 				for (const task of await resolve(job, params.task, undefined, "active")) await transition(job, task, "blocked", change, cwd);
 				break;
 			}

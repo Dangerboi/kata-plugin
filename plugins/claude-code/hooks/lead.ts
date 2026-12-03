@@ -6,7 +6,8 @@ import type { SavedEntry } from "../core/host-types";
 import { canonicalPath, createKataCore } from "../core/kata-core";
 import { contextOf, waitFor, type Entered, type Runtime } from "./context";
 import { backgroundOf, execOf, platformOf, type RunContext, type Session } from "./host";
-import { forgetGate, originOf, rememberOrigin } from "./origin";
+import { forgetLastsGate } from "./lasts";
+import { originOf, rememberOrigin } from "./origin";
 import { cardQueue } from "./plan";
 import { liveInboxOf } from "./live-inbox";
 import { loadSession, pruneSessions, sessionWriter } from "./saved";
@@ -39,6 +40,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 		debug: debugTo(settings.debugFile, platform.appendFile),
 		state,
 		spawning: new Set(),
+		deciding: new Map(),
 		busy: false,
 		rewrites: new Map(),
 		cards: cardQueue(),
@@ -146,6 +148,6 @@ async function attach($: EngineInterface, hint: { fork?: string }): Promise<Ente
 // For tests: forget the module's runtime, as a reload does.
 export function reset() {
 	current = undefined;
-	forgetGate();
+	forgetLastsGate();
 	chain = Promise.resolve();
 }

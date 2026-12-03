@@ -7,6 +7,7 @@ import { assertIsolated } from "./isolation";
 import { register } from "../plugins/claude-code/hooks/register";
 import { PLUGIN } from "../plugins/claude-code/hooks/plan";
 import { reset, runtime } from "../plugins/claude-code/hooks/lead";
+import { decideNow } from "../plugins/claude-code/hooks/delegates";
 
 export const PROJECT = "claudetest";
 
@@ -374,7 +375,11 @@ function claudeHost(options: {
 		spawn: (
 			input: Record<string, unknown>,
 			agentId: string | undefined = `agent-${unique()}`,
-			answer: (e: any) => any = e => ({ model: "haiku", ...(agentId ? { agentId } : {}), prompt: e.prompt })
+			answer: (e: any) => any = e => {
+				// The engine lists a local agent from the moment it is spawned; a test of a remote one gives its own `answer`.
+				if (agentId && !agents.some(a => a.id === agentId)) agents.push({ id: agentId, status: "running", cwd: e.cwd ?? state.cwd });
+				return { model: "haiku", ...(agentId ? { agentId } : {}), prompt: e.prompt };
+			}
 		) =>
 			fire(
 				"agent.spawn",
@@ -396,8 +401,15 @@ function claudeHost(options: {
 			fire("tool.call", { tool, tool_use_id: `toolu_${unique()}`, agentId, ...input }, terminal),
 		check: (command: string, agentId?: string) =>
 			fire("tool.check", { tool: "Bash", input: { command }, tool_use_id: `toolu_${unique()}`, ...(agentId ? { agentId } : {}) }, rules),
-		agentTurn: (agentId: string, answer: string, extra: Record<string, unknown> = {}) =>
-			fire("turn.complete", { answer, durationMs: 1, isAborted: false, turnId: `turn-${unique()}`, reason: "answer", agentId, ...extra }),
+		/** A subagent's turn end. A turn that may be a wait is decided after a short window (`agentSettleMs`): here the window is over by the time this returns, unless `hold` is set (then `settled()` ends it). */
+		agentTurn: async (agentId: string, answer: string, extra: Record<string, unknown> = {}) => {
+			const { hold, ...event } = extra;
+			const done = await fire("turn.complete", { answer, durationMs: 1, isAborted: false, turnId: `turn-${unique()}`, reason: "answer", agentId, ...event });
+			if (!hold) await decideNow();
+			return done;
+		},
+		/** Ends the window of every subagent turn end held with `hold`. */
+		settled: () => decideNow(),
 		turnStart: (agentId?: string) => fire("turn.start", { text: "", turnId: "t", ...(agentId ? { agentId } : {}) }),
 		turnComplete: (agentId?: string) =>
 			fire("turn.complete", { answer: "ok", durationMs: 1, isAborted: false, turnId: "t", reason: "answer", ...(agentId ? { agentId } : {}) }),

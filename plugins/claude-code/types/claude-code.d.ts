@@ -26,7 +26,8 @@ declare module "claude-code" {
 		| { model: string; agentId?: string; teammateId?: string; deny?: undefined }
 		| { deny: string; model?: undefined; agentId?: undefined; teammateId?: undefined };
 
-	// Where an agent's loop stands: `waiting` is held on background work it owns (or a plan's approval), `idle` is between turns until a message wakes it.
+	// Where an agent's loop stands: `waiting` is held on background work it owns (or a plan's approval), `idle` is between turns until a message wakes it (every ended
+	// agent that can be resumed). In 2.1.334 `turn.complete` is raised while the task still reads `running`: `waiting` shows a moment after it.
 	export type AgentStatus = "pending" | "running" | "waiting" | "idle" | "completed" | "failed" | "killed";
 	// One agent loop of the session as `$.agent.list()` returns it (trimmed): `cwd` is the directory it works in, its own (a worktree) else the session's.
 	export type AgentInfo = { id: string; status: AgentStatus; cwd: string };

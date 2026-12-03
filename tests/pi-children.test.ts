@@ -344,7 +344,7 @@ test("a child's hand-back notice goes to the lead's session inbox, which its mar
     expect((await kata(["inbox", "--for", "pi-builder/lead", "--json"])).requests.some((r: any) => r.ref.endsWith(task.short_id))).toBe(true);
     expect((await kata(["inbox", "--for", "pi-builder", "--json"])).requests.some((r: any) => r.ref.endsWith(task.short_id))).toBe(false);
     const view = await parent.call({ op: "view" });
-    expect(JSON.stringify(view)).toMatch(/Write inbox handback tests.*handed back by its subagent: review its report/);
+    expect(JSON.stringify(view)).toMatch(/Write inbox handback tests.*handed back by [^:]+: review its report/);
   } finally { delete process.env.KATA_INBOX_USER; }
 });
 

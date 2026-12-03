@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { forkable } from "../plugins/claude-code/hooks/origin";
+import { supportsLasts } from "../plugins/claude-code/hooks/lasts";
 import { runtime } from "../plugins/claude-code/hooks/lead";
 import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE } from "./kata-fixture";
 import { quote } from "../core/shell-lex";
@@ -552,7 +552,7 @@ const viewOf = async (h: ClaudeHost) => (await h.todo({ op: "view" })).result as
 
 test.each([["2.1.333", true], ["2.1.334", true], ["2.1.334-dev", true], ["2.2.0", true], ["3.0.0", true], ["2.1.332", false], ["2.0.999", false], ["abc", false], ["", false]])(
 	"Claude Code %p shares a fork's plan: %p",
-	(version, shares) => expect(forkable(version)).toBe(shares)
+	(version, shares) => expect(supportsLasts(version)).toBe(shares)
 );
 
 test("a --fork-session process binds as a fork of the session its transcript names: same plan and parent, no new automatic parent", async () => {

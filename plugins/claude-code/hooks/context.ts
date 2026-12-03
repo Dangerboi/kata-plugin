@@ -22,6 +22,8 @@ export interface Runtime {
 	forking?: { source: string; fork: string };
 	// Spawn hooks still running: a subagent's first call can arrive before its spawn hook has recorded its agent id.
 	spawning: Set<Promise<unknown>>;
+	// A subagent's turn end, by agent id, whose exit waits for the engine to finalize the task (see `decideLater`).
+	deciding: Map<string, { done: Promise<void>; fire(): Promise<void>; cancel(): void }>;
 	busy: boolean;
 	rewrites: Map<string, string>;
 	cards: CardQueue;

@@ -2,6 +2,7 @@ import type { EngineInterface, Hook } from "claude-code";
 import { TODO_COMMANDS } from "../core/kata-core";
 import { KATA_DESCRIPTION, KATA_SUBCOMMANDS } from "../core/session-status";
 import { contextOf, waitFor } from "./context";
+import { decideNow } from "./delegates";
 import { enter, runtime } from "./lead";
 
 async function registerCommands($: EngineInterface) {
@@ -46,6 +47,7 @@ export const onSessionSwitch: Hook<"classic.SessionStart"> = async ($, e, next) 
 // less SAVE_RESERVE_MS kept for saving the record; what it did not finish stays in the record, and the session's resume finishes it.
 const SHUTDOWN_MS = 1200;
 const SAVE_RESERVE_MS = 300;
+const DECIDE_MS = 150;
 
 // A /clear or /resume goes on in the same process, so the core's next switch ends the session it leaves.
 export const onEnd: Hook<"session.end"> = async ($, e, next) => {
@@ -57,7 +59,9 @@ export const onEnd: Hook<"session.end"> = async ($, e, next) => {
 	}
 	const latest = rt.latest;
 	if (latest) {
-		const budget = Math.min(SHUTDOWN_MS, Math.max(0, next.budget.remainingMs - SAVE_RESERVE_MS));
+		// A subagent's turn end still waiting for its decision is decided now, so the shutdown settles it.
+		const spent = (await waitFor($, rt, decideNow(), DECIDE_MS)) ? DECIDE_MS : 0;
+		const budget = Math.min(SHUTDOWN_MS - spent, Math.max(0, next.budget.remainingMs - SAVE_RESERVE_MS - spent));
 		await waitFor($, rt, rt.core.session.shutdown(contextOf($, rt, latest.held)), budget);
 		// Read after the shutdown: a switch still queued ahead of it moves `bound` (and ends the session it leaves). The core's
 		// debts are its bound session's; the latest session, when the core never switched to it, owes nothing the core knows of.
