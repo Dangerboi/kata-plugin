@@ -14,9 +14,7 @@ export type Request = {
 	system: string;
 	users: string[];
 	roles: string[];
-	/** Content of every tool-role message (tool results), in order. */
-	toolResults: string[];
-	/** The same tool-role messages with the name of the tool the call named and whether the result is an error (`{"error": …}`). */
+	/** Every tool-role message (tool result), in order: its text, the tool it answers (by tool_call_id) and whether OpenCode marked it as a tool error (`{"error":{"type":"tool.execution",…}}`). */
 	results: { tool: string; error: boolean; text: string }[];
 	tools: string[];
 };
@@ -54,10 +52,10 @@ export async function startProvider(scripts: Record<string, Turn[]>): Promise<Pr
 		const results = (body.messages ?? []).filter(m => m.role === "tool").map(m => {
 			const text = textOf(m);
 			let error = false;
-			try { error = "error" in JSON.parse(text); } catch {}
+			try { error = JSON.parse(text)?.error?.type === "tool.execution"; } catch {}
 			return { tool: names.get(m.tool_call_id) ?? "", error, text };
 		});
-		requests.push({ agent, system, users: textsOf("user"), roles: messages.map(m => m.role), toolResults: textsOf("tool"), results, tools: body.tools.map(t => t.function?.name ?? "") });
+		requests.push({ agent, system, users: textsOf("user"), roles: messages.map(m => m.role), results, tools: body.tools.map(t => t.function?.name ?? "") });
 		const turn = answerOf(blocks({ texts: messages.map(m => m.text), system }));
 		if (!turn) return undefined;
 		const chunks: unknown[] = [delta({ role: "assistant", content: "" })];
