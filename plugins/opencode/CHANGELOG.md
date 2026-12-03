@@ -8,7 +8,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
-- A subagent's or the lead's Kata MCP `kata_create` or `kata_comment` call no longer gets a teammate on another MCP server's tool that only looks like it: once a tool of that name returns a result that is not Kata's, the plugin leaves that server's calls alone until the plugin reloads. A server that has not answered yet, and any server that answers in Kata's shape, keeps the teammate.
+- A subagent's or the lead's Kata MCP `kata_create` or `kata_comment` call no longer gets a teammate on another MCP server's tool that only looks like it: once that server's `kata_create` or `kata_comment` returns a result that is not Kata's, the plugin leaves its calls alone until the plugin reloads.
+  - A server that has not answered yet, and any server that answers in Kata's shape, keeps the teammate; failed calls and other verbs teach nothing.
 
 ## [2.0.0] - 2026-12-03
 

@@ -17,20 +17,26 @@ export function mcpVerb(tool: string): McpVerb | undefined {
 // The part of a tool name before its `kata_<verb>` ending: the server's prefix (`mcp__kata__`, `kata_`, `mcp__`), or undefined when the name has no verb.
 export function mcpPrefix(tool: string): string | undefined {
 	const match = VERB_NAME.exec(tool);
-	return match && mcpVerb(tool) ? tool.slice(0, tool.length - match[1].length - "kata_".length) : undefined;
+	return match && MCP_VERBS.some(known => known === match[1].toLowerCase()) ? tool.slice(0, tool.length - match[1].length - "kata_".length) : undefined;
 }
 
-// What a host has seen of the servers whose tools end in `kata_<verb>`, by prefix: `kata` the ones that returned a result of Kata's shape, `foreign` the
-// ones that returned another shape. A prefix is in at most one: a Kata-shaped result makes it Kata's for good, so a second Kata server is never foreign.
+// What a host has seen of the servers whose tools end in `kata_create` or `kata_comment`, by prefix: `kata` the ones that returned a result of Kata's shape,
+// `foreign` the ones that returned another shape. A prefix is in at most one: a Kata-shaped result makes it Kata's for good, so a second Kata server is never foreign.
 export type McpServers = { kata: Set<string>; foreign: Set<string> };
 export const mcpServers = (): McpServers => ({ kata: new Set(), foreign: new Set() });
 
-// Learns from the result of `tool`, which the caller has checked did not fail: its prefix is Kata's when the result has the shape Kata gives the verb,
-// foreign when it has another; a result that carries nothing teaches nothing. A prefix already known to be Kata's is not parsed again.
-export function mcpLearn(servers: McpServers, tool: string, source: McpSource): void {
+// Whether a result reports a failure: the host's flag, MCP's `isError`, or an error in the JSON it carries. Such a result says nothing of the server's shape.
+function failed(source: McpSource & { isError?: boolean }): boolean {
+	if (source.isError || (isObject(source.result) && source.result.isError === true)) return true;
+	return [...candidates(source)].some(candidate => isObject(candidate) && (candidate.error !== undefined || candidate.ok === false));
+}
+
+// Learns from the result of `tool`. Only the calls that get the teammate teach, `kata_create` and `kata_comment`, which Kata always answers with an issue and a
+// project or comment: other verbs may answer with nothing (an empty `kata_next` is `{}`), so they say nothing of the server. A result that reports a failure
+// teaches nothing either. Its prefix is Kata's when the result has the verb's shape, foreign when it has another. A prefix known to be Kata's is not parsed again.
+export function mcpLearn(servers: McpServers, tool: string, source: McpSource & { isError?: boolean }): void {
 	const verb = mcpVerb(tool), prefix = mcpPrefix(tool);
-	if (!verb || prefix === undefined || servers.kata.has(prefix)) return;
-	if (source.structuredContent === undefined && source.result === undefined && source.details === undefined && !textOfContent(source.content).trim()) return;
+	if ((verb !== "create" && verb !== "comment") || prefix === undefined || servers.kata.has(prefix) || failed(source)) return;
 	if (mcpOutcome(verb, source)) { servers.kata.add(prefix); servers.foreign.delete(prefix); }
 	else servers.foreign.add(prefix);
 }

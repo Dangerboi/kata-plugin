@@ -116,23 +116,28 @@ test("omp's bash form of a delegate's create or comment carries exactly one --te
 	for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason x", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "echo mcp__kata_create", "kata comment 8nch --body b", "other_kata_create T"]) expect(shell.mcpDelegate(command, "ana"), command).toBe(command);
 });
 
-test("a prefix that answers in another shape stops carrying the teammate; one that answers in Kata's shape never does", () => {
+test("a create or comment prefix that answers in another shape stops carrying the teammate; one that answers in Kata's shape never does; other verbs and failures teach nothing", () => {
 	const created = { title: "T", idempotency_key: "k" };
 	const made = { issue: { ref: "ab12", qualified_ref: "demo#ab12" }, project: { name: "demo" } };
 	expect(["mcp__kata__kata_create", "kata_kata_create", "mcp__kata_create", "kata_create", "mcp__KATA_create", "X_Kata_create"].map(mcpPrefix)).toEqual(["mcp__kata__", "kata_", "mcp__", "", "mcp__", "X_"]);
 	expect(mcpPrefix("mcp__kata__kata_load_issue_mutation")).toBeUndefined();
 	const servers = mcpServers(), carries = (tool: string) => !!mcpDelegateInput(tool, created, "ana", { servers });
-	expect(carries("mcp__other__kata_create")).toBe(true);
-	mcpLearn(servers, "mcp__other__kata_list", {});
-	expect(carries("mcp__other__kata_create")).toBe(true);
-	mcpLearn(servers, "mcp__other__kata_list", { result: { ok: true } });
-	mcpLearn(servers, "mcp__second__kata_list", { result: { ok: true } });
+	// An empty `kata_next` (`{}`) or list, a failed call and an error result are no evidence.
+	mcpLearn(servers, "mcp__kata__kata_next", { structuredContent: {}, content: [] });
+	mcpLearn(servers, "mcp__kata__kata_list", { structuredContent: { issues: [] } });
+	mcpLearn(servers, "mcp__other__kata_create", { result: { ok: true }, isError: true });
+	mcpLearn(servers, "mcp__other__kata_create", { result: { content: [{ type: "text", text: "404 issue_not_found" }], isError: true } });
+	mcpLearn(servers, "mcp__other__kata_create", { content: JSON.stringify({ error: { code: "x" } }) });
+	expect([servers.kata.size, servers.foreign.size]).toEqual([0, 0]);
+	expect(carries("mcp__kata__kata_create") && carries("mcp__other__kata_create")).toBe(true);
+	mcpLearn(servers, "mcp__other__kata_create", { result: { ok: true } });
+	mcpLearn(servers, "mcp__second__kata_comment", { result: { ok: true } });
 	expect(carries("mcp__other__kata_create")).toBe(false);
 	expect(carries("mcp__kata__kata_create")).toBe(true);
 	// A prefix is Kata's for good once it answers in Kata's shape, and is not parsed again.
-	mcpLearn(servers, "mcp__second__kata_show", { result: made });
-	expect([...servers.kata, ...servers.foreign].sort()).toEqual(["mcp__other__", "mcp__second__"]);
+	mcpLearn(servers, "mcp__second__kata_create", { structuredContent: made });
+	expect([[...servers.kata], [...servers.foreign]]).toEqual([["mcp__second__"], ["mcp__other__"]]);
 	expect(carries("mcp__second__kata_create")).toBe(true);
-	mcpLearn(servers, "mcp__second__kata_show", { result: { ok: true } });
+	mcpLearn(servers, "mcp__second__kata_create", { result: { ok: true } });
 	expect(carries("mcp__second__kata_create")).toBe(true);
 });

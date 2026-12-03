@@ -1,5 +1,5 @@
-import { mcpServers } from "../core/mcp";
 import type { EngineInterface } from "claude-code";
+import { mcpServers } from "../core/mcp";
 import { debugTo } from "../core/platform";
 import { LIMITS } from "../core/limits";
 import { recordStore } from "../core/delegates";
