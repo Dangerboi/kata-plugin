@@ -252,9 +252,12 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 	const preExecute = async (exec: any, next?: () => Promise<any>) => {
 		const id = sessionIdOf(exec);
 		const state = stateFor(id);
+		const name = toolName(exec);
+		if (name === "todo_write" || /^(?:subagent|subagent_fork|delegate)$/i.test(name) || shellTools.has(name.toLowerCase())) {
+			await readPlan(ctx, settings, id, exec?.cwd);
+		}
 		const refusal = guardRef(settings, state, exec, id);
 		if (refusal) return { kind: "deny", allow: "deny", reason: refusal };
-		const name = toolName(exec);
 		if (name === "todo_write") {
 			if (state.planReadFailed) return { kind: "deny", allow: "deny", reason: "Kata plan could not be read; retry after Kata is available." };
 			const checked = await gateFor(id, exec?.cwd).check(eventArguments(exec));
@@ -266,7 +269,6 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 			const state = stateFor(id);
 			const cutoff = Date.now() - 60_000;
 			state.pending = state.pending.filter(item => item.createdAt >= cutoff);
-			if (!state.plan.length) await readPlan(ctx, settings, id, exec?.cwd);
 			const match = delegateMatch(state, eventArguments(exec));
 			if (match) {
 				if ([...state.delegates.values()].some(delegate => delegate.content === match.content) || state.pending.some(delegate => delegate.content === match.content)) return { kind: "deny", allow: "deny", reason: "Refused: \"" + match.content + "\" is already delegated and still active." };
