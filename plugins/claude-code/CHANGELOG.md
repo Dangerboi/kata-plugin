@@ -4,6 +4,15 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+#### Delegates
+
+- A subagent that runs Kata through a variable set in more spellings is refused with the message to write the call out in full, not Claude Code's bare denial. The plugin reads the variable's value for the program it starts with, inside substitutions and defaults too; a variable set to another program (`K=$(which git)`) stays untouched.
+  - A default inside the value: `K="${KATA:-kata} --teammate t"`, and a nested one, `${K:-${J:-kata}}`.
+  - A substitution inside the value: `K="$(which kata) --teammate t"`, `K=$(realpath $(which kata))`.
+  - A lookup with a fallback or a filter: `K=$(command -v kata || echo kata)`, `K=$(which kata | head -1)`.
+
 ## [2.0.0] - 2026-12-03
 
 ### Added

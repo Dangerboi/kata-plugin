@@ -591,6 +591,24 @@ test("an adversarial command lexes in linear time", async () => {
   expect(await nonLinear(cases)).toEqual([]);
 }, 60_000);
 
+test("a variable set from nested forms is read in linear time", async () => {
+  const shapes: [string, (n: number) => string, number][] = [
+    ["K=$(K=$(", n => "K=$(".repeat(n) + "which kata" + ")".repeat(n), 2_000],
+    ["$(echo ", n => "K=" + "$(echo ".repeat(n) + "kata" + ")".repeat(n) + "; $K x", 4_000],
+    ["$(realpath ", n => "K=" + "$(realpath ".repeat(n) + "$(which kata)" + ")".repeat(n) + "; $K x", 4_000],
+    ["${K:-", n => "${K:-".repeat(n) + "kata" + "}".repeat(n) + " x", 8_000],
+    ["${K:-$(", n => "K=" + "${K:-".repeat(n) + "$(which kata)" + "}".repeat(n) + "; $K x", 8_000],
+    ["| head", n => "K=$(which kata" + " | head -1".repeat(n) + "); $K x", 8_000],
+    ["|| echo", n => "K=$(command -v kata" + " || echo kata".repeat(n) + "); $K x", 8_000],
+    ["K=$(which git) ×", n => "K=$(which git); ".repeat(n) + "$K x", 8_000],
+  ];
+  const cases = shapes.map(([name, make, size]): [string, () => Promise<number>] => [name, () => growth(n => shell.variableCommand(make(n)), size)]);
+  expect(await nonLinear(cases)).toEqual([]);
+  const started = performance.now();
+  for (const [, make, size] of shapes) shell.variableCommand(make(size));
+  expect(performance.now() - started).toBeLessThan(1_000);
+}, 60_000);
+
 test("a substitution in a case pattern is a command, and esac in pattern position closes the case", () => {
   const verbs = (command: string) => shell.commands(command).map(c => c.words.map(w => w.value));
   expect(verbs("case x in $(kata close y)) ;; esac")).toEqual([["close", "y"]]);
