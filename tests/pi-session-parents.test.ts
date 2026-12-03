@@ -28,6 +28,7 @@ test("a drop closes wontfix and the /todo done command closes done, each through
   const app = await host(); await app.event("session_start", { reason: "startup" });
   const ref = await app.init(["x", "y", "z"]);
   expect((await app.call({ op: "drop", task: "x", message: "no" })).isError).toBeUndefined();
+  await app.command("start y");
   await app.command("done");
   await app.command("done");
   const reasons = Object.fromEntries((await show(ref)).children.map((c: any) => [c.title, c.closed_reason]));

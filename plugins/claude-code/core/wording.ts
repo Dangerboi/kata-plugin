@@ -103,7 +103,7 @@ export const TODO_PARAMS = {
 	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
 
-export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its exact text or Kata ref, never a generated ID; lost it: view.
+export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its exact text or Kata ref, never a generated ID; lost it: view. init and done start the next pending task.
 Init before work with 3+ steps or several requests (one item each), and ${RULES.parent("pass `ref` for")} Call todo alongside other work, never alone.
 - done closes the task's issue. It needs \`evidence\` (${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("block with a reason; none if delegated")}
 - drop/rm close the issue as wontfix (a ticket item: only a comment); reason in \`message\`.
@@ -135,6 +135,8 @@ export type TodoNotice =
 	| { kind: "delayed"; ref: string; content: string }
 	| { kind: "failed"; ref: string; content: string; ticket: boolean; reason: string }
 	| { kind: "auto-parent"; ref: string; closed: boolean }
+	// A ticket item the mirror left out of Kata: `why` it was not tracked.
+	| { kind: "unresolved"; ref: string; content: string; why: "missing" | "closed" | "held" }
 	// A parent the plugin did not make. `claim`: whether the host's agent is told to claim it (`feedsClaims`).
 	| { kind: "parent-unowned"; ref: string; claim: boolean }
 	| { kind: "parent-open"; ref: string }
@@ -160,11 +162,6 @@ function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 	}
 }
 
-// The line after a `block` result naming the task auto-start began.
-export function startedLine(task: { content: string }): string {
-	return `Started "${task.content}" next.`;
-}
-
 // How many look-alikes one line names, and how long each quoted title runs.
 export const LOOKALIKES_NAMED = 3;
 const LOOKALIKE_TITLE_MAX = 80;
@@ -178,10 +175,14 @@ export function lookalikeLine(task: { ref: string; content: string }, alike: { r
 	return `Kata: new task ${task.ref} (${quoted(task.content)}) looks like open issue${alike.length > 1 ? "s" : ""} ${named}; if it is the same work, name that issue as a ticket item (\`${alike[0].ref}: <action>\`) instead.`;
 }
 
+// The line of a native host's todo result whose mirror pass had not answered by the wait's end, for a list that adds a task.
+export const REFS_PENDING = "Kata: refs not assigned yet; they come with the next prompt.";
+
 export function todoNoticeLine(n: TodoNotice): string {
 	switch (n.kind) {
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it, so there is nothing for you to close.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
 		case "lead": return n.line;
+		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? `${n.ref} is already closed, and the plugin never reopens a ticket` : `${n.ref} is held by another actor, teammate or session`}. Fix it with todo rm and append (name an open ticket of yours), or drop the ref to make it a plan task.`;
 		case "finding": return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
 		case "untracked": return `Kata: subagent ${n.name} ran untracked: its task text named no plan item or ticket. ${n.title ? `It looks like "${n.title}"${n.ref ? ` (${n.ref})` : ""}; name a plan item by its exact title or ref to track it.` : "Name a plan item by its exact title or ref to track it."}`;
 		case "claim": return claimLine(n);

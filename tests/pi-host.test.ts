@@ -54,7 +54,7 @@ test("a host with a todo tool says pr: is for a merged PR and blocks an open one
 
 // The description is in every request, so it holds only what no refusal or result line says when it matters; Kata's general rules are the contract's.
 test("the todo description stays short, leaves manual create/claim/close to the tool and the rest of Kata to the contract", () => {
-  expect(DESCRIPTION.trim().split(/\s+/).length).toBeLessThan(310);
+  expect(DESCRIPTION.trim().split(/\s+/).length).toBeLessThan(320);
   expect(DESCRIPTION).toContain("never run `kata create`, `kata claim` or `kata close` for a plan item");
   expect(DESCRIPTION).toContain("Everything else in Kata follows the contract");
   expect(DESCRIPTION).toContain("A bare id is plain text");
@@ -205,6 +205,20 @@ test("pi hands the plan section on only when the plan changed outside the model'
   expect(back).toContain("[x] Hold the plan");
   await app.event("session_compact", {});
   expect(await prompt()).toContain("Second item");
+});
+
+test("pi reads the plan from Kata before it builds the plan section, so a task closed elsewhere shows as done", async () => {
+  process.env.KATA_PI_LIVE_INBOX = "0";
+  const app = await host(); await app.event("session_start", { reason: "startup" });
+  const prompt = async () => { const event: any = { systemPromptOptions: { sections: {} } }; await app.event("before_agent_start", event); return event.systemPromptOptions.sections.kata_todo as string | undefined; };
+  expect(await prompt()).toBeUndefined();
+  const ref = await app.init(["Closed by a child", "Still to do"]);
+  expect(await prompt()).toBeUndefined();
+  const child = (await show(ref)).children.find((c: any) => c.title === "Closed by a child");
+  await kata(["close", child.short_id, "--done", "--message", message, "--test", "external verifier", "--json"]);
+  const section = await prompt();
+  expect(section).toContain("[x] Closed by a child");
+  expect(section).not.toContain("[/] Closed by a child");
 });
 
 for (const [scope, workspace, enabled, expected] of [

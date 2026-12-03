@@ -69,7 +69,7 @@ export const onTodoCard: Render<"ToolResult"> = async ($, e, next) => {
 		<Box flexDirection="column">
 			<Box>
 				<Text bold>
-					Todo {tasks.filter(closed).length}/{tasks.length}{" "}
+					Todo {tasks.filter(task => task.status === "completed").length}/{tasks.length}{" "}
 				</Text>
 				<Text dimColor>{view.local ? "session-local" : (view.parent ?? "tickets")}</Text>
 			</Box>

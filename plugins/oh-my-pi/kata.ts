@@ -235,6 +235,20 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		});
 	}
 
+	// omp's own stop-time reminder names the open items by text only, and it cannot be reworded. With Kata as the backend the plugin puts the Kata ref of each
+	// open item into the context just before it, so the model closes the issue by ref instead of searching Kata for it.
+	on("todo_reminder", async (event, ctx) => {
+		if (!main(ctx) || await kataBackend() !== BACKEND_ID || typeof pi.sendMessage !== "function") return;
+		const plan = core.todo.reminder(ctx);
+		if (!plan || !Array.isArray(event.todos)) return;
+		const rows = event.todos.filter((todo: any) => todo.status === "pending" || todo.status === "in_progress").flatMap((todo: any) => {
+			const ref = plan.refs.get(todo.content);
+			return ref ? [`- ${ref} ${itemTicket(todo.content)?.action ?? todo.content}`] : [];
+		});
+		if (!rows.length) return;
+		pi.sendMessage({ customType: "kata-reminder", content: ["<system-reminder>", "Kata refs of the open todo items (close the issue by its ref, then call todo done):", ...rows, "</system-reminder>"].join("\n"), display: false, attribution: "agent" }, { deliverAs: "nextTurn" });
+	});
+
 	// /todo is built in and omp reserves its name; intercept the Kata subcommands before its dispatcher. Every other /todo is omp's.
 	on("input", async (event, ctx) => {
 		if (!main(ctx)) return;

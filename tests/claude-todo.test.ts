@@ -1310,7 +1310,7 @@ test("block with pr:<url> parks the task: the PR is recorded, attention asks for
 	expect(meta["todo.status"]).toBe("blocked");
 });
 
-test("a block that parks a task on its PR leaves a pending ticket item pending and starts a pending plain task, naming it", async () => {
+test("a block that parks a task on its PR starts nothing: a pending ticket item and a pending plain task both stay pending", async () => {
 	const h = host();
 	await h.start();
 	const ticket = `${PROJECT}#${await issue("Ticket after a parked block")}: next step`;
@@ -1321,11 +1321,11 @@ test("a block that parks a task on its PR leaves a pending ticket item pending a
 	expect(held.result).not.toContain("Started");
 	await h.todo({ op: "init", items: ["Ship two", "Plain follow-up"], replace: true });
 	const plain = await h.todo({ op: "block", task: "Ship two", reason: "review", evidence: [`pr:${PR}`] });
-	expect(plain.result).toMatch(/\[\/\] Plain follow-up/);
-	expect(plain.result).toContain('Started "Plain follow-up" next.');
+	expect(plain.result).toMatch(/\[ \] Plain follow-up/);
+	expect(plain.result).not.toContain("Started");
 });
 
-test("while a task is parked on its PR, a later plan change does not claim a pending ticket item", async () => {
+test("while a task is parked on its PR, a later append starts the new plain task and never claims a pending ticket item", async () => {
 	const h = host();
 	await h.start();
 	const ref = `${PROJECT}#${await issue("Ticket after a parked block and an append")}`;
