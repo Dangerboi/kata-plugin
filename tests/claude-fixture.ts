@@ -89,6 +89,8 @@ function claudeHost(options: {
 	/** Runs before a Kata call (`holdKata(…).before`): the call waits for it, and an answer it returns stands in for Kata's. */
 	before?: (argv: string[], init: any) => Promise<unknown> | undefined;
 	/** The engine's own permission decision at `tool.check` (a query has no `tool_use_id`): rules, mode and PreToolUse hooks; default: ask. */
+	/** The reason the host drops a prompt a plugin submits (the person pressed Stop): none, and the prompt goes through. */
+	dropSubmit?: () => string | undefined;
 	rules?: (e: { tool: string; input: any; tool_use_id?: string }) => { decision: "allow" | "ask" | "deny"; reason?: string; hook?: string };
 }) {
 	reset();
@@ -151,6 +153,8 @@ function claudeHost(options: {
 		prompt: {
 			submit: async (args: any) => {
 				submitted.push(args);
+				const drop = options.dropSubmit?.();
+				if (drop) return { drop };
 				return { text: args.text, origin: { kind: "plugin", name: PLUGIN } };
 			}
 		},

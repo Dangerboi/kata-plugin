@@ -1,5 +1,5 @@
 // Generated from core/kata-cli.ts; edit there.
-import { LIMITS } from "./limits";
+import { kataWait, LIMITS } from "./limits";
 import type { KataIssue, KataShow } from "./model";
 import { messageOf, type Exec, type ExecResult, type PathOps } from "./platform";
 import { projectOf } from "./refs";
@@ -87,6 +87,13 @@ export interface Kata {
 	operation<T>(from: Job, fn: (job: Job) => Promise<T>): Promise<T>;
 	// The job with every read going to Kata, for a check that must see changes made elsewhere since the operation began.
 	fresh(job: Job): Job;
+}
+
+/** The daemon a folder's requests go to (`kata daemon locate`'s `request_base_url`, else its address); undefined when Kata names none. Rejects when the call fails. */
+export async function locateDaemon(run: Kata["run"], job: Job, cwd: string, httpTimeout: string | undefined): Promise<string | undefined> {
+	const route = JSON.parse(await run(job, ["daemon", "locate"], cwd, { timeout: kataWait(LIMITS.daemonLocateMs, httpTimeout) }));
+	const daemon = route?.request_base_url || route?.address;
+	return typeof daemon === "string" && daemon ? daemon : undefined;
 }
 
 export function createKata(env: {

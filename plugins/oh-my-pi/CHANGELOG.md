@@ -12,6 +12,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - omp's stop-time reminder is followed by a hidden message with the Kata ref of each open item, so the model closes the issue by ref without searching Kata. Thanks to @salmonumbrella ([#188](https://github.com/Dangerboi/kata-plugin/issues/188)).
   - A ticket item is marked done once its work is done here; a task a subagent holds, and one Kata already closed, is not listed.
 
+#### Status
+
+- `/kata status` shows Kata's error code when the inbox read fails (`read failed: project_not_initialized`). Thanks to @salmonumbrella ([#196](https://github.com/Dangerboi/kata-plugin/issues/196)).
+
 ### Changed
 
 #### Delegates
@@ -21,6 +25,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Repository content
 
 - The refusal for a call that puts a Kata ref into the repository reads `Refused: this <tool> call puts <ref> into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.` and no longer mentions `KATA_REF_GUARD`; the setting is unchanged and still shown by `/kata status`. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
+
+#### Status
+
+- `/kata status` words the note on an actor Kata has not reported `(not confirmed by Kata yet)`, in place of the long fallback explanation. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 
 ### Fixed
 
@@ -42,12 +50,33 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - A delegate's hand-back notice goes to the lead's session inbox (`KATA_INBOX_USER` when it is `<actor>/<name>`); without one it goes to `<actor>/<teammate>` when the lead has a `KATA_TEAMMATE`, else to the bare actor's personal inbox as before. A session reads its session inbox, not a person's. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
 
+#### Delegates
+
+- A delegate's rollback no longer waits on the hub before it releases the issue: the delegate's keys clear first, and giving the lead's claim its deadline back has its own bounded wait (5 s, longer when `KATA_HTTP_TIMEOUT` is), so a slow spoke does not hold the lead's queue or leave the issue marked as delegated. A re-time that fails is tried again at the next settle. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
+
+#### Inbox and attention
+
+- The live inbox works in a folder with no `.kata.toml`: it follows the stream and reads the inbox with a project Kata can resolve, so requests arrive there as they do in a Kata workspace. Thanks to @salmonumbrella ([#196](https://github.com/Dangerboi/kata-plugin/issues/196)).
+  - Once a plan exists the reads and the stream name its project, and the stream restarts when the plan appears; before one exists they read every project (`kata inbox --for <address> --all`).
+- A request the live inbox delivers as an aside is no longer repeated in the next prompt's `<kata_inbox>` section, and its clear needs no notice of its own. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).
+  - The request leaves the section only once its aside is on the session branch; until then it is kept out. One sent while the agent worked that is not on the branch by the next turn start, one omp rejects as dropped, and the ones still waiting at a session change, a compaction or a `/clear` go back into the section.
+  - `/kata inbox` still lists every request waiting, and after a compaction, a `/clear`, a `/tree` or a branch move the section carries the delivered requests again.
+  - When the section empties only because its requests were delivered or cleared, the prompt says the delivered requests still stand, not that the inbox is empty.
+- A request the live inbox streams keeps its qualified ref (`demo#c4fz`) and gets its title from the next inbox read, in place of an empty title. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).
+- A process that talks to two daemons for one federated project (a spoke and its hub, or a workspace whose `[server]` URL changed) no longer starts the live inbox's stream at the other daemon's event id, which left it silent. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
+- The attention start hook, the attention end hook, the ownership read before it and `kata daemon locate` wait as long as Kata's own `KATA_HTTP_TIMEOUT` when that is longer than their 3 s and 1.5 s, up to 10 s, so a slow or remote daemon no longer cuts session attention off. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
+
 #### Repository content
 
 - A `bash` call running `git commit`, `git merge`, `git tag` or `git notes add` with `-F <file>`, `--file <file>`, `--file=<file>` or `-F<file>` (or `-F -` with stdin redirected from a file, for `git commit`, `git tag` and `git notes add`) is refused when that message file names a Kata ref the session works. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
   - A relative file is read from the folder the Git command runs in; only a regular file of up to 1 MiB is read, so a device, a pipe, and a missing, unreadable or larger-than-1 MiB file are let through.
   - Text a shell command writes to a file is not checked: a message file the same call writes first with `>`, `>>` or `tee` is not read.
 - A heredoc or here-string for another descriptor (`git commit -F - 3<<EOF`) and one given to `git merge -F -` (which names a file called `-`) are no longer refused, since Git does not read them as the message. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
+
+#### Status
+
+- `/kata status` shows ` (project <name>)` on the workspace row whenever the folder resolves to a project, a bound folder with no plan yet included. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
+- `/kata status` drops the actor's note once a Kata call has returned the actor. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 
 ## [5.0.0] - 2026-12-03
 

@@ -38,7 +38,11 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 export const onCompact: Hook<"session.compact"> = async ($, e, next) => {
 	if (e.agentId !== undefined || e.trigger === "precompute") return next(e);
 	const done = await next(e);
-	if (done.skip === undefined) await forget($).catch(runtime()?.debug);
+	if (done.skip === undefined) {
+		// The requests the live inbox delivered went with the rest of the conversation: the inbox section carries them again.
+		runtime()?.core.session.forgetTold();
+		await forget($).catch(runtime()?.debug);
+	}
 	return done;
 };
 

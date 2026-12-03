@@ -13,6 +13,18 @@ Run `/kata status` after the install to check it worked. Where the plugin leaves
 
 `kata agent setup` installs hooks and ends with a readiness report; `kata doctor` checks them too. It supports only `claude` and `codex`: for any other name, such as `opencode` or `pi`, it installs nothing, reports the hooks as unknown and exits 1. Use `kata agent-hook install` for those hosts. `kata agent setup --check` reports readiness without installing.
 
+## Inbox rules
+
+Where Kata's hook supplies the inbox and where the plugin does, the rules differ. There is no option to make one follow the other.
+
+| | Kata's hook | This plugin |
+| --- | --- | --- |
+| Who writes the inbox section | OpenCode; Claude Code unless its `contract` option is on (`kata agent setup claude`); pi under the native adapter | oh-my-pi; pi without the native adapter; Claude Code only with `contract` on (its live inbox, when on, keeps the section current; with `contract` off it only delivers requests as messages) |
+| Addresses read | Any: whatever `KATA_INBOX_USER` names, a bare `<actor>` included | Only `<actor>/<name>`; a bare `<actor>` is a personal inbox and the session reads none |
+| Senders shown | Every request, whoever wrote it | Only requests whose `from` is the session's own actor |
+
+`/kata status` and `/kata inbox` say which side supplies the inbox ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#live-inbox), [OpenCode](../reference/opencode.md), [oh-my-pi](../reference/oh-my-pi.md#live-inbox-delivery)).
+
 ## Pi
 
 ```sh

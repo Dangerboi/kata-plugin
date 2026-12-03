@@ -45,7 +45,7 @@ interface OmpHostOptions extends Omit<FakeHostOptions, "exec"> {
   /** Tool call id passed to `execute`. */
   callId?: string;
   /** Receives the adapter's `sendUserMessage` calls; omitted: the host offers none. */
-  sendUserMessage?: (...args: any[]) => void;
+  sendUserMessage?: (...args: any[]) => void | Promise<unknown>;
   /** Receives the adapter's `sendMessage` calls; omitted: the host offers none. */
   sendMessage?: (...args: any[]) => void;
   /** Runs after each `event`, e.g. to undo process-level side effects of the handler. */
