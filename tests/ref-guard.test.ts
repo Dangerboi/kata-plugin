@@ -10,7 +10,7 @@ const refs = new Set(["demo#ab3d", "demo#k9m2"]);
 const files: Record<string, string> = {};
 const locate = async (file: string) => { const at = posix.resolve("/work", file); return at === "/work" || at.startsWith("/work/") ? at : undefined; };
 const read = async (file: string) => { const name = posix.resolve("/work", file).replace(/^\/work\//, ""); if (name in files) return files[name]; throw new Error("no such file"); };
-const check = (tool: string, input: unknown) => offendingRefs({ tool, input, known: async () => refs, locate, read });
+const check = (tool: string, input: unknown) => offendingRefs({ tool, input, known: async () => refs, locate, read, message: read });
 
 test("each way of adding text to a file flags a known ref", async () => {
   const text = "// see demo#ab3d for why";
@@ -49,7 +49,7 @@ test("look-alikes of unknown projects and unknown ids pass", async () => {
 test("a hashline header tag is not flagged, only the added rows", async () => {
   const known = new Set(["a.md#1234"]);
   const input = { input: "[a.md#1234]\nPUT 1:\n+plain text" };
-  expect(await offendingRefs({ tool: "edit", input, known: async () => known, locate, read })).toEqual([]);
+  expect(await offendingRefs({ tool: "edit", input, known: async () => known, locate, read, message: read })).toEqual([]);
   expect(await check("edit", { input: "[src/a.md#1234]\nPUT 1:\n+plain" })).toEqual([]);
   expect(await check("edit", { input: "[src/a.md#1234]\nCUT 2=3\nPUT 1:\n+plain" })).toEqual([]);
 });
@@ -86,7 +86,7 @@ test("files outside the workspace and internal URLs are not repository content",
 });
 
 test("a session that knows no refs refuses nothing", async () => {
-  expect(await offendingRefs({ tool: "write", input: { path: "src/a.ts", content: "demo#ab3d" }, known: async () => new Set(), locate, read })).toEqual([]);
+  expect(await offendingRefs({ tool: "write", input: { path: "src/a.ts", content: "demo#ab3d" }, known: async () => new Set(), locate, read, message: read })).toEqual([]);
 });
 
 test("a ref the file or the replaced text already holds is not added", async () => {
@@ -148,7 +148,7 @@ test("git message options and stdin are checked for commits, merges, tags and no
 
 test("message-free git commands do not ask for known refs", async () => {
   let calls = 0;
-  const inspect = (command: string) => offendingRefs({ tool: "bash", input: { command }, locate, read, known: async () => { calls++; return refs; } });
+  const inspect = (command: string) => offendingRefs({ tool: "bash", input: { command }, locate, read, message: read, known: async () => { calls++; return refs; } });
   expect(await inspect(`git commit`)).toEqual([]);
   expect(calls).toBe(0);
   expect(await inspect(`git merge -m demo#ab3d`)).toEqual(["demo#ab3d"]);
@@ -205,12 +205,63 @@ test("a commit message attached to its flag, or given as a here-string, is check
 
 test("a commit message file named by -F or --file is read", async () => {
   files["msg.txt"] = "fix\n\nCloses demo#ab3d\n"; files["clean.txt"] = "fix the thing\n"; files["sub/msg.txt"] = "demo#k9m2";
-  for (const command of [`git commit -F msg.txt`, `git commit --file msg.txt`, `git commit --file=msg.txt`, `git commit -Fmsg.txt`, `git commit -a -F /work/msg.txt`, `git commit -F ./msg.txt`])
+  for (const command of [`git commit -F msg.txt`, `git commit --file msg.txt`, `git commit --file=msg.txt`, `git commit --fil msg.txt`, `git commit --fil=msg.txt`, `git commit -Fmsg.txt`, `git commit -a -F /work/msg.txt`, `git commit -F ./msg.txt`, `git commit -F clean.txt -F msg.txt`])
     expect(await check("bash", { command, cwd: "/work" }), command).toEqual(["demo#ab3d"]);
-  for (const command of [`git commit -F clean.txt`, `git commit --file=clean.txt`, `git commit -F missing.txt`, `git commit -F msg.txt -- x`.replace("msg", "clean")])
+  for (const command of [`git commit -F clean.txt`, `git commit --file=clean.txt`, `git commit -F missing.txt`, `git commit -F msg.txt -F clean.txt`, `git commit --fi msg.txt`, `git commit -- -F msg.txt`])
     expect(await check("bash", { command, cwd: "/work" }), command).toEqual([]);
   expect(await check("bash", { command: `git -C sub commit -F msg.txt`, cwd: "/work" })).toEqual(["demo#k9m2"]);
   expect(await check("bash", { command: `cd sub && git commit -F msg.txt`, cwd: "/work" })).toEqual(["demo#k9m2"]);
+});
+
+test("merge, tag and notes read their -F file too, and notes reads every one", async () => {
+  files["msg.txt"] = "Closes demo#ab3d"; files["clean.txt"] = "fine"; files["other.txt"] = "demo#k9m2";
+  for (const command of [`git merge -F msg.txt topic`, `git merge --file=msg.txt topic`, `git tag -F msg.txt v1`, `git notes add -F msg.txt`, `git notes --ref reviews append -F msg.txt`])
+    expect(await check("bash", { command, cwd: "/work" }), command).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `git tag -F msg.txt -F clean.txt v1`, cwd: "/work" })).toEqual([]);
+  expect(await check("bash", { command: `git notes add -F msg.txt -F clean.txt`, cwd: "/work" })).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `git notes add -F clean.txt -F other.txt`, cwd: "/work" })).toEqual(["demo#k9m2"]);
+});
+
+test("a message file the same call writes is judged by what the call writes, not what the file held", async () => {
+  files["stale.txt"] = "old demo#ab3d"; files["clean.txt"] = "fine";
+  const run = (command: string) => check("bash", { command, cwd: "/work" });
+  // The refusal the model could not retry past: a clean rewrite of a file that still holds a ref passes.
+  expect(await run(`cat > stale.txt <<'EOF'\nfix it\nEOF\ngit commit -F stale.txt`)).toEqual([]);
+  expect(await run(`printf 'fix it' > stale.txt && git commit -F stale.txt`)).toEqual([]);
+  expect(await run(`echo fine | tee stale.txt; git commit -F stale.txt`)).toEqual([]);
+  // A ref written to a clean file, or into a file that does not exist yet, is refused.
+  expect(await run(`printf 'fix demo#k9m2' > clean.txt && git commit -F clean.txt`)).toEqual(["demo#k9m2"]);
+  expect(await run(`printf 'fix demo#k9m2' > /tmp/fresh-msg && git commit -F /tmp/fresh-msg`)).toEqual(["demo#k9m2"]);
+  expect(await run(`cat > /work/clean.txt <<'EOF'\nCloses demo#k9m2\nEOF\ngit commit -F ./clean.txt`)).toEqual(["demo#k9m2"]);
+  expect(await run(`echo 'demo#k9m2' | tee clean.txt; git commit -F clean.txt`)).toEqual(["demo#k9m2"]);
+  expect(await run(`cat <<'EOF' | tee clean.txt\nCloses demo#k9m2\nEOF\ngit commit -F clean.txt`)).toEqual(["demo#k9m2"]);
+  // Appending keeps what the file held; a later truncating write drops it.
+  expect(await run(`printf 'more' >> stale.txt && git commit -F stale.txt`)).toEqual(["demo#ab3d"]);
+  expect(await run(`echo more | tee -a stale.txt; git commit -F stale.txt`)).toEqual(["demo#ab3d"]);
+  expect(await run(`echo x >> stale.txt; echo fine > stale.txt; git commit -F stale.txt`)).toEqual([]);
+  // A write in another folder, or after the commit, is another file or too late.
+  expect(await run(`cd sub && printf 'fine' > stale.txt; cd .. && git commit -F stale.txt`)).toEqual(["demo#ab3d"]);
+  expect(await run(`git commit -F stale.txt; printf 'fine' > stale.txt`)).toEqual(["demo#ab3d"]);
+});
+
+test("stdin spellings and a redirected stdin file are read; devices and pipes are not", async () => {
+  files["msg.txt"] = "Closes demo#ab3d"; files["clean.txt"] = "fine";
+  for (const command of [`git commit -F /dev/fd/0 <<EOF\nCloses demo#ab3d\nEOF`, `git commit -F /proc/self/fd/0 <<< "demo#ab3d"`, `git commit -F - < msg.txt`, `git commit -F /dev/stdin < ./msg.txt`])
+    expect(await check("bash", { command, cwd: "/work" }), command).toEqual(["demo#ab3d"]);
+  expect(await check("bash", { command: `git commit -F - < clean.txt`, cwd: "/work" })).toEqual([]);
+  // The host decides what is readable: nothing under /dev or a pipe comes back as text.
+  const opened: string[] = [];
+  const guarded = (file: string) => { opened.push(file); return Promise.resolve(""); };
+  for (const file of ["/dev/tty", "/tmp/fifo"]) expect(await offendingRefs({ tool: "bash", input: { command: `git commit -F ${file}` }, known: async () => refs, locate, read, message: guarded })).toEqual([]);
+  expect(opened).toEqual(["/dev/tty", "/tmp/fifo"]);
+});
+
+test("a quoted ~ is a folder named ~, an unquoted one is home, and a drive path is absolute", async () => {
+  const seen: string[] = [];
+  const message = async (file: string) => { seen.push(file); return ""; };
+  const run = (command: string) => offendingRefs({ tool: "bash", input: { command, cwd: "/work" }, known: async () => refs, locate, read, message });
+  await run(`git commit -F "~/m"`); await run(`git commit -F ~/m`); await run(`git commit -F 'C:\\tmp\\m'`);
+  expect(seen).toEqual(["/work/./~/m", "~/m", "C:\\tmp\\m"]);
 });
 
 test("each patch format is read with its own grammar", async () => {
@@ -346,8 +397,8 @@ test("a spaced Edit File header, indented sloppy actions after Update File, and 
 test("a workspace project guards qualified refs before any issue is known", async () => {
   const known = async () => new Set<string>();
   const projects = async () => ['demo'];
-  expect(await offendingRefs({ tool: 'write', input: { path: 'a.ts', content: 'demo#q7x2' }, known, projects, locate, read } as any)).toEqual(['demo#q7x2']);
-  expect(await offendingRefs({ tool: 'write', input: { path: 'a.ts', content: 'q7x2' }, known, projects, locate, read } as any)).toEqual([]);
+  expect(await offendingRefs({ tool: 'write', input: { path: 'a.ts', content: 'demo#q7x2' }, known, projects, locate, read, message: read } as any)).toEqual(['demo#q7x2']);
+  expect(await offendingRefs({ tool: 'write', input: { path: 'a.ts', content: 'q7x2' }, known, projects, locate, read, message: read } as any)).toEqual([]);
 });
 
 test("a heredoc reaches the commit through a substitution in the piped command", async () => {

@@ -59,6 +59,7 @@ export function platformOf($: EngineInterface, env: Map<string, string>, state: 
 			const read = await $.fs.read(file);
 			return typeof read === "string" ? read : new TextDecoder().decode(read);
 		},
+		statFile: async file => { const info = await $.fs.stat(file, { resolve: true }); return { regular: info.kind === "file", size: info.size }; },
 		home: env.get("HOME"),
 		// `$.fs.write` replaces a file, so an append reads the old text first; one at a time.
 		appendFile(file, text) {

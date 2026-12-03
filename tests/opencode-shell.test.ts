@@ -253,6 +253,29 @@ test("a write, patch or commit that names a ref of the plan is refused until the
 	}
 });
 
+test("a git commit -F file is read from disk: outside the workspace, relative to the session folder, never a device", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todowrite", todos(["Guarded plan item", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	const outside = mkdtempSync(join(tmpdir(), "ref-guard-msg-"));
+	const inside = join(cwd, "ref-guard-msg.txt");
+	try {
+		writeFileSync(join(outside, "ref.txt"), `fix\n\nCloses ${ref}\n`);
+		writeFileSync(join(outside, "clean.txt"), "fix the thing\n");
+		writeFileSync(inside, `Closes ${ref}\n`);
+		const run = (command: string) => shell(host, id, command);
+		for (const command of [`git commit -F ${join(outside, "ref.txt")}`, `git commit --file=${join(outside, "ref.txt")}`, "git commit -F ref-guard-msg.txt"]) {
+			const result = await run(command);
+			expect(result.status, command).toBe("error");
+			expect(result.text).toContain(ref);
+		}
+		for (const command of [`git commit -F ${join(outside, "clean.txt")}`, `git commit -F ${join(outside, "missing.txt")}`, "git commit -F /dev/zero"]) expect((await run(command)).status, command).toBe("completed");
+		// A file the same call rewrites is judged by its new text.
+		expect((await run(`printf 'fix' > ref-guard-msg.txt && git commit -F ref-guard-msg.txt`)).status).toBe("completed");
+		expect((await run(`printf 'Closes ${ref}' > ${join(outside, "clean.txt")} && git commit -F ${join(outside, "clean.txt")}`)).status).toBe("error");
+	} finally { rmSync(outside, { recursive: true, force: true }); rmSync(inside, { force: true }); }
+});
+
 test("OpenCode learns lone issue output", async () => {
   const { host, id } = await startLead();
   const call = (command: string, result: unknown = "ok") => host.callTool(id, "shell", { command }, { execute: () => result });

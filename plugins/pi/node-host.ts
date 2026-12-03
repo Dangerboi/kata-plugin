@@ -3,7 +3,7 @@ import { execFile, spawn, type SpawnOptions } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { InboxStream } from "./inbox";
 import { appendFileSync, realpathSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { ownedBy, teammateOf } from "./model";
@@ -22,6 +22,7 @@ export const nodePlatform: Platform = {
 	realpath: async file => realpathSync(file),
 	appendFile: appendFileSync,
 	readFile: file => readFile(file, "utf8"),
+	statFile: async file => { const info = await stat(file); return { regular: info.isFile(), size: info.size }; },
 	home: homedir(),
 };
 

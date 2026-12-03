@@ -4,10 +4,13 @@ export const quoteIfNeeded = (value: string, plain: RegExp) => plain.test(value)
 
 export const isShellTool = (tool: string) => /^(bash|shell)$/i.test(tool);
 
-export type ShellWord = { value: string; start: number; end: number };
+// `literal`: the word starts with a quote, so the shell expands no `~` in it.
+export type ShellWord = { value: string; start: number; end: number; literal?: boolean };
+// A file redirection of a segment: its operator (`>`, `>>`, `>|`, `<`, ...) and the target word.
+export type Redirect = { op: string; target: string };
 export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 export const assignedName = (word: string) => word.slice(0, word.indexOf("=")).replace(/\+$/, "");
-type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean; fresh?: boolean; holdsRedirection?: boolean };
+type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean; fresh?: boolean; holdsRedirection?: boolean; redirects?: Redirect[] };
 // The fd a redirection starts with: digits, or a `{name}` the shell fills in.
 const FD_TEXT = String.raw`\d+|\{[A-Za-z_]\w*\}`;
 const FD = new RegExp(`^(?:${FD_TEXT})$`);
@@ -191,7 +194,8 @@ export function commandSegments(command: string): Segment[] {
 	// What a word cut by a substitution goes on with: inside its double quote, and the `${` depth it was left in.
 	const resume = new Map<ShellWord, { inQuote: boolean; brace: number }>();
 	// A segment's words leave out redirections; the word after a bare redirection operator is its target and is left out too.
-	let awaitingTarget: Segment | undefined, processAt = -1;
+	let awaitingTarget: Segment | undefined, processAt = -1, pendingOp = "";
+	const addRedirect = (op: string, target: string) => (cur.redirects ??= []).push({ op, target });
 	const pendingHereStrings = new Set<ShellWord>();
 	const readWord = () => {
 		const arith = arithmetic.at(-1);
@@ -253,10 +257,15 @@ export function commandSegments(command: string): Segment[] {
 			else {
 				cur.holdsRedirection = true;
 				if (substituting) awaitingTarget = undefined;
-				else if (command[i] !== "`" && REDIRECT.test(value)) awaitingTarget = cur;
+				else if (command[i] !== "`" && REDIRECT.test(value)) { awaitingTarget = cur; pendingOp = value.replace(new RegExp(`^(?:${FD_TEXT})`), ""); }
+				else if (command[i] !== "`") { const attached = new RegExp(`^(?:${FD_TEXT})?([<>][<>|&]*)([^]+)$`).exec(value); if (attached) addRedirect(attached[1], attached[2]); }
 			}
-		} else if (awaitingTarget === cur) { awaitingTarget = undefined; lastWord = { value, start, end: i }; }
-		else { caseWord(value); lastWord = { value, start, end: i }; addWord(cur, lastWord); }
+		} else if (awaitingTarget === cur) { awaitingTarget = undefined; lastWord = { value, start, end: i }; addRedirect(pendingOp, value); }
+		else {
+			caseWord(value); lastWord = { value, start, end: i };
+			if (quoted && /^\$?["']/.test(command.slice(start, start + 2))) lastWord.literal = true;
+			addWord(cur, lastWord);
+		}
 		if (stopped || brace) resume.set(lastWord!, { inQuote: stopped, brace });
 	};
 	while (i < command.length) {

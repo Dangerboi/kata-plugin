@@ -6,16 +6,18 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Changed
 
-#### Ref guard
+#### Repository content
 
-- The refusal for a call that puts a Kata ref into the repository now reads `Refused: this <tool> call puts <ref> into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.` and no longer mentions `KATA_REF_GUARD`; the setting is unchanged and still shown by `/kata status`. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
-- The reference says that text a shell command writes to a file (redirection, a heredoc into a file, `tee`) is not checked. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
+- The refusal for a call that puts a Kata ref into the repository reads `Refused: this <tool> call puts <ref> into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.` and no longer mentions `KATA_REF_GUARD`; the setting is unchanged and still shown by `/kata status`. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
 
 ### Fixed
 
-#### Ref guard
+#### Repository content
 
-- A `bash` call running `git commit -F <file>`, `--file <file>`, `--file=<file>` or `-F<file>` is refused when the message file names a Kata ref the session works; a relative file is read from the folder the command runs in, and a file that cannot be read is let through. Only `-F -` and `-F /dev/stdin` were read before. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
+- A `bash` call running `git commit`, `git merge`, `git tag` or `git notes add` with `-F <file>`, `--file <file>`, `--file=<file>` or `-F<file>` (or `-F -` with stdin redirected from a file) is refused when that message file names a Kata ref the session works. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
+  - A relative file is read from the folder the Git command runs in; only a regular file up to 1 MiB is read, so a device, a pipe and a missing or unreadable file are let through.
+  - A file the same call writes first with `>`, `>>` or `tee` is judged by the text written there, not by what it held before.
+  - Text a shell command writes to a file is checked only when the same call then names that file with a Git message option.
 
 ## [3.0.0] - 2026-12-03
 
