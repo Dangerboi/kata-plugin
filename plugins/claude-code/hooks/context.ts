@@ -36,7 +36,6 @@ export const TODO_TOOL_NAME = "todo";
 export const todoAnswer = (out: Parameters<typeof todoText>[0] & { isError?: boolean }) => ({ text: todoText(out), isError: out.isError === true });
 export const todoFailed = (error: unknown) => `Kata todo could not run: ${messageOf(error)}`;
 
-// A subagent's turn end whose exit waits for the engine to finalize the task (see `decideLater`).
 export type Deferred = { cancel(): void; fire(): Promise<void> };
 
 export type Entered = { rt: Runtime; ctx: RunContext };

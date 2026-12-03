@@ -74,7 +74,7 @@ async function assignmentNote($: EngineInterface, rt: Runtime, session: Session,
 // the agent for background work of its own, so it is no exit (see `delegateTurn`).
 type Turn = { outcome: DelegateOutcome; report: string; waiting?: boolean };
 
-const reported = (rt: Runtime, id: string, report: string, append = false) => rt.core.delegates.apply({ type: "reported", id, text: report, ...(append ? { append } : {}) }, NO_JOB);
+const reported = (rt: Runtime, id: string, report: string) => rt.core.delegates.apply({ type: "reported", id, text: report, turn: true }, NO_JOB);
 const exited = (rt: Runtime, id: string, { outcome, waiting }: Pick<Turn, "outcome" | "waiting">) =>
 	rt.core.delegates.apply({ type: "exited", id, outcome, ...(waiting ? { waiting } : {}) }, NO_JOB);
 
@@ -230,7 +230,7 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 
 // A turn end that may be a wait is decided after the engine finalized the task: `turn.complete` is raised while the agent still reads
 // `running`, and `waiting` (held on background work of its own) shows only a moment later. Each pending decision, by agent id, can be fired
-// early (the session ends) or dropped (the agent's next turn or tool call shows it never ended).
+// early (the session ends, or a /clear or /resume leaves the session the turn belongs to) or dropped (the agent's next turn, tool call or resume spawn shows it never ended).
 function decideLater($: EngineInterface, rt: Runtime, agentId: string, id: string): void {
 	rt.deciding.get(agentId)?.cancel();
 	let timer: { cancel(): void } | undefined, cancelled = false, run: Promise<void> | undefined;
@@ -264,11 +264,8 @@ function decideLater($: EngineInterface, rt: Runtime, agentId: string, id: strin
 }
 
 // Every turn end still waiting for its decision is decided now: the session is ending, or a test settles it.
-// True when there was any.
-export async function decideNow(): Promise<boolean> {
-	const waiting = [...(runtime()?.deciding.values() ?? [])];
-	await Promise.allSettled(waiting.map(entry => entry.fire()));
-	return waiting.length > 0;
+export async function decideNow(): Promise<void> {
+	await Promise.allSettled([...(runtime()?.deciding.values() ?? [])].map(entry => entry.fire()));
 }
 
 export async function delegateTurn($: EngineInterface, e: TurnEnd) {
@@ -285,7 +282,7 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		// finalized the turn, so the exit waits for that.
 		if (outcome !== "completed" || record.isTeammate) await waitFor($, rt, finish(rt, record.id, { outcome, report }), EVENT_MS);
 		else {
-			if (report) await waitFor($, rt, reported(rt, record.id, report, true), EVENT_MS);
+			if (report) await waitFor($, rt, reported(rt, record.id, report), EVENT_MS);
 			decideLater($, rt, e.agentId, record.id);
 		}
 	} catch (error) {

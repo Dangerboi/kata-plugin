@@ -1375,17 +1375,22 @@ test("a session end inside the window decides the pending turn end first", async
 	expect((await commentsOf(ref)).join("\n")).toContain("Waiting on a build.");
 });
 
-test("a /clear inside the window decides the pending turn end for the session it leaves", async () => {
-	const h = await started();
-	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-clear-window");
-	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
-	await h.agentCall("agent-clear-window", "Read");
-	await h.agentTurn("agent-clear-window", "Finished without closing.", { hold: true });
-	h.agents[0]!.status = "completed";
-	await h.end("clear");
-	await eventually(async () => (await show(ref)).issue.metadata.teammate !== teammate, true);
-	expect(await labelsOf(ref)).toContain("needs-review");
-});
+for (const reason of ["clear", "resume"]) {
+	test(`a /${reason} inside the window decides the pending turn end for the session it leaves, before the session switches`, async () => {
+		const h = await started();
+		const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, `agent-${reason}-window`);
+		const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+		await h.agentCall(`agent-${reason}-window`, "Read");
+		await h.agentTurn(`agent-${reason}-window`, "Finished without closing.", { hold: true });
+		h.agents[0]!.status = "completed";
+		await h.end(reason);
+		// The session switches long before the 1 s timer would have fired: only the early decision can find the record.
+		h.state.session = crypto.randomUUID();
+		await h.prompt("after the switch");
+		await eventually(async () => (await show(ref)).issue.metadata.teammate !== teammate, true);
+		expect(await labelsOf(ref)).toContain("needs-review");
+	});
+}
 
 test("the report of a turn end that was cancelled stays ahead of the next turn's report", async () => {
 	const h = await started();
@@ -1409,4 +1414,65 @@ test("a delegate's done on the full id of its own issue is refused, and the titl
 	const refused = await h.todo({ op: "done", task: full, message: MESSAGE, evidence: EVIDENCE }, "agent-full-id");
 	expect(refused.isError).toBe(true);
 	expect(refused.result).toContain(`is your assigned issue ${ref}`);
+	const shows = () => h.calls.filter(call => call.argv.includes("show") && call.argv.includes(ref)).length;
+	const byTitle = () => h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE }, "agent-full-id");
+	expect((await byTitle()).isError).toBe(true);
+	// The three refusals read the issue as often as three calls that name no task do: the title is read once, not per call.
+	let before = shows();
+	for (const op of ["done", "drop", "block"]) expect((await h.todo({ op, task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE, reason: "x" }, "agent-full-id")).isError).toBe(true);
+	const refusals = shows() - before;
+	before = shows();
+	for (let n = 0; n < 3; n++) await h.todo({ op: "view" }, "agent-full-id");
+	expect(refusals).toBe(shows() - before);
 });
+
+const longReport = "x".repeat(4000);
+
+test("a cancelled turn's report of any length stays ahead of the next turn's whole report", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-long-interim");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-long-interim", "Read");
+	await h.agentTurn("agent-long-interim", longReport, { hold: true });
+	await h.turnStart("agent-long-interim");
+	h.agents[0]!.status = "completed";
+	await h.agentTurn("agent-long-interim", "Final words.");
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports).toContain("Final words.");
+	expect(reports).toContain("xxxxxxxx");
+});
+
+test("an aborted turn after a cancelled one keeps the cancelled turn's report", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-abort-interim");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-abort-interim", "Read");
+	await h.agentTurn("agent-abort-interim", "Interim words.", { hold: true });
+	await h.turnStart("agent-abort-interim");
+	await h.agentTurn("agent-abort-interim", "", { isAborted: true });
+	expect((await reportsOn(ref)).join("\n")).toContain("Interim words.");
+});
+
+test("a turn that starts and ends before the settle of the turn before runs is reported in order", async () => {
+	let gateRef = "";
+	const gate = holdNext(argv => argv.includes("show") && argv.includes(gateRef));
+	const h = host({ before: gate.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-order");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-order", "Read");
+	h.agents[0]!.status = "completed";
+	gateRef = ref;
+	gate.arm();
+	const first = h.agentTurn("agent-order", "Turn one words.");
+	await gate.entered;
+	await h.agentTurn("agent-order", "Turn two words.", { hold: true });
+	gate.release();
+	await first;
+	await h.settled();
+	await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true);
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports.indexOf("Turn one words.")).toBeGreaterThanOrEqual(0);
+	expect(reports.indexOf("Turn two words.")).toBeGreaterThan(reports.indexOf("Turn one words."));
+}, 30_000);

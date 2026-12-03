@@ -1748,24 +1748,25 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// A delegate's `todo` plans under its own issue, so that issue is no task of it. A `done`, `drop` or `block` that names it, by its ref or
 	// its title, is refused with the commands that finish it (before any looser match, which could pick a sub-task whose title only contains
 	// it). A sub-task that bears that exact name is what the call means.
-	async function refuseOwnIssue(job: Job, target: string | undefined): Promise<void> {
+	// Answers the ref a full id was pinned to, which `resolve` then takes in its place, so the id is pinned once.
+	async function refuseOwnIssue(job: Job, target: string | undefined): Promise<string | undefined> {
 		if (!target) return;
 		const ref = state.assignedRef, binding = state.assignedBinding, teammate = state.sessionTeammate;
 		if (!ref || !binding || !teammate) return;
 		if (state.plan.tasks.some(t => t.content === target || hasRef(t.ref, target) || listedName(t) === target)) return;
-		let named = hasRef(ref, target);
+		let named = hasRef(ref, target), pinnedTo: string | undefined;
 		// A full 26-character id names the issue too: it is pinned to the ref it stands for.
 		if (!named && !state.plan.local && FULL_ID_REF.test(target)) {
-			const pinned = await kata.pin(job, target, binding.workspace).catch(() => undefined);
-			named = !!pinned && sameRef(pinned, ref);
+			pinnedTo = await kata.pin(job, target, state.plan.workspace).catch(() => undefined);
+			named = !!pinnedTo && sameRef(pinnedTo, ref);
 		}
 		if (!named) {
 			try {
 				if (state.assignedTitle?.ref !== ref) state.assignedTitle = { ref, title: (await kata.show(job, ref, binding.workspace)).issue.title };
 				named = state.assignedTitle.title.trim().toLowerCase() === target.trim().toLowerCase();
-			} catch { return; }
+			} catch { return pinnedTo; }
 		}
-		if (!named) return;
+		if (!named) return pinnedTo;
 		const command = delegateCommand(options.executable, teammate, binding);
 		throw new Error(`"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. Finish it with Kata: ${command} close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'. If you cannot finish it, ${command} meta set ${quote(ref)} work.attention needs-human (or stuck), and say why in a comment.`);
 	}
@@ -2176,8 +2177,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			}
 			case "done":
 			case "drop": {
-				await refuseOwnIssue(job, params.task);
-				const tasks = (await resolve(job, params.task, params.phase, "active")).filter(t => OPEN.has(t.status));
+				const named = await refuseOwnIssue(job, params.task);
+				const tasks = (await resolve(job, named ?? params.task, params.phase, "active")).filter(t => OPEN.has(t.status));
 				refuseBeforeChanging(tasks, op === "done" ? "completed" : "abandoned", change);
 				for (const task of tasks) await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd);
 				break;
@@ -2192,8 +2193,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			case "block": {
 				// Refused before anything changes: a `pr:` that is not one https URL.
 				change.pr = parkedPr(change.evidence);
-				await refuseOwnIssue(job, params.task);
-				for (const task of await resolve(job, params.task, undefined, "active")) await transition(job, task, "blocked", change, cwd);
+				const named = await refuseOwnIssue(job, params.task);
+				for (const task of await resolve(job, named ?? params.task, undefined, "active")) await transition(job, task, "blocked", change, cwd);
 				break;
 			}
 			case "unblock":

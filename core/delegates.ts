@@ -171,6 +171,8 @@ export interface DelegateRecord {
 	// An idle settle ran for it (a teammate's turn end, a subagent held on background work): from then on it reports like a teammate, whatever its
 	// latest exit says (see `kept`).
 	idled?: boolean;
+	// Its `report` is a turn's (see the `reported` event): a later turn's report does not overwrite it unposted.
+	keep?: boolean;
 	// An exit that arrived while the idle settle of an earlier one was still posting (kept only for a delegate that idles): it takes the exit's place once that settle is done.
 	queuedExit?: { outcome: DelegateOutcome; waiting?: boolean };
 	// The folder it runs in when that is not the lead's (a spawn's own directory, a worktree): the one its kata commands are read in.
@@ -250,8 +252,9 @@ export type DelegateEvent =
 	// Its next prompt or todo call: retries a failed assignment.
 	| { type: "nextUse"; id: string }
 	// What it reported last, superseding an earlier report.
-	// `append`: a turn that may not be the last (a subagent's, decided a moment later): an earlier report that was not posted stays ahead of this one.
-	| { type: "reported"; id: string; text: string; append?: boolean }
+	// `turn`: the report of one turn of a delegate that may go on (a subagent's turn end is decided a moment later): an earlier turn's report that was
+	// not posted yet is kept in `held`, ahead of this one, instead of being overwritten.
+	| { type: "reported"; id: string; text: string; turn?: boolean }
 	| { type: "exited"; id: string; outcome: DelegateOutcome; waiting?: boolean };
 type DelegateStart = Omit<Extract<DelegateEvent, { type: "started" }>, "type" | "leadTeammate" | "teammate">;
 
@@ -862,12 +865,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// True when an exit that arrived during the idle settle is now the record's exit and settles next.
 	async function settleOne(job: Job, r: DelegateRecord): Promise<boolean | void> {
 		const ref = refOf(r);
-		// The report of an earlier turn whose post failed goes ahead of this exit's, whoever set the exit; the newer one is kept whole.
-		if (r.held) {
+		// The report of an earlier turn whose post failed (or that a later turn followed before it was posted) goes ahead of this exit's, whoever
+		// set the exit; the newer one is kept whole. Folded again after the issue is read: a turn can end while that read waits.
+		const foldHeld = () => {
+			if (!r.held) return;
 			const newer = r.report ?? "", marker = `\n\n(cut at ${REPORT_LIMIT} characters)`, room = Math.max(0, REPORT_LIMIT - newer.length - 2 - marker.length);
 			r.report = newer ? `${r.held.length > room ? `${r.held.slice(0, room)}${marker}` : r.held}\n\n${newer}` : r.held;
 			r.held = undefined;
-		}
+		};
+		foldHeld();
 		// What exit this settle is for: a wake that lands while it waits on Kata clears the record's, which is the next run's.
 		const exited = r.exited ?? "ended";
 		if (r.state === "untracked" || !ref) return settleUntracked(job, r, exited);
@@ -882,6 +888,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (isKataCode(error, "issue_not_found")) return settled();
 			throw error;
 		}
+		foldHeld();
 		const issue = shown.issue;
 		// Closed: the delegate holding the issue returns it to the lead; only an assigned delegate reports on it (a failed or
 		// cut-off assignment never did).
@@ -1065,7 +1072,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				const report = cut(event.text.trim());
 				// Not saved here: omp reports every assistant turn, and each save writes the lead's whole snapshot. The exit
 				// saves the final report; a lead that crashes before it resumes with the one its last snapshot holds.
-				if (r && report) r.report = event.append && r.report && !r.exited && r.report !== report ? cut(`${r.report}\n\n${report}`) : report;
+				if (r && report) {
+					if (event.turn && r.keep && r.report && r.report !== report) r.held = [r.held, r.report].filter(Boolean).join("\n\n");
+					r.report = report;
+					r.keep = event.turn || undefined;
+				}
 				return r;
 			}
 			case "nextUse":
