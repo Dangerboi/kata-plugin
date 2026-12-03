@@ -731,6 +731,8 @@ test("a delegate's done on the last item of the ticket it was assigned is refuse
   expect(refused.isError).toBe(true);
   expect(resultText(refused)).toContain("Close the ticket first");
   expect(await todoStatusOf(a)).not.toBe("completed");
+  expect(nativeTodoRules(false)).not.toContain("Plan parent:");
+  expect(nativeTodoRules(true)).toContain("Plan parent: before the first init, run `kata claim <ref>` (alone or with only `&&` commands after it)");
   expect(nativeTodoRules(false)).toContain("needs the ticket closed first");
   expect(nativeTodoRules(false)).not.toContain("stays open");
   expect(nativeTodoRules(true)).toContain("the ticket stays open");

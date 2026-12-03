@@ -6,10 +6,13 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ### Changed
 
-#### Plans
+#### Contract
 
 - The text a delegate reads about its issue says the issue is already claimed for it and not to run `kata claim`, so a delegate that follows Kata's own "claim before you work" step no longer runs a refused `kata claim --if-unowned` and gives up. Thanks to @salmonumbrella ([#194](https://github.com/Dangerboi/kata-plugin/issues/194)).
 - The same text no longer lists `ok` among the `work.attention` values to set, so a delegate stops writing `ok` after it closes. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
+
+#### Plans
+
 - The notice for a `kata claim` that did not become the plan parent is shorter: it says which issue stays the parent and how to work the claimed one (`add an item`), and drops the examples of command shapes. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
 
 #### Delegates
@@ -33,10 +36,6 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
   - A server that has not answered yet, and any server that answers in Kata's shape, keeps the teammate. A failed call changes nothing, unless its error says `teammate` is an unexpected property; another Kata tool such as `kata_show` changes nothing.
 - A subagent's rollback no longer waits on the hub before it releases the issue: the subagent's keys clear first, and giving the lead's claim its deadline back has its own bounded wait (5 s, longer when `KATA_HTTP_TIMEOUT` is), so a slow spoke does not hold the lead's queue or leave the issue marked as delegated. A re-time that fails is tried again at the next settle. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
 
-#### Inbox and attention
-
-- A subagent's rollback no longer waits on the hub before it releases the issue: the delegate's keys clear first, and giving the lead's claim its deadline back has its own 5 s wait, so a slow spoke does not hold the lead's queue. A re-time that fails leaves the claim untimed. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
-
 #### Repository content
 
 - A `shell` call running `git commit`, `git merge`, `git tag` or `git notes add` with `-F <file>`, `--file <file>`, `--file=<file>` or `-F<file>` (or `-F -` with stdin redirected from a file, for `git commit`, `git tag` and `git notes add`) is refused when that message file names a Kata ref the session works. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
@@ -48,7 +47,6 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - `/kata status` shows ` (project <name>)` on the workspace row whenever the folder resolves to a project, a bound folder with no plan yet included. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 - `/kata status` drops the actor's note once a Kata call has returned the actor. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
-- `/kata status` drops the actor's fallback note once Kata has reported the actor, and the note reads `(not confirmed by Kata yet)`. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 
 ## [2.0.0] - 2026-12-03
 

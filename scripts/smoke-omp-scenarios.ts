@@ -106,7 +106,7 @@ const vars = (): Record<string, string> => JSON.parse(process.env[SMOKE_ENV.vars
 const lastRef = (ctx: TurnContext, pattern: RegExp) => ctx.texts.join("\n").match(pattern)?.[0];
 const notified = (i?: Issue) => Object.keys(i?.metadata ?? {}).some(key => key.startsWith(NOTIFY_PREFIX));
 // Old inbox copies remain in the transcript; only the newest inbox update is current.
-const latestInbox = (request?: Request) => (request?.messages ?? []).filter(m => m.role === "developer" && (m.text.includes("<kata_inbox>") || m.text.includes("Kata inbox is now empty") || m.text.includes("Kata inbox: empty now"))).at(-1)?.text ?? "";
+const latestInbox = (request?: Request) => (request?.messages ?? []).filter(m => m.role === "developer" && (m.text.includes("<kata_inbox>") || m.text.includes("Kata inbox is now empty"))).at(-1)?.text ?? "";
 const returnedToLead = (i?: Issue) => !!i?.metadata[OMP.session] && i.metadata[OMP.status] === "completed" && !i.metadata[OMP.subagent];
 
 const TEST = "bun smoke scenario ran";

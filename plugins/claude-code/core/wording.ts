@@ -113,7 +113,7 @@ Init before work with 3+ steps or several requests (one item each), and ${RULES.
 - ${RULES.delegate({ list: "plan", where: "the delegate's task text", title: "title", agent: "delegate" })}
 ${RULES.refusal}`;
 
-// The start of every close command the model is told to run.
+// The shared start of the `kata close --done` commands that `closeCommand` and the ticket-done line show the model.
 const closeStart = (ref: string) => `kata close ${ref} --done --message`;
 export const closeCommand = (ref: string) => `${closeStart(ref)} '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${CLOSE_EVIDENCE_FLAGS}`;
 // The line a drop or rm result adds when it closed a plan task as wontfix: the other reasons Kata has for it.
@@ -122,7 +122,7 @@ export const WONTFIX_OPTION = "Kata: closed as wontfix. To close a task as super
 export const WONTFIX_DEFERRED_OPTION = "Kata: to close it as superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` and send it again (a ref, or a plan item's text).";
 export const wontfixCommand = (ref: string) => `kata close ${ref} --wontfix --message '<${WONTFIX_MIN}+ characters>'`;
 
-// How a `kata claim` runs for the plugin to read it as the plan parent (core/shell.ts `proven`: its success decides the command's exit).
+// The rule the model is told for running `kata claim` so the plugin reads it as the plan parent: a narrower form than core/shell.ts `proven` accepts, which is what the model is asked to do, not what the plugin tolerates.
 const CLAIM_SHAPE = "alone or with only `&&` commands after it";
 
 // The Kata lines a todo result carries after the list: what the plugin did in Kata for the call. One kind per sentence; `ref` is the
@@ -221,7 +221,7 @@ export const nativeTodoRules = (lead: boolean) => [
 	`- ${RULES.openPr("leave the task and its issue open")}`,
 	"- todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.",
 	`- ${RULES.contract("a task", "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`", false)}`,
-	`- Plan parent: ${RULES.parent(`before the first init, run \`kata claim <ref>\` (${CLAIM_SHAPE}) or ask the user to run \`/todo ref <ref>\` for`)}`,
+	...(lead ? [`- Plan parent: ${RULES.parent(`before the first init, run \`kata claim <ref>\` (${CLAIM_SHAPE}) or ask the user to run \`/todo ref <ref>\` for`)}`] : []),
 	`- ${RULES.delegate({ list: "list", where: "the subagent's task text", title: "title", agent: "subagent" })}`,
 	"- There is no blocked status. Record a wait by running `kata comment <ref> --body-stdin <<'EOF'` with what you wait for on the next line and a line holding only `EOF` after it, and leave the task as it is.",
 	RULES.refusal,

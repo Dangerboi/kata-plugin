@@ -12,10 +12,13 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Changed
 
-#### Plans
+#### Contract
 
 - The text a delegate reads about its issue says the issue is already claimed for it and not to run `kata claim`, so a delegate that follows Kata's own "claim before you work" step no longer runs a refused `kata claim --if-unowned` and gives up. Thanks to @salmonumbrella ([#194](https://github.com/Dangerboi/kata-plugin/issues/194)).
 - The same text no longer lists `ok` among the `work.attention` values to set, so a delegate stops writing `ok` after it closes. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
+
+#### Plans
+
 - The notice for a `kata claim` that did not become the plan parent is shorter: it says which issue stays the parent and how to work the claimed one (`add an item`), and drops the examples of command shapes. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
 
 #### Delegates
@@ -51,10 +54,6 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - A request the live inbox streams keeps its qualified ref (`demo#c4fz`) and gets its title from the next inbox read, in place of an empty title. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).
 - A process that talks to two daemons for one federated project (a spoke and its hub, or a workspace whose `[server]` URL changed) no longer starts the live inbox's stream at the other daemon's event id, which left it silent. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
 - `kata daemon locate`, which the live inbox uses to tell daemons apart, waits as long as Kata's own `KATA_HTTP_TIMEOUT` when that is longer than its 1.5 s, up to 10 s. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
-- The live inbox works in a folder with no `.kata.toml`: it follows the stream and reads the inbox with a project Kata can resolve, so requests arrive there as they do in a Kata workspace. Thanks to @salmonumbrella ([#196](https://github.com/Dangerboi/kata-plugin/issues/196)).
-  - Once a plan exists the reads and the stream name its project; before one exists they read every project (`kata inbox --for <address> --all`).
-- A request the live inbox delivers counts as told: the next prompt's `<kata_inbox>` section leaves it out instead of repeating it, and its clear needs no notice of its own. A streamed request keeps its qualified ref in the section, and its title comes from the next inbox read. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).
-  - `/kata inbox` still lists every request waiting.
 
 #### Repository content
 
@@ -67,8 +66,6 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - `/kata status` shows ` (project <name>)` on the workspace row whenever the folder resolves to a project, a bound folder with no plan yet included. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
 - `/kata status` drops the actor's note once a Kata call has returned the actor. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
-- `/kata status` drops the actor's fallback note once Kata has reported the actor, and the note reads `(not confirmed by Kata yet)`. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
-- `/kata status` shows Kata's error code when the inbox read fails (`read failed: project_not_initialized`). Thanks to @salmonumbrella ([#196](https://github.com/Dangerboi/kata-plugin/issues/196)).
 
 ## [3.0.0] - 2026-12-03
 
