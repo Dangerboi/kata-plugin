@@ -24,6 +24,9 @@ export interface Runtime {
 	spawning: Set<Promise<unknown>>;
 	// A subagent's turn end, by agent id, whose exit waits for the engine to finalize the task (see `decideLater`).
 	deciding: Map<string, Deferred>;
+	// Subagents that started a background `Bash` command in their current run and did not stop it: the engine finishes such an agent's turn
+	// with no row left in `$.agent.list()`, and wakes it with a new turn when the command ends, so this is the only sign that the turn end is a wait.
+	backgrounded: Set<string>;
 	busy: boolean;
 	rewrites: Map<string, string>;
 	cards: CardQueue;

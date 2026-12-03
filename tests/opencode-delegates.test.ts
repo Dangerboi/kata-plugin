@@ -356,7 +356,7 @@ test("a follow-up to a delegate whose issue is open resumes tracking on the same
 	expect(teammate).not.toBe("");
 });
 
-test("a follow-up to a delegate whose issue is closed comments its report and never reopens it, also after a restart", async () => {
+test("a follow-up to a delegate whose issue is closed posts nothing on it and never reopens it, also after a restart", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"]));
 	const first = await spawn(host, id, { prompt: "Implement parser module fully." }, async (_child, system) => { await closeAs(system); return "Done and closed."; });
@@ -372,7 +372,7 @@ test("a follow-up to a delegate whose issue is closed comments its report and ne
 	expect(second.result.status, second.result.text).toBe("completed");
 	let issue = (await show(ref)).issue;
 	expect(statusOf(issue)).toBe("closed:done");
-	expect((await commentsOf(ref)).join("\n")).toContain("The extra note: the parser also handles empty input.");
+	expect((await commentsOf(ref)).join("\n")).not.toContain("The extra note: the parser also handles empty input.");
 	expect((await itemsOf(id)).length).toBe(before);
 
 	// The record of a settled delegate survives a restart.
@@ -381,7 +381,7 @@ test("a follow-up to a delegate whose issue is closed comments its report and ne
 	expect(third.result.status, third.result.text).toBe("completed");
 	issue = (await show(ref)).issue;
 	expect(statusOf(issue)).toBe("closed:done");
-	expect((await commentsOf(ref)).join("\n")).toContain("Last remark: nothing else to add.");
+	expect((await commentsOf(ref)).join("\n")).not.toContain("Last remark: nothing else to add.");
 	expect((await itemsOf(id)).length).toBe(before);
 });
 

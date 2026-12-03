@@ -895,8 +895,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// cut-off assignment never did).
 		if (issue.status === "closed") {
 			if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue);
-			// A delegate that went idle posts nothing once its issue is closed, its first turn that closes it included: its own comment stands as its finding.
-			if (kept(r)) { if (r.state === "assigned" && !shown.comments_truncated) noteFinding(job, r, ref, exited, (shown.comments ?? []).filter(c => c.teammate === r.teammate && !!r.teammate).at(-1)); }
+			// A delegate posts nothing more on a closed issue once it went on after an earlier run (a follow-up), or went idle, its first turn that closes it
+			// included: its own comment stands as its finding.
+			if (kept(r) || r.followUp) { if (r.state === "assigned" && !shown.comments_truncated) noteFinding(job, r, ref, exited, (shown.comments ?? []).filter(c => c.teammate === r.teammate && !!r.teammate).at(-1)); }
 			else if (r.state === "assigned") await postReport(job, r, ref, cwd, shown, exited);
 			return settled();
 		}
@@ -1108,7 +1109,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	// A delegate that acts after its issue was handed back or settled, with no spawn between (a teammate woken by a message), goes on
-	// as a resume does. A closed issue is not taken again: the next report of a delegate that never went idle is posted on it, after a follow-up (an idled delegate's is not: nothing is posted on a closed issue), and an untracked one's goes on the parent it went on before.
+	// as a resume does. A closed issue is not taken again and nothing more is posted on it: the delegate's next report goes nowhere (an untracked one's goes on the parent it went on before).
 	function wakeSettled(id: string, within: Job): Promise<void> {
 		const pending = waking.get(id);
 		if (pending) return pending.then(() => wakeSettled(id, within));

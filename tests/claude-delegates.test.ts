@@ -1558,3 +1558,38 @@ test("a turn that starts and ends before the settle of the turn before runs is r
 	expect(reports.indexOf("Turn one words.")).toBeGreaterThanOrEqual(0);
 	expect(reports.indexOf("Turn two words.")).toBeGreaterThan(reports.indexOf("Turn one words."));
 }, 30_000);
+
+test("a subagent that ends its turn with a background Bash command running is waiting although the engine's list has no row for it, and its final turn posts nothing after its close", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-real");
+	const { ref, teammate, close } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-bg-real", "Bash", { command: "sleep 15", run_in_background: true });
+	// What Claude Code 2.1.334 does: the row of an agent whose turn ended is gone, the whole wait.
+	h.agents.length = 0;
+	await h.agentTurn("agent-bg-real", "Started sleep 15 in the background.");
+	let issue = (await show(ref)).issue;
+	expect(issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+	expect((await commentsOf(ref)).join("\n")).not.toContain("without closing");
+	expect(await reportsOn(ref)).toHaveLength(1);
+	await h.turnStart("agent-bg-real");
+	const closed = await sh(`${close} --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])}`);
+	expect(closed.code, closed.stderr).toBe(0);
+	await h.agentTurn("agent-bg-real", "The sleep ended, I closed the issue.");
+	expect(await reportsOn(ref)).toHaveLength(1);
+	expect((await commentsOf(ref)).join("\n")).not.toContain("I closed the issue.");
+	issue = (await show(ref)).issue;
+	expect(issue.status).toBe("closed");
+});
+
+test("a subagent that stopped its background command before its turn ended is not waiting", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-bg-killed");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-bg-killed", "Bash", { command: "sleep 15", run_in_background: true });
+	await h.agentCall("agent-bg-killed", "KillShell", { shell_id: "bg1" });
+	h.agents.length = 0;
+	await h.agentTurn("agent-bg-killed", "Stopped it, nothing closed.");
+	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
+	expect(await labelsOf(ref)).toContain("needs-review");
+});

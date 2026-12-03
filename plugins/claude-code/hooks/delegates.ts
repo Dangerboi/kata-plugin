@@ -228,7 +228,7 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	return result;
 }
 
-// A turn end that may be a wait is decided after the engine finalized the task: `turn.complete` is raised while the agent still reads
+// A turn end of a subagent with a background `Bash` command outstanding is a wait at once (`Runtime.backgrounded`). Any other that may be a wait is decided after the engine finalized the task: `turn.complete` is raised while the agent still reads
 // `running`, and `waiting` (held on background work of its own) shows only a moment later. Each pending decision, by agent id, can be fired
 // early (the session ends, or a /clear or /resume leaves the session the turn belongs to) or dropped (the agent's next turn, tool call or resume spawn shows it never ended).
 function decideLater($: EngineInterface, rt: Runtime, agentId: string, id: string): void {
@@ -281,6 +281,7 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		// next turn takes the issue up again, so the report is posted and the issue is kept. Whether it is held is read after the engine
 		// finalized the turn, so the exit waits for that.
 		if (outcome !== "completed" || record.isTeammate) await waitFor($, rt, finish(rt, record.id, { outcome, report }), EVENT_MS);
+		else if (rt.backgrounded.has(e.agentId)) await waitFor($, rt, finish(rt, record.id, { outcome, report, waiting: true }), EVENT_MS);
 		else {
 			if (report) await waitFor($, rt, reported(rt, record.id, report), EVENT_MS);
 			decideLater($, rt, e.agentId, record.id);
@@ -295,6 +296,8 @@ export async function delegateWoken($: EngineInterface, agentId: string) {
 	try {
 		// The turn that ended was no exit after all: a wait the engine had not shown yet.
 		runtime()?.deciding.get(agentId)?.cancel();
+		// The run it waited for goes on: a new background command starts the wait again.
+		runtime()?.backgrounded.delete(agentId);
 		const found = await find($, agentId);
 		if (found?.record) await waitFor($, found.rt, found.rt.core.delegates.woken(found.record.id, NO_JOB), EVENT_MS);
 	} catch (error) {
@@ -315,6 +318,9 @@ async function shellRoute(rt: Runtime, session: Session, command: string, teamma
 export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	if (e.agentId === undefined || e.tool === TODO_TOOL_NAME) return next(e);
 	runtime()?.deciding.get(e.agentId)?.cancel();
+	const live = runtime();
+	if (live && e.tool === "Bash" && e.run_in_background === true) live.backgrounded.add(e.agentId);
+	else if (live && (e.tool === "KillShell" || e.tool === "TaskStop")) live.backgrounded.delete(e.agentId);
 	let found: Found | undefined;
 	try {
 		found = await find($, e.agentId);

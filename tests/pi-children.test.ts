@@ -551,7 +551,7 @@ test("Pi child creates a new automatic parent when the lead's was deleted before
   leaveChild();
 });
 
-test("a resumed child whose first run closed its plan task reports its next run on that task", async () => {
+test("a resumed child whose first run closed its plan task posts nothing more on that task", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   await parent.init(["Implement resumed fixture", "Write resumed fixture tests"]);
   const marker = process.env.KATA_PI_PARENT!;
@@ -569,7 +569,7 @@ test("a resumed child whose first run closed its plan task reports its next run 
   await resumed.event("before_agent_start", event);
   expect(event.systemPromptOptions.sections.kata_binding).toContain(record.ref);
   await endWithReport(resumed, "Empty input is covered now.");
-  expect(await reportsOn(record.ref)).toEqual([[record.teammate, `Report from subagent ${record.name} (after a follow-up):\n\nEmpty input is covered now.`]]);
+  expect(await reportsOn(record.ref)).toEqual([]);
   expect((await show(record.ref)).issue.status).toBe("closed");
 });
 
