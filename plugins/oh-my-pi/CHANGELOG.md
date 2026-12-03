@@ -4,6 +4,23 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+#### Contract
+
+- The text a delegate reads about its issue says the issue is already claimed for it and not to run `kata claim`, so a delegate that follows Kata's own "claim before you work" step no longer runs a refused `kata claim --if-unowned` and gives up. Thanks to @salmonumbrella ([#194](https://github.com/Dangerboi/kata-plugin/issues/194)).
+- The same text no longer lists `ok` among the `work.attention` values to set, so a delegate stops writing `ok` after it closes. Thanks to @salmonumbrella ([#192](https://github.com/Dangerboi/kata-plugin/issues/192)).
+- The notice for a `kata claim` that did not become the plan parent is shorter: it says which issue stays the parent and how to work the claimed one (`add an item`), and drops the examples of command shapes. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
+
+#### Delegates
+
+- The line that tells the lead a subagent marked a ticket done is shorter: it names the subagent and the ticket, says the ticket stays open, and gives `kata close` with the message and `--test` flags. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
+  - The other evidence flags stay in the `todo` description and in Kata's own refusal.
+
+#### Inbox and attention
+
+- The notice that an inbox which had requests is now empty is shorter: `Kata inbox: empty now; the earlier requests need no action.` Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
+
 ### Fixed
 
 #### Inbox and attention

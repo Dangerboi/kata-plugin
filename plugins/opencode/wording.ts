@@ -120,7 +120,7 @@ export const WONTFIX_DEFERRED_OPTION = "Kata: to close it as superseded or dupli
 export const wontfixCommand = (ref: string) => `kata close ${ref} --wontfix --message '<${WONTFIX_MIN}+ characters>'`;
 
 // How a `kata claim` runs for the plugin to read it as the plan parent (core/shell.ts `proven`: its success decides the command's exit).
-const CLAIM_SHAPE = "alone, or last in a chain with only `&&` commands after it (`make; kata claim <ref>` counts; a `;` after it, a pipe, `||` and a background run do not)";
+const CLAIM_SHAPE = "alone or with only `&&` commands after it";
 
 // The Kata lines a todo result carries after the list: what the plugin did in Kata for the call. One kind per sentence; `ref` is the
 // issue (a ticket's own ref for an item naming one), `content` the task's text.
@@ -144,19 +144,19 @@ export type TodoNotice =
 	| { kind: "finding"; name: string; ref: string; handle: string; outcome: "completed" | "failed" | "aborted" | "ended" }
 	| { kind: "untracked"; name: string; title?: string; ref?: string }
 	// `itemRef`: the qualified ref a list item can name, when the claimed id is known well enough to qualify it.
-	| { kind: "claim"; ref: string; itemRef?: string; parent?: string; auto: boolean; why: ClaimWhy; reason?: string };
+	| { kind: "claim"; ref: string; itemRef?: string; parent?: string; why: ClaimWhy; reason?: string };
 
 function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
-	const head = `Kata: ${n.ref} is not this plan's parent: `;
-	const item = n.itemRef ? ` To work ${n.ref} under this plan, put an item \`${n.itemRef}: <action>\` in the list.` : "";
-	const rest = n.parent ? `The plan's parent is ${n.parent}${n.auto ? ", which the plugin made for this session" : ""}, and it keeps it.${item}` : `The plan has no parent issue yet (its items name tickets); a plain task gets one the plugin makes, and a claim does not change that.${item}`;
+	const head = `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: `;
+	const item = n.itemRef ? ` To work ${n.ref} here, add an item \`${n.itemRef}: <action>\`.` : "";
+	const rest = n.parent ? item : ` The plan has no parent issue yet (its items name tickets); a plain task gets one the plugin makes, and a claim does not change that.${item}`;
 	switch (n.why) {
-		case "fixed": return `${head}KATA_REF fixes the parent as ${n.parent}, and neither a claim nor the user's \`/todo ref\` changes it.${item}`;
-		case "kept": return `${head}a claim sets the parent only of the session's first plan, and this plan already has items. ${rest}`;
-		case "unread": return `${head}the plugin takes a \`kata claim\` as the parent only when it runs ${CLAIM_SHAPE}. ${rest}`;
-		case "folder": return `${head}the plugin did not know the folder the claim ran in (a \`cd\` it cannot follow), so it could not look the issue up. ${rest}`;
-		case "refused": return `${head}the plugin could not adopt it: ${n.reason ?? "Kata refused"}. ${rest}`;
-		case "pending": return `${head}the plugin had not finished looking it up when this result was built, and a claim sets the parent only of the session's first plan. ${rest}`;
+		case "fixed": return `${head}KATA_REF fixes it, and neither a claim nor the user's \`/todo ref\` changes it.${item}`;
+		case "kept": return `${head}a claim sets the parent only of the session's first plan, and this plan already has items.${rest}`;
+		case "unread": return `${head}the plugin reads \`kata claim\` only when it runs ${CLAIM_SHAPE}.${rest}`;
+		case "folder": return `${head}the plugin did not know the folder the claim ran in (a \`cd\` it cannot follow), so it could not look the issue up.${rest}`;
+		case "refused": return `${head}the plugin could not adopt it: ${n.reason ?? "Kata refused"}.${rest}`;
+		case "pending": return `${head}the plugin had not finished looking it up when this result was built, and a claim sets the parent only of the session's first plan.${rest}`;
 	}
 }
 
@@ -192,7 +192,9 @@ export function todoNoticeLine(n: TodoNotice): string {
 	switch (n.kind) {
 		case "closed": return `Kata: closed ${named} as wontfix (reopen with ${reopen}).`;
 		case "ticket-open": return `Kata: ticket ${named} stays open; dropping its item only left a comment on it.`;
-		case "ticket-done": return `Kata: ${n.by ? `subagent ${n.by} marked ticket ${named} done, and it stays open` : `ticket ${named} stays open`}; close it with ${closeCommand(n.ref)} ${RULES.ticketClose}.`;
+		case "ticket-done": return n.by
+			? `Kata: subagent ${n.by} marked ticket ${named} done; it stays open. Once its work is reviewed and merged, close it: kata close ${n.ref} --done --message '<what changed, how verified>' --test '<command>'`
+			: `Kata: ticket ${named} stays open; close it with ${closeCommand(n.ref)} ${RULES.ticketClose}.`;
 		case "ticket-leave": return `Kata: ticket ${named} stays open: your done does not close it. Leave closing it to the lead, and say so in your report.`;
 		case "closing": return n.ticket
 			? `Kata: commenting on ticket ${named} is still running; the ticket stays open.`
