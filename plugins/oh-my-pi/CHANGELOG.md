@@ -8,7 +8,9 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
-- The `todo` result of a call that adds a task still waiting for its Kata pass ends with `Kata: refs not assigned yet; they come with the next prompt.`, and omp's stop-time reminder is preceded by a hidden message with the Kata ref of each open item, so the model closes the issue by ref without searching Kata. Thanks to @salmonumbrella ([#188](https://github.com/Dangerboi/kata-plugin/issues/188)).
+- A `todo` call that adds a task still waiting for Kata ends with `Kata: refs not assigned yet; they come with the next prompt.` Thanks to @salmonumbrella ([#188](https://github.com/Dangerboi/kata-plugin/issues/188)).
+- omp's stop-time reminder is followed by a hidden message with the Kata ref of each open item, so the model closes the issue by ref without searching Kata. Thanks to @salmonumbrella ([#188](https://github.com/Dangerboi/kata-plugin/issues/188)).
+  - A ticket item is marked done once its work is done here; a task a subagent holds, and one Kata already closed, is not listed.
 
 ### Fixed
 
@@ -16,8 +18,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - A ticket item's ref is printed once in the plan, not again after its text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
 - A task that is completed or abandoned no longer reads `delegated` in the plan. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
-- An automatic parent the plugin made for another session, which `/todo ref` adopts after a crash, is the plugin's from then on: it closes with its last task like the session's own parent, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
-- A ticket item the mirror leaves out of Kata (the ticket is not found, is closed, or is held by another) ends the `todo` result of the call that added it with one `Kata:` line naming the reason and the way out, instead of looking tracked. Thanks to @salmonumbrella ([#191](https://github.com/Dangerboi/kata-plugin/issues/191)).
+- The `Kata:` line for a dropped or removed task comes before every other line of the result. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- `/todo takeover` of a task of a crashed session's automatic parent takes the parent too: it closes with its last task like the session's own, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- A ticket item the mirror leaves out of Kata ends the `todo` result of the call that added it with one `Kata:` line, once. Thanks to @salmonumbrella ([#191](https://github.com/Dangerboi/kata-plugin/issues/191)).
+  - The line names every such item, with the reason (the ticket is not found, is closed, or is held by another) and the way out.
 
 ## [5.0.0] - 2026-12-03
 

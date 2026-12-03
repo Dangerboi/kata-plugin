@@ -9,11 +9,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Plans
 
 - A ticket item's ref is printed once in the plan, not again after its text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
-- A `todowrite` `init` that replaces the plan while a delegate holds tasks the new list leaves out is refused whole with `init refused: <n> tasks are delegated (<refs>). Wait for them, or append instead.`, where it used to fail on the first delegated issue with a message that did not say it was a refusal. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
 - A task that is completed or abandoned no longer reads `delegated` in the plan. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
-- The line for a drop or removal (`Kata: closed as wontfix. …`) comes before the line that says the plan has no open task left. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
-- An automatic parent the plugin made for another session, which `init` with `ref` adopts after a crash, is the plugin's from then on: it closes with its last task like the session's own parent, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
-- The plan section on the next prompt is read from Kata first when a task is in progress or delegated, so a child's close shows as done instead of `delegated`; a read that fails or runs out sends no section. Thanks to @salmonumbrella ([#186](https://github.com/Dangerboi/kata-plugin/issues/186)).
+- The line for a drop or removal (`Kata: closed as wontfix. …`) comes before every other line of the result, including the line that says the plan has no open task left. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- A `todowrite` `takeover: true` of an item of a crashed session's automatic parent takes the parent too: it closes with its last item when that session ends, like the session's own. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- The plan section sent with the next request is read from Kata first when a task is open and delegated, so a task a subagent closed shows as done, not `delegated`. Thanks to @salmonumbrella ([#186](https://github.com/Dangerboi/kata-plugin/issues/186)).
+  - A read that fails or runs out sends the plan as the session last held it.
+  - OpenCode reads Kata only when the section is sent: not while the request holds a `todowrite` result.
 
 ## [2.0.0] - 2026-12-03
 

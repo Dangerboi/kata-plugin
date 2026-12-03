@@ -370,7 +370,7 @@ test("a block, parked on a PR or not, starts neither a pending ticket item nor a
   expect((await show(t2)).issue.metadata["todo.status"]).not.toBe("in_progress");
 });
 
-test("while a task is parked on its PR, a later plan change does not claim a pending ticket item either", async () => {
+test("while a task is parked on its PR, a later append starts nothing and does not claim a pending ticket item", async () => {
   const app = await start();
   const t = await issue("Ticket after a parked block and an append");
   await app.call({ op: "init", items: ["Ship it", `pitest#${t}: next step`] });
@@ -378,7 +378,7 @@ test("while a task is parked on its PR, a later plan change does not claim a pen
   const appended = await app.call({ op: "append", items: ["Write notes"] });
   expect(appended.isError, appended.content?.[0]?.text).toBeUndefined();
   expect(appended.content[0].text).toMatch(/\[ \] .*next step/);
-  expect(appended.content[0].text).toMatch(/\[\/\] Write notes/);
+  expect(appended.content[0].text).toMatch(/\[ \] Write notes/);
   expect((await show(t)).issue.metadata["todo.status"]).not.toBe("in_progress");
 });
 

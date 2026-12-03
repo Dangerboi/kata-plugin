@@ -1,4 +1,4 @@
-import { EVIDENCE, LEAVE_OPEN, PROOF_MIN, WONTFIX_MIN } from "./model";
+import { EVIDENCE, itemTicket, LEAVE_OPEN, PROOF_MIN, WONTFIX_MIN } from "./model";
 import { escapeMarkup } from "./inbox";
 
 // What the model is told of Kata's evidence: the `<kind>:<value>` forms of the types it supplies, and the close flags that take them,
@@ -69,7 +69,7 @@ export const RULES = {
 	// Who does not get a done: `hold` is what the host's agent does with the item instead.
 	hold: (hold: string) => `Unverified work, an open PR, or a wait on the user, an agent or a service: ${hold}.`,
 	// `named`: how the host's agent names the issue its plan serves.
-	parent: (named: string) => `${named} the Kata issue the plan serves (search for it first). KATA_REF, if set, wins; with neither the plan uses the session's parent or a new one.`,
+	parent: (named: string) => `${named} the Kata issue the plan serves. KATA_REF, if set, wins; with neither the plan uses the session's parent or a new one.`,
 	// The one rule that settles the tool against the contract, which tells an agent to create, claim and close by hand. `by` says what does it for `item`,
 	// `never` which commands the agent leaves alone; `quickstart` whether to name the command that prints the contract (omp's prompt carries the contract or a stub that does).
 	contract: (item: string, by = "The tool creates, claims and closes its issues", never = "`kata create`, `kata claim` or `kata close`", quickstart = true) => `${by}: never run ${never} for ${item}, whatever the Kata contract says about doing them by hand. Everything else in Kata follows the contract${quickstart ? "; with none in your prompt, read it with `kata quickstart --format contract`" : ""}.`,
@@ -102,16 +102,28 @@ export const TODO_PARAMS = {
 	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
 
-export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its exact text or Kata ref, never a generated ID; lost it: view. init and done start the next pending task.
-Init before work with 3+ steps or several requests (one item each), and ${RULES.parent("pass `ref` for")} Call todo alongside other work, never alone.
+export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its text or ref, no generated IDs; lost it: view. init and done start the next pending plain task, never a ticket item.
+Init before work with 3+ steps or several requests, and ${RULES.parent("pass `ref` for")} Call todo alongside other work.
 - done closes the task's issue. It needs \`evidence\` (${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("block with a reason; none if delegated")}
-- drop/rm close the issue as wontfix (a ticket item: only a comment); reason in \`message\`.
+- drop/rm close the issue as wontfix (ticket item: a comment only); reason in \`message\`.
 - ${RULES.contract("a plan item")}
 - ${RULES.ticketItem("done")}
 - ${RULES.delegate({ list: "plan", where: "the delegate's task text", title: "title", agent: "delegate" })}
 ${RULES.refusal}`;
 
 export const closeCommand = (ref: string) => `kata close ${ref} --done --message '<what changed and how it was verified, ${PROOF_MIN}+ characters>' ${CLOSE_EVIDENCE_FLAGS}`;
+// A native host's open item as a row that names it by its Kata ref: the item's text without the ticket's ref that a ticket item starts with (the row prints that ref itself).
+export const itemRow = (content: string, ref: string): { ref: string; text: string } => ({ ref, text: itemTicket(content)?.action ?? content });
+
+// The hidden message that goes with a native host's stop-time reminder, whose own text names the open items without their refs. `ticket`: the row is a ticket item.
+export function reminderRefs(rows: { ref: string; text: string; ticket: boolean }[]): string {
+	const list = rows.map(r => `- ${r.ref} ${r.text}${r.ticket ? " (ticket item)" : ""}`);
+	const tickets = rows.some(r => r.ticket);
+	return ["<system-reminder>", "Kata refs of the open todo items:", ...list,
+		`Close a task's issue by its ref (${closeCommand("<ref>")}), then call todo done.${tickets ? ` A ticket item is different: mark it done once its work is done here; its ticket stays open until the work is reviewed and merged.` : ""}`,
+		"</system-reminder>"].join("\n");
+}
+
 // The line a drop or rm result adds when it closed a plan task as wontfix: the other reasons Kata has for it.
 export const WONTFIX_OPTION = "Kata: closed as wontfix. To close a task as superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` (a ref, or a plan item's text).";
 // The same pointer for a drop or rm whose wontfix close Kata deferred: nothing is closed yet.

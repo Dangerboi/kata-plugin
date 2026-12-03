@@ -26,12 +26,16 @@ test("a task is named as `<ref>: <text>`, the refusal lists each task with its r
   expect(text(refused)).toContain(`"${ticket}: write hello.sh"`);
   const started = await app.call({ op: "start", task: `${bye}: write nothing.sh` });
   expect(started.isError).toBe(true);
+  const old = await app.call({ op: "start", task: `${ticket}: write hello.sh (${ticket})` });
+  expect(old.isError, text(old)).toBeUndefined();
+  const listed = await app.call({ op: "start", task: `${bye}: Write bye.sh (${bye})` });
+  expect(listed.isError, text(listed)).toBeUndefined();
   const named = await app.call({ op: "start", task: `${bye}: write bye.SH` });
   expect(named.isError, text(named)).toBeUndefined();
   expect(text(named)).toMatch(/\[\/\] Write bye\.sh/);
 });
 
-test("auto-start begins plain tasks after init and done only, and never a ticket item", async () => {
+test("auto-start runs on init and done only, and never starts a ticket item", async () => {
   const app = await start();
   const ref = `pitest#${await issue("Ticket never auto-started")}`;
   const init = text(await app.call({ op: "init", items: [`${ref}: ticket step`, "Plain one", "Plain two", "Plain three"] }));
@@ -44,10 +48,14 @@ test("auto-start begins plain tasks after init and done only, and never a ticket
   expect(dropped).toMatch(/\[ \] Plain three/);
   const removed = text(await app.call({ op: "rm", task: "Plain three", message: "Not needed any more" }));
   expect(removed).not.toMatch(/\[\/\]/);
-  await app.call({ op: "unblock", task: "Plain one" });
+  const unblocked = text(await app.call({ op: "unblock", task: "Plain one" }));
+  expect(unblocked).not.toMatch(/\[\/\]/);
+  const appended = text(await app.call({ op: "append", items: ["Plain four"] }));
+  expect(appended).not.toMatch(/\[\/\]/);
   await app.call({ op: "start", task: "Plain one" });
   const done = text(await app.call({ op: "done", task: "Plain one", message, evidence }));
   expect(done).toMatch(/\[ \] pitest#\w+: ticket step/);
+  expect(done).toMatch(/\[\/\] Plain four/);
   expect((await show(ref)).issue.metadata["todo.status"]).not.toBe("in_progress");
 });
 
@@ -84,16 +92,31 @@ test("a drop's own line comes before the line that says the plan has no open tas
   expect(dropped.indexOf("Kata: closed as wontfix.")).toBeLessThan(dropped.indexOf("the plan has no open task left"));
 });
 
-test("an init that names a crashed session's automatic parent makes it this session's: it closes with its last task", async () => {
+test("a takeover of a crashed session's task takes its automatic parent: it closes with its last task, and the takeover is on the issue", async () => {
   const crashed = await start();
   const parent = await crashed.init(["Left by the crash"]);
   const next = await start();
   const init = await next.call({ op: "init", items: ["Left by the crash"], ref: parent });
   expect(init.isError, text(init)).toBeUndefined();
+  expect((await show(parent)).issue.metadata["pi.session_id"]).toBe(crashed.sid);
   const taken = await next.call({ op: "start", task: "Left by the crash", takeover: true });
   expect(taken.isError, text(taken)).toBeUndefined();
+  const shown = await show(parent);
+  expect(shown.issue.metadata["pi.session_id"]).toBe(next.sid);
+  expect(JSON.stringify(shown.comments)).toContain(`Taken over by session ${next.sid} from session ${crashed.sid}, which made it as its automatic parent.`);
   const done = await next.call({ op: "done", task: "Left by the crash", message, evidence });
   expect(done.isError, text(done)).toBeUndefined();
   expect(text(done)).not.toContain("is not the plugin's");
   await eventually(async () => (await show(parent)).issue.status, "closed");
+});
+
+test("a plain init that names another session's automatic parent does not take it: it stays that session's and the plan leaves it open", async () => {
+  const live = await start();
+  const parent = await live.init(["Still running here"]);
+  const next = await start();
+  const init = await next.call({ op: "init", items: ["Still running here"], ref: parent });
+  expect(init.isError, text(init)).toBeUndefined();
+  expect((await show(parent)).issue.metadata["pi.session_id"]).toBe(live.sid);
+  await next.call({ op: "drop", task: "Still running here", message: "Not needed any more" });
+  expect((await show(parent)).issue.status).toBe("open");
 });

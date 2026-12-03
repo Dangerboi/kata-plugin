@@ -19,6 +19,17 @@ test("an append whose ticket does not exist ends the result with one line naming
   await app.event("session_shutdown");
 });
 
+test("every unresolved item of one call is named, a ref of a project that does not exist counts as not found, and a list refused at the first plan is told once", async () => {
+  const app = host(); await app.event("session_start"); await app.contractReady;
+  const nowhere = "nosuchproject#abcd", ghost = "v2test#zzzzzz";
+  const first = textOf(await app.call({ op: "init", items: [`${nowhere}: first`, `${ghost}: second`, "Plain first"] }));
+  expect(first).toContain(`Kata: item "${nowhere}: first" is not tracked: ${nowhere} was not found (kata show).`);
+  expect(first).toContain(`Kata: item "${ghost}: second" is not tracked: ${ghost} was not found (kata show).`);
+  const again = textOf(await app.call({ op: "append", items: ["Another plain"] }));
+  expect(again).not.toContain("is not tracked");
+  await app.event("session_shutdown");
+});
+
 test("a ticket item that is closed, or held by another actor, says so in the same line", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one"]);
@@ -41,23 +52,32 @@ test("a result whose list adds a task before its pass answered says the refs are
   expect(added).toContain("Kata: refs not assigned yet; they come with the next prompt.");
   const unchanged = textOf(await app.call({ op: "start", task: "Plan two" }));
   expect(unchanged).not.toContain("refs not assigned yet");
+  const ticket = `v2test#${await issue("Ticket while held")}`;
+  const ticketOnly = textOf(await app.call({ op: "append", items: [`${ticket}: ticket step`] }));
+  expect(ticketOnly).not.toContain("refs not assigned yet");
   release(); await app.settled();
   await app.event("session_shutdown");
 }, 4 * LIMITS.todoApplyMs);
 
-test("the stop reminder is preceded by a hidden message with the Kata ref of each open item", async () => {
+test("the stop reminder is followed by a steered hidden message with the ref of each open item that is the lead's to close", async () => {
   const sent: unknown[][] = [];
   const app = host({ sendMessage: (...args: unknown[]) => sent.push(args) }); await app.event("session_start"); await app.contractReady;
-  const parent = await app.init(["Patch parser", "Ship it"]);
-  const child = (await kata(["show", parent, "--json"])).children.find((c: any) => c.title === "Patch parser");
-  const ref = `${parent.split("#")[0]}#${child.short_id}`;
-  await app.event("todo_reminder", reminderBlock("r1", ["Patch parser", "in_progress"], ["Ship it", "completed"]).event);
+  const ticket = `v2test#${await issue("Reminder ticket")}`;
+  const parent = await app.init(["Patch parser", "Ship it", "Closed outside", `${ticket}: ticket step`]);
+  const refOf = async (title: string) => `${parent.split("#")[0]}#${(await kata(["show", parent, "--json"])).children.find((c: any) => c.title === title).short_id}`;
+  const [patch, outside] = [await refOf("Patch parser"), await refOf("Closed outside")];
+  await kata(["close", outside, "--done", "--message", "Closed in the shell before the reminder fired, with its evidence.", "--test", "setup", "--json"]);
+  const todos: [string, string][] = [["Patch parser", "in_progress"], ["Ship it", "completed"], ["Closed outside", "pending"], [`${ticket}: ticket step`, "pending"]];
+  await app.event("todo_reminder", reminderBlock("r1", ...todos).event);
   expect(sent).toHaveLength(1);
   const [message, options] = sent[0] as [{ content: string; display: boolean }, { deliverAs: string }];
-  expect(message.content).toContain(`- ${ref} Patch parser`);
+  expect(message.content).toContain(`- ${patch} Patch parser`);
+  expect(message.content).toContain(`- ${ticket} ticket step (ticket item)`);
+  expect(message.content).toContain("its ticket stays open");
   expect(message.content).not.toContain("Ship it");
+  expect(message.content).not.toContain(outside);
   expect(message.display).toBe(false);
-  expect(options.deliverAs).toBe("nextTurn");
+  expect(options.deliverAs).toBe("steer");
   await app.event("todo_reminder", reminderBlock("r2", ["Unplanned step", "pending"]).event);
   expect(sent).toHaveLength(1);
   await app.event("session_shutdown");

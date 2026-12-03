@@ -75,6 +75,27 @@ test("the context hook shows the plan only while the history holds no todowrite 
 	expect((await resumed.context(id)).system).toHaveLength(1);
 });
 
+test("the context hook reads Kata for the plan section only when it sends one, and shows a task its subagent closed as done", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Closed by a subagent", "pending"], ["Still to do", "pending"]));
+	const parent = await parentOf(id);
+	const child = (await childrenOf(qref(parent))).find(c => c.title === "Closed by a subagent")!;
+	await kata(["meta", "set", child.short_id, "opencode.subagent_id", `sub-${child.short_id}`, "--json"]);
+	await kata(["meta", "set", child.short_id, "teammate", `opencode-worker-${child.short_id}`, "--json"]);
+	await write(host, id, todos(["Closed by a subagent", "pending"], ["Still to do", "pending"]));
+	host.addMessage(id, { type: "user", text: "go" });
+	expect((await host.context(id)).system[0]).toMatch(/Closed by a subagent .*delegated/);
+	await kata(["close", child.short_id, "--done", "--message", message, "--test", "external verifier", "--teammate", `opencode-worker-${child.short_id}`, "--json"]);
+	expect((await host.context(id)).system[0]).toMatch(/\[x\] Closed by a subagent/);
+	expect((await host.context(id)).system[0]).not.toContain("delegated");
+	// With a todowrite result in the window no section is sent, and Kata is not read for one.
+	const call = { type: "tool", id: "call_1", name: "todowrite", state: { status: "completed", input: {}, content: [{ type: "text", text: "plan" }] } };
+	host.addMessage(id, { type: "assistant", agent: "build", content: [call], time: { created: 0 } });
+	forgetCalls();
+	expect((await host.context(id)).system).toEqual([]);
+	expect(kataCalls().filter(line => /^show\b/.test(line))).toEqual([]);
+});
+
 test("a later list starts, completes and cancels items; the closes carry the evidence and the opencode transcript pair", async () => {
 	process.env.KATA_CLOSE_TRANSCRIPT_ENABLED = "true";
 	const { host, id } = await startLead();

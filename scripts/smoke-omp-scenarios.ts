@@ -85,6 +85,7 @@ const SAME = "[smoke:same]";
 const MAIN = "[smoke:main]";
 const SUB = "[smoke:sub]";
 const SCOUT = "[smoke:scout]";
+const REMIND = "[smoke:remind]";
 const WORKER = "[smoke:worker]";
 const CUT = "[smoke:cut]";
 const IDLE = "[smoke:idle]";
@@ -480,6 +481,26 @@ export const SCENARIOS: Scenario[] = [{
 			{ name: "no issue carries needs-review", ok: review.length === 0, detail: review.map(i => i.ref).join(", ") },
 			{ name: "the lead got no inbox request", ok: requests.length === 0, detail: requests.join(", ") },
 			{ name: "session shutdown closed the automatic parent as done, from the plan items' evidence", ok: parent?.status === "closed" && closeEvent(parent)?.reason === "done" && ["bun smoke scenario first", "bun smoke scenario second"].every(c => closeEvidence(parent).some(e => e.type === "test" && e.command === c)) && !closeEvidence(parent).some(e => e.type === "external"), detail: `${parent?.status} ${JSON.stringify(closeEvidence(parent))}` },
+		];
+	},
+}, {
+	name: "reminder",
+	// The scripted agent plans two items and stops with both open: omp's stop-time reminder continues the run, and the request that carries the reminder must also carry the Kata refs of the open items.
+	scripts: {
+		[REMIND]: [
+			[{ tool: "todo", args: { op: "init", list: [{ phase: "Docs", items: ["Write migration guide", "Refresh release notes"] }] } }],
+			["Stopping with the items open."],
+		],
+	},
+	async drive(session) {
+		await session.prompt(`${REMIND} Plan two items and stop with them open.`);
+		const continued = () => session.requests().filter(r => r.agent === REMIND && r.messages.some(m => m.text.includes("You stopped with")));
+		const reminded = await waitFor(() => continued().length > 0, 15_000, 200);
+		const children = JSON.parse(session.kata(["list", "--status", "all", "--json"])).issues.filter((i: any) => i.metadata?.[META.phase]);
+		const refs = continued().flatMap(r => r.messages.filter(m => m.text.includes("Kata refs of the open todo items")).map(m => m.text));
+		return [
+			{ name: "omp's stop-time reminder continued the run", ok: reminded, detail: `${session.requests().length} requests` },
+			{ name: "the request that carries the reminder also carries the Kata ref of each open item", ok: reminded && children.length === 2 && children.every((c: any) => refs.some(t => t.includes(`${PROJECT}#${c.short_id}`))), detail: refs.join(" | ") || "no refs message in the continued request" },
 		];
 	},
 }, {

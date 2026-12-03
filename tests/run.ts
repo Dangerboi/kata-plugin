@@ -106,7 +106,7 @@ async function runOne(command: string[]): Promise<number> {
 // the rest follow alphabetically. A slow file left out lands at the end and stretches the run by its own length.
 const SLOW_FIRST = ["reliability", "v2-guard-mirror", "opencode-delegates", "delegates-untracked", "v2-sessions", "v2-delegate-binding", "delegates-resume",
   "pi-children", "delegates-claims", "opencode", "delegates-settle", "claude-todo", "v2-turn-end", "claude-delegates", "v2-tickets", "omp-attention",
-  "delegates-assignment", "v2-forks-projects", "pi-host", "pi-sessions", "v2-mirror-sessions", "claude-ui", "pi-live-inbox", "opencode-shell"].map(name => `./tests/${name}.test.ts`);
+  "delegates-assignment", "v2-forks-projects", "pi-host", "pi-sessions", "v2-mirror-sessions", "claude-ui", "pi-live-inbox", "opencode-shell", "omp-plan-lines"].map(name => `./tests/${name}.test.ts`);
 const slowFirst = (files: string[]) => [...SLOW_FIRST.filter(file => files.includes(file)), ...files.filter(file => !SLOW_FIRST.includes(file))];
 
 // KATA_TEST_SHARD=<i>/<n> keeps slice i of n of every test file. Files are dealt in pool order, reversing direction each
