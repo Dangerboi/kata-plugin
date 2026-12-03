@@ -8,7 +8,15 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Plans
 
-- The `todo` result of a call that adds a task still waiting for its Kata pass ends with `Kata: refs not assigned yet; they come with the next prompt.`, and omp's stop-time reminder is preceded by a hidden message with the Kata ref of each open item, so the model closes the issue by ref without searching Kata. Thanks to @salmonumbrella ([#188](https://github.com/Dangerboi/kata-plugin/issues/188)).
+- A `todo` call that adds a task still waiting for Kata ends with `Kata: refs not assigned yet; they come with the next prompt.` Thanks to @salmonumbrella ([#188](https://github.com/Dangerboi/kata-plugin/issues/188)).
+- omp's stop-time reminder is followed by a hidden message with the Kata ref of each open item, so the model closes the issue by ref without searching Kata. Thanks to @salmonumbrella ([#188](https://github.com/Dangerboi/kata-plugin/issues/188)).
+  - A ticket item is marked done once its work is done here; a task a subagent holds, and one Kata already closed, is not listed.
+
+### Changed
+
+#### Repository content
+
+- The refusal for a call that puts a Kata ref into the repository reads `Refused: this <tool> call puts <ref> into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.` and no longer mentions `KATA_REF_GUARD`; the setting is unchanged and still shown by `/kata status`. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
 
 ### Fixed
 
@@ -16,14 +24,23 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - A ticket item's ref is printed once in the plan, not again after its text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
 - A task that is completed or abandoned no longer reads `delegated` in the plan. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
-- An automatic parent the plugin made for another session, which `/todo ref` adopts after a crash, is the plugin's from then on: it closes with its last task like the session's own parent, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
-- A ticket item the mirror leaves out of Kata (the ticket is not found, is closed, or is held by another) ends the `todo` result of the call that added it with one `Kata:` line naming the reason and the way out, instead of looking tracked. Thanks to @salmonumbrella ([#191](https://github.com/Dangerboi/kata-plugin/issues/191)).
+- The `Kata:` line for a dropped or removed task comes before every other line of the result. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- `/todo takeover` of a task of a crashed session's automatic parent takes the parent too: it closes with its last task like the session's own, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- A ticket item the mirror leaves out of Kata ends the `todo` result of the call that added it with one `Kata:` line, once. Thanks to @salmonumbrella ([#191](https://github.com/Dangerboi/kata-plugin/issues/191)).
+  - The line names every such item, with the reason (the ticket is not found, is closed, or is held by another) and the way out.
 - A delegate's `todo` `done`, `drop` or `block` that names its own assigned issue, by ref or by title, is refused with the Kata command that closes it (and the one that flags it for a person). The refusal comes before a looser match, so a sub-task whose title only contains the issue's title never takes the call; a sub-task with exactly that name does. Thanks to @salmonumbrella ([#198](https://github.com/Dangerboi/kata-plugin/issues/198)).
 - A pending plain task a delegate handed back shows `— handed back by <name>: review its report` in the plan and in the stop reminder, until the lead starts it or another delegate takes it; a ticket item gets no mark. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
 
 #### Inbox and attention
 
 - A delegate's hand-back notice goes to the lead's session inbox (`KATA_INBOX_USER` when it is `<actor>/<name>`); without one it goes to `<actor>/<teammate>` when the lead has a `KATA_TEAMMATE`, else to the bare actor's personal inbox as before. A session reads its session inbox, not a person's. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
+
+#### Repository content
+
+- A `bash` call running `git commit`, `git merge`, `git tag` or `git notes add` with `-F <file>`, `--file <file>`, `--file=<file>` or `-F<file>` (or `-F -` with stdin redirected from a file, for `git commit`, `git tag` and `git notes add`) is refused when that message file names a Kata ref the session works. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
+  - A relative file is read from the folder the Git command runs in; only a regular file of up to 1 MiB is read, so a device, a pipe, and a missing, unreadable or larger-than-1 MiB file are let through.
+  - Text a shell command writes to a file is not checked: a message file the same call writes first with `>`, `>>` or `tee` is not read.
+- A heredoc or here-string for another descriptor (`git commit -F - 3<<EOF`) and one given to `git merge -F -` (which names a file called `-`) are no longer refused, since Git does not read them as the message. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
 
 ## [5.0.0] - 2026-12-03
 

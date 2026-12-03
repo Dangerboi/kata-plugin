@@ -322,7 +322,7 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	} catch (error) {
 		runtime()?.debug(error);
 	}
-	const mcp = mcpCarriesTeammate(e.tool, e);
+	const mcp = !!found && mcpCarriesTeammate(e.tool, e, { servers: found.session.kataServers });
 	if (!found || (!mcp && (e.tool !== "Bash" || !("command" in e) || typeof e.command !== "string"))) return next(e);
 	const { rt, record, session } = found;
 	// An agent the lead does not track (an engine fork, a Workflow Code Review agent) keeps the teammate a record would give it.

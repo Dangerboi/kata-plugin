@@ -591,6 +591,44 @@ test("an adversarial command lexes in linear time", async () => {
   expect(await nonLinear(cases)).toEqual([]);
 }, 60_000);
 
+test("a variable set to kata is read through defaults, newlines and backticks, and not through text that only looks like it", () => {
+  const named = (command: string) => withBin.variableCommand(command) !== undefined;
+  for (const command of [
+    'K="${KATA:-kata --teammate t}"; $K x', "K=${X:-${KATA_BIN}}; $K x", "${K:-${KATA_BIN}} x",
+    "K=$(which kata\n); $K x", "K=`which kata\n`; $K x", "K=$(which kata | head -1\n); $K x",
+    "K=`realpath $(which kata)`; $K x", "K=`echo $(which kata)`; $K x",
+  ]) expect([command, named(command)]).toEqual([command, true]);
+  for (const command of [
+    "K=$(echo -- kata); $K x", "K=$(echo kata)-wrapper; $K x", "K=${KATA:-kata}x; $K x",
+    'K=$(echo "kata)"); $K x', 'J=${K:-"kata}"}; $J x', "K=${X:-${HOME}}; $K x",
+    "K=$(which kata)`x`; $K y", "K=${KATA:-kata}`x`; $K y", 'K="${A:-kata}"`x`; $K y', 'K="${A:-kata};x"; $K y', 'K="${A:-kata}|x"; $K y', 'K="${A:-kata})"; $K y',
+    'K="${A:-kata}&"; $K y', '${A:-kata}")" y', "K=${A:-kata}\\'; $K y", 'K="$(which kata);x"; $K y', 'K="$(which kata)|x"; $K y', 'K="$(which kata)>x"; $K y',
+    "K=kata; ${K:-x}y z",
+  ]) expect([command, named(command)]).toEqual([command, false]);
+  for (const command of ['K=kata; ${K:-"}"} y', "K=kata; ${K:-$(echo })} y", 'K=kata; "${K:-x}" y']) expect([command, named(command)]).toEqual([command, true]);
+});
+
+test("a variable set from nested forms is read in linear time", async () => {
+  const shapes: [string, (n: number) => string, number][] = [
+    ["K=$(K=$(", n => "K=$(".repeat(n) + "which kata" + ")".repeat(n), 2_000],
+    ["$(echo ", n => "K=" + "$(echo ".repeat(n) + "kata" + ")".repeat(n) + "; $K x", 4_000],
+    ["$(realpath ", n => "K=" + "$(realpath ".repeat(n) + "$(which kata)" + ")".repeat(n) + "; $K x", 4_000],
+    ["${K:-", n => "${K:-".repeat(n) + "kata" + "}".repeat(n) + " x", 8_000],
+    ["${K:-$(", n => "K=" + "${K:-".repeat(n) + "$(which kata)" + "}".repeat(n) + "; $K x", 8_000],
+    ["| head", n => "K=$(which kata" + " | head -1".repeat(n) + "); $K x", 8_000],
+    ["|| echo", n => "K=$(command -v kata" + " || echo kata".repeat(n) + "); $K x", 8_000],
+    ["A=$(x) ×", n => "A=$(x) ".repeat(n) + "; $A y", 8_000],
+    ["K=$(which git) ×", n => "K=$(which git); ".repeat(n) + "$K x", 8_000],
+  ];
+  const measured = (shape: (typeof shapes)[number]): [string, () => Promise<number>] => [shape[0], () => growth(n => shell.variableCommand(shape[1](n)), shape[2])];
+  expect(await nonLinear(shapes.filter(shape => shape[0] !== "K=$(K=$(").map(measured))).toEqual([]);
+  // Reads 1.3 to 1.4 under heavy load though its CPU time is linear; quadratic work reads about 2.
+  expect(await measured(shapes[0])[1]()).toBeLessThan(1.5);
+  const started = performance.now();
+  for (const [, make, size] of shapes) shell.variableCommand(make(size));
+  expect(performance.now() - started).toBeLessThan(3_000);
+}, 60_000);
+
 test("a substitution in a case pattern is a command, and esac in pattern position closes the case", () => {
   const verbs = (command: string) => shell.commands(command).map(c => c.words.map(w => w.value));
   expect(verbs("case x in $(kata close y)) ;; esac")).toEqual([["close", "y"]]);

@@ -2,6 +2,7 @@ import type { EngineInterface, Hook, Next } from "claude-code";
 import { TODO_SCHEMA } from "../core/kata-core";
 import { DESCRIPTION } from "../core/wording";
 import { NO_JOB } from "../core/kata-cli";
+import { mcpLearn } from "../core/mcp";
 import { delegateOffered, delegateTodo } from "./delegates";
 import { contextOf, todoAnswer, todoFailed, TODO_TOOL_NAME } from "./context";
 import { enter, runtime } from "./lead";
@@ -70,6 +71,8 @@ export const onToolCall: Hook<"tool.call"> = async ($, e, next) => {
 	const done = await next(e);
 	const rt = runtime();
 	const latest = rt?.latest;
+	// Any caller's result, a subagent's too, shows what its server answers with; `text` is what the model reads of it.
+	if (rt?.bound && done?.deny === undefined) mcpLearn(rt.bound.kataServers, String(e.tool), { result: done?.result, content: done?.text, isError: done?.isError });
 	// A subagent's calls are its own: they never adopt an issue as the lead's plan parent or count as the lead's progress.
 	if (!rt?.bound || !latest || e.agentId !== undefined) return done;
 	try {

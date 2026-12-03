@@ -42,7 +42,8 @@ declare module "claude-code" {
 		// Hidden context sent after the text.
 		context?: readonly string[];
 	};
-	export type ToolCallResult = { result?: unknown; isError?: boolean; deny?: string };
+	// `text` is what the model reads of the result: core sets it on what `next(e)` resolves to, and a hook's own answer has none.
+	export type ToolCallResult = { result?: unknown; text?: string; isError?: boolean; deny?: string };
 	export type Suggestion = { text: string; label?: string; description?: string };
 
 	// The call's tool arguments sit beside `tool` and `tool_use_id`; they are the tool's own JSON, whose names the engine does not fix.

@@ -6,26 +6,46 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Changed
 
+#### Contract
+
+- The `todo` description is shorter: it says `init and done start the next pending plain task.`, and no longer says "never alone", "(one item each)" or that a task is named by its "exact" text; the rule that names the plan's Kata issue is unchanged.
+
 #### Plans
 
-- Auto-start begins a plain task only after `init` and `done`: it never claims a ticket item (only an explicit `start` does), and a `block`, `drop` or `rm` no longer starts the next task. The `todo` description says `init and done start the next pending task.` Thanks to @salmonumbrella ([#197](https://github.com/Dangerboi/kata-plugin/issues/197)).
+- Auto-start runs on `init` and `done` only, and never starts a ticket item: only an explicit `start` claims a ticket. Thanks to @salmonumbrella ([#197](https://github.com/Dangerboi/kata-plugin/issues/197)).
+  - `append`, `unblock`, `block`, `drop` and `rm` start nothing; the `todo` description says `init and done start the next pending plain task.`
+  - A block that parks a task on its PR no longer names a started task.
+
+#### Repository content
+
+- The refusal for a call that puts a Kata ref into the repository reads `Refused: this <tool> call puts <ref> into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.` and no longer mentions `KATA_REF_GUARD`; the setting is unchanged and still shown by `/kata status`. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
 
 ### Fixed
 
 #### Plans
 
-- A task named `<ref>: <text>`, the way a ticket item is written, is found by its ref and text; the refusal for an unknown task lists each task as the plan shows it, `"<text>" (<ref>)`, so the ref is there to copy. A ticket item's ref is printed once in the plan, not again after its text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
-- A `todo` `init` that replaces the plan while a delegate holds tasks the new list leaves out is refused whole with `init refused: <n> tasks are delegated (<refs>). Wait for them, or append instead.`, where it used to fail on the first delegated issue with a message that did not say it was a refusal. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- A task named `<ref>: <text>`, the way a ticket item is written, is found by its ref and text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+  - A name copied from an earlier result with its ref after it (`<text> (<ref>)`) is found too.
+- The refusal for an unknown task lists each task as the plan shows it, `"<text>" (<ref>)`, so the ref is there to copy. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+- A ticket item's ref is printed once in the plan, not again after its text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
+- A `todo` `init` with `replace: true` that would remove tasks a subagent holds is refused whole with `init refused: <n> tasks are delegated (<refs>). Wait for them, or append instead.` Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
 - A task that is completed or abandoned no longer reads `delegated` in the plan. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
-- The line for a drop or removal (`Kata: closed as wontfix. …`) comes before the line that says the plan has no open task left. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
-- An automatic parent the plugin made for another session, which `init` with `ref` adopts after a crash, is the plugin's from then on: it closes with its last task like the session's own parent, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
-- The plan section on the next prompt is read from Kata first when a task is in progress or delegated, so a child's close shows as done instead of `delegated`; a read that fails or runs out sends no section. Thanks to @salmonumbrella ([#186](https://github.com/Dangerboi/kata-plugin/issues/186)).
+- The line for a drop or removal (`Kata: closed as wontfix. …`) comes before every other line of the result, including the line that says the plan has no open task left. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- `takeover` of a task of a crashed session's automatic parent takes the parent too: it closes with its last task like the session's own, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
+- The plan section sent with the next prompt is read from Kata first when a task is open and delegated, so a task a subagent closed shows as done, not `delegated`. Thanks to @salmonumbrella ([#186](https://github.com/Dangerboi/kata-plugin/issues/186)).
+  - A read that fails or runs out sends no plan section, rather than one from memory that may still show the task as delegated.
 - A delegate's `todo` `done`, `drop` or `block` that names its own assigned issue, by ref or by title, is refused with the Kata command that closes it (and the one that flags it for a person). The refusal comes before a looser match, so a sub-task whose title only contains the issue's title never takes the call; a sub-task with exactly that name does. Thanks to @salmonumbrella ([#198](https://github.com/Dangerboi/kata-plugin/issues/198)).
 - A pending plain task a subagent handed back shows `— handed back by <name>: review its report` in the plan and in the stop reminder, until the lead starts it or another delegate takes it; a ticket item gets no mark. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
 - On Claude Code 2.1.333 and later, `/rewind` keeps the record of which plan sections the model holds in step with the conversation: a rewind to before the plan was sent sends it again with the next prompt. Thanks to @salmonumbrella ([#180](https://github.com/Dangerboi/kata-plugin/issues/180)).
 
 #### Delegates
 
+- A subagent's Kata MCP `kata_create` or `kata_comment` call no longer gets a teammate on another MCP server's tool that only looks like it: once that server's `kata_create` or `kata_comment` returns a result that is not Kata's, the plugin leaves its calls alone for the session.
+  - A server that has not answered yet, and any server that answers in Kata's shape, keeps the teammate. A failed call changes nothing, unless its error says `teammate` is an unexpected property; another Kata tool such as `kata_show` changes nothing.
+- A subagent that runs Kata through a variable set in more spellings is refused with the message to write the call out in full, not Claude Code's bare denial. The plugin reads the variable's value for the program it starts with, inside substitutions and defaults too; a variable set to another program (`K=$(which git)`) stays untouched.
+  - A default inside the value: `K="${KATA:-kata} --teammate t"`, and a nested one, `${K:-${J:-kata}}`.
+  - A substitution inside the value: `K="$(which kata) --teammate t"`, `K=$(realpath $(which kata))`.
+  - A lookup with a fallback or a filter: `K=$(command -v kata || echo kata)`, `K=$(which kata | head -1)`.
 - A teammate's turn-end report is posted only when the turn left no comment of its own since its last report and the issue is still open: its own comment and its close are not followed by the same words as a `Report from subagent` comment, and nothing is posted on a closed issue, a teammate's first turn that closes it included. Thanks to @salmonumbrella ([#198](https://github.com/Dangerboi/kata-plugin/issues/198)).
 - A subagent whose turn ends while Claude Code holds it for background work of its own is treated like a teammate's idle: its report is posted and it keeps its issue, with no `needs-review`, `needs-human` or notice. The mod reads the agent's `waiting` status in the engine's agent list a moment after the turn ends (the engine raises the turn end while the agent still reads `running`), and a next turn or tool call inside that moment shows the turn never ended. `idle`, an ended agent that can be resumed, is no hold. A session end, `/clear` or `/resume` inside that moment decides it at once, and a resume spawn of the agent cancels it. From then on the subagent reports like a teammate: the turn that ends its run settles it as usual, without a second report after its own comment or its close. Thanks to @salmonumbrella ([#180](https://github.com/Dangerboi/kata-plugin/issues/180)).
 - An `Agent` call with `isolation: "remote"`, and a non-Workflow agent the engine's list does not show once it is spawned (an agent type that sets `isolation: remote` itself), is untracked: it gets no plan task, so no task stays in progress under an agent that never ends, and it does not keep the automatic parent from closing. Thanks to @salmonumbrella ([#180](https://github.com/Dangerboi/kata-plugin/issues/180)).
@@ -34,6 +54,13 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Inbox and attention
 
 - A subagent's hand-back notice goes to the lead's session inbox (`KATA_INBOX_USER` when it is `<actor>/<name>`); without one it goes to `<actor>/<teammate>` when the lead has a `KATA_TEAMMATE`, else to the bare actor's personal inbox as before. A session reads its session inbox, not a person's. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
+
+#### Repository content
+
+- A `Bash` call running `git commit`, `git merge`, `git tag` or `git notes add` with `-F <file>`, `--file <file>`, `--file=<file>` or `-F<file>` (or `-F -` with stdin redirected from a file, for `git commit`, `git tag` and `git notes add`) is refused when that message file names a Kata ref the session works. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
+  - A relative file is read from the folder the Git command runs in; only a regular file of up to 1 MiB is read, so a device, a pipe, and a missing, unreadable or larger-than-1 MiB file are let through.
+  - Text a shell command writes to a file is not checked: a message file the same call writes first with `>`, `>>` or `tee` is not read.
+- A heredoc or here-string for another descriptor (`git commit -F - 3<<EOF`) and one given to `git merge -F -` (which names a file called `-`) are no longer refused, since Git does not read them as the message. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
 
 #### Display
 
