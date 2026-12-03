@@ -12,6 +12,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Fixed
 
+#### Plans
+
+- `/new` and `/resume` to another session now end the session they leave the way quitting does: an automatic parent that holds only untracked delegates' reports closes as wontfix instead of staying open, and the close records the leaving session.
+  - A switch to the session's own fork leaves it open, and so does a delegate still running when the session is left.
+  - When the session is still busy (posting reports, handing back a delegate's issue, saving its todo list) and the end-of-session closes cannot start within 2 seconds, they are skipped and the parent stays open until the session is resumed and quit, as quitting does under omp's 2-second shutdown cut.
+
 #### Repository content
 
 - A `bash` call running `git commit`, `git merge`, `git tag` or `git notes add` with `-F <file>`, `--file <file>`, `--file=<file>` or `-F<file>` (or `-F -` with stdin redirected from a file, for `git commit`, `git tag` and `git notes add`) is refused when that message file names a Kata ref the session works. Thanks to @salmonumbrella ([#189](https://github.com/Dangerboi/kata-plugin/issues/189)).
