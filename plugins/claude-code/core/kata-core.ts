@@ -78,8 +78,6 @@ interface CoreOptions {
 	env?(name: CoreEnvName): string | undefined;
 	// "shutdown": the automatic parent closes only when the lead's session ends (a shutdown of kind `end`), never in a turn's settle or a drain. Default "drain".
 	closeParent?: "drain" | "shutdown";
-	// true: a switch away from a main session ends it (the end-of-session audit of its automatic parents) before the new session binds, for a host that emits no shutdown for the session a switch leaves (omp's /new and /resume). Its exec calls carry a context whose `leavingSession` is the leaving session's id. Default: the switch ends nothing (pi shuts the session down, Claude Code's /clear and /resume end nothing and settle at the next shutdown).
-	endOnSwitch?: true;
 	// How the host's todo tool is named and used, for the advice in the core's messages. Default: the `todo` tool's, or omp's own tool's (NATIVE_WORDING) when `native`.
 	wording?: ToolWording;
 	// true: the host's own todo list is mirrored into Kata (omp's native todo through `todo.mirror`), and `todo.applyRefusal` (a delegate: `todo.guard`) refuses what Kata's
@@ -1934,7 +1932,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// Tasks a pi source left for the fork that replaces it, by source session id: the fork runs in a new plugin instance.
 	const forkSources = ((globalThis as Record<symbol, unknown>)[Symbol.for(`kata.${namespace}.forkSources`)] ??= new Map<string, Leaving>()) as Map<string, Leaving>;
 
-	// The end-of-session audit of the lead whose plan is bound (a shutdown of kind `end`, or a switch the host ends the session by): the plan is read, `prepare` runs
+	// The end-of-session audit of the lead whose plan is bound (a shutdown of kind `end`, or `session.leave`): the plan is read, `prepare` runs
 	// (teammates end, a parent probe), then every automatic parent is swept as the session's end. Returns the tasks the lead leaves.
 	async function endLead(job: Job, prepare?: () => Promise<void> | void): Promise<Leaving | undefined> {
 		await load(job, state.plan.workspace).catch(debug);
@@ -1950,19 +1948,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// A switch away from a bound lead ends it; a switch to its own fork hands its tasks on (settleFork).
 		const forkOf = forkSource(ctx);
 		const switchedToFork = !!currentId && forkOf === currentId && state.bound;
-		const ends = !!currentId && !!id && currentId !== id && state.bound && !switchedToFork;
+		const ending = currentId && id && currentId !== id && state.bound && !switchedToFork ? leaving() : undefined;
 		let source: Leaving | undefined;
 		if (switchedToFork) source = leaving();
 		// pi: the source's instance left its tasks at its fork shutdown (read below, after bind, if it did not).
 		else if (begin.forked && forkOf) { source = forkSources.get(forkOf); forkSources.delete(forkOf); }
-		// The host emits no shutdown for the session it leaves: its automatic parents are audited here, before the bind replaces the settlement
-		// state, as the leaving session (its ctx for Kata calls, which carry its transcript). A local plan has nothing in Kata to close. A failed audit does not keep the new session from binding.
-		if (ends && options.endOnSwitch && !state.plan.local && currentCtx) {
-			const left = Object.create(currentCtx, { leavingSession: { value: currentId } });
-			try { await endLead({ ...job, ctx: left }); } catch (error) { debug(error); }
-		}
-		// Computed after the audit: a task whose pending close it dropped is no longer held back.
-		const ending = ends ? leaving() : undefined;
 		// The previous session ended whether or not this one binds: its attention, its tasks and its fork's share go either way.
 		const unbound = await bind(job, ctx, opts).then(() => undefined, (error: unknown) => ({ error }));
 		reminders = 0;
@@ -3784,6 +3774,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// OMP snapshots the bash environment after this handler returns.
 				await bounded(switching, explicit && attention.enabled && id ? LIMITS.attentionStartMs : begin.wait);
 				return lead();
+			},
+			// The lead's session is about to be left for another one, and the host emits no shutdown for it (omp's `session_before_switch` of a `/new` or `/resume`):
+			// its automatic parents get the audit of a session's end, while the context, settings and records the Kata calls read are still its own. A host that
+			// can cancel the switch has the session go on with a parent the audit closed. Not for a delegate, a local plan or a session the core does not hold.
+			async leave(ctx: HostContext): Promise<void> {
+				if (!main(ctx)) return;
+				see(ctx);
+				await bounded(serial(async job => {
+					if (!state.bound || state.plan.local || !currentId || sid(ctx) !== currentId) return;
+					await endLead(job).catch(debug);
+				}), LIMITS.shutdownMs);
 			},
 			// A branch switch reloads the host's settings first, so the live inbox follows the address they now give; a tree move stays in one session and only rebinds.
 			async branch(ctx: HostContext) { const lead = await rebind(ctx); if (main(ctx)) reconcileFollower(ctx); return lead; },

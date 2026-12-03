@@ -3,8 +3,8 @@ import { eventually } from "./kata-fixture";
 import { execKata } from "../core/node-host";
 import { v2Fixture } from "./v2-fixture";
 
-// omp emits no shutdown for the session a `/new` or `/resume` leaves, so the switch ends it: the end-of-session audit of its automatic parents.
-const { host, show, sessionParents } = v2Fixture();
+// omp emits no shutdown for the session a `/new` or `/resume` leaves: its `session_before_switch` runs the end-of-session audit of the session's automatic parents.
+const { host, show, sessionParents, throttledClose } = v2Fixture();
 type Host = ReturnType<typeof host>;
 const apps: Host[] = [];
 const closed = new Map<Host, (string | undefined)[]>();
@@ -33,6 +33,7 @@ async function leaveReport(app: Host, id: string): Promise<string> {
   }, true);
   return parent;
 }
+const reports = async (parent: string) => ((await show(parent)).comments ?? []).filter((c: any) => c.body.startsWith("Report from subagent")).length;
 const status = async (parent: string) => (await show(parent)).issue.status;
 // Work queued behind the switch: it ends once the switch's audit and bind have.
 const settled = (app: Host) => app.call({ op: "view" });
@@ -51,10 +52,12 @@ test("a switch to a new session closes the leaving session's report-only parent 
 
 test("the audit also runs when a list reaches the new session before its session_switch", async () => {
   const app = await start();
+  const left = app.sid;
   const parent = await leaveReport(app, "switch-scout-early");
   await app.switchSession("omp-switch-audit-early", { listFirst: true });
   await settled(app);
   expect((await show(parent)).issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
+  expect(closed.get(app)).toEqual([left]);
 });
 
 test("a resume into a session with its own plan closes the leaving session's parent and leaves the target's alone", async () => {
@@ -64,9 +67,11 @@ test("a resume into a session with its own plan closes the leaving session's par
   await app.switchSession("omp-switch-audit-other");
   await settled(app);
   const parent = await leaveReport(app, "switch-scout-resume");
-  await app.switchSession(first);
+  const other = app.sid;
+  await app.switchSession(first, { resume: true });
   await settled(app);
   expect((await show(parent)).issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
+  expect(closed.get(app)).toEqual([other]);
   expect(await status(own)).toBe("open");
   expect((await sessionParents(first, true)).map((p: any) => p.qualified_id)).toEqual([own]);
 });
@@ -77,4 +82,46 @@ test("a switch to the session's own fork leaves its parent open", async () => {
   await app.switchSession("omp-switch-audit-fork", { fork: true });
   await settled(app);
   expect(await status(parent)).toBe("open");
+});
+
+test("a delegate still running at the switch keeps the leaving session's parent open", async () => {
+  const app = await start();
+  const parent = await leaveReport(app, "switch-scout-x");
+  await app.emit("task:subagent:lifecycle", { id: "switch-scout-y", agent: "scout", status: "started", description: "Survey the build" });
+  await app.switchSession("omp-switch-audit-running");
+  await settled(app);
+  expect(await status(parent)).toBe("open");
+  expect(closed.get(app)).toEqual([]);
+});
+
+test("a switch that another extension cancels leaves the session going on with its parent closed, and the next report is commented on that closed parent", async () => {
+  const app = await start();
+  const sid = app.sid;
+  const parent = await leaveReport(app, "switch-scout-cancelled");
+  await app.event("session_before_switch", { type: "session_before_switch", reason: "new" });
+  expect((await show(parent)).issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
+  await app.call({ op: "view" });
+  await app.emit("task:subagent:lifecycle", { id: "switch-scout-after", agent: "scout", status: "started", description: "Survey the tests" });
+  await app.emit("task:subagent:event", { id: "switch-scout-after", event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "The tests are flat." }] } } });
+  await app.emit("task:subagent:lifecycle", { id: "switch-scout-after", agent: "scout", status: "completed", description: "Survey the tests" });
+  await eventually(async () => await reports(parent), 2);
+  expect((await sessionParents(sid, true)).map((p: any) => [p.qualified_id, p.status])).toEqual([[parent, "closed"]]);
+});
+
+test("a switch with a task close held back by Kata's limit releases the other tasks it holds", async () => {
+  const { app, lift } = throttledClose();
+  apps.push(app);
+  await app.event("session_start"); await app.contractReady;
+  const parent = await app.init(["Held task", "Dropped task"]);
+  await app.call({ op: "start", task: "Held task" });
+  await app.call({ op: "drop", task: "Dropped task" });
+  const held = (await show(parent)).children.find((c: any) => c.title === "Held task");
+  const dropped = (await show(parent)).children.find((c: any) => c.title === "Dropped task");
+  expect(held.metadata["todo.session"]).toBe(app.sid);
+  await app.switchSession("omp-switch-audit-throttle");
+  await settled(app);
+  const after = (await show(parent)).children;
+  expect(after.find((c: any) => c.uid === dropped.uid).status).toBe("open");
+  expect(after.find((c: any) => c.uid === held.uid).metadata["todo.session"]).toBeUndefined();
+  lift();
 });

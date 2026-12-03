@@ -96,7 +96,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			return { spawn: spawnEvents, deliver: (text: string) => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }) };
 		},
 	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: process.env.KATA_OMP_DEBUG, attentionHarness: "pi", prefetch: true,
-		endOnSwitch: true, native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status } });
+		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status } });
 	const taskCalls = new Map<string, TaskCall>();
 	let callsLead: string | undefined;
 	const over = (call: string) => { taskCalls.delete(call); core.delegates.release(call); };
@@ -391,8 +391,6 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// never the lead's: its id is unknown until its session file has a header, and until then `id` is undefined (its closes
 	// record nothing). Undefined for the lead before session start exported its pair: its closes go as omp spawns them.
 	function transcriptPairOf(ctx: any): { agent: string; id: string | undefined } | undefined {
-		// The audit of a session a switch leaves runs after the process already exports the new session's pair.
-		if (typeof ctx?.leavingSession === "string") return { agent: NAMESPACE, id: ctx.leavingSession };
 		if (!ctx || main(ctx)) return exportedTranscript();
 		return childSession(store.of(ctx)?.sessionId) ?? { agent: NAMESPACE, id: undefined };
 	}
@@ -510,6 +508,14 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 
 	on("session_start", (_event, ctx) => begin(ctx));
 	on("session_switch", (_event, ctx) => begin(ctx));
+	// omp emits no shutdown for the session `/new` or `/resume` leaves. This runs while it is still the live one (omp awaits it before the switch), so
+	// the audit of its automatic parents reads its own context, settings, records and transcript. A fork keeps the session's plan, and a resume of
+	// the session itself leaves nothing.
+	on("session_before_switch", async (event, ctx) => {
+		if (!main(ctx) || event.reason === "fork") return;
+		if (event.reason === "resume" && event.targetSessionFile && event.targetSessionFile === ctx.sessionManager?.getSessionFile?.()) return;
+		await core.session.leave(ctx);
+	});
 	on("session_branch", async (_event, ctx) => { await reload(ctx); await core.session.branch(ctx); });
 	on("session_tree", (_event, ctx) => core.session.tree(ctx));
 	// The transcript pair is left for the next session_start to overwrite: clearing after a slow cleanup could delete the pair of an instance omp already started in this process.

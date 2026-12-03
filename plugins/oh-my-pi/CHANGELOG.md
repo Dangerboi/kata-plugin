@@ -9,8 +9,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Delegates
 
 - `/new` and `/resume` to another session now end the session they leave the way quitting does: an automatic parent that holds only untracked delegates' reports closes as wontfix instead of staying open, and the close records the leaving session.
-  - A switch to the session's own fork leaves it open.
-  - The new session starts after that check, which makes a few Kata calls.
+  - A switch to the session's own fork leaves it open, and so does a delegate still running when the session is left.
 
 ## [5.0.0] - 2026-12-03
 
