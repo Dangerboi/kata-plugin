@@ -33,6 +33,9 @@ export const LIMITS = {
 	// How long the end of a lead turn waits for exited delegates to be handed back or rolled back. omp gives the stop hook
 	// 30 s; the cleanups queue behind each other, about ten Kata calls each, so a burst of exits needs a good part of it.
 	turnSettleMs: 15_000,
+	// How long Claude Code's mod waits after a subagent's turn end before reading whether the agent is held on background work: the engine raises
+	// `turn.complete` while it still shows the agent running, and `waiting` appears once the task is finalized. A next turn or tool call inside the wait means it never ended.
+	agentSettleMs: 1000,
 	// How long a main session's start with an explicit ref waits for attention: omp copies the environment its bash tool
 	// passes on when the handler returns, so `KATA_ATTENTION_HOST` must be set by then. Kata's own pi hook allows 10 s per
 	// call; a slower start sets the marker too late for bash, and native children track the issue as before.

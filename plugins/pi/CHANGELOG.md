@@ -27,6 +27,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
+- A child's report is never posted on a closed issue. A resumed child's next run after its issue closed no longer adds a `Report from subagent … (after a follow-up)` comment, where it used to post one; the issue stays closed and the report is not recorded. Thanks to @salmonumbrella ([#198](https://github.com/Dangerboi/kata-plugin/issues/198)).
 - The line that tells the lead a subagent marked a ticket done is shorter: it names the subagent and the ticket, says the ticket stays open, and gives `kata close` with the message and `--test` flags. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
   - The other evidence flags stay in the `todo` description and in Kata's own refusal.
 
@@ -56,6 +57,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - `takeover` of a task of a crashed session's automatic parent takes the parent too: it closes with its last task like the session's own, and the result no longer tells the model to close it by hand. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
 - The plan section sent with the next prompt is read from Kata first when a task is open and delegated, so a task a child pi process closed shows as done, not `delegated`. Thanks to @salmonumbrella ([#186](https://github.com/Dangerboi/kata-plugin/issues/186)).
   - A read that fails or runs out sends no plan section, rather than one from memory that may still show the task as delegated.
+- A child's `todo` `done`, `drop` or `block` that names its own assigned issue, by ref or by title, is refused with the Kata command that closes it (and the one that flags it for a person). The refusal comes before a looser match, so a sub-task whose title only contains the issue's title never takes the call; a sub-task with exactly that name does. Thanks to @salmonumbrella ([#198](https://github.com/Dangerboi/kata-plugin/issues/198)).
+- A pending plain task a child handed back shows `— handed back by <name>: review its report` in the plan and in the stop reminder, until the lead starts it or another child takes it; a ticket item gets no mark. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
 
 #### Delegates
 
@@ -71,6 +74,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - A request the live inbox streams keeps its qualified ref (`demo#c4fz`) and gets its title from the next inbox read, in place of an empty title. Thanks to @salmonumbrella ([#190](https://github.com/Dangerboi/kata-plugin/issues/190)).
 - A process that talks to two daemons for one federated project (a spoke and its hub, or a workspace whose `[server]` URL changed) no longer starts the live inbox's stream at the other daemon's event id, which left it silent. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
 - `kata daemon locate`, which the live inbox uses to tell daemons apart, waits as long as Kata's own `KATA_HTTP_TIMEOUT` when that is longer than its 1.5 s, up to 10 s. Thanks to @salmonumbrella ([#182](https://github.com/Dangerboi/kata-plugin/issues/182)).
+- A child's hand-back notice goes to the lead's session inbox: `KATA_INBOX_USER` when it is `<actor>/<name>`, which the lead's `KATA_PI_PARENT` marker carries to the child as `inbox`. Without one it goes to `<actor>/<teammate>` when the lead has a `KATA_TEAMMATE`, else to the bare actor's personal inbox as before. A session reads its session inbox, not a person's. Thanks to @salmonumbrella ([#185](https://github.com/Dangerboi/kata-plugin/issues/185)).
 
 #### Repository content
 

@@ -601,7 +601,7 @@ test("a background task call keeps its assignment for a late start until its job
 // id and session file.
 const assistantText = (id: string, text: string) => ({ id, event: { type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } } });
 
-test("a later turn of a delegate that closed its plan task reports on that task and not on the plan parent", async () => {
+test("a later turn of a delegate that closed its plan task posts its report neither on that task nor on the plan parent", async () => {
   const app = host(); await app.event("session_start");
   const ref = await app.init(["Implement widget", "Write widget tests"]);
   await app.event("tool_call", { toolName: "task", toolCallId: "wake-bound", input: { name: "WriteTests", task: 'Complete "Write widget tests"' } });
@@ -617,9 +617,10 @@ test("a later turn of a delegate that closed its plan task reports on that task 
   app.emit("task:subagent:lifecycle", { ...lifecycle, status: "started" });
   app.emit("task:subagent:event", assistantText("wake-bound", "The tests also cover empty input."));
   app.emit("task:subagent:lifecycle", { ...lifecycle, status: "completed" });
-  await eventually(async () => (await commentsOf(taskRef)).includes("Report from subagent wake-bound (after a follow-up):\n\nThe tests also cover empty input."), true);
+  await eventually(async () => (await show(ref)).children.find((c: any) => c.short_id === task.short_id).metadata["omp.subagent_id"], undefined);
   const children = (await show(ref)).children;
   expect(await reportsOn(ref)).toEqual([]);
+  expect((await commentsOf(taskRef)).includes("Report from subagent wake-bound (after a follow-up):\n\nThe tests also cover empty input.")).toBe(false);
   expect(children.find((c: any) => c.short_id === task.short_id).status).toBe("closed");
 });
 

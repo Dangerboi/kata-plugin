@@ -2,7 +2,7 @@ import type { Register } from "claude-code";
 import { onEnd, onSessionSwitch, onStart } from "./lifecycle";
 import { onCompact, onPrompt, onStop } from "./prompt";
 import { onTodoCall, onToolCall, onToolList, onToolOffer } from "./todo";
-import { onDelegateCall, onSpawn } from "./delegates";
+import { onAgentCall, onDelegateCall, onSpawn } from "./delegates";
 import { onLeadShell, onShellCheck } from "./shell";
 import { GUARDED_TOOLS, onWriteGuard } from "./write-guard";
 import { onTurnComplete, onTurnStart } from "./turn";
@@ -22,6 +22,7 @@ export const register: Register = (on, options) => {
 	// A subagent the lead does not track is not offered `todo`; it would only be refused.
 	on("tool.offer", { tool: TODO_TOOL_NAME }, onToolOffer);
 	on("tool.call", { tool: TODO_TOOL_NAME }, onTodoCall);
+	on("tool.call", { tool: "Agent" }, onAgentCall);
 	on("tool.call", { agentId: /./ }, onDelegateCall);
 	on("tool.call", onToolCall);
 	// After `onToolCall`, which calls `next` first and so still sees a refusal. A delegate's call is guarded as `onDelegateCall`

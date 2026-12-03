@@ -12,7 +12,7 @@ import { offendingRefs } from "./ref-guard";
 import { mcpBlocks, mcpOutcome, mcpToolCommands, mcpVerb, type McpOutcome } from "./mcp";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { assignmentText, attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, HANDLE_REPLY, itemTicket, LEAVE_OPEN, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { assignmentText, attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, HANDLE_REPLY, itemTicket, LEAVE_OPEN, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
@@ -208,9 +208,6 @@ function inferredName(path: PathOps, data: Record<string, unknown> | undefined, 
 	return slug((text(data?.project) ?? alias ?? path.basename(path.resolve(cwd))).replace(/\.git$/, ""), true) ?? slug(path.basename(path.resolve(cwd)), true) ?? "workspace";
 }
 
-// `<actor>/<teammate>` with both parts non-empty is a session inbox; anything else is a person's.
-const isSessionAddress = (address: string) => /^[^/]+\/[^/]/.test(address);
-
 const MARK: Record<Status, string> = { pending: "[ ]", in_progress: "[/]", completed: "[x]", abandoned: "[~]", blocked: "[!]" };
 const itemKey = (item: { phase: string; content: string }) => `${item.phase}\u0000${item.content}`;
 
@@ -243,8 +240,12 @@ export const TODO_SCHEMA = {
 	required: ["op"],
 };
 
+// The kata command a bound delegate runs, pinned to its workspace, project and teammate.
+const delegateCommand = (executable: string, teammate: string, binding: Binding) =>
+	`${quote(executable)} --workspace ${quote(binding.workspace)} --project ${quote(projectOf(binding.parent))} --teammate ${quote(teammate)}`;
+
 function delegateContext(executable: string, name: string, ref: string, teammate: string, binding: Binding, inbox?: string, citesHandle?: boolean): string {
-	const command = `${quote(executable)} --workspace ${quote(binding.workspace)} --project ${quote(projectOf(binding.parent))} --teammate ${quote(teammate)}`;
+	const command = delegateCommand(executable, teammate, binding);
 	return `You are subagent ${name}. ${assignmentText(ref, teammate)} It is already claimed for you: do not run kata claim. Not an inherited KATA_REF; no --as or KATA_AUTHOR. Run Kata as: ${command} <command>\nBefore you finish, whatever the outcome, comment what changed, how verified, what remains (others may continue): comment ${quote(ref)} --body-stdin <<'EOF'\n<report>\nEOF\nWhen verified, close it: close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>' (commit:, test:, pr: merged, reviewed-paths:, external:). Set work.attention (meta set ${quote(ref)} work.attention <value>) to needs-human or stuck when you need someone. Leave it open if unfinished, waits on an unmerged PR (record it: meta set ${quote(ref)} work.pr_url <url>) or your task says "${LEAVE_OPEN}".${citesHandle ? ` ${HANDLE_REPLY}` : ""}${inboxLine(inbox)}`;
 }
 
@@ -318,6 +319,10 @@ function blockersFor(phase: string, tasks: Task[]): string[] {
 	return [];
 }
 
+// What a pending plain task a subagent handed back shows: it is no plain pending item, a report waits for the lead. A task the lead started or
+// a new delegate holds is no longer the hand-back's (its label and message stay until that run closes or hands back again).
+const handedBackMark = (t: Task) => t.handedBack && t.status === "pending" ? ` — handed back by ${t.handedBack}: review its report` : "";
+
 // `delegation` returns the mark for a task its subagent holds (empty for any other).
 function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string): string {
 	if (plan.error) return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
@@ -327,7 +332,7 @@ function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => st
 	const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${done}/${plan.tasks.length} done`];
 	for (const phase of phasesOf(plan.tasks)) {
 		lines.push(`${phase.name}:`);
-		for (const t of phase.tasks) lines.push(`  ${MARK[t.status]} ${listedName(t)}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t)}`);
+		for (const t of phase.tasks) lines.push(`  ${MARK[t.status]} ${listedName(t)}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
 	}
 	return lines.join("\n");
 }
@@ -421,6 +426,9 @@ type SessionState = {
 	boundAgent?: string;
 	sessionTeammate?: string;
 	assignedRef?: string;
+	assignedBinding?: Binding;
+	// The assigned issue's title, read once per ref for the own-issue refusal.
+	assignedTitle?: { ref: string; title: string };
 	requestedRef?: string;
 	plan: Plan;
 	// Items that name an existing ticket. They live in the session's snapshot, not in Kata: the ticket can sit under any parent or
@@ -572,6 +580,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		namespace, host: options.delegateHost ?? {}, wording, store: host.delegateStore, persist, kata,
 		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
 		load, drain, cwd: () => path.resolve(currentCtx?.cwd ?? platform.cwd()), teammate: ownTeammate,
+		inbox: () => { const mode = inboxMode(); return mode.kind === "session" ? mode.user : undefined; },
 		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
@@ -1073,6 +1082,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		state.boundAgent = agentKey(ctx);
 		state.sessionTeammate = assigned?.teammate;
 		state.assignedRef = assigned?.ref;
+		state.assignedBinding = assigned?.binding;
 		const sources = parentSources(ctx, initRef, assigned);
 		const requested = explicitParent(sources)?.parent;
 		state.requestedRef = requested;
@@ -1748,6 +1758,32 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (next) await transition(job, next, "in_progress", {}, cwd);
 	}
 
+	// A delegate's `todo` plans under its own issue, so that issue is no task of it. A `done`, `drop` or `block` that names it, by its ref or
+	// its title, is refused with the commands that finish it (before any looser match, which could pick a sub-task whose title only contains
+	// it). A sub-task that bears that exact name is what the call means.
+	// Answers the ref a full id was pinned to, which `resolve` then takes in its place, so the id is pinned once.
+	async function refuseOwnIssue(job: Job, target: string | undefined): Promise<string | undefined> {
+		if (!target) return;
+		const ref = state.assignedRef, binding = state.assignedBinding, teammate = state.sessionTeammate;
+		if (!ref || !binding || !teammate) return;
+		if (state.plan.tasks.some(t => t.content === target || hasRef(t.ref, target) || listedName(t) === target)) return;
+		let named = hasRef(ref, target), pinnedTo: string | undefined;
+		// A full 26-character id names the issue too: it is pinned to the ref it stands for.
+		if (!named && !state.plan.local && FULL_ID_REF.test(target)) {
+			pinnedTo = await kata.pin(job, target, state.plan.workspace).catch(() => undefined);
+			named = !!pinnedTo && sameRef(pinnedTo, ref);
+		}
+		if (!named) {
+			try {
+				if (state.assignedTitle?.ref !== ref) state.assignedTitle = { ref, title: (await kata.show(job, ref, binding.workspace)).issue.title };
+				named = state.assignedTitle.title.trim().toLowerCase() === target.trim().toLowerCase();
+			} catch { return pinnedTo; }
+		}
+		if (!named) return pinnedTo;
+		const command = delegateCommand(options.executable, teammate, binding);
+		throw new Error(`"${target}" is your assigned issue ${ref}, not a task in your todo list: the tasks you plan are its sub-tasks. Finish it with Kata: ${command} close ${quote(ref)} --done --message '<${PROOF_MIN}+ characters>' --evidence '<kind>:<value>'. If you cannot finish it, ${command} meta set ${quote(ref)} work.attention needs-human (or stuck), and say why in a comment.`);
+	}
+
 	async function resolve(job: Job, target: string | undefined, phase: string | undefined, fallback: "active" | "none"): Promise<Task[]> {
 		if (phase && !target) {
 			const tasks = state.plan.tasks.filter(t => t.phase === phase);
@@ -2180,7 +2216,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			}
 			case "done":
 			case "drop": {
-				const tasks = (await resolve(job, params.task, params.phase, "active")).filter(t => OPEN.has(t.status));
+				const named = await refuseOwnIssue(job, params.task);
+				const tasks = (await resolve(job, named ?? params.task, params.phase, "active")).filter(t => OPEN.has(t.status));
 				refuseBeforeChanging(tasks, op === "done" ? "completed" : "abandoned", change);
 				for (const task of tasks) await transition(job, task, op === "done" ? "completed" : "abandoned", change, cwd);
 				break;
@@ -2195,7 +2232,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			case "block": {
 				// Refused before anything changes: a `pr:` that is not one https URL.
 				change.pr = parkedPr(change.evidence);
-				for (const task of await resolve(job, params.task, undefined, "active")) await transition(job, task, "blocked", change, cwd);
+				const named = await refuseOwnIssue(job, params.task);
+				for (const task of await resolve(job, named ?? params.task, undefined, "active")) await transition(job, task, "blocked", change, cwd);
 				break;
 			}
 			case "unblock":
@@ -3517,7 +3555,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		reminders++;
 		progressed = false;
 		const head = `Open Kata todo tasks${state.plan.parent ? ` under ${state.plan.parent}` : ""} (reminder ${reminders}/${LIMITS.maxReminders}):`;
-		const list = open.map(t => `- ${listedName(t)} — ${t.status}`);
+		const list = open.map(t => `- ${listedName(t)} — ${t.status}${handedBackMark(t)}`);
 		// A host that escapes markup in the text it shows the model gets plain text and one instruction line.
 		if (plain) return [head, ...list, "Continue, or update the plan: done with evidence, block or drop with a reason. If the user asked you to stop, block them with that reason."].join("\n");
 		return [

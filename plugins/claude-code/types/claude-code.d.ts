@@ -26,6 +26,12 @@ declare module "claude-code" {
 		| { model: string; agentId?: string; teammateId?: string; deny?: undefined }
 		| { deny: string; model?: undefined; agentId?: undefined; teammateId?: undefined };
 
+	// Where an agent's loop stands: `waiting` is held on background work it owns (or a plan's approval), `idle` is between turns until a message wakes it (every ended
+	// agent that can be resumed). In 2.1.334 `turn.complete` is raised while the task still reads `running`: `waiting` shows a moment after it.
+	export type AgentStatus = "pending" | "running" | "waiting" | "idle" | "completed" | "failed" | "killed";
+	// One agent loop of the session as `$.agent.list()` returns it (trimmed): `cwd` is the directory it works in, its own (a worktree) else the session's.
+	export type AgentInfo = { id: string; status: AgentStatus; cwd: string };
+
 	export type SpawnChunk = { stream: "stdout" | "stderr"; text: string };
 	export type RunResult = { exitCode: number; stdout: string; stderr: string; isStdoutTruncated: boolean; isStderrTruncated: boolean };
 	export type FileStat = { kind: "file" | "dir" | "other"; size: number; mtimeMs: number; isLink: boolean; realPath?: string };
@@ -80,6 +86,8 @@ declare module "claude-code" {
 				workflow?: { runId: string; agentIndex: number };
 				parentAgentId?: string;
 				permissionMode?: string;
+				// The directory the subagent runs in when the call set one; undefined means the parent's.
+				cwd?: string;
 			},
 			AgentSpawnResult
 		];
@@ -160,6 +168,7 @@ declare module "claude-code" {
 		// `check` asks the engine's permission decision for a call now: the other hooks run, nothing runs, no dialog opens.
 		tool: { check(input: Pick<ToolCheckInput, "tool" | "input">): Promise<ToolCheckResult> };
 		env: { get(name: string): Promise<string | undefined> };
+		agent: { list(): Promise<AgentInfo[]> };
 		state: {
 			get<P extends keyof PluginState, K extends keyof PluginState[P]>(address: StateAddress<P, K>): Promise<{ value: StateValue<P, K>; version: number }>;
 			// `ifVersion`: write only while the value stands at that version; `isSet` is false when another write beat it.
