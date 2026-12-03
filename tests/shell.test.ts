@@ -599,9 +599,14 @@ test("a variable set to kata is read through defaults, newlines and backticks, a
     "K=`realpath $(which kata)`; $K x", "K=`echo $(which kata)`; $K x",
   ]) expect([command, named(command)]).toEqual([command, true]);
   for (const command of [
-    "K=$(echo -- kata); $K x", "K=$(echo kata)-wrapper; $K x", "K=${KATA:-kata}x; $K x", "K=$(which kata\necho x); $K x",
+    "K=$(echo -- kata); $K x", "K=$(echo kata)-wrapper; $K x", "K=${KATA:-kata}x; $K x",
     'K=$(echo "kata)"); $K x', 'J=${K:-"kata}"}; $J x', "K=${X:-${HOME}}; $K x",
+    "K=$(which kata)`x`; $K y", "K=${KATA:-kata}`x`; $K y", 'K="${A:-kata}"`x`; $K y', 'K="${A:-kata};x"; $K y', 'K="${A:-kata}|x"; $K y', 'K="${A:-kata})"; $K y',
+    'K="${A:-kata}&"; $K y', '${A:-kata}")" y', "K=${A:-kata}\\'; $K y", 'K="$(which kata);x"; $K y', 'K="$(which kata)|x"; $K y', 'K="$(which kata)>x"; $K y',
+    "K=kata; ${K:-x}y z",
   ]) expect([command, named(command)]).toEqual([command, false]);
+  // A known miss: a second command in the substitution after a newline is not read, though the first one's output is still Kata.
+  expect(named("K=$(which kata\necho x); $K x")).toBe(false);
 });
 
 test("a variable set from nested forms is read in linear time", async () => {

@@ -109,10 +109,14 @@ const PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
 const MAX_NESTING = 32;
 // A command word longer than this (in source characters) names none of the programs that print a path; `basename` would read all of it.
 const MAX_PROGRAM = 256;
-// A variable's own default `${NAME:-` (also `-`, `:=`, `=`), the name captured.
-const DEFAULT = /\$\{(\w+):?[-=]/y;
-// What may follow a word that names the program: the end, whitespace, an operator, a closing quote or backtick.
-const boundary = (char: string | undefined) => char === undefined || /[\s;|&<>()`"']/.test(char);
+// Whether the `${` at the start of `text` closes at the end of `text` (nested `${…}` counted).
+function closesAtEnd(text: string): boolean {
+	for (let n = 0, depth = 0; n < text.length; n++) {
+		if (text[n] === "$" && text[n + 1] === "{") { depth++; n++; }
+		else if (text[n] === "}" && --depth === 0) return n === text.length - 1;
+	}
+	return false;
+}
 // What the lexer's nested segments say about substitutions, found in one pass: for each segment the first segment of each body listed after it
 // (`children`: the bodies of the substitutions its words hold, and any subshell, which no word's range holds), for the first segment of a body its
 // last segment that holds a word (`lastWords`), and for each segment the next one of its depth (`next`, -1 if none).
@@ -215,22 +219,24 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		// `at` is the segment and `word` the word holding `text`.
 		const namesKata = (text: string | undefined, at: number, word: ShellWord, level = 0): boolean => {
 			if (text === undefined || level > MAX_NESTING) return false;
+			// A variable's own default `${NAME:-` (also `-`, `:=`, `=`).
+			const defaults = /\$\{\w+:?[-=]/y;
 			let pos = text.length - text.trimStart().length, opens = 0;
 			for (;;) {
-				DEFAULT.lastIndex = pos;
-				if (!DEFAULT.test(text)) break;
-				pos = DEFAULT.lastIndex; opens++;
+				defaults.lastIndex = pos;
+				if (!defaults.test(text)) break;
+				pos = defaults.lastIndex; opens++;
 			}
 			if (text.startsWith("$(", pos) || text[pos] === "`") {
 				const ticks = text[pos] === "`", body = bodyOf(at, word);
 				if (body === undefined || !printsKata(body, level)) return false;
-				// What follows the substitution in the source: closing quotes, the `}` of each default, then a boundary.
+				// What follows the substitution in the source: closing quotes, the `}` of each default, then the end of the word or whitespace.
 				let close = closeAt(body, ticks);
 				if (close < 0) return false;
 				const quotes = () => { while (command[close + 1] === '"' || command[close + 1] === "'") close++; };
 				quotes();
 				for (let n = 0; n < opens; n++) { if (command[++close] !== "}") return false; quotes(); }
-				return boundary(command[close + 1]);
+				return close + 1 >= word.end || /\s/.test(command[close + 1]);
 			}
 			// A plain word: its first word is where whitespace ends it, and a default ends at its own `}` (a `${…}` inside it does not).
 			let end = pos, depth = 0, first = -1;
@@ -243,7 +249,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 			if (!isKata(text.slice(pos, first < 0 ? end : first))) return false;
 			if (!opens) return true;
 			for (let n = 0; n < opens; n++) if (text[end + n] !== "}") return false;
-			return boundary(text[end + opens]);
+			return text[end + opens] === undefined || /\s/.test(text[end + opens]);
 		};
 		for (let at = 0; at < segments.length; at++) {
 			const { words, end } = segments[at];
@@ -251,9 +257,8 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 			const setter = SETTERS.has(words[0]?.value);
 			if (context && !setter) {
 				const word = words[context.index], plain = /^\$(?:(\w+)|\{(\w+)(?:\[[@*0-9]+\])?\})$/.exec(word.value);
-				DEFAULT.lastIndex = 0;
-				const name = plain ? plain[1] ?? plain[2] : DEFAULT.exec(word.value)?.[1];
-				if (name && (set.get(name) || !plain && namesKata(word.value, at, word))) return name;
+				const name = plain ? plain[1] ?? plain[2] : /^\$\{(\w+):?[-=]/.exec(word.value)?.[1];
+				if (name && (plain ? set.get(name) : closesAtEnd(word.value) && (set.get(name) || namesKata(word.value, at, word)))) return name;
 				continue;
 			}
 			for (const word of words) if (ASSIGNMENT.test(word.value)) set.set(assignedName(word.value), namesKata(word.value.slice(word.value.indexOf("=") + 1), at, word));
