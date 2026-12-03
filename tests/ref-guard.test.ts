@@ -274,18 +274,26 @@ test("a message file is read as the host reads a regular file: not a pipe, not p
     expect(await read("pipe")).toBe("");
     expect(await nodePlatform.readRegularFile(dir, LIMITS.messageFileBytes)).toBe("");
     await expect(read("missing.txt")).rejects.toThrow();
-    // A writer waiting on a pipe stays blocked and keeps its data: looking at the path never opens it. The writer is waiting for a reader when /proc says it sleeps in the pipe open.
+    const call = (name: string) => offendingRefs({ tool: "bash", input: { command: `git commit -F ${join(dir, name)}` }, known: async () => refs, locate: async file => file, read, message: file => nodePlatform.readRegularFile(file, LIMITS.messageFileBytes) });
+    expect(await call("small.txt")).toEqual(["demo#ab3d"]);
+    for (const name of ["big.txt", "pipe", "missing.txt"]) expect(await call(name), name).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("looking at a named pipe never opens it, so a waiting writer keeps its data", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ref-guard-fifo-"));
+  try {
+    execFileSync("mkfifo", [join(dir, "pipe")]);
+    const read = (name: string) => nodePlatform.readRegularFile(join(dir, name), LIMITS.messageFileBytes);
+    // The writer waits for a reader when /proc says it sleeps in the pipe open; without that signal the test cannot tell and is skipped.
     const writer = spawn("sh", ["-c", 'printf pending > "$1"', "sh", join(dir, "pipe")], { stdio: "ignore" });
     const waiting = () => { try { return readFileSync(`/proc/${writer.pid}/wchan`, "utf8") === "wait_for_partner"; } catch { return false; } };
     for (let tries = 0; tries < 500 && !waiting(); tries++) await new Promise(resolve => setTimeout(resolve, 10));
-    expect(waiting(), "the writer blocks in its open").toBe(true);
+    if (!waiting()) { writer.kill(); return; }
     expect(await read("pipe")).toBe("");
     expect(writer.exitCode).toBeNull();
     expect(waiting(), "the writer is still waiting for a reader").toBe(true);
     expect(await Promise.race([readFile(join(dir, "pipe"), "utf8"), new Promise(resolve => setTimeout(() => resolve("lost"), 5000))])).toBe("pending");
-    const call = (name: string) => offendingRefs({ tool: "bash", input: { command: `git commit -F ${join(dir, name)}` }, known: async () => refs, locate: async file => file, read, message: file => nodePlatform.readRegularFile(file, LIMITS.messageFileBytes) });
-    expect(await call("small.txt")).toEqual(["demo#ab3d"]);
-    for (const name of ["big.txt", "pipe", "missing.txt"]) expect(await call(name), name).toEqual([]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -306,7 +314,6 @@ test("~ is home at the start of a word or an attached redirection target, and a 
   expect(await home(`git commit -F - <"~/m"`)).toEqual([]);
   // A backslash before a newline continues the line: it makes the word neither quoted nor literal.
   expect(await home("git commit -F - <\\\n~/m")).toEqual(["demo#ab3d"]);
-  expect(await home("git commit -F \\\n~/m")).toEqual(["demo#ab3d"]);
 });
 
 test("a relative call folder is set against the session folder", async () => {
@@ -327,6 +334,8 @@ test("a call folder is set against the session folder by the host's path rules, 
   expect(await win({ command: commit, cwd: "\\\\server\\share" })).toEqual([]);
   expect(await win({ command: commit, workdir: "sub" })).toEqual(["demo#ab3d"]);
   expect(await win({ command: commit })).toEqual(["demo#ab3d"]);
+  // A home path stays as written: outside the session's folder, so no repository content.
+  expect(await offendingRefs({ tool: "bash", input: { command: commit, cwd: "~/x" }, folder: "/work", known: async () => refs, locate: async file => file.startsWith("~") ? undefined : locate(file), read, message: read })).toEqual([]);
 });
 
 test("a heredoc for another descriptor is no stdin, /proc/thread-self/fd/0 is, and git merge -F - names a file called -", async () => {

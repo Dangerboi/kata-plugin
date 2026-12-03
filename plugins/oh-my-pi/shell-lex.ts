@@ -277,10 +277,10 @@ export function commandSegments(command: string): Segment[] {
 					if (attached?.[3]) addRedirect(attached[1] ?? "", attached[2], attached[3], literalStart(REDIRECT_PARTS.exec(command.slice(start, i))?.[3] ?? ""));
 				}
 			}
-		} else if (awaitingTarget === cur) { awaitingTarget = undefined; lastWord = { value, start, end: i }; if (pending) addRedirect(pending.fd, pending.op, value, literalStart(command.slice(start, start + 8))); }
+		} else if (awaitingTarget === cur) { awaitingTarget = undefined; lastWord = { value, start, end: i }; if (pending) addRedirect(pending.fd, pending.op, value, LITERAL_START.test(command.slice(start, start + 2))); }
 		else {
 			caseWord(value); lastWord = { value, start, end: i };
-			if (literalStart(command.slice(start, start + 8))) lastWord.literal = true;
+			if (LITERAL_START.test(command.slice(start, start + 2))) lastWord.literal = true;
 			addWord(cur, lastWord);
 		}
 		if (stopped || brace) resume.set(lastWord!, { inQuote: stopped, brace });

@@ -92,7 +92,7 @@ const OTHER_FD = /^\/(?:dev\/fd|proc\/(?:self|thread-self|\d+)\/fd)\/\d+$/;
 const FILE_OPTION = /^--fil(?:e)?$/;
 
 // Messages and trailers supplied to Git, including heredocs and here-strings read from stdin, and the files `-F`/`--file` name. Other words
-// such as --author and pathspecs are not messages. `cwd`: where the bash call names it runs, resolved against `folder`, the session's folder, with `resolve`; `folder` is where it runs when it names none.
+// such as --author and pathspecs are not messages. `cwd`: the folder the call names to run in, set against `folder`, the session's folder, with `resolve`; a call that names none runs in `folder`.
 // A file an earlier command of the same call writes (a redirection, `tee`) is not read: shell file writes are not checked.
 function gitMessages(command: string, cwd: string | undefined, folder: string | undefined, resolve: Resolve): Added[] {
 	const added: Added[] = [];
@@ -179,7 +179,7 @@ function gitMessages(command: string, cwd: string | undefined, folder: string | 
 
 // Where `dir` lies when set against the folder `base`, by the host's path rules.
 export type Resolve = (base: string, dir: string) => string;
-const joinFolder: Resolve = (base, dir) => foldDir(base, dir) ?? dir;
+const joinFolder: Resolve = (base, dir) => foldDir(base, dir) as string;
 
 function addedBy(tool: string, input: unknown, folder: string | undefined, resolve: Resolve): Added[] {
 	const call = fields(input), file = asString(call.path) ?? asString(call.file_path) ?? asString(call.notebook_path);
