@@ -14,18 +14,21 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Changed
 
-#### Repository content
-
-- The refusal for a call that puts a Kata ref into the repository reads `Refused: this <tool> call puts <ref> into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.` and no longer mentions `KATA_REF_GUARD`; the setting is unchanged and still shown by `/kata status`. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
-
 #### Delegates
 
 - A delegate's report is never posted on a closed issue. A delegate's follow-up run after its issue closed no longer adds a `Report from subagent … (after a follow-up)` comment, where it used to post one; the issue stays closed and the report is not recorded. Thanks to @salmonumbrella ([#198](https://github.com/Dangerboi/kata-plugin/issues/198)).
+
+#### Repository content
+
+- The refusal for a call that puts a Kata ref into the repository reads `Refused: this <tool> call puts <ref> into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.` and no longer mentions `KATA_REF_GUARD`; the setting is unchanged and still shown by `/kata status`. Thanks to @salmonumbrella ([#179](https://github.com/Dangerboi/kata-plugin/issues/179)).
 
 ### Fixed
 
 #### Plans
 
+- `/new` and `/resume` to another session now end the session they leave the way quitting does: an automatic parent that holds only untracked delegates' reports closes as wontfix instead of staying open, and the close records the leaving session.
+  - A switch to the session's own fork leaves it open, and so does a delegate still running when the session is left.
+  - When the session is still busy (posting reports, handing back a delegate's issue, saving its todo list) and the end-of-session closes cannot start within 2 seconds, they are skipped and the parent stays open until the session is resumed and quit, as quitting does under omp's 2-second shutdown cut.
 - A ticket item's ref is printed once in the plan, not again after its text. Thanks to @salmonumbrella ([#187](https://github.com/Dangerboi/kata-plugin/issues/187)).
 - A task that is completed or abandoned no longer reads `delegated` in the plan. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).
 - The `Kata:` line for a dropped or removed task comes before every other line of the result. Thanks to @salmonumbrella ([#199](https://github.com/Dangerboi/kata-plugin/issues/199)).

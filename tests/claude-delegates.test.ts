@@ -744,6 +744,8 @@ test("an idle teammate is ended with the session: its issue is handed back for r
 	await h.agentTurn("agent-idle-end", "Waiting for the lead's answer.");
 	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
 	await h.end();
+	// The end waits only so long for Kata (the engine's 1.5 s chain); what it leaves unfinished completes after it returns.
+	await eventually(async () => { const issue = (await show(ref)).issue; return !issue.metadata["claude.subagent_id"] && (await labelsOf(ref)).includes("needs-review"); }, true);
 	const after = await show(ref);
 	expect(after.issue.status).toBe("open");
 	expect(after.issue.metadata.teammate).not.toBe(teammate);
@@ -813,6 +815,7 @@ test("an idle settle that Kata refused is finished by the session end, which han
 	await h.agentTurn("agent-pending-end", "Idle while Kata is busy.");
 	failFor = "";
 	await h.end();
+	await eventually(async () => { const issue = (await show(ref)).issue; return !issue.metadata["claude.subagent_id"] && (await labelsOf(ref)).includes("needs-review") && (await commentsOf(ref)).join("\n").includes("Idle while Kata is busy."); }, true);
 	const after = await show(ref);
 	expect(after.issue.metadata.teammate).not.toBe(teammate);
 	expect(after.issue.metadata["claude.subagent_id"]).toBeUndefined();
