@@ -96,7 +96,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			return { spawn: spawnEvents, deliver: (text: string) => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }) };
 		},
 	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: process.env.KATA_OMP_DEBUG, attentionHarness: "pi", prefetch: true,
-		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status } });
+		endOnSwitch: true, native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status } });
 	const taskCalls = new Map<string, TaskCall>();
 	let callsLead: string | undefined;
 	const over = (call: string) => { taskCalls.delete(call); core.delegates.release(call); };
@@ -391,6 +391,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 	// never the lead's: its id is unknown until its session file has a header, and until then `id` is undefined (its closes
 	// record nothing). Undefined for the lead before session start exported its pair: its closes go as omp spawns them.
 	function transcriptPairOf(ctx: any): { agent: string; id: string | undefined } | undefined {
+		// The audit of a session a switch leaves runs after the process already exports the new session's pair.
+		if (typeof ctx?.leavingSession === "string") return { agent: NAMESPACE, id: ctx.leavingSession };
 		if (!ctx || main(ctx)) return exportedTranscript();
 		return childSession(store.of(ctx)?.sessionId) ?? { agent: NAMESPACE, id: undefined };
 	}

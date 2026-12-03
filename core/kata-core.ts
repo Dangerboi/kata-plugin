@@ -77,6 +77,8 @@ interface CoreOptions {
 	env?(name: CoreEnvName): string | undefined;
 	// "shutdown": the automatic parent closes only when the lead's session ends (a shutdown of kind `end`), never in a turn's settle or a drain. Default "drain".
 	closeParent?: "drain" | "shutdown";
+	// true: a switch away from a main session ends it (the end-of-session audit of its automatic parents) before the new session binds, for a host that emits no shutdown for the session a switch leaves (omp's /new and /resume). Its exec calls carry a context whose `leavingSession` is the leaving session's id. Default: the switch ends nothing (pi shuts the session down, Claude Code's /clear and /resume end nothing and settle at the next shutdown).
+	endOnSwitch?: true;
 	// How the host's todo tool is named and used, for the advice in the core's messages. Default: the `todo` tool's, or omp's own tool's (NATIVE_WORDING) when `native`.
 	wording?: ToolWording;
 	// true: the host's own todo list is mirrored into Kata (omp's native todo through `todo.mirror`), and `todo.applyRefusal` (a delegate: `todo.guard`) refuses what Kata's
@@ -1931,6 +1933,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// Tasks a pi source left for the fork that replaces it, by source session id: the fork runs in a new plugin instance.
 	const forkSources = ((globalThis as Record<symbol, unknown>)[Symbol.for(`kata.${namespace}.forkSources`)] ??= new Map<string, Leaving>()) as Map<string, Leaving>;
 
+	// The end-of-session audit of the lead whose plan is bound (a shutdown of kind `end`, or a switch the host ends the session by): the plan is read, `prepare` runs
+	// (teammates end, a parent probe), then every automatic parent is swept as the session's end. Returns the tasks the lead leaves.
+	async function endLead(job: Job, prepare?: () => Promise<void> | void): Promise<Leaving | undefined> {
+		await load(job, state.plan.workspace).catch(debug);
+		await prepare?.();
+		await sweep(job, true, true);
+		return leaving();
+	}
 	// A main session starts: the session it replaces ends (its attention, its tasks) or hands its tasks to this fork, then this one binds and its attention
 	// starts. `session.start` runs it, and so does every other entry of a native host that finds a new main session first (a mirrored list, a guarded call,
 	// `/todo ref`, a prompt: omp may deliver any of them before `session_start`), so the switch is handled once, whichever comes first.
@@ -1940,20 +1950,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const forkOf = forkSource(ctx);
 		const switchedToFork = !!currentId && forkOf === currentId && state.bound;
 		const ends = !!currentId && !!id && currentId !== id && state.bound && !switchedToFork;
-		const ending = ends ? leaving() : undefined;
 		let source: Leaving | undefined;
 		if (switchedToFork) source = leaving();
 		// pi: the source's instance left its tasks at its fork shutdown (read below, after bind, if it did not).
 		else if (begin.forked && forkOf) { source = forkSources.get(forkOf); forkSources.delete(forkOf); }
-		// The leaving session's end-of-session audit (what `shutdown` does for an ending lead) runs before the bind replaces its settlement state:
-		// omp emits no shutdown for it. A failed audit must not keep the new session from binding.
-		if (ends) {
-			try {
-				await load(job, state.plan.workspace).catch(debug);
-				delegates.endTeammates(job);
-				await sweep(job, true, true);
-			} catch (error) { debug(error); }
+		// The host emits no shutdown for the session it leaves: its automatic parents are audited here, before the bind replaces the settlement
+		// state, as the leaving session (its ctx for Kata calls, which carry its transcript). A local plan has nothing in Kata to close. A failed audit does not keep the new session from binding.
+		if (ends && options.endOnSwitch && !state.plan.local && currentCtx) {
+			const left = Object.create(currentCtx, { leavingSession: { value: currentId } });
+			try { await endLead({ ...job, ctx: left }); } catch (error) { debug(error); }
 		}
+		// Computed after the audit: a task whose pending close it dropped is no longer held back.
+		const ending = ends ? leaving() : undefined;
 		// The previous session ended whether or not this one binds: its attention, its tasks and its fork's share go either way.
 		const unbound = await bind(job, ctx, opts).then(() => undefined, (error: unknown) => ({ error }));
 		reminders = 0;
@@ -3666,17 +3674,21 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		await bounded((async () => {
 			await serial(async job => {
 				const endAttention = attention.release();
-				await load(job, state.plan.workspace).catch(debug);
 				const ends = main(ctx) && (reason.kind === "end" || reason.kind === "delegate");
-				if (main(ctx) && reason.kind === "end") delegates.endTeammates(job);
-				// A pi child that started before this lead had a plan made the session's automatic parent itself (see `join` in pi-child.ts),
-				// and may have left reports on it: an ending lead with no plan binds that parent, so its close is audited.
-				if (ends && !state.plan.parent && !state.plan.local) {
-					const found = await probedSession(job, ctx).catch(error => { debug(error); return undefined; });
-					if (found && found !== "down") { setParent(found); await load(job, found.workspace).catch(debug); }
+				let ending: Leaving | undefined;
+				if (ends) ending = await endLead(job, async () => {
+					if (reason.kind === "end") delegates.endTeammates(job);
+					// A pi child that started before this lead had a plan made the session's automatic parent itself (see `join` in pi-child.ts),
+					// and may have left reports on it: an ending lead with no plan binds that parent, so its close is audited.
+					if (!state.plan.parent && !state.plan.local) {
+						const found = await probedSession(job, ctx).catch(error => { debug(error); return undefined; });
+						if (found && found !== "down") { setParent(found); await load(job, found.workspace).catch(debug); }
+					}
+				});
+				else {
+					await load(job, state.plan.workspace).catch(debug);
+					await sweep(job, options.closeParent !== "shutdown", false);
 				}
-				await sweep(job, options.closeParent !== "shutdown" || ends, ends);
-				const ending = ends ? leaving() : undefined;
 				await endAttention(job);
 				await moveMarks(job, ending, undefined);
 			});
