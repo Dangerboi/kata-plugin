@@ -37,8 +37,6 @@ Each prompt carries the plan as hidden context after the user's text. A section 
 
 While a task is delegated, the plugin reads Kata before it builds the plan section, so a task a subagent closed shows as done. The prompt waits for that read at most 250 ms; a read that fails or runs out sends no plan section that turn, rather than one from memory that may still show the task as delegated.
 
-While a task is delegated, the plugin reads Kata before it builds the plan section, so a task a subagent closed shows as done. The prompt waits for that read at most 250 ms; a read that fails or runs out sends no plan section that turn, rather than one from memory that may still show the task as delegated.
-
 Every close records the lead's session ([Record agent sessions on closes](../how-to/record-session-transcripts.md)): `KATA_TRANSCRIPT_AGENT=claude` and the lead's session id, plus `KATA_CLOSE_TRANSCRIPT_ENABLED` only when Claude Code's environment sets it (an empty value included); otherwise Kata's config decides. A close the plugin makes, a delegate's `todo` close included, carries them in that call's environment; a `kata close` the lead or a delegate runs in `Bash` carries them as variables the rewrite sets for that command ([Shell](#shell)). A delegate has no session of its own: its transcript is part of the lead's, so its closes record the lead's session. `KATA_CLOSE_TRANSCRIPT_ENABLED` in Claude Code's environment overrides Kata's config.
 
 ## Delegates
