@@ -210,7 +210,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		const candidate = childParent() && mcpCarriesTeammate(event.toolName, event.input);
 		const listed = candidate && typeof pi.getAllTools === "function" ? pi.getAllTools().find(tool => tool.name === event.toolName) : undefined;
 		const schema = listed ? (listed.parameters ?? null) : undefined;
-		if (candidate && mcpCarriesTeammate(event.toolName, event.input, schema)) {
+		if (candidate && mcpCarriesTeammate(event.toolName, event.input, { schema })) {
 			if (!current) return { block: true, reason: "Kata child binding is unavailable; retry after parent startup." };
 			(event.input as Record<string, unknown>).teammate = current.teammate;
 		}
