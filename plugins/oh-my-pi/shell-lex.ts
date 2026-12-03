@@ -10,13 +10,16 @@ export type ShellWord = { value: string; start: number; end: number; literal?: b
 type Redirect = { fd: string; op: string; target: string; literal: boolean };
 export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 export const assignedName = (word: string) => word.slice(0, word.indexOf("=")).replace(/\+$/, "");
+// `bodies`: the heredocs and here-strings on stdin (those for another fd are left out).
 type Segment = { words: ShellWord[]; bodies: string[]; end: string; depth: number; unsafe?: boolean; fresh?: boolean; holdsRedirection?: boolean; redirects?: Redirect[] };
 // The fd a redirection starts with: digits, or a `{name}` the shell fills in.
 const FD_TEXT = String.raw`\d+|\{[A-Za-z_]\w*\}`;
 const FD = new RegExp(`^(?:${FD_TEXT})$`);
-const REDIRECT = new RegExp(`^(?:${FD_TEXT})?[<>][<>|&]*$`);
-const REDIRECT_PARTS = new RegExp(`^(${FD_TEXT})?([<>][<>|&]*)$`);
-const ATTACHED_REDIRECT = new RegExp(`^(${FD_TEXT})?([<>][<>|&]*)([^]+)$`);
+// A redirection word: its fd, operator and what follows the operator (the target, when written attached).
+const REDIRECT_PARTS = new RegExp(`^(${FD_TEXT})?([<>][<>|&]*)([^]*)$`);
+const isRedirect = (word: string) => { const parts = REDIRECT_PARTS.exec(word); return !!parts && !parts[3]; };
+// Whether a word starts with a quote or backslash, so the shell expands no `~` in it.
+const LITERAL_START = /^\$?["'\\]/;
 const ANSI_ESCAPES: Record<string, string> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
 // The text of the `$'…'` escape at `at` (a backslash) and where it ends; an unknown or out-of-range escape keeps its backslash, as the
 // shell does (`\U110000` stays as written; the shell's bytes for it depend on the locale), and a NUL (`\0`, `\x00`, `\c@`) is returned
@@ -112,6 +115,8 @@ type CaseState = "head" | "pattern" | "body";
 type Frame = { kind: "group" | "paren" | "backtick"; owner: Segment; word?: ShellWord; at: number; cases?: CaseState[] };
 // Most segments hold no heredoc; they share one empty list rather than each allocating its own.
 const NO_BODIES: string[] = [];
+// Only a heredoc or here-string on fd 0 is stdin; one for another fd (`3<<<x`) is no body.
+const stdinFd = (fd: string) => fd === "" || fd === "0";
 const addBody = (segment: Segment, body: string) => { if (segment.bodies === NO_BODIES) segment.bodies = []; segment.bodies.push(body); };
 const NO_WORDS: ShellWord[] = [];
 const addWord = (segment: Segment, word: ShellWord) => { if (segment.words === NO_WORDS) segment.words = []; segment.words.push(word); };
@@ -191,7 +196,7 @@ export function commandSegments(command: string): Segment[] {
 		else { addWord(cur, word); started.add(cur); }
 		return word;
 	};
-	let i = 0, backtick = false, heredoc: string | undefined, dashed = false, owner: Segment | undefined, wantDelimiter = false, wantDash = false, hereString = false, heredocQuoted = false;
+	let i = 0, backtick = false, heredoc: string | undefined, dashed = false, owner: Segment | undefined, wantDelimiter = false, wantDash = false, hereString = false, heredocQuoted = false, hereFd = "", heredocFd = "", stringFd = "";
 	const continued = (at: number) => command.slice(at, at + 2) === "\\\n" ? 2 : 0;
 	// What a word cut by a substitution goes on with: inside its double quote, and the `${` depth it was left in.
 	const resume = new Map<ShellWord, { inQuote: boolean; brace: number }>();
@@ -239,13 +244,13 @@ export function commandSegments(command: string): Segment[] {
 			}
 			value += char; i++;
 		}
-		if (wantDelimiter) { heredoc = value; dashed = wantDash; heredocQuoted = /['"\\]/.test(command.slice(start, i)); owner = cur; wantDelimiter = false; return; }
+		if (wantDelimiter) { heredoc = value; heredocFd = hereFd; hereFd = ""; dashed = wantDash; heredocQuoted = /['"\\]/.test(command.slice(start, i)); owner = cur; wantDelimiter = false; return; }
 		if (hereString || (resumed && pendingHereStrings.has(resumed))) {
 			hereString = false;
 			const word = resumed ?? { value, start, end: i };
 			if (resumed) { resumed.value = value; resumed.end = i; }
 			if (stopped) { pendingHereStrings.add(word); resume.set(word, { inQuote: true, brace }); lastWord = word; }
-			else { pendingHereStrings.delete(word); addBody(cur, value); }
+			else { pendingHereStrings.delete(word); if (stdinFd(stringFd)) addBody(cur, value); }
 			return;
 		}
 		if (resumed) { resumed.value = value; resumed.end = i; lastWord = resumed; }
@@ -253,19 +258,24 @@ export function commandSegments(command: string): Segment[] {
 			// A redirection operator, with its leading fd. A `<(…)` that starts a word is an argument, as is one after an fd (`2>(cmd)`);
 			// right after an operator it is that operator's target, and written after the target's text (`>log<(x)`) it is part of it.
 			lastWord = { value, start, end: i };
+			if (command[i] === "<" && command[i + 1] === "<" && FD.test(value)) hereFd = value;
 			const waiting = awaitingTarget === cur, substituting = command[i] === "(" && /[<>]$/.test(value);
 			if (substituting) processAt = i;
-			if (substituting && !waiting && REDIRECT.test(value)) { caseWord(value); addWord(cur, lastWord); }
+			if (substituting && !waiting && isRedirect(value)) { caseWord(value); addWord(cur, lastWord); }
 			else {
 				cur.holdsRedirection = true;
 				if (substituting) awaitingTarget = undefined;
-				else if (command[i] !== "`" && REDIRECT.test(value)) { awaitingTarget = cur; const [, fd, op] = REDIRECT_PARTS.exec(value)!; pending = { fd: fd ?? "", op }; }
-				else if (command[i] !== "`") { const attached = ATTACHED_REDIRECT.exec(value); if (attached) addRedirect(attached[1] ?? "", attached[2], attached[3], true); }
+				else if (command[i] !== "`" && isRedirect(value)) { awaitingTarget = cur; const [, fd, op] = REDIRECT_PARTS.exec(value)!; pending = { fd: fd ?? "", op }; }
+				else if (command[i] !== "`") {
+					// An attached target is literal when the text after the operator starts with a quote (`>"~/m"`).
+					const attached = REDIRECT_PARTS.exec(value);
+					if (attached?.[3]) addRedirect(attached[1] ?? "", attached[2], attached[3], LITERAL_START.test(REDIRECT_PARTS.exec(command.slice(start, i))?.[3] ?? ""));
+				}
 			}
-		} else if (awaitingTarget === cur) { awaitingTarget = undefined; lastWord = { value, start, end: i }; if (pending) addRedirect(pending.fd, pending.op, value, quoted && /^\$?["']/.test(command.slice(start, start + 2))); }
+		} else if (awaitingTarget === cur) { awaitingTarget = undefined; lastWord = { value, start, end: i }; if (pending) addRedirect(pending.fd, pending.op, value, LITERAL_START.test(command.slice(start, start + 2))); }
 		else {
 			caseWord(value); lastWord = { value, start, end: i };
-			if (quoted && /^\$?["']/.test(command.slice(start, start + 2))) lastWord.literal = true;
+			if (LITERAL_START.test(command.slice(start, start + 2))) lastWord.literal = true;
 			addWord(cur, lastWord);
 		}
 		if (stopped || brace) resume.set(lastWord!, { inQuote: stopped, brace });
@@ -289,7 +299,7 @@ export function commandSegments(command: string): Segment[] {
 			// An unterminated heredoc ends the lexer early: the status after it is unknown, so nothing before it is proven.
 			if (!terminated) { cur.end = "<<"; break; }
 			const body = lines.join("\n");
-			addBody(owner!, body);
+			if (stdinFd(heredocFd)) addBody(owner!, body);
 			if (!heredocQuoted && /`|\$\(/.test(body)) owner!.unsafe = true;
 			if (i >= command.length) break;
 			heredoc = undefined;
@@ -361,7 +371,7 @@ export function commandSegments(command: string): Segment[] {
 			}
 			split(operator); i += operator.length; continue;
 		}
-		if (live && command.slice(i, i + 3) === "<<<") { cur.unsafe = true; cur.holdsRedirection = true; i += 3; hereString = true; continue; }
+		if (live && command.slice(i, i + 3) === "<<<") { cur.unsafe = true; cur.holdsRedirection = true; i += 3; hereString = true; stringFd = hereFd; hereFd = ""; continue; }
 		if (live && command.slice(i, i + 2) === "<<") { cur.holdsRedirection = true; wantDash = command[i + 2] === "-"; i += wantDash ? 3 : 2; wantDelimiter = true; continue; }
 		readWord();
 	}

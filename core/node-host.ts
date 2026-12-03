@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import type { InboxStream } from "./inbox";
 import { appendFileSync, realpathSync } from "node:fs";
 import { constants } from "node:fs";
-import { open, readFile } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { ownedBy, teammateOf } from "./model";
@@ -23,15 +23,22 @@ export const nodePlatform: Platform = {
 	appendFile: appendFileSync,
 	readFile: file => readFile(file, "utf8"),
 	async readRegularFile(file, maxBytes) {
-		const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+		// Look before opening: opening a pipe frees a writer waiting on it and loses its data, and opening a serial device resets it.
+		const before = await stat(file);
+		if (!before.isFile()) return "";
+		const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
 		try {
-			const info = await handle.stat(), size = info.size;
-			if (!info.isFile() || size > maxBytes) return "";
-			// One byte past the cap shows a file that grew since the stat.
-			const buffer = Buffer.alloc(Math.min(size, maxBytes) + 1);
+			const info = await handle.stat();
+			if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino) return "";
+			// To the end of the file, one byte past the cap showing a file too large (or one that grew since the stat).
+			const chunks: Buffer[] = [];
 			let length = 0;
-			for (let read = 1; read && length < buffer.length; length += read) read = (await handle.read(buffer, length, buffer.length - length, length)).bytesRead;
-			return length > maxBytes ? "" : buffer.toString("utf8", 0, length);
+			while (length <= maxBytes) {
+				const chunk = Buffer.alloc(Math.min(65536, maxBytes + 1 - length)), { bytesRead } = await handle.read(chunk, 0, chunk.length, length);
+				if (!bytesRead) break;
+				chunks.push(chunk.subarray(0, bytesRead)); length += bytesRead;
+			}
+			return length > maxBytes ? "" : Buffer.concat(chunks).toString("utf8");
 		} finally { await handle.close(); }
 	},
 	home: homedir(),

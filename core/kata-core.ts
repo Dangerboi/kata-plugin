@@ -3198,7 +3198,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					return role !== "message" && canonical.slice(base.length).split(separator).includes(".git") ? undefined : canonical;
 				},
 				read: file => platform.readFile(file),
-				message: file => platform.readRegularFile(path.resolve(cwd, home(file)), LIMITS.messageFileBytes),
+				message: file => platform.readRegularFile(home(file), LIMITS.messageFileBytes),
 			});
 			if (!found.length) return undefined;
 			return `Refused: this ${call.tool} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;

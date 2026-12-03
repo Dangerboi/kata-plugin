@@ -85,19 +85,19 @@ function sameFile(file: string): string {
 	return (file.startsWith("/") ? "/" : "") + out.join("/");
 }
 // A stdin path: a hyphen, or what a Linux process reads as its own stdin.
-const STDIN = new Set(["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
+const STDIN = new Set(["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/thread-self/fd/0"]);
 // Another descriptor of this or any process (`/dev/fd/3`, `/proc/self/fd/3`, `/proc/123/fd/3`): never read.
 const OTHER_FD = /^\/(?:dev\/fd|proc\/(?:self|thread-self|\d+)\/fd)\/\d+$/;
 // The `-F`/`--file` option under its own name: `--fil` and `--file` (`--fi` is also `--fixup`).
 const FILE_OPTION = /^--fil(?:e)?$/;
 
 // Messages and trailers supplied to Git, including heredocs and here-strings read from stdin, and the files `-F`/`--file` name. Other words
-// such as --author and pathspecs are not messages. `cwd`: where the bash call runs; `folder`: the session's folder, where it runs when `cwd` is unknown.
+// such as --author and pathspecs are not messages. `cwd`: where the bash call runs, relative to `folder`, the session's folder, where it runs when `cwd` is unknown.
 // A file an earlier command of the same call writes (a redirection, `tee`) is not read: shell file writes are not checked.
 function gitMessages(command: string, cwd: string | undefined, folder: string | undefined): Added[] {
 	const added: Added[] = [];
 	// Where each command runs: the call's folder, moved by a `cd` before it in its own shell, then by `git -C` values in order (absolute replaces, relative appends).
-	const segments = commandSegments(command), folders = segmentFolders(segments, cwd ?? folder);
+	const segments = commandSegments(command), folders = segmentFolders(segments, cwd === undefined ? folder : folder === undefined ? cwd : foldDir(folder, cwd));
 	// The nearest segment before each at its own depth: a substitution's inner segments come after their word's segment, so the one just before may belong to it.
 	const { previous } = links(segments);
 	// Stdin is the heredoc or here-string of this command, or the heredoc of the command piped into it (`cat <<EOF | git commit -F -`).
@@ -164,7 +164,8 @@ function gitMessages(command: string, cwd: string | undefined, folder: string | 
 		}
 		// Git takes the last `-F` of a commit or tag; `git merge` and `git notes add` join them all.
 		for (const file of subcommand === "commit" || subcommand === "tag" ? named.slice(-1) : named) {
-			if (STDIN.has(file.value)) {
+			// `git merge -F -` names a file called `-`.
+			if (STDIN.has(file.value) && !(subcommand === "merge" && file.value === "-")) {
 				const input = redirects?.filter(redirect => redirect.op === "<" && (redirect.fd === "" || redirect.fd === "0")).at(-1);
 				const from = input && foldFile(folders[index].dir, { value: input.target, literal: input.literal });
 				if (from != null) source(index, from, messageFiles);
@@ -185,7 +186,7 @@ function addedBy(tool: string, input: unknown, folder: string | undefined): Adde
 		const added = asString(edit.newText) ?? asString(edit.new_string) ?? asString(edit.newString) ?? asString(edit.new_text) ?? asString(edit.new_str);
 		return added === undefined ? [] : [{ files, text: added, old: asString(edit.oldText) ?? asString(edit.old_string) ?? asString(edit.oldString) ?? asString(edit.old_text) ?? asString(edit.old_str) }];
 	};
-	if (isShellTool(tool)) return typeof call.command === "string" ? gitMessages(call.command, asString(call.cwd) ?? asString(call.workdir), folder) : [];
+	if (isShellTool(tool)) return typeof call.command === "string" ? gitMessages(call.command, asString(call.cwd) || asString(call.workdir), folder) : [];
 	switch (tool.toLowerCase()) {
 		case "write": return whole(call.content);
 		case "edit": case "multiedit": {
@@ -216,9 +217,9 @@ export interface RefGuardCall {
 	// The canonical path of a file or folder as the call wrote it, when it lies in the session's workspace; undefined outside it, and for a
 	// file inside a `.git` directory, which is not repository content. `role: "message"`: the path is where a git message is placed, so a `.git` one still counts.
 	locate(file: string, role?: "message"): Promise<string | undefined>;
-	// A file's current text, a relative name read from the session's folder; rejects when it cannot be read, which counts as empty.
+	// A file's current text, by the canonical path `locate` gave; rejects when it cannot be read, which counts as empty.
 	read(file: string): Promise<string>;
-	// A message file's text, a relative name read from the session's folder: empty unless it is a regular file of at most `LIMITS.messageFileBytes`
+	// A message file's text, as `messageFiles` names it (below `folder`, or starting with `~`): empty unless it is a regular file of at most `LIMITS.messageFileBytes`
 	// (never a device or pipe, opened without blocking); rejects when it cannot be read, which counts as empty.
 	message(file: string): Promise<string>;
 	// The qualified refs the session knows; a bare short id counts when it is the id of one of these. Asked only when the call adds text (message
