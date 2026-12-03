@@ -20,7 +20,7 @@ export interface DshContext {
 	system?: { add?: (text: string) => unknown; section?: (text: string) => unknown };
 }
 
-type SessionState = { plan: PlanItem[]; accepted: Set<string>; pending: PendingDelegate[]; delegates: Map<string, Delegate>; loaded: boolean; saved?: Promise<void>; inbox?: { at: number; pending?: Promise<string>; view?: InboxCounts } };
+type SessionState = { plan: PlanItem[]; planReadFailed?: boolean; accepted: Set<string>; pending: PendingDelegate[]; delegates: Map<string, Delegate>; loaded: boolean; saved?: Promise<void>; inbox?: { at: number; pending?: Promise<string>; view?: InboxCounts } };
 type PendingDelegate = { content: string; ref?: string; key?: string; createdAt: number };
 type Delegate = PendingDelegate & { id: string; runId?: string; parent: string; teammate: string };
 
@@ -157,10 +157,11 @@ async function readPlan(ctx: DshContext, settings: DshSettings, id: string, cwd?
 	try {
 		const result = await runFor(ctx, settings, id, cwd)(["todo", "view", "--json"]);
 		const plan = parsePlan(result, settings.defaultProject);
-		if (result.code === 0) state.plan = plan;
-		else state.plan = [];
+		if (result.code === 0) { state.plan = plan; state.loaded = true; state.planReadFailed = false; }
+		else { state.plan = []; state.planReadFailed = state.loaded; }
 	} catch {
 		state.plan = [];
+		state.planReadFailed = state.loaded;
 	}
 	return { plan: state.plan, accepted: [...state.accepted] };
 }
@@ -202,11 +203,11 @@ function guardRef(settings: DshSettings, state: SessionState, event: any, sessio
 		if (calls.length) {
 			const teammate = sessionTeammates.get(sessionId) ?? settings.teammate ?? `dsh-${sessionId}`;
 			for (const call of calls) {
+				if (state.planReadFailed) return "Refused: Kata plan could not be read; retry after Kata is available.";
 				if (call.args.some(arg => arg === "--as" || arg.startsWith("--as="))) return "Refused: do not use --as. Run the command with the session teammate identity.";
-				const assigned = call.assignments.find(word => assignedName(word) === "KATA_TEAMMATE");
+				const assignedTeammates = call.assignments.filter(word => assignedName(word) === "KATA_TEAMMATE").map(word => word.slice(word.indexOf("=") + 1));
 				const optionTeammate = optionValue(call.args, "--teammate");
-				const assignedTeammate = assigned?.slice(assigned.indexOf("=") + 1);
-				if (assignedTeammate !== teammate && optionTeammate !== teammate) {
+				if ((assignedTeammates.length === 0 && optionTeammate === undefined) || assignedTeammates.some(value => value !== teammate) || (optionTeammate !== undefined && optionTeammate !== teammate) || (assignedTeammates.length > 0 && optionTeammate !== undefined && assignedTeammates.at(-1) !== optionTeammate)) {
 					return `Refused: run Kata with --teammate ${teammate} so the work is attributed to this dsh session.`;
 				}
 			}
@@ -251,11 +252,11 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 	const preExecute = async (exec: any, next?: () => Promise<any>) => {
 		const id = sessionIdOf(exec);
 		const state = stateFor(id);
-		await readPlan(ctx, settings, id, exec?.cwd);
 		const refusal = guardRef(settings, state, exec, id);
 		if (refusal) return { kind: "deny", allow: "deny", reason: refusal };
 		const name = toolName(exec);
 		if (name === "todo_write") {
+			if (state.planReadFailed) return { kind: "deny", allow: "deny", reason: "Kata plan could not be read; retry after Kata is available." };
 			const checked = await gateFor(id, exec?.cwd).check(eventArguments(exec));
 			if (!checked.allow) return { kind: "deny", allow: "deny", reason: checked.reason };
 			await readPlan(ctx, settings, id, exec?.cwd);
