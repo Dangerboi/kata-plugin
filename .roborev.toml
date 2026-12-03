@@ -1,0 +1,11 @@
+display_name = "kata-plugin"
+
+review_guidelines = """
+Kata work tracking plugins for oh-my-pi, pi, OpenCode and Claude Code.
+core/ is the shared engine; plugins/*/core/ hold generated copies
+(bun run build:plugins), so a change in core/ shows up in every copy:
+review core/, not the copies. Prefer small changes that reuse existing
+mechanisms. Tests use a throwaway KATA_HOME and never a real store. User-visible
+changes add a line under ## [Unreleased] in CHANGELOG.md. Don't flag same-user
+filesystem access or trusted Kata definitions as injection.
+"""
