@@ -1,4 +1,4 @@
-import { mcpCarriesTeammate, mcpDelegateInput, mcpVerb } from "./mcp";
+import { mcpCarriesTeammate, mcpDelegateInput, mcpLearn, mcpServers, mcpVerb } from "./mcp";
 import { nodePlatform } from "./node-host";
 import { delegateWhere } from "./kata-toml";
 import { NAMESPACE } from "./settings";
@@ -11,13 +11,18 @@ import { CallRefused, type Seam } from "./seam";
 // written, so bare `kata` stays `kata`; the configured executable only lets the plugin recognise Kata invocations here and
 // runs its own Kata calls. Registered after the write guard (kata.ts), which sees the command as the agent wrote it.
 export function install(seam: Seam): void {
+	// What the `kata_create` and `kata_comment` results of every session this plugin serves show of their MCP servers; in memory until the plugin reloads.
+	const servers = mcpServers();
 	seam.after(async event => {
 		if (mcpVerb(event.tool)) {
 			// Kata's MCP tool, direct or nested in Code Mode: its result's `output` is the structured content; a failed call has an `error` and no result.
+			const result = typeof event.result === "string" ? undefined : event.result;
+			const failed = event.status === "error" || !!event.error;
+			const learned = { toolName: event.tool, input: event.input, content: typeof event.result === "string" ? event.result : (result?.content ?? event.error?.message), structuredContent: result?.output, isError: failed };
+			mcpLearn(servers, event.tool, learned);
 			const role = await seam.roleOf(event.sessionID);
 			if (role.kind !== "lead") return;
-			const result = typeof event.result === "string" ? undefined : event.result;
-			await role.lead.core.tools.learn(role.lead.contextOf(event.sessionID), { toolName: event.tool, input: event.input, content: typeof event.result === "string" ? event.result : result?.content, structuredContent: result?.output, isError: event.status === "error" || !!event.error });
+			await role.lead.core.tools.learn(role.lead.contextOf(event.sessionID), learned);
 			return;
 		}
 		if (event.tool !== "shell") return;
@@ -38,6 +43,8 @@ export function install(seam: Seam): void {
 		// that names none from its own environment, which may not hold the setting.
 		if (mcpCarriesTeammate(event.tool, event.input)) {
 			const role = await seam.roleOf(event.sessionID);
+			// The role lookup waits, and a result may have come in meanwhile: the servers are read after it.
+			if (!mcpCarriesTeammate(event.tool, event.input, { servers })) return;
 			const lead = seam.settings.kataEnv.KATA_TEAMMATE;
 			const input = role.kind === "delegate" ? mcpDelegateInput(event.tool, event.input, role.teammate)
 				: role.kind === "lead" && lead && !event.input.teammate ? { ...event.input, teammate: lead } : undefined;

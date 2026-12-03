@@ -29,6 +29,8 @@ type Scenario = {
 	prompt: string;
 	/** Scripted turns keyed by a marker that appears in the agent's first user message (the lead's prompt; a subagent's prompt). */
 	scripts: Record<string, Turn[]>;
+	/** Prompts sent to the lead's session after its first run, in order (`opencode run --session`). `compactFirst` compacts the session first (`session.compact` through `opencode api`; `opencode run` sends `/compact` as plain text): that call only queues the compaction, to run before the session's next model call, which is this prompt's. */
+	laterSteps?: { prompt: string; compactFirst?: true }[];
 	check?(store: Store): Promise<Check[]>;
 };
 
@@ -68,9 +70,9 @@ SCENARIOS.push({
 		// The automatic parent is the one issue the three items hang under.
 		const parent = children.find(i => store.children(i.ref).length === 3);
 		const kids = parent ? store.children(parent.ref) : [];
-		const refusal = requests[2]?.toolResults[1] ?? "";
+		const refusal = requests[2]?.results[1]?.text ?? "";
 		let carried: any[] = [];
-		try { carried = refusedList(requests[2]?.toolResults ?? []); } catch {}
+		try { carried = refusedList(requests[2]?.results.map(r => r.text) ?? []); } catch {}
 		const hasTest = (i: Issue | undefined, command: string) => closeEvidence(i).some(e => e.type === "test" && e.command === command);
 		const tool = requests[0]?.tools.includes("todowrite");
 		return [
@@ -158,7 +160,7 @@ SCENARIOS.push({
 		const lead = store.requests().filter(r => r.agent === "[smoke:bg-lead]");
 		return [
 			{ name: "the lead planned, called subagent and ended with text", ok: lead.length >= 3, detail: `${lead.length} lead requests` },
-			{ name: "the call returned at once, the child still running", ok: (lead[2]?.toolResults.at(-1) ?? "").includes("in the background"), detail: lead[2]?.toolResults.at(-1) },
+			{ name: "the call returned at once, the child still running", ok: (lead[2]?.results.at(-1)?.text ?? "").includes("in the background"), detail: lead[2]?.results.at(-1)?.text },
 			...delegateChecks(store, issues, "[smoke:bg-child]", "BG-REPORT"),
 		];
 	},
@@ -197,7 +199,7 @@ SCENARIOS.push({
 		const parents = issues.filter(i => store.children(i.ref).length > 0);
 		return [
 			{ name: "the lead made all calls and ended with text", ok: lead.length >= 4, detail: `${lead.length} lead requests` },
-			{ name: "the lead named the child's session in the follow-up", ok: !!childOf(lead[2]?.toolResults ?? []) && lead.some(r => r.toolResults.some(t => t.includes("working in the background") || t.includes("FU-FIRST"))), detail: JSON.stringify(lead[2]?.toolResults) },
+			{ name: "the lead named the child's session in the follow-up", ok: !!childOf(lead[2]?.results.map(r => r.text) ?? []) && lead.some(r => r.results.some(({ text: t }) => t.includes("working in the background") || t.includes("FU-FIRST"))), detail: JSON.stringify(lead[2]?.results.map(r => r.text)) },
 			{ name: "the plan's two items and their parent are the only issues", ok: issues.length === 3 && parents.length === 1, detail: JSON.stringify(issues.map(i => [i.ref, i.title, i.status])) },
 			{ name: "the first report landed on item 1", ok: comments.some(c => c.includes("FU-FIRST")), detail: JSON.stringify(comments) },
 			{ name: "the follow-up's report landed on the same issue", ok: comments.some(c => c.includes("FU-SECOND")), detail: JSON.stringify(comments) },
@@ -240,11 +242,11 @@ SCENARIOS.push({
 		const two = issues.find(i => i.title.includes(DELEGATE_PLAN[1]));
 		const assignment = parseAssignment(child[0]?.system ?? "");
 		const leadSession = store.events().find(e => e.sessionID)?.sessionID;
-		const childSession = childOf(lead[2]?.toolResults ?? []);
+		const childSession = childOf(lead[2]?.results.map(r => r.text) ?? []);
 		const closed = closeEvent(one);
 		const all = JSON.stringify(issues.map(i => i.events));
-		const resend = [...lead].reverse().find(r => r.roles.at(-1) === "tool")?.toolResults.at(-1) ?? "";
-		const asResult = child[1]?.toolResults[0] ?? "";
+		const resend = [...lead].reverse().find(r => r.roles.at(-1) === "tool")?.results.at(-1)?.text ?? "";
+		const asResult = child[1]?.results[0]?.text ?? "";
 		return [
 			{ name: "the lead made all calls and the delegate ran three shell calls and ended with text", ok: lead.length >= 4 && child.length === 4 && child[0].tools.includes("shell"), detail: `${lead.length} lead, ${child.length} child requests, ${JSON.stringify(child[0]?.tools)}` },
 			{ name: "the --as call ended as an error and ran nothing", ok: /--as is not permitted/.test(asResult) && !all.includes("DC-AS"), detail: asResult },
@@ -254,6 +256,44 @@ SCENARIOS.push({
 			{ name: "the lead's resend with item 1 completed and no fields was accepted", ok: resend !== "" && !resend.includes("Refused"), detail: resend },
 			{ name: "item 2 is in progress", ok: two?.status === "open" && two.metadata[META.status] === "in_progress", detail: JSON.stringify([two?.status, two?.owner, two?.metadata]) },
 			{ name: "item 1 has no needs-review", ok: !labelled(one), detail: JSON.stringify(one?.events.map(e => e.type)) },
+		];
+	},
+});
+
+// ---- Compaction: the plan section comes back once the request window no longer holds the todowrite result ----
+// OpenCode's compaction asks the model for a summary in a fixed template and replaces the history with it. The lead's first user
+// message is then the summary checkpoint, so the agent after the compaction is keyed by that checkpoint, not by the prompt marker.
+const SUMMARY = ["Objective", "Requirements", "Decisions", "Work State", "Next Move", "Relevant Files", "Important Context"].map(h => `## ${h}\n- (none)`).join("\n");
+const CHECKPOINT = "<conversation-checkpoint>";
+SCENARIOS.push({
+	name: "compaction",
+	prompt: "[smoke:compact] Plan the parser work.",
+	laterSteps: [{ prompt: "Carry on.", compactFirst: true }],
+	scripts: {
+		"[smoke:compact]": [
+			[{ tool: "todowrite", args: { todos: PLAN.slice(0, 2).map((content, n) => ({ content, status: n ? "pending" : "in_progress" })) } }],
+			["planned"],
+			[SUMMARY],
+		],
+		// A todowrite OpenCode rejects for invalid input (an error result, not a plan) leaves the window without a plan too.
+		[CHECKPOINT]: [
+			[{ tool: "todowrite", args: { todos: "not a list" } }],
+			["done for now"],
+		],
+	},
+	async check(store) {
+		const all = store.requests();
+		const lead = all.filter(r => r.agent === "[smoke:compact]");
+		const after = all.filter(r => r.agent === CHECKPOINT);
+		const plan = (r: Request | undefined) => r?.system.includes("Current plan:") ?? false;
+		const summarising = lead.find(r => r.users.at(-1)?.includes("You MUST summarize the conversation above"));
+		return [
+			{ name: "the lead planned with todowrite and the history held that result", ok: lead.length >= 3 && lead[1]!.results.some(r => r.tool === "todowrite" && !r.error && r.text.startsWith("Kata parent")), detail: JSON.stringify(lead.map(r => r.roles)) },
+			{ name: "OpenCode asked for a summary of the history", ok: !!summarising && summarising.results.some(r => r.tool === "todowrite" && !r.error && r.text.startsWith("Kata parent")), detail: JSON.stringify(lead.map(r => r.users.at(-1)?.slice(0, 60))) },
+			{ name: "no request before the compaction carried the plan section", ok: lead.every(r => !plan(r)), detail: JSON.stringify(lead.map(plan)) },
+			{ name: "the first request after the compaction held the summary and no todowrite result", ok: after.length >= 1 && after[0]!.results.length === 0 && after[0]!.users[0]!.includes(SUMMARY.slice(0, 40)), detail: JSON.stringify(after.map(r => [r.roles, r.results])) },
+			{ name: "the first request after the compaction carried the plan section", ok: plan(after[0]), detail: after[0]?.system.slice(-400) },
+			{ name: "a request whose window holds only a todowrite error still carried the plan section", ok: after.length >= 2 && after[1]!.results.length === 1 && after[1]!.results[0]!.tool === "todowrite" && after[1]!.results[0]!.error && plan(after[1]), detail: JSON.stringify(after.map(r => [plan(r), r.results])) },
 		];
 	},
 });
@@ -304,6 +344,18 @@ async function run(scenario: Scenario) {
 		writeConfig(work, provider.url);
 		const { code, output, events } = await opencodeRun(env, work, ["--standalone"], scenario.prompt);
 		report("opencode exited cleanly", code === 0, `exit ${code}\n${lastLines(output)}`);
+		const steps = scenario.laterSteps ?? [];
+		const sessionID = events.find(e => e.sessionID)?.sessionID;
+		if (steps.length) report("the first run printed a session id", !!sessionID, lastLines(output));
+		if (sessionID) for (const step of steps) {
+			if (step.compactFirst) {
+				const queued = await runToEnd("opencode", ["api", "--standalone", "session.compact", "--param", `sessionID=${sessionID}`, "-d", "{}"], { env, cwd: work, timeout: TIMEOUT_MS });
+				report("the compaction was queued", queued.code === 0, `exit ${queued.code}\n${lastLines(queued.output)}`);
+			}
+			const next = await opencodeRun(env, work, ["--standalone", "--session", sessionID], step.prompt);
+			report("the later prompt ended cleanly", next.code === 0, `exit ${next.code}\n${lastLines(next.output)}`);
+			events.push(...next.events);
+		}
 		report("the provider saw a request", provider.requests.length > 0, "no model request reached the scripted provider");
 		const store: Store = { requests: () => provider.requests, events: () => events, children: project.children, issues: project.issues };
 		await reportChecks(() => scenario.check?.(store) ?? []);
