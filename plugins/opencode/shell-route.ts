@@ -11,15 +11,15 @@ import { CallRefused, type Seam } from "./seam";
 // written, so bare `kata` stays `kata`; the configured executable only lets the plugin recognise Kata invocations here and
 // runs its own Kata calls. Registered after the write guard (kata.ts), which sees the command as the agent wrote it.
 export function install(seam: Seam): void {
-	// What the results of every session this plugin serves show of the MCP servers whose tools end in `kata_<verb>`; in memory until the plugin reloads.
+	// What the `kata_create` and `kata_comment` results of every session this plugin serves show of their MCP servers; in memory until the plugin reloads.
 	const servers = mcpServers();
 	seam.after(async event => {
 		if (mcpVerb(event.tool)) {
 			// Kata's MCP tool, direct or nested in Code Mode: its result's `output` is the structured content; a failed call has an `error` and no result.
 			const result = typeof event.result === "string" ? undefined : event.result;
 			const failed = event.status === "error" || !!event.error;
-			const learned = { toolName: event.tool, input: event.input, content: typeof event.result === "string" ? event.result : result?.content, structuredContent: result?.output, isError: failed };
-			if (!failed) mcpLearn(servers, event.tool, learned);
+			const learned = { toolName: event.tool, input: event.input, content: typeof event.result === "string" ? event.result : (result?.content ?? event.error?.message), structuredContent: result?.output, isError: failed };
+			mcpLearn(servers, event.tool, learned);
 			const role = await seam.roleOf(event.sessionID);
 			if (role.kind !== "lead") return;
 			await role.lead.core.tools.learn(role.lead.contextOf(event.sessionID), learned);

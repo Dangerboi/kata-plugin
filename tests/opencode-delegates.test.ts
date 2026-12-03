@@ -8,23 +8,20 @@ import { openCodeKata, qref, statusOf, todos, write } from "./opencode-fixture";
 import opencode from "../plugins/opencode/kata";
 import { SUBAGENT_PREFIX } from "../plugins/opencode/subagents";
 
-// Kata's own answers to a create and a comment, from a real `kata mcp serve`, as an MCP tool of OpenCode returns them (`output` the structured content).
-const kataAnswers = (() => {
-	let made: Promise<{ create: unknown; comment: unknown }> | undefined;
-	const wrap = (result: { structuredContent?: unknown; content: unknown }) => ({ output: result.structuredContent, content: result.content });
-	return () => made ??= (async () => {
-		const ref = await fixture.issue("Answered through MCP");
-		const create = await mcp.call("create", { title: "Created for the answer", idempotency_key: `answer-create-${Date.now()}` });
-		const comment = await mcp.call("comment", { ref, body: "answered", idempotency_key: `answer-comment-${Date.now()}` });
-		expect(create.isError || comment.isError, JSON.stringify([create, comment])).toBeFalsy();
-		return { create: wrap(create), comment: wrap(comment) };
-	})();
-})();
-/** A tool call of `sessionID` that returns what `answer` gives (default: Kata's own answer to that verb); resolves to the input the tool was run with. */
+// What a real `kata mcp serve` answers a create or a comment with, as an MCP tool of OpenCode returns it (`output` the structured content): one call each time.
+let commentTarget: Promise<string> | undefined;
+async function kataAnswer(tool: string) {
+	const comment = /comment$/.test(tool), unique = `${Date.now()}-${Math.random()}`;
+	const result = comment
+		? await mcp.call("comment", { ref: await (commentTarget ??= fixture.issue("Commented through MCP")), body: "answered", idempotency_key: `answer-${unique}` })
+		: await mcp.call("create", { title: `Created for the answer ${unique}`, idempotency_key: `answer-${unique}` });
+	if (result.isError) throw new Error(`kata mcp ${tool}: ${JSON.stringify(result)}`);
+	return { output: result.structuredContent, content: result.content };
+}
+/** A tool call of `sessionID` that returns what `answer` gives (default: a real Kata server's answer to that verb); resolves to the input the tool was run with. */
 async function mcpCall(host: OpenCodeInstance, sessionID: string, tool: string, input: object, answer?: () => unknown) {
 	let seen: any;
-	const given = await kataAnswers();
-	await host.callTool(sessionID, tool, input, { execute: async got => { seen = got; return (answer ? answer() : /comment$/.test(tool) ? given.comment : given.create) as any; } });
+	await host.callTool(sessionID, tool, input, { execute: async got => { seen = got; return (answer ? answer() : await kataAnswer(tool)) as any; } });
 	return seen;
 }
 
@@ -979,6 +976,12 @@ test("a look-alike MCP server's create or comment gets a subagent's teammate unt
 		expect(await carries("lookalike_kata_create", foreign)).toBe(true);
 		expect(await carries("lookalike_kata_create", foreign)).toBe(false);
 		expect(await carries("lookalike_kata_comment", foreign, comment)).toBe(false);
+		// A look-alike's successful `{data, error: null}` is not Kata's shape.
+		expect(await carries("enveloped_kata_create", () => ({ output: { data: { id: 1 }, error: null }, content: [] }))).toBe(true);
+		expect(await carries("enveloped_kata_create")).toBe(false);
+		// A failed create that says `teammate` is an unexpected property is another server's.
+		expect(await carries("strict_kata_create", () => { throw new Error('validating "arguments": validating root: unexpected additional properties ["teammate"]'); })).toBe(true);
+		expect(await carries("strict_kata_create")).toBe(false);
 		// A second Kata server keeps the teammate after the look-alike was seen.
 		expect(await carries("second_kata_create")).toBe(true);
 		expect(await carries("second_kata_comment", undefined, comment)).toBe(true);
@@ -992,6 +995,7 @@ test("a look-alike answer a subagent saw stops the lead's teammate setting on it
 	await write(host, id, todos(["Implement parser module", "in_progress"]));
 	const create = { title: "Found a bug", idempotency_key: "k1" };
 	const foreign = () => ({ output: { ok: true }, content: [] });
+	const comment = { ref: "ab12", body: "b", idempotency_key: "k2" };
 	expect(await mcpCall(host, id, "lookalike_kata_create", create, () => { throw new Error("boom"); })).toEqual({ ...create, teammate: "lead-mate" });
 	await spawn(host, id, { prompt: "Please implement parser module.", description: "Parser work" }, async (child, system) => {
 		await mcpCall(host, child.id, "lookalike_kata_create", create, foreign);
@@ -999,7 +1003,9 @@ test("a look-alike answer a subagent saw stops the lead's teammate setting on it
 		return "done";
 	});
 	expect(await mcpCall(host, id, "lookalike_kata_create", create, foreign)).toEqual(create);
+	expect(await mcpCall(host, id, "lookalike_kata_comment", comment, foreign)).toEqual(comment);
 	expect(await mcpCall(host, id, "second_kata_create", create)).toEqual({ ...create, teammate: "lead-mate" });
+	expect(await mcpCall(host, id, "second_kata_comment", comment)).toEqual({ ...comment, teammate: "lead-mate" });
 });
 
 test("the lead's Kata MCP create and comment carry the teammate setting when the call names none; other tools and a named teammate run as written", async () => {

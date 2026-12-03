@@ -127,8 +127,15 @@ test("a create or comment prefix that answers in another shape stops carrying th
 	mcpLearn(servers, "mcp__kata__kata_list", { structuredContent: { issues: [] } });
 	mcpLearn(servers, "mcp__other__kata_create", { result: { ok: true }, isError: true });
 	mcpLearn(servers, "mcp__other__kata_create", { result: { content: [{ type: "text", text: "404 issue_not_found" }], isError: true } });
-	mcpLearn(servers, "mcp__other__kata_create", { content: JSON.stringify({ error: { code: "x" } }) });
+	mcpLearn(servers, "mcp__other__kata_create", {});
 	expect([servers.kata.size, servers.foreign.size]).toEqual([0, 0]);
+	// A failure that says `teammate` is an unexpected property is another server's; one that does not, and a success shaped `{data, error: null}` with it, are not the same.
+	mcpLearn(servers, "mcp__strict__kata_create", { isError: true, content: [{ type: "text", text: 'validating "arguments": unexpected additional properties ["teammate"]' }] });
+	mcpLearn(servers, "mcp__strict__kata_comment", { result: { isError: true, content: [{ type: "text", text: "Unknown field: teammate" }] } });
+	mcpLearn(servers, "mcp__fails__kata_create", { isError: true, content: [{ type: "text", text: "unexpected additional properties [\"title\"]" }] });
+	mcpLearn(servers, "mcp__envelope__kata_create", { structuredContent: { data: { id: 1 }, error: null } });
+	expect([[...servers.kata], [...servers.foreign]]).toEqual([[], ["mcp__strict__", "mcp__envelope__"]]);
+	servers.foreign.clear();
 	expect(carries("mcp__kata__kata_create") && carries("mcp__other__kata_create")).toBe(true);
 	mcpLearn(servers, "mcp__other__kata_create", { result: { ok: true } });
 	mcpLearn(servers, "mcp__second__kata_comment", { result: { ok: true } });
