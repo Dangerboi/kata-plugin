@@ -171,7 +171,7 @@ export interface DelegateRecord {
 	// An idle settle ran for it (a teammate's turn end, a subagent held on background work): from then on it reports like a teammate, whatever its
 	// latest exit says (see `kept`).
 	idled?: boolean;
-	// An exit that arrived while the idle settle of an earlier one was still posting: it takes the exit's place once that settle is done.
+	// An exit that arrived while the idle settle of an earlier one was still posting (kept only for a delegate that idles): it takes the exit's place once that settle is done.
 	queuedExit?: { outcome: DelegateOutcome; waiting?: boolean };
 	// The folder it runs in when that is not the lead's (a spawn's own directory, a worktree): the one its kata commands are read in.
 	dir?: string;
@@ -250,7 +250,8 @@ export type DelegateEvent =
 	// Its next prompt or todo call: retries a failed assignment.
 	| { type: "nextUse"; id: string }
 	// What it reported last, superseding an earlier report.
-	| { type: "reported"; id: string; text: string }
+	// `append`: a turn that may not be the last (a subagent's, decided a moment later): an earlier report that was not posted stays ahead of this one.
+	| { type: "reported"; id: string; text: string; append?: boolean }
 	| { type: "exited"; id: string; outcome: DelegateOutcome; waiting?: boolean };
 type DelegateStart = Omit<Extract<DelegateEvent, { type: "started" }>, "type" | "leadTeammate" | "teammate">;
 
@@ -1056,7 +1057,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (!r) return r;
 				// An exit that lands while the idle settle of an earlier one posts is queued behind it, not dropped.
 				const waiting = event.waiting && event.outcome === "completed" ? true : undefined;
-				if (r.exited) r.queuedExit = { outcome: event.outcome, waiting };
+				if (r.exited) { if (idleTeammate(r)) r.queuedExit = { outcome: event.outcome, waiting }; }
 				else { r.exited = event.outcome; r.waiting = waiting; }
 				save(job, r);
 				return r;
@@ -1064,7 +1065,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				const report = cut(event.text.trim());
 				// Not saved here: omp reports every assistant turn, and each save writes the lead's whole snapshot. The exit
 				// saves the final report; a lead that crashes before it resumes with the one its last snapshot holds.
-				if (r && report) r.report = report;
+				if (r && report) r.report = event.append && r.report && !r.exited && r.report !== report ? cut(`${r.report}\n\n${report}`) : report;
 				return r;
 			}
 			case "nextUse":

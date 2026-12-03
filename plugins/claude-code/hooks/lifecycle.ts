@@ -54,14 +54,18 @@ export const onEnd: Hook<"session.end"> = async ($, e, next) => {
 	const rt = runtime();
 	if (!rt) return next(e);
 	if (e.reason === "clear" || e.reason === "resume") {
+		// A turn end still waiting for its decision belongs to the session this switch leaves: decided before the records change.
+		await waitFor($, rt, decideNow(), DECIDE_MS);
 		await rt.bound?.writer.settled();
 		return next(e);
 	}
 	const latest = rt.latest;
 	if (latest) {
 		// A subagent's turn end still waiting for its decision is decided now, so the shutdown settles it.
-		const spent = (await waitFor($, rt, decideNow(), DECIDE_MS)) ? DECIDE_MS : 0;
-		const budget = Math.min(SHUTDOWN_MS - spent, Math.max(0, next.budget.remainingMs - SAVE_RESERVE_MS - spent));
+		const begun = await $.clock.now();
+		await waitFor($, rt, decideNow(), DECIDE_MS);
+		const spent = (await $.clock.now()) - begun;
+		const budget = Math.min(SHUTDOWN_MS - spent, Math.max(0, next.budget.remainingMs - SAVE_RESERVE_MS));
 		await waitFor($, rt, rt.core.session.shutdown(contextOf($, rt, latest.held)), budget);
 		// Read after the shutdown: a switch still queued ahead of it moves `bound` (and ends the session it leaves). The core's
 		// debts are its bound session's; the latest session, when the core never switched to it, owes nothing the core knows of.

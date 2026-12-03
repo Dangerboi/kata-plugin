@@ -95,9 +95,9 @@ export const SESSION_KEY = "todo.session";
 export const META = { phase: "todo.phase", status: "todo.status", removed: "todo.removed", attention: "work.attention", attentionMsg: "work.attention_msg", prUrl: "work.pr_url", teammate: "teammate" } as const;
 // The label every plan task carries, so a ready queue read with `--no-label kata-plan` leaves a lead's plan tasks out.
 export const PLAN_LABEL = "kata-plan";
-// The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
 // `<actor>/<teammate>` with both parts non-empty is a session inbox; anything else is a person's.
 export const isSessionAddress = (address: string) => /^[^/]+\/[^/]/.test(address);
+// The label that marks an issue for a person to review: a handed-back task, a dropped close, a flagged parent.
 export const NEEDS_REVIEW = "needs-review";
 // What a lead writes in a delegate's task text to close the issue itself: the delegate then exits with it open and hands it back quietly.
 // The phrase is refused by a negation (`not`, `never`, `cannot`, a word ending in `n't`) directly before it, with only spaces, tabs, emphasis marks, backticks,

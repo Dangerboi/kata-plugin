@@ -424,6 +424,8 @@ type SessionState = {
 	sessionTeammate?: string;
 	assignedRef?: string;
 	assignedBinding?: Binding;
+	// The assigned issue's title, read once per ref for the own-issue refusal.
+	assignedTitle?: { ref: string; title: string };
 	requestedRef?: string;
 	plan: Plan;
 	// Items that name an existing ticket. They live in the session's snapshot, not in Kata: the ticket can sit under any parent or
@@ -1752,9 +1754,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (!ref || !binding || !teammate) return;
 		if (state.plan.tasks.some(t => t.content === target || hasRef(t.ref, target) || listedName(t) === target)) return;
 		let named = hasRef(ref, target);
+		// A full 26-character id names the issue too: it is pinned to the ref it stands for.
+		if (!named && !state.plan.local && FULL_ID_REF.test(target)) {
+			const pinned = await kata.pin(job, target, binding.workspace).catch(() => undefined);
+			named = !!pinned && sameRef(pinned, ref);
+		}
 		if (!named) {
-			try { named = (await kata.show(job, ref, binding.workspace)).issue.title.trim().toLowerCase() === target.trim().toLowerCase(); }
-			catch { return; }
+			try {
+				if (state.assignedTitle?.ref !== ref) state.assignedTitle = { ref, title: (await kata.show(job, ref, binding.workspace)).issue.title };
+				named = state.assignedTitle.title.trim().toLowerCase() === target.trim().toLowerCase();
+			} catch { return; }
 		}
 		if (!named) return;
 		const command = delegateCommand(options.executable, teammate, binding);

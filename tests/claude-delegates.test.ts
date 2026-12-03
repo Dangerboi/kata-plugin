@@ -1254,12 +1254,13 @@ test("an exit that arrives while an idle settle is posting is queued behind it a
 	gate.arm();
 	const idling = h.settled();
 	await gate.entered;
+	const woke = h.turnStart("agent-queue");
 	await h.agentTurn("agent-queue", "Second turn: build passed.", { hold: true });
 	h.agents[0]!.status = "completed";
 	const ending = h.settled();
 	await eventually(async () => [...runtime()!.bound!.records.values()][0]?.queuedExit?.outcome, "completed");
 	gate.release();
-	await Promise.all([idling, ending]);
+	await Promise.all([idling, ending, woke]);
 	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
 	expect(await labelsOf(ref)).toContain("needs-review");
 	// The idle settle read the newest report when it posted (a report is the latest turn's answer), and the queued exit settled without posting it again.
@@ -1268,7 +1269,7 @@ test("an exit that arrives while an idle settle is posting is queued behind it a
 	expect(reports[0]).toContain("Second turn: build passed.");
 }, 30_000);
 
-test("a Workflow's remote agent, which the engine's list does not show, is untracked: its task is rolled back and it does not keep the session busy", async () => {
+test("a non-Workflow agent the engine's list does not show (an agent type that is remote itself) is untracked: its task is rolled back and it does not keep the session busy", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Remote parser" }, "agent-wf-remote", e => ({ model: "haiku", agentId: "agent-wf-remote", prompt: e.prompt }));
 	expect(spawned.prompt).toContain("Implement parser module");
@@ -1308,4 +1309,104 @@ test("a delegate's folder given as ~/dir is read from the home folder", async ()
 		const away = await h.agentCall("agent-tilde", "Bash", { command: "kata list --agent" });
 		expect(away.command).not.toContain("--project");
 	} finally { rmSync(other, { recursive: true, force: true }); }
+});
+
+test("a Workflow agent the engine's list never shows stays tracked", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ tool_use_id: "toolu_wf_tracked", workflow: { runId: "wf_9", agentIndex: 1 }, prompt: "Implement parser module", description: "" }, "wf-tracked");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	expect(h.agents).toHaveLength(0);
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	await h.agentCall("wf-tracked", "Read");
+	expect((await show(ref)).issue.metadata["claude.subagent_id"]).toBeDefined();
+});
+
+test("a turn that starts while the settle's list read is pending means the turn end was no exit", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-read-race");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-read-race", "Read");
+	await h.agentTurn("agent-read-race", "Started the build.", { hold: true });
+	const release = h.holdList();
+	const deciding = h.settled();
+	await h.turnStart("agent-read-race");
+	release();
+	await deciding;
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+});
+
+test("a resume spawn while the settle's list read is pending also cancels it", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-resume-race");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-resume-race", "Read");
+	await h.agentTurn("agent-resume-race", "Started the build.", { hold: true });
+	const release = h.holdList();
+	const deciding = h.settled();
+	const resumed = h.spawn({ prompt: "Go on", description: "Parser", resume: { agentId: "agent-resume-race" } }, "agent-resume-race");
+	release();
+	await Promise.all([deciding, resumed]);
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	expect(await labelsOf(ref)).not.toContain("needs-review");
+});
+
+test("a subagent turn end decided by the clock's timer, with nobody calling for it, is settled when the window ends", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-timer");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-timer", "Read");
+	await h.agentTurn("agent-timer", "Done without closing.", { hold: true });
+	h.agents[0]!.status = "completed";
+	expect((await show(ref)).issue.metadata.teammate).toBe(teammate);
+	await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true, 10_000);
+});
+
+test("a session end inside the window decides the pending turn end first", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-end-window");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-end-window", "Read");
+	await h.agentTurn("agent-end-window", "Waiting on a build.", { hold: true });
+	h.agents[0]!.status = "waiting";
+	await h.end();
+	await eventually(async () => (await labelsOf(ref)).includes("needs-review"), true);
+	expect((await show(ref)).issue.metadata["claude.subagent_id"]).toBeUndefined();
+	expect((await commentsOf(ref)).join("\n")).toContain("Waiting on a build.");
+});
+
+test("a /clear inside the window decides the pending turn end for the session it leaves", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-clear-window");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-clear-window", "Read");
+	await h.agentTurn("agent-clear-window", "Finished without closing.", { hold: true });
+	h.agents[0]!.status = "completed";
+	await h.end("clear");
+	await eventually(async () => (await show(ref)).issue.metadata.teammate !== teammate, true);
+	expect(await labelsOf(ref)).toContain("needs-review");
+});
+
+test("the report of a turn end that was cancelled stays ahead of the next turn's report", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-interim");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-interim", "Read");
+	await h.agentTurn("agent-interim", "Interim words.", { hold: true });
+	await h.turnStart("agent-interim");
+	h.agents[0]!.status = "completed";
+	await h.agentTurn("agent-interim", "Final words.");
+	const reports = (await reportsOn(ref)).join("\n");
+	expect(reports).toContain("Interim words.");
+	expect(reports).toContain("Final words.");
+});
+
+test("a delegate's done on the full id of its own issue is refused, and the title is read once", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-full-id");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	const full = (await show(ref)).issue.uid;
+	const refused = await h.todo({ op: "done", task: full, message: MESSAGE, evidence: EVIDENCE }, "agent-full-id");
+	expect(refused.isError).toBe(true);
+	expect(refused.result).toContain(`is your assigned issue ${ref}`);
 });

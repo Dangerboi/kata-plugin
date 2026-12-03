@@ -121,11 +121,19 @@ function claudeHost(options: {
 	const env = { ...options.env };
 	// What `$.agent.list()` answers: a test sets the rows (`id`, `status`, `cwd`).
 	const agents: { id: string; status: string; cwd: string }[] = [];
+	// While set, `$.agent.list()` answers its rows (as they were when asked) only once this settles.
+	let listHold: Promise<void> | undefined;
 	const rules = options.rules ?? (() => ({ decision: "ask" as const }));
 	const $: any = {
 		plugin: { name: PLUGIN, root: "/plugin" },
 		env: { get: async (name: string) => env[name] ?? process.env[name], set: async () => ({}) },
-		agent: { list: async () => structuredClone(agents) },
+		agent: {
+			list: async () => {
+				const rows = structuredClone(agents);
+				await listHold;
+				return rows;
+			}
+		},
 		// A query runs the tool.check chain as the engine does (the asking hook finds no rewrite for the command it asks about).
 		tool: { check: (input: { tool: string; input: unknown }) => fire("tool.check", input, rules) },
 		session: {
@@ -343,8 +351,17 @@ function claudeHost(options: {
 		held,
 		/** Every `$.state.set`, in order. */
 		writes,
-		/** The rows `$.agent.list()` answers. */
+		/** The rows `$.agent.list()` answers. A Workflow's agents get none, as in the engine. */
 		agents,
+		/** Holds the next `$.agent.list()` reads; the returned function lets them answer. */
+		holdList: () => {
+			let release = () => {};
+			listHold = new Promise<void>(resolve => { release = resolve; });
+			return () => {
+				listHold = undefined;
+				release();
+			};
+		},
 		/** The `$.state` values a new process of this session (a resume or a fork) starts with: pass it as `held`. */
 		kept: () => new Map([...held].filter(([key]) => keptKeys.has(key)).map(([key, value]) => [key, structuredClone(value)])),
 		calls,
@@ -377,7 +394,7 @@ function claudeHost(options: {
 			agentId: string | undefined = `agent-${unique()}`,
 			answer: (e: any) => any = e => {
 				// The engine lists a local agent from the moment it is spawned; a test of a remote one gives its own `answer`.
-				if (agentId && !agents.some(a => a.id === agentId)) agents.push({ id: agentId, status: "running", cwd: e.cwd ?? state.cwd });
+				if (agentId && !e.workflow && !agents.some(a => a.id === agentId)) agents.push({ id: agentId, status: "running", cwd: e.cwd ?? state.cwd });
 				return { model: "haiku", ...(agentId ? { agentId } : {}), prompt: e.prompt };
 			}
 		) =>
