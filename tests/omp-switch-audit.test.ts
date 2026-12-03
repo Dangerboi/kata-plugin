@@ -135,8 +135,8 @@ test("a close of the leaving session that runs after omp stopped waiting for it 
   const app = await start(slow.before);
   const left = app.sid;
   const parent = await leaveReport(app, "switch-scout-slow");
-  const waited = LIMITS.shutdownMs;
-  LIMITS.shutdownMs = 200;
+  const limits = LIMITS as { shutdownMs: number }, waited = limits.shutdownMs;
+  limits.shutdownMs = 200;
   slow.arm();
   try {
     const switching = app.switchSession("omp-switch-audit-slow");
@@ -144,7 +144,7 @@ test("a close of the leaving session that runs after omp stopped waiting for it 
     await Bun.sleep(600);
     slow.release();
     await switching;
-  } finally { LIMITS.shutdownMs = waited; }
+  } finally { limits.shutdownMs = waited; }
   await settled(app);
   expect((await show(parent)).issue).toMatchObject({ status: "closed", closed_reason: "wontfix" });
   expect(closed.get(app)).toEqual([left]);
