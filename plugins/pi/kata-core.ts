@@ -2080,6 +2080,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const givenBody = (body: unknown): string | undefined => typeof body === "string" && body.trim() ? body.trim() : undefined;
 
 	async function apply(job: Job, params: any, ctx: HostContext): Promise<string> {
+		if (givenBody(params.body) !== undefined) {
+			const items: string[] = params.items?.length ? params.items : params.task ? [params.task] : [];
+			if (params.op === "init" && params.ref) throw new Error("body is for the plan parent init creates, and init with ref uses an existing issue as the parent, so nothing changed. Drop body or ref.");
+			if (params.op === "append" && items.length !== 1) throw new Error("body is one task's body, and append with several items would give it to each, so nothing changed. Append one item per body.");
+			if (params.op === "append" && itemTicket(items[0])) throw new Error("body is for a task the plugin creates, and a ticket item uses its ticket's issue, so nothing changed. Drop body.");
+			if (params.op !== "init" && params.op !== "append") throw new Error(`body is for init or append, not ${params.op}, so nothing changed.`);
+		}
 		await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) });
 		if (state.plan.local) {
 			try { await replayLocal(job, ctx); }
@@ -2088,11 +2095,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		let cwd = state.plan.workspace;
 		const change: Change = { message: params.message?.trim() || undefined, evidence: params.evidence?.filter((e: string) => e.trim()), reason: params.reason?.trim() || undefined };
 		const op = params.op as (typeof TODO_OPS)[number];
-		if (givenBody(params.body) !== undefined) {
-			if (op === "init" && params.ref) throw new Error("body is for the plan parent init creates, and init with ref uses an existing issue as the parent, so nothing changed. Drop body or ref.");
-			if (op === "append" && (params.items?.length ? params.items.length : params.task ? 1 : 0) !== 1) throw new Error("body is one task's body, and append with several items would give it to each, so nothing changed. Append one item per body.");
-			if (op !== "init" && op !== "append") throw new Error(`body is for init or append, not ${op}, so nothing changed.`);
-		}
 		if (op === "view") {
 			await load(job, cwd);
 			await drain(job);

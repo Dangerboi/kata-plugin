@@ -93,6 +93,10 @@ test("todo body becomes the automatic parent's body on init and a single appende
 	expect(many.result).toContain("several items");
 	expect((await childrenOf(parent)).map(c => c.title)).not.toContain("Body fourth");
 
+	const ticketItem = await h.todo({ op: "append", items: [`${PROJECT}#${parent.short_id}: Body ticket`], body: "No" });
+	expect(ticketItem.isError).toBe(true);
+	expect(ticketItem.result).toContain("ticket item");
+
 	const withRef = await h.todo({ op: "init", items: ["Body sixth"], ref: parent.short_id, body: "No" });
 	expect(withRef.isError).toBe(true);
 	expect(withRef.result).toContain("init with ref");
