@@ -4218,6 +4218,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			check: delegates.check,
 			release: delegates.release,
 			reserve: delegates.reserve,
+			untrackedAtSpawn: delegates.untrackedAtSpawn,
 			used: delegates.used,
 			retryAssignment: delegates.retryAssignment,
 			woken: delegates.woken,

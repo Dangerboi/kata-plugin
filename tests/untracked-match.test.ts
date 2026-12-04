@@ -13,6 +13,10 @@ test("a tie, one shared word and a thin overlap match nothing", () => {
   expect(pick("look at widget", task("k#1", "Tidy a widget"))).toBeUndefined();
   expect(pick("alpha beta", task("k#1", "alpha beta gamma delta epsilon"))).toBeUndefined();
 });
+test("a long text that shares half of a title's words by chance gets no guess", () => {
+  expect(pick("research how the parser handles unicode, then report on the build system", task("k#1", "Document the parser output"))).toBeUndefined();
+  expect(pick("research how the parser handles unicode, then document its output", task("k#1", "Document the parser output"))).toEqual({ title: "Document the parser output", ref: "k#1" });
+});
 test("the best score wins over a runner-up with fewer words", () => {
   expect(pick("fix the parser tests today", task("k#1", "Fix parser tests"), task("k#2", "Fix parser docs"))).toEqual({ title: "Fix parser tests", ref: "k#1" });
 });

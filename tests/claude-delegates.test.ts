@@ -170,15 +170,36 @@ test("a refute of a subagent's finding reaches the lead's next todo result from 
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("refuted Parser work's comment");
 });
 
-test("the lead's next todo result says a subagent whose prompt named nothing ran untracked and which item it resembles, once", async () => {
+// The engine raises `agent.spawn` inside the lead's `Agent` tool call: the call's own result is what the lead reads.
+const agentCall = (h: ClaudeHost, input: Record<string, unknown>, agentId: string) => {
+	const tool_use_id = `toolu_agent_${agentId}`;
+	return h.fire("tool.call", { tool: "Agent", tool_use_id, ...input }, async () => {
+		await h.spawn({ tool_use_id, ...input }, agentId);
+		return { text: "Async agent launched successfully." };
+	});
+};
+
+test("an Agent call whose prompt names nothing says so in its own result, naming the item it resembles, and the exit does not say it again", async () => {
 	const h = await started();
-	const spawned = await h.spawn({ prompt: "Please implement the parsing module carefully.", description: "Parser scan" }, "agent-untracked");
-	expect(tagged(spawned.prompt)).toContain("you have no Kata issue");
-	await h.agentCall("agent-untracked", "Read", { file_path: "src/parser.ts" });
-	await h.agentTurn("agent-untracked", "The parsing module reads fine.");
-	const next = await h.todo({ op: "start", task: "Document the parser output" });
-	expect(next.result.split("\n").filter((line: string) => line.includes("ran untracked"))).toEqual([expect.stringMatching(/^Kata: subagent Parser scan ran untracked: its task text named no plan item or ticket\. It looks like "Implement parser module" \(\S+#\w+\); name a plan item by its exact title or ref to track it\.$/)]);
-	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("ran untracked");
+	const launched = await agentCall(h, { prompt: "Please implement the parsing module carefully.", description: "Parser scan" }, "agent-spawn-told");
+	const told = launched.text.split("\n").filter((line: string) => line.includes("untracked"));
+	expect(told).toEqual([expect.stringMatching(/^Kata: subagent Parser scan runs untracked: its task text named no plan item or ticket\. It looks like "Implement parser module" \(\S+#\w+\); name a plan item by its exact title or ref to track it/)]);
+	expect(launched.text.startsWith("Async agent launched successfully.")).toBe(true);
+	await h.agentCall("agent-spawn-told", "Read", { file_path: "src/parser.ts" });
+	await h.agentTurn("agent-spawn-told", "The parsing module reads fine.");
+	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("untracked");
+});
+
+test("an Agent call that names a plan item, or the plan parent, carries no untracked line", async () => {
+	const h = await started();
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const named = await agentCall(h, { prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-spawn-named");
+	expect(named.text).toBe("Async agent launched successfully.");
+	const onParent = await agentCall(h, { prompt: `Research the build system for ${parent.qualified_id} and report back.`, description: "Build survey" }, "agent-spawn-parent");
+	expect(onParent.text).toBe("Async agent launched successfully.");
+	await h.agentCall("agent-spawn-parent", "Read", { file_path: "Makefile" });
+	await h.agentTurn("agent-spawn-parent", "The build is plain make.");
+	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("untracked");
 });
 
 test("an assigned delegate's prompt tells it to leave its issue open and record an open PR in work.pr_url, not close on it", async () => {
