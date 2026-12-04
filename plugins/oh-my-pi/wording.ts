@@ -134,9 +134,9 @@ export function reminderRefs(rows: { ref: string; text: string; ticket: boolean 
 }
 
 // The line a drop or rm result adds when it closed a plan task as wontfix: the other reasons Kata has for it.
-export const WONTFIX_OPTION = "Kata: closed as wontfix. To close a task as superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` (a ref, or a plan item's text).";
+export const WONTFIX_OPTION = "Kata: closed as wontfix. For superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` (a ref, or a plan item's text).";
 // The same pointer for a drop or rm whose wontfix close Kata deferred: nothing is closed yet.
-export const WONTFIX_DEFERRED_OPTION = "Kata: to close it as superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` and send it again (a ref, or a plan item's text).";
+export const WONTFIX_DEFERRED_OPTION = "Kata: for superseded or duplicate instead, put superseded-by:<ref> or duplicate-of:<ref> in `evidence` and send it again (a ref, or a plan item's text).";
 export const wontfixCommand = (ref: string) => `kata close ${ref} --wontfix --message '<${WONTFIX_MIN}+ characters>'`;
 
 // How the model is told to run `kata claim` so the plugin reads it as the plan parent, in the prompt rule and in the claim notice: a narrower form than
@@ -175,19 +175,19 @@ export type TodoNotice =
 // Why a claim is not the plan parent, as the clause after the colon; undefined while the plugin is still looking it up or the claim is not the issue's to tell.
 function claimReason(n: Extract<TodoNotice, { kind: "claim" }>): string | undefined {
 	switch (n.why) {
-		case "fixed": return "KATA_REF fixes it, and neither a claim nor the user's `/todo ref` changes it";
+		case "fixed": return "KATA_REF fixes it";
 		case "kept": return "a claim sets the parent only of the session's first plan, and this plan already has items";
 		case "unread": return `the plugin reads \`kata claim\` only when it runs ${CLAIM_SHAPE}`;
-		case "folder": return "the plugin did not know the folder the claim ran in (a `cd` it cannot follow), so it could not look the issue up";
+		case "folder": return "the plugin did not know the folder the claim ran in (a `cd` it cannot follow)";
 		case "refused": return `the plugin could not adopt it: ${(n.reason ?? "Kata refused").replace(/\.+$/, "")}`;
-		case "pending": return "the plugin had not finished looking it up when this result was built, and a claim sets the parent only of the session's first plan";
+		case "pending": return "the plugin had not finished looking it up, and a claim sets the parent only of the session's first plan";
 	}
 }
 
 function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 	const head = `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: `;
 	const item = n.itemRef ? ` To work ${n.ref} here, add an item \`${n.itemRef}: <action>\`.` : "";
-	const rest = n.parent ? item : ` The plan has no parent issue yet (its items name tickets); a plain task gets one the plugin makes, and a claim does not change that.${item}`;
+	const rest = n.parent ? item : ` The plan has no parent issue yet (its items name tickets); a plain task gets one the plugin makes.${item}`;
 	return `${head}${claimReason(n)}.${n.why === "fixed" ? item : rest}`;
 }
 
@@ -217,7 +217,7 @@ export const REFS_PENDING = "Kata: refs not assigned yet; they come with the nex
 
 export function todoNoticeLine(n: TodoNotice): string {
 	switch (n.kind) {
-		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it, so there is nothing for you to close.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
+		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
 		case "lead": return n.line;
 		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? `${n.ref} is already closed, and the plugin never reopens a ticket` : `${n.ref} is held by another actor, teammate or session`}. Fix it with todo rm and append (name an open ticket of yours), or drop the ref to make it a plan task.`;
 		case "finding": return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
@@ -233,7 +233,7 @@ export function todoNoticeLine(n: TodoNotice): string {
 	const named = `${n.ref} ("${n.content.replace(/\s+/g, " ").trim()}")`, reopen = `kata reopen ${n.ref}`;
 	switch (n.kind) {
 		case "closed": return `Kata: closed ${named} as wontfix (reopen with ${reopen}).`;
-		case "ticket-open": return `Kata: ticket ${named} stays open; dropping its item only left a comment on it.`;
+		case "ticket-open": return `Kata: ticket ${named} stays open; dropping its item only commented on it.`;
 		case "ticket-done": return n.by
 			? `Kata: subagent ${n.by} marked ticket ${named} done; it stays open. Once its work is reviewed and merged, close it: ${closeStart(n.ref)} '<what changed, how verified>' ${TEST_FLAG}`
 			: `Kata: ticket ${named} stays open; close it with ${closeCommand(n.ref)} ${RULES.ticketClose}.`;
@@ -242,8 +242,8 @@ export function todoNoticeLine(n: TodoNotice): string {
 			? `Kata: commenting on ticket ${named} is still running; the ticket stays open.`
 			: `Kata: closing ${named} as wontfix is still running; once it is closed, reopen it with ${reopen}.`;
 		case "waiting": return n.ticket
-			? `Kata: the comment on ticket ${named} did not go through yet (Kata is unreachable or refused the step); the plugin retries it on the next todo call, and the ticket stays open.`
-			: `Kata: closing ${named} as wontfix did not go through yet (Kata is unreachable or refused the step); the plugin retries it on the next todo call. It stays open until then.`;
+			? `Kata: the comment on ticket ${named} did not go through yet (Kata unreachable or refused it); the plugin retries it on the next todo call; the ticket stays open.`
+			: `Kata: closing ${named} as wontfix did not go through yet (Kata unreachable or refused it); the plugin retries it on the next todo call; it stays open until then.`;
 		case "delayed": return `Kata: closing ${named} as wontfix is delayed by Kata's close limit; the plugin closes it later (then reopen with ${reopen}).`;
 		case "failed": return n.ticket
 			? `Kata: commenting on ticket ${named} failed (${n.reason}); the ticket stays open.`
