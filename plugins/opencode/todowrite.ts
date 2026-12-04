@@ -11,7 +11,7 @@ const OPEN_PR_HOLD = RULES.openPrBlock("keep the item in_progress and set `block
 
 type Schema = { type?: string; enum?: readonly string[]; properties?: Record<string, Schema>; required?: readonly string[]; items?: Schema; description?: string };
 
-const SCHEMA: Schema = {
+export const SCHEMA: Schema = {
 	type: "object",
 	properties: {
 		todos: {
@@ -36,7 +36,7 @@ const SCHEMA: Schema = {
 	required: ["todos"],
 };
 
-const DESCRIPTION = `${RULES.summary} Send the WHOLE list on every call: todos [{content, status}] with status pending, in_progress, completed or cancelled. An item is identified by its exact content: keep it as listed, and send back items you did not write.
+export const DESCRIPTION = `${RULES.summary} Send the WHOLE list on every call: todos [{content, status}] with status pending, in_progress, completed or cancelled. An item is identified by its exact content: keep it as listed, and send back items you did not write.
 Create the list before work with 3+ steps or several requests, one item per request, and ${RULES.parent("on the first call pass `ref` for")} A call that disagrees with the Kata plan is refused and changes nothing.
 - completed closes the item's issue. It needs \`evidence\` (an array: ${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("keep the item in_progress and set `blocker` to the reason; remove it to resume")}
 - cancelled closes the issue as wontfix (a ticket item: only a comment) and needs \`reason\`.
