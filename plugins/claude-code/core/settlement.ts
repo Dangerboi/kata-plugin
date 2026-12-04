@@ -52,6 +52,9 @@ export interface Settlement {
 	pendTaskClose(task: Task, to: Status, change: Change, cwd: string, parent?: string): string;
 	cancelTaskClose(ref: string): void;
 	hasTaskClose(ref: string): boolean;
+	// A pending close of `ref` our own writes moved by at most `bumps` revisions (a link write bumps both ends on Kata after 0.24)
+	// is guarded by `revision` from now on. A larger move is someone else's change, and the drain still drops the close.
+	rebaseTaskClose(ref: string, revision: number, bumps: number): void;
 	// Drop the task's pending removal and its failure count; a pending completion stays.
 	cancelRemoval(ref: string): void;
 	holdTicketClose(ticket: string, request: CloseRequest, cwd: string): void;
@@ -247,6 +250,8 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				const since = closedTimes.length ? new Date(Math.min(...closedTimes)).toISOString() : undefined;
 				const evidence: any[] = [];
 				const audits = new Map<string, any[]>();
+				// Children whose close event a purge in their project hides from `kata events`: cited by ref and the audit's evidence types.
+				const hidden: string[] = [];
 				let changed = false;
 				for (const child of proven) {
 					let project = child.qualified_id ? projectOf(child.qualified_id) : undefined;
@@ -259,7 +264,14 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 					if (!row?.event_id) throw new Error("Kata child close event unavailable");
 					const page = JSON.parse(await kata.run(job, ["events", "--project", project, "--after", String(row.event_id - 1), "--limit", "1"], workspace));
 					const event = page.events?.[0];
-					if (page.reset_required || event?.event_id !== row.event_id || event.type !== "issue.closed" || event.issue_uid !== child.uid || Date.parse(event.payload?.closed_at) !== Date.parse(child.closed_at ?? "") || !Array.isArray(event.payload?.evidence) || !event.payload.evidence.length) throw new Error("Kata current child evidence unavailable");
+					if (page.reset_required === true) {
+						if (!Array.isArray(row.evidence_types) || !row.evidence_types.length) throw new Error("Kata child close evidence hidden by a purge");
+						const ref = qualifiedRef(child, parent);
+						evidence.push({ type: "external", account: `${ref} closed ${row.reason} with ${row.evidence_types.join(", ")} evidence; Kata event ${row.event_id} is hidden by a purge in project ${project}` });
+						hidden.push(ref);
+						continue;
+					}
+					if (event?.event_id !== row.event_id || event.type !== "issue.closed" || event.issue_uid !== child.uid || Date.parse(event.payload?.closed_at) !== Date.parse(child.closed_at ?? "") || !Array.isArray(event.payload?.evidence) || !event.payload.evidence.length) throw new Error("Kata current child evidence unavailable");
 					// Kata accepts attachment:<id> only when the closed issue carries attachment.<id>: copy the child's frozen descriptor
 					// (origin included) to the parent; across projects, or with no descriptor, cite the document by name instead.
 					for (const item of event.payload.evidence) {
@@ -289,13 +301,16 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 					verdict = ["--wontfix"];
 					basis = `It held no proven work, only ${runsPhrase} and tasks closed without proof, so it is closed as wontfix, not as done.`;
 				} else if (proven.length && proven.every(c => c.closed_reason === "audit-no-change")) {
-					verdict = ["--audit-no-change", "--evidence", evidenceValue("no-change-audit", "every child issue was closed as an audit that found nothing to change"), ...proofArgs(evidence)];
+					// Kata takes only no-change-audit and reviewed-paths evidence with this reason: a hidden child is named, not cited.
+					verdict = ["--audit-no-change", "--evidence", evidenceValue("no-change-audit", "every child issue was closed as an audit that found nothing to change"), ...proofArgs(evidence.filter(e => e.type !== "external"))];
 					basis = "Every child was an audit that found nothing to change; their reviewed paths are carried over.";
+					if (hidden.length) basis += ` The close events of ${hidden.join(", ")} are hidden by a purge in the project, so their reviewed paths are not carried over.`;
 				} else {
 					const proof = proofArgs(evidence);
 					if (!proof.length) throw new Error("Kata child close evidence union is empty");
 					verdict = ["--done", ...proof];
 					basis = "Evidence is the union of their current Kata-recorded close events.";
+					if (hidden.length) basis += ` A purge in the project hides the close events of ${hidden.join(", ")}; they are cited by ref with the evidence types Kata's close audit lists.`;
 				}
 				// Read again past the operation's earlier reads: the children may have changed while the evidence was gathered.
 				const final: KataShow = await kata.show(kata.fresh(job), parent, workspace);
@@ -335,6 +350,10 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		},
 		cancelTaskClose: dropTask,
 		hasTaskClose: ref => retries.has(ref),
+		rebaseTaskClose(ref, revision, bumps) {
+			const pending = retries.get(ref);
+			if (pending?.task.revision !== undefined && revision >= pending.task.revision && revision - pending.task.revision <= bumps) pending.task.revision = revision;
+		},
 		cancelRemoval(ref) { if (retries.get(ref)?.change.remove === true) dropTask(ref); },
 		holdTicketClose(ticket, request, cwd) { pendingCloses.set(ticket, { ...request, cwd }); failures.delete(ticketKey(ticket)); },
 		addAutoParent(binding) { autoParents.set(binding.parent, binding); parentDone.delete(binding.parent); },

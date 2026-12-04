@@ -338,9 +338,14 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 
 	// The identity variable `command` sets for a Kata call (as prefix words or behind `env`, unless `env -u`/`-i` clears it) or for
 	// the shell that runs it past the segment: a bare assignment-only segment or an export/declare/typeset/readonly/local naming it.
-	// Prefix assignments on any other command stay with that command and are not looked at.
-	function identityAssignment(command: string): string | undefined {
-		const identity = (word: ShellWord) => ASSIGNMENT.test(word.value) && IDENTITY_VARS.has(assignedName(word.value)) ? assignedName(word.value) : undefined;
+	// Prefix assignments on any other command stay with that command and are not looked at. An assignment of exactly the value
+	// `pinned` gives the name is no change (a command the plugin rewrote, run again).
+	function identityAssignment(command: string, pinned: Record<string, string> = {}): string | undefined {
+		const identity = (word: ShellWord) => {
+			if (!ASSIGNMENT.test(word.value)) return undefined;
+			const name = assignedName(word.value);
+			return IDENTITY_VARS.has(name) && pinned[name] !== word.value.slice(word.value.indexOf("=") + 1) ? name : undefined;
+		};
 		for (const invocation of commands(command)) {
 			for (const word of invocation.assignments) { const name = identity(word); if (name) return name; }
 		}
@@ -393,7 +398,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	// What pins a delegate's Kata calls to its teammate: exactly one `--teammate`, `--workspace` and `--project` when it has a binding and the call's
 	// target is the plan's (`pinsToPlan`), a close's transcript pair, and `extraEnv`. Refuses `--as` and an identity assignment.
 	function delegateEdits(command: string, teammate: string, binding: Binding | undefined, transcript: Transcript | undefined, extraEnv: Record<string, string>, where?: Where): Edit[] {
-		const assigned = identityAssignment(command);
+		const assigned = identityAssignment(command, extraEnv);
 		if (assigned) throw new Error(`Kata subagents keep the current actor, and the plugin sets your identity. Do not assign ${assigned}; KATA_AUTHOR, KATA_TEAMMATE and KATA_INBOX_USER are not permitted.`);
 		const edits: Edit[] = [], inited = new Set<string>();
 		for (const invocation of commands(command, where?.cwd)) {
@@ -409,7 +414,9 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 			if (flags) edits.push({ start: invocation.executable.end, end: invocation.executable.end, value: flags });
 			// The session the host names for the delegate: its own where it has one, else the lead's that holds its transcript.
 			// Without it a close would record whatever pair the process carries.
-			edits.push(...prefixEdit(invocation, { ...owedPair(invocation, parsed.args, transcript), ...extraEnv }));
+			// `extraEnv` a call's own assignments already give it is not written twice.
+			const owed = Object.fromEntries(Object.entries(extraEnv).filter(([name, value]) => !invocation.assignments.some(word => assignedName(word.value) === name && word.value.slice(word.value.indexOf("=") + 1) === value)));
+			edits.push(...prefixEdit(invocation, { ...owedPair(invocation, parsed.args, transcript), ...owed }));
 		}
 		return edits;
 	}

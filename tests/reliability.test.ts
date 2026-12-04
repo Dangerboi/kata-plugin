@@ -299,12 +299,12 @@ test("bounded evidence lookup includes a reparented closed child", async () => {
   expect((await a.call({ ...done, task: "Current child" })).isError).toBeUndefined();
   expect((await issueOf(p)).status).toBe("closed");
 });
-for (const corrupt of ["reset", "uid", "time", "evidence"]) test(`parent remains open when current child evidence has invalid ${corrupt}`, async () => {
+// A reset (a purge hides the close event) is cited from the close audit instead: see settlement-purge.test.ts.
+for (const corrupt of ["uid", "time", "evidence"]) test(`parent remains open when current child evidence has invalid ${corrupt}`, async () => {
   const a = app({ before: async (args: string[]) => {
     if (args[0] !== "events") return;
     const out = await run(args); const data = JSON.parse(out.stdout);
-    if (corrupt === "reset") data.reset_required = true;
-    else if (corrupt === "uid") data.events[0].issue_uid = "foreign-child";
+    if (corrupt === "uid") data.events[0].issue_uid = "foreign-child";
     else if (corrupt === "time") data.events[0].payload.closed_at = "2000-01-01T00:00:00Z";
     else data.events[0].payload.evidence = [{ type: "test" }];
     return { ...out, stdout: JSON.stringify(data) };

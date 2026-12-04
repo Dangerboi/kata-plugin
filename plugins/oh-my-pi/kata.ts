@@ -389,7 +389,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		const pair = transcriptPairOf(ctx);
 		try {
 			const where = record?.binding ? await delegateWhere(nodePlatform, core.shell, event.input.command, ctx.cwd, record.binding.workspace) : undefined;
-			const command = core.shell.mcpDelegate(core.shell.delegate(event.input.command, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair }, {}, where), teammate);
+			const pinned = await core.delegates.pinnedEnv(event.input.command, ctx.cwd, record?.binding?.parent);
+			const command = core.shell.mcpDelegate(core.shell.delegate(event.input.command, teammate, record?.binding, pair && { env: nodePlatform.env, ...pair }, pinned, where), teammate);
 			return command === event.input.command ? undefined : { input: { ...event.input, command } };
 		}
 		catch (error) { return { block: true, reason: String(error) }; }

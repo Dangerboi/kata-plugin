@@ -1375,15 +1375,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending", given?: string): Promise<void> {
 		const parent = state.plan.parent;
 		const body = given ?? (loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`);
+		const blockers = blockersFor(phase, pool);
 		const created = await keyedCreate(job, `${namespace}-kata:${digest(parent!, phase, content)}`, [
 			"--parent", parent!, "--project", projectOf(parent!), "--body", body,
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
 			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []),
-			...blockersFor(phase, pool).flatMap(ref => ["--blocked-by", ref]), "--", content,
+			...blockers.flatMap(ref => ["--blocked-by", ref]), "--", content,
 		], cwd, true);
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
 		pool.push({ ref, content, phase, status });
+		// A replay writes no links; a new task's `--blocked-by` bumps each blocker once.
+		if (!created.adopted) for (const blocker of blockers) await rebaseClose(job, blocker, cwd, 1);
 		if (created.candidates) await warnLookalikes(job, ref, issue.uid, content, created.candidates, pool);
 		// Replays may restore removed work, but never another writer's task.
 		if (issue.status === "closed" || issue.metadata?.[META.removed] === true) {
@@ -1759,7 +1762,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			try { await transition(job, task, "abandoned", { ...change, remove: true }, cwd); }
 			catch (error) {
 				// A close Kata defers leaves the task open for a while, and an open blocker holds its dependants: free them now. A close that lands frees them itself.
-				if (error instanceof ClosePending) await unblockDependants(job, task, cwd);
+				if (error instanceof ClosePending) await rebaseClose(job, task.ref, cwd, await unblockDependants(job, task, cwd));
 				throw error;
 			}
 		}
@@ -1768,12 +1771,23 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		settlement.cancelTaskClose(task.ref);
 	}
 
-	// Takes `task` out of the blockers of the open tasks that wait on it, as the plan last read them from Kata. Best effort: a link left behind only holds the dependant back.
-	async function unblockDependants(job: Job, task: Task, cwd: string): Promise<void> {
+	// Takes `task` out of the blockers of the open tasks that wait on it, as the plan last read them from Kata, and returns how many
+	// links it removed. Best effort: a link left behind only holds the dependant back.
+	async function unblockDependants(job: Job, task: Task, cwd: string): Promise<number> {
+		let removed = 0;
 		for (const child of loaded) {
 			if (child.status !== "open" || !child.blocked_by?.some(b => b.qualified_id === task.ref)) continue;
-			await kata.run(job, ["edit", qualifiedRef(child, state.plan.parent!), "--remove-blocked-by", task.ref], cwd).catch(debug);
+			await kata.run(job, ["edit", qualifiedRef(child, state.plan.parent!), "--remove-blocked-by", task.ref], cwd).then(() => removed++, debug);
 		}
+		return removed;
+	}
+
+	// Kata after 0.24 bumps both ends of a link write: a close pended on `ref` moves past the `bumps` revisions our own links added,
+	// so the drain does not take them for another writer's change. Best effort: a failed read leaves the close to be dropped.
+	async function rebaseClose(job: Job, ref: string, cwd: string, bumps: number): Promise<void> {
+		if (!bumps || !settlement.hasTaskClose(ref)) return;
+		try { settlement.rebaseTaskClose(ref, (await kata.show(job, ref, cwd)).issue.revision, bumps); }
+		catch (error) { debug(error); }
 	}
 
 	// Auto-start, run by init and done only, begins a plain task: a ticket item is never started by it, as claiming a ticket is the model's call, made with an explicit start.
@@ -4338,6 +4352,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			retryAssignment: delegates.retryAssignment,
 			woken: delegates.woken,
 			join: piChild.join,
+			// The `extraEnv` of a delegate's command that runs Kata: `KATA_AUTHOR` pinned to this session's actor, so no `USER=` or
+			// `env -u` in the command moves its Kata calls to another actor. Kata's own order (KATA_AUTHOR, then USER) stands in when
+			// Kata does not answer; with neither, this throws the refusal to show the delegate.
+			async pinnedEnv(command: string, cwd: string, ref?: string): Promise<Record<string, string>> {
+				if (!shell.commands(command).length) return {};
+				try { return { KATA_AUTHOR: await actor(NO_JOB, cwd, ref) }; }
+				catch (error) {
+					const local = setting("KATA_AUTHOR") || setting("USER");
+					if (local) return { KATA_AUTHOR: local };
+					throw new Error(`Kata did not report the actor this subagent's Kata calls run as (${error instanceof Error ? error.message : String(error)}); run the command again.`);
+				}
+			},
 		},
 		offerTickets: completion.offer,
 		suggestTickets: completion.suggest,

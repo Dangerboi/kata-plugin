@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
+import { execFile } from "node:child_process";
+import path from "node:path";
+import { promisify } from "node:util";
 import { realKata } from "./kata-fixture";
 import { ompHost } from "./omp-host";
 
-const { cwd, run } = realKata({ prefix: "omp-delegate-shell", author: "actor-a", project: "ompshell" });
+const { cwd, run, env, binary, issue, show } = realKata({ prefix: "omp-delegate-shell", author: "actor-a", project: "ompshell" });
 
 async function rewrite(command: string, agentId: string, sid: string) {
   const app = ompHost({ run: args => run(args), cwd, sid });
@@ -19,6 +22,18 @@ test("a delegate with no record runs Kata under a teammate salted by the lead's 
   expect(first).toBeTruthy();
   expect(second).toBeTruthy();
   expect(first).not.toBe(second);
+});
+
+test("a delegate's Kata calls run as the lead's actor whatever USER its command sets, also behind env -u KATA_AUTHOR", async () => {
+  const ref = `ompshell#${await issue("Pinned actor")}`;
+  // The delegate's shell has no KATA_AUTHOR of its own: Kata would take the actor from USER.
+  const shell: NodeJS.ProcessEnv = { ...env, USER: "shell-user", PATH: `${path.dirname(binary)}${path.delimiter}${env.PATH}` };
+  delete shell.KATA_AUTHOR;
+  for (const command of [`USER=intruder kata comment ${ref} --body first`, `env -u KATA_AUTHOR USER=intruder kata comment ${ref} --body second`]) {
+    const rewritten = await rewrite(command, "scout-actor", "omp-shell-actor");
+    await promisify(execFile)("bash", ["-c", rewritten], { cwd, env: shell });
+  }
+  expect(((await show(ref)).comments ?? []).map((c: any) => [c.body, c.author])).toEqual([["first", "actor-a"], ["second", "actor-a"]]);
 });
 
 // A delegate's Kata MCP create and comment run under its teammate, direct or in omp's bash form; the lead's calls and a delegate's claim and close are left alone.

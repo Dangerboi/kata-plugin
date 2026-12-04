@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 import { kataViews } from "./omp-host";
-import { eventually } from "./kata-fixture";
+import { eventually, later } from "./kata-fixture";
+import { siblingThrottle } from "./kata-errors";
 
 // A plan task of a later phase is blocked in Kata by the open plain tasks of the nearest earlier phase, so `kata ready` lists only the first phase.
-const { kata, show, issue, host, throttledClose, down } = v2Fixture();
+const { kata, show, issue, host, hostTimers, throttledClose, down } = v2Fixture();
 const { refOf } = kataViews(show);
 const ready = async () => (await kata(["ready", "--json"])).issues.map((i: any) => i.title) as string[];
 const taskOf = async (title: string) => {
@@ -104,6 +105,43 @@ test("rm whose close Kata defers removes the dependants' links to the removed ta
   await app.call({ op: "rm", task: "Held b" });
   expect(await blockers("Held c")).toEqual([]);
   expect(await ready()).toContain("Held c");
+});
+
+// Kata after 0.24 bumps both ends of a link write. The host bumps the target of each link the plugin writes, as that Kata does,
+// and throttles every close until `lift`: a close pended before the plugin's own link write still lands once the throttle clears.
+function linkBumping() {
+  let throttled = true;
+  const bump = (ref: string) => kata(["meta", "set", ref, "test.bump", String(Date.now()), "--json"]);
+  const app = host({ before: async (a: string[]) => {
+    if (a[0] === "close" && throttled) return siblingThrottle();
+    if (a[0] === "edit") { const at = a.indexOf("--remove-blocked-by"); if (at >= 0) await bump(a[at + 1]!); }
+    if (a[0] === "create") for (let at = a.indexOf("--blocked-by"); at >= 0; at = a.indexOf("--blocked-by", at + 1)) await bump(a[at + 1]!);
+    return undefined;
+  } });
+  return { app, timers: hostTimers(app), lift: () => { throttled = false; } };
+}
+
+test("rm whose close Kata defers still closes the task once the throttle clears, though its dependants' link edits moved its revision", async () => {
+  const { app, timers, lift } = linkBumping(); await app.event("session_start");
+  await app.call(phases(["A", ["Bumped a"]], ["B", ["Bumped b"]], ["C", ["Bumped c"]]));
+  const held = (await refs("Bumped b"))[0]!;
+  await app.call({ op: "rm", task: "Bumped b" });
+  expect(await blockers("Bumped c")).toEqual([]);
+  expect((await show(held)).issue.status).toBe("open");
+  lift();
+  await later(async () => { for (const timer of [...timers]) timer.run(); await eventually(async () => (await show(held)).issue.status, "closed"); });
+});
+
+test("a drop whose close Kata defers still closes the task once the throttle clears, though a task appended behind it moved its revision", async () => {
+  const { app, timers, lift } = linkBumping(); await app.event("session_start");
+  await app.call(phases(["A", ["Survey the storage layer"]], ["B", ["Draft the migration guide"]]));
+  const held = (await refs("Survey the storage layer"))[0]!;
+  await app.call({ op: "drop", task: "Survey the storage layer" });
+  // A title Kata finds alike another is refused once before it is created: the host would bump the blocker twice for one link.
+  expect((await app.call({ op: "append", phase: "B", items: ["Benchmark cold start"] })).isError).toBeUndefined();
+  expect(await blockers("Benchmark cold start")).toEqual([held]);
+  lift();
+  await later(async () => { for (const timer of [...timers]) timer.run(); await eventually(async () => (await show(held)).issue.status, "closed"); });
 });
 
 test("a replay after the earlier phase closed adopts the task and leaves its stored links as they are", async () => {
