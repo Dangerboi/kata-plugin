@@ -42,7 +42,9 @@ type Session = { id: string; cwd: string; ref?: string; hostCwd: string; hostRef
 const HOST_MARKER = "KATA_ATTENTION_HOST";
 
 export function createAttention(deps: AttentionDeps) {
-	const { harness, kata, platform } = deps;
+	const { kata, platform } = deps;
+	// Fixed at creation for a host that knows its harness; a host that learns it after its start (`use`) begins without.
+	let harness = deps.harness;
 	let current: Session | undefined;
 	// The session a switch is replacing while the new one starts: its refs' ends wait behind that start, so a quit in the meantime ends them from here.
 	let departing: Session | undefined;
@@ -122,7 +124,10 @@ export function createAttention(deps: AttentionDeps) {
 	}
 
 	return {
-		enabled: !!harness,
+		get enabled() { return !!harness; },
+
+		// Turns attention on for `next`, or off (undefined). Takes effect for the next start, end or parent start; a session already attended keeps what it holds.
+		use(next: string | undefined) { harness = next; },
 
 		// A main session starts: the session it replaces ends, then this one's attention starts. A session already attended does nothing.
 		// `startParent` starts attention for the plan's explicit parent a restored session already has (see `startParent`).

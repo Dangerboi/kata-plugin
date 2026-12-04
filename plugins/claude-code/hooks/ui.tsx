@@ -143,7 +143,7 @@ export const onKataCommand: Hook<"command.run"> = async ($, e) => {
 		const { rt, ctx } = await enter($);
 		const { context, nativeInbox } = rt.settings;
 		const host = await $.session.version().then(v => `claude ${v.version}`, () => undefined);
-		return kataCommand(rt.core.session, ctx, e.args, { context, nativeInbox, harness: NAMESPACE, plugin: PLUGIN_VERSION, host });
+		return kataCommand(rt.core.session, ctx, e.args, { attention: true, context, nativeInbox, harness: NAMESPACE, plugin: PLUGIN_VERSION, host });
 	});
 	return { text, isTextDisplayOnly: true };
 };
