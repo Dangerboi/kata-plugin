@@ -391,3 +391,23 @@ test("an untracked delegate whose task names a handle keeps its untracked brief"
   expect(brief).toContain("no Kata issue");
   expect(brief).not.toContain("--confirm");
 });
+
+test("start of a second item names the item it sent back to pending; delegated items stay in progress through a start", async () => {
+  const a = lead(); const parent = await a.plan(["Build the rho widget", "Build the sigma widget", "Build the tau widget"]);
+  const [rho, sigma, tau] = await Promise.all(["rho", "sigma", "tau"].map(n => refOf(parent, `Build the ${n} widget`)));
+  const status = async (ref: string) => (await show(ref)).issue.metadata["todo.status"];
+  const second = await a.core.todo.apply(a.ctx, "start", { task: "Build the sigma widget" }, NO_JOB);
+  const text = second.content[0].text as string;
+  expect(text).toContain('"Build the rho widget" went back to pending');
+  expect(text).toContain("parallel delegates need no start");
+  expect(await status(rho)).toBe("pending");
+  await a.delegates.apply(a.started("rho", 'Complete "Build the rho widget"'), NO_JOB);
+  await a.delegates.apply(a.started("sigma", 'Complete "Build the sigma widget"'), NO_JOB);
+  expect(await status(rho)).toBe("in_progress");
+  expect(await status(sigma)).toBe("in_progress");
+  const third = await a.core.todo.apply(a.ctx, "start", { task: "Build the tau widget" }, NO_JOB);
+  expect(third.content[0].text).not.toContain("went back to pending");
+  expect(await status(rho)).toBe("in_progress");
+  expect(await status(sigma)).toBe("in_progress");
+  expect(await status(tau)).toBe("in_progress");
+});
