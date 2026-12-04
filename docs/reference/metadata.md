@@ -1,3 +1,10 @@
+---
+type: Reference
+title: Kata metadata keys and labels the plugins write
+description: The Kata metadata keys and labels the plugins write to describe observed execution and plan state, and what each one means.
+generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+---
+
 # Metadata and labels
 
 These keys describe observed execution and plan state. `work.*` belongs to the current writer; closed issues do not receive `work.*` updates.

@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Limits of what the plugins can track
+description: What the plugins can't see or guarantee on each host, including delegate discovery, waits and timeouts, shutdown budgets and what survives a restart.
+generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+---
+
 # Limits
 
 The plugins track todo plans, OMP delegates, OpenCode todo plans and subagents, Claude Code todo plans and agents, and inherited Pi child processes. Kata's accepted close records determine completion. Session-local todo plans (kept only while Kata is unreachable) and pending close retries are saved in harness session entries and restored on resume (OpenCode keeps them in its per-plugin storage, Claude Code in its plugin store; see [Claude Code](#claude-code)).

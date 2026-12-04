@@ -1,3 +1,10 @@
+---
+type: Tutorial
+title: Your first Kata-tracked session
+description: A walkthrough of a first tracked session in a disposable Kata project on oh-my-pi, pi, OpenCode or Claude Code, from the first plan to an evidence-backed close.
+generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+---
+
 # First session
 
 Use an empty exercise folder. Install your harness plugin using the [installation guide](../how-to/install.md), then create a disposable Kata project:

@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Developing kata-plugin
+description: How to work on kata-plugin, covering isolated test runs, the source layout and vendored core, smoke tests against real omp, OpenCode and Claude Code, frontmatter for docs and skills, the changelog and releases.
+generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:48:35Z" }
+---
+
 # Development
 
 **Run every test and live experiment with an explicit throwaway `KATA_HOME`. Never point experiments at a normal store or a real project.** The root test runner creates a marked temporary root, clears inherited remote/issue routing, and passes isolated stores to the suites. Real-Kata fixtures stop their own daemons, and the runner stops any daemon left in its root when the tests end, including after Ctrl-C or SIGTERM. A run killed outright (SIGKILL) can't do that, so each run starts by stopping the daemons in roots whose runner is gone; a root whose runner is still running is left alone. A live experiment you start by hand leaves its daemon running: stop it with `KATA_HOME=<home> kata daemon stop`.
@@ -107,6 +114,41 @@ bun run test:claude                  # claude plugin test, free
 ```
 
 `validate:claude` and `test:claude` need no login and call no model, but need Claude Code on `PATH`, so CI does not run them either. Run both before a Claude release.
+
+## Docs and skills
+
+Every Markdown page starts with [OKF v0.3](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md) frontmatter, so a tool or an agent can tell what a page is without opening it. A new page gets these four keys, in this order:
+
+```yaml
+---
+type: Guide
+title: Bind a session to an existing Kata issue
+description: One sentence, 280 characters or fewer, saying what the page covers.
+generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T08:00:00Z" }
+---
+```
+
+- **`type`:** `Tutorial` in `docs/tutorials/`, `Guide` in `docs/how-to/`, `Reference` in `docs/reference/`, `Explanation` in `docs/explanation/`. A page outside those folders takes whichever of the four describes it: `docs/development.md` is a `Guide` and `GLOSSARY.md` a `Reference`.
+- **`title`:** the page's name where nothing else gives context, such as an index or a search result. Write it for that reader; don't copy the H1. `Limits of what the plugins can track`, not `Limits`.
+- **`description`:** one sentence of 280 characters or fewer.
+- **`generated`:** who wrote this version and when: `by` is `<tool>/<model>` for an agent or `human:<name>` for a person, `at` is a quoted UTC timestamp. Set it again when the page's meaning changes, not for a typo.
+- **Plain text:** `title` and `description` take no quotation marks and no colon followed by a space, so YAML needs no quoting.
+- **No frontmatter:** `README.md`, `CHANGELOG.md` and `AGENTS.md` files, anything under `.github/`, and files inside a skill's folder other than its `SKILL.md`.
+
+A `SKILL.md` a plugin ships keeps the Agent Skills keys `name` and `description` at the top and puts the rest under `metadata`, with no `title`:
+
+```yaml
+---
+name: kata-run
+description: What the skill does and when to use it.
+metadata:
+  type: Skill
+  status: stable
+  generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T08:00:00Z" }
+---
+```
+
+`metadata.status` is `draft`, `stable` or `deprecated`, and is always written. A change to any file in the skill's folder sets `metadata.generated` again.
 
 ## Changelog
 

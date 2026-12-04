@@ -1,3 +1,10 @@
+---
+type: Reference
+title: kata-plugin glossary
+description: The terms kata-plugin uses for sessions and delegates, plans, closing, repository content and the inbox, each with the words to avoid.
+generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+---
+
 # kata-plugin
 
 Plugins that keep an agent session's todo list in the Kata issue tracker, so planned work, delegated work and completion evidence live in Kata rather than in the transcript.

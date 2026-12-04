@@ -1,3 +1,10 @@
+---
+type: Reference
+title: Pi extension settings and behavior
+description: Reference for the pi Kata extension, covering its package and entry point, what it does on each pi event, the /todo and /kata commands, the guard on Kata refs in repository content and AgentsView labels.
+generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+---
+
 # Pi reference
 
 Terms are defined in the [glossary](../../GLOSSARY.md).

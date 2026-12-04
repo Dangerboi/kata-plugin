@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Use the plugins with Kata agent hooks
+description: Which hosts need Kata's agent hooks alongside the plugin, the command for each, and how inbox delivery is shared between the hook and the plugin.
+generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+---
+
 # Use with Kata agent hooks
 
 Kata's hooks add the contract, the inbox and session attention. This plugin adds the plan and delegate tracking (versions: see [compatibility](install.md#compatibility)). Which hosts need the hook:
