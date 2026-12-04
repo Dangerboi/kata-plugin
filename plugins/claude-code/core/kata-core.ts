@@ -2223,9 +2223,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				// A host whose list says what is in progress (autoStart: false) may have several tasks started.
 				const sentBack: string[] = [];
 				if (autoStart) for (const other of state.plan.tasks) if (other !== task && other.status === "in_progress" && leads(other) && !settlement.hasTaskClose(other.ref)) { await transition(job, other, "pending", {}, cwd); sentBack.push(`"${other.content}"`); }
-				await transition(job, task, "in_progress", change, cwd, decision);
-				// The lead sees what its start undid; a delegate spawned on an item starts it, so parallel delegates need no start.
-				if (sentBack.length) tellLead(`pending:${task.ref}:${++sentBackCount}`, `${sentBack.join(", ")} went back to pending: one item of yours is in progress at a time. A delegate spawned on an item starts it, so parallel delegates need no start.`, ctx, state, true);
+				try { await transition(job, task, "in_progress", change, cwd, decision); }
+				finally {
+					// The lead sees what its start undid, also when the start itself failed; a delegate spawned on an item starts it, so parallel delegates need no start.
+					if (sentBack.length) tellLead(`pending:${task.ref}:${now()}:${++sentBackCount}`, `${sentBack.join(", ")} went back to pending: one item of yours is in progress at a time. A delegate spawned on an item starts it, so parallel delegates need no start.`, ctx, state, true);
+				}
 				settlement.cancelTaskClose(task.ref);
 				break;
 			}

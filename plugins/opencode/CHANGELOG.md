@@ -9,7 +9,6 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Plans
 
 - Todo-created child issue bodies link the parent issue and title, while retaining the task phase.
-- `start` of a second item says which item went back to pending, and that a delegate spawned on an item starts it.
 
 ## [2.1.0] - 2026-12-03
 

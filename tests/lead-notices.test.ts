@@ -166,7 +166,7 @@ test("a result of several lines of notices lists the finding, the untracked line
   await a.delegates.apply({ type: "exited", id: "ord2", outcome: "completed" }, NO_JOB);
   a.core.todo.tell(a.ctx, "demo:order", "Kata: the demo line.");
   const lines = text(await start(a, "Lead step")).split("\n").filter(l => l.startsWith("Kata:"));
-  expect(lines.map(l => l.includes("ord1 finished") ? "finding" : l.includes("ran untracked") ? "untracked" : l.includes("demo line") ? "demo" : "other")).toEqual(["finding", "untracked", "untracked", "demo"]);
+  expect(lines.map(l => l.includes("ord1 finished") ? "finding" : l.includes("ran untracked") ? "untracked" : l.includes("demo line") ? "demo" : "other")).toEqual(["finding", "untracked", "untracked", "demo", "other"]);
   const b = lead(); await b.plan(["Build the tau widget", "Lead step"]);
   await b.scout("ord3", "The layout is flat.");
   b.core.todo.tell(b.ctx, "demo:omp", "Kata: the omp demo line.");
