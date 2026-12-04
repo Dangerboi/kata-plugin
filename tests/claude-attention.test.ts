@@ -6,7 +6,7 @@ import { eventually } from "./kata-fixture";
 
 // Who writes session attention on Claude Code: the plugin with the `contract` option on and no Kata attention hook, Kata's hook
 // when it has one, nobody otherwise. Read from `kata agent-hook status claude --json` in a HOME of its own.
-const { host, issue, binary, kata, text, sh, cwd, scratch } = claudeKata("claude-attention");
+const { host, issue, binary, kata, text, show, sh, cwd, scratch } = claudeKata("claude-attention");
 
 type Install = "none" | "contract" | "all";
 async function homeWith(install: Install) {
@@ -30,6 +30,8 @@ const explicitRef = async (title: string) => {
 	await text(["claim", ref]);
 	return ref;
 };
+// What Kata holds on the issue, which is what the hook's result is.
+const stateOf = async (ref: string) => { const m = (await show(ref)).issue.metadata ?? {}; return { state: m["work.attention"], session: m["work.attention_session"], message: m["work.attention_msg"] }; };
 const options = (contract: boolean) => ({ kataExecutable: binary, contract });
 
 for (const install of ["none", "contract"] as const) {
@@ -41,9 +43,13 @@ for (const install of ["none", "contract"] as const) {
 		await eventually(async () => attentionCalls(h, "start").length, 1);
 		expect(attentionCalls(h, "start")[0]).toContain(ref);
 		expect(attentionCalls(h, "start")[0]!.slice(2, 4)).toEqual(["attention-native", "claude"]);
+		expect(attentionCalls(h, "start")[0]).not.toContain("--host-pid");
+		await eventually(async () => (await stateOf(ref)).state, "ok");
+		expect((await stateOf(ref)).session).toBeTruthy();
 		expect(await rowOf(h)).toBe("plugin");
 		await h.end();
 		expect(attentionCalls(h, "end").some(argv => argv.includes(ref))).toBe(true);
+		expect(await stateOf(ref)).toMatchObject({ state: "needs-human", message: "session ended without hand-off" });
 	});
 
 	test(`contract on with no Kata attention hook (${setting}): the plugin starts attention for a ticket the lead claims`, async () => {
@@ -52,8 +58,10 @@ for (const install of ["none", "contract"] as const) {
 		expect(attentionCalls(h)).toEqual([]);
 		const mine = await claimed(h, "Claimed mid-session");
 		await eventually(async () => attentionCalls(h, "start").some(argv => argv.some(arg => arg.endsWith(mine))), true);
+		await eventually(async () => (await stateOf(mine)).state, "ok");
 		await h.end();
 		expect(attentionCalls(h, "end").some(argv => argv.some(arg => arg.endsWith(mine)))).toBe(true);
+		expect(await stateOf(mine)).toMatchObject({ state: "needs-human", message: "session ended without hand-off" });
 	});
 }
 
@@ -109,4 +117,38 @@ test("a failed status read leaves attention off and /kata status says it is unkn
 	await h.end();
 	expect(attentionCalls(h)).toEqual([]);
 	expect(status).toMatch(/^unknown — .*; the plugin writes none$/);
+});
+
+test("a session switch whose status read fails ends the session it leaves under the harness it started with, and starts nothing", async () => {
+	const ref = await explicitRef("Switch lead");
+	let failing = false;
+	const h = host({
+		env: { HOME: await homeWith("none"), KATA_REF: ref }, options: options(true),
+		before: async argv => failing && argv[1] === "agent-hook" && argv[2] === "status" ? { exitCode: 1, stdout: "", stderr: "boom", isStdoutTruncated: false, isStderrTruncated: false } : undefined
+	});
+	await h.start();
+	await eventually(async () => (await stateOf(ref)).state, "ok");
+	failing = true;
+	h.state.session = crypto.randomUUID();
+	await h.todo({ op: "view" });
+	await eventually(async () => (await stateOf(ref)).state, "needs-human");
+	expect(await rowOf(h)).toMatch(/^unknown — .*; the plugin writes none$/);
+	await h.end();
+	expect(attentionCalls(h).every(argv => argv[3] === "claude")).toBe(true);
+	expect(attentionCalls(h, "start")).toHaveLength(1);
+	expect(attentionCalls(h, "end")).toHaveLength(1);
+});
+
+test("a shutdown ends attention before the plan's audit", async () => {
+	const ref = await explicitRef("Order lead");
+	const h = host({ env: { HOME: await homeWith("none"), KATA_REF: ref }, options: options(true) });
+	await h.start();
+	await h.todo({ op: "init", items: ["Audit me"] });
+	await eventually(async () => (await stateOf(ref)).state, "ok");
+	const before = h.calls.length;
+	await h.end();
+	const after = h.calls.slice(before).map(c => c.argv);
+	const ended = after.findIndex(argv => argv[2] === "attention-native" && argv[4] === "end");
+	expect(ended).toBeGreaterThanOrEqual(0);
+	expect(after.slice(0, ended).some(argv => ["close", "comment"].includes(argv[1]!))).toBe(false);
 });

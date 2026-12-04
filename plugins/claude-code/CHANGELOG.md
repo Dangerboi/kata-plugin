@@ -15,7 +15,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Sessions
 
-- With the `contract` option on and no Kata attention hook (user or project scope, from the same `kata agent-hook status claude --json` read that decides the contract), the plugin writes session attention itself: `kata agent-hook attention-native` for a `KATA_REF` session's start and end and for a ticket the lead claims. With Kata's attention hook configured, with `contract` off, or when the status cannot be read, the plugin writes none. `/kata status` has an `attention` row: `kata hook (user)`, `kata hook (project)`, `plugin`, or `none — run kata agent setup claude`. ([#248](https://github.com/Dangerboi/kata-plugin/issues/248))
+- With the `contract` option on and no Kata attention hook (user or project scope, from the same `kata agent-hook status claude --json` read that decides the contract), the plugin writes session attention itself: `kata agent-hook attention-native` for a `KATA_REF` session's start and end and for a ticket the lead claims. With Kata's attention hook configured, with `contract` off, or when the status cannot be read, the plugin writes none. `/kata status` has an `attention` row: `kata hook (user)`, `kata hook (project)`, `plugin`, `none — run kata agent setup claude`, or `unknown — …; the plugin writes none` when the status could not be read; with `contract` on the row shows what the session start decided. The plugin names no host pid to Kata, which refuses one that is not positive, and ends its attention at shutdown before the plan's audit. ([#248](https://github.com/Dangerboi/kata-plugin/issues/248))
 
 #### Plans
 

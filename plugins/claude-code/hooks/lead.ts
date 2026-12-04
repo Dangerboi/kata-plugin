@@ -4,6 +4,7 @@ import { debugTo } from "../core/platform";
 import { LIMITS } from "../core/limits";
 import { recordStore } from "../core/delegates";
 import type { SavedEntry } from "../core/host-types";
+import type { AttentionDecision } from "../core/attention";
 import { canonicalPath, createKataCore } from "../core/kata-core";
 import { contextOf, waitFor, type Entered, type Runtime } from "./context";
 import { backgroundOf, execOf, platformOf, type RunContext, type Session } from "./host";
@@ -78,14 +79,15 @@ async function create($: EngineInterface): Promise<Runtime> {
 // With the `contract` option on, Kata's own contract hook (user or project scope) supplies the contract instead: the plugin then
 // behaves as with the option off. A read that fails or finds no hook keeps the option's answer.
 // The same read decides session attention: with the option on and no Kata attention hook the plugin writes it (harness `claude`),
-// otherwise it writes none, so there is never a second writer; an unknown read leaves attention off. Resolves to the attention harness.
-async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Promise<string | undefined> {
+// otherwise it writes none, so there is never a second writer; an unknown read leaves attention off.
+async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Promise<AttentionDecision> {
 	const { settings } = rt;
-	if (!settings.contractOption) return undefined;
+	if (!settings.contractOption) return {};
 	const read = await waitFor($, rt, rt.core.session.agentHooks(ctx, NAMESPACE), LIMITS.agentHookMs);
 	settings.context = read?.contract.kind !== "hook";
 	settings.nativeInbox = !settings.context && !settings.liveInbox;
-	return read?.attention?.kind === "none" ? NAMESPACE : undefined;
+	const attention = read?.attention ?? { kind: "unknown" as const, reason: "kata agent-hook status did not answer in time" };
+	return { harness: attention.kind === "none" ? NAMESPACE : undefined, read: attention };
 }
 
 // Run beside the session start, so a slow Kata holds the first hook for READY_MS in all, not for both waits one after the other.
