@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "node --experimental-strip-types \"$PLUGIN_ROOT/hook.ts\"" }] }],
+    "PreInvocation": [{ "hooks": [{ "type": "command", "command": "node --experimental-strip-types \"$PLUGIN_ROOT/hook.ts\"" }] }],
+    "PreToolUse": [
+      { "matcher": "write_file|edit_file|run_command|invoke_subagent", "hooks": [{ "type": "command", "command": "node --experimental-strip-types \"$PLUGIN_ROOT/hook.ts\"" }] }
+    ],
+    "PostToolUse": [{ "matcher": "write_file|edit_file|invoke_subagent", "hooks": [{ "type": "command", "command": "node --experimental-strip-types \"$PLUGIN_ROOT/hook.ts\"" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "node --experimental-strip-types \"$PLUGIN_ROOT/hook.ts\"" }] }]
+  }
+}
