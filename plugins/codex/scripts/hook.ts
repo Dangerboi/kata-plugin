@@ -75,6 +75,8 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   let call: CodexCall | undefined = selectDelegateCall(state.calls, agentId, undefined, id);
   const taskName = eventAgent(event.task_name);
   const nickname = eventAgent(event.nickname);
+  if (!call && taskName) call = selectDelegateCall(state.calls, undefined, taskName);
+  if (!call && nickname) call = selectDelegateCall(state.calls, undefined, nickname);
   const pending = (state.pendingStarts as Array<{ agentType?: string; taskName?: string; nickname?: string }> | undefined) ?? [];
   // A v2 result can arrive before SubagentStart with only task_name/nickname.
   // Consume its tombstone before looking at ordinary reservations. Otherwise
@@ -99,8 +101,6 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
     const candidates = state.calls.filter((item: CodexCall) => !item.started && (!agentType || item.agent === agentType));
     if (candidates.length === 1) call = candidates[0];
   }
-  if (!call && taskName) call = selectDelegateCall(state.calls, undefined, taskName);
-  if (!call && nickname) call = selectDelegateCall(state.calls, undefined, nickname);
   if (!call && !taskName && !nickname) return;
   if (call?.started) {
     const prompt = await promptContext(core, ctx);
