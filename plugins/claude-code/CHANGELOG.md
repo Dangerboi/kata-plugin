@@ -17,29 +17,14 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - Todo-created child issue bodies link the parent issue and title, while retaining the task phase.
 - `start` of a second item says which item went back to pending, and that a delegate spawned on an item starts it.
-
-### Fixed
-
-#### Delegates
-
-- An `Agent` call or teammate whose prompt names a blocked plan item or ticket item still takes nothing (the item stays blocked, unclaimed and unstarted), but its report goes on that item's issue, the ticket for a ticket item, instead of the plan parent, and the next `todo` result names it. A later run of the same agent reports on the same issue. Thanks to @salmonumbrella ([#238](https://github.com/Dangerboi/kata-plugin/issues/238)).
+- The `Kata parent <ref>: no tasks.` line for an automatic parent says how to move the plan to another issue. The `todo` tool's `ref` parameter says a ref from an earlier `kata create` or `kata claim` goes there. Thanks to @salmonumbrella ([#233](https://github.com/Dangerboi/kata-plugin/issues/233)).
 
 #### Delegates
 
 - A subagent that fails before it runs a tool and answers nothing leaves no comment: its issue is rolled back and the lead's next `todo` result says why in one line, with no finding to open. Before, an untracked subagent, or one on a follow-up run, posted `Failed: error` on the plan parent and the lead was told that comment was its finding; a tracked subagent's first run was rolled back with nothing said. Thanks to @salmonumbrella ([#235](https://github.com/Dangerboi/kata-plugin/issues/235)).
-
-### Fixed
-
-#### Delegates
-
-- A subagent that fails with no answer reports the failure's own words (`Failed: There's an issue with the selected model …`) when Claude Code gives them, instead of the code `error`. Thanks to @salmonumbrella ([#235](https://github.com/Dangerboi/kata-plugin/issues/235)).
-
-#### Delegates
-
 - A spawn whose prompt names no plan item or ticket is now told to the lead in the `Agent` call's own result, while there is still time to relaunch it with a name, and the exit does not repeat it. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
 - A prompt that names the plan parent by its ref or its quoted title is no longer told it "named no plan item or ticket", and gets no guess: the delegate stays untracked and its report goes on the parent. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
 - The "looks like" guess for an untracked delegate needs two thirds of an item's title words, not half, so a long prompt that shares a couple of words with a short title gets no guess. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
-- The `Kata parent <ref>: no tasks.` line for an automatic parent says how to move the plan to another issue. The `todo` tool's `ref` parameter says a ref from an earlier `kata create` or `kata claim` goes there. Thanks to @salmonumbrella ([#233](https://github.com/Dangerboi/kata-plugin/issues/233)).
 
 ### Fixed
 
@@ -47,6 +32,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - A `kata claim` the lead's shell ran that did not bind (piped, chained with `;`, or that timed out or hit a daemon error after Kata may have applied it) is adopted as the plan parent when the first untracked `Agent` needs one, if Kata shows the issue open and owned by the session's actor and teammate (it is refused when `KATA_TEAMMATE` is set and the claim carried none), so the agent's report lands on it instead of on a second automatic parent. Thanks to @salmonumbrella ([#233](https://github.com/Dangerboi/kata-plugin/issues/233)).
 - The `Bash` result of a claim that did not bind carries a hidden `Kata:` line saying so once, with the ref, why and the fix (`todo init` with `ref`, or the bare `kata claim`), so a lead that never calls `todo` still hears it. Thanks to @salmonumbrella ([#233](https://github.com/Dangerboi/kata-plugin/issues/233)).
+
+#### Delegates
+
+- An `Agent` call or teammate whose prompt names a blocked plan item or ticket item still takes nothing (the item stays blocked, unclaimed and unstarted), but its report goes on that item's issue, the ticket for a ticket item, instead of the plan parent, and the next `todo` result names it. A later run of the same agent reports on the same issue. Thanks to @salmonumbrella ([#238](https://github.com/Dangerboi/kata-plugin/issues/238)).
+- A subagent that fails with no answer reports the failure's own words (`Failed: There's an issue with the selected model …`) when Claude Code gives them, instead of the code `error`. Thanks to @salmonumbrella ([#235](https://github.com/Dangerboi/kata-plugin/issues/235)).
 
 ## [3.0.0] - 2026-12-03
 
