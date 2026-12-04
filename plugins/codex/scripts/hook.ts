@@ -20,6 +20,7 @@ const specific = (hookEventName: string, fields: Record<string, unknown> = {}) =
 const deny = (reason: string) => process.stdout.write(JSON.stringify(specific("PreToolUse", { permissionDecision: "deny", permissionDecisionReason: reason })));
 const allow = (updatedInput: Record<string, unknown>) => process.stdout.write(JSON.stringify(specific("PreToolUse", { permissionDecision: "allow", updatedInput })));
 const context = (hookEventName: string, text: string) => { if (text.trim()) process.stdout.write(JSON.stringify(specific(hookEventName, { additionalContext: text }))); };
+const stopMessage = (text: string) => { if (text.trim()) process.stdout.write(JSON.stringify({ systemMessage: text })); };
 const asObject = (value: unknown): Record<string, any> => value && typeof value === "object" ? value as Record<string, any> : {};
 const inputOf = asObject(event.tool_input);
 const outputOf = (() => {
@@ -67,7 +68,7 @@ async function planUpdate(core: any, ctx: any, state: any, next: CodexPlan): Pro
 }
 
 async function promptContext(core: any, ctx: any): Promise<string> {
-  const { sections } = await core.session.beforePrompt(ctx, { context: true, inbox: true });
+  const { sections } = await core.session.beforePrompt(ctx, { context: false, inbox: false });
   return [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo].filter(Boolean).join("\n\n");
 }
 
@@ -95,7 +96,7 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
 }
 
 async function run() {
-  if (agentId && name !== "SubagentStart" && name !== "SubagentStop" && !(tool === "spawn_agent" || tool === "Agent")) {
+  if (agentId && name !== "SubagentStart" && name !== "SubagentStop" && !(tool === "spawn_agent" || tool === "Agent" || tool === "Bash" || tool === "apply_patch")) {
     await withCore(event, async (_core, _ctx, _state, _save, root) => { await root.delegates.used(agentId, NO_JOB); });
   }
 
@@ -116,7 +117,8 @@ async function run() {
   if (name === "PostToolUse" && (tool === "spawn_agent" || tool === "Agent")) {
     await withCore(event, async (_core, ctx, state, save, root) => {
       const id = agentFromOutput;
-      const fallback = id ? state.calls.find((item: CodexCall) => !item.agentId) : undefined;
+      const outputTask = eventAgent(outputOf.task_name) || eventAgent(outputOf.taskName) || eventAgent(outputOf.nickname);
+      const fallback = id ? state.calls.find((item: CodexCall) => !item.agentId && (!outputTask || item.taskName === outputTask)) : undefined;
       const call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.id === callId) || fallback;
       if (id && call) {
         call.agentId = id;
@@ -139,8 +141,8 @@ async function run() {
       if (!agentId) return;
       const report = String(event.last_assistant_message || event.lastAssistantMessage || "").trim();
       if (report) await root.delegates.apply({ type: "reported", id: agentId, text: report }, NO_JOB);
-      const reason = String(event.stop_reason || event.reason || "completed").toLowerCase();
-      const outcome = reason.includes("abort") || reason.includes("cancel") ? "aborted" : reason.includes("error") || reason.includes("fail") ? "failed" : "completed";
+      const reason = String(event.outcome || event.status || event.stop_reason || event.reason || "ended").toLowerCase();
+      const outcome = reason.includes("abort") || reason.includes("cancel") ? "aborted" : reason.includes("error") || reason.includes("fail") ? "failed" : reason.includes("complete") ? "completed" : "ended";
       await root.delegates.apply({ type: "exited", id: agentId, outcome }, NO_JOB);
       state.calls = state.calls.filter((call: CodexCall) => call.agentId !== agentId);
     });
@@ -191,7 +193,9 @@ async function run() {
 
   if (name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch")) {
     await withCore(event, async (core, ctx) => {
-      await core.tools.result(ctx, { toolName: tool, input: inputOf, content: event.tool_response ?? event.tool_output, isError: event.is_error === true || event.error !== undefined });
+      const response = outputOf;
+      const exitCode = response.exit_code ?? response.exitCode ?? response.status;
+      await core.tools.result(ctx, { toolName: tool, input: inputOf, content: event.tool_response ?? event.tool_output, isError: event.is_error === true || event.error !== undefined || response.is_error === true || (typeof exitCode === "number" && exitCode !== 0) });
       const notice = core.tools.inbox(ctx);
       if (notice) context("PostToolUse", notice);
     });
@@ -210,7 +214,7 @@ async function run() {
       const reminder = await core.session.stop(ctx, last ? [last] : []);
       if (reminder) process.stdout.write(JSON.stringify({ decision: "block", reason: reminder }));
       if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; await save(); }
-      else { state.stopAttempts = 0; await save(); const notice = core.tools.inbox(ctx); if (notice) context("Stop", notice); }
+      else { state.stopAttempts = 0; await save(); const notice = core.tools.inbox(ctx); if (notice) stopMessage(notice); }
     });
     return;
   }

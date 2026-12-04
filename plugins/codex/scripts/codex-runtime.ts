@@ -94,7 +94,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     });
     const ctx = hostContext({ cwd, id: eventId, entries: () => log.entries, ...(agent ? { delegate: agent } : {}) });
     const core = agent ? root.delegate(agent) : root;
-    await core.session.start(ctx, { wait: 5000 }).catch(() => undefined);
+    await core.session.start(ctx, { wait: event.hook_event_name === "SessionEnd" ? 0 : 5000 }).catch(() => undefined);
     const persist = async () => { state.entries = log.entries; state.delegates = [...records.values()]; await save(id, state); };
     const result = await fn(core, ctx, state, persist, root);
     await persist();
