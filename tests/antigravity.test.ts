@@ -146,6 +146,33 @@ test("adopting a prefixed ref does not settle the existing task first", () => is
   }
 }));
 
+test("reopens a closed ref before accepting an open task", () => isolatedData(root => {
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  const fakeKata = path.join(root, "fake-kata");
+  const log = path.join(root, "kata.log");
+  writeFileSync(fakeKata, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$KATA_LOG\"\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"closed\"}}';; reopen) exit 0;; esac\n");
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  const previousLog = process.env.KATA_LOG;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  process.env.KATA_LOG = log;
+  try {
+    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
+      tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
+      refs: { "wire hook": "demo#ab3d" }, children: {}
+    }));
+    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] wire hook" } } };
+    expect(handle(event)).toEqual({});
+    expect(readFileSync(log, "utf8")).toContain("reopen demo#ab3d --json");
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
+    else process.env.KATA_EXECUTABLE = previousKata;
+    if (previousLog === undefined) delete process.env.KATA_LOG;
+    else process.env.KATA_LOG = previousLog;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
+
 test("renders blocked and held markers in the injected plan", () => isolatedData(root => {
   writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [
     { phase: "Plan", content: "blocked", status: "blocked", ref: "demo#ab3d" },
