@@ -1,11 +1,12 @@
 // The rules an agent needs from the text the plugins send it, which nothing refuses when they go missing: a rule dropped from a
 // host's text fails silently. Each rule names the texts that carry it and the patterns that must all match in each; wording may
-// change, a rule may not disappear. A test can use `missingRules` to check that a text carries a rule without pinning its sentence.
-//
-//   bun run check:rules
+// change, a rule may not disappear. `bun run check:rules` (scripts/check-rules.ts) checks them; a test can use `missingRules` to check
+// that a text carries a rule without pinning its sentence.
 
 import { LEAVE_OPEN, PROOF_MIN } from "../core/model";
-import { HOSTS, ruleTexts } from "./wording-texts";
+
+// The hosts whose texts carry the rules. `scripts/wording-texts.ts` builds them, and check:rules fails on a name it does not build.
+const HOSTS = ["claude-code", "pi", "omp", "opencode"];
 
 const TOOLS = ["todo (claude-code)", "todo (pi)", "todowrite (opencode)"];
 const OMP_LEAD = "omp lead rules", OMP_DELEGATE = "omp delegate rules";
@@ -60,24 +61,4 @@ export function missingRules(text: string, ids: string[]): string[] {
 		if (!rule) throw new Error(`No required rule ${id}.`);
 		return rule.all.filter(pattern => !pattern.test(text)).map(pattern => `${id}: ${pattern}`);
 	});
-}
-
-if (import.meta.main) {
-	const texts = ruleTexts();
-	const failures: string[] = [];
-	let checks = 0;
-	for (const rule of REQUIRED_RULES) {
-		for (const name of rule.in) {
-			const text = texts[name];
-			if (text === undefined) throw new Error(`Rule ${rule.id} names text "${name}", which scripts/wording-texts.ts does not build.`);
-			checks++;
-			for (const miss of missingRules(text, [rule.id])) failures.push(`${name} lost ${rule.id} (${rule.says}): ${miss.slice(rule.id.length + 2)} no longer matches`);
-		}
-	}
-	if (failures.length) {
-		for (const failure of failures) console.error(failure);
-		console.error("Put the rule back in that text: wording may change, a rule may not disappear. A rule that is meant to go is removed from scripts/required-rules.ts in the same change.");
-		process.exit(1);
-	}
-	console.log(`${REQUIRED_RULES.length} required rules hold in ${checks} checks over ${Object.keys(texts).length} texts.`);
 }
