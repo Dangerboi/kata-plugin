@@ -1871,6 +1871,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// A Pi child may establish the automatic parent before the lead uses todo.
 			session: () => probedSession(job, ctx),
 		});
+		if (choice.parent && givenBody(params.body) !== undefined) throw new Error(NO_PARENT_BODY);
 		if (choice.parent && isExplicitParent(choice) && (choice.provenance === "init" || !namesPlanParent(state.plan.parent, state.aliases, choice.parent))) {
 			state.requestedRef = choice.parent;
 			try { await adopt(job, choice.parent, ctx); }
@@ -2075,6 +2076,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		currentId ||= sid(ctx);
 	}
 
+	const NO_PARENT_BODY = "body is for the automatic parent init creates, and this init creates none (the plan already has a parent, or every item is a ticket item), so nothing changed. Drop body.";
 	// The `body` a call gives the issue it creates; blank is as good as none.
 	const givenBody = (body: unknown): string | undefined => typeof body === "string" && body.trim() ? body.trim() : undefined;
 
@@ -2112,6 +2114,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (state.plan.parent && state.plan.auto) await load(job, state.plan.workspace);
 			const choice = await decidePlanParent(parentSources(ctx, params.ref));
 			const target = choice.parent;
+			if (givenBody(params.body) !== undefined && (target || !needsParent(desired.map(d => d.content)))) throw new Error(NO_PARENT_BODY);
 			if (target) {
 				const workspace = choice.workspace;
 				const keepsParent = choice.provenance === "init" ? target === state.plan.parent || state.aliases.has(target) : namesPlanParent(state.plan.parent, state.aliases, target);
