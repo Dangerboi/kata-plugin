@@ -888,12 +888,25 @@ test("two delegates with nothing in common retitle the parent with the first one
 	expect((await show(parent.qualified_id)).issue.title).toBe("Survey build scripts (2 delegates)");
 });
 
-test("a parent the lead's plan has tasks under keeps its title when delegates are listed", async () => {
-	const h = await started();
-	await h.spawn({ prompt: "Survey the build scripts and list the slow ones.", description: "Survey" }, "agent-keep-title");
+test("a parent the lead's plan has tasks under keeps its title when a later delegate is listed", async () => {
+	const h = host();
+	await h.start();
+	await h.spawn({ prompt: "Survey one", description: "Survey build scripts", name: "s-one" }, "agent-keep-a");
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	await h.spawn({ prompt: "Read it", description: "Read changelog", name: "s-two" }, "agent-keep-b");
 	const [parent] = await sessionParents("claude", h.state.session, true);
 	const issue = (await show(parent.qualified_id)).issue;
-	expect(issue.title).not.toBe("Survey");
+	expect(issue.title).toBe("Survey build scripts");
+	expect(issue.body).toContain("- s-two: Read changelog");
+});
+
+test("two delegates with the same description are both listed", async () => {
+	const h = host();
+	await h.start();
+	await h.spawn({ prompt: "One", description: "Check links", name: "same" }, "agent-same-a");
+	await h.spawn({ prompt: "Two", description: "Check links", name: "same" }, "agent-same-b");
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	expect((await show(parent.qualified_id)).issue.body.split("\n").filter((l: string) => l === "- same: Check links")).toHaveLength(2);
 });
 
 test("an idle untracked teammate does not keep the automatic parent open at session end, and its later idle reports land on that parent", async () => {

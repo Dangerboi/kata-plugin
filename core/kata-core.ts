@@ -1845,7 +1845,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue.
 	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string, body?: string, delegated = false): Promise<Created> {
 		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? `Todo plan from ${namespace} session ${sessionId}.`, ...(teammate !== undefined ? ["--teammate", teammate] : []),
-			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(delegated && title === NAMELESS_PLAN_TITLE ? ["--meta", `${keys.title}=${title}`] : []), "--label", keys.label, "--", title];
+			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(delegated ? ["--meta", `${keys.title}=${title}`, ...(title === NAMELESS_PLAN_TITLE ? ["--meta", `${keys.titled}=true`] : [])] : []), "--label", keys.label, "--", title];
 		let key = `${namespace}-session:${sessionId}`;
 		for (const spent = new Set<string>(); ;) {
 			const created = await keyedCreate(job, key, args, workspace);
@@ -1911,21 +1911,35 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return ref;
 	}
 
-	// Lists a delegate on the automatic parent made for delegates alone (the one carrying `keys.title`): its line goes in the body once, and
-	// the title, which the plugin set and nobody changed, follows the first delegate, then the first two. A parent `todo init` titled or
-	// that has plan tasks keeps its title and body.
+	// Lists a delegate in the body of an automatic parent made for delegates (the one carrying `keys.title`, the title the plugin gave it). The
+	// title follows the first delegate, then the first two, only when the parent was made with the fallback title and nobody changed it since.
+	// A `todo init` parent with plan tasks keeps its title. Other processes (pi children) edit the same body without a revision guard, so after the
+	// write the body is read again and the line added again while it is missing.
 	async function describeParent(job: Job, where: { parent: string; workspace: string }, delegate: { name?: string; description?: string }): Promise<void> {
 		const line = delegateEntry(delegate), label = delegateLabel(delegate);
 		if (!line) return;
+		const occurrences = (body: string | undefined) => (body ?? "").split("\n").filter(l => l === line).length;
 		const shown = await kata.show(job, where.parent, where.workspace), issue = shown.issue, made = issue.metadata?.[keys.title];
 		if (issue.status === "closed" || issue.metadata?.[keys.auto] === undefined || typeof made !== "string") return;
-		const body = (issue.body ?? "").trimEnd(), lines = body.split("\n");
-		if (lines.includes(line)) return;
-		const count = lines.filter(l => l.startsWith("- ")).length + 1;
-		const named = issue.title === made && !shown.children?.length;
-		const title = !named ? undefined : made === NAMELESS_PLAN_TITLE ? label : count === 2 ? delegatesTitle(issue.title, label, count) : undefined;
-		await kata.run(job, ["edit", where.parent, ...(title ? ["--title", title] : []), "--body", `${body}${count === 1 ? "\n\n" : "\n"}${line}`], where.workspace);
-		if (title && made === NAMELESS_PLAN_TITLE) await kata.run(job, ["meta", "set", where.parent, keys.title, title], where.workspace);
+		const before = occurrences(issue.body);
+		const append = (body: string | undefined) => { const text = (body ?? "").trimEnd(); return `${text}${text.split("\n").some(l => l.startsWith("- ")) ? "\n" : "\n\n"}${line}`; };
+		const count = (issue.body ?? "").split("\n").filter(l => l.startsWith("- ")).length + 1;
+		const named = issue.metadata?.[keys.titled] !== undefined && issue.title === made && !shown.children?.length;
+		const title = !named ? undefined : count === 1 ? label : count === 2 ? delegatesTitle(issue.title, label, count) : undefined;
+		await kata.run(job, ["edit", where.parent, ...(title ? ["--title", title] : []), "--body", append(issue.body)], where.workspace);
+		let pending = title, landed = false;
+		for (let attempt = 0; attempt < 4 && !(landed && !pending); attempt++) {
+			const now = (await kata.show(kata.fresh(job), where.parent, where.workspace)).issue;
+			if (now.status === "closed") return;
+			landed = occurrences(now.body) > before;
+			if (!landed) { await kata.run(job, ["edit", where.parent, "--body", append(now.body)], where.workspace); continue; }
+			if (pending && now.metadata?.[keys.title] === pending) pending = undefined;
+			if (pending) {
+				try { await kata.run(job, ["meta", "set", where.parent, keys.title, pending, "--if-match", String(now.revision)], where.workspace); pending = undefined; }
+				catch (error) { debug(error); }
+			}
+		}
+		if (!landed) throw new Error(`The line for ${delegate.name ?? "a delegate"} did not stay in the body of ${where.parent}.`);
 	}
 
 	// About to create a child issue under the plan parent: an automatic parent that is closed is reopened and marked.
