@@ -51,6 +51,7 @@ test("the Codex manifest exposes its hook bundle and shared marketplace entry", 
   const marketplace = json(".claude-plugin/marketplace.json");
   expect(marketplace.plugins).toEqual(expect.arrayContaining([expect.objectContaining({ name: "kata-codex", source: "./plugins/codex" })]));
   expect(existsSync(path.join(root, ".agents/plugins/marketplace.json"))).toBe(false);
+  expect(existsSync(path.join(root, "plugins/codex/scripts/status.ts"))).toBe(true);
 });
 
 test("the omp package is listed as an omp plugin and publishes from the shared workflow", () => {
@@ -94,7 +95,7 @@ test("each plugin's newest changelog release is the version its manifest ships",
 });
 
 test("the version `/kata status` reports is the version each plugin's manifest ships", () => {
-  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"], codex: ["scripts/hook.ts", ".codex-plugin/plugin.json"] };
+  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"], codex: ["version.ts", ".codex-plugin/plugin.json"] };
   for (const [plugin, [source, manifest]] of Object.entries(sources)) {
     const reported = readFileSync(path.join(root, "plugins", plugin, source), "utf8").match(/^(?:export )?const PLUGIN_VERSION = "([^"]+)";$/m)?.[1];
     expect({ plugin, reported }).toEqual({ plugin, reported: json(`plugins/${plugin}/${manifest}`).version });

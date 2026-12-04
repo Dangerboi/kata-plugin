@@ -4,8 +4,7 @@ import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { delegateWhere } from "../core/kata-toml";
-
-export const PLUGIN_VERSION = "0.1.0";
+export { PLUGIN_VERSION } from "../version";
 
 const input = await new Promise<string>(resolve => {
   let text = "";
@@ -33,7 +32,7 @@ const outputOf = (() => {
 })();
 const callId = String(event.tool_use_id || event.tool_call_id || event.call_id || event.id || `${name}:${Date.now()}`);
 const eventAgent = (value: unknown) => typeof value === "string" && value ? value : undefined;
-const agentFromOutput = eventAgent(outputOf.agent_id) || eventAgent(outputOf.agentId) || eventAgent(outputOf.agent?.id) || eventAgent(event.agent_id);
+const agentFromOutput = eventAgent(outputOf.agent_id) || eventAgent(outputOf.agentId) || eventAgent(outputOf.agent?.id);
 const textFrom = (value: Record<string, any>) => String(value.message || value.prompt || value.task_name || value.task || value.description || "").trim();
 const phasesOf = (plan: CodexPlan): NativePhase[] => plan.map(phase => ({ name: phase.name, tasks: phase.tasks.map(item => ({ content: item.content, status: item.status as NativeStatus })) }));
 const codexPlan = (value: unknown): CodexPlan => {
@@ -137,7 +136,7 @@ async function run() {
         await root.delegates.start({ id: outputChild, sessionId: outputChild, leadSessionId: rootId, text: call.text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
         call.started = true;
       }
-      if (!id && !outputChild) {
+      if (!id && !outputChild && !outputTask) {
         root.delegates.release(callId);
         state.calls = state.calls.filter((item: CodexCall) => item.id !== callId);
       }
