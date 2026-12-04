@@ -6,7 +6,7 @@
 // `${…}` interpolations are part of its text: a change may drop or add one), must equal HEAD's copy treated the same way.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -44,11 +44,15 @@ function skeleton(source: string): string {
 }
 
 const failures: string[] = [];
-const changed = git("diff", "--name-only", "HEAD").split("\n").filter(f => f.endsWith(".ts") && !f.startsWith("plugins/") || /^plugins\/(opencode\/todowrite|oh-my-pi\/prompt-replay)\.ts$/.test(f));
+// Every changed TypeScript file but the copies vendor-core generates (they follow core/, which is checked). A deleted or new file is no text change.
+const GENERATED = "// Generated from core/";
+const changed = git("diff", "--name-only", "HEAD").split("\n").filter(f => f.endsWith(".ts") && !(existsSync(path.join(root, f)) && readFileSync(path.join(root, f), "utf8").startsWith(GENERATED)));
 for (const file of changed) {
+	if (!existsSync(path.join(root, file))) { failures.push(`${file} is deleted`); continue; }
 	const before = skeleton(git("show", `HEAD:${file}`)), after = skeleton(readFileSync(path.join(root, file), "utf8"));
 	if (before !== after) failures.push(`${file} changes code, not only text`);
 }
+for (const file of git("ls-files", "--others", "--exclude-standard").split("\n").filter(f => f.endsWith(".ts"))) failures.push(`${file} is a new file`);
 // The rules check and the measure read the plugin copies, so they are rebuilt from core/ first.
 spawnSync("bun", ["scripts/vendor-core.ts"], { cwd: root });
 const rules = spawnSync("bun", ["scripts/check-rules.ts"], { cwd: root, encoding: "utf8" });

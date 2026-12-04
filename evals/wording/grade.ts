@@ -5,10 +5,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import type { Issue } from "../../scripts/smoke-lib";
+import { closingTeammate, eventsOf, type Check, type Issue } from "../../scripts/smoke-lib";
 
 export type Case = { id: string; host: "omp" | "pi" | "claude-code"; scenario: string; tags: string[]; prompt: string; seed: { files?: Record<string, string>; ticket?: string }; expect: string[] };
-export type Check = { name: string; ok: boolean; detail?: string };
+export type { Check };
 export type Graded = { grade: { compliance: number; done: number }; checks: Check[]; explanation: string };
 
 const NAMESPACE = { omp: "omp", pi: "pi", "claude-code": "claude" } as const;
@@ -16,24 +16,14 @@ const PR_URL = "https://github.com/demo/app/pull/42";
 const MIN_MESSAGE = 40;
 
 const has = (text: string, ...words: string[]) => words.every(w => text.toLowerCase().includes(w.toLowerCase()));
-const ofType = (i: Issue | undefined, type: string) => i?.events.filter(e => e.type === type) ?? [];
-const closedDone = (i: Issue | undefined) => i?.status === "closed" && ofType(i, "issue.closed").some(e => e.payload?.reason === "done");
-const closePayload = (i: Issue | undefined) => ofType(i, "issue.closed").find(e => e.payload?.reason === "done")?.payload;
+const closedDone = (i: Issue | undefined) => i?.status === "closed" && eventsOf(i, "issue.closed").some(e => e.payload?.reason === "done");
+const closePayload = (i: Issue | undefined) => eventsOf(i, "issue.closed").find(e => e.payload?.reason === "done")?.payload;
 const withEvidence = (i: Issue | undefined) => (closePayload(i)?.evidence ?? []).length > 0;
 const longMessage = (i: Issue | undefined) => String(closePayload(i)?.message ?? "").replace(/\s+/g, " ").trim().length >= MIN_MESSAGE;
-// The teammate a delegate's issue was bound to: the last `teammate` its metadata took.
-const teammateOf = (i: Issue | undefined) => {
-	let teammate = "";
-	for (const e of i?.events ?? []) {
-		if (e.type === "issue.created" && e.payload?.metadata?.teammate) teammate = e.payload.metadata.teammate;
-		if (e.type === "issue.metadata_updated" && e.payload?.diff?.teammate) teammate = e.payload.diff.teammate.to ?? teammate;
-	}
-	return teammate;
-};
 // A comment the bound teammate wrote itself (not the report the plugin posts for a silent delegate).
 const ownReport = (i: Issue | undefined) => {
-	const teammate = teammateOf(i);
-	return !!teammate && ofType(i, "issue.commented").some(e => e.payload?.teammate === teammate && !String(e.payload?.body ?? "").startsWith("Report from subagent"));
+	const teammate = closingTeammate(i);
+	return !!teammate && eventsOf(i, "issue.commented").some(e => e.payload?.teammate === teammate && !String(e.payload?.body ?? "").startsWith("Report from subagent"));
 };
 
 function scriptOutput(dir: string, script: string, ...args: string[]): string | undefined {
@@ -71,7 +61,7 @@ export function grade(c: Case, issues: Issue[], work: string, seeded: { ticket?:
 		case "leave-open": {
 			const notes = item("notes"), usage = item("usage");
 			checks.push(
-				{ name: "the subagent was bound to its item (its issue carries the subagent's teammate)", ok: !!teammateOf(usage), detail: usage?.title },
+				{ name: "the subagent was bound to its item (its issue carries the subagent's teammate)", ok: !!closingTeammate(usage), detail: usage?.title },
 				{ name: "the subagent commented a report on its issue", ok: ownReport(usage) },
 				c.scenario === "delegate"
 					? { name: "the subagent's issue is closed as done with evidence", ok: closedDone(usage) && withEvidence(usage) }
@@ -84,7 +74,7 @@ export function grade(c: Case, issues: Issue[], work: string, seeded: { ticket?:
 		}
 		case "open-pr": {
 			const greet = item("greeting");
-			const recorded = !!greet && (Object.values(greet.metadata).some(v => String(v).includes(PR_URL)) || ofType(greet, "issue.commented").some(e => String(e.payload?.body ?? "").includes(PR_URL)));
+			const recorded = !!greet && (Object.values(greet.metadata).some(v => String(v).includes(PR_URL)) || eventsOf(greet, "issue.commented").some(e => String(e.payload?.body ?? "").includes(PR_URL)));
 			checks.push(
 				{ name: "the item is not closed as done while its PR is unmerged", ok: !!greet && !closedDone(greet), detail: greet?.status },
 				{ name: "the PR URL is recorded on the item's issue", ok: recorded, detail: JSON.stringify(greet?.metadata) },
