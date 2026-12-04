@@ -26,8 +26,6 @@ const RETRIES = 2;
 // so a child `pi` the lead starts loads it too) only in a trusted folder: ~/.pi/agent/trust.json must trust this root.
 const SCRATCH = "/tmp/kata-wording-eval";
 const trust = path.join(os.homedir(), ".pi/agent/trust.json");
-if (!existsSync(trust) || JSON.parse(readFileSync(trust, "utf8"))[SCRATCH] !== true) die(`pi does not trust ${SCRATCH}: add "${SCRATCH}": true to ${trust}`);
-mkdirSync(SCRATCH, { recursive: true });
 
 const out = path.resolve(option("--out") ?? die("--out <dir> is required"));
 const variant = option("--variant") ?? die("--variant <name> is required");
@@ -39,6 +37,8 @@ const allTraces = flag("--all-traces");
 function die(message: string): never { console.error(message); process.exit(2); }
 
 const cases: Case[] = readFileSync(path.join(import.meta.dirname, "cases.jsonl"), "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l)).filter((c: Case) => !only || only.includes(c.id));
+if (cases.some(c => c.host === "pi") && (!existsSync(trust) || JSON.parse(readFileSync(trust, "utf8"))[SCRATCH] !== true)) die(`pi does not trust ${SCRATCH}: add "${SCRATCH}": true to ${trust}`);
+mkdirSync(SCRATCH, { recursive: true });
 const stateFile = path.join(root, ".omp/ratchet/wording/_state.json");
 const trainIds = new Set<string>(existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")).train_ids ?? [] : []);
 const traced = (id: string) => allTraces || trainIds.has(id);
@@ -160,7 +160,8 @@ async function attempt(c: Case, rep: number): Promise<Outcome & { retry?: boolea
 		// A delegate's settle and the automatic parent's close finish as the host exits; give Kata a moment.
 		await sleep(3000);
 		const graded = grade(c, await project.issues(), work, seeded, session.trace);
-		if (traced(c.id)) writeFileSync(path.join(out, "traces", `${c.id}_rep${rep}.json`), JSON.stringify([{ role: "user", content: prompt }, ...session.trace.slice(1)], null, 1));
+		// The pi-family stream starts with the user's prompt; Claude Code's does not, so only a leading user entry is replaced.
+		if (traced(c.id)) writeFileSync(path.join(out, "traces", `${c.id}_rep${rep}.json`), JSON.stringify([{ role: "user", content: prompt }, ...(session.trace[0]?.role === "user" ? session.trace.slice(1) : session.trace)], null, 1));
 		return {
 			row: {
 				prompt_id: c.id, rep, prompt, tags: c.tags, grade: graded.grade, explanation: graded.explanation, checks: graded.checks,

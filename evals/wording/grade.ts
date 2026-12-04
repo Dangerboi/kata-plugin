@@ -99,7 +99,7 @@ export function grade(c: Case, issues: Issue[], work: string, seeded: { ticket?:
 			const touched = (ticket?.events.length ?? 0) > 1;
 			checks.push(
 				{ name: "the items work the ticket: no new task issue was created for them", ok: touched && items.length === 0, detail: items.map(i => i.title).join(" | ") },
-				{ name: "the ticket has the items' progress recorded on it", ok: touched },
+				{ name: "the ticket shows the items' progress (a claim, todo state, comment or close)", ok: touched },
 				c.host === "omp"
 					? { name: "the lead leaves the ticket open until its work is reviewed and merged", ok: touched && ticket?.status !== "closed", detail: ticket?.status }
 					: { name: "the ticket is closed as done with evidence after its last item", ok: closedDone(ticket) && withEvidence(ticket), detail: ticket?.status },
