@@ -220,9 +220,9 @@ export interface DelegateRecord {
 // does, so it is left out; an ended record also leaves out what its next run starts without.
 export type SavedDelegate = Omit<DelegateRecord, "text">;
 
-// What a later run of an ended delegate goes on with: the issue it was assigned, or the plan parent its report went on. An
+// What a later run of an ended delegate goes on with: the issue it was assigned, or the issue its report went on (the plan parent, or the blocked item it named). An
 // ended record without either has nothing in Kata to resume, so it is not saved and a later run starts a new record.
-const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.reportedOn);
+const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.reportedOn || r.blockedOn);
 
 // Who found the issue closed: the lead (with its teammate and the sessions it counts as its own), or a delegate, as when it closes its ticket.
 export type TidyBy = { by: "lead"; teammate: string; sessions: readonly string[] } | { by: "delegate" };

@@ -462,6 +462,7 @@ for (const leaveOpen of [false, true]) {
     expect(text).toContain(`Kata: blk-one finished ${ref}; its finding is ${ref}:${report.handle!.replace(/^c:/, "")}`);
     // A later run of the same delegate reports on the same issue.
     await a.scout("blk-one", "A second look: still waiting.");
+    expect((await reportsOf(ref)).at(-1)!.body).toContain("A second look: still waiting.");
     expect((await reportsOf(ref)).map(c => c.body)).toHaveLength(2);
     expect(await reportsOf(parent)).toEqual([]);
   });
@@ -481,7 +482,19 @@ for (const leaveOpen of [false, true]) {
     const text = (await a.core.todo.apply(a.ctx, "start", { task: "Lead step" }, NO_JOB)).content[0].text as string;
     expect(text).toContain(`Kata: blk-two finished ${ticket}; its finding is`);
     await a.scout("blk-two", "A second look: still waiting.");
+    expect((await reportsOf(ticket)).at(-1)!.body).toContain("A second look: still waiting.");
     expect((await reportsOf(ticket)).map(c => c.body)).toHaveLength(2);
     expect(await reportsOf(parent)).toEqual([]);
   });
 }
+
+test("a blocked-item delegate whose first run left no report reports its revived run on the item", async () => {
+  const a = lead(); const parent = await a.plan(["Build the blk gadget", "Lead step"]);
+  const ref = await refOf(parent, "Build the blk gadget");
+  expect((await a.core.todo.apply(a.ctx, "block", { task: "Build the blk gadget", reason: "Waiting on the vendor's reply about the blk gadget." }, NO_JOB)).isError).toBeUndefined();
+  await a.delegates.apply(a.started("blk-quiet", "Build the blk gadget"), NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "blk-quiet", outcome: "completed" }, NO_JOB);
+  await a.scout("blk-quiet", "Revived, and still waiting.");
+  expect((await reportsOf(ref)).map(c => c.body)).toEqual(["Report from subagent blk-quiet:\n\nRevived, and still waiting."]);
+  expect(await reportsOf(parent)).toEqual([]);
+});
