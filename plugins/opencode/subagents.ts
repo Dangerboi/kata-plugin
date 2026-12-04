@@ -1,5 +1,6 @@
 import { spawnText, type DelegateEvent, type DelegateOutcome } from "./delegates";
 import { NO_JOB } from "./kata-cli";
+import { PROMPT_TAGS } from "./kata-core";
 import { lastText, textOf } from "./model";
 import type { Lead } from "./lead";
 import { CallRefused, EXECUTION_ENDED, SESSION_ENDED, type Seam } from "./seam";
@@ -104,6 +105,11 @@ export function install(seam: Seam): void {
 	seam.context(async (event, { first }) => {
 		const role = await seam.roleOf(event.sessionID);
 		if (role.kind !== "delegate") return;
+		// Kata's own OpenCode hook gives every session its contract and the lead's inbox; a delegate has its assignment and no inbox of its own here.
+		for (let i = event.system.length - 1; i >= 0; i--) {
+			const part = event.system[i], text = typeof part === "string" ? part : part?.text;
+			if (typeof text === "string" && (text.startsWith(`<${PROMPT_TAGS.contract}>`) || text.startsWith(`<${PROMPT_TAGS.inbox}>`))) event.system.splice(i, 1);
+		}
 		const { lead } = role;
 		await lead.ready();
 		const pending = callsOf(lead.id).filter(call => !call.run);

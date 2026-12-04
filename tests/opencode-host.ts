@@ -24,6 +24,8 @@ interface OpenCodeHostOptions {
 	directory?: string;
 	/** `ctx.app.version`. */
 	version?: string;
+	/** Registers, before the plugin's `setup`, a `context` hook that adds Kata's own agent-hook block (contract and lead inbox) to every session's system. */
+	nativeContext?: true;
 }
 
 export interface FakeSession {
@@ -439,6 +441,9 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 	};
 
 	// setup may return a cleanup function (adapter.ts acquireRelease). A plugin whose consumer takes the next event before it has handled the last may give it an `eventsHandled()` that settles once the events emitted so far are handled; `emit` waits for it.
+	if (options.nativeContext) hooks.context.push(async (event: any) => {
+		event.system.push({ type: "text", text: "<kata_contract>\nKATA CONTRACT\n</kata_contract>\n\n<kata_inbox>\nLEAD INBOX\n</kata_inbox>" });
+	});
 	const result = await plugin.setup(guarded);
 	if (typeof result === "function") cleanup = result as typeof cleanup;
 	return self;

@@ -15,6 +15,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - A delegate that takes back an issue it handed back clears the hand-back's flag and message when removing `needs-review` moves the issue's revision, as Kata releases after 0.24 do. Thanks to @salmonumbrella ([#257](https://github.com/Dangerboi/kata-plugin/issues/257)).
 - A delegate's `shell` `kata` commands run as the lead's actor: each carries `KATA_AUTHOR` set to the actor Kata reports for the lead (before, only a configured author was set), so `USER=` or `env -u KATA_AUTHOR` in the command no longer moves them to another actor. Thanks to @salmonumbrella ([#261](https://github.com/Dangerboi/kata-plugin/issues/261)).
+- A subagent's system prompt no longer carries Kata's own contract and the lead's inbox block from Kata's OpenCode hook; it keeps its assignment. This holds when Kata's hook runs before the plugin's. Thanks to @salmonumbrella ([#259](https://github.com/Dangerboi/kata-plugin/issues/259)).
 
 #### Inbox and attention
 
