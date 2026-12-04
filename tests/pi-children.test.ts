@@ -18,11 +18,12 @@ async function childOf(options: any = {}) {
 function leaveChild() { for (const key of ["KATA_TEAMMATE", "KATA_INBOX_USER", "KATA_PI_PARENT"]) delete process.env[key]; }
 
 for (const nativeOrder of ["native-first", "plugin-first"] as const) test(`a pi child's prompt carries no Kata contract or lead inbox from Kata's own adapter with ${nativeOrder}`, async () => {
-  process.env.KATA_INBOX_USER = `pi-builder/lead-${unique()}`;
+  const leadAddress = process.env.KATA_INBOX_USER = `pi-builder/lead-${unique()}`;
   try {
     globalRegistry[nativeKey] = { adapters: new Map(), active: new Map() };
     const parent = await host({ nativeOrder, cwd: realpathSync(cwd) }); await parent.event("session_start", { reason: "startup" });
     await parent.init(["Delegated native work", "Remaining lead work"]);
+    await kata(["notify", await issue("lead inbox request"), "--to", leadAddress, "--message", "lead-only-request", "--json"]);
     asChild();
     globalRegistry[nativeKey] = { adapters: new Map(), active: new Map() };
     const child = await host({ nativeOrder, cwd: realpathSync(cwd) }); await child.event("session_start", { reason: "startup" });
@@ -34,6 +35,8 @@ for (const nativeOrder of ["native-first", "plugin-first"] as const) test(`a pi 
     if (nativeOrder === "native-first") {
       expect(sections.kata_contract).toBeUndefined();
       expect(forceSystemPrompt).not.toContain("<kata_contract>");
+      expect(JSON.stringify(sections.kata_inbox ?? "")).not.toContain("lead-only-request");
+      expect(forceSystemPrompt).not.toContain("<kata_inbox>");
     } else {
       // Kata's adapter runs after the plugin's handler and writes what it writes: the documented limit.
       expect(sections.kata_contract).toBeDefined();
