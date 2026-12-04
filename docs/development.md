@@ -105,10 +105,13 @@ Scenarios are data in `scripts/smoke-opencode.ts`: scripted turns per agent (key
 
 The prompt has the model plan three tasks with the `todo` tool, do and close the first itself, hand the second to an `Agent` subagent, hand the third to another that starts a 15-second background `sleep` (no redirection, which the run's allow rules would refuse), ends its turn while that background command runs (the mod must not settle the turn end as an exit), and closes its issue when the command finishes, then create and close an issue with `kata` in `Bash`. The run passes when `claude` exits 0 and the store holds exactly one automatic parent carrying the session id, with the three tasks under it; the first closed with evidence and a transcript naming agent `claude` and the session id; the second bound to the subagent (its issue carries the lead's session) and closed by it once, with evidence, a comment of its own (not the report the plugin posts for it) and the lead's transcript, then returned to the lead (no subagent id left on it); the third closed by its waiting subagent once, with a comment of its own, no hand-back label, no "exited without closing" note and no comment after the close; the `Bash` issue closed with the lead's transcript; no task handed back for review; and the parent closed at session end, once, with a transcript naming agent `claude`. A model can fail the run without the plugin being at fault; a failed run prints the store and Claude Code's last output to tell the two apart.
 
+`bun run smoke:claude-failed` is a second paid run, against an isolated Kata like the first: a subagent whose agent definition pins a model the host cannot run fails before its first turn, and it checks that the plan item gets no comment and the lead's next `todo` result names the reason.
+
 ```sh
 bun run smoke:claude                 # paid: one headless run on haiku
 bun run smoke:claude --model sonnet  # another model
 bun run smoke:claude --verbose       # also print Claude Code's output
+bun run smoke:claude-failed          # paid: a subagent that fails to start
 bun run validate:claude              # claude plugin validate, free
 bun run test:claude                  # claude plugin test, free
 ```

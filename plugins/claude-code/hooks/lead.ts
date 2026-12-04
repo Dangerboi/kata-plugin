@@ -42,6 +42,7 @@ async function create($: EngineInterface): Promise<Runtime> {
 		spawning: new Set(),
 		deciding: new Map(),
 		backgrounded: new Map(),
+		failures: new Map(),
 		busy: false,
 		rewrites: new Map(),
 		cards: cardQueue(),

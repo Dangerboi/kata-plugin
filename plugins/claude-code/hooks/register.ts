@@ -5,7 +5,7 @@ import { onTodoCall, onToolCall, onToolList, onToolOffer } from "./todo";
 import { onAgentCall, onDelegateCall, onSpawn } from "./delegates";
 import { onLeadShell, onShellCheck } from "./shell";
 import { GUARDED_TOOLS, onWriteGuard } from "./write-guard";
-import { onTurnComplete, onTurnStart } from "./turn";
+import { onStopFailure, onTurnComplete, onTurnStart } from "./turn";
 import { configure } from "./lead";
 import { TODO_TOOL_NAME } from "./context";
 import { onBand, onKataCommand, onTickets, onTodoCard, onTodoCommand, onTodoUse } from "./ui";
@@ -37,6 +37,7 @@ export const register: Register = (on, options) => {
 	on("turn.start", onTurnStart);
 	on("turn.complete", onTurnComplete);
 	on("classic.Stop", onStop);
+	on("classic.StopFailure", onStopFailure);
 	on("ui.render", { component: "AbovePrompt" }, onBand);
 	on("ui.render", { component: "ToolUse" }, onTodoUse);
 	on("ui.render", { component: "ToolResult" }, onTodoCard);

@@ -23,6 +23,16 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - An `Agent` call or teammate whose prompt names a blocked plan item or ticket item still takes nothing (the item stays blocked, unclaimed and unstarted), but its report goes on that item's issue, the ticket for a ticket item, instead of the plan parent, and the next `todo` result names it. A later run of the same agent reports on the same issue. Thanks to @salmonumbrella ([#238](https://github.com/Dangerboi/kata-plugin/issues/238)).
 
+#### Delegates
+
+- A subagent that fails before it runs a tool and answers nothing leaves no comment: its issue is rolled back and the lead's next `todo` result says why in one line, with no finding to open. Before, an untracked subagent, or one on a follow-up run, posted `Failed: error` on the plan parent and the lead was told that comment was its finding; a tracked subagent's first run was rolled back with nothing said. Thanks to @salmonumbrella ([#235](https://github.com/Dangerboi/kata-plugin/issues/235)).
+
+### Fixed
+
+#### Delegates
+
+- A subagent that fails with no answer reports the failure's own words (`Failed: There's an issue with the selected model …`) when Claude Code gives them, instead of the code `error`. Thanks to @salmonumbrella ([#235](https://github.com/Dangerboi/kata-plugin/issues/235)).
+
 ## [3.0.0] - 2026-12-03
 
 ### Added
