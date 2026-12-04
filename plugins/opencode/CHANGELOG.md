@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Changed
+
+#### Contract
+
+- The `todowrite` description, a delegate's assignment and the `Kata:` lines say the same rules in fewer words: about 12% fewer tokens over a typical session, with every rule the agent needs still in place. Thanks to @salmonumbrella ([#221](https://github.com/Dangerboi/kata-plugin/issues/221)).
+
 ## [2.2.0] - 2026-12-04
 
 ### Added
