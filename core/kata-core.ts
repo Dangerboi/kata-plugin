@@ -343,8 +343,8 @@ export function reminderText(parent: string | undefined, count: number, open: Ta
 		"<system-reminder>",
 		head,
 		...list,
-		"Continue the work, or update the plan: done with evidence, block with a reason when waiting on someone, or drop with a reason.",
-		"If the user asked you to stop or pause, do not continue: block the remaining tasks with that reason and stop.",
+		"Continue, or update the plan: done with evidence, block with a reason when waiting, or drop with a reason.",
+		"If the user asked you to stop or pause, block the remaining tasks with that reason and stop.",
 		"</system-reminder>",
 	].join("\n");
 }

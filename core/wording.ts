@@ -72,19 +72,19 @@ export const RULES = {
 	evidence: `${EVIDENCE_FORMS}, docbank:<node-id|/absolute/path> (Docbank file)`,
 	proof: `a \`message\` of ${PROOF_MIN}+ characters: what changed and how it was verified`,
 	// Who does not get a done: `hold` is what the host's agent does with the item instead.
-	hold: (hold: string) => `Unverified work, an open PR, or a wait on the user, an agent or a service: ${hold}.`,
+	hold: (hold: string) => `Unverified work, an open PR, or a wait on someone or something: ${hold}.`,
 	// `named`: how the host's agent names the issue its plan serves.
-	parent: (named: string) => `${named} the Kata issue the plan serves (search for it first). KATA_REF, if set, wins; with neither the plan uses the session's parent or a new one.`,
+	parent: (named: string) => `${named} the Kata issue the plan serves (search for it first). KATA_REF, if set, wins; else the session's parent or a new one.`,
 	// The one rule that settles the tool against the contract, which tells an agent to create, claim and close by hand. `by` says what does it for `item`,
 	// `never` which commands the agent leaves alone; `quickstart` whether to name the command that prints the contract (omp's prompt carries the contract or a stub that does).
 	contract: (item: string, by = "The tool creates, claims and closes its issues", never = "`kata create`, `kata claim` or `kata close`", quickstart = true) => `${by}: never run ${never} for ${item}, despite the Kata contract. Everything else in Kata follows the contract${quickstart ? "; with none in your prompt, read it with `kata quickstart --format contract`" : ""}.`,
 	// `last`: how the host's agent finishes an item.
-	ticketItem: (last: string) => `Existing ticket: start the item with its qualified ref, \`<project>#<short_id>: <action>\`. A bare id is plain text. ${last} on a ticket's last open item closes the ticket.`,
+	ticketItem: (last: string) => `Ticket item: always start it with \`<project>#<short_id>: <action>\`; a bare id is plain text. ${last} on a ticket's last open item closes the ticket.`,
 	// `list` is what the host calls its plan, `where` the text a delegate gets, `title` what names an item, `agent` what the host calls its delegates.
-	delegate: (host: { list: string; where: string; title: string; agent: string }) => `Delegate: put the work in the ${host.list} and name the item in ${host.where}, by its exact ${host.title} in quotes or its ref; otherwise the ${host.agent} is untracked. A bound ${host.agent} closes its own issue unless ${host.where} says "${LEAVE_OPEN}".`,
+	delegate: (host: { list: string; where: string; title: string; agent: string }) => `Delegate: put the work in the ${host.list} and name its item in ${host.where} by its exact ${host.title} in quotes or its ref, else the ${host.agent} is untracked. A bound ${host.agent} closes its own issue unless ${host.where} says "${LEAVE_OPEN}".`,
 	refusal: "A refusal says what to do next: follow it.",
 	// `hold` is what the host's agent does with the work while its PR is open.
-	openPr: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, and run \`kata meta set <ref> work.pr_url <url>\` yourself to record it.`,
+	openPr: (hold: string) => `An unmerged PR is not evidence: ${hold}; run \`kata meta set <ref> work.pr_url <url>\` yourself.`,
 	// The same for a host whose tool has `block`: the plugin records the PR and closes the task once a later session start finds it merged.
 	openPrBlock: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, with \`evidence: ["pr:<url>"]\`; the plugin records it and closes the task once a resumed session finds the PR merged.`,
 	// `how` follows the clause: a host whose tool has no `takeover` parameter gives "" and names the user's command in `repeat`.
