@@ -69,9 +69,10 @@ After a close, read the session back from the close event:
 
 ```sh
 id=$(kata audit closes --project <project> --json | jq '[.rows[] | select(.issue == "<short id>") | .event_id] | max')
-[ "$id" != null ] || echo "no close of <short id> in the audit"
-kata events --project <project> --after $((id - 1)) --limit 1 --json \
-  | jq --argjson id "$id" '.events[] | select(.event_id == $id and .type == "issue.closed") | .payload.transcript'
+if [ "$id" = null ]; then echo "no close of <short id> in the audit"; else
+  kata events --project <project> --after $((id - 1)) --limit 1 --json \
+    | jq --argjson id "$id" '.events[] | select(.event_id == $id and .type == "issue.closed") | .payload.transcript'
+fi
 ```
 
 A recorded close shows `{"agent": "omp", "session_id": "<id>"}`, plus a `url` ending in `/sessions/omp/<id>` when `agentsview_url` is set, and a close that recorded no session shows `null`. A close older than a purge in the project prints nothing here, because Kata hides events older than a purge (kenn-io/kata#1406).
