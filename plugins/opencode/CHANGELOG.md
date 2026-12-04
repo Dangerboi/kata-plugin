@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Changed
+
+#### Plans
+
+- Todo-created child issue bodies link the parent issue and title, while retaining the task phase.
+
 ## [2.1.0] - 2026-12-03
 
 ### Changed
