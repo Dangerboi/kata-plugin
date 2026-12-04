@@ -74,6 +74,30 @@ test("todo init, start, done and view run against Kata; done closes from evidenc
 	expect((await h.todo({ op: "view" })).result).toContain("[/] Test the parser");
 });
 
+test("todo body becomes the automatic parent's body on init and a single appended task's body on append, and is refused where it has no issue to land on", async () => {
+	const h = host();
+	await h.start();
+	expect((await h.todo({ op: "init", items: ["Body first"], body: "Why this plan exists." })).isError).toBeUndefined();
+	const parent = await parentOf(h.state.session);
+	expect((await show(parent.short_id)).issue.body).toBe("Why this plan exists.");
+	expect((await childrenOf(parent)).find(c => c.title === "Body first").body).toContain(`Todo task in phase "Tasks".`);
+
+	expect((await h.todo({ op: "append", items: ["Body second"], body: "What this task is for." })).isError).toBeUndefined();
+	expect((await h.todo({ op: "append", items: ["Body third"] })).isError).toBeUndefined();
+	const children = await childrenOf(parent);
+	expect(children.find(c => c.title === "Body second").body).toBe("What this task is for.");
+	expect(children.find(c => c.title === "Body third").body).toContain("Todo task in phase");
+
+	const many = await h.todo({ op: "append", items: ["Body fourth", "Body fifth"], body: "One body" });
+	expect(many.isError).toBe(true);
+	expect(many.result).toContain("several items");
+	expect((await childrenOf(parent)).map(c => c.title)).not.toContain("Body fourth");
+
+	const withRef = await h.todo({ op: "init", items: ["Body sixth"], ref: parent.short_id, body: "No" });
+	expect(withRef.isError).toBe(true);
+	expect(withRef.result).toContain("init with ref");
+});
+
 test("a Bash kata close of the lead records its session, also through the auto-mode refusal; the switch still turns it off", async () => {
 	const closeCommand = (ref: string) => `kata close ${ref} --done --message ${quote(MESSAGE)} --evidence ${quote(EVIDENCE[0])} && ls`;
 	const h = host({ env: { KATA_CLOSE_TRANSCRIPT_ENABLED: "true" } });
