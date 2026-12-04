@@ -47,10 +47,12 @@ export class Refusal extends Error {
 	constructor(message: string, readonly targets?: string[]) { super(message); }
 }
 
-// What a spawn works. No `ref`: nothing, so its delegate is untracked. `ticket`: `ref` is a ticket (one outside the plan, or
+// What a spawn works. No `ref`: nothing, so its delegate is untracked. `blocked`: the spawn named a blocked item, which is not claimed, started or moved,
+// so its delegate is untracked and reports on that item's issue (its ticket for a ticket item); `workspace` is where that issue lives, set by whoever
+// read the plan. `ticket`: `ref` is a ticket (one outside the plan, or
 // a ticket item's), which its delegate closes whole. `title` names that work: the plan item's text without a ticket prefix,
 // or the title of a ticket outside the plan.
-export type Reservation = { ref?: string; ticket?: boolean; title?: string };
+export type Reservation = { ref?: string; ticket?: boolean; title?: string; blocked?: { ref: string; workspace?: string } };
 // `wait`: the spawn names a task of a local plan, which has no issue until the plan is replayed.
 type Resolved = Reservation & { wait?: true };
 
@@ -69,7 +71,7 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 		if (!task) return {};
 		if (taken.has(task.ref) || task.delegated) throw new Refusal(`Plan task ${task.ref} is already delegated.`);
 		if (task.holder) throw new Refusal(`${heldMessage(task.ref, task.holder)}; take it over first (${wording.takeOverFirst}).`);
-		if (task.status === "blocked") return {};
+		if (task.status === "blocked") return plan.local ? {} : { blocked: { ref: task.ref } };
 		return plan.local ? { wait: true } : { ref: task.ref, title: task.content };
 	}
 	if (taken.has(ticket)) throw new Refusal(`Ticket ${ticket} is already delegated.`);
@@ -79,7 +81,7 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	// The delegate closes the whole ticket, which would strand the lead's other open items on it.
 	const siblings = plan.tasks.filter(t => t !== item && t.ticket === ticket && OPEN.has(t.status));
 	if (siblings.length) throw new Refusal(`${spawn} would delegate ${ticket}, but other open plan items name it (${siblings.map(t => `"${t.content}"`).join(", ")}). A delegate closes its whole ticket. Delegate the ticket only when no other open item names it, or plan the work as child issues (${wording.planUnder(ticket)}) and delegate one of those.`);
-	if (item?.status === "blocked") return {};
+	if (item?.status === "blocked") return { blocked: { ref: ticket } };
 	return { ref: ticket, ticket: true, title: item && (itemTicket(item.content)?.action ?? item.content) };
 }
 
@@ -205,6 +207,8 @@ export interface DelegateRecord {
 	followUp?: boolean;
 	// The plan parent its report went on, from the first post on (an untracked delegate only); a later run's report goes on it too.
 	reportedOn?: { ref: string; workspace: string };
+	// The issue of the blocked item its task named, which it did not take: its first report goes there, not on the plan parent, and becomes `reportedOn`.
+	blockedOn?: { ref: string; workspace: string };
 	// A pi child whose spawn the rules refused: untracked, and its run is not recorded on the plan parent. Its report goes on the targets it named,
 	// or nowhere for a conflict.
 	refused?: Refused;
@@ -478,6 +482,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				for (const [index, text] of texts.entries()) {
 					const which = `Task ${index + 1}`;
 					const found: Reservation = resolveSpawn(text, plan, held, projects, which, env.wording);
+					if (found.blocked) found.blocked.workspace = src.workspace;
 					await reserve(job, found, which, src.workspace, scope.leadTeammate);
 					if (found.ref) held.add(found.ref);
 					reserved.push(found);
@@ -497,6 +502,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return { claimed: !issue.owner, meta, ...(issue.owner && issue.assignment_expires_on ? { expires: issue.assignment_expires_on } : {}) };
 	}
 
+	// A delegate that named a blocked item takes nothing and reports on that item's issue.
+	async function stayUnassigned(job: Job, r: DelegateRecord, ref: string, workspace: string | undefined, scope: Scope) {
+		r.blockedOn = { ref, workspace: workspace ?? (await source(job, scope)).workspace };
+		r.state = "untracked";
+	}
+
 	// Decides what the delegate works and writes the assignment. A delegate that names nothing, or something the rules
 	// refuse, is untracked; one that cannot be decided yet (no plan, or a local plan) stays started for a later use.
 	async function decide(job: Job, r: DelegateRecord) {
@@ -505,6 +516,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (!r.planRef) {
 			const own = spawnOf.get(r), reserved = own && take(own.call, own.index);
 			if (reserved?.ref) { r.planRef = reserved.ref; r.ticket = !!reserved.ticket; }
+			else if (reserved?.blocked) { await stayUnassigned(job, r, reserved.blocked.ref, reserved.blocked.workspace, scope); return; }
 		}
 		if (!r.planRef) {
 			if (!r.text.trim()) { r.state = "untracked"; return; }
@@ -524,6 +536,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 			// A local plan cannot bind yet: stay undecided so a later use binds the replayed item.
 			if (found.wait) return;
+			if (found.blocked) { r.blockedOn = { ref: found.blocked.ref, workspace: src.workspace }; r.state = "untracked"; return; }
 			if (!found.ref) {
 				r.state = "untracked";
 				const named = namedTargets(src.tasks, r.text, projects, src.parent);
@@ -853,12 +866,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (finding) await readFinding(job, r, ref, cwd, finding, posted);
 	}
 
-	// An untracked delegate's run is recorded as its report, a comment on the plan parent under its teammate: a run the plugin cannot
+	// An untracked delegate's run is recorded as its report, a comment on the plan parent (or on the issue of the blocked item its task named) under its teammate: a run the plugin cannot
 	// vouch for makes no issue and no close. The record keeps where it went from the first post on, so a later run's report goes on the
 	// same parent, also after a restart. A retry after a failed post sends the same comment, which Kata takes once.
 	async function recordRun(job: Job, r: DelegateRecord, exited: DelegateOutcome) {
 		if (r.reportedOn && r.followUp) return reportOn(job, r, r.reportedOn.ref, r.reportedOn.workspace, "after a follow-up", exited, true);
-		const where = r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : await env.recordParent(job);
+		const where = r.reportedOn ? { parent: r.reportedOn.ref, workspace: r.reportedOn.workspace } : r.blockedOn ? { parent: r.blockedOn.ref, workspace: r.blockedOn.workspace } : r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : await env.recordParent(job);
 		if (!where) throw new Error(`Subagent ${nameOf(r)} has no plan parent for its report yet.`);
 		r.reportedOn = { ref: where.parent, workspace: where.workspace };
 		save(job, r);
@@ -1001,7 +1014,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	function fresh(event: Started): DelegateRecord {
 		const { type: _type, call, index, untracked, context, ...fields } = event;
 		const reserved = call === undefined ? undefined : take(call, index ?? 0);
-		const r: DelegateRecord = { ...fields, ...(leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}), ...(namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true as const } : {}), state: untracked || fields.refused ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket };
+		const r: DelegateRecord = { ...fields, ...(leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}), ...(namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true as const } : {}), state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket };
+		if (reserved?.blocked && !fields.refused) r.blockedOn = { ref: reserved.blocked.ref, workspace: reserved.blocked.workspace ?? fields.workspace ?? env.plan().workspace };
 		if (call !== undefined) spawnOf.set(r, { call, index: index ?? 0 });
 		return r;
 	}
@@ -1034,7 +1048,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (r && !FINAL.has(r.state)) await takeBackExit(job, r);
 		else {
 			if (r && resumable(r)) {
-				Object.assign(r, { exited: undefined, waiting: undefined, idled: undefined, queuedExit: undefined, report: undefined, held: undefined, followUp: true }, r.reportedOn ? { state: "untracked" } : { state: "started", ranTool: false, restore: undefined, error: undefined });
+				Object.assign(r, { exited: undefined, waiting: undefined, idled: undefined, queuedExit: undefined, report: undefined, held: undefined, followUp: true }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", ranTool: false, restore: undefined, error: undefined });
 			} else r = fresh(event);
 			save(job, r);
 		}

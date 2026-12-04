@@ -10,6 +10,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - Todo-created child issue bodies link the parent issue and title, while retaining the task phase.
 
+### Fixed
+
+#### Delegates
+
+- A delegate whose task names a blocked plan item or ticket item still takes nothing (the item stays blocked, unclaimed and unstarted), but its report goes on that item's issue, the ticket for a ticket item, instead of the plan parent, and the lead's finding line names it. A later run of the same delegate reports on the same issue. Thanks to @salmonumbrella ([#238](https://github.com/Dangerboi/kata-plugin/issues/238)).
+
 ## [2.1.0] - 2026-12-03
 
 ### Changed

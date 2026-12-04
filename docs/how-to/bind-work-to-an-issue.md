@@ -18,4 +18,6 @@ The main ways to bind an existing open issue to a session:
 
   OpenCode does not watch the shell for a claim: use the plugin's `ref` option or `todowrite`'s top-level `ref`; or name the ticket in the plan (`<project>#<short_id>: <action>`).
 
+A delegate whose task names a blocked plan item or ticket item is not bound to it: the item stays as it is, and the delegate's report is posted on the item's issue. Unblock the item first to bind a delegate to it.
+
 A claim binds only the session's first plan, and `KATA_REF` takes precedence. Which shell shapes bind, what a claim does to attention and expiry, and what happens without an explicit parent: see [Claim detection](../reference/oh-my-pi.md#claim-detection).

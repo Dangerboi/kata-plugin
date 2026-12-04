@@ -442,3 +442,46 @@ test("an untracked delegate that exited with no report is still told as untracke
   const c = await resume(b);
   expect(await untrackedLines(c, "Lead step")).toEqual([]);
 });
+
+for (const leaveOpen of [false, true]) {
+  const phrase = leaveOpen ? " Leave the Kata issue open." : "";
+  test(`a delegate naming a blocked plan task is not assigned it and reports on the task's issue${leaveOpen ? ", also when told to leave it open" : ""}`, async () => {
+    const a = lead(); const parent = await a.plan(["Build the blk gizmo", "Lead step"]);
+    const ref = await refOf(parent, "Build the blk gizmo");
+    expect((await a.core.todo.apply(a.ctx, "block", { task: "Build the blk gizmo", reason: "Waiting on the vendor's reply about the blk gizmo." }, NO_JOB)).isError).toBeUndefined();
+    const before = (await show(ref)).issue;
+    await a.delegates.apply(a.started("blk-one", `Build the blk gizmo.${phrase}`), NO_JOB);
+    await a.delegates.apply({ type: "reported", id: "blk-one", text: "The vendor has not answered." }, NO_JOB);
+    await a.delegates.apply({ type: "exited", id: "blk-one", outcome: "completed" }, NO_JOB);
+    const view = await show(ref);
+    expect((await reportsOf(ref)).map(c => [c.teammate, c.body])).toEqual([["mate-blk-one", "Report from subagent blk-one:\n\nThe vendor has not answered."]]);
+    expect(await reportsOf(parent)).toEqual([]);
+    expect(view.issue).toMatchObject({ status: "open", owner: before.owner, metadata: before.metadata });
+    const [report] = await reportsOf(ref);
+    const text = (await a.core.todo.apply(a.ctx, "start", { task: "Lead step" }, NO_JOB)).content[0].text as string;
+    expect(text).toContain(`Kata: blk-one finished ${ref}; its finding is ${ref}:${report.handle!.replace(/^c:/, "")}`);
+    // A later run of the same delegate reports on the same issue.
+    await a.scout("blk-one", "A second look: still waiting.");
+    expect((await reportsOf(ref)).map(c => c.body)).toHaveLength(2);
+    expect(await reportsOf(parent)).toEqual([]);
+  });
+
+  test(`a delegate naming a blocked ticket item is not assigned the ticket and reports on it${leaveOpen ? ", also when told to leave it open" : ""}`, async () => {
+    const ticket = await ticketRef("Blocked ticket for a delegate");
+    const a = lead(); const parent = await a.plan([`${ticket}: wire the blk widget`, "Lead step"]);
+    expect((await a.core.todo.apply(a.ctx, "block", { task: `${ticket}: wire the blk widget`, reason: "Waiting on the vendor's reply about the blk widget." }, NO_JOB)).isError).toBeUndefined();
+    const before = (await show(ticket)).issue;
+    await a.delegates.apply(a.started("blk-two", `Work ${ticket}.${phrase}`), NO_JOB);
+    await a.delegates.apply({ type: "reported", id: "blk-two", text: "The vendor has not answered." }, NO_JOB);
+    await a.delegates.apply({ type: "exited", id: "blk-two", outcome: "completed" }, NO_JOB);
+    const view = await show(ticket);
+    expect((await reportsOf(ticket)).map(c => c.teammate)).toEqual(["mate-blk-two"]);
+    expect(await reportsOf(parent)).toEqual([]);
+    expect(view.issue).toMatchObject({ status: "open", owner: before.owner, metadata: before.metadata });
+    const text = (await a.core.todo.apply(a.ctx, "start", { task: "Lead step" }, NO_JOB)).content[0].text as string;
+    expect(text).toContain(`Kata: blk-two finished ${ticket}; its finding is`);
+    await a.scout("blk-two", "A second look: still waiting.");
+    expect((await reportsOf(ticket)).map(c => c.body)).toHaveLength(2);
+    expect(await reportsOf(parent)).toEqual([]);
+  });
+}
