@@ -798,8 +798,7 @@ test("a completed item without evidence is refused with what the lead's shell ra
 	await shell("git commit -m x", 0, "[main abc1234] x");
 	const refused = await write(host, id, todos({ content: "Alpha item", status: "completed", message, evidence: [] }));
 	expect(refused.status).toBe("error");
-	expect(refused.text).toContain("\n  Kata: seen since this task started: test:go test ./... (exit 0), commit:abc1234.");
-	expect(refused.text).toContain("Kata: seen since this task started: test:go test ./... (exit 0), commit:abc1234.");
+	expect(refused.text).toContain('"Alpha item" cannot be completed without evidence\n  Kata: seen since this task started: test:go test ./... (exit 0), commit:abc1234.');
 	const given = await write(host, id, todos({ content: "Alpha item", status: "completed", message, evidence }));
 	expect(given.status, given.text).toBe("completed");
 	expect(given.text).not.toContain("seen since");
