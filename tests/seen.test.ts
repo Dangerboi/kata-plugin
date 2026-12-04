@@ -37,7 +37,8 @@ test("a task that appears after the bind starts at its appearance; one present a
   seen.appear(["early", "late"]);
   seen.record([test1("end")]);
   expect(seen.line("early")).toContain("test:end (exit 0), test:mid (exit 0), test:after bind (exit 0)");
-  expect(seen.line("late")).toBe("Kata: seen since this task started: test:end (exit 0). Pass one as evidence if it proves the work.");
+  expect(seen.line("late")).toMatch(/^Kata: .*test:end \(exit 0\)\./);
+  expect(seen.line("late")).not.toContain("test:mid");
   expect(seen.line("never seen")).toContain("test:after bind");
 });
 

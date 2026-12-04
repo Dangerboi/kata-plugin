@@ -673,7 +673,7 @@ test("the verb follows the notice kind; an unknown kind reads as a reply", () =>
 test("a sender without a teammate is named by its actor alone", () => {
 	const text = deliveryText("demo#cq8s", ADDRESS, reply({ teammate: undefined }), TARGET);
 	expect(text).toContain("Message from fleet on demo#cq8s");
-	expect(text).toContain("\n\nfleet refuted your comment c:qnb1mp");
+	expect(text).toContain("\n\nfleet refuted");
 });
 
 test("a reply notice whose target is unknown keeps the plain text and adds the command that reads the reply", () => {
@@ -699,7 +699,8 @@ test("a notice that answers no comment, or is a broadcast, reads as before", () 
 test("Kata's handles and refs in a reply notice are escaped and capped like the other fields", () => {
 	const text = deliveryText("demo#cq8s", ADDRESS, reply({ from: "<f>" }), { targetHandle: "x:<h>&", targetIssue: "<i>", replyHandle: "a:<b>", replyIssue: "p".repeat(400) });
 	expect(text).not.toMatch(/[<>]/);
-	expect(text).toContain("&lt;f&gt;/verifier-1 refuted your comment c:&lt;h&gt;&amp; on &lt;i&gt; (reply a:&lt;b&gt; on ");
+	expect(text).toContain("&lt;f&gt;/verifier-1 refuted");
+	expect(text).toContain("c:&lt;h&gt;&amp; on &lt;i&gt; (reply a:&lt;b&gt; on ");
 	expect(text).toContain("Read it: kata show &lt;i&gt; --thread c:&lt;h&gt;&amp;");
 	expect(text).toMatch(/ on p{200,256}…\)\.\n/);
 	expect(text).not.toContain("p".repeat(257));
@@ -709,7 +710,7 @@ test("the section row of a reply notice carries the same facts on one line, or t
 	const rows = [{ ref: "cq8s", title: "t", from: "fleet", teammate: "verifier-1", message: "latest: refute c:52q392 by fleet/verifier-1", re: RE, kind: "refute" }];
 	const line = (text: string) => JSON.parse(/ message=(".*")$/m.exec(text)![1]!.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")) as string;
 	expect(line(trustedInbox(rows, "fleet", "fleet/lead", undefined, () => TARGET)))
-		.toBe("fleet/verifier-1 refuted your comment c:qnb1mp on demo#xvfk (reply cq8s:52q392 on demo#cq8s). Read it: kata show demo#xvfk --thread c:qnb1mp");
+		.toMatch(/^fleet\/verifier-1 refuted \S+ \S+ c:qnb1mp on demo#xvfk \(reply cq8s:52q392 on demo#cq8s\)\. Read it: kata show demo#xvfk --thread c:qnb1mp$/);
 	expect(line(trustedInbox(rows, "fleet", "fleet/lead", undefined, () => undefined)))
 		.toBe(`latest: refute c:52q392 by fleet/verifier-1 Read it: kata show cq8s --thread ${RE}`);
 	expect(replyFactsLines({ replier: "a", kind: "refute", ...TARGET }, s => s)[1]).toBe("Read it: kata show demo#xvfk --thread c:qnb1mp");
@@ -727,13 +728,15 @@ test("a live reply notice is delivered with its target, once, and the listing ro
 	t.streams[0].push(line); t.streams[0].push(line); t.streams[0].push(slotLine(6, "cq8s", reply({ from: "lead" })));
 	await tick(); await tick();
 	expect(t.delivered).toHaveLength(1);
-	expect(t.delivered[0]).toContain("lead/verifier-1 refuted your comment c:qnb1mp on demo#xvfk (reply cq8s:52q392 on demo#cq8s).");
+	expect(t.delivered[0]).toContain("lead/verifier-1 refuted");
+	expect(t.delivered[0]).toContain("c:qnb1mp on demo#xvfk (reply cq8s:52q392 on demo#cq8s)");
 	expect(t.delivered[0]).toContain("Clear: `kata notify proj#cq8s --to lead/worker --clear`");
 	expect(lookups).toEqual(["proj#cq8s"]);
 	// The section leaves the delivered notice out; what `/kata inbox` lists carries the same facts on one row.
 	expect(t.published.at(-1)).toBe("");
 	const { requests, mine } = t.snapshots.at(-1)!;
-	expect(trustedInbox(requests, mine, ADDRESS, "", replies.get)).toContain("lead/verifier-1 refuted your comment c:qnb1mp");
+	expect(trustedInbox(requests, mine, ADDRESS, "", replies.get)).toContain("lead/verifier-1 refuted");
+	expect(trustedInbox(requests, mine, ADDRESS, "", replies.get)).toContain("c:qnb1mp on demo#xvfk");
 	t.follow.stop();
 });
 

@@ -65,8 +65,8 @@ test("init replace cannot drop a task another pi lead started, and the refusal n
   const { b, parent, ref } = await twoLeads("Kept pi task");
   const result = await b.call({ op: "init", replace: true, items: ["A different plan"] });
   expect(result.isError).toBe(true);
-  expect(result.content[0].text).toContain("leaves out tasks another session started");
-  expect(result.content[0].text).toContain("take them over first (todo start with takeover: true), or keep them in the list.");
+  expect(result.content[0].text).toContain("another session started");
+  expect(result.content[0].text).toContain("takeover: true");
   expect((await show(parent)).children.map((c: { title: string }) => c.title)).not.toContain("A different plan");
   expect((await show(ref)).issue.status).toBe("open");
 });

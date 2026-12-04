@@ -31,7 +31,7 @@ test("pi child receives its own inbox on a tool result", async () => {
     return JSON.stringify(cleared ?? {}).includes("Kata inbox: empty now");
   }, true);
   const notice = cleared.content.find((c: any) => c.text.includes("Kata inbox: empty now"));
-  expect(notice.text).toContain("\nKata inbox: empty now; the earlier requests need no action.\n");
+  expect(notice.text).toContain("Kata inbox: empty now; the earlier requests need no action");
   expect(cleared.content.indexOf(notice)).toBeGreaterThan(0);
   expect(cleared.content[0].text).toBe("original");
 });

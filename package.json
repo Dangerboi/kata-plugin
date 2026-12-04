@@ -30,7 +30,7 @@
     "build:plugins": "bun scripts/vendor-core.ts",
     "check:plugins": "bun scripts/vendor-core.ts --check",
     "measure:wording": "bun scripts/measure-wording.ts",
-    "check:rules": "bun scripts/required-rules.ts",
+    "check:rules": "bun scripts/check-rules.ts",
     "validate:claude": "claude plugin validate . && claude plugin validate plugins/claude-code",
     "test:claude": "claude plugin test plugins/claude-code",
     "typecheck": "tsc -p tsconfig.json && tsc -p plugins/claude-code/tsconfig.json && tsc -p tests/tsconfig.json"

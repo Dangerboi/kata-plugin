@@ -92,7 +92,7 @@ test("an assigned delegate's note names its inbox and it reads that address", as
   const first = await prompt(worker);
   const teammate = /your teammate is ([^.\s]+)\./.exec(first)?.[1];
   expect(teammate).toBeTruthy();
-  expect(first).toContain(`Your Kata inbox is v2-builder/${teammate};`);
+  expect(addressOf(first)).toBe(`v2-builder/${teammate}`);
   const ref = await issue();
   await notify(ref, `v2-builder/${teammate}`, "assigned-ping-9051");
   await prompt(worker);

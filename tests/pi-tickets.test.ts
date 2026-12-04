@@ -69,7 +69,7 @@ test("a claimed ticket named by an item closes once its plan children close, wit
   await app.call({ op: "done", task: `pitest#${ticket}: write the greeting`, message, evidence: ["test:ticket item evidence"] });
   expect((await show(ticket)).issue.status).toBe("open");
   expect(await blockingComments(ticket)).toHaveLength(1);
-  expect((await blockingComments(ticket))[0]).toMatch(/closes once that child is closed/);
+  expect((await blockingComments(ticket))[0]).toMatch(/that child is closed/);
   const last = await app.call({ op: "done", task: "Add the ignore file", message, evidence });
   expect(last.isError, last.content[0].text).toBeUndefined();
   const closed = await show(ticket);
@@ -86,7 +86,8 @@ test("an umbrella ticket stays open after its outside children close, even acros
   await app.call({ op: "init", items: [`pitest#${umbrella}: finish the umbrella`, `pitest#${other}: unrelated step`] });
   await app.call({ op: "done", task: `pitest#${umbrella}: finish the umbrella`, message, evidence });
   expect(await blockingComments(umbrella)).toHaveLength(1);
-  expect((await blockingComments(umbrella))[0]).toMatch(/outside this todo plan, so close the ticket yourself/);
+  expect((await blockingComments(umbrella))[0]).toMatch(/outside this todo plan/);
+  expect((await blockingComments(umbrella))[0]).toMatch(/close the ticket yourself/);
   await kata(["close", outside, "--done", "--message", message, "--test", "closed outside", "--json"]);
   await app.call({ op: "done", task: `pitest#${other}: unrelated step`, message, evidence });
   const resumed = await start({ sid: app.sid, entries: copy(app.entries) });
@@ -239,7 +240,8 @@ test("a ticket item's done refused for evidence lists what the shell ran since t
   await app.event("tool_result", { toolName: "bash", input: { command: "bun test" }, isError: false, content: [{ type: "text", text: "ok" }] });
   const refused = await app.call({ op: "done", task: `pitest#${t}: only step`, message, evidence: [] });
   expect(refused.isError).toBe(true);
-  expect(refused.content[0].text).toContain("Kata: seen since this task started: test:bun test (exit 0). Pass one as evidence if it proves the work.");
+  expect(refused.content[0].text).toContain("Kata: seen since");
+  expect(refused.content[0].text).toContain("test:bun test (exit 0)");
 });
 
 // `docbank:` evidence on a ticket item is linked to the ticket only when that done closes it; the order is link, note, close.

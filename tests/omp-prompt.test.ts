@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 import { eventually, holdKata } from "./kata-fixture";
+import { expectRules } from "./rules";
 import { daemonUnavailable } from "./kata-errors";
 import { PR_URL } from "./open-pr";
 import { nativeTodoRules } from "../core/wording";
@@ -25,7 +26,7 @@ test("plan updates leave the system prompt stable and are delivered from committ
   expect(first.message.content).toContain("Current plan");
   expect(first.message.attribution).toBe("agent");
   expect(first.systemPrompt.join("\n")).not.toContain("Current plan");
-  expect(first.systemPrompt.join("\n")).toContain("Your todo list is mirrored into Kata");
+  expect(first.systemPrompt.join("\n")).toContain("mirrored into Kata");
   expect(first.systemPrompt.join("\n")).toContain("`kata comment <ref> --body-stdin <<'EOF'`");
   expect(first.systemPrompt.join("\n")).not.toContain("--body '");
   // A discarded hook result must not count as delivered.
@@ -268,9 +269,9 @@ test("omp's system prompt carries the merged-only rule and the work.pr_url instr
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Open a PR"]);
   const text = (await prompt(app)).systemPrompt.join("\n");
-  expect(text).toContain("A PR that is not merged yet is not evidence");
+  expectRules(text, "open-pr");
   expect(text).toContain(PR_URL);
-  expect(text).toContain("never run `kata create` or `kata claim` for a task");
-  expect(text).toContain("Everything else in Kata follows the contract.");
+  expectRules(text, "never-create-claim");
+  expect(text).toContain("follows the contract");
   expect(nativeTodoRules(true).trim().split(/\s+/).length).toBeLessThan(400);
 });

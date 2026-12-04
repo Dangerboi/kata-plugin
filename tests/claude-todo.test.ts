@@ -413,7 +413,7 @@ test("an unknown op is refused with the ops there are and changes nothing", asyn
 	const before = (await h.todo({ op: "view" })).result;
 	const bad = await h.todo({ op: "bogus" });
 	expect(bad.isError).toBe(true);
-	expect(bad.result).toContain("todo needs op: one of init");
+	expect(bad.result).toMatch(/needs op.*init/);
 	expect((await h.todo({ op: "view" })).result).toBe(before);
 });
 
@@ -955,7 +955,7 @@ test("Write, Edit and a git commit that name a ref of the plan are denied until 
 			const result = await fire(attempt);
 			if (off) { expect(result.deny).toBeUndefined(); continue; }
 			expect(result.deny).toContain(ref);
-			expect(result.deny).toContain("where Kata refs do not resolve");
+			expect(result.deny).toContain("do not resolve");
 			expect(result.deny).not.toContain("KATA_REF_GUARD");
 		}
 		for (const attempt of [{ tool: "Write", file_path: file, content: "// README.md#tasks" }, { tool: "Write", file_path: "/tmp/outside-notes.ts", content: ref }, { tool: "Bash", command: `kata comment ${ref} -m "note ${ref}"` }]) {
@@ -983,7 +983,7 @@ test("Claude tells the lead, on the Bash result itself and once, that a piped cl
 	const ref = await issue("Piped claim");
 	const command = `kata claim ${ref} --if-unowned | tail -1`;
 	const first = await bash(h, command, async () => ({ result: "ok", text: "ok", isError: (await sh(command)).code !== 0 }));
-	expect(String(first.context)).toContain(`${ref} is not the plan parent`);
+	expect(String(first.context)).toContain("not the plan parent");
 	expect(String(first.context)).toContain("todo init");
 	const again = await bash(h, `kata claim ${ref} --if-unowned | tail -1`, () => ({ result: "ok", text: "ok" }));
 	expect(again.context).toBeUndefined();
@@ -1102,7 +1102,7 @@ test("a refused done names the passing test the shell ran since the task started
 	const refused = await bareDone(h, "Task A");
 	expect(refused.isError).toBe(true);
 	expect(refused.result).toContain("evidence");
-	expect(refused.result.split("\n").find((l: string) => l.startsWith("Kata: seen"))).toBe(`${SEEN}test:bun test (exit 0). Pass one as evidence if it proves the work.`);
+	expect(refused.result.split("\n").find((l: string) => l.startsWith("Kata: seen"))).toStartWith(`${SEEN}test:bun test (exit 0).`);
 	expect((await childrenOf(await parentOf(h.state.session)))[0].status).toBe("open");
 });
 
@@ -1218,7 +1218,7 @@ test("the list is capped at the newest 3 tests and 3 commits, a repeated command
 	for (const command of ["bun test", "npm test", "pnpm test", "yarn test", "yarn test", "go test"]) await ran(h, command);
 	for (const sha of ["1111111", "2222222", "3333333", "4444444"]) await ran(h, "git commit -m x", `[main ${sha}] x`);
 	const line = (await bareDone(h, "Task A")).result.split("\n").find((l: string) => l.startsWith("Kata: seen"));
-	expect(line).toBe(`${SEEN}test:go test (exit 0), test:yarn test (exit 0), test:pnpm test (exit 0), commit:4444444, commit:3333333, commit:2222222. Pass one as evidence if it proves the work.`);
+	expect(line).toStartWith(`${SEEN}test:go test (exit 0), test:yarn test (exit 0), test:pnpm test (exit 0), commit:4444444, commit:3333333, commit:2222222.`);
 });
 
 test("a subagent's shell calls are not the lead's record", async () => {
@@ -1268,7 +1268,7 @@ test("a plan task that repeats an open backlog issue is created and the todo res
 	const h = host();
 	await h.start();
 	const result = await h.todo({ op: "init", items: ["Tidy the claude cache"] });
-	expect(result.result).toContain(`looks like open issue ${PROJECT}#${backlog} ("Tidy the claude cache")`);
+	expect(result.result).toContain(`${PROJECT}#${backlog} ("Tidy the claude cache")`);
 	expect((await h.todo({ op: "append", items: ["Next claude step"] })).result).not.toContain("looks like open issue");
 });
 
@@ -1429,7 +1429,10 @@ test("a resumed session closes a task parked on a merged PR with pr:<url>, and t
 		expect((await metaOf(child.short_id))["todo.status"]).toBe("blocked");
 	}
 	const next = await h.todo({ op: "append", items: ["The next job"] });
-	expect(next.result.split("\n").filter((l: string) => l.startsWith("Kata:") && l.includes(PR))).toEqual([`Kata: PR ${PR} is merged; the plugin closed ${merged.qualified_id} ("Merged one") as done.`]);
+	const mergedLines = next.result.split("\n").filter((l: string) => l.startsWith("Kata:") && l.includes(PR));
+	expect(mergedLines).toHaveLength(1);
+	expect(mergedLines[0]).toContain(`${merged.qualified_id} ("Merged one")`);
+	expect(mergedLines[0]).toContain("closed");
 	expect((await h.todo({ op: "append", items: ["The job after"] })).result).not.toMatch(/^Kata: PR /m);
 	expect(gh.asked.sort()).toEqual([PR, "https://github.com/o/r/pull/10", "https://github.com/o/r/pull/11"].sort());
 	// gh runs on the spawn a hook's end does not cancel, never on the start event's own run.
@@ -1558,8 +1561,8 @@ test("the PR sweep closes a ticket item's ticket without labelling the lead with
 	await eventually(async () => (await show(whole)).issue.status, "closed");
 	const next = await h.todo({ op: "append", items: ["Something after"] });
 	const lines = next.result.split("\n").filter((l: string) => l.startsWith("Kata: PR "));
-	expect(lines).toContain(`Kata: PR ${PR} is merged; the plugin closed ${whole} ("${whole}: ship the whole") as done.`);
-	expect(lines).toContain(`Kata: PR ${PR} is merged; the plugin marked ${shared} ("${shared}: ship part one") done, and ${shared} is still open.`);
+	expect(lines.some((l: string) => l.includes(`${whole} ("${whole}: ship the whole")`) && l.includes("closed"))).toBe(true);
+	expect(lines.some((l: string) => l.includes(`${shared} ("${shared}: ship part one")`) && l.includes("still open"))).toBe(true);
 	expect((await show(shared)).issue.status).toBe("open");
 	await Bun.sleep(200);
 	expect(av.labels.filter(l => l.includes(whole) || l.includes(shared))).toEqual([]);

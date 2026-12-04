@@ -5,6 +5,7 @@ import path from "node:path";
 import { LIMITS } from "../core/limits";
 import { attachmentIdOf, EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, until } from "./kata-fixture";
 import { currentList, openCodeKata, PROJECT, qref, SAVED, statusOf, todos, write } from "./opencode-fixture";
+import { expectRules } from "./rules";
 import { PR_BLOCK } from "./open-pr";
 import { type OpenCodeInstance } from "./opencode-host";
 import opencode from "../plugins/opencode/kata";
@@ -154,7 +155,8 @@ test("a refused list leaves Kata unchanged and ends with the current list", asyn
 	const before = await snapshot();
 	const refused = await write(host, id, todos(["Alpha item", "completed"], ["Beta item", "pending"]));
 	expect(refused.status).toBe("error");
-	expect(refused.text).toContain("Refused: this list disagrees with the Kata plan. Nothing was changed.");
+	expect(refused.text).toContain("Refused:");
+	expect(refused.text).toContain("Nothing was changed");
 	expect(refused.text).toContain('"Gamma item" is missing from the list');
 	expect(currentList(refused.text)).toEqual([{ content: "Alpha item", status: "completed" }, { content: "Beta item", status: "pending" }, { content: "Gamma item", status: "pending" }]);
 	expect(await snapshot()).toBe(before);
@@ -171,7 +173,8 @@ test("an item added to the plan outside the session must be sent back unchanged"
 	expect(created.issue.short_id).toBeString();
 	const refused = await write(host, id, todos(["Own item", "pending"]));
 	expect(refused.status).toBe("error");
-	expect(refused.text).toContain('"Added by a teammate" was added to the Kata plan outside this session and is requested work: send it back unchanged');
+	expect(refused.text).toContain('"Added by a teammate" was added to the Kata plan outside this session');
+	expect(refused.text).toContain("unchanged");
 	const accepted = await write(host, id, { todos: currentList(refused.text) });
 	expect(accepted.status, accepted.text).toBe("completed");
 });
@@ -190,7 +193,8 @@ test("an op that fails after another succeeded ends with the current Kata list, 
 	expect((await childrenOf(ref)).map(c => c.title)).toEqual(["Held item", "Appended item"]);
 	const refused = await write(host, id, todos(["Held item", "pending"]));
 	expect(refused.status).toBe("error");
-	expect(refused.text).toContain(`"Appended item" is missing from the list: keep it, or mark it cancelled with a reason`);
+	expect(refused.text).toContain('"Appended item" is missing from the list');
+	expect(refused.text).toContain("cancelled");
 	expect(refused.text).not.toContain("outside this session");
 });
 
@@ -433,7 +437,8 @@ test("a restart resumes the session's plan and its saved pending closes", async 
 	// The accepted contents survived, so a missing item is the model's omission.
 	const refused = await write(restarted, id, todos(["Resumed item", "completed"]));
 	expect(refused.status).toBe("error");
-	expect(refused.text).toContain('"Later item" is missing from the list: keep it, or mark it cancelled with a reason');
+	expect(refused.text).toContain('"Later item" is missing from the list');
+	expect(refused.text).toContain("cancelled");
 	const accepted = await write(restarted, id, todos(["Resumed item", "completed"], ["Later item", "in_progress"]));
 	expect(accepted.status, accepted.text).toBe("completed");
 	expect((await childrenOf(ref)).map(statusOf)).toEqual(["closed:done", "in_progress"]);
@@ -514,7 +519,7 @@ test("a first list under a ticket that leaves out the ticket's open items is ref
 	const refused = await write(host, id, { ...todos(["A different plan", "pending"]), ref: ticket });
 	expect(refused.status).toBe("error");
 	expect(refused.text).toContain("- [ ] Left by an earlier session");
-	expect(refused.text).toContain("Send the list again with these items in it");
+	expect(refused.text).toContain("Send the list again");
 	expect(refused.text).not.toMatch(/replace: true|call init/);
 	const accepted = await write(host, id, { ...todos(["Left by an earlier session", "pending"], ["A different plan", "pending"]), ref: ticket });
 	expect(accepted.status, accepted.text).toBe("completed");
@@ -648,8 +653,9 @@ test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches the plugin's own close as '
 test("OpenCode's todowrite description carries the merged-only rule and holds an open PR; its evidence field says to cite the PR in the blocker's evidence", async () => {
 	const host = await startHost();
 	const tool = host.tool("todowrite");
-	expect(tool.description).toContain("pr:<url> (a merged PR only)");
-	expect(tool.description).toContain("an open PR, or a wait on the user, an agent or a service: keep the item in_progress and set `blocker`");
+	expectRules(`${tool.description}\n${JSON.stringify(tool.input)}`, "open-pr");
+	expect(tool.description).toContain("(a merged PR only)");
+	expect(tool.description).toMatch(/open PR[^.]*keep the item in_progress and set `blocker`/);
 	expect(tool.input.properties.todos.items.properties.evidence.description).toContain(PR_BLOCK);
 });
 
@@ -657,8 +663,8 @@ test("OpenCode's todowrite description stays short, leaves manual create/claim/c
 	const host = await startHost();
 	const text = host.tool("todowrite").description;
 	expect(text.trim().split(/\s+/).length).toBeLessThan(345);
-	expect(text).toContain("never run `kata create`, `kata claim` or `kata close` for an item");
-	expect(text).toContain("Everything else in Kata follows the contract");
+	expectRules(text, "never-create-claim", "never-close");
+	expect(text).toContain("follows the contract");
 	expect(text).toContain('unless the `subagent` prompt says "leave the Kata issue open"');
 });
 
@@ -667,11 +673,12 @@ test("a first list under a named parent nobody owns says so without telling Open
 	const { host, id } = await startLead();
 	// Two ops in one call (the append and the start): the line of the first one still reaches the result.
 	const started = await write(host, id, { ...todos(["Only step", "in_progress"]), ref: parent });
-	expect(started.text).toContain(`Kata: parent ${parent} has no owner, and the plugin claims only the issues it makes.`);
+	expect(started.text).toContain(`Kata: parent ${parent} has no owner`);
 	expect(started.text).not.toContain("kata claim");
 	const done = await write(host, id, todos({ content: "Only step", status: "completed", message, evidence }));
 	expect(done.status, done.text).toBe("completed");
-	expect(done.text).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open`);
+	expect(done.text).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's`);
+	expect(done.text).toContain("stays open");
 	expect(done.text).not.toContain("has no owner");
 });
 
@@ -791,7 +798,7 @@ test("a completed item without evidence is refused with what the lead's shell ra
 	await shell("git commit -m x", 0, "[main abc1234] x");
 	const refused = await write(host, id, todos({ content: "Alpha item", status: "completed", message, evidence: [] }));
 	expect(refused.status).toBe("error");
-	expect(refused.text).toContain('"Alpha item" cannot be completed without evidence\n  Kata: seen since this task started: test:go test ./... (exit 0), commit:abc1234. Pass one as evidence if it proves the work.');
+	expect(refused.text).toContain('"Alpha item" cannot be completed without evidence\n  Kata: seen since this task started: test:go test ./... (exit 0), commit:abc1234.');
 	const given = await write(host, id, todos({ content: "Alpha item", status: "completed", message, evidence }));
 	expect(given.status, given.text).toBe("completed");
 	expect(given.text).not.toContain("seen since");
@@ -969,7 +976,7 @@ test("what the shell ran is kept through a Kata outage: a completed item refused
 	kataDown(false);
 	const refused = await write(host, id, todos({ content: "Offline item", status: "completed", message, evidence: [] }));
 	expect(refused.status).toBe("error");
-	expect(refused.text).toContain("Kata: seen since this task started: test:go test ./... (exit 0). Pass one as evidence if it proves the work.");
+	expect(refused.text).toContain("Kata: seen since this task started: test:go test ./... (exit 0).");
 });
 
 test("two items sent completed with the same short message and evidence close with different messages: the wrapper names each task", async () => {

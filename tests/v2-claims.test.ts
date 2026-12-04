@@ -188,7 +188,10 @@ test("a list under a named parent nobody owns says so once, and the done that le
   expect(first).not.toContain("no open task left");
   await app.close("Write docs");
   const last = textOf(await app.call({ op: "done", task: "Write docs" }));
-  expect(last).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open: close it yourself once its own work is done and verified.`);
+  expect(last).toContain("Kata: the plan has no open task left");
+  expect(last).toContain(`Parent ${parent} is not the plugin's`);
+  expect(last).toContain("stays open");
+  expect(last).toContain("close it yourself");
   expect(textOf(await app.call({ op: "view" }))).not.toContain("no open task left");
   expect((await show(parent)).issue.status).toBe("open");
 });

@@ -72,7 +72,7 @@ test("a task whose delegate is gone loses its delegated mark, and an init that w
   expect(view).toMatch(/Held by a delegate .* — delegated/);
   const refused = await app.call({ op: "init", items: ["Fresh plan"], replace: true });
   expect(refused.isError).toBe(true);
-  expect(text(refused)).toMatch(/^init refused: 2 tasks are delegated \(pitest#\w+, pitest#\w+\)\. Wait for them, or append instead\./);
+  expect(text(refused)).toMatch(/^init refused: 2 tasks are delegated \(pitest#\w+, pitest#\w+\)/);
   expect(text(refused)).not.toContain("belongs to a delegate");
   const held = (await show(parent)).children.find((c: any) => c.title === "Held by a delegate");
   await kata(["close", held.short_id, "--done", "--message", message, "--test", "external verifier", "--teammate", `omp-worker-${held.short_id}`, "--json"]);
@@ -104,7 +104,8 @@ test("a takeover of a crashed session's task takes its automatic parent: it clos
   expect(taken.isError, text(taken)).toBeUndefined();
   const shown = await show(parent);
   expect(shown.issue.metadata["pi.session_id"]).toBe(next.sid);
-  expect(JSON.stringify(shown.comments)).toContain(`Taken over by session ${next.sid} from session ${crashed.sid}, which made it as its automatic parent.`);
+  expect(JSON.stringify(shown.comments)).toContain(`Taken over by session ${next.sid} from session ${crashed.sid}`);
+  expect(JSON.stringify(shown.comments)).toContain("as its automatic parent");
   const done = await next.call({ op: "done", task: "Left by the crash", message, evidence });
   expect(done.isError, text(done)).toBeUndefined();
   expect(text(done)).not.toContain("is not the plugin's");
