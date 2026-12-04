@@ -76,12 +76,13 @@ async function promptContext(core: any, ctx: any): Promise<string> {
 }
 
 async function delegateStart(root: any, core: any, ctx: any, state: any) {
-  const id = agentId;
+  const id = agentId || (typeof event.thread_id === "string" ? event.thread_id : rootId);
   if (!id) return;
-  let call: CodexCall | undefined = selectDelegateCall(state.calls, id);
+  let call: CodexCall | undefined = selectDelegateCall(state.calls, agentId, undefined, id);
   const taskName = eventAgent(event.task_name);
   if (!call && taskName) call = selectDelegateCall(state.calls, undefined, taskName);
   if (!call && !taskName) return;
+  if (call?.started) return;
   const text = call?.text || textFrom(inputOf);
   await root.delegates.start({
     id,
@@ -122,15 +123,21 @@ async function run() {
     await withCore(event, async (_core, ctx, state, save, root) => {
       const id = agentFromOutput;
       const outputTask = eventAgent(outputOf.task_name) || eventAgent(outputOf.taskName) || eventAgent(outputOf.nickname);
+      const outputChild = eventAgent(outputOf.thread_id) || eventAgent(outputOf.threadId) || eventAgent(outputOf.conversation_id) || eventAgent(outputOf.conversationId);
       const fallback = id ? state.calls.find((item: CodexCall) => !item.agentId && (!outputTask || item.taskName === outputTask)) : undefined;
       const call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.id === callId) || fallback;
       if (call && outputTask) call.taskName = outputTask;
+      if (call && outputChild) call.childId = outputChild;
       if (id && call) {
         call.agentId = id;
         await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: call.text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
         call.started = true;
       }
-      if (!id) {
+      if (!id && outputChild && call) {
+        await root.delegates.start({ id: outputChild, sessionId: outputChild, leadSessionId: rootId, text: call.text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
+        call.started = true;
+      }
+      if (!id && !outputChild) {
         root.delegates.release(callId);
         state.calls = state.calls.filter((item: CodexCall) => item.id !== callId);
       }

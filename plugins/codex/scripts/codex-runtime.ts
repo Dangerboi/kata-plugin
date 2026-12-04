@@ -9,12 +9,12 @@ import { NO_JOB } from "../core/kata-cli";
 import { NATIVE_WORDING } from "../core/wording";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
-export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; agentId?: string; started?: boolean };
+export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; agentId?: string; childId?: string; started?: boolean };
 export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_output?: any };
 
-export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string, taskName?: string): CodexCall | undefined {
-  if (agentId) return calls.find(call => call.agentId === agentId);
+export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string, taskName?: string, childId?: string): CodexCall | undefined {
+  if (agentId || childId) return calls.find(call => (agentId && call.agentId === agentId) || (childId && call.childId === childId));
   if (taskName) return calls.find(call => !call.started && call.taskName === taskName);
   return undefined;
 }
