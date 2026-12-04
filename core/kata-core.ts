@@ -989,8 +989,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			await ensureParent(job, { list: phases }, ctx);
 			if (state.plan.local) { restartPlan(withNamed(local), true); return; }
 			const cwd = state.plan.workspace;
-			// The plan went local before any parent was read: read its title for the replayed child bodies.
-			if (!loadedParent || !namesPlanParent(state.plan.parent, state.aliases, loadedParent.ref)) loadedParent = { ref: state.plan.parent!, title: (await showParent(job, state.plan.parent!, cwd)).issue.title };
+			// The plan went local before any parent was read: read its title for the replayed child bodies. A failed read only
+			// leaves the title out of their bodies; it never stops the replay.
+			if (!loadedParent || !namesPlanParent(state.plan.parent, state.aliases, loadedParent.ref)) {
+				const parent = state.plan.parent!;
+				loadedParent = await showParent(job, parent, cwd).then(shown => ({ ref: parent, title: shown.issue.title }), error => { debug(error); return undefined; });
+			}
 			// Only what the local plan holds blocks: a task completed or dropped while Kata was down is no open blocker.
 			const pool: Task[] = [];
 			for (const t of local) await create(job, t.phase, t.content, cwd, pool, t.status);
