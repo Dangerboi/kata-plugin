@@ -1,6 +1,6 @@
 ---
 type: Reference
-title: Glossary
+title: kata-plugin glossary
 description: The terms kata-plugin uses for sessions and delegates, plans, closing, repository content and the inbox, each with the words to avoid.
 generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
 ---

@@ -1,6 +1,6 @@
 ---
 type: Reference
-title: Claude Code reference
+title: Claude Code plugin reference (kata-cc)
 description: Reference for the kata-cc Claude Code mod, covering settings, the todo tool, delegates, shell handling, Kata refs in repository content, session settling, display, the live inbox and AgentsView labels.
 generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
 ---

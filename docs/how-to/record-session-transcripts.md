@@ -1,6 +1,6 @@
 ---
 type: Guide
-title: Record agent sessions on closes
+title: Record the agent session on each Kata close
 description: How to have Kata record which agent session closed an issue and link it in AgentsView, including per-host overrides, session_id_env and how to check it.
 generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
 ---
