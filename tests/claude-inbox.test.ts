@@ -115,6 +115,19 @@ test("the per-prompt section says the same on the row of a refute", async () => 
 	await clear(verifier, address);
 });
 
+test("with the contract option off and the live inbox off, the plugin still puts a request in the next prompt's inbox", async () => {
+	const address = addressOf("no-contract");
+	const h = live(address, {}, { contract: false, liveInbox: false });
+	await h.start();
+	const ref = await newIssue();
+	await notify(ref, address, "no-contract-note-6642");
+	const context = ((await h.prompt("go")).context ?? []).join("\n");
+	expect(context).toContain("<kata_inbox>");
+	expect(context).toContain("no-contract-note-6642");
+	expect(context).not.toContain("<kata_contract>");
+	await clear(ref, address);
+});
+
 test("a subagent's turn does not make the lead busy", async () => {
 	const address = addressOf("sub");
 	const h = live(address);

@@ -121,7 +121,7 @@ export function install(seam: Seam): void {
 		if (!role.record && !begins) return;
 		// A later prompt retries an assignment that failed; the first one already waited for the binding.
 		const after = call ? undefined : delegateEvent(lead, { type: "nextUse", id: event.sessionID });
-		const { sections } = await lead.core.delegate(event.sessionID).session.beforePrompt(lead.contextOf(event.sessionID), { context: false, after });
+		const { sections } = await lead.core.delegate(event.sessionID).session.beforePrompt(lead.contextOf(event.sessionID), { contract: false, inbox: false, after });
 		if (sections.assignment) event.system.push({ type: "text", text: sections.assignment });
 	});
 

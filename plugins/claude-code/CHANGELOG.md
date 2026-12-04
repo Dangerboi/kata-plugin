@@ -4,6 +4,24 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Added
+
+#### Inbox and attention
+
+- A subagent reads its own inbox, `<actor>/<its teammate>`, when the lead runs with `KATA_INBOX_USER=<actor>/<name>`. Its prompt names the address and carries the requests waiting at spawn, and a later tool result (not `todo`) carries what changed since it last saw them. Thanks to @salmonumbrella ([#265](https://github.com/Dangerboi/kata-plugin/issues/265)).
+  - While the lead's live inbox runs, the lead's event stream tells the subagent when to read, and a read otherwise runs every 2 minutes; without the live inbox it runs every `KATA_INBOX_POLL_SECONDS` (15 seconds by default).
+  - A lead with no session address gives its subagents no inbox.
+
+### Changed
+
+#### Inbox and attention
+
+- The inbox section is always the plugin's: with the `contract` option off, each prompt still carries the session's inbox and the live inbox still delivers requests, and Kata's agent hook is no longer relied on for the inbox. Thanks to @salmonumbrella ([#258](https://github.com/Dangerboi/kata-plugin/issues/258)).
+
+#### Status
+
+- `/kata inbox` and the inbox row of `/kata status` name the plugin's delivery, `per prompt` or `live`, with the `contract` option on or off; they no longer say Kata's hook supplies the inbox. Thanks to @salmonumbrella ([#258](https://github.com/Dangerboi/kata-plugin/issues/258)).
+
 ### Fixed
 
 #### Plans

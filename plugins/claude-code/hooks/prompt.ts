@@ -19,7 +19,7 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 	try {
 		const { rt, ctx } = await enter($);
 		if (e.origin.kind === "composer" && !e.isMeta) rt.core.session.input();
-		const { sections } = await rt.core.session.beforePrompt(ctx, { context: rt.settings.context });
+		const { sections } = await rt.core.session.beforePrompt(ctx, { contract: rt.settings.context });
 		held = await sentOf($);
 		carried = unsent(held.value, sections);
 	} catch (error) {

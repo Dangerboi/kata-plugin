@@ -1,0 +1,41 @@
+---
+type: Guide
+title: Give delegates an inbox
+description: How to run the lead with a session inbox address so each delegate reads its own Kata inbox, and what the lead and each kind of delegate receives on oh-my-pi, pi, Claude Code and OpenCode.
+generated: { by: claude-code/claude-sonnet-5-5, at: "2026-12-04T12:00:00Z" }
+---
+
+# Give delegates an inbox
+
+A delegate has an inbox of its own, `<actor>/<its teammate>`, so a request written for it reaches it while it works. Delegates read an inbox only when the lead has one. A lead with no inbox, or with a bare `<actor>` (a personal inbox), leaves a fleet with no delegate inbox. Versions: see [compatibility](install.md#compatibility).
+
+## Set it up
+
+Export these where the lead runs:
+
+```sh
+export KATA_INBOX_USER=<actor>/<name>
+export KATA_TEAMMATE=<name>   # optional; replies to the lead's comments go to <actor>/<teammate>
+```
+
+`<actor>` is the lead's Kata actor (`kata whoami`). Without `KATA_TEAMMATE`, replies to the lead's comments never reach the lead's inbox. Send a delegate a request with `kata notify <issue> --to <actor>/<teammate> --message …`; the delegate's prompt names its own address and the command that clears a request.
+
+## What each host does
+
+| Host | The lead | A delegate |
+| --- | --- | --- |
+| oh-my-pi | Follows the stream live; its prompt carries the inbox | Reads at its prompt and on its tool results ([oh-my-pi](../reference/oh-my-pi.md#inbox-on-tool-results)) |
+| pi | Follows the stream live in an interactive session | A child pi process reads at its prompt and on its tool results every `KATA_INBOX_POLL_SECONDS` ([pi](../reference/pi.md)) |
+| Claude Code | Follows the stream live and carries the inbox in each prompt, whatever the `contract` option says | Reads at spawn, then on its tool results (not `todo`) ([Claude Code](../reference/claude-code.md#live-inbox)) |
+| OpenCode | Kata's hook supplies the lead's inbox | None: the plugin gives a delegate no inbox |
+
+## When a delegate reads
+
+- At its first prompt, or at spawn on Claude Code.
+- On a tool result, when the lead's live stream names the delegate's address.
+- Otherwise every 2 minutes while the lead's stream runs: it covers requests on issues outside the stream's project.
+- Without a live stream, every `KATA_INBOX_POLL_SECONDS` (15 seconds by default, `0` for every result).
+
+Only a change since the delegate last saw its inbox is sent, as a `<kata_inbox>` block, and only requests from the lead's own actor are shown.
+
+See also: [Use with Kata agent hooks](use-with-kata-agent-hooks.md#inbox-rules).

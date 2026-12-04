@@ -85,7 +85,6 @@ async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Prom
 	if (!settings.contractOption) return {};
 	const read = await waitFor($, rt, rt.core.session.agentHooks(ctx, NAMESPACE), LIMITS.agentHookMs);
 	settings.context = read?.contract.kind !== "hook";
-	settings.nativeInbox = !settings.context && !settings.liveInbox;
 	const attention = read?.attention ?? { kind: "unknown" as const, reason: "kata agent-hook status did not answer in time" };
 	return { harness: attention.kind === "none" ? NAMESPACE : undefined, read: attention };
 }

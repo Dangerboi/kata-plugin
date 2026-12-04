@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+#### Inbox and attention
+
+- While the live inbox runs, a delegate reads its inbox on tool results when the lead's event stream names its address, and otherwise every 2 minutes instead of every `KATA_INBOX_POLL_SECONDS`; without the live inbox the interval is unchanged. Thanks to @salmonumbrella ([#265](https://github.com/Dangerboi/kata-plugin/issues/265)).
+
 ### Fixed
 
 #### Plans

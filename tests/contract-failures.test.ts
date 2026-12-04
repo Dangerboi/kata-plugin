@@ -184,7 +184,7 @@ test("an unreachable Kata stays quiet: no stub and no warning, and the contract 
 
 test("disabled context fetches nothing", async () => {
   const a = fixture(() => fail()), ctx = a.context();
-  expect((await a.core.session.beforePrompt(ctx, { context: false })).sections.contract).toBeUndefined();
+  expect((await a.core.session.beforePrompt(ctx, { contract: false, inbox: false })).sections.contract).toBeUndefined();
   expect(a.attempts()).toBe(0);
   expect(a.warnings).toEqual([]);
 });

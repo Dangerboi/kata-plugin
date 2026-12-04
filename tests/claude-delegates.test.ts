@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, pausedClock, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE } from "./kata-fixture";
@@ -827,12 +827,73 @@ test("a delegate's spawn prompt carries its binding and no contract, even with t
 	expect(spawned.prompt).not.toContain("<kata_contract>");
 });
 
-test("a delegate's note names no inbox: the Claude path shows a delegate none", async () => {
-	const h = await started({ env: { KATA_INBOX_USER: "claude-builder/lead" }, options: { kataExecutable: binary, contract: true } });
+test("a delegate's note names its own inbox under the lead's session inbox", async () => {
+	const h = await started({ env: { KATA_INBOX_USER: `${fixture.author}/lead` }, options: { kataExecutable: binary, contract: true } });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-noter");
+	const { teammate } = assignmentOf(tagged(spawned.prompt));
+	expect(spawned.prompt).toContain("Your Kata issue is");
+	expect(spawned.prompt).toContain(`Your Kata inbox is ${fixture.author}/${teammate};`);
+});
+
+test("a delegate's note names no inbox when the lead has none", async () => {
+	const h = await started({ options: { kataExecutable: binary, contract: true } });
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-noter");
 	expect(spawned.prompt).toContain("Your Kata issue is");
 	expect(spawned.prompt).not.toContain("Your Kata inbox");
 });
+
+test("a delegate's tool results carry what was sent to its own address, never the lead's", async () => {
+	const lead = `${fixture.author}/lead`;
+	const h = await started({ env: { KATA_INBOX_USER: lead, KATA_INBOX_POLL_SECONDS: "0" }, options: { kataExecutable: binary, liveInbox: false } });
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-inbox");
+	const own = `${fixture.author}/${assignmentOf(tagged(spawned.prompt)).teammate}`;
+	const ref = await fixture.issue("Inbox target");
+	const send = (to: string, message: string) => kata(["notify", ref, "--to", to, "--message", message, "--json"]);
+	await send(own, "for-the-delegate-5521");
+	await send(lead, "for-the-lead-5522");
+	let seen = "";
+	await eventually(async () => { seen += JSON.stringify(((await h.agentCall("agent-inbox", "Read", { file_path: "src/parser.ts" })) as any).context ?? []); return seen.includes("for-the-delegate-5521"); }, true);
+	expect(seen).toContain("<kata_inbox>");
+	expect(seen).not.toContain("for-the-lead-5522");
+	await kata(["notify", ref, "--to", own, "--clear", "--json"]);
+	await kata(["notify", ref, "--to", lead, "--clear", "--json"]);
+}, 30_000);
+
+test("with the lead's live inbox running, a delegate reads its inbox when the stream names its address, and otherwise every two minutes", async () => {
+	let clock = 1000;
+	const clockSpy = spyOn(performance, "now").mockImplementation(() => clock);
+	try {
+		const lead = `${fixture.author}/lead`;
+		const h = await started({ env: { KATA_INBOX_USER: lead }, options: { kataExecutable: binary } });
+		const wall = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+		// `until` and `eventually` time out on performance.now, which this test pins.
+		for (const end = Date.now() + 5000; h.spawned.length === 0 && Date.now() < end;) await wall(10);
+		expect(h.spawned.length).toBe(1);
+		const spawned = await h.spawn({ prompt: "Implement parser module", description: "Noter" }, "agent-followed");
+		const own = `${fixture.author}/${assignmentOf(tagged(spawned.prompt)).teammate}`;
+		const reads = () => h.calls.filter(c => c.argv[1] === "inbox" && c.argv.includes(own)).length;
+		const result = async () => JSON.stringify(((await h.agentCall("agent-followed", "Read", { file_path: "src/parser.ts" })) as any).context ?? []);
+		await result();
+		await wall(300);
+		const first = reads();
+		expect(first).toBeGreaterThan(0);
+		await result();
+		await wall(300);
+		expect(reads()).toBe(first);
+		const ref = await fixture.issue("Followed target");
+		await kata(["notify", ref, "--to", own, "--message", "followed-note-7731", "--json"]);
+		let seen = "";
+		for (const end = Date.now() + 5000; !seen.includes("followed-note-7731") && Date.now() < end;) { seen += await result(); await wall(50); }
+		expect(seen).toContain("followed-note-7731");
+		const named = reads();
+		expect(named).toBeGreaterThan(first);
+		clock += 120_000;
+		await result();
+		await wall(300);
+		expect(reads()).toBeGreaterThan(named);
+		await kata(["notify", ref, "--to", own, "--clear", "--json"]);
+	} finally { clockSpy.mockRestore(); }
+}, 30_000);
 
 test("the plan marks a delegated task, and the stop reminder lists only the tasks the lead can act on", async () => {
 	const h = await started();

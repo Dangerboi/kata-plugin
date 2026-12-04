@@ -1,6 +1,6 @@
 import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent, type ParentSources, type SavedParent } from "./plan-parent";
 import { createVerdicts } from "./verdicts";
-import { countInbox, createInboxFollower, createReplyStore, escapeMarkup, inboxRequests, knownProjectHead, projectHead, replyLookups, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
+import { countInbox, createInboxFollower, createInboxSignals, createReplyStore, escapeMarkup, inboxRequests, knownProjectHead, projectHead, replyLookups, slotKey, trustedInbox, type InboxFollower, type InboxSignals, type LiveInbox } from "./inbox";
 import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, resemblanceOpen, type DelegateAssignment, type DelegateEvent, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
 import { createLeadNotices, type LeadNotices, type SavedLeadNotices } from "./lead-notices";
 import { createSeen, passingRuns, type Seen } from "./seen";
@@ -361,13 +361,13 @@ export type KataCore = ReturnType<typeof buildCore> & {
 	delegate(id: string): KataCore;
 };
 
-export function createKataCore(host: CoreHost, options: CoreOptions): KataCore {
+export function createKataCore(host: CoreHost, options: CoreOptions, signals: InboxSignals = createInboxSignals()): KataCore {
 	const delegateCores = new Map<string, KataCore>();
 	return {
-		...buildCore(host, options, () => delegateCores.clear()),
+		...buildCore(host, options, () => delegateCores.clear(), signals),
 		delegate(id) {
 			let known = delegateCores.get(id);
-			if (!known) delegateCores.set(id, known = createKataCore(delegateHost(host, id), options));
+			if (!known) delegateCores.set(id, known = createKataCore(delegateHost(host, id), options, signals));
 			return known;
 		},
 	};
@@ -502,7 +502,7 @@ const newSessionState = (workspace: string): SessionState => ({
 });
 
 // `newSession` runs after the host's `switched`, when a bind makes a different session the core's.
-function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void) {
+function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void, signals: InboxSignals) {
 	const namespace = options.namespace;
 	const wording = options.wording ?? (options.native ? NATIVE_WORDING : TODO_WORDING);
 	const listName = wording.list ?? "the todo list";
@@ -3772,7 +3772,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// it reads none, and never the lead's. A pi child's own process already holds its address in KATA_INBOX_USER.
 			if (record && inbox && mode.kind === "session") {
 				const user = mode.user, own = user.endsWith(`/${record.teammate}`);
-				inboxRead = readInbox(entry, job, cwd, delegates.assignment(ctx)?.ref, mine => own ? user : `${mine}/${record.teammate}`);
+				inboxRead = readInbox(entry, job, cwd, delegates.assignment(ctx)?.ref, mine => { const at = own ? user : `${mine}/${record.teammate}`; signals.keys.set(record.id, slotKey(at)); return at; });
 			}
 		} else if (mode.kind === "personal") {
 			// A bare actor is a person's own inbox (requests written for them, read by kata inbox and tern-kata's
@@ -3906,6 +3906,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// `liveRequests`: every request the follower holds, so `/kata inbox` lists those the model was told by a notice as well as the ones `liveInbox` (the section) still carries.
 	let liveInbox: string | undefined, liveRequests: { requests: unknown[]; mine: string; told: number } | undefined, follower: InboxFollower | undefined;
 	function stopFollower() {
+		if (follower) signals.following = false;
 		follower?.stop();
 		follower = undefined;
 		followed = undefined;
@@ -3948,6 +3949,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				return live.spawn([options.executable, "events", "--tail", "--json", ...workspace ? ["--workspace", cwd] : [], ...args, ...(cursor ? ["--last-event-id", String(cursor)] : [])], cwd);
 			},
 			deliver: (text, done) => deliverLive(live, text, done),
+			line: text => {
+				const all = text.includes('"reset_required"') || text.includes('"type":"issue.soft_deleted"') || text.includes('"type":"issue.restored"');
+				for (const [id, key] of signals.keys) if (all || text.includes(key)) signals.due.add(id);
+			},
 			publish: (text, snapshot) => { liveInbox = text; liveRequests = snapshot; },
 			head: async () => {
 				const { args: scope, workspace } = await inboxScope(job, cwd);
@@ -3963,6 +3968,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			replied: () => void verdicts.poll({ live: true, force: true }),
 			replies: { get: replyStore.get, load: (ref, re) => replyStore.load(ref, re, showFor(job, cwd)) },
 		});
+		signals.following = true;
 		follower.start();
 	}
 
@@ -3999,8 +4005,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return lead();
 	};
 	// Kata's own hook gives a subagent no contract, and a delegate's assignment already says what to comment and close, so only the main session reads one.
-	const warmFor = (ctx: HostContext, inbox = true) => { kickVerdicts(ctx); return warmRead(ctx, inbox); };
-	const warmRead = (ctx: HostContext, inbox: boolean) => warm(ctx, readsOf(ctx), { inbox: inbox && !(main(ctx) && !!follower), contract: main(ctx) });
+	const warmFor = (ctx: HostContext, inbox = true, contract = true) => { kickVerdicts(ctx); return warmRead(ctx, inbox, contract); };
+	const warmRead = (ctx: HostContext, inbox: boolean, contract: boolean) => warm(ctx, readsOf(ctx), { inbox: inbox && !(main(ctx) && !!follower), contract: contract && main(ctx) });
 	const prefetch = (ctx: HostContext) => { if (options.prefetch) void warmFor(ctx); };
 
 	const piChild = createPiChild({ namespace, platform, delegateStore: host.delegateStore, delegates, kata, setting, sessionName: () => host.getSessionName?.(), sid, currentId: () => currentId,
@@ -4011,7 +4017,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	async function shutdown(ctx: HostContext, reason: ShutdownReason = { kind: "end" }): Promise<void> {
 		see(ctx);
 		// A delegate's reads live in its own core (the lead's core never holds them) and go when its own session ends.
-		if (!main(ctx)) { const own = host.delegateStore.of(ctx); if (own) delegateReads.delete(own.id); }
+		if (!main(ctx)) { const own = host.delegateStore.of(ctx); if (own) { delegateReads.delete(own.id); signals.keys.delete(own.id); signals.due.delete(own.id); } }
 		if (!main(ctx) && reason.kind !== "delegate") return;
 		stopFollower();
 		verdicts.stop();
@@ -4187,14 +4193,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				return resumable ? holdsWork(snapshotNow(), owing()) : owing();
 			},
 			shutdown,
-			// What the next prompt carries. `context: false` leaves the contract and inbox to another extension; `inbox: false` says the host shows a delegate no inbox section, so none is read nor named; `plan: false` says the host will not send the plan section, so Kata is not read for it.
-			async beforePrompt(ctx: HostContext, prompt: { after?: Promise<unknown>; context?: boolean; inbox?: boolean; plan?: boolean } = {}): Promise<{ sections: PromptSections; lead: Lead }> {
+			// What the next prompt carries. `contract: false` leaves the contract to another extension; `inbox: false` says the host shows no inbox section, so none is read nor named; `plan: false` says the host will not send the plan section, so Kata is not read for it.
+			async beforePrompt(ctx: HostContext, prompt: { after?: Promise<unknown>; contract?: boolean; inbox?: boolean; plan?: boolean } = {}): Promise<{ sections: PromptSections; lead: Lead }> {
 				see(ctx);
-				const context = prompt.context !== false;
+				const contract = prompt.contract !== false, wantsInbox = prompt.inbox !== false;
 				// A delegate cannot learn its assignment later, so its prompt waits for it (`after`) up to `LIMITS.delegateBindMs`. The
 				// contract and inbox reads keep their usual budget; a slower read lands in the cache for the next turn.
 				if (!main(ctx)) await bounded(Promise.resolve(prompt.after), LIMITS.delegateBindMs);
-				const turnReads = context ? warmFor(ctx, prompt.inbox !== false) : undefined;
+				const turnReads = contract || wantsInbox ? warmFor(ctx, wantsInbox, contract) : undefined;
 				let fresh: boolean | undefined;
 				const read = prompt.plan !== false && !options.native ? reloadPlan(ctx, "delegated")?.then(ok => { fresh = ok; }) : undefined;
 				await bounded(Promise.all([
@@ -4206,7 +4212,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (turnReads) {
 					const { entry } = turnReads;
 					// Only the main session is given the contract; a non-main entry may be the lead's.
-					if (main(ctx)) {
+					if (contract && main(ctx)) {
 						if (entry.contract) sections.contract = entry.contract;
 						else if (entry.contractError) {
 							const how = entry.contractSource
@@ -4216,13 +4222,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 							sections.contractStub = true;
 						}
 					}
-					warnContract(ctx, entry);
+					if (contract) warnContract(ctx, entry);
 					const inbox = main(ctx) && liveInbox !== undefined ? liveInbox : entry.inbox;
-					if (turnReads.showsInbox && prompt.inbox !== false) sections.inbox = turnReads.inboxEligible ? inbox : "";
+					if (turnReads.showsInbox && wantsInbox) sections.inbox = turnReads.inboxEligible ? inbox : "";
 					if (main(ctx) && follower && liveRequests && liveRequests.told > 0) sections.inboxTold = true;
 					if (sections.inbox) entry.delivered = sections.inbox;
 				}
-				const record = turnReads?.record ?? (!main(ctx) && !context ? host.delegateStore.of(ctx) : undefined);
+				const record = turnReads?.record ?? (!main(ctx) && !turnReads ? host.delegateStore.of(ctx) : undefined);
 				const assigned = record ? delegates.assignment(ctx) : undefined;
 				// Known once the inbox read resolved it; a read still running leaves the line out.
 				const inboxAddress = record ? turnReads?.entry.address : undefined;
@@ -4250,15 +4256,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				kickVerdicts(ctx);
 				if (main(ctx) && follower) return undefined;
 				if (!main(ctx) && !host.delegateStore.of(ctx)) return undefined;
-				const reads = readsOf(ctx), { entry } = reads;
+				const reads = readsOf(ctx), { entry, record } = reads;
 				const inbox = entry.inbox ?? "";
 				let notice: string | undefined;
 				if (inbox !== (entry.delivered ?? "")) {
 					entry.delivered = inbox;
 					notice = tagged("inbox", inbox || "Kata inbox: empty now; the earlier requests need no action.");
 				}
-				const interval = inboxIntervalMs();
-				if (!entry.inboxPending && (entry.polledAt === undefined || performance.now() - entry.polledAt >= interval)) void warm(ctx, reads, { contract: false });
+				const now = performance.now(), polled = entry.polledAt;
+				const due = polled === undefined || (record && signals.following ? signals.due.has(record.id) || now - polled >= LIMITS.followedInboxPollMs : now - polled >= inboxIntervalMs());
+				if (!entry.inboxPending && due) { if (record) signals.due.delete(record.id); void warm(ctx, reads, { contract: false }); }
 				return notice;
 			},
 			// A tool is about to run. `startsChild`: it may start an agent that inherits this session's plan parent, so the parent is established first.
