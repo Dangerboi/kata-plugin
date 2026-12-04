@@ -81,7 +81,11 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   const taskName = eventAgent(event.task_name);
   if (!call && taskName) call = selectDelegateCall(state.calls, undefined, taskName);
   if (!call && !taskName) return;
-  if (call?.started) return;
+  if (call?.started) {
+    const prompt = await promptContext(core, ctx);
+    context("SubagentStart", prompt || assignmentText(root.delegates.assignment(ctx)));
+    return;
+  }
   const text = call?.text || textFrom(inputOf);
   await root.delegates.start({
     id,
@@ -216,7 +220,10 @@ async function run() {
   }
 
   if (name === "UserPromptSubmit" || name === "SessionStart") {
-    await withCore(event, async (core, ctx) => { context(name, await promptContext(core, ctx)); });
+    await withCore(event, async (core, ctx, state) => {
+      if (!agentId) { state.stopAttempts = 0; state.stopProgressed = true; }
+      context(name, await promptContext(core, ctx));
+    });
     return;
   }
 
