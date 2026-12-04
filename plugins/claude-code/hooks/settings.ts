@@ -5,7 +5,7 @@ import { coreSetting, CORE_ENV, optionSetting, switchValue, trimmed, type CoreEn
 export const NAMESPACE = "claude";
 
 // The version `/kata status` reports; the plugin manifest's, which tests/packaging.test.ts keeps equal.
-export const PLUGIN_VERSION = "3.0.0";
+export const PLUGIN_VERSION = "3.1.0";
 
 // What the adapter reads from the host: plugin options first (plugin.json userConfig), then the environment.
 // `$.env.get` takes literal names only, so every variable the core or the adapter reads is spelled out here once; the
