@@ -110,10 +110,7 @@ export const onAgentCall: Hook<"tool.call"> = async ($, e, next) => {
 		const told = untrackedLines.get(e.tool_use_id);
 		if (!told || !done || done.deny !== undefined || done.isError) return done;
 		const rt = runtime();
-		let out: typeof done;
-		if (typeof done.text === "string") out = { ...done, text: `${done.text}\n${told.line}` };
-		else if (typeof done.result === "string") out = { ...done, result: `${done.result}\n${told.line}` };
-		else out = { ...done, text: told.line };
+		const out = { ...done, context: [...(done.context ?? []), told.line] };
 		if (rt) await waitFor($, rt, rt.core.delegates.toldAtSpawn(told.id, NO_JOB), ENGINE_MS);
 		return out;
 	} finally {

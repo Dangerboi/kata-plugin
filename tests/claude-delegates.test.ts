@@ -182,9 +182,9 @@ const agentCall = (h: ClaudeHost, input: Record<string, unknown>, agentId: strin
 test("an Agent call whose prompt names nothing says so in its own result, naming the item it resembles, and the exit does not say it again", async () => {
 	const h = await started();
 	const launched = await agentCall(h, { prompt: "Please implement the parsing module carefully.", description: "Parser scan" }, "agent-spawn-told");
-	const told = launched.text.split("\n").filter((line: string) => line.includes("untracked"));
+	const told = (launched.context as string[]).filter((line: string) => line.includes("untracked"));
 	expect(told).toEqual([expect.stringMatching(/^Kata: subagent Parser scan runs untracked: its task text named no plan item or ticket\. It looks like "Implement parser module" \(\S+#\w+\); name a plan item by its exact title or ref to track it/)]);
-	expect(launched.text.startsWith("Async agent launched successfully.")).toBe(true);
+	expect(launched.text).toBe("Async agent launched successfully.");
 	await h.agentCall("agent-spawn-told", "Read", { file_path: "src/parser.ts" });
 	await h.agentTurn("agent-spawn-told", "The parsing module reads fine.");
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("untracked");
@@ -194,9 +194,9 @@ test("an Agent call that names a plan item, or the plan parent, carries no untra
 	const h = await started();
 	const [parent] = await sessionParents("claude", h.state.session, true);
 	const named = await agentCall(h, { prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-spawn-named");
-	expect(named.text).toBe("Async agent launched successfully.");
+	expect(named.context).toBeUndefined();
 	const onParent = await agentCall(h, { prompt: `Research the build system for ${parent.qualified_id} and report back.`, description: "Build survey" }, "agent-spawn-parent");
-	expect(onParent.text).toBe("Async agent launched successfully.");
+	expect(onParent.context).toBeUndefined();
 	await h.agentCall("agent-spawn-parent", "Read", { file_path: "Makefile" });
 	await h.agentTurn("agent-spawn-parent", "The build is plain make.");
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("untracked");
