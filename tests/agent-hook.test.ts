@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { readAgentHook } from "../core/agent-hook";
+import { readAgentHook, readAgentHooks } from "../core/agent-hook";
 import { realKata } from "./kata-fixture";
 
 // Kata's `agent-hook status <harness> --json`, read against a real Kata in a throwaway HOME: user scope from
@@ -64,4 +64,23 @@ test("a failed read or an output that does not name the harness is unknown, neve
 	expect(await readAgentHook(async () => { throw new Error("kata agent-hook status failed: boom\nmore"); }, "claude")).toEqual({ kind: "unknown", reason: "kata agent-hook status failed: boom more" });
 	expect(await readAgentHook(async () => "not json", "claude")).toMatchObject({ kind: "unknown" });
 	expect(await readAgentHook(async () => JSON.stringify({ harnesses: [] }), "claude")).toMatchObject({ kind: "unknown" });
+});
+
+test("Claude's attention reads from the same status as the contract: either direction at user scope, or a project attention entry", async () => {
+	const { kata, read } = area();
+	const attention = async () => (await readAgentHooks(kata, "claude")).attention;
+	expect(await attention()).toEqual({ kind: "none" });
+	await kata(["agent-hook", "install", "claude", "--scope", "project", "--contract-only"]);
+	expect(await attention()).toEqual({ kind: "none" });
+	await kata(["agent-hook", "install", "claude", "--scope", "project"]);
+	expect(await attention()).toEqual({ kind: "hook", scope: "project" });
+	const user = area();
+	await user.kata(["agent-hook", "install", "claude"]);
+	expect((await readAgentHooks(user.kata, "claude")).attention).toEqual({ kind: "hook", scope: "user" });
+	expect(await read("claude")).toEqual({ kind: "hook", scope: "project" });
+});
+
+test("a failed status read leaves Claude's attention unknown, and other harnesses have none to read", async () => {
+	expect((await readAgentHooks(async () => "not json", "claude")).attention).toMatchObject({ kind: "unknown" });
+	expect((await readAgentHooks(async () => JSON.stringify({ harnesses: [{ harness: "pi", configured: { contract: true } }] }), "pi")).attention).toBeUndefined();
 });

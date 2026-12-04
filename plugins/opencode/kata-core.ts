@@ -17,7 +17,7 @@ import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
 import { attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, itemTicket, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, NAMELESS_PLAN_TITLE, delegateEntry, delegateLabel, delegatesTitle, ownWriteLanded, isRecord, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
-import { createAttention, type ParentStart } from "./attention";
+import { createAttention, type AttentionDecision, type ParentStart } from "./attention";
 import { createAppliedLists, listDigest } from "./applied-lists";
 import { createPiChild } from "./pi-child";
 import { createLabels } from "./agentsview";
@@ -25,7 +25,7 @@ import { LIMITS } from "./limits";
 import { expandHome, projectOfToml, readKataToml } from "./kata-toml";
 import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { forkSourceOf, sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
-import { hookText, readAgentHook, type AgentHook } from "./agent-hook";
+import { hookText, readAgentHooks, type AgentHook, type AgentHooks } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
 
 // Canonical shared source. scripts/vendor-core.ts copies it, and the core modules it imports, into each self-contained
@@ -2100,7 +2100,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// A main session starts: the session it replaces ends (its attention, its tasks) or hands its tasks to this fork, then this one binds and its attention
 	// starts. `session.start` runs it, and so does every other entry of a native host that finds a new main session first (a mirrored list, a guarded call,
 	// `/todo ref`, a prompt: omp may deliver any of them before `session_start`), so the switch is handled once, whichever comes first.
-	async function enterSession(job: Job, ctx: HostContext, begin: { forked?: boolean } = {}, opts: BindOptions = {}): Promise<void> {
+	async function enterSession(job: Job, ctx: HostContext, begin: { forked?: boolean; attention?: Promise<AttentionDecision> } = {}, opts: BindOptions = {}): Promise<void> {
 		const id = sid(ctx), explicit = configuredRef();
 		// A switch away from a bound lead ends it; a switch to its own fork hands its tasks on (settleFork).
 		const forkOf = forkSource(ctx);
@@ -2113,6 +2113,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		// The previous session ended whether or not this one binds: its attention, its tasks and its fork's share go either way.
 		const unbound = await bind(job, ctx, opts).then(() => undefined, (error: unknown) => ({ error }));
 		reminders = 0;
+		// A host that learns its attention harness from Kata's status decides before any attention starts.
+		if (begin.attention) {
+			const decided = await begin.attention;
+			attention.use(decided.harness);
+			attentionRead = decided.read;
+		}
 		if (id) await attention.enter(job, { id, cwd: state.plan.workspace, ref: explicit && state.plan.parent, hostCwd: path.resolve(ctx.cwd), hostRef: explicit, parent: state.plan.parent }, () => startParentAttention(job));
 		await moveMarks(job, ending, undefined);
 		// No tasks left by a pi source: the fork's own view of the tasks the source holds in the plan it bound.
@@ -3945,6 +3951,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// --------------------------------------------------------------- attention
 
+	// What the latest session start decided about attention, for /kata status.
+	let attentionRead: AgentHook | undefined;
 	const attention = createAttention({ harness: options.attentionHarness, namespace, executable: options.executable, platform, kata, detached: host.detached, owned,
 		delegateTeammates: id => delegateTeammates(host.delegateStore, id), log: logFailure("Kata attention skipped") });
 	const startParentAttention = async (job: Job): Promise<ParentStart> => configuredRef() || !state.plan.parent || state.plan.auto ? "skipped" : attention.startParent(job, state.plan.parent, state.plan.workspace);
@@ -3984,7 +3992,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		attention.detachStarted();
 		await bounded((async () => {
 			await serial(async job => {
-				const endAttention = attention.release();
+				// A host without detached ends runs them before the audit, which a short shutdown may cut off.
+				await attention.release()(job);
 				const ends = main(ctx) && (reason.kind === "end" || reason.kind === "delegate");
 				let ending: Leaving | undefined;
 				if (ends) ending = await endLead(job, async () => {
@@ -4000,7 +4009,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 					await load(job, state.plan.workspace).catch(debug);
 					await sweep(job, options.closeParent !== "shutdown", false);
 				}
-				await endAttention(job);
 				await moveMarks(job, ending, undefined);
 			});
 			if (reason.kind === "delegate" && reason.report) await delegates.apply({ type: "reported", id: reason.id, text: reason.report }, NO_JOB);
@@ -4033,7 +4041,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			return { address: inbox.address, text: trustedInbox(requests, mine, inbox.address, "", replyStore.get), counts: countInbox(requests, mine), ...native };
 		} catch (error) { return { address: inbox.address, failed: messageOf(error), code: error instanceof KataError ? error.code : undefined, ...native }; }
 	}
-	const agentHook = (ctx: HostContext, harness: string) => readAgentHook(args => kata.run(NO_JOB, args, ctx.cwd, { timeout: LIMITS.agentHookMs }), harness);
+	const agentHooks = (ctx: HostContext, harness: string) => readAgentHooks(args => kata.run(NO_JOB, args, ctx.cwd, { timeout: LIMITS.agentHookMs }), harness);
+	const agentHook = async (ctx: HostContext, harness: string) => (await agentHooks(ctx, harness)).contract;
 
 	// What Kata's hook supplies for `harness`; a loaded adapter the host knows of settles a `none` or `unknown` read.
 	async function suppliedBy(ctx: HostContext, harness: string, adapterLoaded?: boolean): Promise<AgentHook> {
@@ -4052,9 +4061,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (read?.failed !== undefined) { inbox.delivery = "failed"; inbox.code = read.code; }
 		const reads = leadReads.get(leadKey(sid(ctx))), contract = reads?.contract, contractSource = contractSourceSetting();
 		// Kata's hook is only asked about what the plugin leaves to it: the contract, and with the live inbox off, the inbox.
-		const hook = opts.harness && (opts.context === false || opts.nativeInbox) ? await suppliedBy(ctx, opts.harness, opts.adapterLoaded) : undefined;
+		// With `attention`, the same read also tells who writes session attention, unless the session start decided it (the decision's own read is shown).
+		let hook: AgentHook | undefined, attentionHook: AgentHook | undefined = attentionRead;
+		if (opts.harness && opts.attention && !attentionRead) {
+			const read: AgentHooks = await agentHooks(ctx, opts.harness);
+			attentionHook = read.attention;
+			if (opts.context === false || opts.nativeInbox) hook = opts.adapterLoaded && read.contract.kind !== "hook" ? { kind: "loaded" } : read.contract;
+		} else if (opts.harness && (opts.context === false || opts.nativeInbox)) hook = await suppliedBy(ctx, opts.harness, opts.adapterLoaded);
 		const release = kata.release();
-		return { hook, hookHarness: opts.harness, versions: { plugin: opts.plugin, kata: release, host: opts.host },
+		return { hook, attention: opts.attention ? attention.enabled ? "plugin" : attentionHook : undefined, hookHarness: opts.harness, versions: { plugin: opts.plugin, kata: release, host: opts.host },
 			workspace: path.resolve(ctx.cwd), scope: state.scope, outage: state.outage, project: parent ? projectOf(parent) : candidate(ctx.cwd).project ?? await workspaceProject(ctx.cwd),
 			actor: identity.who, actorError: identity.error, actorLocal: identity.who !== undefined && actorConfirmed.get(currentId) !== identity.who, teammate: ownTeammate(), inbox, refs: candidateRefs(), counts: read?.counts,
 			contract: opts.context === false ? "off" : contract ? new TextEncoder().encode(contract).length : "not-fetched",
@@ -4071,12 +4086,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			inbox: sessionInbox,
 			// Whether Kata's own hook supplies the contract for `harness` in this session's folder; a failed read is `unknown`.
 			agentHook,
+			// The same read, for a host that also decides session attention from it: `contract` as `agentHook` gives it, `attention` for `claude`.
+			agentHooks,
 			// The session began or switched: bind the plan, follow the inbox live when the host can, start attention.
 			// `after` is host work (a delegate's assignment retry) the first context read waits for.
 			// `child`: the workspace of a pi child still to join its parent; when Kata does not answer there, nothing starts and the result is undefined: the host runs the session as a main session and starts it again.
 			// `forked`: this session is a fork that replaces its source in this process (pi's /fork); it inherits the source's tasks.
+			// `attention`: who writes this session's attention, decided from a status read that runs beside the start (`harness`: the one Kata's hook is told, undefined: the plugin writes none; `read`: what the status said, for /kata status); no attention starts before it settles.
 			// `wait`: how long the start waits for the bind (default 250 ms; an explicit ref on a host with an attention harness waits for the attention start instead).
-			async start(ctx: HostContext, begin: { after?: Promise<unknown>; child?: string; forked?: boolean; wait?: number } = {}): Promise<Lead | undefined> {
+			async start(ctx: HostContext, begin: { after?: Promise<unknown>; child?: string; forked?: boolean; wait?: number; attention?: Promise<AttentionDecision> } = {}): Promise<Lead | undefined> {
 				if (!main(ctx)) {
 					if (begin.child !== undefined && !await probe(NO_JOB, begin.child)) return undefined;
 					see(ctx);

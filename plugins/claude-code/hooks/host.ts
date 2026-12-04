@@ -84,18 +84,18 @@ export function platformOf($: EngineInterface, env: Map<string, string>, state: 
 	};
 }
 
-// Kata through `$.process.run`: no shell, the transcript pair of a close in that call's own environment. Like pi.exec a
+// Kata through `$.process.run`: no shell, the call's own environment (the attention hooks' launcher id) and the transcript pair of a close. Like pi.exec a
 // non-zero exit is a result. A rejection is a timeout (the run kills the child) when it came after the limit, else the
 // executable could not start (ENOENT, which the core reads as "Kata is missing"). A call with a context runs through that
 // event's own `run`, which ends with the event.
 export function execOf($: EngineInterface, env: Map<string, string>, latest: () => RunContext | undefined) {
-	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext }): Promise<ExecResult> => {
+	return async (file: string, args: string[], options: { cwd: string; timeout: number; ctx?: RunContext; env?: Record<string, string> }): Promise<ExecResult> => {
 		const ctx = options.ctx ?? latest();
-		const pair = closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(ctx));
+		const child = { ...options.env, ...closeEnv({ get: name => env.get(name) }, args, NAMESPACE, sessionIdOf(ctx)) };
 		const begun = await $.clock.now();
 		try {
 			const run = ctx?.run ?? ((argv, init) => $.process.run(argv, init));
-			const out = await run([file, ...args], { cwd: options.cwd, timeoutMs: options.timeout, ...(pair ? { env: pair } : {}) });
+			const out = await run([file, ...args], { cwd: options.cwd, timeoutMs: options.timeout, ...(Object.keys(child).length ? { env: child } : {}) });
 			return { code: out.exitCode, stdout: out.stdout, stderr: out.stderr, killed: false };
 		} catch (error) {
 			if ((await $.clock.now()) - begun >= options.timeout * 0.9) return { code: 1, stdout: "", stderr: String(error), killed: true };

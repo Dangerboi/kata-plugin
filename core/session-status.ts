@@ -13,12 +13,14 @@ export type SessionView = {
 	settings: { executable: string; refGuard: boolean; liveInbox: boolean; debug: boolean; contractSource?: string };
 	// What Kata's own hook reports, read only when the plugin leaves the contract (or the inbox) to it; `hookHarness` names the harness asked.
 	hook?: AgentHook; hookHarness?: string;
+	// Who writes session attention, when the host asked: this plugin, or what Kata's own hook read says.
+	attention?: "plugin" | AgentHook;
 	// `kata`: what the compatibility check learned (absent: Kata never answered it); `host`: the host's own name and version, where it exposes one.
 	versions: { plugin?: string; kata?: { version?: string; meets?: boolean }; host?: string };
 };
-// What a host tells `/kata status` of itself. `harness`: the harness Kata's agent hook is read for when the plugin leaves the contract
+// What a host tells `/kata status` of itself. `attention`: show who writes session attention (a host whose attention follows Kata's status); `harness`: the harness Kata's agent hook is read for when the plugin leaves the contract
 // (or the inbox) to it; `adapterLoaded`: the host knows Kata's adapter is loaded for the folder, whatever the offline status says.
-export type ViewOptions = { context?: boolean; nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean; plugin?: string; host?: string };
+export type ViewOptions = { attention?: boolean; context?: boolean; nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean; plugin?: string; host?: string };
 // `native`: the host leaves the inbox to Kata; `unsupplied`: Kata's hook was read and does not supply it, or the read failed (`unknown`); `text` is what it said.
 export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; /** Kata's error code of the failed read, when it gave one. */ code?: string; native?: true; unsupplied?: { kind: "none" | "unknown"; text: string } };
 
@@ -78,6 +80,7 @@ export function statusText(view: SessionView): string {
 	const contract = view.contract === "off" ? supplied ?? "off — kata agent-hook supplies it"
 		: view.contract === "not-fetched" ? view.contractError ? `unavailable${from} — ${firstLine(view.contractError)}` : "not fetched yet"
 		: `${view.contract} bytes${from}`;
+	const attention = view.attention === "plugin" ? "plugin" : view.attention && view.hookHarness ? hookText(view.attention, view.hookHarness) + (view.attention.kind === "unknown" ? "; the plugin writes none" : "") : undefined;
 	const on = (flag: boolean) => flag ? "on" : "off";
 	const s = view.settings;
 	const rows: [string, string][] = [
@@ -88,6 +91,7 @@ export function statusText(view: SessionView): string {
 		["inbox", inbox],
 		["refs", view.refs.length ? view.refs.join(", ") : "none"],
 		["contract", contract],
+		...attention ? [["attention", attention] as [string, string]] : [],
 		["requests", requests],
 		["settings", `executable=${s.executable} · ref guard ${on(s.refGuard)} · live inbox ${on(s.liveInbox)} · debug ${on(s.debug)} · contract source ${s.contractSource ?? "built-in"}`],
 		["versions", versionsText(view.versions)],

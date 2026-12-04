@@ -14,7 +14,7 @@ Kata's hooks add the contract, the inbox and session attention. This plugin adds
 | pi | Optional; the plugin supplies the contract and inbox when the hook does not cover the folder | `kata agent-hook install pi` |
 | oh-my-pi | None; the plugin supplies the contract and writes attention itself | |
 | OpenCode | Required | `kata agent-hook install opencode` |
-| Claude Code | Required unless the plugin's `contract` option is on | `kata agent setup claude` |
+| Claude Code | Required unless the plugin's `contract` option is on, which replaces the contract and the inbox and has the plugin write session attention itself unless Kata's attention hooks are installed | `kata agent setup claude` |
 
 Run `/kata status` after the install to check it worked. Where the plugin leaves the contract to Kata, its contract line carries the hook: `kata hook (user)` or `kata hook (project)` when the hook is installed, `none — run <command>` when it is not, `unknown — <reason>` when Kata could not say. OpenCode always shows it, oh-my-pi never does, and pi and Claude Code show it only while they leave the contract to Kata ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#display)).
 

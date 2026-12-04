@@ -10,26 +10,38 @@ export type AgentHook =
 
 const reasonOf = (text: string): string => Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
 
+/** What `kata agent-hook status` says of one harness: who supplies the contract and, for `claude`, who writes session attention (`attention` is read only there). */
+export type AgentHooks = { contract: AgentHook; attention?: AgentHook };
+
 /**
  * Reads Kata's agent-hook status for `harness` through `read` (which runs the Kata command with `--json` in the session's folder).
  * User scope is `harnesses[].configured.contract`. Project scope is the workspace's Claude settings for `claude`, and for any other
- * harness a second read with `--scope project`.
+ * harness a second read with `--scope project`. For `claude` the same read answers attention: a hook when either direction
+ * (`attention_start`, `attention_end`) is configured at user scope or the project settings hold an attention entry, so a half-installed one never gets a second writer.
  * A failed read or an output without the harness is `unknown`, never `none`.
  */
-export async function readAgentHook(read: (args: string[]) => Promise<string>, harness: string): Promise<AgentHook> {
+export async function readAgentHooks(read: (args: string[]) => Promise<string>, harness: string): Promise<AgentHooks> {
 	const status = await readStatus(read, harness);
-	if ("unknown" in status) return status.unknown;
+	if ("unknown" in status) return { contract: status.unknown, attention: harness === "claude" ? status.unknown : undefined };
 	const own = status.json.harnesses.find((h: any) => h?.harness === harness);
-	if (!own) return { kind: "unknown", reason: `kata agent-hook status reports no ${harness} hook` };
-	if (own.configured?.contract === true) return { kind: "hook", scope: "user" };
+	if (!own) { const unknown: AgentHook = { kind: "unknown", reason: `kata agent-hook status reports no ${harness} hook` }; return { contract: unknown, attention: harness === "claude" ? unknown : undefined }; }
 	if (harness === "claude") {
 		const entries = status.json.workspace?.claude?.entries;
-		return Array.isArray(entries) && entries.some((e: any) => e?.kind === "contract") ? { kind: "hook", scope: "project" } : { kind: "none" };
+		const project = (kind: string) => Array.isArray(entries) && entries.some((e: any) => e?.kind === kind);
+		const user = own.configured;
+		return {
+			contract: user?.contract === true ? { kind: "hook", scope: "user" } : project("contract") ? { kind: "hook", scope: "project" } : { kind: "none" },
+			attention: user?.attention_start === true || user?.attention_end === true ? { kind: "hook", scope: "user" } : project("attention") ? { kind: "hook", scope: "project" } : { kind: "none" }
+		};
 	}
+	if (own.configured?.contract === true) return { contract: { kind: "hook", scope: "user" } };
 	const project = await readStatus(read, harness, ["--scope", "project"]);
-	if ("unknown" in project) return project.unknown;
-	return project.json.harnesses.some((h: any) => h?.harness === harness && h.configured?.contract === true) ? { kind: "hook", scope: "project" } : { kind: "none" };
+	if ("unknown" in project) return { contract: project.unknown };
+	return { contract: project.json.harnesses.some((h: any) => h?.harness === harness && h.configured?.contract === true) ? { kind: "hook", scope: "project" } : { kind: "none" } };
 }
+
+/** The contract half of `readAgentHooks`. */
+export const readAgentHook = async (read: (args: string[]) => Promise<string>, harness: string): Promise<AgentHook> => (await readAgentHooks(read, harness)).contract;
 
 async function readStatus(read: (args: string[]) => Promise<string>, harness: string, extra: string[] = []): Promise<{ json: { harnesses: any[]; workspace?: any } } | { unknown: AgentHook }> {
 	let json: any;
@@ -41,7 +53,7 @@ async function readStatus(read: (args: string[]) => Promise<string>, harness: st
 // The command that installs Kata's hook for a harness.
 const hookInstall = (harness: string) => harness === "claude" ? "kata agent setup claude" : `kata agent-hook install ${harness}`;
 
-/** What `/kata status` shows for what Kata's hook supplies (the contract, or the inbox). */
+/** What `/kata status` shows for what Kata's hook supplies (the contract, the inbox or session attention). */
 export function hookText(hook: AgentHook, harness: string): string {
 	return hook.kind === "hook" ? `kata hook (${hook.scope})` : hook.kind === "loaded" ? "kata adapter (loaded)" : hook.kind === "none" ? `none — run ${hookInstall(harness)}` : `unknown — ${hook.reason}`;
 }
