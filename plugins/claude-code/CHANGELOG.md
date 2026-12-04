@@ -39,6 +39,14 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A spawn whose prompt names no plan item or ticket is now told to the lead in the `Agent` call's own result, while there is still time to relaunch it with a name, and the exit does not repeat it. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
 - A prompt that names the plan parent by its ref or its quoted title is no longer told it "named no plan item or ticket", and gets no guess: the delegate stays untracked and its report goes on the parent. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
 - The "looks like" guess for an untracked delegate needs two thirds of an item's title words, not half, so a long prompt that shares a couple of words with a short title gets no guess. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
+- The `Kata parent <ref>: no tasks.` line for an automatic parent says how to move the plan to another issue. The `todo` tool's `ref` parameter says a ref from an earlier `kata create` or `kata claim` goes there. Thanks to @salmonumbrella ([#233](https://github.com/Dangerboi/kata-plugin/issues/233)).
+
+### Fixed
+
+#### Plans
+
+- A `kata claim` the lead's shell ran that did not bind (piped, chained with `;`, or failed after Kata applied it) is adopted as the plan parent when the first untracked `Agent` needs one, if Kata shows the issue open and owned by the session's actor, so the agent's report lands on it instead of on a second automatic parent. Thanks to @salmonumbrella ([#233](https://github.com/Dangerboi/kata-plugin/issues/233)).
+- The `Bash` result of a claim that did not bind says so once, with the ref, why and the fix (`todo init` with `ref`, or the bare `kata claim`), so a lead that never calls `todo` still hears it. Thanks to @salmonumbrella ([#233](https://github.com/Dangerboi/kata-plugin/issues/233)).
 
 ## [3.0.0] - 2026-12-03
 

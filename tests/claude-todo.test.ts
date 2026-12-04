@@ -977,6 +977,22 @@ test("Claude adopts a claim proved by the Bash result", async () => {
 	expect((await show(ref)).children?.some((child: any) => child.title === "Shell child") ?? false).toBe(true);
 });
 
+test("Claude tells the lead, on the Bash result itself and once, that a piped claim did not bind, and an untracked agent then reports on the claimed issue", async () => {
+	const h = host();
+	await h.start();
+	const ref = await issue("Piped claim");
+	const command = `kata claim ${ref} --if-unowned | tail -1`;
+	const first = await bash(h, command, async () => ({ result: "ok", text: "ok", isError: (await sh(command)).code !== 0 }));
+	expect(String(first.text)).toContain(`${ref} is not the plan parent`);
+	expect(String(first.text)).toContain("todo init");
+	const again = await bash(h, `kata claim ${ref} --if-unowned | tail -1`, () => ({ result: "ok", text: "ok" }));
+	expect(again.text).toBe("ok");
+	await h.spawn({ prompt: "Survey the unrelated build system.", description: "Survey" }, "agent-survey");
+	await h.agentTurn("agent-survey", "The layout is flat.");
+	expect(await sessionParents("claude", h.state.session, true)).toEqual([]);
+	expect(((await show(ref)).comments ?? []).some((c: any) => c.body.startsWith("Report from subagent"))).toBe(true);
+});
+
 test("Claude learns an issue from a Bash result that has only stdout", async () => {
 	const h = host();
 	await h.start();

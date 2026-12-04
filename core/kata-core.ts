@@ -22,7 +22,7 @@ import { createPiChild } from "./pi-child";
 import { createLabels } from "./agentsview";
 import { LIMITS } from "./limits";
 import { expandHome, projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
+import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { forkSourceOf, sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHook, type AgentHook } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
@@ -312,7 +312,7 @@ const handedBackMark = (t: Task) => t.handedBack && t.status === "pending" ? ` â
 function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string): string {
 	if (plan.error) return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
 	if (!plan.parent && !plan.local && plan.tasks.length === 0) return `No todo plan. ${wording.plan}`;
-	if (plan.tasks.length === 0) return `Kata parent ${plan.parent}: no tasks.`;
+	if (plan.tasks.length === 0) return `Kata parent ${plan.parent}: no tasks.${plan.auto && wording.bind ? ` To plan under another issue, use ${wording.bind("<issue>")}.` : ""}`;
 	const done = plan.tasks.filter(t => t.status === "completed").length;
 	const lines = [`${plan.local ? "Session-local plan (Kata is unreachable; it replays into Kata when Kata returns)" : plan.parent ? `Kata parent ${plan.parent}` : "Kata tickets (no parent issue)"}: ${done}/${plan.tasks.length} done`];
 	for (const phase of phasesOf(plan.tasks)) {
@@ -401,8 +401,8 @@ const nativeMemory = (saved: Snapshot["native"], leaf?: string): NativeMemory =>
 const tipOf = (branch: readonly any[]): string | undefined => branch[branch.length - 1]?.id;
 // A shell `kata claim` the lead ran: `workspace` is the folder it resolved in (undefined when unknown), `proven` whether the plugin read it as able to set
 // the parent, `hadPlan` whether the plan had already had a task or ticket item when it ran, and `outcome` what its adoption found once it ran: the
-// plan had a parent it keeps, or the issue could not be adopted (`reason`).
-type ClaimNote = { ref: string; workspace?: string; proven: boolean; hadPlan: boolean; outcome?: "kept" | "refused"; reason?: string };
+// plan had a parent it keeps, or the issue could not be adopted (`reason`). `failed`: the command failed, so it is kept for a delegate's adoption only and never told.
+type ClaimNote = { ref: string; workspace?: string; proven: boolean; failed?: true; hadPlan: boolean; outcome?: "kept" | "refused"; reason?: string };
 // Everything a bound session holds: `bind` replaces it as a whole, so a field added here starts fresh with each bind.
 type SessionState = {
 	// Whether the last bind ended; `planRead`: whether that bind read the plan from Kata (false while it runs and when it ended with Kata unreachable).
@@ -571,7 +571,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
+<<<<<<< HEAD
 			if (!state.plan.parent) await ensureParent(job, { delegated: true }, currentCtx);
+=======
+			if (!state.plan.parent) await ensureParent(job, { claimed: true }, currentCtx);
+>>>>>>> 616b4070 (fix(claims): a claim that did not bind is adopted for delegates and told without a todo call)
 			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 		},
 		describeParent: (job, where, delegate) => describeParent(job, where, delegate),
@@ -1891,6 +1895,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				return state.plan.parent;
 			}
 		}
+		if (params.claimed && await adoptClaimed(job, ctx)) return state.plan.parent;
 		const sessionId = sid(ctx);
 		if (typeof sessionId !== "string" || !sessionId.trim()) throw new Error("Kata needs a real session id before creating an automatic parent.");
 		const title = ((params.message as string | undefined)?.trim() || host.getSessionName?.() || `Todo plan: ${(params.list ?? []).map((p: any) => p.phase).join(", ") || "tasks"}`).slice(0, TITLE_MAX);
@@ -1940,6 +1945,21 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			}
 		}
 		if (!landed) throw new Error(`The line for ${delegate.name ?? "a delegate"} did not stay in the body of ${where.parent}.`);
+	}
+
+	// A delegate is about to need a parent and the plan has none: an issue the lead's shell claimed (a command the plugin did not read as binding, or that
+	// failed after Kata applied it) becomes the parent when Kata shows it open and owned by this session's actor, as a proven claim would have. Newest claim first.
+	async function adoptClaimed(job: Job, ctx: HostContext): Promise<boolean> {
+		if (configuredRef() || hasPlanned() || state.plan.local) return false;
+		for (const note of [...state.claimNotes.values()].reverse()) {
+			if (!note.workspace || note.outcome) continue;
+			try {
+				await owned(job, note.ref, note.workspace);
+				await adoptParent(job, note.ref, ctx, note.workspace);
+				return !!state.plan.parent;
+			} catch (error) { debug(error); note.outcome = "refused"; note.reason = messageOf(error).replace(/\s+/g, " ").trim().slice(0, 200); }
+		}
+		return false;
 	}
 
 	// About to create a child issue under the plan parent: an automatic parent that is closed is reopened and marked.
@@ -2855,6 +2875,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const notices = state.todoNotices.splice(0);
 		if ((state.plan.parent || state.plan.tasks.length) && !state.plan.local) for (const [key, note] of state.claimNotes) {
 			state.claimNotes.delete(key);
+			if (note.failed) continue;
 			// An item this call's list names is the claim worked as an item: nothing to advise, even before the mirror has appended it.
 			const listed = nativeItems(phases).some(item => { const ticket = itemTicket(item.content); return ticket !== undefined && hasRef(ticket.ref, note.ref); });
 			if (namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref) || listed || state.toldClaims.has(note.ref)) continue;
@@ -3481,8 +3502,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	async function observeToolResult(event: ToolResult, ctx: HostContext) {
 		progressed = true;
-		if (failedResult(event)) return;
 		const invocation = shellInvocation(ctx, event.toolName, event.input);
+		if (failedResult(event)) {
+			// A claim that failed on the client (a timeout after Kata applied it) may still own the issue: it is kept for a delegate to adopt, and tells the lead nothing.
+			if (invocation) for (const found of shell.call(invocation.command, invocation.cwd).calls) {
+				const ref = found.target && !found.as && found.kind === "claim" ? qualify(found.target, found.project) : undefined;
+				if (ref && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref)) && !state.claimNotes.has(ref)) state.claimNotes.set(ref, { ref, workspace: callFolder(found), proven: false, failed: true, hadPlan: hasPlanned() });
+			}
+			return;
+		}
 		const calls = [...invocation ? shell.call(invocation.command, invocation.cwd).calls : [], ...mcpCalls(ctx, event).map(({ call }) => call)];
 		for (const found of calls) {
 			// A close the command's success proves: what the plugin wrote on that issue while it was open no longer holds.
@@ -4182,7 +4210,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// A tool is about to run. `startsChild`: it may start an agent that inherits this session's plan parent, so the parent is established first.
 			async call(ctx: HostContext, call: { startsChild?: boolean } = {}): Promise<Lead> {
 				see(ctx);
-				if (call.startsChild && main(ctx)) await serial(async job => { await ensureParent(job, { delegated: true }, ctx); });
+				if (call.startsChild && main(ctx)) await serial(async job => { await ensureParent(job, { delegated: true, claimed: true }, ctx); });
 				return lead();
 			},
 			async result(ctx: HostContext, event: ToolResult): Promise<Lead> {
@@ -4192,6 +4220,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				return lead();
 			},
 			learn,
+			// The one-time line for a claim the lead's shell ran that did not become the plan parent, for a host whose lead may never call todo: why, and how to bind it. Taken like a todo
+			// result's claim line, which then skips it. Undefined when there is none, the host has no way to bind, or the plugin is still looking the claim up.
+			unboundClaim(ctx: HostContext): string | undefined {
+				if (!main(ctx) || sid(ctx) !== currentId || state.plan.local) return undefined;
+				for (const note of state.claimNotes.values()) {
+					const why = claimWhy(note);
+					if (note.failed || why === "fixed" || why === "kept" || why === "pending" || state.toldClaims.has(note.ref) || namesPlanParent(state.plan.parent, state.aliases, note.ref) || inPlan(note.ref)) continue;
+					const line = unboundClaimLine({ kind: "claim", ref: note.ref, parent: state.plan.parent, why, reason: note.reason }, wording);
+					if (!line) return undefined;
+					state.toldClaims.add(note.ref);
+					return line;
+				}
+				return undefined;
+			},
 			// A tool is about to run: the text that refuses it for putting a Kata ref into the repository, or undefined (see `refGuard`). Not `todo.guard`, which checks a native todo call.
 			refGuard,
 			refs: (ctx: HostContext): Known => ({ refs: [...knownRefs(ctx)], projects: [...state.learnedProjects] }),

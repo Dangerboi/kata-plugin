@@ -83,6 +83,12 @@ export const onToolCall: Hook<"tool.call"> = async ($, e, next) => {
 			content: typeof done?.result === "string" ? done.result : (done?.result as { stdout?: string } | undefined)?.stdout,
 			result: done?.result,
 		});
+		const told = rt.core.tools.unboundClaim(contextOf($, rt, latest.held));
+		if (told && done && done.deny === undefined) {
+			if (typeof done.text === "string") return { ...done, text: `${done.text}\n${told}` };
+			if (typeof done.result === "string") return { ...done, result: `${done.result}\n${told}` };
+			return { ...done, text: told };
+		}
 	} catch (error) {
 		rt.debug(error);
 	}

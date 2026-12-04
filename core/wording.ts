@@ -31,6 +31,8 @@ export interface ToolWording {
 	list?: string;
 	// Whether the host feeds the agent's own `kata claim` to the plugin: its `parent-unowned` line then tells the agent to claim the parent.
 	feedsClaims: boolean;
+	// How the agent binds an issue as the plan parent (a clause that follows "with"); absent when no way of its own does.
+	bind?(ref: string): string;
 }
 
 // The `todo` tool of pi, which takes ops. (omp's own tool takes the same ops, but has no takeover or ref parameter: see NATIVE_WORDING.)
@@ -44,6 +46,7 @@ export const TODO_WORDING: ToolWording = {
 	takeOverFirst: "todo start with takeover: true",
 	feedsClaims: true,
 	planUnder: ticket => `todo init with ref ${ticket}`,
+	bind: ref => `\`todo init\` with \`ref: ${ref}\`, or the bare \`kata claim ${ref}\``,
 };
 
 // omp's own todo tool, whose list is mirrored into Kata. It has no `replace`, `takeover` or `ref` parameter: a held task is taken over by
@@ -56,6 +59,7 @@ export const NATIVE_WORDING: ToolWording = {
 	// The plan already has its parent when this is read, and a parent never changes: work several items share is split into child issues of the ticket.
 	planUnder: ticket => `create each one with kata create --parent ${ticket}`,
 	list: "omp's todo list",
+	bind: ref => `the bare \`kata claim ${ref}\` or the user's \`/todo ref ${ref}\``,
 };
 
 // What every host's tool description says the same way; each host's description puts the rest in the words of its own tool.
@@ -96,7 +100,7 @@ export const TODO_PARAMS = {
 	task: "verbatim task content or Kata ref",
 	items: "tasks for flat init or append",
 	reason: "blocker note for block",
-	ref: "existing Kata issue this plan serves (init)",
+	ref: "existing Kata issue this plan serves (init); one from your earlier `kata create` or `kata claim` goes here",
 	replace: "init: replace a plan that still has open tasks (they close as wontfix); without it init refuses",
 	takeover: "start/done/drop/rm/block/unblock: take over the named tasks from another session that started them and crashed or was killed (a session that ends normally releases its tasks); recorded on each issue",
 	message: `done: what changed and how it was verified (${PROOF_MIN}+ characters; a shorter message gains the task title and evidence); drop/rm: reason; init without ref: title for the automatic parent`,
@@ -167,18 +171,28 @@ export type TodoNotice =
 	// `itemRef`: the qualified ref a list item can name, when the claimed id is known well enough to qualify it.
 	| { kind: "claim"; ref: string; itemRef?: string; parent?: string; why: ClaimWhy; reason?: string };
 
+// Why a claim is not the plan parent, as the clause after the colon; undefined while the plugin is still looking it up or the claim is not the issue's to tell.
+function claimReason(n: Extract<TodoNotice, { kind: "claim" }>): string | undefined {
+	switch (n.why) {
+		case "fixed": return "KATA_REF fixes it, and neither a claim nor the user's `/todo ref` changes it";
+		case "kept": return "a claim sets the parent only of the session's first plan, and this plan already has items";
+		case "unread": return `the plugin reads \`kata claim\` only when it runs ${CLAIM_SHAPE}`;
+		case "folder": return "the plugin did not know the folder the claim ran in (a `cd` it cannot follow), so it could not look the issue up";
+		case "refused": return `the plugin could not adopt it: ${(n.reason ?? "Kata refused").replace(/\.+$/, "")}`;
+		case "pending": return "the plugin had not finished looking it up when this result was built, and a claim sets the parent only of the session's first plan";
+	}
+}
+
 function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 	const head = `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: `;
 	const item = n.itemRef ? ` To work ${n.ref} here, add an item \`${n.itemRef}: <action>\`.` : "";
 	const rest = n.parent ? item : ` The plan has no parent issue yet (its items name tickets); a plain task gets one the plugin makes, and a claim does not change that.${item}`;
-	switch (n.why) {
-		case "fixed": return `${head}KATA_REF fixes it, and neither a claim nor the user's \`/todo ref\` changes it.${item}`;
-		case "kept": return `${head}a claim sets the parent only of the session's first plan, and this plan already has items.${rest}`;
-		case "unread": return `${head}the plugin reads \`kata claim\` only when it runs ${CLAIM_SHAPE}.${rest}`;
-		case "folder": return `${head}the plugin did not know the folder the claim ran in (a \`cd\` it cannot follow), so it could not look the issue up.${rest}`;
-		case "refused": return `${head}the plugin could not adopt it: ${n.reason ?? "Kata refused"}.${rest}`;
-		case "pending": return `${head}the plugin had not finished looking it up when this result was built, and a claim sets the parent only of the session's first plan.${rest}`;
-	}
+	return `${head}${claimReason(n)}.${n.why === "fixed" ? item : rest}`;
+}
+
+// The claim notice a host with no todo call in sight gets on a tool result: why the claim did not bind and how to bind it. Undefined when the host has no way to bind.
+export function unboundClaimLine(n: Extract<TodoNotice, { kind: "claim" }>, wording: ToolWording): string | undefined {
+	return wording.bind && `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. Bind it with ${wording.bind(n.ref)}.`;
 }
 
 // How many look-alikes one line names, and how long each quoted title runs.
