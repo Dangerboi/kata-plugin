@@ -127,6 +127,21 @@ function verifyRef(ref: string, cwd: string): boolean {
   } catch { return false; }
 }
 
+function ensureOpenRef(ref: string, cwd: string): string | undefined {
+  const view = kata(["show", ref, "--json"], cwd);
+  let status: string | undefined;
+  try {
+    const parsed = JSON.parse(view.stdout) as { issue?: { status?: unknown } };
+    if (typeof parsed.issue?.status === "string") status = parsed.issue.status.toLowerCase();
+  } catch { /* fail closed below */ }
+  if (view.code !== 0 || !status) return `Kata ref ${ref} could not be read before opening the task.`;
+  if (status !== "closed") return undefined;
+  const reopened = kata(["reopen", ref, "--json"], cwd);
+  return reopened.code === 0
+    ? undefined
+    : reopened.stderr.trim() || `kata reopen exited with status ${reopened.code}`;
+}
+
 function createIssue(item: TaskItem, cwd: string, conversationId: string): { ref?: string; error?: string } {
   const result = kata(["create", "--json", "--force-new", "--priority", "none", "--body", "Antigravity task", "--idempotency-key", `antigravity:${conversationId}:${item.content}`, "--", item.content], cwd);
   if (result.code !== 0) return { error: result.stderr.trim() || `kata create exited with status ${result.code}` };
@@ -178,6 +193,10 @@ function mirror(state: State, proposed: string, cwd: string, conversationId: str
       const created = createIssue(item, cwd, conversationId);
       if (created.error) return { decision: "deny", reason: `Kata could not mirror '${item.content}': ${created.error}` };
       item.ref = created.ref;
+    }
+    if (item.ref && item.status !== "done") {
+      const error = ensureOpenRef(item.ref, cwd);
+      if (error) return { decision: "deny", reason: `Kata could not reopen ${item.ref} for '${item.content}': ${error}` };
     }
     if (item.status === "done" && old?.status !== "done") {
       const reason = closeGuard(item.ref, cwd);
@@ -231,8 +250,8 @@ function matchingTaskValue(state: State, value: Record<string, any>): TaskItem |
 function bindDelegate(state: State, event: HookEvent): HookResult {
   const args = event.toolCall?.args ?? {};
   const { values, array } = delegateArgs(args);
-  const callId = typeof event.toolCall?.id === "string" ? event.toolCall.id : `subagent:${Date.now()}`;
-  if (!event.toolCall?.id || typeof event.toolCall.id !== "string") return {};
+  const callId = event.toolCall?.id;
+  if (typeof callId !== "string") return {};
   const bindings = values.map((value, index) => ({ value, task: matchingTaskValue(state, value), key: array ? `${callId}:${index}` : callId })).filter(binding => binding.task);
   if (!bindings.length) return {};
   for (const { task, key } of bindings) state.children[key] = { content: task!.content, ref: task!.ref, status: "assigned" };
