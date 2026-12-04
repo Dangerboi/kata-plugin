@@ -56,7 +56,7 @@ test("update_plan hooks persist Codex's accepted baseline from a schema payload"
   rmSync(root, { recursive: true, force: true });
 });
 
-test("Codex hook accepts Bash tool-result payloads and emits valid JSON when denying a ref", () => {
+test("Codex hook accepts a failed Bash tool-result payload without crashing", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-bash-"));
   const fake = path.join(root, "kata");
   writeFileSync(fake, "#!/bin/sh\nprintf '{}\\n'\n");
@@ -135,6 +135,38 @@ test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite del
     const stopped = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
     expect(stopped.calls.some((call: any) => call.id === "v2-call")).toBe(false);
     expect(stopped.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v2-child", exited: "completed" })]));
+  } finally { fixture.close(); }
+});
+
+test("Codex does not give a same-type reservation to an unbindable v2 child", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "same-type-lead", cwd: fixture.root };
+    const spawn = (id: string, prompt: string) => hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id,
+      tool_input: { prompt, agent_type: "scout" },
+    });
+    expect(spawn("first", "First task").status).toBe(0);
+    expect(spawn("second", "Second task").status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "first",
+      tool_response: { task_name: "first-task", nickname: "First" },
+    }).status).toBe(0);
+
+    // The v2 result has no stable child id. Its tombstone consumes the first
+    // same-type start instead of allowing that child to take `second`.
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "SubagentStart", agent_id: "first-child", agent_type: "scout",
+    }).status).toBe(0);
+    const afterFirst = JSON.parse(readFileSync(path.join(fixture.root, "session", "same-type-lead.json"), "utf8"));
+    expect(afterFirst.calls).toEqual([expect.objectContaining({ id: "second" })]);
+    expect(afterFirst.calls[0].started).toBeFalsy();
+
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "SubagentStart", agent_id: "second-child", agent_type: "scout",
+    }).status).toBe(0);
+    const afterSecond = JSON.parse(readFileSync(path.join(fixture.root, "session", "same-type-lead.json"), "utf8"));
+    expect(afterSecond.calls).toEqual([expect.objectContaining({ id: "second", agentId: "second-child", started: true })]);
   } finally { fixture.close(); }
 });
 

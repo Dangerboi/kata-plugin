@@ -10,7 +10,11 @@ import { NATIVE_WORDING } from "../core/wording";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
 export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; nickname?: string; agentId?: string; childId?: string; started?: boolean };
-export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean };
+// A v2 spawn result can identify a task but not the child that will emit
+// SubagentStart. Keep a tombstone for that unbindable start so it cannot make
+// a later same-type spawn consume another call's reservation.
+export type CodexStart = { agentType?: string; taskName?: string; nickname?: string };
+export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; pendingStarts?: CodexStart[]; stopAttempts?: number; stopProgressed?: boolean };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_output?: any };
 
 export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string, taskName?: string, childId?: string): CodexCall | undefined {
@@ -30,9 +34,9 @@ const lockOf = (id: string) => `${fileOf(id)}.lock`;
 async function acquire(id: string): Promise<string> {
   await mkdir(path.dirname(fileOf(id)), { recursive: true });
   const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-  // Codex gives command hooks a ten second budget. Keep lock contention below
-  // half of it so session startup and the Kata calls still have room to run.
-  for (let attempt = 0; attempt < 160; attempt++) {
+  // Codex gives command hooks a ten second budget. Leave roughly two seconds
+  // for the core operation after ordinary contention has cleared.
+  for (let attempt = 0; attempt < 320; attempt++) {
     try {
       await mkdir(lockOf(id));
       await writeFile(path.join(lockOf(id), "owner"), token);

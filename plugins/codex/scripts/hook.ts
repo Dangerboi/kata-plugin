@@ -75,9 +75,26 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   let call: CodexCall | undefined = selectDelegateCall(state.calls, agentId, undefined, id);
   const taskName = eventAgent(event.task_name);
   const nickname = eventAgent(event.nickname);
+  const pending = (state.pendingStarts as Array<{ agentType?: string; taskName?: string; nickname?: string }> | undefined) ?? [];
+  // A v2 result can arrive before SubagentStart with only task_name/nickname.
+  // Consume its tombstone before looking at ordinary reservations. Otherwise
+  // an earlier unbindable child can take the only remaining same-type call.
+  const pendingIndex = pending.findIndex(start =>
+    (!agentType || !start.agentType || start.agentType === agentType) &&
+    (!taskName || !start.taskName || start.taskName === taskName) &&
+    (!nickname || !start.nickname || start.nickname === nickname));
+  if (!call && pendingIndex >= 0) {
+    pending.splice(pendingIndex, 1);
+    state.pendingStarts = pending;
+    await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: "", name: nickname, agent: agentType, index: 0, untracked: true }, NO_JOB);
+    const prompt = await promptContext(core, ctx);
+    context("SubagentStart", prompt || assignmentText(root.delegates.assignment(ctx)));
+    return;
+  }
   // Codex's real SubagentStart schema supplies only agent_id and agent_type.
   // When the start races the spawn_agent PostToolUse, correlate the one
-  // unstarted call of that type from PreToolUse. Never invent a task_name.
+  // unstarted call of that type from PreToolUse only when it is unambiguous.
+  // Never guess FIFO when parallel same-type calls are still in flight.
   if (!call && agentId) {
     const candidates = state.calls.filter((item: CodexCall) => !item.started && (!agentType || item.agent === agentType));
     if (candidates.length === 1) call = candidates[0];
@@ -154,6 +171,14 @@ async function run() {
       // The child remains an untracked run unless SubagentStart raced this
       // event and already attached its real agent_id.
       if (call && !id && !outputChild && !call.agentId) {
+        root.delegates.release(call.id);
+        state.calls = state.calls.filter((item: CodexCall) => item !== call);
+        const pending = state.pendingStarts ?? [];
+        pending.push({ agentType: call.agent, taskName: outputTask, nickname: outputNickname });
+        state.pendingStarts = pending;
+      } else if (call && id && occupied) {
+        // A duplicate agent id cannot safely identify this call. Retaining it
+        // would let a later task-name start consume the wrong reservation.
         root.delegates.release(call.id);
         state.calls = state.calls.filter((item: CodexCall) => item !== call);
       }
@@ -245,7 +270,12 @@ async function run() {
 
   if (name === "Stop") {
     if (event.stop_hook_active === true) return;
-    await withCore(event, async (core, ctx, state, save) => {
+    await withCore(event, async (core, ctx, state, save, root) => {
+      // A child that never emitted SubagentStart cannot be bound after the
+      // lead stops. Drop its tombstones and reservations before saving.
+      for (const call of state.calls.filter((item: CodexCall) => !item.started)) root.delegates.release(call.id);
+      state.calls = state.calls.filter((item: CodexCall) => item.started);
+      state.pendingStarts = [];
       const last = String(event.last_assistant_message ?? event.lastAssistantMessage ?? "");
       if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await save(); return; }
       if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await save(); return; }
@@ -259,7 +289,12 @@ async function run() {
   }
 
   if (name === "SessionEnd") {
-    await withCore(event, async (core, ctx) => { await core.session.end(ctx, { resumable: true }); });
+    await withCore(event, async (core, ctx, state, save) => {
+      state.calls = [];
+      state.pendingStarts = [];
+      await save();
+      await core.session.end(ctx, { resumable: true });
+    });
   }
 }
 
