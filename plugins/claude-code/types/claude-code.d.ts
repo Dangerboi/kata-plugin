@@ -100,6 +100,9 @@ declare module "claude-code" {
 			{ turnId: string; answer: string; reason: string; durationMs: number; isAborted: boolean; usage: unknown; agentId?: string },
 			{ text?: string }
 		];
+		// A turn that ended in an API error. A subagent's carries its `agent_id`. `last_assistant_message` is the error as the engine words it, the text its own
+		// idle notification gives as `failureReason`; `error_details` is the raw API message. `turn.complete` has neither: its `reason` is only a code (`error`).
+		"classic.StopFailure": [{ agent_id?: string; error?: string; error_details?: string; last_assistant_message?: string }, Record<string, unknown>];
 		"classic.Stop": [{ agent_id?: string; last_assistant_message?: string }, { block?: string }];
 		"command.run": [{ command: string; args: string }, { text?: string; isTextDisplayOnly?: boolean }];
 		"command.register": [{ name: string; description: string; argumentHint?: string }, { value: undefined }];

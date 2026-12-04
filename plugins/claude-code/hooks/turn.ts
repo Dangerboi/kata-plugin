@@ -12,6 +12,14 @@ export const onTurnStart: Hook<"turn.start"> = async ($, e, next) => {
 	return next(e);
 };
 
+// A subagent's turn that the API refused: the engine words why here, and its `turn.complete` that follows carries only a code. The text waits
+// for that turn end (`delegateTurn`), which reports it.
+export const onStopFailure: Hook<"classic.StopFailure"> = async ($, e, next) => {
+	const why = (e.last_assistant_message || e.error_details || "").trim();
+	if (e.agent_id !== undefined && why) runtime()?.failures.set(e.agent_id, why);
+	return next(e);
+};
+
 // The loop is idle before the settle runs: a live inbox request that arrives meanwhile starts a turn instead of waiting.
 export const onTurnComplete: Hook<"turn.complete"> = async ($, e, next) => {
 	const rt = runtime();

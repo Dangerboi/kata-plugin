@@ -177,7 +177,10 @@ export interface DelegateRecord {
 	// Its `report` is a turn's (see the `reported` event): a later turn's report does not overwrite it unposted.
 	keep?: boolean;
 	// An exit that arrived while the idle settle of an earlier one was still posting (kept only for a delegate that idles): it takes the exit's place once that settle is done.
-	queuedExit?: { outcome: DelegateOutcome; waiting?: boolean };
+	queuedExit?: { outcome: DelegateOutcome; waiting?: boolean; reason?: string };
+	// Why the run that exited `failed` ended, when the host knew and the run left no answer of its own: a delegate that ran a tool has it posted as its report
+	// (`Failed: <reason>`); one that ran none leaves no comment, and the lead is told this once (`told`, set by the todo result that did).
+	failure?: { reason: string; told?: boolean };
 	// The folder it runs in when that is not the lead's (a spawn's own directory, a worktree): the one its kata commands are read in.
 	dir?: string;
 	// Where the lead's plan lives when the delegate cannot read it from the lead's session (a pi child).
@@ -260,7 +263,8 @@ export type DelegateEvent =
 	// `turn`: the report of one turn of a delegate that may go on (a subagent's turn end is decided a moment later): an earlier turn's report that was
 	// not posted yet is kept in `held`, ahead of this one, instead of being overwritten.
 	| { type: "reported"; id: string; text: string; turn?: boolean }
-	| { type: "exited"; id: string; outcome: DelegateOutcome; waiting?: boolean };
+	// `reason`: why a run that ended `failed` with no answer did (the host's own words, else its code).
+	| { type: "exited"; id: string; outcome: DelegateOutcome; waiting?: boolean; reason?: string };
 type DelegateStart = Omit<Extract<DelegateEvent, { type: "started" }>, "type" | "leadTeammate" | "teammate">;
 
 export type DelegateAssignment = { ref: string; workspace: string; teammate: string; binding: Binding; leaveOpen?: boolean };
@@ -383,6 +387,9 @@ export interface Delegates {
 export const spawnText = ({ prompt, description, name }: { prompt?: string; description?: string; name?: string }) => [prompt, description, name].filter(Boolean).join("\n");
 
 const REPORT_LIMIT = 4000;
+// A failure reason is the host's text on one line, at most FAILURE_MAX characters.
+const FAILURE_MAX = 300;
+const oneLine = (text: string) => { const line = text.replace(/\s+/g, " ").trim(); return line.length > FAILURE_MAX ? `${line.slice(0, FAILURE_MAX - 1)}…` : line; };
 const cut = (text: string) => text.length > REPORT_LIMIT ? `${text.slice(0, REPORT_LIMIT)}\n\n(cut at ${REPORT_LIMIT} characters)` : text;
 // The handle of a comment as the lead can use it from any issue: Kata's `c:<suffix>` reads only on the comment's own issue, so it is put behind `ref`,
 // qualified or not as the delegate's ref is. Not `commentHandle`: that keeps what follows the last colon, this strips only a leading `c:`.
@@ -899,6 +906,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			r.report = newer ? `${r.held.length > room ? `${r.held.slice(0, room)}${marker}` : r.held}\n\n${newer}` : r.held;
 			r.held = undefined;
 		};
+		// A failed run with no answer of its own reports its reason when it did work; one that ran no tool leaves no comment (the lead is told instead).
+		if (r.failure && r.ranTool && !r.report) r.report = `Failed: ${r.failure.reason}`;
 		foldHeld();
 		// What exit this settle is for: a wake that lands while it waits on Kata clears the record's, which is the next run's.
 		const exited = r.exited ?? "ended";
@@ -951,6 +960,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				// The exit that arrived meanwhile settles next; the report it brings, if any, is that turn's.
 				r.exited = next.outcome;
 				r.waiting = next.waiting || undefined;
+				r.failure = next.reason ? { reason: next.reason } : undefined;
 			} else if (unchanged) { r.exited = undefined; r.waiting = undefined; }
 			save(job, r);
 			return !!next;
@@ -1028,15 +1038,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			try {
 				while (r.exited && idleTeammate(r) && await settleOne(job, r));
 				// What is left is the exit of a turn the run that starts now follows: it is taken back.
-				if (r.exited) { r.exited = undefined; r.waiting = undefined; save(job, r); }
+				if (r.exited) { r.exited = undefined; r.waiting = undefined; r.failure = undefined; save(job, r); }
 			} catch (error) {
 				// The report stays queued for the exit of the run that starts now, and the exit is cleared so that exit is noted.
 				env.debug(error);
-				r.held = [r.held, r.report].filter(Boolean).join("\n\n") || undefined; r.report = undefined; r.exited = undefined; r.waiting = undefined; r.queuedExit = undefined; save(job, r);
+				r.held = [r.held, r.report].filter(Boolean).join("\n\n") || undefined; r.report = undefined; r.exited = undefined; r.waiting = undefined; r.failure = undefined; r.queuedExit = undefined; save(job, r);
 			}
 			return;
 		}
-		r.exited = undefined; r.waiting = undefined; r.queuedExit = undefined; save(job, r);
+		r.exited = undefined; r.waiting = undefined; r.failure = undefined; r.queuedExit = undefined; save(job, r);
 	}
 
 	// A run began for a delegate whose record goes on. It runs in the serial queue, after the settle of the earlier exit, so a
@@ -1048,7 +1058,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (r && !FINAL.has(r.state)) await takeBackExit(job, r);
 		else {
 			if (r && resumable(r)) {
-				Object.assign(r, { exited: undefined, waiting: undefined, idled: undefined, queuedExit: undefined, report: undefined, held: undefined, followUp: true }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", ranTool: false, restore: undefined, error: undefined });
+				Object.assign(r, { exited: undefined, waiting: undefined, failure: undefined, idled: undefined, queuedExit: undefined, report: undefined, held: undefined, followUp: true }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", ranTool: false, restore: undefined, error: undefined });
 			} else r = fresh(event);
 			save(job, r);
 		}
@@ -1097,8 +1107,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (!r) return r;
 				// An exit that lands while the idle settle of an earlier one posts is queued behind it, not dropped.
 				const waiting = event.waiting && event.outcome === "completed" ? true : undefined;
-				if (r.exited) { if (idleTeammate(r)) r.queuedExit = { outcome: event.outcome, waiting }; }
-				else { r.exited = event.outcome; r.waiting = waiting; }
+				if (r.exited) { if (idleTeammate(r)) r.queuedExit = { outcome: event.outcome, waiting, reason: event.reason && oneLine(event.reason) }; }
+				else { r.exited = event.outcome; r.waiting = waiting; r.failure = event.reason ? { reason: oneLine(event.reason) } : undefined; }
 				save(job, r);
 				return r;
 			case "reported": {
@@ -1114,7 +1124,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 			case "nextUse":
 				// An idle teammate's exit stays for the settle queued behind it, which posts that turn's report.
-				if (r?.exited && !FINAL.has(r.state) && !idleTeammate(r)) { r.exited = undefined; r.waiting = undefined; r.queuedExit = undefined; save(job, r); }
+				if (r?.exited && !FINAL.has(r.state) && !idleTeammate(r)) { r.exited = undefined; r.waiting = undefined; r.failure = undefined; r.queuedExit = undefined; save(job, r); }
 				return r;
 		}
 	}
@@ -1215,7 +1225,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		owes: () => unfinished().some(r => r.binding || r.reportedOn),
 		saved: () => env.store.records().flatMap(({ text: _text, ...r }): SavedDelegate[] => {
 			// An untracked line not told yet outlives a record with nothing to resume.
-			const owesLine = !!r.unnamed && !r.unnamed.told;
+			const owesLine = (!!r.unnamed && !r.unnamed.told) || (!!r.failure && !r.failure.told && !r.ranTool);
 			if (!FINAL.has(r.state)) return r.binding || r.reportedOn || owesLine ? [r] : [];
 			const { report: _report, restore: _restore, error: _error, ...ended } = r;
 			return resumable(r) || owesLine ? [ended] : [];

@@ -72,11 +72,11 @@ async function assignmentNote($: EngineInterface, rt: Runtime, session: Session,
 
 // What a turn end tells the core: how the turn ended and its answer, which is the report. `waiting`: the turn ended while the engine holds
 // the agent for background work of its own, so it is no exit (see `delegateTurn`).
-type Turn = { outcome: DelegateOutcome; report: string; waiting?: boolean };
+type Turn = { outcome: DelegateOutcome; report: string; waiting?: boolean; reason?: string };
 
 const reported = (rt: Runtime, id: string, report: string) => rt.core.delegates.apply({ type: "reported", id, text: report, turn: true }, NO_JOB);
-const exited = (rt: Runtime, id: string, { outcome, waiting }: Pick<Turn, "outcome" | "waiting">) =>
-	rt.core.delegates.apply({ type: "exited", id, outcome, ...(waiting ? { waiting } : {}) }, NO_JOB);
+const exited = (rt: Runtime, id: string, { outcome, waiting, reason }: Pick<Turn, "outcome" | "waiting" | "reason">) =>
+	rt.core.delegates.apply({ type: "exited", id, outcome, ...(waiting ? { waiting } : {}), ...(reason ? { reason } : {}) }, NO_JOB);
 
 // The exit saves the report, so it goes first.
 async function finish(rt: Runtime, id: string, turn: Turn) {
@@ -276,11 +276,14 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 		const { rt, record } = found;
 		const outcome: DelegateOutcome = e.isAborted || e.reason === "aborted" ? "aborted" : e.reason === "answer" ? "completed" : "failed";
 		const answer = e.answer.trim();
-		const report = answer || (outcome === "completed" ? "" : `Failed: ${e.reason}`);
+		// A failed turn with no answer has no report of its own: the core words one from its reason when the delegate ran a tool, and tells the lead instead when it ran none.
+		const reason = outcome === "failed" && !answer ? rt.failures.get(e.agentId) ?? e.reason : undefined;
+		rt.failures.delete(e.agentId);
+		const report = answer || (outcome === "completed" || outcome === "failed" ? "" : `Failed: ${e.reason}`);
 		// A subagent whose loop holds it for work of its own (a background command) is no exit: a teammate's rule, which always idles. Its
 		// next turn takes the issue up again, so the report is posted and the issue is kept. Whether it is held is read after the engine
 		// finalized the turn, so the exit waits for that.
-		if (outcome !== "completed" || record.isTeammate) await waitFor($, rt, finish(rt, record.id, { outcome, report }), EVENT_MS);
+		if (outcome !== "completed" || record.isTeammate) await waitFor($, rt, finish(rt, record.id, { outcome, report, reason }), EVENT_MS);
 		else if (rt.backgrounded.get(e.agentId)?.size) await waitFor($, rt, finish(rt, record.id, { outcome, report, waiting: true }), EVENT_MS);
 		else {
 			if (report) await waitFor($, rt, reported(rt, record.id, report), EVENT_MS);
@@ -296,6 +299,7 @@ export async function delegateWoken($: EngineInterface, agentId: string) {
 	try {
 		// The turn that ended was no exit after all: a wait the engine had not shown yet.
 		runtime()?.deciding.get(agentId)?.cancel();
+		runtime()?.failures.delete(agentId);
 		// The run it waited for goes on: a new background command starts the wait again.
 		runtime()?.backgrounded.delete(agentId);
 		const found = await find($, agentId);

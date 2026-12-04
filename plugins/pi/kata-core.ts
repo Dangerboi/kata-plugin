@@ -2356,7 +2356,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				const notices = params.op === "view" || quiet ? [] : await namedParentNotices(job, ctx);
 				// Taken last, with nothing after it that can fail: a call that fails leaves the queue for the next result.
 				if (!quiet && main(ctx)) await bounded(verdicts.poll());
-				const owed = quiet ? [] : [...findingNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine);
+				const owed = quiet ? [] : [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine);
 				const queued = quiet ? [] : leadLines(ctx);
 				const option = !quiet && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
 				return withNotice(deletionNotice(params.op === "init"), [planText, ...option, ...owed, ...notices.map(todoNoticeLine), ...queued].join("\n"));
@@ -2747,6 +2747,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return tellOnce(ctx, r => r.finding, (r, f) => ({ kind: "finding", name: nameOf(r), ref: f.ref, handle: f.handle, outcome: f.outcome }));
 	}
 
+	// One line per delegate of this lead that failed before it ran a tool or answered (so it left no comment and has no finding), told once; `failure.told` goes into the lead's snapshot.
+	function failureNotices(ctx: HostContext): TodoNotice[] {
+		return tellOnce(ctx, r => r.exited === "failed" && !r.ranTool ? r.failure : undefined, (r, f) => ({ kind: "delegate-failed", name: nameOf(r), reason: f.reason }));
+	}
+
 	// One line per delegate of this lead that ran untracked (its text named no plan item or ticket) and exited, told once; `unnamed.told` goes into the lead's snapshot.
 	// The item it resembles is named only while it is still open; otherwise the line is the generic one.
 	function untrackedNotices(ctx: HostContext): TodoNotice[] {
@@ -2828,7 +2833,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			notices.push({ kind: "claim", ref: itemRef ?? note.ref, itemRef, parent: state.plan.parent, why: claimWhy(note), reason: note.reason });
 		}
 		for (const d of dropped) {
-			if (notices.some(n => n.kind !== "lead" && n.ref === d.ref)) continue;
+			if (notices.some(n => "ref" in n && n.ref === d.ref)) continue;
 			if (!applied) notices.push({ kind: "closing", ...d });
 			// A pass that failed before any step ran left the task unmirrored, with nothing said.
 			else if (!state.plan.local && nativeOpen(state.native.prev.get(d.content))) { state.toldWaiting.add(d.ref); notices.push({ kind: "waiting", ...d }); }
@@ -2849,7 +2854,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (main(ctx)) await bounded(verdicts.poll(), left());
 		notices.push(...leadLines(ctx).map((line): TodoNotice => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
 		// A delegate's finding and untracked line lead the result, as in the todo call.
-		notices.unshift(...findingNotices(ctx), ...untrackedNotices(ctx));
+		notices.unshift(...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx));
 		// What the call's own drop or removal did comes before every other line.
 		notices.sort((a, b) => +!OWN_LINES.has(a.kind) - +!OWN_LINES.has(b.kind));
 		const lines = [...new Set(notices.map(todoNoticeLine))];
@@ -2871,7 +2876,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const viewNotice = async (ctx: HostContext): Promise<string> => {
 		if (!main(ctx)) return "";
 		await bounded(verdicts.poll());
-		const lines = [...findingNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine).concat(leadLines(ctx));
+		const lines = [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine).concat(leadLines(ctx));
 		return lines.join("\n");
 	};
 	const todoNotice = async (ctx: HostContext, phases: NativePhase[], options: { applies?: boolean } = {}) => (await todoResult(ctx, phases, options)).notice;

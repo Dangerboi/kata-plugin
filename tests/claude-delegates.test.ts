@@ -91,6 +91,56 @@ test("a todo view after a subagent settled shows its finding once, and the next 
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("its finding is");
 });
 
+const FAILURE = "There's an issue with the selected model (x/y). It may not exist or you may not have access to it.";
+const failTurn = (h: ClaudeHost, agentId: string, reason = "error") => h.agentTurn(agentId, "", { reason });
+
+test("a subagent that fails before it runs a tool leaves no comment, its issue is rolled back, and the lead is told why, once, with no finding", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-fail-start");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.fire("classic.StopFailure", { agent_id: "agent-fail-start", error: "invalid_request", last_assistant_message: FAILURE });
+	await failTurn(h, "agent-fail-start");
+	expect(await commentsOf(ref)).toEqual([]);
+	expect((await show(ref)).issue.metadata["claude.subagent_id"]).toBeUndefined();
+	const next = (await h.todo({ op: "start", task: "Document the parser output" })).result;
+	expect(next.split("\n").filter((line: string) => line.includes("Parser work failed"))).toEqual([`Kata: Parser work failed before it ran a tool or answered, and left no comment: ${FAILURE}`]);
+	expect(next).not.toContain("its finding is");
+	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("Parser work failed");
+});
+
+test("a subagent that fails before it runs a tool with no failure text from the engine is told to the lead with the turn's code", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-fail-code");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await failTurn(h, "agent-fail-code");
+	expect(await commentsOf(ref)).toEqual([]);
+	const next = (await h.todo({ op: "start", task: "Document the parser output" })).result;
+	expect(next).toContain("Kata: Parser work failed before it ran a tool or answered, and left no comment: error");
+});
+
+test("an untracked subagent that fails before it runs a tool posts no report on the plan parent, and the lead is told why", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "Please implement the parsing module carefully.", description: "Parser scan" }, "agent-fail-untracked");
+	await h.fire("classic.StopFailure", { agent_id: "agent-fail-untracked", error: "invalid_request", last_assistant_message: FAILURE });
+	await failTurn(h, "agent-fail-untracked");
+	expect(await planReports(h)).toEqual([]);
+	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).toContain(`Kata: Parser scan failed before it ran a tool or answered, and left no comment: ${FAILURE}`);
+});
+
+test("a subagent that fails after it ran a tool, with no answer, posts the engine's failure text as its report", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-fail-late");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	await h.agentCall("agent-fail-late", "Read", { file_path: "src/parser.ts" });
+	await h.fire("classic.StopFailure", { agent_id: "agent-fail-late", error: "server_error", last_assistant_message: FAILURE });
+	await failTurn(h, "agent-fail-late");
+	const report = (await show(ref)).comments.find((c: any) => c.body.startsWith("Report from subagent"));
+	expect(report.body).toContain(`Failed: ${FAILURE}`);
+	const next = (await h.todo({ op: "start", task: "Document the parser output" })).result;
+	expect(next).toContain(`Kata: Parser work failed ${ref}; its finding is ${ref}:${report.handle.replace("c:", "")}`);
+	expect(next).not.toContain("failed before it ran a tool");
+});
+
 test("a refute of a subagent's finding reaches the lead's next todo result from Kata's events, once, though the verifier closed its issue", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-verdict");
