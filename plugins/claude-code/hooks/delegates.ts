@@ -96,21 +96,29 @@ function used($: EngineInterface, rt: Runtime, id: string) {
 }
 
 // What an Agent call carries to its result, by its call id: the spawn event carries the call's id but not its `isolation`, and the line that tells the lead
-// the spawn is untracked is made inside the spawn, after the engine accepted it. Held only while the call runs.
+// the spawn is untracked is made inside the spawn, after the engine accepted it. `waiting`: the calls whose result will carry that line (a Workflow's agents
+// share their call's id but are no Agent call, so they are not asked for it). Held only while the call runs.
 const isolations = new Map<string, unknown>();
-const untrackedLines = new Map<string, string>();
+const waiting = new Set<string>();
+const untrackedLines = new Map<string, { id: string; line: string }>();
 export const onAgentCall: Hook<"tool.call"> = async ($, e, next) => {
 	if (e.agentId !== undefined) return next(e);
 	if (e.isolation) isolations.set(e.tool_use_id, e.isolation);
+	waiting.add(e.tool_use_id);
 	try {
 		const done = await next(e);
-		const line = untrackedLines.get(e.tool_use_id);
-		if (!line || !done || done.deny !== undefined || done.isError) return done;
-		if (typeof done.text === "string") return { ...done, text: `${done.text}\n${line}` };
-		if (typeof done.result === "string") return { ...done, result: `${done.result}\n${line}` };
-		return { ...done, text: line };
+		const told = untrackedLines.get(e.tool_use_id);
+		if (!told || !done || done.deny !== undefined || done.isError) return done;
+		const rt = runtime();
+		let out: typeof done;
+		if (typeof done.text === "string") out = { ...done, text: `${done.text}\n${told.line}` };
+		else if (typeof done.result === "string") out = { ...done, result: `${done.result}\n${told.line}` };
+		else out = { ...done, text: told.line };
+		if (rt) await waitFor($, rt, rt.core.delegates.toldAtSpawn(told.id, NO_JOB), ENGINE_MS);
+		return out;
 	} finally {
 		isolations.delete(e.tool_use_id);
+		waiting.delete(e.tool_use_id);
 		untrackedLines.delete(e.tool_use_id);
 	}
 };
@@ -233,10 +241,10 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	// A remote agent has no loop here, so nothing ends it or settles its task: the call said so (`isolation`), or the engine's list, which
 	// answered, has no row for the agent just spawned (an agent type that sets `isolation: remote` itself; the list never shows a Workflow's agents, so those are left to the call's `isolation`).
 	if (remote || (rows && !row && result.agentId && !e.isTeammate && !e.workflow)) await abandon($, rt, id, await spend(RETURN_MS));
-	else if (!untracked && e.tool_use_id) {
+	else if (!untracked && e.tool_use_id && waiting.has(e.tool_use_id)) {
 		// The lead can fix a forgotten name only now, so a spawn that named nothing is told in the Agent call's result, not after the delegate exits.
 		const line = await waitFor($, rt, rt.core.delegates.untrackedAtSpawn(id, NO_JOB), await within(spend, RETURN_MS));
-		if (line) untrackedLines.set(e.tool_use_id, line);
+		if (line) untrackedLines.set(e.tool_use_id, { id, line });
 	}
 	return result;
 }

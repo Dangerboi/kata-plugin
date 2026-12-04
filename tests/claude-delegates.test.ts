@@ -202,6 +202,24 @@ test("an Agent call that names a plan item, or the plan parent, carries no untra
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("untracked");
 });
 
+test("a Workflow agent whose prompt names nothing, and an Agent call that errored, still get the untracked line after the exit", async () => {
+	const h = await started();
+	await h.spawn({ tool_use_id: "toolu_workflow_u", workflow: { runId: "wf_u", agentIndex: 1 }, prompt: "Please implement the parsing module carefully.", description: "Workflow scan" }, "wf-untracked");
+	await h.agentCall("wf-untracked", "Read");
+	await h.agentTurn("wf-untracked", "The parsing module reads fine.");
+	const failedId = "toolu_agent_failed";
+	const input = { prompt: "Please document the parsing output carefully.", description: "Docs scan" };
+	const failed = await h.fire("tool.call", { tool: "Agent", tool_use_id: failedId, ...input }, async () => {
+		await h.spawn({ tool_use_id: failedId, ...input }, "agent-errored");
+		return { isError: true, text: "Agent failed." };
+	});
+	expect(failed.text).toBe("Agent failed.");
+	await h.agentCall("agent-errored", "Read");
+	await h.agentTurn("agent-errored", "The docs read fine.");
+	const lines = (await h.todo({ op: "start", task: "Document the parser output" })).result.split("\n").filter((line: string) => line.includes("ran untracked"));
+	expect(lines.map((line: string) => /subagent (.+?) ran untracked/.exec(line)?.[1]).sort()).toEqual(["Docs scan", "Workflow scan"]);
+});
+
 test("an assigned delegate's prompt tells it to leave its issue open and record an open PR in work.pr_url, not close on it", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-pr");

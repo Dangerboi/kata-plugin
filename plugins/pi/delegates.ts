@@ -343,8 +343,10 @@ export interface Delegates {
 	// The call is over: what its spawns reserved and no delegate took is free again, and a check of it still running reserves nothing.
 	release(call: string): void;
 	// A delegate that began and named no plan item or ticket (see DelegateRecord `unnamed`) is told to the lead at once: the line, or undefined when it is or may be
-	// tracked. The host puts it in the spawn's result; the delegate's exit then says nothing more.
+	// tracked. The host puts it in the spawn's result and then says it reached the lead (`toldAtSpawn`).
 	untrackedAtSpawn(id: string, within: Job): Promise<string | undefined>;
+	// The line `untrackedAtSpawn` made reached the lead: the exit tells nothing more.
+	toldAtSpawn(id: string, within: Job): Promise<void>;
 	// Reads what the texts of a call's spawns work (see check) against the lead's plan: the text of the refusal that makes the
 	// call refuse its spawns, or undefined. A check that fails otherwise (Kata unusable) is logged and the spawns run unreserved.
 	reserve(texts: string[], call: string | undefined, within: Job): Promise<string | undefined>;
@@ -538,7 +540,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 	const scopeOf = (r: DelegateRecord): Scope => ({ parent: r.parent, workspace: r.workspace, label: r.parentLabel, leadTeammate: r.leadTeammate, teammate: r.teammate, leadSession: r.leadSessionId });
 
-	// Tells a spawn that named nothing at once: the line for the lead, or undefined when the delegate is (or may be) tracked. Marks it told, so its exit says nothing more.
+	// The line that tells a spawn that named nothing at once, or undefined when the delegate is (or may be) tracked. It marks nothing told: the host calls
+	// `toldAtSpawn` once the line reached the lead, and until then the exit still tells it.
 	async function untrackedAtSpawn(id: string, within: Job): Promise<string | undefined> {
 		try {
 			return await env.serial(async job => {
@@ -551,12 +554,18 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 					r.unnamed = await unnamedBy(job, r, src, await env.kata.projectNames(job, src.workspace));
 				}
 				if (!r.unnamed || r.unnamed.told) return undefined;
-				r.unnamed.told = true;
 				save(job, r);
 				const { match } = r.unnamed;
 				return todoNoticeLine({ kind: "untracked", name: nameOf(r), now: true, ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) });
 			}, within);
 		} catch (error) { env.debug(error); }
+	}
+
+	function toldAtSpawn(id: string, within: Job): Promise<void> {
+		return env.serial(async job => {
+			const r = env.store.get(id);
+			if (r?.unnamed) { r.unnamed.told = true; save(job, r); }
+		}, within).catch(env.debug);
 	}
 
 	// Decides what the delegate works and writes the assignment. A delegate that names nothing, or something the rules
@@ -1211,6 +1220,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		check,
 		release: call => { reservations.delete(call); checks.delete(call); },
 		untrackedAtSpawn,
+		toldAtSpawn,
 		async reserve(texts, call, within) {
 			try { await check(texts, call, undefined, within); }
 			catch (error) {
