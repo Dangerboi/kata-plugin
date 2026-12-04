@@ -8,6 +8,7 @@ import { proofMessage, proofProblem, type Task } from "../core/model";
 const diffTodoList = (plan: PlanItem[], accepted: ReadonlySet<string>, incoming: readonly ListItem[]) => diffList(plan, accepted, incoming, { tool: "todowrite" });
 
 const LONG = "Changed the parser and verified it with the unit tests";
+const refusedWith = (problems: string[], ...phrases: string[]) => { expect(problems).toHaveLength(1); for (const phrase of phrases) expect(problems[0]).toContain(phrase); };
 const none = new Set<string>();
 const ops = (plan: PlanItem[], incoming: ListItem[], accepted = none) => {
 	const result = diffTodoList(plan, accepted, incoming);
@@ -40,7 +41,10 @@ describe("diffTodoList", () => {
 
 	test("blank and duplicate content are refused", () => {
 		const r = refusal([], [{ content: "  ", status: "pending" }, { content: "a", status: "pending" }, { content: "a", status: "pending" }]);
-		expect(r.problems).toEqual(["an item has blank content", "\"a\" appears more than once"]);
+		expect(r.problems).toHaveLength(2);
+		expect(r.problems[0]).toContain("blank");
+		expect(r.problems[1]).toContain("\"a\"");
+		expect(r.problems[1]).toContain("more than once");
 	});
 
 	test("new items become one append, then start, done or block", () => {
@@ -81,10 +85,10 @@ describe("diffTodoList", () => {
 		expect(ops(plan, [{ content: "a", status: "completed", message: "short", evidence: ["commit:abc"] }])).toEqual([
 			{ op: "done", task: "a", message: "short", evidence: ["commit:abc"] },
 		]);
-		expect(refusal(plan, [{ content: "a", status: "completed", evidence: ["e"] }]).problems).toEqual(["\"a\" cannot be completed without a message saying what changed and how it was verified"]);
-		expect(refusal(plan, [{ content: "a", status: "completed", message: `   ${" ".repeat(60)}`, evidence: ["e"] }]).problems[0]).toContain("without a message saying");
-		expect(refusal(plan, [{ content: "a", status: "completed", message: "short", evidence: [] }]).problems).toEqual(["\"a\" cannot be completed without evidence"]);
-		expect(refusal(plan, [{ content: "a", status: "completed", message: LONG, evidence: [] }]).problems).toEqual(["\"a\" cannot be completed without evidence"]);
+		refusedWith(refusal(plan, [{ content: "a", status: "completed", evidence: ["e"] }]).problems, "\"a\"", "without a message");
+		refusedWith(refusal(plan, [{ content: "a", status: "completed", message: `   ${" ".repeat(60)}`, evidence: ["e"] }]).problems, "without a message");
+		refusedWith(refusal(plan, [{ content: "a", status: "completed", message: "short", evidence: [] }]).problems, "\"a\"", "without evidence");
+		refusedWith(refusal(plan, [{ content: "a", status: "completed", message: LONG, evidence: [] }]).problems, "\"a\"", "without evidence");
 	});
 
 	test("a refusal for missing evidence carries what the seen callback names for the item; a message alone does not", () => {
@@ -92,15 +96,17 @@ describe("diffTodoList", () => {
 		const line = "Kata: seen since this task started: test:bun test (exit 0). Pass one as evidence if it proves the work.";
 		const seen = (item: ListItem) => (item.content === "a" ? line : undefined);
 		const problems = (incoming: ListItem[]) => { const r = diffList(plan, none, incoming, { tool: "todowrite" }, seen); if ("ops" in r) throw new Error("expected refusal"); return r.problems; };
-		expect(problems([{ content: "a", status: "completed", message: LONG, evidence: [] }])).toEqual([`"a" cannot be completed without evidence\n  ${line}`]);
-		expect(problems([{ content: "a", status: "completed", message: " ", evidence: [] }])).toEqual([`"a" cannot be completed without a message (saying what changed and how it was verified) and evidence\n  ${line}`]);
-		expect(problems([{ content: "a", status: "completed", evidence: ["e"] }])).toEqual(["\"a\" cannot be completed without a message saying what changed and how it was verified"]);
+		refusedWith(problems([{ content: "a", status: "completed", message: LONG, evidence: [] }]), "\"a\"", "without evidence", `\n  ${line}`);
+		refusedWith(problems([{ content: "a", status: "completed", message: " ", evidence: [] }]), "\"a\"", "without a message", "and evidence", `\n  ${line}`);
+		const bare = problems([{ content: "a", status: "completed", evidence: ["e"] }]);
+		refusedWith(bare, "\"a\"", "without a message");
+		expect(bare[0]).not.toContain("seen since");
 	});
 
 	test("cancelling an open item needs a reason and becomes drop", () => {
 		const plan: PlanItem[] = [{ content: "a", status: "pending" }];
 		expect(ops(plan, [{ content: "a", status: "cancelled", reason: "not needed" }])).toEqual([{ op: "drop", task: "a", message: "not needed" }]);
-		expect(refusal(plan, [{ content: "a", status: "cancelled", reason: " " }]).problems).toEqual(["\"a\" cannot be cancelled without a reason"]);
+		refusedWith(refusal(plan, [{ content: "a", status: "cancelled", reason: " " }]).problems, "\"a\"", "without a reason");
 	});
 
 	test("open item transitions", () => {
@@ -110,7 +116,7 @@ describe("diffTodoList", () => {
 		expect(ops(pending, [{ content: "a", status: "in_progress", blocker: "w" }])).toEqual([{ op: "block", task: "a", reason: "w" }]);
 		const started: PlanItem[] = [{ content: "a", status: "in_progress" }];
 		expect(ops(started, [{ content: "a", status: "in_progress", blocker: "w" }])).toEqual([{ op: "block", task: "a", reason: "w" }]);
-		expect(refusal(started, [{ content: "a", status: "pending" }]).problems[0]).toContain("to pause it, keep it in_progress and set blocker");
+		refusedWith(refusal(started, [{ content: "a", status: "pending" }]).problems, "keep it in_progress", "set blocker");
 	});
 
 	test("blocked item transitions", () => {
@@ -204,7 +210,7 @@ describe("a content that appears in several plan tasks", () => {
 	});
 
 	test("a copy that is missing from the list is reported once", () => {
-		expect(refusal(twice("pending", "pending"), []).problems).toEqual([`"t" was added to the Kata plan outside this session and is requested work: send it back unchanged`]);
+		refusedWith(refusal(twice("pending", "pending"), []).problems, "\"t\"", "send it back unchanged");
 	});
 
 	test("an op names the open copy by ref when another copy is closed", () => {
@@ -226,7 +232,8 @@ describe("a content that appears in several plan tasks", () => {
 		for (const list of sent) {
 			const problems = refusal(shared, list).problems;
 			expect(problems).toHaveLength(1);
-			expect(problems[0]).toContain(`"t" appears in more than one phase naming the same ticket, so todowrite cannot change it: ask the user to remove the duplicate item`);
+			expect(problems[0]).toContain(`"t" appears in more than one phase`);
+			expect(problems[0]).toContain("ask the user to remove the duplicate");
 		}
 		const blocked = shared.map(t => ({ ...t, status: "blocked", blocker: "w" }) as PlanItem);
 		expect(refusal(blocked, [{ content: "t", status: "in_progress" }]).problems).toHaveLength(1);

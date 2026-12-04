@@ -239,7 +239,7 @@ test("the lead's next todowrite result says a subagent whose prompt named nothin
 	const { child } = await spawn(host, id, { prompt: "Please implement the parsing module carefully.", background: true });
 	await finish(host, child, async () => "The parsing module reads fine.");
 	const next = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "in_progress"]));
-	expect(next.text.split("\n").filter((line: string) => line.includes("ran untracked"))).toEqual([expect.stringMatching(/^Kata: subagent .+ ran untracked: its task text named no plan item or ticket\. It looks like "Implement parser module" \(\S+#\w+\); name a plan item by its exact title or ref to track it\.$/)]);
+	expect(next.text.split("\n").filter((line: string) => line.includes("ran untracked"))).toEqual([expect.stringMatching(/^Kata: subagent .+ ran untracked\b.*"Implement parser module" \(\S+#\w+\)/)]);
 	const again = await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
 	expect(again.text).not.toContain("ran untracked");
 });
@@ -655,7 +655,8 @@ test("a todowrite that sends an item in progress while its ticket's delegate hol
 	expect(listed.status, listed.text).not.toBe("error");
 	expect(listed.text).not.toContain("is delegated");
 	expect(listed.text).toContain("— delegated to Work item");
-	expect(listed.text).toContain(`"${ticket}: make the change" stays pending: its ticket ${ticket} is held by your delegate`);
+	expect(listed.text).toContain(`"${ticket}: make the change" stays pending`);
+	expect(listed.text).toContain(`its ticket ${ticket} is held by your delegate`);
 	expect(statusOf((await show(ticket)).issue)).toBe(held.issue.metadata["todo.status"]);
 	await useTool(host, running.child);
 	await finish(host, running.child, async () => "Left it open.");
@@ -663,7 +664,8 @@ test("a todowrite that sends an item in progress while its ticket's delegate hol
 	expect(statusOf((await show(ticket)).issue)).toBe("pending");
 	const again = await write(host, id, list);
 	expect(again.status, again.text).not.toBe("error");
-	expect(again.text).toContain("send the item pending, then in_progress".replace("send", "Send"));
+	expect(again.text).toContain("the hand-back is for you to review");
+	expect(again.text).not.toContain("is held by your delegate");
 	// The resent list ran no core op, so it is a view: the hand-back's finding is told now.
 	expect(again.text.split("\n").filter((line: string) => line.includes("its finding is"))).toEqual([expect.stringMatching(new RegExp(`^Kata: .+ finished ${ticket}; its finding is ${ticket}:`))]);
 	expect(statusOf((await show(ticket)).issue)).toBe("pending");
@@ -681,7 +683,7 @@ test("a spawn that would delegate a ticket other open items name is told the way
 	const { result, child } = await spawn(host, id, { prompt: `Work on ${ticket}.` }, async () => "never");
 	expect(result.status).toBe("error");
 	expect(child).toBeUndefined();
-	expect(result.text).toContain(`or plan the work as child issues (start a session whose first todowrite passes ref ${ticket}) and delegate one of those.`);
+	expect(result.text).toContain(`first todowrite passes ref ${ticket}`);
 	expect(result.text).not.toContain("todo init");
 });
 

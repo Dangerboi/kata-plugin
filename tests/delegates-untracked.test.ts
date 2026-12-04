@@ -313,7 +313,8 @@ const untrackedLines = async (a: ReturnType<typeof lead>, task: string, op: "sta
   const result = (await a.core.todo.apply(a.ctx, op, op === "view" ? {} : { task }, NO_JOB)).content[0].text as string;
   return result.split("\n").filter(line => line.includes("ran untracked"));
 };
-const GENERIC = "Name a plan item by its exact title or ref to track it.";
+// The line that guesses no item: it says the text named none and carries no "It looks like" guess.
+const expectGeneric = (line: string) => { expect(line).toContain("named no plan item or ticket"); expect(line).toContain("exact title or ref"); expect(line).not.toContain("It looks like"); };
 const runs = async (a: ReturnType<typeof lead>, name: string, text: string) => {
   await a.delegates.apply(a.started(name, text), NO_JOB);
   await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
@@ -325,8 +326,12 @@ test("a delegate whose text names no item but resembles one is told to the lead 
   await a.delegates.apply(a.started("sg1", "Please build a sigma widget with extra layout"), NO_JOB);
   expect(await untrackedLines(a, "Lead step")).toEqual([]);
   await a.delegates.apply({ type: "exited", id: "sg1", outcome: "completed" }, NO_JOB);
-  const line = `Kata: subagent sg1 ran untracked: its task text named no plan item or ticket. It looks like "Build the sigma widget" (${ref}); name a plan item by its exact title or ref to track it.`;
-  expect(await untrackedLines(a, "Lead step two", "view")).toEqual([line]);
+  const shown = await untrackedLines(a, "Lead step two", "view");
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toStartWith("Kata:");
+  expect(shown[0]).toContain("sg1 ran untracked");
+  expect(shown[0]).toContain(`"Build the sigma widget" (${ref})`);
+  expect(shown[0]).toContain("exact title or ref");
   expect(await untrackedLines(a, "Lead step two")).toEqual([]);
   expect(await untrackedLines(a, "Lead step three")).toEqual([]);
 });
@@ -349,7 +354,7 @@ test("a tie, or one shared word, gets the generic line", async () => {
   await runs(a, "one", "Look at widget");
   const lines = await untrackedLines(a, "Lead step");
   expect(lines).toHaveLength(2);
-  for (const line of lines) expect(line).toEndWith(`named no plan item or ticket. ${GENERIC}`);
+  for (const line of lines) expectGeneric(line);
 });
 
 test("a delegate that exited before its spawn was read, a blank text and an empty plan get no line", async () => {
@@ -374,7 +379,7 @@ test("an item a live delegate holds is never the match", async () => {
   await runs(a, "second", "Write sigma widget docs page text");
   const lines = await untrackedLines(a, "Lead step");
   expect(lines).toHaveLength(1);
-  expect(lines[0]).toEndWith(`named no plan item or ticket. ${GENERIC}`);
+  expectGeneric(lines[0]);
 });
 
 test("an item another session started is never the match", async () => {
@@ -386,7 +391,7 @@ test("an item another session started is never the match", async () => {
   await runs(a, "other", "Write sigma widget docs page text");
   const lines = await untrackedLines(a, "Lead step");
   expect(lines).toHaveLength(1);
-  expect(lines[0]).toEndWith(`named no plan item or ticket. ${GENERIC}`);
+  expectGeneric(lines[0]);
 });
 
 test("an item closed before the line is built is not named", async () => {
@@ -397,7 +402,7 @@ test("an item closed before the line is built is not named", async () => {
   await a.core.todo.command(a.ctx, "");
   const lines = await untrackedLines(a, "Lead step");
   expect(lines).toHaveLength(1);
-  expect(lines[0]).toEndWith(`named no plan item or ticket. ${GENERIC}`);
+  expectGeneric(lines[0]);
 });
 
 test("a delegate with a finding gets the finding line before the untracked lines, and two delegates get a line each", async () => {
@@ -409,8 +414,11 @@ test("a delegate with a finding gets the finding line before the untracked lines
   const lines = text.split("\n").filter(line => line.includes("its finding is") || line.includes("ran untracked"));
   expect(lines).toHaveLength(3);
   expect(lines[0]).toContain("om1 finished");
-  expect(lines[1]).toBe(`Kata: subagent om1 ran untracked: its task text named no plan item or ticket. ${GENERIC}`);
-  expect(lines[2]).toContain(`subagent om2 ran untracked: its task text named no plan item or ticket. It looks like "Fix the lambda parser"`);
+  expect(lines[1]).toStartWith("Kata:");
+  expect(lines[1]).toContain("om1 ran untracked");
+  expectGeneric(lines[1]);
+  expect(lines[2]).toContain("om2 ran untracked");
+  expect(lines[2]).toContain('It looks like "Fix the lambda parser"');
 });
 
 test("a resumed lead does not tell the line again; one that never told it does, and the flag is saved with the record", async () => {
@@ -442,7 +450,7 @@ test("a ticket item a live delegate holds is not named as the item an untracked 
   await runs(a, "tk-second", "Please fix lambda parser quickly");
   const lines = await untrackedLines(a, "Lead step");
   expect(lines).toHaveLength(1);
-  expect(lines[0]).toEndWith(`named no plan item or ticket. ${GENERIC}`);
+  expectGeneric(lines[0]);
 });
 
 test("an untracked delegate that exited with no report is still told as untracked after a reload", async () => {

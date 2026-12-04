@@ -5,6 +5,7 @@ import { TODO_WORDING } from "../core/wording";
 import { HANDLE_REPLY, namesHandle } from "../core/model";
 import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
+import { expectRules } from "./rules";
 
 // Delegate assignment: a started delegate takes its plan task or ticket, `check` refuses and reserves, and what the lead may still start.
 const { PROJECT, cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, refOf, ticketRef, closeByDelegate, heldByAnotherDelegate, savedDelegates, requestsFor, resume } = delegatesFixture();
@@ -188,7 +189,8 @@ test("a refusal for a delegated task gives the host's refresh words", async () =
   await a.delegates.apply(a.started("chi", "Build the chi widget"), NO_JOB);
   const result = await a.core.todo.apply(a.ctx, "done", { task: "Build the chi widget", message: "Finished the chi widget and checked it with the fixture.", evidence: ["test:delegates fixture"] }, NO_JOB);
   expect(result.isError).toBe(true);
-  expect(result.content[0].text).toContain("is delegated. Its subagent must manage and close it. Send the list again to refresh.");
+  expect(result.content[0].text).toContain("is delegated");
+  expect(result.content[0].text).toContain("Send the list again to refresh.");
 });
 
 test("a long init message titles the automatic parent cut to 120 characters", async () => {
@@ -365,7 +367,7 @@ test("the sentence names the CLI form and stacks with the leave-open phrase", as
   const a = lead(); await a.plan(["Check the yt widget", "Lead step"]);
   const brief = await briefOf(a, "yt", 'Complete "Check the yt widget": refute xvfk:52q392. Leave the Kata issue open.');
   expect(brief).toContain(HANDLE_REPLY);
-  expect(brief).toContain('or your task says "leave the Kata issue open"');
+  expectRules(brief, "leave-open-phrase");
   expect(savedDelegates(a.entries)?.[0]).toMatchObject({ id: "yt", leaveOpen: true, citesHandle: true });
 });
 
@@ -400,15 +402,16 @@ test("start of a second item names the item it sent back to pending; delegated i
   const status = async (ref: string) => (await show(ref)).issue.metadata["todo.status"];
   const second = await a.core.todo.apply(a.ctx, "start", { task: "Build the sigma widget" }, NO_JOB);
   const text = second.content[0].text as string;
-  expect(text).toContain('"Build the rho widget" went back to pending');
-  expect(text).toContain("parallel delegates need no start");
+  expect(text).toContain('"Build the rho widget" went back');
+  expect(text).toContain("back to pending");
+  expect(text).toContain("need no start");
   expect(await status(rho)).toBe("pending");
   await a.delegates.apply(a.started("rho", 'Complete "Build the rho widget"'), NO_JOB);
   await a.delegates.apply(a.started("sigma", 'Complete "Build the sigma widget"'), NO_JOB);
   expect(await status(rho)).toBe("in_progress");
   expect(await status(sigma)).toBe("in_progress");
   const third = await a.core.todo.apply(a.ctx, "start", { task: "Build the tau widget" }, NO_JOB);
-  expect(third.content[0].text).not.toContain("went back to pending");
+  expect(third.content[0].text).not.toContain("back to pending");
   expect(await status(rho)).toBe("in_progress");
   expect(await status(sigma)).toBe("in_progress");
   expect(await status(tau)).toBe("in_progress");

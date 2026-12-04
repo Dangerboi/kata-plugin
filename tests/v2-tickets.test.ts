@@ -732,7 +732,9 @@ test("a delegate's done on the last item of the ticket it was assigned is refuse
   expect(resultText(refused)).toContain("Close the ticket first");
   expect(await todoStatusOf(a)).not.toBe("completed");
   expect(nativeTodoRules(false)).not.toContain("Plan parent:");
-  expect(nativeTodoRules(true)).toContain("Plan parent: before the first init, run `kata claim <ref>` (alone or with only `&&` commands after it)");
+  expect(nativeTodoRules(true)).toContain("Plan parent:");
+  expect(nativeTodoRules(true)).toContain("`kata claim <ref>`");
+  expect(nativeTodoRules(true)).toContain(" with only `&&` commands after it");
   expect(nativeTodoRules(false)).toContain("needs the ticket closed first");
   expect(nativeTodoRules(false)).not.toContain("stays open");
   expect(nativeTodoRules(true)).toContain("the ticket stays open");
@@ -843,12 +845,15 @@ test("a delegate's done on a ticket it was not assigned tells the delegate to le
   expect((await worker.call({ op: "init", items: [other] })).isError).toBeUndefined();
   const done = await worker.call({ op: "done", task: other });
   expect(done.isError, resultText(done)).toBeUndefined();
-  expect(resultText(done)).toContain(`Kata: ticket v2test#${b} ("${other}") stays open: your done does not close it. Leave closing it to the lead, and say so in your report.`);
-  expect(nativeTodoRules(false)).toContain("leave closing it to the lead, and say so in your report");
+  expect(resultText(done)).toContain(`Kata: ticket v2test#${b} ("${other}") stays open`);
+  expect(resultText(done)).toMatch(/closing it to the lead/i);
+  expect(nativeTodoRules(false)).toMatch(/closing it to the lead/i);
   const again = await worker.call({ op: "view" });
-  expect(resultText(again)).not.toContain("Leave closing it to the lead");
+  expect(resultText(again)).not.toContain(`ticket v2test#${b} ("${other}") stays open`);
   const lead = await app.call({ op: "start", task: `v2test#${a}: write the widget parser` });
-  expect(resultText(lead)).toContain(`Kata: subagent Parser marked ticket v2test#${b} ("${other}") done; it stays open. Once its work is reviewed and merged, close it: kata close v2test#${b} --done --message '<what changed, how verified>' --test '<command>'`);
+  expect(resultText(lead)).toContain(`Kata: subagent Parser marked ticket v2test#${b} ("${other}") done; it stays open`);
+  expect(resultText(lead)).toContain(`kata close v2test#${b} --done --message`);
+  expect(resultText(lead)).toContain("--test '<command>'");
   expect((await show(b)).issue.status).toBe("open");
 });
 

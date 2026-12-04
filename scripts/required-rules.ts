@@ -38,7 +38,7 @@ export const REQUIRED_RULES: Rule[] = [
 	{ id: "close-before-done", says: "omp: close the task's issue yourself, then mark it done", in: OMP, all: [/kata close <ref> --done/, /todo done/] },
 	{ id: "open-pr", says: "an unmerged PR is not evidence", in: [...TODO, ...BINDINGS], all: [/\bPR\b[^.]*\b(not merged|unmerged)\b|\b(not merged|unmerged)\b[^.]*\bPR\b/i] },
 	{ id: "pr-url", says: "record an unmerged PR in work.pr_url", in: [...OMP, ...BINDINGS], all: [/work\.pr_url/] },
-	{ id: "evidence-kinds", says: "the evidence a close takes", in: [...TODO, ...BINDINGS], all: [/(commit:|--commit)/, /(test:|--test)/, /(pr:|--pr)/] },
+	{ id: "evidence-kinds", says: "the evidence a close takes", in: [...TODO, ...BINDINGS], all: [/(\bcommit:|--commit\b)/, /(\btest:|--test\b)/, /(\bpr:|--pr\b)/] },
 	{ id: "message-length", says: `a close needs a message of ${PROOF_MIN}+ characters`, in: [...TODO, ...BINDINGS], all: [new RegExp(`${PROOF_MIN}\\+ characters`)] },
 	{ id: "unverified-holds", says: "unverified work is held, not done", in: TOOLS, all: [/unverified/i] },
 	{ id: "verified-close", says: "a delegate closes its issue only when verified, and leaves it open if unfinished", in: BINDINGS, all: [/\bverified\b/i, /unfinished/i] },
@@ -49,7 +49,7 @@ export const REQUIRED_RULES: Rule[] = [
 	{ id: "binding-report", says: "a delegate comments its report before it finishes, whatever the outcome", in: BINDINGS, all: [/before you finish/i, /--body-stdin/] },
 	{ id: "binding-teammate", says: "a delegate runs Kata as its teammate, never --as or KATA_AUTHOR", in: BINDINGS, all: [/--teammate/, /--as\b/, /KATA_AUTHOR/] },
 	{ id: "binding-attention", says: "a delegate sets work.attention when it needs someone", in: BINDINGS, all: [/work\.attention/, /needs-human/, /stuck/] },
-	{ id: "untracked-hands-off", says: "an untracked delegate leaves Kata issues alone and reports in its reply", in: UNTRACKED, all: [near("do not", "create", "claim", "close"), /KATA_REF/, near("report", "reply")] },
+	{ id: "untracked-hands-off", says: "an untracked delegate leaves Kata issues alone and reports in its reply", in: UNTRACKED, all: [near("do not", "create", "claim", "close"), /KATA_REF/, near("\\b(report|results?)\\b", "\\breply\\b")] },
 	{ id: "reminder-stop", says: "a user's stop is obeyed: block the rest with that reason", in: REMINDERS, all: [/asked you to stop/i, /\bblock\b/i] },
 ];
 

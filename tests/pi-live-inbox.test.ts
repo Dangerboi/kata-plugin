@@ -35,7 +35,9 @@ test("a refute of the lead's comment steers Pi with who refuted which comment", 
   const suffix = finding.uid.toLowerCase().slice(-6);
   const answer = (await kata(["comment", verifier, "--refute", `${target}:${suffix}`, "-m", "x".repeat(60), "--json"], undefined, { KATA_TEAMMATE: "verifier-1" })).comment;
   expect(await until(() => app.messages.length === 1)).toBe(true);
-  expect(app.messages[0][0].content).toContain(`pi-builder/verifier-1 refuted your comment c:${suffix} on pitest#${target} (reply ${verifier}:${answer.uid.toLowerCase().slice(-6)} on pitest#${verifier}).\nRead it: kata show pitest#${target} --thread c:${suffix}`);
+  expect(app.messages[0][0].content).toContain(`pi-builder/verifier-1 refuted your comment c:${suffix} on pitest#${target}`);
+  expect(app.messages[0][0].content).toContain(`(reply ${verifier}:${answer.uid.toLowerCase().slice(-6)} on pitest#${verifier})`);
+  expect(app.messages[0][0].content).toContain(`kata show pitest#${target} --thread c:${suffix}`);
 });
 
 // pi clears every queue on Esc without a signal, and puts nothing on the branch for what it cleared.

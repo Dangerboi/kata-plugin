@@ -48,11 +48,18 @@ test("with no Kata hook behind it, /kata status and /kata inbox do not say Kata 
 	const left = { contract: "off", inbox: { address: "alice/lead", delivery: "kata" }, counts: undefined, hookHarness: "pi" } as const;
 	expect(lines(view({ ...left, hook: { kind: "none" } })).requests).toBe("none — run kata agent-hook install pi");
 	expect(lines(view({ ...left, hook: { kind: "unknown", reason: "boom" } })).requests).toBe("unknown — boom");
-	expect(lines(view({ ...left, hook: { kind: "loaded" } })).requests).toBe("Kata supplies the inbox, without this plugin's actor filter");
-	expect(inboxText({ address: "alice/lead", native: true, unsupplied: { kind: "none", text: "run kata agent-hook install pi" }, text: "\n- issue=\"kp#1\" message=\"hi\"" }))
-		.toBe('Kata inbox for "alice/lead": Kata is not supplying it here (run kata agent-hook install pi); this plugin\'s trusted view:\n- issue="kp#1" message="hi"');
-	expect(inboxText({ address: "alice/lead", native: true, unsupplied: { kind: "unknown", text: "boom" }, text: "" }))
-		.toBe('Kata inbox for "alice/lead": whether Kata supplies it here is unknown (boom); this plugin\'s trusted view is empty');
+	expect(lines(view({ ...left, hook: { kind: "loaded" } })).requests).toContain("Kata supplies the inbox");
+	const none = inboxText({ address: "alice/lead", native: true, unsupplied: { kind: "none", text: "run kata agent-hook install pi" }, text: "\n- issue=\"kp#1\" message=\"hi\"" });
+	expect(none).toStartWith('Kata inbox for "alice/lead"');
+	expect(none).toContain("run kata agent-hook install pi");
+	expect(none).not.toContain("Kata supplies");
+	expect(none).toContain('- issue="kp#1" message="hi"');
+	const unknown = inboxText({ address: "alice/lead", native: true, unsupplied: { kind: "unknown", text: "boom" }, text: "" });
+	expect(unknown).toStartWith('Kata inbox for "alice/lead"');
+	expect(unknown).toContain("unknown");
+	expect(unknown).toContain("unknown (boom)");
+	expect(unknown).not.toContain("without that filter");
+	expect(unknown).toContain("empty");
 });
 
 test("/kata status shows a Kata below the minimum, one that proves no release, and one that never answered", () => {
@@ -75,7 +82,10 @@ test("/kata status names each missing piece", () => {
 	expect(down).toMatchObject({ workspace: "/home/a/repo (Kata unavailable: daemon unreachable)", actor: "unknown (no actor)", teammate: "none", refs: "none", contract: "not fetched yet", requests: "not read yet" });
 	expect(lines(view({ scope: "unbound", project: "v2other" })).workspace).toBe("/home/a/repo (not a Kata workspace — plans go to v2other)");
 	expect(lines(view({ inbox: { none: "unset" }, counts: undefined }))).toMatchObject({ inbox: "none — KATA_INBOX_USER is unset", requests: "none" });
-	expect(lines(view({ inbox: { none: "personal" }, counts: undefined })).inbox).toBe("none — KATA_INBOX_USER names a personal inbox; set it to <user>/<name>");
+	const personal = lines(view({ inbox: { none: "personal" }, counts: undefined })).inbox;
+	expect(personal).toStartWith("none");
+	expect(personal).toContain("KATA_INBOX_USER");
+	expect(personal).toContain("<user>/<name>");
 	expect(lines(view({ inbox: { address: "alice/lead", delivery: "live" }, counts: { trusted: 0, foreign: 0 } }))).toMatchObject({ inbox: "alice/lead · live", requests: "none" });
 	expect(lines(view({ inbox: { address: "alice/lead", delivery: "failed" } }))).toMatchObject({ inbox: "alice/lead · last read failed", requests: "read failed" });
 	expect(lines(view({ inbox: { address: "alice/lead", delivery: "failed", code: "project_not_initialized" } })).requests).toBe("read failed: project_not_initialized");
@@ -87,14 +97,19 @@ test("/kata status names each missing piece", () => {
 test("/kata status says to set KATA_TEAMMATE when the inbox address names one the setting does not", () => {
 	const inbox = (v: SessionView) => statusText(v).split("\n").find(l => l.startsWith("inbox"))!.slice(11);
 	const address = { inbox: { address: "fleet/lead", delivery: "per prompt" } } as const;
-	expect(inbox(view({ ...address, teammate: "" }))).toBe("fleet/lead · per prompt · set KATA_TEAMMATE=lead to receive replies to your comments");
+	expect(inbox(view({ ...address, teammate: "" }))).toStartWith("fleet/lead · per prompt · ");
+	expect(inbox(view({ ...address, teammate: "" }))).toContain("KATA_TEAMMATE=lead");
 	expect(inbox(view({ ...address, teammate: "lead" }))).toBe("fleet/lead · per prompt");
 	expect(inbox(view({ ...address, teammate: " lead " }))).toBe("fleet/lead · per prompt");
 	expect(inbox(view({ inbox: { address: "fleet/ lead ", delivery: "per prompt" }, teammate: "lead" }))).toBe("fleet/ lead  · per prompt");
-	expect(inbox(view({ ...address, teammate: "other" }))).toBe("fleet/lead · per prompt · KATA_TEAMMATE=other differs from lead; set KATA_TEAMMATE=lead to receive replies to your comments");
+	const other = inbox(view({ ...address, teammate: "other" }));
+	expect(other).toStartWith("fleet/lead · per prompt · ");
+	expect(other).toContain("KATA_TEAMMATE=other");
+	expect(other).toContain("KATA_TEAMMATE=lead");
 	expect(inbox(view({ inbox: { address: "fleet/lead", delivery: "kata" }, teammate: "" }))).toContain("kata supplies it · set KATA_TEAMMATE=lead");
 	expect(inbox(view({ inbox: { address: "fleet", delivery: "per prompt" }, teammate: "" }))).toBe("fleet · per prompt");
-	expect(inbox(view({ inbox: { none: "unset" }, teammate: "" }))).toBe("none — KATA_INBOX_USER is unset");
+	expect(inbox(view({ inbox: { none: "unset" }, teammate: "" }))).toStartWith("none");
+	expect(inbox(view({ inbox: { none: "unset" }, teammate: "" }))).toContain("KATA_INBOX_USER is unset");
 	expect(inbox(view({ ...address, teammate: "", scope: "down", outage: "gone" }))).toContain("set KATA_TEAMMATE=lead");
 });
 
@@ -107,15 +122,27 @@ test("/kata status names the contract's source, its failure reason and the confi
 });
 
 test("/kata inbox labels the trusted lines for the person and counts the rest", () => {
-	expect(inboxText({ address: "alice/lead", text: "\n- issue=\"kp#1\" message=\"hi\"", counts: { trusted: 1, foreign: 2 } }))
-		.toBe('Kata inbox for "alice/lead" (shown here only; the next prompt is unchanged)\n- issue="kp#1" message="hi"\n2 requests from another actor not shown');
-	expect(inboxText({ address: "alice/lead", text: "", counts: { trusted: 0, foreign: 0 } })).toBe('Kata inbox for "alice/lead" is empty');
-	expect(inboxText({ address: "alice/lead", native: true, text: "\n- issue=\"kp#1\" message=\"hi\"", counts: { trusted: 1, foreign: 2 } }))
-		.toBe('Kata inbox for "alice/lead" (this plugin\'s trusted view; Kata supplies the inbox without that filter)\n- issue="kp#1" message="hi"');
-	expect(inboxText({ address: "alice/lead", native: true, text: "", counts: { trusted: 0, foreign: 3 } }))
-		.toBe('Kata inbox for "alice/lead": this plugin\'s trusted view is empty; Kata supplies the inbox without that filter');
-	expect(inboxText({ none: "unset" })).toBe("No session inbox: KATA_INBOX_USER is unset");
-	expect(inboxText({ address: "alice/lead", failed: "daemon gone\nstack" })).toBe("Kata inbox read failed: daemon gone");
+	const row = '- issue="kp#1" message="hi"';
+	const shown = inboxText({ address: "alice/lead", text: "\n- issue=\"kp#1\" message=\"hi\"", counts: { trusted: 1, foreign: 2 } }).split("\n");
+	expect(shown[0]).toStartWith('Kata inbox for "alice/lead"');
+	expect(shown[0]).toContain("shown here only");
+	expect(shown.slice(1)).toEqual([row, expect.stringContaining("2 requests")]);
+	const empty = inboxText({ address: "alice/lead", text: "", counts: { trusted: 0, foreign: 0 } });
+	expect(empty).toStartWith('Kata inbox for "alice/lead"');
+	expect(empty).toContain("empty");
+	const native = inboxText({ address: "alice/lead", native: true, text: "\n- issue=\"kp#1\" message=\"hi\"", counts: { trusted: 1, foreign: 2 } }).split("\n");
+	expect(native[0]).toStartWith('Kata inbox for "alice/lead"');
+	expect(native[0]).toContain("without that filter");
+	expect(native.slice(1)).toEqual([row]);
+	const nativeEmpty = inboxText({ address: "alice/lead", native: true, text: "", counts: { trusted: 0, foreign: 3 } });
+	expect(nativeEmpty).toStartWith('Kata inbox for "alice/lead"');
+	expect(nativeEmpty).toContain("empty");
+	expect(nativeEmpty).toContain("without that filter");
+	expect(nativeEmpty).not.toContain("not shown");
+	expect(inboxText({ none: "unset" })).toContain("KATA_INBOX_USER is unset");
+	const failed = inboxText({ address: "alice/lead", failed: "daemon gone\nstack" });
+	expect(failed).toContain("daemon gone");
+	expect(failed).not.toContain("stack");
 });
 
 test("an unknown /kata subcommand prints the usage and reads nothing", async () => {
@@ -198,7 +225,8 @@ test("omp /kata inbox shows the trusted inbox without changing the next prompt",
 	let prompt = "";
 	await eventually(async () => (prompt = await section()).includes("kcmd-ping-4410"), true);
 	await app.command("inbox"); await app.command("inbox");
-	expect(app.notes().at(-1)).toStartWith(`Kata inbox for "${address}" (shown here only; the next prompt is unchanged)`);
+	expect(app.notes().at(-1)).toStartWith(`Kata inbox for "${address}"`);
+	expect(app.notes().at(-1)).toContain("shown here only");
 	expect(app.notes().at(-1)).toContain("kcmd-ping-4410");
 	expect(await section()).toBe(prompt);
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
@@ -209,7 +237,8 @@ test("a sub-agent omp context gets no /kata answer", async () => {
 	await app.event("session_start");
 	await app.event("before_agent_start", { systemPrompt: ["base"] });
 	await app.command("status");
-	expect(app.notes()).toEqual(["/kata answers in the main session only."]);
+	expect(app.notes()).toHaveLength(1);
+	expect(app.notes()[0]).toContain("main session");
 });
 
 test("omp /kata status shows a failed contract fetch's reason and the custom source it was read from", async () => {

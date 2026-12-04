@@ -9,6 +9,7 @@ import { LIMITS } from "../core/limits";
 import { eventually, finishes, holdKata } from "./kata-fixture";
 import { PR_BLOCK } from "./open-pr";
 import { siblingThrottle } from "./kata-errors";
+import { expectRules } from "./rules";
 import { piFixture } from "./pi-fixture";
 
 // The pi plugin's hooks and todo tool: plan creation and closing, prompt sections, native adapter coexistence and attention, stop reminders and Bash hooks.
@@ -47,7 +48,7 @@ const MERGED = "pr:<url> (a merged PR only)";
 
 test("a host with a todo tool says pr: is for a merged PR and blocks an open one; the evidence parameter says to cite the PR in the block's evidence", () => {
   expect(DESCRIPTION).toContain(MERGED);
-  expect(DESCRIPTION).toContain("an open PR, or a wait on the user, an agent or a service: block with a reason");
+  expect(DESCRIPTION).toMatch(/an open PR[^.]*: block with a reason/);
   expect(TODO_PARAMS.evidence).toContain(MERGED);
   expect(TODO_PARAMS.evidence).toContain(PR_BLOCK);
 });
@@ -55,24 +56,23 @@ test("a host with a todo tool says pr: is for a merged PR and blocks an open one
 // The description is in every request, so it holds only what no refusal or result line says when it matters; Kata's general rules are the contract's.
 test("the todo description stays short, leaves manual create/claim/close to the tool and the rest of Kata to the contract", () => {
   expect(DESCRIPTION.trim().split(/\s+/).length).toBeLessThan(310);
-  expect(DESCRIPTION).toContain("never run `kata create`, `kata claim` or `kata close` for a plan item");
-  expect(DESCRIPTION).toContain("Everything else in Kata follows the contract");
-  expect(DESCRIPTION).toContain("A bare id is plain text");
-  expect(DESCRIPTION).toContain("otherwise the delegate is untracked");
-  expect(DESCRIPTION).toContain('unless the delegate\'s task text says "leave the Kata issue open"');
+  expectRules(DESCRIPTION, "never-create-claim", "never-close", "ticket-item-prefix", "delegate-names-item", "leave-open-phrase");
+  expect(DESCRIPTION).toContain("follows the contract");
 });
 
 test("an init under a named parent nobody owns says so once, and the done that closes the last task says the parent is the agent's to close", async () => {
   const parent = `pitest#${await issue("Named parent nobody owns")}`;
   const app = await host(); await app.event("session_start", { reason: "startup" });
-  const unowned = `Kata: parent ${parent} has no owner, and the plugin claims only the issues it makes: run \`kata claim ${parent}\` to own it.`;
+  const unowned = `Kata: parent ${parent} has no owner`;
   const started = (await app.call({ op: "init", ref: parent, items: ["First step", "Second step"] })).content[0].text;
-  expect(started).toContain(unowned);
+  expect(started).toContain(unowned); expect(started).toContain(`kata claim ${parent}`);
   expect(started).not.toContain("no open task left");
   const first = (await app.call({ op: "done", task: "First step", message, evidence })).content[0].text;
   expect(first).not.toContain("Kata: ");
   const last = (await app.call({ op: "done", task: "Second step", message, evidence })).content[0].text;
-  expect(last).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open: close it yourself once its own work is done and verified.`);
+  expect(last).toContain(`Kata: the plan has no open task left. Parent ${parent}`);
+  expect(last).toContain("stays open");
+  expect(last).toContain("close it yourself");
   expect(last).not.toContain(unowned);
   expect((await app.call({ op: "view" })).content[0].text).not.toContain("Kata: ");
   expect((await show(parent)).issue.status).toBe("open");
@@ -95,7 +95,7 @@ test("a plan under a KATA_REF parent nobody owns says so, and the done that clos
   const started = (await app.call({ op: "init", items: ["Only step"] })).content[0].text;
   expect(started).toContain(`Kata: parent ${parent} has no owner`);
   const done = (await app.call({ op: "done", task: "Only step", message, evidence })).content[0].text;
-  expect(done).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open`);
+  expect(done).toContain(`Kata: the plan has no open task left. Parent ${parent}`); expect(done).toContain("stays open");
 });
 
 const REMOVED = "Removed from the plan: its work is done and it no longer needs to be listed in this plan.";
@@ -105,7 +105,7 @@ test("a plan emptied by rm under a named parent says the parent stays open", asy
   const app = await host(); await app.event("session_start", { reason: "startup" });
   await app.call({ op: "init", ref: parent, items: ["Only step"] });
   const removed = (await app.call({ op: "rm", task: "Only step", message: REMOVED })).content[0].text;
-  expect(removed).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open`);
+  expect(removed).toContain(`Kata: the plan has no open task left. Parent ${parent}`); expect(removed).toContain("stays open");
 });
 
 test("a task the user appends with /todo starts a new stretch: the model's done of it says the parent stays open again", async () => {
@@ -137,7 +137,7 @@ test("a /todo done that leaves no open task does not use up the parent's line: t
   await app.call({ op: "done", task: "First step", message, evidence });
   await app.command("done Second step");
   const next = (await app.call({ op: "rm", task: "First step", message: REMOVED })).content[0].text;
-  expect(next).toContain(`Kata: the plan has no open task left. Parent ${parent} is not the plugin's, so it stays open`);
+  expect(next).toContain(`Kata: the plan has no open task left. Parent ${parent}`); expect(next).toContain("stays open");
 });
 
 test("a done without proof is refused with the open-PR wording: block it with the PR as evidence", async () => {
@@ -146,7 +146,7 @@ test("a done without proof is refused with the open-PR wording: block it with th
   const refused = await app.call({ op: "done", task: "Open a PR", message: " ", evidence });
   expect(refused.isError).toBe(true);
   const text = refused.content[0].text;
-  expect(text).toContain("A PR that is not merged yet is not evidence: block it, ");
+  expectRules(text, "open-pr");
   expect(text).toContain(PR_BLOCK);
   expect(text).not.toContain("kata meta set");
 });
@@ -353,7 +353,8 @@ test("a task replayed from a local plan lists the passing runs the shell made wh
   for (const task of ["Replayed started", "Replayed idle"]) {
     const refused = await app.call({ op: "done", task, message: "Committed the change after checking the fixture end to end.", evidence: [] });
     expect(refused.isError, task).toBe(true);
-    expect(seenLine(refused), task).toBe("Kata: seen since this task started: test:bun test (exit 0). Pass one as evidence if it proves the work.");
+    expect(seenLine(refused), task).toStartWith("Kata: seen since");
+    expect(seenLine(refused), task).toContain("test:bun test (exit 0)");
   }
 });
 
@@ -380,7 +381,8 @@ test("a refused done names the commit git printed and not a failed run, in the s
   await shellResult(app, "bun test", "failed", { isError: true });
   const refused = await app.call({ op: "done", task: "Commit task", message: "Committed the change after checking the fixture end to end.", evidence: [] });
   expect(refused.isError).toBe(true);
-  expect(seenLine(refused)).toBe("Kata: seen since this task started: commit:0123abc, commit:def5678, commit:abc1234. Pass one as evidence if it proves the work.");
+  expect(seenLine(refused)).toStartWith("Kata: seen since");
+  expect(seenLine(refused)).toMatch(/: commit:0123abc, commit:def5678, commit:abc1234\./);
 });
 
 test("a commit whose [branch sha] line the output lost lists nothing", async () => {
@@ -798,7 +800,7 @@ test("a close the sweep makes that hits Kata's close limit is deferred like a do
   await Bun.sleep(300);
   expect((await childOf(parent, title)).status).toBe("open");
   const told = await resumed.call({ op: "append", items: ["Meanwhile"] });
-  expect(told.content[0].text).toContain(`Kata: PR ${PR} is merged; closing`);
+  expect(told.content[0].text).toContain(`Kata: PR ${PR} is merged`);
   expect(told.content[0].text).toContain("delayed by Kata's close limit");
 });
 

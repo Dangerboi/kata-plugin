@@ -172,7 +172,9 @@ test("a reply notice whose lookup fails keeps its plain row and the read command
   expect(shows()).toBe(reads());
   expect(shows()).toBeGreaterThan(1);
   offline = false;
-  expect(JSON.stringify(await lead.event("before_agent_start", { systemPrompt: ["base"] }))).toContain("refuted your comment c:qnb1mp on v2test#xvfk");
+  const notice = JSON.stringify(await lead.event("before_agent_start", { systemPrompt: ["base"] }));
+  expect(notice).toContain("refuted");
+  expect(notice).toContain("c:qnb1mp on v2test#xvfk");
   const answered = shows();
   await lead.event("before_agent_start", { systemPrompt: ["base"] });
   expect(shows()).toBe(answered);

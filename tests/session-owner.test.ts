@@ -19,8 +19,9 @@ const closeTask = (ref: string) => kata(["close", ref, "--done", "--message", ME
 
 function heldBy(result: { isError?: boolean; content: { text: string }[] }, session: string) {
   expect(result.isError).toBe(true);
-  expect(result.content[0].text).toContain(`was started by another session (${session}), which has not released it`);
-  expect(result.content[0].text).toContain("ask the user to run /todo takeover");
+  expect(result.content[0].text).toContain(`another session (${session})`);
+  expect(result.content[0].text).toContain("ask the user");
+  expect(result.content[0].text).toContain("/todo takeover");
 }
 function ownTask(result: { isError?: boolean; content: { text: string }[] }) {
   expect(result.isError).toBe(true);

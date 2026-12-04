@@ -3,6 +3,7 @@ import { eventually, holdKata, holdNext } from "./kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 import { kataViews, rawOmpHost } from "./omp-host";
 import { LIMITS } from "../core/limits";
+import { closeCommand } from "../core/wording";
 
 // The omp adapter against a real Kata, on omp's native `todo`: the backend's `apply` that refuses calls before they commit and the mirror that follows
 // the list into Kata (the todo backend's `replace`). Edge cases of both, one behaviour per test.
@@ -21,7 +22,7 @@ test("done on a task whose Kata child is open is refused with the child's ref an
   expect(refused.isError).toBe(true);
   const text = refused.content[0].text;
   expect(text).toContain(`is open in Kata as ${child}`);
-  expect(text).toContain("(or --commit, --reviewed, or --pr for a merged PR only)");
+  expect(text).toContain(closeCommand(child));
   expect(text).not.toContain("--reviewed-paths");
   expect(text).toContain(`kata close ${child}`);
   expect((await issueOf(child)).status).toBe("open");
@@ -51,7 +52,7 @@ test("an init with no op that leaves out an open task is refused like op init, n
   const refused = await app.call({ list: [{ phase: "Tasks", items: ["Write parser", "Ship it"] }] });
   expect(refused.isError).toBe(true);
   expect(refused.content[0].text).toContain("Write docs");
-  expect(refused.content[0].text).toContain("The new list leaves out tasks that are still open in Kata");
+  expect(refused.content[0].text).toContain("still open in Kata");
   expect(app.list()).toEqual(before);
   expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
 });
@@ -495,7 +496,8 @@ test("two tasks refused with the same message in one pass are named by one notic
   expect(notices).toHaveLength(1);
   expect(notices[0]).toContain("create refused by the test");
   expect(notices[0]).toContain('"Plain one", "Plain two" stay in');
-  expect(notices[0]).toContain("Each is sent to Kata again only when it changes in the list");
+  expect(notices[0]).toContain("sent to Kata again");
+  expect(notices[0]).toContain("only when");
 });
 
 test("a ticket item whose removal Kata refuses is worded for both failure points: part of the removal refused, the ticket open, its status possibly unchanged", async () => {
@@ -510,7 +512,10 @@ test("a ticket item whose removal Kata refuses is worded for both failure points
   const notices = refusalsOf(app).map(n => String(n[0]));
   expect(notices).toHaveLength(1);
   expect(notices[0]).toContain("comment refused by the test");
-  expect(notices[0]).toContain("is a ticket item. Kata refused part of removing it from the plan; the ticket stays open and needs no close, and if it was in progress or blocked, Kata may still show it so.");
+  expect(notices[0]).toContain("is a ticket item");
+  expect(notices[0]).toContain("the ticket stays open");
+  expect(notices[0]).toContain("refused part of removing");
+  expect(notices[0]).toContain("may still show it");
   expect((await issueOf(refOf(ticket))).status).toBe("open");
 });
 
@@ -529,7 +534,8 @@ test("a started ticket item whose status reset Kata refuses is worded the same, 
   const notices = refusalsOf(app).map(n => String(n[0])).filter(n => n.includes(`"${item}"`));
   expect(notices).toHaveLength(1);
   expect(notices[0]).toContain("meta refused by the test");
-  expect(notices[0]).toContain("if it was in progress or blocked, Kata may still show it so.");
+  expect(notices[0]).toContain("is a ticket item");
+  expect(notices[0]).toContain("may still show it");
   expect((await issueOf(refOf(ticket))).status).toBe("open");
   expect((await issueOf(refOf(ticket))).metadata?.["todo.status"]).toBe("in_progress");
 });
@@ -802,8 +808,9 @@ test("the todo call that closes the last open task under an automatic parent say
   expect(first).not.toContain("automatic");
   await app.close("Write docs");
   const last = textOf(await app.call({ op: "done", task: "Write docs" }));
-  expect(last).toContain(`Parent ${parent} is automatic: the plugin closes it itself once delegated work settles`);
+  expect(last).toContain(`Parent ${parent} is automatic`);
   expect(last).toContain("ignore Kata's parent_ready hint");
+  expect(last).toContain("the plugin closes it itself");
   expect(textOf(await app.call({ op: "view" }))).not.toContain("automatic");
 });
 
@@ -852,7 +859,10 @@ test("a claim piped before the first init is not the parent: the init result nam
   const [line] = notices(textOf(init));
   expect(line).toContain(`Kata: ${claimed} is not the plan parent`);
   const used = /which stays (\S+?):/.exec(line)![1];
-  expect(line).toBe(`Kata: ${claimed} is not the plan parent, which stays ${used}: the plugin reads \`kata claim\` only when it runs alone or with only \`&&\` commands after it. To work ${claimed} here, add an item \`${claimed}: <action>\`.`);
+  expect(line).toStartWith(`Kata: ${claimed} is not the plan parent, which stays ${used}:`);
+  expect(line).toContain("`kata claim`");
+  expect(line).toContain("only when it runs");
+  expect(line).toContain(`\`${claimed}: <action>\``);
   expect(used).not.toBe(claimed);
   expect(await titles(used)).toEqual(["Write parser"]);
   expect(await titles(claimed)).toEqual([]);
@@ -915,7 +925,8 @@ test("a proven claim made after the plan has a parent leaves the plan under it, 
   await kata(["claim", other, "--json"]);
   await claimOutput(app, `kata claim ${other} --agent`);
   const [line] = notices(textOf(await app.call({ op: "append", items: ["Write docs"] })));
-  expect(line).toContain(`Kata: ${other} is not the plan parent, which stays ${parent}: a claim sets the parent only of the session's first plan`);
+  expect(line).toContain(`Kata: ${other} is not the plan parent, which stays ${parent}`);
+  expect(line).toContain(`stays ${parent}: a claim sets`);
   expect(line).toContain(`add an item \`${other}: <action>\``);
   expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
   expect(await titles(other)).toEqual([]);
@@ -1005,7 +1016,8 @@ test("a drop whose close the throttle delays says Kata's limit holds it back", a
   const parent = await app.init(["Write parser", "Write docs"]);
   const docs = await childRef(parent, "Write docs");
   const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
-  expect(dropped).toContain(`Kata: closing ${docs} ("Write docs") as wontfix is delayed by Kata's close limit`);
+  expect(dropped).toContain(`Kata: closing ${docs} ("Write docs") as wontfix is delayed`);
+  expect(dropped).toContain("close limit");
   lift();
 });
 

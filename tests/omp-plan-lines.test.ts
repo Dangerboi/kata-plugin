@@ -12,9 +12,11 @@ test("an append whose ticket does not exist ends the result with one line naming
   await app.init(["Plan one"]);
   const ghost = "v2test#zzzzzz";
   const appended = textOf(await app.call({ op: "append", items: [`${ghost}: implement power`] }));
-  expect(appended).toContain(`Kata: item "${ghost}: implement power" is not tracked: ${ghost} was not found (kata show).`);
+  expect(appended).toContain(`Kata: item "${ghost}: implement power"`);
+  expect(appended).toContain(`${ghost} was not found`);
   expect(appended).toContain("todo rm and append");
   const again = textOf(await app.call({ op: "append", items: ["Plan two"] }));
+  expect(appended).toContain("is not tracked");
   expect(again).not.toContain("is not tracked");
   await app.event("session_shutdown");
 });
@@ -23,9 +25,12 @@ test("every unresolved item of one call is named, a ref of a project that does n
   const app = host(); await app.event("session_start"); await app.contractReady;
   const nowhere = "nosuchproject#abcd", ghost = "v2test#zzzzzz";
   const first = textOf(await app.call({ op: "init", items: [`${nowhere}: first`, `${ghost}: second`, "Plain first"] }));
-  expect(first).toContain(`Kata: item "${nowhere}: first" is not tracked: ${nowhere} was not found (kata show).`);
-  expect(first).toContain(`Kata: item "${ghost}: second" is not tracked: ${ghost} was not found (kata show).`);
+  expect(first).toContain(`Kata: item "${nowhere}: first"`);
+  expect(first).toContain(`${nowhere} was not found`);
+  expect(first).toContain(`Kata: item "${ghost}: second"`);
+  expect(first).toContain(`${ghost} was not found`);
   const again = textOf(await app.call({ op: "append", items: ["Another plain"] }));
+  expect(first).toContain("is not tracked");
   expect(again).not.toContain("is not tracked");
   await app.event("session_shutdown");
 });
@@ -74,11 +79,13 @@ test("a ticket item that is closed, or held by another actor, says so in the sam
   const closed = `v2test#${await issue("Closed ticket")}`;
   await kata(["close", closed, "--done", "--message", "Closed before the plan named it, so the plugin leaves it alone.", "--test", "setup", "--json"]);
   const result = textOf(await app.call({ op: "append", items: [`${closed}: late step`] }));
-  expect(result).toContain(`Kata: item "${closed}: late step" is not tracked: ${closed} is already closed`);
+  expect(result).toContain(`Kata: item "${closed}: late step"`);
+  expect(result).toContain(`${closed} is already closed`);
   const foreign = `v2test#${await issue("Someone else's ticket")}`;
   await kata(["claim", foreign, "--as", "someone-else", "--json"]);
   const held = textOf(await app.call({ op: "append", items: [`${foreign}: foreign step`] }));
-  expect(held).toContain(`Kata: item "${foreign}: foreign step" is not tracked: ${foreign} is held by another`);
+  expect(held).toContain(`Kata: item "${foreign}: foreign step"`);
+  expect(held).toContain(`${foreign} is held by another`);
   await app.event("session_shutdown");
 });
 
@@ -87,7 +94,7 @@ test("a result whose list adds a task before its pass answered says the refs are
   await app.init(["Plan one", "Plan two"]);
   const release = app.holdReplace();
   const added = textOf(await app.call({ op: "append", items: ["Plan three"] }));
-  expect(added).toContain("Kata: refs not assigned yet; they come with the next prompt.");
+  expect(added).toContain("Kata: refs not assigned yet");
   const unchanged = textOf(await app.call({ op: "start", task: "Plan two" }));
   expect(unchanged).not.toContain("refs not assigned yet");
   const ticket = `v2test#${await issue("Ticket while held")}`;

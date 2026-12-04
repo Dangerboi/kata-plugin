@@ -2,7 +2,7 @@
 type: Guide
 title: Developing kata-plugin
 description: How to work on kata-plugin, covering isolated test runs, the wording budget and required-rules checks, the source layout and vendored core, smoke tests against real omp, OpenCode and Claude Code, frontmatter for docs and skills, the changelog and releases.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-04T14:41:06Z" }
+generated: { by: omp/claude-opus-5-5, at: "2026-12-04T16:40:00Z" }
 ---
 
 # Development
@@ -30,6 +30,8 @@ The text the plugins send agents is checked twice, with no Kata and no network. 
 
 - `bun run measure:wording` weighs that text over one fixed session (on each host, a lead of 60 requests compacted after 30, a 5-item plan with 10 todo calls, 3 delegates of 25 requests) in tokens of 4 characters, and prints a `METRIC` line per component: a tool description counts once per request that carries it, a result or notice once per later request until the compaction. With `--check` it fails when a component grows past `scripts/wording-budget.json` and lists that component's texts by weight. A change that grows the text on purpose runs `bun run measure:wording --update` (1% headroom) and commits the budget with it, so the growth shows in review; one that shrinks it may lower the budget the same way.
 - `bun run check:rules` checks that each rule in `scripts/required-rules.ts` still matches in every text that carries it: the rules nothing refuses when they go missing (a delegate names its item, never `kata create` an item by hand, an open PR is not evidence, a bound delegate's report and attention lines, and so on). Wording may change; a rule may not disappear. A rule meant to go is removed from that list in the same change.
+
+Tests check what a text says, not its sentences, so a rewording that keeps the meaning leaves them passing. A test that checks a rule reaches the model in a text that carries it calls `expectRules(text, "<rule id>")` from `tests/rules.ts`. Elsewhere it asserts the refs, names, counts and commands in a line and a short phrase for the fact the test is about. Exact text stays pinned where the exact text is the behaviour: the phrase that keeps a delegate's issue open, commands the model copies (`kata reopen <ref>`, the close command), and text the plugin parses back.
 
 The `oxlint` and `tsrs` devDependencies are for the maintainer's local push gate (pr-gate). Its lint stage runs oxlint with type-aware rules and reports what it finds on the lines a branch adds. The gate takes oxlint from the primary checkout's `node_modules`, and oxlint finds tsrs, its type-aware backend, in the `node_modules` of the checkout being gated, so both are devDependencies rather than global installs. The oxlint config lives with the gate's files (`.agents/gate/oxlintrc.json`, linked in from outside this repo). tsrs implements the backend protocol oxlint drives, so after bumping either package, run the gate's lint stage once before relying on it.
 

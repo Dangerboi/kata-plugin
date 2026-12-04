@@ -264,7 +264,7 @@ test("the lead's next todo result says a scout whose task named nothing ran untr
   const textOf = (result: any) => result.content.map((c: any) => c.text).join("\n");
   const docs = (await show(ref)).children.find((c: any) => c.title === "Write gadget docs");
   const told = textOf(await app.call({ op: "view" })).split("\n").filter((line: string) => line.includes("ran untracked"));
-  expect(told).toEqual([expect.stringMatching(/^Kata: subagent Survey ran untracked: its task text named no plan item or ticket\. It looks like "Write gadget docs" \(\S+#\w+\); name a plan item by its exact title or ref to track it\.$/)]);
+  expect(told).toEqual([expect.stringMatching(/^Kata: subagent Survey ran untracked\b.*"Write gadget docs" \(\S+#\w+\)/)]);
   expect(docs).toBeDefined();
   expect(textOf(await app.call({ op: "view" }))).not.toContain("ran untracked");
   expect(textOf(await app.call({ op: "start", task: "Write gadget docs" }))).not.toContain("ran untracked");

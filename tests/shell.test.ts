@@ -852,6 +852,8 @@ test("the line names the newest 3 tests and 3 commits since the window opened, e
   seen.start("a");
   for (const command of ["bun test", "npm test", "bun test", "pnpm test", "yarn test"]) seen.record(passingRuns(command, ""));
   for (const sha of ["1111111", "2222222", "3333333", "4444444"]) seen.record(passingRuns("git commit -m x", `[main ${sha}] x`));
-  expect(seen.line("a")).toBe("Kata: seen since this task started: test:yarn test (exit 0), test:pnpm test (exit 0), test:bun test (exit 0), commit:4444444, commit:3333333, commit:2222222. Pass one as evidence if it proves the work.");
+  const line = seen.line("a") ?? "";
+  expect(line.startsWith("Kata: ")).toBe(true);
+  expect(line).toContain("test:yarn test (exit 0), test:pnpm test (exit 0), test:bun test (exit 0), commit:4444444, commit:3333333, commit:2222222.");
   expect(createSeen().line("a")).toBeUndefined();
 });

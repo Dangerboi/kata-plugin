@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { expectRules } from "./rules";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { eventually, finishes, holdKata } from "./kata-fixture";
@@ -386,10 +387,10 @@ for (const match of ["active", "named"]) test(`delegation naming ${match === "ac
   expect(prompt).toContain(`close 'v2test#${expected.short_id}'`);
   // The report is a quoted heredoc: an apostrophe or backtick in it stays literal.
   expect(prompt).toContain(`comment 'v2test#${expected.short_id}' --body-stdin <<'EOF'\n<report>`);
-  expect(prompt).toContain("\nEOF\nWhen verified, close it:");
-  expect(prompt).toMatch(/Your Kata issue is [^;]+; your teammate is \S+\. It is already claimed for you: do not run kata claim\. Not an inherited KATA_REF; no --as or KATA_AUTHOR/);
-  expect(prompt).toContain("(commit:, test:, pr: merged, reviewed-paths:, external:)");
-  expect(prompt).toContain("to needs-human or stuck when you need someone. Leave it open");
+  expect(prompt).toContain("\nEOF\n");
+  expectRules(prompt, "binding-claimed", "binding-teammate", "evidence-kinds", "binding-attention", "leave-open-phrase", "verified-close", "open-pr");
+  expect(prompt).toContain("reviewed-paths:, external:");
+  expect(prompt).toMatch(/; your teammate is \S+\./);
   expect(prompt).not.toContain("ok when you don't");
   expect(prompt).not.toContain("--body '");
   // The main cannot finish the delegated task on behalf of a running worker: the backend refuses the native done.

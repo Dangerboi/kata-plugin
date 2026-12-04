@@ -57,7 +57,8 @@ test("a late failure warns when it settles, and recovery does not warn again", a
   gate.resolve();
   await until(() => a.warnings.length > 0);
   expect(a.warnings).toHaveLength(1);
-  expect(a.warnings[0]).toBe("Kata contract was unavailable (kata agent-contract-hook failed: boom).");
+  expect(a.warnings[0]).toContain("Kata contract was unavailable");
+  expect(a.warnings[0]).toContain("boom");
   expect((await a.core.session.beforePrompt(ctx)).sections.contract).toBe("recovered");
   expect(a.warnings).toHaveLength(1);
 });
@@ -247,7 +248,9 @@ test("a contract source with a leading ~/ is read from the home folder, checked 
     expect(at.warnings).toEqual([]);
     const missing = fixture(() => success("x"), { source: "~/absent.md", home });
     await missing.core.session.beforePrompt(missing.context());
-    expect(missing.warnings).toEqual([`Kata contract source \`${path.join(home, "absent.md")}\` does not exist; Kata uses its built-in contract.`]);
+    expect(missing.warnings).toHaveLength(1);
+    expect(missing.warnings[0]).toContain(path.join(home, "absent.md"));
+    expect(missing.warnings[0]).toContain("does not exist");
     const relative = fixture(() => success("x"), { source: "docs/mine.md", home });
     await relative.core.session.beforePrompt(relative.context());
     expect(relative.sources).toEqual(["docs/mine.md"]);
