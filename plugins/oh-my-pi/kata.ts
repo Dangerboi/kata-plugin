@@ -28,7 +28,7 @@ const EXECUTABLE_VARS = ["KATA_OMP_EXECUTABLE"];
 // The first omp that asks a todo backend's `apply`; an older one never refuses the lead's todo calls (see `oldNotice`).
 const OMP_MINIMUM = "19.3.0";
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
-const PLUGIN_VERSION = "5.2.0";
+const PLUGIN_VERSION = "5.3.0";
 const ompOlder = (version: string): boolean => {
 	const found = (text: string) => /^\D*(\d+)\.(\d+)\.(\d+)/.exec(text)?.slice(1).map(Number);
 	const have = found(version), need = found(OMP_MINIMUM)!;

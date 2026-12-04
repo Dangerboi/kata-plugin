@@ -4,6 +4,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-04
+
 ### Changed
 
 #### Contract
@@ -981,7 +983,8 @@ Every change in this release is by @salmonumbrella ([#4](https://github.com/Dang
   - An automatic parent closes only when every child has accepted evidence.
   - An interrupted parent setup recovers with its original session identity.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.2.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.3.0...HEAD
+[3.3.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.2.0...pi-v3.3.0
 [3.2.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.1.0...pi-v3.2.0
 [3.1.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.0.0...pi-v3.1.0
 [3.0.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v2.1.1...pi-v3.0.0
