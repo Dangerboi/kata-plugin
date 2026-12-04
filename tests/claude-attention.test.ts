@@ -44,6 +44,7 @@ for (const install of ["none", "contract"] as const) {
 		expect(attentionCalls(h, "start")[0]).toContain(ref);
 		expect(attentionCalls(h, "start")[0]!.slice(2, 4)).toEqual(["attention-native", "claude"]);
 		expect(attentionCalls(h, "start")[0]).not.toContain("--host-pid");
+		expect(h.calls.find(c => c.argv[2] === "attention-native")?.init.env?.KATA_SESSION_ID).toBeTruthy();
 		await eventually(async () => (await stateOf(ref)).state, "ok");
 		expect((await stateOf(ref)).session).toBeTruthy();
 		expect(await rowOf(h)).toBe("plugin");

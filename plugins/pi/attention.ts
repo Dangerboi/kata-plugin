@@ -57,7 +57,7 @@ export function createAttention(deps: AttentionDeps) {
 	const env = () => ({ KATA_SESSION_ID: launcher });
 	// Kata's CLI waits `KATA_HTTP_TIMEOUT` for a slow daemon; the fixed waits follow it.
 	const wait = (limit: number) => kataWait(limit, platform.env.get("KATA_HTTP_TIMEOUT"));
-	// A host without a process of its own (pid 0) names no host pid: Kata refuses a pid that is not positive, and the session id alone identifies the attention.
+	// A host without a process of its own (pid 0) names no host pid: Kata refuses a pid that is not positive. The session id and the launcher id (`KATA_SESSION_ID` in the child's environment) identify the attention.
 	const args = (mode: "start" | "end", id: string, ref: string, named: string) =>
 		["agent-hook", "attention-native", named, mode, "--session", id, ...platform.pid > 0 ? ["--host-pid", String(platform.pid)] : [], "--ref", ref];
 	const ownerOf = (ref: string, cwd: string, issue: KataIssue) => ({ show: kata.argv(["show", ref], cwd), owner: issue.owner ?? "", teammate: teammateOf(issue) });
