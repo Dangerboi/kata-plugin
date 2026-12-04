@@ -913,6 +913,8 @@ test("a lead hands pi-subagents children its marker in the call's options, in ar
   expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "call-1", input: flat }))?.block).toBeUndefined();
   const marker = flat.options.extensionBindings["kata-pi/1"];
   expect(marker.sessionId).toBe(lead.sid);
+  // pi-subagents refuses a binding that is not plain JSON, an undefined field included.
+  expect(Object.values(marker).includes(undefined)).toBe(false);
   expect(marker.ref).toBe(JSON.parse(process.env.KATA_PI_PARENT!).ref);
   expect(marker.ref).toBeDefined();
   await lead.event("tool_result", { toolName: "subagent", toolCallId: "call-1", input: flat, content: [{ type: "text", text: "done" }] });

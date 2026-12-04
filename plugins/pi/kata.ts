@@ -219,7 +219,8 @@ export default async function piKata(pi: ExtensionAPI) {
 		if (p.action !== undefined) return undefined;
 		const options = isRecord(p.options) ? p.options : (p.options = {});
 		const bindings = isRecord(options.extensionBindings) ? options.extensionBindings : (options.extensionBindings = {});
-		bindings[BINDING] = { ...(ownMarker ?? parentMarker(ctx)) };
+		// pi-subagents takes plain JSON only: a field the marker leaves undefined (`inbox`, `via`, `model`) is refused, so it goes through JSON.
+		bindings[BINDING] = JSON.parse(buildParent(ownMarker ?? parentMarker(ctx)));
 		const texts: string[] = [];
 		if (typeof p.agent === "string" && typeof p.task === "string") texts.push(spawnText({ prompt: p.task, description: typeof p.label === "string" ? p.label : undefined, name: p.agent }));
 		else if (event.input.workflow === "parallel" && isRecord(event.input.args) && Array.isArray(event.input.args.tasks)) {
