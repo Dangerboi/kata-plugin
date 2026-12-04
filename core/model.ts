@@ -46,6 +46,25 @@ export const CLAIM_EXPIRED = "claim expired without hand-off";
 export const sweepMarked = (issue: KataIssue) => issue.metadata?.[META.attention] === "needs-human" && issue.metadata?.[META.attentionMsg] === CLAIM_EXPIRED;
 export const swept = (issue: KataIssue) => !issue.owner && sweepMarked(issue);
 export const TITLE_MAX = 120;
+// The title of an automatic parent nothing named; its body then lists the delegates, and the first two name it (see delegatesTitle).
+export const NAMELESS_PLAN_TITLE = "Todo plan: tasks";
+const oneLine = (text: string | undefined, max: number) => (text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+// What names a delegate in its parent's title: what the lead asked of it, else its name.
+export const delegateLabel = (d: { name?: string; description?: string }) => oneLine(d.description, TITLE_MAX) || oneLine(d.name, TITLE_MAX);
+// A delegate's line in its automatic parent's body.
+export function delegateEntry(d: { name?: string; description?: string }): string | undefined {
+	const name = oneLine(d.name, 80), description = oneLine(d.description, 200);
+	const text = name && description && name !== description ? `${name}: ${description}` : name || description;
+	return text ? `- ${text}` : undefined;
+}
+// The title once a second delegate joins: the words the two labels start with in common (two or more), else the first label with the count.
+export function delegatesTitle(first: string, second: string, count: number): string {
+	const a = first.split(" "), b = second.split(" ");
+	let shared = 0;
+	while (shared < a.length && shared < b.length && a[shared] === b[shared]) shared++;
+	const prefix = a.slice(0, shared).join(" ").replace(/[\s:,;.\u2014-]+$/, "");
+	return shared >= 2 && prefix ? prefix : `${first.slice(0, TITLE_MAX - 20)} (${count} delegates)`;
+}
 // The `work.attention` values Kata 0.24 accepts on a write; an older Kata stored any string.
 export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"];
 
@@ -54,7 +73,7 @@ export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"
 export type KataIssue = {
 	uid: string; short_id: string; qualified_id?: string; project_id: number; title: string;
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
-	revision: number; owner?: string; assignment_expires_on?: string | null; blocked_by?: { qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
+	body?: string; revision: number; owner?: string; assignment_expires_on?: string | null; blocked_by?: { qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
 };
 // The teammate an issue carries in its metadata: a string, "" when it has none or holds anything else. Self-contained: a detached end's script embeds its source.
 export function teammateOf(issue: { metadata?: Record<string, unknown> }): string {
@@ -189,7 +208,7 @@ export const missionCloseArgs = (ref: string) => ["close", ref, "--wontfix", "--
 
 // What marks a session's automatic parent, the issue the plugin makes for a plan that serves no existing one: its metadata
 // keys (the flag, the session that owns it, the workspace it was made from) and its label.
-export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, workspace: `${namespace}.workspace`, label: `${namespace}-session` });
+export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, title: `${namespace}.parent_title`, titled: `${namespace}.parent_title_from_delegates`, workspace: `${namespace}.workspace`, label: `${namespace}-session` });
 // The metadata a delegate's issue carries under the host's namespace: the subagent that holds it, the id its own session has in AgentsView and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
 export const delegateKeys = (namespace: string) => ({
 	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,

@@ -1,7 +1,7 @@
 import { Refusal, teammateFor, TEAMMATE, type DelegateEvent, type DelegateStore, type Delegates, type Refused, type Reservation } from "./delegates";
 import { isUnusable, NO_JOB, type Job, type Kata } from "./kata-cli";
 import { LIMITS } from "./limits";
-import { archiveId, slug, type Binding, type KataIssue } from "./model";
+import { archiveId, NAMELESS_PLAN_TITLE, slug, type Binding, type KataIssue } from "./model";
 import type { CoreEnvName, Platform } from "./platform";
 
 export type ChildParent = { sessionId: string; ref?: string; workspace: string; label?: string; teammate: string;
@@ -35,7 +35,7 @@ interface PiChildDeps {
 	actor(job: Job, cwd: string, ref?: string): Promise<string>;
 	automaticParentOf(job: Job, id: string, cwd: string): Promise<Binding | undefined>;
 	destination(job: Job, cwd: string): Promise<{ project?: string; label?: string }>;
-	createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string): Promise<{ ref: string; issue: KataIssue }>;
+	createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string, body?: string, delegated?: boolean): Promise<{ ref: string; issue: KataIssue }>;
 	markAutomaticParent(job: Job, ref: string, cwd: string, decision: KataIssue, attention: boolean): Promise<void>;
 	debug(error: unknown): void;
 }
@@ -52,7 +52,7 @@ export function createPiChild(deps: PiChildDeps) {
 		if (found) { parent.ref = found.parent; return; }
 		const where = await deps.destination(job, workspace);
 		parent.label ??= where.label;
-		const created = await deps.createAutomaticParent(job, parent.sessionId, "Todo plan: tasks", where, workspace, parent.teammate);
+		const created = await deps.createAutomaticParent(job, parent.sessionId, NAMELESS_PLAN_TITLE, where, workspace, parent.teammate, undefined, true);
 		parent.ref = created.ref;
 		if (!created.issue.owner) await kata.run(job, ["claim", created.ref, "--if-unowned", "--teammate", parent.teammate], workspace);
 		await deps.markAutomaticParent(job, created.ref, workspace, (await kata.show(job, created.ref, workspace)).issue, false);
@@ -99,7 +99,7 @@ export function createPiChild(deps: PiChildDeps) {
 		const name = childName(deps.sessionName(), reserved, id);
 		const teammate = kept ?? teammateFor(name, salt);
 		await start(ctx, teammate, { cwd: binding.workspace, ref: binding.parent }, { type: "started", id, sessionId: id, archiveId: archiveId(deps.namespace, id), leadSessionId: parent.sessionId, leadTeammate: parent.teammate, leadInbox: parent.inbox, teammate, text: prompt,
-			name, parent: binding.parent, workspace: binding.workspace, parentLabel: binding.label, call: id, untracked, refused });
+			name, description: prompt.split("\n").find(l => l.trim())?.trim(), parent: binding.parent, workspace: binding.workspace, parentLabel: binding.label, call: id, untracked, refused });
 	}
 
 	return { join };

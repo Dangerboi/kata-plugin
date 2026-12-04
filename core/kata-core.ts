@@ -13,7 +13,7 @@ import { mcpBlocks, mcpOutcome, mcpToolCommands, mcpVerb, type McpOutcome } from
 import { delegateCommand, delegateContext, untrackedDelegateContext } from "./delegate-context";
 import { kataShell, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, itemTicket, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, ownWriteLanded, isRecord, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, itemTicket, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, NAMELESS_PLAN_TITLE, delegateEntry, delegateLabel, delegatesTitle, ownWriteLanded, isRecord, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type ParentStart } from "./attention";
@@ -571,9 +571,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
-			if (!state.plan.parent) await ensureParent(job, {}, currentCtx);
+			if (!state.plan.parent) await ensureParent(job, { delegated: true }, currentCtx);
 			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 		},
+		describeParent: (job, where, delegate) => describeParent(job, where, delegate),
 		retryLater: () => settlement.schedule(),
 		debug, label: labels.request,
 		clock: now,
@@ -1842,9 +1843,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// Creates the session's automatic parent. When the key replays a parent that is closed or that a person deleted, the new parent
 	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue.
-	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string, body?: string): Promise<Created> {
+	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string, body?: string, delegated = false): Promise<Created> {
 		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? `Todo plan from ${namespace} session ${sessionId}.`, ...(teammate !== undefined ? ["--teammate", teammate] : []),
-			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, "--label", keys.label, "--", title];
+			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(delegated ? ["--meta", `${keys.title}=${title}`, ...(title === NAMELESS_PLAN_TITLE ? ["--meta", `${keys.titled}=true`] : [])] : []), "--label", keys.label, "--", title];
 		let key = `${namespace}-session:${sessionId}`;
 		for (const spent = new Set<string>(); ;) {
 			const created = await keyedCreate(job, key, args, workspace);
@@ -1897,7 +1898,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		let where: Awaited<ReturnType<typeof destination>>, created: Created;
 		try {
 			where = await destination(job, cwd);
-			created = await createAutomaticParent(job, sessionId, title, where, cwd, undefined, givenBody(params.body));
+			created = await createAutomaticParent(job, sessionId, title, where, cwd, undefined, givenBody(params.body), !!params.delegated);
 		} catch (error) {
 			// A folder with no git ancestor is refused client-side, so the probe never reached the daemon.
 			if (!isUnusable(error)) throw error;
@@ -1908,6 +1909,37 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision }));
 		setParent({ parent: ref, workspace: cwd, sessionId, auto: true, label: where.label });
 		return ref;
+	}
+
+	// Lists a delegate in the body of an automatic parent made for delegates (the one carrying `keys.title`, the title the plugin gave it). The
+	// title follows the first delegate, then the first two, only when the parent was made with the fallback title and nobody changed it since.
+	// A `todo init` parent with plan tasks keeps its title. Other processes (pi children) edit the same body without a revision guard, so after the
+	// write the body is read again and the line added again while it is missing.
+	async function describeParent(job: Job, where: { parent: string; workspace: string }, delegate: { name?: string; description?: string }): Promise<void> {
+		const line = delegateEntry(delegate), label = delegateLabel(delegate);
+		if (!line) return;
+		const occurrences = (body: string | undefined) => (body ?? "").split("\n").filter(l => l === line).length;
+		const shown = await kata.show(job, where.parent, where.workspace), issue = shown.issue, made = issue.metadata?.[keys.title];
+		if (issue.status === "closed" || issue.metadata?.[keys.auto] === undefined || typeof made !== "string") return;
+		const before = occurrences(issue.body);
+		const append = (body: string | undefined) => { const text = (body ?? "").trimEnd(); return `${text}${text.split("\n").some(l => l.startsWith("- ")) ? "\n" : "\n\n"}${line}`; };
+		const count = (issue.body ?? "").split("\n").filter(l => l.startsWith("- ")).length + 1;
+		const named = issue.metadata?.[keys.titled] !== undefined && issue.title === made && !shown.children?.length;
+		const title = !named ? undefined : count === 1 ? label : count === 2 ? delegatesTitle(issue.title, label, count) : undefined;
+		await kata.run(job, ["edit", where.parent, ...(title ? ["--title", title] : []), "--body", append(issue.body)], where.workspace);
+		let pending = title, landed = false;
+		for (let attempt = 0; attempt < 4 && !(landed && !pending); attempt++) {
+			const now = (await kata.show(kata.fresh(job), where.parent, where.workspace)).issue;
+			if (now.status === "closed") return;
+			landed = occurrences(now.body) > before;
+			if (!landed) { await kata.run(job, ["edit", where.parent, "--body", append(now.body)], where.workspace); continue; }
+			if (pending && now.metadata?.[keys.title] === pending) pending = undefined;
+			if (pending) {
+				try { await kata.run(job, ["meta", "set", where.parent, keys.title, pending, "--if-match", String(now.revision)], where.workspace); pending = undefined; }
+				catch (error) { debug(error); }
+			}
+		}
+		if (!landed) throw new Error(`The line for ${delegate.name ?? "a delegate"} did not stay in the body of ${where.parent}.`);
 	}
 
 	// About to create a child issue under the plan parent: an automatic parent that is closed is reopened and marked.
@@ -4150,7 +4182,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// A tool is about to run. `startsChild`: it may start an agent that inherits this session's plan parent, so the parent is established first.
 			async call(ctx: HostContext, call: { startsChild?: boolean } = {}): Promise<Lead> {
 				see(ctx);
-				if (call.startsChild && main(ctx)) await serial(async job => { await ensureParent(job, {}, ctx); });
+				if (call.startsChild && main(ctx)) await serial(async job => { await ensureParent(job, { delegated: true }, ctx); });
 				return lead();
 			},
 			async result(ctx: HostContext, event: ToolResult): Promise<Lead> {

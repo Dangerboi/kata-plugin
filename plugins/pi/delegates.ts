@@ -166,6 +166,10 @@ export interface DelegateRecord {
 	// The lead's text for the spawn, or the context its batch shares, names a comment handle (see namesHandle), so its brief tells it to answer with a typed reply.
 	// Set when the record is made, and by a later run whose text names one; a text that names none leaves it, and `text` is not saved.
 	citesHandle?: true;
+	// What the lead asked of it in a few words, when the host says (Claude Code's `description`, omp's, OpenCode's).
+	description?: string;
+	// Its line is in its automatic parent's body.
+	listed?: boolean;
 	// The kind of agent the host started it as (omp's agent name, OpenCode's subagent `agent`), when the host says.
 	agent?: string;
 	parentAgentId?: string;
@@ -256,7 +260,7 @@ export type DelegateEvent =
 	// A later one (a follow-up, a revival, a resumed child) goes on with the record there is: its issue when that is still open
 	// (a closed one is never reopened and only takes the run's report as a comment), or the plan parent its report went on.
 	| { type: "started"; id: string; sessionId: string; archiveId?: string; leadSessionId: string; leadTeammate: string; leadInbox?: string; teammate: string; text: string; context?: string; agent?: string;
-		name?: string; parentAgentId?: string; isTeammate?: boolean; dir?: string; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
+		name?: string; description?: string; parentAgentId?: string; isTeammate?: boolean; dir?: string; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
 	// The id AgentsView lists the delegate's own session under became known, or changed.
 	| { type: "archived"; id: string; archiveId: string }
 	// The delegate ran a tool: blocks rollback at exit.
@@ -318,6 +322,8 @@ interface DelegatesEnv {
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
 	// plan waits for its replay.
 	recordParent(job: Job): Promise<Pick<Binding, "parent" | "workspace"> | undefined>;
+	// Lists an untracked delegate in `where`, an automatic parent made for delegates alone: its line in the body and, for the first two, the title (see describeRun).
+	describeParent(job: Job, where: Pick<Binding, "parent" | "workspace">, delegate: { name?: string; description?: string }): Promise<void>;
 	// Arms the settlement timer: a settle Kata throttled runs again on the next drain, turn end or not.
 	retryLater(): void;
 	debug(error: unknown): void;
@@ -643,8 +649,20 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		try { await decide(job, r); }
 		catch (error) { r.state = "failed"; r.error = messageOf(error); env.debug(error); }
 		save(job, r);
+		if (r.state === "untracked") await describeRun(job, r);
 		await writeArchive(job, r);
 		labelSession(r);
+	}
+
+	// An untracked delegate is listed once on the automatic parent its report goes on, as it spawns when that parent exists, else when its report is posted.
+	// Best effort: a failed write leaves it unlisted for the next try.
+	async function describeRun(job: Job, r: DelegateRecord, at?: Pick<Binding, "parent" | "workspace">) {
+		if (r.listed || r.refused) return;
+		const plan = env.plan();
+		const where = at ?? (r.parent && r.workspace ? { parent: r.parent, workspace: r.workspace } : plan.parent && plan.auto && !plan.local ? { parent: plan.parent, workspace: plan.workspace } : undefined);
+		if (!where) return;
+		try { await env.describeParent(job, where, { name: r.name, description: r.description }); r.listed = true; save(job, r); }
+		catch (error) { env.debug(error); }
 	}
 
 	// Labels the delegate's own AgentsView session with the issue it holds, at its first tool use: a delegate that never ran a tool
@@ -931,6 +949,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (!where) throw new Error(`Subagent ${nameOf(r)} has no plan parent for its report yet.`);
 		r.reportedOn = { ref: where.parent, workspace: where.workspace };
 		save(job, r);
+		await describeRun(job, r, where);
 		await readFinding(job, r, where.parent, where.workspace, exited, await commentReport(job, r, where.parent, where.workspace));
 	}
 

@@ -9,6 +9,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Plans
 
 - `todo` takes an optional `body`: the automatic parent's body on `init` without `ref`, or the body of a single appended task. It is refused with `init` and `ref`, with an `init` that creates no automatic parent (the plan already has a parent, or every item is a ticket item), with an `append` of several items or of a ticket item, and on any op other than `init` or `append`. While Kata is down (a local plan) `body` is not kept, and the replay uses the default text. Thanks to @salmonumbrella ([#231](https://github.com/Dangerboi/kata-plugin/issues/231)).
+- An automatic parent made for a session that only delegates has one line per subagent in its body; unless a session name titled it, it is titled by the first subagent's `description` and retitled once when a second subagent spawns (to the words the two share, else the first with `(2 delegates)`). A parent `todo init` titled, one with plan tasks, and one a person retitled keep their title. Reports stay one full comment each. ([#234](https://github.com/Dangerboi/kata-plugin/issues/234))
 
 ### Changed
 

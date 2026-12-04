@@ -62,7 +62,7 @@ export interface Lead extends Planner {
 	release(call: string): void;
 	// A run of a child session began: its first, for the call `call` of the lead, makes its record and takes what the call
 	// reserved; a later one goes on with the record (see DelegateEvent `started`). `untracked`: it is never matched to an issue.
-	began(sessionID: string, spawn: { text: string; name?: string; agent?: string; call: string; untracked: boolean }): Promise<void>;
+	began(sessionID: string, spawn: { text: string; name?: string; description?: string; agent?: string; call: string; untracked: boolean }): Promise<void>;
 
 	// The lead's turn ended: frees every reservation, drains pending closes and hands back exited delegates. Never closes the automatic parent.
 	settle(): Promise<void>;

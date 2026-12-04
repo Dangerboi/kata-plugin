@@ -315,6 +315,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			void lead.delegates.start({
 				id: event.id, sessionId, archiveId: archiveOf(sessionId), leadSessionId: lead.id,
 				text: spawnText({ prompt: taskCalls.get(event.parentToolCallId)?.texts[index], description: event.description }), context: taskCalls.get(event.parentToolCallId)?.context,
+				description: typeof event.description === "string" && event.description ? event.description : undefined,
 				agent: typeof event.agent === "string" && event.agent ? event.agent : undefined, parentAgentId: ctx.agent?.id, call: event.parentToolCallId, index,
 			}, NO_JOB);
 		} else if (OUTCOME[event.status]) {
