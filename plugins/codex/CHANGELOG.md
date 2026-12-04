@@ -1,5 +1,7 @@
 # Changelog
 
+`kata-codex` follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and releases on `codex-v<version>` tags. Versions use semantic versioning.
+
 ## [Unreleased]
 
 ### Fixed

@@ -30,7 +30,7 @@ const lockOf = (id: string) => `${fileOf(id)}.lock`;
 async function acquire(id: string): Promise<string> {
   await mkdir(path.dirname(fileOf(id)), { recursive: true });
   const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-  for (let attempt = 0; attempt < 120; attempt++) {
+  for (let attempt = 0; attempt < 280; attempt++) {
     try {
       await mkdir(lockOf(id));
       await writeFile(path.join(lockOf(id), "owner"), token);
@@ -116,11 +116,13 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     });
     const ctx = hostContext({ cwd, id: eventId, entries: () => log.entries, ...(agent ? { delegate: agent } : {}) });
     const core = agent ? root.delegate(agent) : root;
-    const fast = event.hook_event_name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(String(event.tool_name || ""));
+    const fast = ["PreToolUse", "PostToolUse"].includes(String(event.hook_event_name || "")) && ["Bash", "apply_patch", "update_plan"].includes(String(event.tool_name || ""));
     await core.session.start(ctx, { wait: event.hook_event_name === "SessionEnd" || fast ? 0 : 5000 }).catch(() => undefined);
     const persist = async () => { state.entries = log.entries; state.delegates = [...records.values()]; await save(id, state); };
     const result = await fn(core, ctx, state, persist, root);
     await persist();
+    await log.settled();
+    log.freeze();
     return result;
   } finally {
     release();

@@ -23,3 +23,7 @@ The plugin observes the whole `update_plan` list on every call. It mirrors new a
 A delegate's `kata` commands receive its assignment workspace, project, teammate, and Codex transcript identity. The plugin refuses `--as` and identity-variable overrides in delegate Kata commands. `Bash` and `apply_patch` calls pass through the shared Kata ref guard, which refuses putting a known Kata ref into repository content or a Git message.
 
 Codex's native `kata agent-hook install codex` hook supplies the contract and session attention. The plugin does not replace those hooks.
+
+## Status
+
+Run `bun "$PLUGIN_ROOT/scripts/status.ts"` to print the plugin version and the Codex agent-hook status reported by Kata.
