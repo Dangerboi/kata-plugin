@@ -18,6 +18,7 @@
     "plugins/oh-my-pi/*.ts",
     "plugins/pi/*.ts",
     "plugins/opencode/*.ts",
+    "plugins/dsh/*.ts",
     "scripts/*.ts"
   ]
 }

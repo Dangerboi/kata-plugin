@@ -15,6 +15,7 @@ const targets = [
 	{ dir: "plugins/pi", importer: "plugins/pi" },
 	{ dir: "plugins/opencode", importer: "plugins/opencode" },
 	{ dir: "plugins/claude-code/core", importer: "plugins/claude-code/hooks" },
+	{ dir: "plugins/dsh", importer: "plugins/dsh" },
 ];
 
 const SPECIFIER = /(?:from|import\s*\(?)\s*["'](\.[^"']*)["']/g;
