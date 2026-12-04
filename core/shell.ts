@@ -102,6 +102,16 @@ const OWN_STORE = new Set(["KATA_HOME", "KATA_SERVER", "KATA_DSN"]);
 // Prefixes that start a program: the builtin is no program, so behind one of these `mcp__kata_<verb>` is not found.
 const PROGRAM_PREFIXES = new Set(["env", "/usr/bin/env", "nohup", "exec", "timeout"]);
 const SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
+// The variables Kata takes its actor from, in its order.
+const ACTOR_VARS = new Set(["KATA_AUTHOR", "USER"]);
+
+// Whether `command` may change the variables Kata takes its actor from: it assigns one (as a prefix word, behind `env` or a setter
+// builtin), clears variables (`env` with an option, `unset`) or sources a file. One that does not runs its Kata calls as the shell's actor.
+export function movesActor(command: string): boolean {
+	return commandSegments(command).some(({ words }) => words.some((word, i) =>
+		(ASSIGNMENT.test(word.value) && ACTOR_VARS.has(assignedName(word.value))) || word.value === "unset" || word.value === "source" || word.value === "."
+		|| ((word.value === "env" || word.value === "/usr/bin/env") && words[i + 1]?.value.startsWith("-") === true)));
+}
 
 const PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
 // A substitution nested deeper than this inside a variable's value is not read.

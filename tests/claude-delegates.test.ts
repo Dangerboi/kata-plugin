@@ -503,6 +503,26 @@ test("a subagent's kata call through a variable is refused with the way to write
 	expect((await h.agentCall("agent-var", "Bash", { command: `kata comment ${ref} --body 'x'` })).deny).toBeUndefined();
 });
 
+test("under auto mode the assignment's own command runs as written, and one that sets USER is pinned to the lead's actor", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", permissionMode: "auto" }, "agent-pin");
+	const prompt = tagged(spawned.prompt);
+	const { ref } = assignmentOf(prompt);
+	const prefix = /Run Kata as: (.+?) <command>/.exec(prompt)![1];
+	const asWritten = `${prefix} comment ${ref} --body 'as written'`;
+	const plain = await h.agentCall("agent-pin", "Bash", { command: asWritten });
+	expect(plain.deny).toBeUndefined();
+	expect(plain.command).toBe(asWritten);
+	const refused = await h.agentCall("agent-pin", "Bash", { command: `USER=intruder ${prefix} comment ${ref} --body 'moved'` }, () => {
+		throw new Error("the engine ran a changed call");
+	});
+	const exact = refused.deny.split("exactly like this: ")[1];
+	expect(exact).toContain("KATA_AUTHOR='claude-builder'");
+	const ran = await sh(exact);
+	expect(ran.code, ran.stderr).toBe(0);
+	expect((await lastCommentOf(ref)).author).toBe("claude-builder");
+});
+
 test("under auto mode the engine refuses a changed call: the subagent is told the exact command to run, and the repeat passes", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser", permissionMode: "auto" }, "agent-auto");

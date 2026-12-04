@@ -14,7 +14,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Delegates
 
 - A subagent that takes back an issue it handed back clears the hand-back's flag and message when removing `needs-review` moves the issue's revision, as Kata releases after 0.24 do. Thanks to @salmonumbrella ([#257](https://github.com/Dangerboi/kata-plugin/issues/257)).
-- A subagent's Bash `kata` commands run as the lead's actor: each carries `KATA_AUTHOR` set to the actor Kata reports for the lead, so `USER=` or `env -u KATA_AUTHOR` in the command no longer moves them to another actor. Thanks to @salmonumbrella ([#261](https://github.com/Dangerboi/kata-plugin/issues/261)).
+- A subagent's Bash `kata` command that assigns `USER` or `KATA_AUTHOR`, clears variables (`env -u`, `env -i`, `unset`) or sources a file runs as the lead's actor: it carries `KATA_AUTHOR` set to the actor Kata reports for the lead. A command that does none of these runs as written, so auto mode does not refuse the command a subagent's assignment gives. Thanks to @salmonumbrella ([#261](https://github.com/Dangerboi/kata-plugin/issues/261)).
 
 ## [3.2.0] - 2026-12-04
 

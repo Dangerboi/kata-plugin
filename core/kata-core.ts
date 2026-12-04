@@ -11,7 +11,7 @@ import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { mcpBlocks, mcpOutcome, mcpToolCommands, mcpVerb, type McpOutcome } from "./mcp";
 import { delegateCommand, delegateContext, untrackedDelegateContext } from "./delegate-context";
-import { kataShell, type KataCall } from "./shell";
+import { kataShell, movesActor, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
 import { attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, itemTicket, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, NAMELESS_PLAN_TITLE, delegateEntry, delegateLabel, delegatesTitle, ownWriteLanded, isRecord, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
@@ -4353,9 +4353,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			join: piChild.join,
 			// The `extraEnv` of a delegate's command that runs Kata: `KATA_AUTHOR` pinned to this session's actor, so no `USER=` or
 			// `env -u` in the command moves its Kata calls to another actor. Kata's own order (KATA_AUTHOR, then USER) stands in when
-			// Kata does not answer; with neither, this throws the refusal to show the delegate.
-			async pinnedEnv(command: string, cwd: string, ref?: string): Promise<Record<string, string>> {
-				if (!shell.commands(command).length) return {};
+			// Kata does not answer; with neither, this throws the refusal to show the delegate. `onlyWhenMoved`: a host that refuses a
+			// changed call (Claude Code's auto mode) and keeps no variable between calls pins only a command that may move the actor.
+			async pinnedEnv(command: string, cwd: string, ref?: string, { onlyWhenMoved = false } = {}): Promise<Record<string, string>> {
+				if (!shell.commands(command).length || (onlyWhenMoved && !movesActor(command))) return {};
 				try { return { KATA_AUTHOR: await actor(NO_JOB, cwd, ref) }; }
 				catch (error) {
 					const local = setting("KATA_AUTHOR") || setting("USER");
