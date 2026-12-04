@@ -4,6 +4,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Added
+
+#### Plans
+
+- `todo` takes an optional `body`: the automatic parent's body on `init` without `ref`, or the body of a single appended task. It is refused with `init` and `ref`, and with an `append` of several items. Thanks to @salmonumbrella ([#231](https://github.com/Dangerboi/kata-plugin/issues/231)).
+
 ### Changed
 
 #### Plans

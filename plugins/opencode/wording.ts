@@ -101,6 +101,7 @@ export const TODO_PARAMS = {
 	replace: "init: replace a plan that still has open tasks (they close as wontfix); without it init refuses",
 	takeover: "start/done/drop/rm/block/unblock: take over the named tasks from another session that started them and crashed or was killed (a session that ends normally releases its tasks); recorded on each issue",
 	message: `done: what changed and how it was verified (${PROOF_MIN}+ characters; a shorter message gains the task title and evidence); drop/rm: reason; init without ref: title for the automatic parent`,
+	body: "init without ref: body for the automatic parent; append of one item: body for that task",
 	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
 
