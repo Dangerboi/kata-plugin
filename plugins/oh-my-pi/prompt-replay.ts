@@ -5,6 +5,9 @@ import { PROMPT_TAGS, tagged, type KataCore, type PromptSections } from "./kata-
 export const PROMPT_MESSAGE = "kata-prompt";
 type Details = { inbox: string; plan: string };
 
+// The hidden message that brings the model's plan up to date.
+export const planMessage = (plan: string) => tagged("todo", `This is the current plan and replaces earlier plan messages.\n${plan}`);
+
 export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 	// The inbox a delegate's tool result last showed, and where the branch stood then.
 	const toolShown = new Map<string | undefined, { inbox: string; at: number }>();
@@ -73,7 +76,7 @@ export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 			if (send(inbox, previous.inbox)) updates.push(inbox ? tagged("inbox", `Current Kata inbox (replaces earlier inbox section messages${sections.inboxTold ? "; requests delivered to you as separate messages still stand" : ""}):\n${inbox}`)
 				: sections.inboxTold ? `The Kata inbox section no longer lists any request.${apart}`
 				: "The Kata inbox is now empty or disabled; earlier inbox messages no longer apply.");
-			if (send(plan, previous.plan)) updates.push(plan ? tagged("todo", `This is the current plan and replaces earlier plan messages.\n${plan}`) : "The current Kata plan has been cleared; earlier plan messages no longer apply.");
+			if (send(plan, previous.plan)) updates.push(plan ? planMessage(plan) : "The current Kata plan has been cleared; earlier plan messages no longer apply.");
 			// The message carries the inbox (or its clear) to the model, so a tool result does not announce it again.
 			if (sections.inbox !== undefined && send(inbox, previous.inbox)) tools.delivered(ctx, inbox);
 			const details: Details = { inbox, plan };

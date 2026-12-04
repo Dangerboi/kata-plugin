@@ -309,7 +309,7 @@ function blockersFor(phase: string, tasks: Task[]): string[] {
 const handedBackMark = (t: Task) => t.handedBack && t.status === "pending" ? ` — handed back by ${t.handedBack}: review its report` : "";
 
 // `delegation` returns the mark for a task its subagent holds (empty for any other).
-function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string): string {
+export function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => string): string {
 	if (plan.error) return `Kata state unavailable${plan.parent ? ` for ${plan.parent}` : ""}: ${plan.error}. ${wording.refresh}`;
 	if (!plan.parent && !plan.local && plan.tasks.length === 0) return `No todo plan. ${wording.plan}`;
 	if (plan.tasks.length === 0) return `Kata parent ${plan.parent}: no tasks.${plan.auto && wording.bind ? ` To plan under another issue, use ${wording.bind("<issue>")}.` : ""}`;
@@ -320,6 +320,33 @@ function render(plan: Plan, wording: ToolWording, delegation: (task: Task) => st
 		for (const t of phase.tasks) lines.push(`  ${MARK[t.status]} ${listedName(t)}${t.blocker ? ` — blocked: ${t.blocker}` : ""}${t.holder ? ` — started by session ${t.holder}` : ""}${delegation(t) || handedBackMark(t)}`);
 	}
 	return lines.join("\n");
+}
+
+// The mark of an open task a delegate holds, naming the delegate (`name`) where this session has one that runs.
+export const delegatedMark = (name?: string) => name ? ` — delegated to ${name}` : " — delegated";
+
+// The plan section of a prompt (a host with its own todo tracker has `nativePlanText` instead): "" when there is no plan.
+export const todoSectionText = (plan: Plan, wording: ToolWording, delegation: (task: Task) => string) =>
+	plan.parent || plan.tasks.some(t => t.ticket) ? `The ${wording.tool} tool is backed by Kata. Current plan:\n${render(plan, wording, delegation)}` : "";
+
+// The plan section of a prompt for a host with its own todo tracker: "" when there is no plan.
+export const nativePlanText = (plan: Plan, wording: ToolWording, delegation: (task: Task) => string) =>
+	plan.parent || plan.local || plan.tasks.some(t => t.ticket) ? `Current plan (refs in parentheses):\n${render(plan, wording, delegation)}` : "";
+
+// The end-of-turn reminder of the open tasks the lead works itself (`open`), the `count`th of the session. A host that escapes markup in the text it
+// shows the model (`plain`) gets plain text and one instruction line.
+export function reminderText(parent: string | undefined, count: number, open: Task[], plain: boolean): string {
+	const head = `Open Kata todo tasks${parent ? ` under ${parent}` : ""} (reminder ${count}/${LIMITS.maxReminders}):`;
+	const list = open.map(t => `- ${listedName(t)} — ${t.status}${handedBackMark(t)}`);
+	if (plain) return [head, ...list, "Continue, or update the plan: done with evidence, block or drop with a reason. If the user asked you to stop, block them with that reason."].join("\n");
+	return [
+		"<system-reminder>",
+		head,
+		...list,
+		"Continue the work, or update the plan: done with evidence, block with a reason when waiting on someone, or drop with a reason.",
+		"If the user asked you to stop or pause, do not continue: block the remaining tasks with that reason and stop.",
+		"</system-reminder>",
+	].join("\n");
 }
 
 // A delegate's core: the same host and options, but never main and saving nothing. Its store sees only its own record, which
@@ -1714,7 +1741,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	const leads = (t: Task) => !delegatedTask(t) && !t.holder;
 	// A task the lead leaves to a delegate says so, naming the delegate where this session has one that runs. A task that is completed or abandoned is no longer left to anyone.
 	const liveHolderOf = (t: Task) => OPEN.has(t.status) ? delegates.liveHolder(t.ticket ?? t.ref) : undefined;
-	const delegation = (t: Task) => { if (!OPEN.has(t.status) || !delegatedTask(t)) return ""; const name = liveHolderOf(t); return name ? ` — delegated to ${name}` : " — delegated"; };
+	const delegation = (t: Task) => OPEN.has(t.status) && delegatedTask(t) ? delegatedMark(liveHolderOf(t)) : "";
 
 	async function remove(job: Job, task: Task, change: Change, cwd: string): Promise<void> {
 		if (task.ticket) {
@@ -2457,14 +2484,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// The plan section of a prompt (a host with its own todo tracker has `sections.plan` instead): "" when there is no plan. A
 	// `todo` call's result carries the same plan, so a host that records this text as sent after such a call does not send the plan again.
-	const todoSection = () => state.plan.parent || state.plan.tasks.some(t => t.ticket) ? `The ${wording.tool} tool is backed by Kata. Current plan:\n${render(state.plan, wording, delegation)}` : "";
+	const todoSection = () => todoSectionText(state.plan, wording, delegation);
 
 	// The plan section of a prompt for a host with its own todo tracker: "" when there is no plan, undefined while this session's plan is not known yet
 	// (a rebind still running, a Kata that is down).
 	function nativePlanSection(ctx: HostContext): string | undefined {
 		const known = !main(ctx) || (currentId === sid(ctx) && (state.plan.local || state.planRead));
 		if (!known) return undefined;
-		return state.plan.parent || state.plan.local || state.plan.tasks.some(t => t.ticket) ? `Current plan (refs in parentheses):\n${render(state.plan, wording, delegation)}` : "";
+		return nativePlanText(state.plan, wording, delegation);
 	}
 
 	async function execute(params: any, ctx: HostContext, within: Job, quiet = false) {
@@ -3645,18 +3672,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		if (textOf(last?.content).trim().endsWith("?")) return;
 		reminders++;
 		progressed = false;
-		const head = `Open Kata todo tasks${state.plan.parent ? ` under ${state.plan.parent}` : ""} (reminder ${reminders}/${LIMITS.maxReminders}):`;
-		const list = open.map(t => `- ${listedName(t)} — ${t.status}${handedBackMark(t)}`);
-		// A host that escapes markup in the text it shows the model gets plain text and one instruction line.
-		if (plain) return [head, ...list, "Continue, or update the plan: done with evidence, block or drop with a reason. If the user asked you to stop, block them with that reason."].join("\n");
-		return [
-				"<system-reminder>",
-				head,
-				...list,
-				"Continue the work, or update the plan: done with evidence, block with a reason when waiting on someone, or drop with a reason.",
-				"If the user asked you to stop or pause, do not continue: block the remaining tasks with that reason and stop.",
-				"</system-reminder>",
-			].join("\n");
+		return reminderText(state.plan.parent, reminders, open, plain);
 	}
 
 	function warnContract(ctx: HostContext | undefined, entry: PromptReads) {

@@ -85,3 +85,10 @@ jobs:
 
       - name: Typecheck
         run: bun run typecheck
+
+      # The text the plugins send agents: no component grows past scripts/wording-budget.json, and no required rule goes missing.
+      - name: Wording budget
+        run: bun run measure:wording --check
+
+      - name: Required rules
+        run: bun run check:rules
