@@ -1,3 +1,10 @@
+---
+type: Reference
+title: Codex plugin reference
+description: Configure and use Kata's native Codex adapter for plans, delegates and command hooks.
+generated: { by: codex, at: "2026-12-04T00:00:00Z" }
+---
+
 # Codex reference
 
 The `kata-codex` plugin stores Codex plans and delegate state in `PLUGIN_DATA/session/<session_id>.json`. Install it from the repository marketplace, enable Codex's plan tool, and install Kata's native hooks.
@@ -26,4 +33,10 @@ Codex's native `kata agent-hook install codex` hook supplies the contract and se
 
 ## Status
 
-Run `bun "$PLUGIN_ROOT/scripts/status.ts"` to print the plugin version and the Codex agent-hook status reported by Kata.
+Run the bundled status script from the installed plugin directory:
+
+```sh
+bun /path/to/kata-codex/scripts/status.ts
+```
+
+It prints the plugin version and the Codex agent-hook status reported by Kata.
