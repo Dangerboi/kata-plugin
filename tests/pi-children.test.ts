@@ -977,3 +977,36 @@ test("a lead warns once when pi-subagents refuses the registration", () => keepi
   expect(warnings[0][0]).toContain("pi-subagents");
   expect(warnings[0][0]).toContain("another extension registered");
 }));
+
+test("a subagent management call makes no automatic parent; a spawning call does", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.event("tool_call", { toolName: "subagent", toolCallId: "m-1", input: { action: "status" } });
+  expect(await sessionParents("pi", lead.sid, true)).toHaveLength(0);
+  await lead.event("tool_call", { toolName: "subagent", toolCallId: "m-2", input: { agent: "worker", task: "Survey the build" } });
+  expect(await sessionParents("pi", lead.sid, true)).toHaveLength(1);
+  leaveChild();
+}));
+
+test("subagent_launch: a nested launch of a reserved parallel call passes, a top-level one naming a held item is blocked", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Launch task one", "Launch task two"]);
+  const parallel = { workflow: "parallel", args: { tasks: [{ agent: "a", task: "Complete Launch task one" }] } };
+  expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "p-1", input: parallel }))?.block).toBeUndefined();
+  const nested = await lead.event("tool_call", { toolName: "subagent_launch", toolCallId: "l-1", parentToolCallId: "p-1", input: { agent: "a", task: "Complete Launch task one" } });
+  expect(nested?.block).toBeUndefined();
+  const top = await lead.event("tool_call", { toolName: "subagent_launch", toolCallId: "l-2", input: { agent: "a", task: "Complete Launch task one" } });
+  expect(top.block).toBe(true);
+  leaveChild();
+}));
+
+test("a runner-shared child's pi launch drops the inherited bindings before exporting its own marker", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Runner launch work", "Remaining lead work"]);
+  process.env.PI_SUBAGENT_RUNNER_PID = String(process.pid);
+  asChild();
+  const child = await host(); await child.event("session_start", { reason: "startup" });
+  await child.event("before_agent_start", { prompt: "Complete Runner launch work", systemPromptOptions: { sections: {} } });
+  const launch = { command: "pi -p 'x'" };
+  await child.event("tool_call", { toolName: "bash", input: launch });
+  expect(launch.command).toStartWith("unset PI_SUBAGENT_EXTENSION_BINDINGS; export KATA_PI_PARENT=");
+}));

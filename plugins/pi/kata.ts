@@ -293,7 +293,8 @@ export default async function piKata(pi: ExtensionAPI) {
 		}
 		const bash = event.toolName === "bash" && typeof event.input.command === "string";
 		const subagent = event.toolName === "subagent" || event.toolName === "subagent_launch";
-		const next = await core.tools.call(ctx, { startsChild: role.kind !== "child" && ((bash && launchesPi(event.input.command as string)) || subagent) });
+		const launches = subagent && (event.toolName === "subagent_launch" || fieldsOf(event.input).action === undefined);
+		const next = await core.tools.call(ctx, { startsChild: role.kind !== "child" && ((bash && launchesPi(event.input.command as string)) || launches) });
 		follow(next, ctx);
 		if (subagent) { const refused = await subagentCall(event, ctx); if (refused) return refused; }
 		if (!bash) return;
@@ -305,7 +306,7 @@ export default async function piKata(pi: ExtensionAPI) {
 				const extra: Record<string, string> = { ...await core.delegates.pinnedEnv(command, ctx.cwd, current.binding?.parent), ...(shared ? { KATA_INBOX_USER: instanceEnv.get("KATA_INBOX_USER") ?? "" } : {}) };
 				command = core.shell.delegate(command, current.teammate, current.binding, transcript, extra, current.binding ? await delegateWhere(nodePlatform, core.shell, command, ctx.cwd, current.binding.workspace) : undefined);
 				// A pi started from this command joins this child, not the lead.
-				if (shared && launchesPi(command)) command = `export ${PARENT_VAR}=${quote(buildParent(ownMarker ?? parentMarker(ctx)))}; ${command}`;
+				if (shared && launchesPi(command)) command = `unset PI_SUBAGENT_EXTENSION_BINDINGS; export ${PARENT_VAR}=${quote(buildParent(ownMarker ?? parentMarker(ctx)))}; ${command}`;
 			}
 			catch (error) { return { block: true, reason: String(error) }; }
 		}
