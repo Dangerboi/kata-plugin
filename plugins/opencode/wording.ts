@@ -78,7 +78,7 @@ export const RULES = {
 	parent: (named: string) => `${named} the Kata issue the plan serves (search for it first). KATA_REF, if set, wins; with neither the plan uses the session's parent or a new one.`,
 	// The one rule that settles the tool against the contract, which tells an agent to create, claim and close by hand. `by` says what does it for `item`,
 	// `never` which commands the agent leaves alone; `quickstart` whether to name the command that prints the contract (omp's prompt carries the contract or a stub that does).
-	contract: (item: string, by = "The tool creates, claims and closes its issues", never = "`kata create`, `kata claim` or `kata close`", quickstart = true) => `${by}: never run ${never} for ${item}, whatever the Kata contract says about doing them by hand. Everything else in Kata follows the contract${quickstart ? "; with none in your prompt, read it with `kata quickstart --format contract`" : ""}.`,
+	contract: (item: string, by = "The tool creates, claims and closes its issues", never = "`kata create`, `kata claim` or `kata close`", quickstart = true) => `${by}: never run ${never} for ${item}, despite the Kata contract. Everything else in Kata follows the contract${quickstart ? "; with none in your prompt, read it with `kata quickstart --format contract`" : ""}.`,
 	// `last`: how the host's agent finishes an item.
 	ticketItem: (last: string) => `Existing ticket: start the item with its qualified ref, \`<project>#<short_id>: <action>\`. A bare id is plain text. ${last} on a ticket's last open item closes the ticket.`,
 	// `list` is what the host calls its plan, `where` the text a delegate gets, `title` what names an item, `agent` what the host calls its delegates.
@@ -87,7 +87,7 @@ export const RULES = {
 	// `hold` is what the host's agent does with the work while its PR is open.
 	openPr: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, and run \`kata meta set <ref> work.pr_url <url>\` yourself to record it.`,
 	// The same for a host whose tool has `block`: the plugin records the PR and closes the task once a later session start finds it merged.
-	openPrBlock: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, with \`evidence: ["pr:<url>"]\`; the plugin records it and closes the task once gh reports the PR merged, at the start of a resumed session.`,
+	openPrBlock: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, with \`evidence: ["pr:<url>"]\`; the plugin records it and closes the task once a resumed session finds the PR merged.`,
 	// `how` follows the clause: a host whose tool has no `takeover` parameter gives "" and names the user's command in `repeat`.
 	takeover: (repeat: string, how = " with `takeover: true`") => `If that session crashed or was killed (or the user says so), ${repeat}${how}; never take over work another session may still be doing.`,
 	// When a ticket item's ticket is closed: the prompt rule, the lead's own ticket-done line and the native-done note all say it this way (a subagent's ticket-done line says it in fewer words).
@@ -101,18 +101,18 @@ export const TODO_PARAMS = {
 	task: "verbatim task content or Kata ref",
 	items: "tasks for flat init or append",
 	reason: "blocker note for block",
-	ref: "existing Kata issue this plan serves (init); one from your earlier `kata create` or `kata claim` goes here",
+	ref: "existing Kata issue the plan serves (init), e.g. from your earlier `kata create` or `kata claim`",
 	replace: "init: replace a plan that still has open tasks (they close as wontfix)",
-	takeover: "start/done/drop/rm/block/unblock: take over the named tasks from another session that started them and crashed or was killed",
-	message: "done: what changed and how it was verified; drop/rm: reason; init without ref: title for the automatic parent",
+	takeover: "start/done/drop/rm/block/unblock: take over tasks another session started and crashed or was killed",
+	message: "done: the proof; drop/rm: reason; init without ref: title for the automatic parent",
 	body: "init without ref: body for the automatic parent; append of one item: body for that task",
 	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
 
 export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its text or ref, no generated IDs; lost it: view. init and done start the next pending plain task.
-Init before work with 3+ steps or several requests, and ${RULES.parent("pass `ref` for")} Call todo alongside other work.
+Init before work with 3+ steps or several requests, and ${RULES.parent("pass `ref` for")}
 - done closes the task's issue. It needs \`evidence\` (${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("block with a reason; none if delegated")}
-- drop/rm close the issue as wontfix (ticket item: a comment only); reason in \`message\`.
+- drop/rm close the issue as wontfix (ticket item: a comment only).
 - ${RULES.contract("a plan item")}
 - ${RULES.ticketItem("done")}
 - ${RULES.delegate({ list: "plan", where: "the delegate's task text", title: "title", agent: "delegate" })}
