@@ -507,6 +507,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	};
 	// The automatic parents this core created or bound since it started: the only closed ones a rebind may bind again. Forks in this core share it.
 	const boundHere = new Set<string>();
+	let sentBackCount = 0;
 	// The session a lead's writes mark plan tasks with. A delegate never marks: its issue is held through the delegate keys.
 	const markingSession = (job: Job) => isLeadCall(job) && currentId ? currentId : undefined;
 	const configuredRef = () => options.explicitRef?.() ?? setting("KATA_REF");
@@ -2220,8 +2221,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (decision) { task.revision = decision.revision; task.delegated = false; }
 				if (!OPEN.has(task.status) && !task.ticket) await reopenParent(job);
 				// A host whose list says what is in progress (autoStart: false) may have several tasks started.
-				if (autoStart) for (const other of state.plan.tasks) if (other !== task && other.status === "in_progress" && leads(other) && !settlement.hasTaskClose(other.ref)) await transition(job, other, "pending", {}, cwd);
+				const sentBack: string[] = [];
+				if (autoStart) for (const other of state.plan.tasks) if (other !== task && other.status === "in_progress" && leads(other) && !settlement.hasTaskClose(other.ref)) { await transition(job, other, "pending", {}, cwd); sentBack.push(`"${other.content}"`); }
 				await transition(job, task, "in_progress", change, cwd, decision);
+				// The lead sees what its start undid; a delegate spawned on an item starts it, so parallel delegates need no start.
+				if (sentBack.length) tellLead(`pending:${task.ref}:${++sentBackCount}`, `${sentBack.join(", ")} went back to pending: one item of yours is in progress at a time. A delegate spawned on an item starts it, so parallel delegates need no start.`, ctx, state, true);
 				settlement.cancelTaskClose(task.ref);
 				break;
 			}

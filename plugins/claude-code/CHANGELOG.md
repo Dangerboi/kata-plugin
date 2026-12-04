@@ -15,6 +15,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 #### Plans
 
 - Todo-created child issue bodies link the parent issue and title, while retaining the task phase.
+- `start` of a second item says which item went back to pending, and that a delegate spawned on an item starts it.
 
 ## [3.0.0] - 2026-12-03
 
