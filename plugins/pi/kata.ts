@@ -199,6 +199,12 @@ export default async function piKata(pi: ExtensionAPI) {
 		if (!shared) process.env[PARENT_VAR] = buildParent(ownMarker);
 	}
 
+	function sharedPrefix(ctx: ExtensionContext): string {
+		const set = (name: string, value: string | undefined) => value ? `export ${name}=${quote(value)}; ` : `unset ${name}; `;
+		const pair = transcriptEnv(instanceEnv, NAMESPACE, ctx.sessionManager.getSessionId());
+		return `unset PI_SUBAGENT_EXTENSION_BINDINGS; unset KATA_REF; ${set("KATA_TEAMMATE", instanceEnv.get("KATA_TEAMMATE"))}${set("KATA_INBOX_USER", instanceEnv.get("KATA_INBOX_USER"))}${Object.entries(pair).map(([name, value]) => set(name, value)).join("")}${set(PARENT_VAR, buildParent(ownMarker ?? parentMarker(ctx)))}`;
+	}
+
 	// pi-subagents reads a call's fields from `args` unless the call names a top-level `workflow` (`subagent_launch` has no `args`).
 	const fieldsOf = (input: Record<string, unknown>): Record<string, unknown> => input.workflow === undefined && isRecord(input.args) ? input.args : input;
 	// The `subagent` calls whose tasks are reserved, so the nested launches of a parallel workflow do not conflict with their own call's reservation.
@@ -306,8 +312,8 @@ export default async function piKata(pi: ExtensionAPI) {
 				const transcript = shared ? { env: instanceEnv, agent: NAMESPACE, id: ctx.sessionManager.getSessionId() } : undefined;
 				const extra: Record<string, string> = { ...await core.delegates.pinnedEnv(command, ctx.cwd, current.binding?.parent), ...(shared ? { KATA_INBOX_USER: instanceEnv.get("KATA_INBOX_USER") ?? "" } : {}) };
 				command = core.shell.delegate(command, current.teammate, current.binding, transcript, extra, current.binding ? await delegateWhere(nodePlatform, core.shell, command, ctx.cwd, current.binding.workspace) : undefined);
-				// A pi started from this command joins this child, not the lead.
-				if (shared && launchesPi(command)) command = `unset PI_SUBAGENT_EXTENSION_BINDINGS; export ${PARENT_VAR}=${quote(buildParent(ownMarker ?? parentMarker(ctx)))}; ${command}`;
+				// Any process this command starts inherits the lead's environment: give it this child's identity, not the lead's.
+				if (shared) command = `${sharedPrefix(ctx)}${command}`;
 			}
 			catch (error) { return { block: true, reason: String(error) }; }
 		}

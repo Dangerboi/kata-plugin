@@ -1010,5 +1010,25 @@ test("a runner-shared child's pi launch drops the inherited bindings before expo
   await child.event("before_agent_start", { prompt: "Complete Runner launch work", systemPromptOptions: { sections: {} } });
   const launch = { command: "pi -p 'x'" };
   await child.event("tool_call", { toolName: "bash", input: launch });
-  expect(launch.command).toStartWith("unset PI_SUBAGENT_EXTENSION_BINDINGS; export KATA_PI_PARENT=");
+  expect(launch.command).toStartWith("unset PI_SUBAGENT_EXTENSION_BINDINGS; ");
+  expect(launch.command).toContain("export KATA_PI_PARENT=");
+}));
+
+test("a runner-shared child's every bash command carries its own identity, not the lead's", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Runner env work", "Remaining lead work"]);
+  const leadPair = [process.env.KATA_TRANSCRIPT_SESSION_ID, process.env.KATA_TEAMMATE];
+  process.env.PI_SUBAGENT_RUNNER_PID = String(process.pid);
+  asChild();
+  const child = await host({ sid: `pi-env-${unique()}` }); await child.event("session_start", { reason: "startup" });
+  await child.event("before_agent_start", { prompt: "Complete Runner env work", systemPromptOptions: { sections: {} } });
+  const { teammate } = delegateRecord(child);
+  const run = { command: "sh -c 'env'" };
+  await child.event("tool_call", { toolName: "bash", input: run });
+  expect(run.command).toContain(`export KATA_TEAMMATE='${teammate}'; `);
+  expect(run.command).toContain(`export KATA_TRANSCRIPT_SESSION_ID='${child.sid}'; `);
+  expect(run.command).toContain("unset KATA_REF; ");
+  expect(run.command).toContain("unset PI_SUBAGENT_EXTENSION_BINDINGS; ");
+  expect(run.command).not.toContain(leadPair[0]!);
+  expect([process.env.KATA_TRANSCRIPT_SESSION_ID, process.env.KATA_TEAMMATE]).toEqual(leadPair);
 }));

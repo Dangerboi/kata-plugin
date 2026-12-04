@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
-- Children started by pi-subagents bind themselves to Kata. The plugin registers itself as a required child extension, hands each child the lead's parent marker through the call's extension bindings, and reserves the `subagent` call's tasks, refusing one that names an item another run holds. A child, foreground or background, gets its own issue, assignment, report and hand-back, and keeps its identity in its own instance, so children sharing a process no longer share a teammate. The plugin warns when pi-subagents cannot take the registration. Thanks to @salmonumbrella ([#266](https://github.com/Dangerboi/kata-plugin/issues/266)).
+- Children started by pi-subagents bind themselves to Kata. The plugin registers itself as a required child extension, hands each child the lead's parent marker through the call's extension bindings, and reserves the `subagent` call's tasks, refusing one that names an item another run holds. A child, foreground or background, gets its own issue, assignment, report and hand-back, and keeps its identity in its own instance, so children sharing a process no longer share a teammate; each of its shell commands starts with that identity, so scripts it runs act as the child too. The plugin warns when pi-subagents cannot take the registration. Thanks to @salmonumbrella ([#266](https://github.com/Dangerboi/kata-plugin/issues/266)).
 
 ### Fixed
 
