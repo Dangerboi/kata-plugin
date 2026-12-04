@@ -1319,7 +1319,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// `adopted`: the issue is one a create refused with `idempotency_mismatch`, and carries the labels `show` lists.
 	// `candidates`: the issues Kata found alike when the create was made (a plan task's; a replay answers by key before Kata looks for look-alikes).
 	type Candidate = { short_id: string; qualified_id: string; title: string; uid: string };
-	type Created = { ref: string; issue: KataIssue; adopted?: true; candidates?: Candidate[] };
+	// `replayed`: Kata answered with the key's first create (`original_event`), so this call wrote nothing.
+	type Created = { ref: string; issue: KataIssue; adopted?: true; replayed?: true; candidates?: Candidate[] };
 	const candidatesOf = (error: unknown): Candidate[] => {
 		const list = (error as KataError).info?.data?.candidates;
 		return Array.isArray(list) ? list.filter((c): c is Candidate => !!c && typeof c.qualified_id === "string" && typeof c.title === "string") : [];
@@ -1359,7 +1360,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		const event = out?.event ?? out?.original_event;
 		if (typeof out?.issue?.short_id !== "string" || !event?.project_name) throw new Error("kata create returned no issue identity");
-		return { ref: qualify(out.issue.short_id, event.project_name), issue: out.issue, ...(candidates?.length ? { candidates } : {}) };
+		return { ref: qualify(out.issue.short_id, event.project_name), issue: out.issue, ...(out.event ? {} : { replayed: true as const }), ...(candidates?.length ? { candidates } : {}) };
 	}
 
 	// Reopens a closed issue and checks it again at the revision the reopen leaves, so any other change in between refuses.
@@ -1385,7 +1386,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const { ref, issue } = created;
 		pool.push({ ref, content, phase, status });
 		// A replay writes no links; a new task's `--blocked-by` bumps each blocker once.
-		if (!created.adopted) for (const blocker of blockers) await rebaseClose(job, blocker, cwd, 1);
+		if (!created.adopted && !created.replayed) for (const blocker of blockers) await rebaseClose(job, blocker, cwd, 1);
 		if (created.candidates) await warnLookalikes(job, ref, issue.uid, content, created.candidates, pool);
 		// Replays may restore removed work, but never another writer's task.
 		if (issue.status === "closed" || issue.metadata?.[META.removed] === true) {

@@ -105,13 +105,24 @@ const SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
 // The variables Kata takes its actor from, in its order.
 const ACTOR_VARS = new Set(["KATA_AUTHOR", "USER"]);
 
-// Whether `command` may change the variables Kata takes its actor from: it assigns one (as a prefix word, behind `env` or a setter
-// builtin), clears variables (`env` with an option, `unset`) or sources a file. One that does not runs its Kata calls as the shell's actor.
+// Whether `command` may change the variables Kata takes its actor from, judged at each segment's command position: it assigns one (as a
+// prefix word, behind `env` or a setter builtin, or in an assignment-only segment), clears variables (`env` with an option, `unset`) or
+// sources a file. A `.` or `unset` that is only an argument (`git add .`) does not count.
 export function movesActor(command: string): boolean {
-	return commandSegments(command).some(({ words }) => words.some((word, i) =>
-		(ASSIGNMENT.test(word.value) && ACTOR_VARS.has(assignedName(word.value))) || word.value === "unset" || word.value === "source" || word.value === "."
-		|| ((word.value === "env" || word.value === "/usr/bin/env") && words[i + 1]?.value.startsWith("-") === true)));
+	const actorAssignment = (word: ShellWord) => ASSIGNMENT.test(word.value) && ACTOR_VARS.has(assignedName(word.value));
+	return commandSegments(command).some(({ words }) => {
+		const context = commandContext(words);
+		if (!context) return words.some(actorAssignment);
+		const head = words.slice(0, context.index), verb = words[context.index].value;
+		return context.assignments.some(actorAssignment)
+			|| head.some((word, i) => (word.value === "env" || word.value === "/usr/bin/env") && head[i + 1]?.value.startsWith("-") === true)
+			|| verb === "unset" || verb === "source" || verb === "."
+			|| (SETTERS.has(verb) && words.slice(context.index + 1).some(actorAssignment));
+	});
 }
+
+// The value an assignment word gives `name` with a plain `=`, or undefined (another name, or an append `+=`, which keeps what is set).
+const plainValue = (word: ShellWord, name: string) => word.value.startsWith(`${name}=`) ? word.value.slice(name.length + 1) : undefined;
 
 const PRINTERS = new Set(["which", "realpath", "readlink", "echo"]);
 // A substitution nested deeper than this inside a variable's value is not read.
@@ -353,7 +364,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		const identity = (word: ShellWord) => {
 			if (!ASSIGNMENT.test(word.value)) return undefined;
 			const name = assignedName(word.value);
-			return IDENTITY_VARS.has(name) && pinned[name] !== word.value.slice(word.value.indexOf("=") + 1) ? name : undefined;
+			return IDENTITY_VARS.has(name) && (pinned[name] === undefined || plainValue(word, name) !== pinned[name]) ? name : undefined;
 		};
 		for (const invocation of commands(command)) {
 			for (const word of invocation.assignments) { const name = identity(word); if (name) return name; }
@@ -424,7 +435,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 			// The session the host names for the delegate: its own where it has one, else the lead's that holds its transcript.
 			// Without it a close would record whatever pair the process carries.
 			// `extraEnv` a call's own assignments already give it is not written twice.
-			const owed = Object.fromEntries(Object.entries(extraEnv).filter(([name, value]) => !invocation.assignments.some(word => assignedName(word.value) === name && word.value.slice(word.value.indexOf("=") + 1) === value)));
+			const owed = Object.fromEntries(Object.entries(extraEnv).filter(([name, value]) => !invocation.assignments.some(word => plainValue(word, name) === value)));
 			edits.push(...prefixEdit(invocation, { ...owedPair(invocation, parsed.args, transcript), ...owed }));
 		}
 		return edits;

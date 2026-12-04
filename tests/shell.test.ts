@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import { spawnSync } from "bun";
 import { assertIsolated } from "./isolation";
-import { REF_AFTER, VALUE_OPTIONS, callRefs, kataShell, shellOptions } from "../core/shell";
+import { REF_AFTER, VALUE_OPTIONS, callRefs, kataShell, movesActor, shellOptions } from "../core/shell";
 import { commandSegments, loneCommand } from "../core/shell-lex";
 import { createSeen, passingRuns } from "../core/seen";
 import { nodePlatform } from "../core/node-host";
@@ -54,6 +54,16 @@ test("a delegate's close after a <<- heredoc comment is pinned to its teammate",
   const rewritten = shell.delegate(command, "tm-1");
   expect(rewritten.match(/--teammate 'tm-1'/g)).toHaveLength(2);
   expect(rewritten).toContain("\tFound it.\n\tEOF\nkata --teammate 'tm-1' close");
+});
+test("only a command that may change the actor's variables at a command position counts as moving it", () => {
+  for (const command of ["USER=x kata comment ab12 --body y", "env -u KATA_AUTHOR kata list", "export USER=x; kata list", "unset USER; kata list", ". ./env.sh && kata list", "KATA_AUTHOR=x"])
+    expect(movesActor(command)).toBe(true);
+  for (const command of ["git add . && kata comment ab12 --body y", "find . -name x; kata list", "kata search unset", "FOO=1 kata list", "env FOO=1 kata list"])
+    expect(movesActor(command)).toBe(false);
+});
+test("a delegate's KATA_AUTHOR+= on its pinned value is refused, and an exact = of it passes and is not written twice", () => {
+  expect(() => shell.delegate("KATA_AUTHOR+=lead kata list", "tm-1", undefined, undefined, { KATA_AUTHOR: "lead" })).toThrow("KATA_AUTHOR");
+  expect(shell.delegate("KATA_AUTHOR=lead kata --teammate 'tm-1' list", "tm-1", undefined, undefined, { KATA_AUTHOR: "lead" })).toBe("KATA_AUTHOR=lead kata --teammate 'tm-1' list");
 });
 test("a delegate's close after a <<'EOF' comment with an unindented terminator is pinned to its teammate", () => {
   const command = `kata comment ab12 --body-stdin <<'EOF'\nIt's done; \`retry()\` and $HOME stay literal.\nEOF\n${HEREDOC_CLOSE}`;
