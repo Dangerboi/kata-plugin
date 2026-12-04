@@ -51,6 +51,8 @@ test("the Codex manifest exposes its hook bundle and shared marketplace entry", 
   const marketplace = json(".claude-plugin/marketplace.json");
   expect(marketplace.plugins).toEqual(expect.arrayContaining([expect.objectContaining({ name: "kata-codex", source: "./plugins/codex" })]));
   expect(existsSync(path.join(root, "plugins/codex/scripts/status.ts"))).toBe(true);
+  const tracked = Bun.spawnSync(["git", "ls-files", ".agents/plugins/marketplace.json"], { cwd: root, stdout: "pipe" });
+  expect(tracked.stdout.toString()).toBe("");
 });
 
 test("the omp package is listed as an omp plugin and publishes from the shared workflow", () => {
