@@ -1,0 +1,165 @@
+import { expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { applyEdit, handle, parseTask, refGuard, taskFile } from "../plugins/antigravity/hook";
+
+function isolatedData<T>(run: (root: string) => T): T {
+  const previous = process.env.PLUGIN_DATA;
+  const root = mkdtempSync(path.join(os.tmpdir(), "kata-antigravity-test-"));
+  process.env.PLUGIN_DATA = root;
+  try { return run(root); }
+  finally {
+    if (previous === undefined) delete process.env.PLUGIN_DATA;
+    else process.env.PLUGIN_DATA = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("parses Antigravity task checklist phases and statuses", () => {
+  expect(parseTask("# Build\n- [ ] wire hook\n- [/] test it\n- [x] ship\n## Docs\n- [ ] explain")).toEqual([
+    { phase: "Build", content: "wire hook", status: "open" },
+    { phase: "Build", content: "test it", status: "working" },
+    { phase: "Build", content: "ship", status: "done" },
+    { phase: "Docs", content: "explain", status: "open" },
+  ]);
+});
+
+test("applies write_file content and edit_file replacement", () => {
+  expect(applyEdit("old\n", { Target: "old", Replacement: "new" })).toBe("new\n");
+  expect(applyEdit("old", { Content: "whole file" })).toBe("whole file");
+});
+
+test("recognizes only the artifact task file", () => {
+  expect(taskFile({ artifactDirectoryPath: "/tmp/brain/a", toolCall: { args: { path: "task.md" } } })).toBe("/tmp/brain/a/task.md");
+  expect(taskFile({ artifactDirectoryPath: "/tmp/brain/a", toolCall: { args: { path: "../task.md" } } })).toBeUndefined();
+});
+
+test("ref guard names the first known tracker ref", () => {
+  expect(refGuard("git commit -m 'fix P#12'", ["P#12"])).toContain("P#12");
+  expect(refGuard("git status", ["P#12"])).toBeUndefined();
+});
+
+test("allows Kata closes while guarding repository commit messages", () => isolatedData(root => {
+  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [], refs: { task: "demo#ab3d" }, children: {}, assignment: { content: "task", ref: "demo#ab3d" } }));
+  const close = handle({ conversationId: "conversation", hookEventName: "PreToolUse", cwd: "/tmp", toolCall: { name: "run_command", args: { CommandLine: "cd /tmp && kata close demo#ab3d --done" } } });
+  expect(close.overwrite?.CommandLine).toContain("cd /tmp && KATA_TRANSCRIPT_AGENT=antigravity");
+  expect(close.overwrite?.CommandLine).not.toContain("--teammate");
+  const commit = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "git commit -m 'fix demo#ab3d'" } } });
+  expect(commit).toMatchObject({ decision: "deny" });
+  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "KATA_AUTHOR=mallory kata close demo#ab3d --done" } } })).toMatchObject({ decision: "deny" });
+  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "env KATA_TRANSCRIPT_SESSION_ID=other kata close demo#ab3d --done" } } })).toMatchObject({ decision: "deny" });
+  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "export KATA_AUTHOR=mallory && kata close demo#ab3d --done" } } })).toMatchObject({ decision: "deny" });
+}));
+
+test("commits task mirrors only after a successful PostToolUse", () => isolatedData(root => {
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  const fakeKata = path.join(root, "fake-kata");
+  writeFileSync(fakeKata, "#!/bin/sh\nprintf '{\"issue\":{\"status\":\"closed\"}}'\n");
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  try {
+    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "finished", status: "open", ref: "demo#ab3d" }], refs: { finished: "demo#ab3d" }, children: {} }));
+  const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { TargetFile: "task.md", Content: "- [x] finished" } } };
+  expect(handle(event)).toEqual({});
+  expect(handle({ conversationId: "conversation", hookEventName: "PreInvocation" })).toMatchObject({ injectSteps: [{ systemMessage: { systemMessage: expect.stringContaining("finished") } }] });
+  expect(handle({ ...event, hookEventName: "PostToolUse", error: "write failed" })).toEqual({});
+  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).tasks[0].status).toBe("open");
+  expect(handle(event)).toEqual({});
+  expect(handle({ ...event, hookEventName: "PostToolUse" })).toEqual({});
+  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).tasks).toEqual([{ phase: "Plan", content: "finished", status: "done", ref: "demo#ab3d" }]);
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
+    else process.env.KATA_EXECUTABLE = previousKata;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
+
+test("denies a structured create response without a project ref", () => isolatedData(root => {
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  const fakeKata = path.join(root, "fake-kata");
+  writeFileSync(fakeKata, "#!/bin/sh\ncase \"$1\" in create) printf '{\"issue\":{\"short_id\":\"abcd1234\"}}';; esac\n");
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  try {
+    const result = handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] missing project" } } });
+    expect(result).toMatchObject({ decision: "deny" });
+    expect(result.reason).toContain("no issue ref");
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
+    else process.env.KATA_EXECUTABLE = previousKata;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
+
+test("refuses an unverified completed item and clears failed subagent state", () => isolatedData(root => {
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { TargetFile: "task.md", Content: "- [x] sneaky" } } };
+  expect(handle(event)).toMatchObject({ decision: "deny" });
+  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }], refs: { "wire hook": "demo#ab3d" }, children: {} }));
+  const spawn = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Prompt: "wire hook" } } });
+  expect(spawn).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
+  handle({ conversationId: "conversation", hookEventName: "PostToolUse", error: "spawn failed", toolCall: { id: "spawn-1", name: "invoke_subagent" } });
+  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children).toEqual({});
+  rmSync(artifact, { recursive: true, force: true });
+}));
+
+test("injects a changed plan once and matches delegate roles", () => isolatedData(root => {
+  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Build", content: "wire hook", status: "open", ref: "demo#ab3d" }], refs: { "wire hook": "demo#ab3d" }, children: {} }));
+  const first = handle({ conversationId: "conversation", hookEventName: "PreInvocation" });
+  expect(first).toMatchObject({ injectSteps: [{ systemMessage: { systemMessage: expect.stringContaining("demo#ab3d") } }] });
+  expect(handle({ conversationId: "conversation", hookEventName: "PreInvocation" })).toEqual({});
+  const delegate = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Prompt: "wire hook", Role: "worker" } } });
+  expect(delegate).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
+  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"].status).toBe("assigned");
+  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "invoke_subagent", args: { Prompt: "wire hook" } } })).toEqual({});
+}));
+
+test("allows unmatched subagents and supports documented Path payloads", () => isolatedData(root => {
+  const fakeKata = path.join(root, "fake-kata");
+  writeFileSync(fakeKata, "#!/bin/sh\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"open\"}}';; create) printf '{\"issue\":{\"short_id\":\"ab3d\"},\"event\":{\"project_name\":\"demo\"}}';; esac\n");
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  try {
+    const unmatched = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "invoke_subagent", args: { Prompt: "explore freely" } } });
+  expect(unmatched).toEqual({});
+  const result = handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] explore" } } });
+  expect(result).toEqual({});
+  const state = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
+  expect(state.pending.tasks[0]).toMatchObject({ content: "explore", ref: "demo#ab3d" });
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
+    else process.env.KATA_EXECUTABLE = previousKata;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
+
+test("adopts verified plan refs and binds each subagent entry", () => isolatedData(root => {
+  const fakeKata = path.join(root, "fake-kata");
+  writeFileSync(fakeKata, "#!/bin/sh\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"open\"}}';; create) printf '{\"issue\":{\"short_id\":\"new1\"},\"event\":{\"project_name\":\"demo\"}}';; esac\n");
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  try {
+    handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] demo#ab3d: wire hook\n- [ ] write docs" } } });
+    const state = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
+    expect(state.pending.tasks[0]).toMatchObject({ content: "wire hook", ref: "demo#ab3d" });
+    handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PostToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] demo#ab3d: wire hook\n- [ ] write docs" } } });
+    const result = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Subagents: [{ Prompt: "wire hook" }, { prompt: "write docs" }, { Prompt: "unmatched" }] } } });
+    expect(result.overwrite.Subagents[0].Prompt).toContain("demo#ab3d");
+    expect(result.overwrite.Subagents[1].prompt).toContain("demo#new1");
+    expect(result.overwrite.Subagents[2]).toEqual({ Prompt: "unmatched" });
+    handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" } });
+    const settled = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
+    expect(Object.values(settled.children).every((child: any) => child.status === "done")).toBe(true);
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
+    else process.env.KATA_EXECUTABLE = previousKata;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
