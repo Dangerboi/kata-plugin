@@ -10,6 +10,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - Todo-created child issue bodies link the parent issue and title, while retaining the task phase.
 
+### Fixed
+
+#### Delegates
+
+- A `task` subagent whose text names a blocked plan item or ticket item still takes nothing (the item stays blocked, unclaimed and unstarted), but its report goes on that item's issue, the ticket for a ticket item, instead of the plan parent, and the next `todo` result names it. A later run of the same subagent reports on the same issue. Thanks to @salmonumbrella ([#238](https://github.com/Dangerboi/kata-plugin/issues/238)).
+
 ## [5.1.0] - 2026-12-03
 
 ### Added

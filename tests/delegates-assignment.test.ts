@@ -142,14 +142,16 @@ test("a delegate whose assignment failed on an issue another teammate owns write
   expect(savedDelegates(a.entries)).toBeUndefined();
 });
 
-test("check binds nothing for a spawn naming a blocked item, a plan task or a ticket item", async () => {
+test("check binds nothing for a spawn naming a blocked item, a plan task or a ticket item, and says where its report goes", async () => {
   const a = lead();
   const ref = await ticketRef("Blocked ticket");
   await a.plan(["Build the rho gizmo", `${ref}: wire the rho gizmo`]);
   for (const task of ["Build the rho gizmo", `${ref}: wire the rho gizmo`]) {
     expect((await a.core.todo.apply(a.ctx, "block", { task, reason: "Waiting on the vendor's reply about the rho gizmo." }, NO_JOB)).isError).toBeUndefined();
   }
-  expect(await a.delegates.check(['Do "Build the rho gizmo"', `Work ${ref}`], undefined, undefined, NO_JOB)).toEqual([{}, {}]);
+  const [plain, ticket] = await a.delegates.check(['Do "Build the rho gizmo"', `Work ${ref}`], undefined, undefined, NO_JOB);
+  expect([plain.ref, plain.ticket, ticket.ref, ticket.ticket]).toEqual([undefined, undefined, undefined, undefined]);
+  expect(ticket.blocked?.ref).toBe(ref);
 });
 
 test("a delegate that starts unchecked on a ticket other open items name is untracked, as check refuses it", async () => {

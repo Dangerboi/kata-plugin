@@ -24,7 +24,7 @@ The issue a delegate works and the teammate it works it as.
 _Avoid_: binding, worker binding (`Binding` is the stored plan parent and workspace pair, not the assignment)
 
 **Untracked delegate**:
-A delegate with no assignment, because its task named no plan task it could take and no ticket, or (a pi child) the plugin refused its assignment; the lead tracks its work. When it exits with a report, the plugin posts the report as a comment on the plan parent, with no issue and no close of its own; a refused pi child's report is not posted there, and goes on the tickets or plan items it named only when it named several. When its task text named nothing, the lead's next todo result says so and names the open plan item the text most resembles, as advice only.
+A delegate with no assignment, because its task named no plan task it could take and no ticket, or (a pi child) the plugin refused its assignment; the lead tracks its work. When it exits with a report, the plugin posts the report as a comment on the plan parent, with no issue and no close of its own (when its task named a blocked item, which it is not assigned, the report goes on that item's issue instead, the ticket for a ticket item); a refused pi child's report is not posted there, and goes on the tickets or plan items it named only when it named several. When its task text named nothing, the lead's next todo result says so and names the open plan item the text most resembles, as advice only.
 
 **Lead notice**:
 A one-time `Kata:` line the plugin queues for the lead's next todo result, on every host, keyed so each is told once per session. A todo `view` carries and uses them up like any result (omp's native `view` too, without waiting for the mirror); the user's `/todo` does not, and a delegate never sees one. Lines a host builds itself from the plan stay that host's.
@@ -54,11 +54,11 @@ A lead session making itself the holder of a plan task another session holds, on
 _Avoid_: steal, reclaim
 
 **Report**:
-A delegate's final word on its work: the text of its last assistant message that has any, or what it yielded. The plugin posts it on the delegate's issue when the delegate left no comment of its own, on the plan parent when it was untracked, or on the targets a refused pi child named.
+A delegate's final word on its work: the text of its last assistant message that has any, or what it yielded. The plugin posts it on the delegate's issue when the delegate left no comment of its own, on the plan parent when it was untracked (on the issue of the blocked item it named, when it named one), or on the targets a refused pi child named.
 _Avoid_: summary, result
 
 **Finding**:
-The comment on a delegate's issue (on the plan parent for an untracked one) that holds its latest word: its own last comment, or the report the plugin posted for it, which a follow-up's report replaces. The lead's next todo result names it by its handle, once.
+The comment on a delegate's issue (on the plan parent for an untracked one, or on the blocked item's issue when its task named one) that holds its latest word: its own last comment, or the report the plugin posted for it, which a follow-up's report replaces. The lead's next todo result names it by its handle, once.
 _Avoid_: result, verdict
 
 **Handle**:
