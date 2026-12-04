@@ -68,11 +68,11 @@ You do not need Kata's `[close.transcript.session_id_env]` table for oh-my-pi or
 After a close, read the session back from the close event:
 
 ```sh
-kata events --project <project> --limit 100 --json \
-  | jq '.events[] | select(.type == "issue.closed") | {issue: .issue_short_id, transcript: .payload.transcript}'
+id=$(kata audit closes --project <project> --json | jq '[.rows[] | select(.issue == "<short id>") | .event_id] | max')
+kata events --project <project> --after $((id - 1)) --limit 1 --json | jq '.events[0].payload.transcript'
 ```
 
-A recorded close shows `{"agent": "omp", "session_id": "<id>"}`, plus a `url` ending in `/sessions/omp/<id>` when `agentsview_url` is set.
+A recorded close shows `{"agent": "omp", "session_id": "<id>"}`, plus a `url` ending in `/sessions/omp/<id>` when `agentsview_url` is set. A close older than a purge in the project returns nothing here, because Kata hides events older than a purge (kenn-io/kata#1406).
 
 ## Find the sessions that worked an issue
 
@@ -80,4 +80,4 @@ Going from an issue to its sessions, or from a session to its issues, you have t
 
 - `agentsview session list --label kata=<project>#<id>` lists the sessions the plugin labelled with the issue: a delegate's own session and, for the lead, the plan parent and the issues it closed itself. It needs [AgentsView](https://github.com/kenn-io/agentsview) installed. The plugin sets the labels in the background when `agentsview` is on `PATH` and stops when `KATA_AGENTSVIEW_LABELS` is `off`; see your host's reference (for example [oh-my-pi](../reference/oh-my-pi.md#agentsview-labels)).
 - `kata list --meta <host>.delegate_session_id=<id>` (`omp`, `pi`, `opencode` or `claude`) finds the issue a delegate's session worked, from the id AgentsView lists the session under.
-- `kata audit closes --issue <ref>` and `--session <id>` would answer both for closes. Kata does not ship that command yet (kenn-io/kata#1399 is open; nothing in Kata 0.24.0), so use the two lookups above.
+- `kata audit closes` exists from Kata 0.24.0, but it has no `--issue` or `--session` filter and its rows carry no `transcript` field until kenn-io/kata#1399, so use the two lookups above.
