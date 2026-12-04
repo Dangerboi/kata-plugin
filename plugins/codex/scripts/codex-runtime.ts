@@ -9,8 +9,9 @@ import { NO_JOB } from "../core/kata-cli";
 import { NATIVE_WORDING } from "../core/wording";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
-export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; nickname?: string; agentId?: string; childId?: string; started?: boolean };
-export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean };
+export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; nickname?: string; taskId?: string; agentId?: string; childId?: string; started?: boolean };
+export type CodexStart = { id: string; agentType?: string; taskName?: string; nickname?: string; taskId?: string; threadId?: string };
+export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; pendingStarts?: CodexStart[]; stopAttempts?: number; stopProgressed?: boolean };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_output?: any };
 
 export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string, taskName?: string, childId?: string): CodexCall | undefined {
@@ -30,7 +31,9 @@ const lockOf = (id: string) => `${fileOf(id)}.lock`;
 async function acquire(id: string): Promise<string> {
   await mkdir(path.dirname(fileOf(id)), { recursive: true });
   const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-  for (let attempt = 0; attempt < 320; attempt++) {
+  // Codex gives command hooks a ten second budget. Keep lock contention below
+  // half of it so session startup and the Kata calls still have room to run.
+  for (let attempt = 0; attempt < 160; attempt++) {
     try {
       await mkdir(lockOf(id));
       await writeFile(path.join(lockOf(id), "owner"), token);
@@ -39,14 +42,21 @@ async function acquire(id: string): Promise<string> {
       try {
         const info = await stat(lockOf(id));
         const age = Date.now() - info.mtimeMs;
-        if (age > 20_000) {
-          const owner = await readFile(path.join(lockOf(id), "owner"), "utf8").catch(() => "");
+        const owner = await readFile(path.join(lockOf(id), "owner"), "utf8").catch(() => "");
+        // A process can die while its lock is young. Reap a lock whose owner
+        // is definitely gone instead of waiting for an arbitrary age threshold.
+        // During mkdir/writeFile there is briefly no owner file, so only reap
+        // that state after it has also aged past the write race.
+        if (owner || age > 1_000) {
           const ownerPid = Number(owner.split(":", 1)[0]);
           let alive = false;
           if (Number.isInteger(ownerPid) && ownerPid > 0) {
-            try { process.kill(ownerPid, 0); alive = true; } catch { /* stale owner */ }
+            try { process.kill(ownerPid, 0); alive = true; } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
           }
-          if (!alive) await rm(lockOf(id), { recursive: true, force: true });
+          if (!alive) {
+            const currentOwner = await readFile(path.join(lockOf(id), "owner"), "utf8").catch(() => "");
+            if (currentOwner === owner) await rm(lockOf(id), { recursive: true, force: true });
+          }
         }
       } catch { /* owner may have released it between stat and rm */ }
       await new Promise(resolve => setTimeout(resolve, 25));

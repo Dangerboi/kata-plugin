@@ -16,6 +16,8 @@
 
 ## [0.1.0] - 2026-12-02
 
+### Added
+
 - Add the native Codex command-hook adapter for Kata plans, delegates, ref guards and session lifecycle.
 
 [Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.1.0...HEAD

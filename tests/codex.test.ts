@@ -108,14 +108,24 @@ test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite del
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "v2-call", tool_input: { prompt: "Review the docs", task_name: "docs-task" } }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "v2-call", tool_response: { task_name: "docs-task", nickname: "Docs" } }).status).toBe(0);
     const pending = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
-    expect(pending.calls).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v2-call", taskName: "docs-task" })]));
-    expect(pending.calls.find((call: any) => call.id === "v2-call").started).not.toBe(true);
+    expect(pending.calls.some((call: any) => call.id === "v2-call")).toBe(false);
     expect(pending.delegates.some((delegate: any) => delegate.id === "docs-task")).toBe(false);
 
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "v2-child", task_name: "docs-task", thread_id: "v2-child" }).status).toBe(0);
     const started = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
-    expect(started.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v1-child" }), expect.objectContaining({ id: "v2-child" })]));
+    expect(started.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v1-child" })]));
     expect(started.delegates.some((delegate: any) => delegate.id === "docs-task")).toBe(false);
+
+    // The real Codex schema can emit SubagentStart before the spawn tool's
+    // result. The pending call is correlated by the unique child start and
+    // receives assignment context before PostToolUse supplies task metadata.
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "race-call", tool_input: { prompt: "Race assignment" } }).status).toBe(0);
+    const raceStart = hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "race-child", thread_id: "race-child" });
+    expect(raceStart.status).toBe(0);
+    expect(raceStart.stdout).toContain("additionalContext");
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "race-call", tool_response: { task_name: "race-task" } }).status).toBe(0);
+    const raced = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
+    expect(raced.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "race-child" })]));
 
     const rewrite = hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "Bash", agent_id: "v2-child", tool_input: { command: "kata list" } });
     expect(rewrite.status).toBe(0);

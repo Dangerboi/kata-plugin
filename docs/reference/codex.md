@@ -23,7 +23,7 @@ The plugin observes the whole `update_plan` list on every call. It mirrors new a
 
 ## Delegates
 
-`spawn_agent` and `Agent` calls are matched against the plan. A matching delegate receives its issue, teammate, and assignment instructions at `SubagentStart`. Delegate shell calls run Kata under that teammate. `SubagentStop` records the final assistant message and outcome, and unfinished work is settled by the shared core on the lead's next stop or session end.
+`spawn_agent` and `Agent` calls are matched against the plan. A matching delegate receives its issue, teammate, and assignment instructions at `SubagentStart`. Delegate shell calls run Kata under that teammate. `SubagentStop` records the final assistant message and outcome, and unfinished work is settled by the shared core on the lead's next stop or session end. Codex v2 results that expose only a task name or nickname have no stable child identifier, so the plugin drops that reservation and leaves the child run untracked rather than inventing an identity.
 
 ## Shell and ref guard
 
