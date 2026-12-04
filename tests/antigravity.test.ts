@@ -117,6 +117,45 @@ test("injects a changed plan once and matches delegate roles", () => isolatedDat
   expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "invoke_subagent", args: { Prompt: "wire hook" } } })).toEqual({});
 }));
 
+test("adopting a prefixed ref does not settle the existing task first", () => isolatedData(root => {
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  const fakeKata = path.join(root, "fake-kata");
+  const log = path.join(root, "kata.log");
+  writeFileSync(fakeKata, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$KATA_LOG\"\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"open\"}}';; esac\n");
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  const previousLog = process.env.KATA_LOG;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  process.env.KATA_LOG = log;
+  try {
+    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
+      tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
+      refs: { "wire hook": "demo#ab3d" }, children: {}
+    }));
+    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] demo#ab3d: wire hook" } } };
+    expect(handle(event)).toEqual({});
+    const state = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
+    expect(state.pending.tasks).toEqual([{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }]);
+    expect(readFileSync(log, "utf8")).not.toContain("close demo#ab3d");
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
+    else process.env.KATA_EXECUTABLE = previousKata;
+    if (previousLog === undefined) delete process.env.KATA_LOG;
+    else process.env.KATA_LOG = previousLog;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
+
+test("renders blocked and held markers in the injected plan", () => isolatedData(root => {
+  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [
+    { phase: "Plan", content: "blocked", status: "blocked", ref: "demo#ab3d" },
+    { phase: "Plan", content: "held", status: "held" }
+  ], refs: { blocked: "demo#ab3d" }, children: {} }));
+  const result = handle({ conversationId: "conversation", hookEventName: "PreInvocation" });
+  expect(result.injectSteps[0].systemMessage.systemMessage).toContain("[!] demo#ab3d: blocked");
+  expect(result.injectSteps[0].systemMessage.systemMessage).toContain("[~] held");
+}));
+
 test("allows unmatched subagents and supports documented Path payloads", () => isolatedData(root => {
   const fakeKata = path.join(root, "fake-kata");
   writeFileSync(fakeKata, "#!/bin/sh\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"open\"}}';; create) printf '{\"issue\":{\"short_id\":\"ab3d\"},\"event\":{\"project_name\":\"demo\"}}';; esac\n");

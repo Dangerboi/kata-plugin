@@ -156,18 +156,22 @@ function settleRemoved(ref: string, cwd: string): string | undefined {
 function mirror(state: State, proposed: string, cwd: string, conversationId: string): HookResult & { next?: { tasks: TaskItem[]; refs: Record<string, string> } } {
   const next = parseTask(proposed);
   const prior = state.pending?.tasks ?? state.tasks;
+  // Normalize adopted refs before comparing against the previous plan. Otherwise
+  // `demo#abcd: task` looks like a new item, so the old `task` is closed as
+  // removed before the adoption below can reuse its open issue.
+  for (const item of next) {
+    const prefix = planRef(item.content);
+    if (!prefix) continue;
+    if (!verifyRef(prefix.ref, cwd)) return { decision: "deny", reason: `Kata ref ${prefix.ref} in this plan item could not be verified with kata show.` };
+    item.content = prefix.content;
+    item.ref = prefix.ref;
+  }
   for (const old of prior) {
     if (!old.ref || old.status === "done" || next.some(item => item.content === old.content || item.ref === old.ref)) continue;
     const error = settleRemoved(old.ref, cwd);
     if (error) return { decision: "deny", reason: `Kata could not settle removed task ${old.ref}: ${error}` };
   }
   for (const item of next) {
-    const prefix = planRef(item.content);
-    if (prefix) {
-      if (!verifyRef(prefix.ref, cwd)) return { decision: "deny", reason: `Kata ref ${prefix.ref} in this plan item could not be verified with kata show.` };
-      item.content = prefix.content;
-      item.ref = prefix.ref;
-    }
     const old = prior.find(candidate => candidate.content === item.content || (!!item.ref && candidate.ref === item.ref));
     if (!item.ref && old?.ref) item.ref = old.ref;
     if (!item.ref && item.status !== "done") {
@@ -306,7 +310,8 @@ export function handle(event: HookEvent): HookResult {
   }
 
   if (event.hookEventName === "PreInvocation") {
-    const plan = state.tasks.map(item => `[${item.status === "done" ? "x" : item.status === "working" ? "/" : " "}] ${item.ref ? `${item.ref}: ` : ""}${item.content}`).join("\n");
+    const marker = (status: TaskStatus) => status === "done" ? "x" : status === "working" ? "/" : status === "blocked" ? "!" : status === "held" ? "~" : " ";
+    const plan = state.tasks.map(item => `[${marker(item.status)}] ${item.ref ? `${item.ref}: ` : ""}${item.content}`).join("\n");
     if (plan && state.sentPlan !== plan) {
       state.sentPlan = plan;
       save(id, state);

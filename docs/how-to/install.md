@@ -1,13 +1,13 @@
 ---
 type: Guide
 title: Install the Kata plugin for your host
-description: How to install the Kata plugin for oh-my-pi, pi, OpenCode and Claude Code, with the Kata and host versions each release was tested against.
+description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code and Antigravity, with the Kata and host versions each release was tested against.
 generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
 ---
 
 # Install
 
-Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode and Claude Code need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
+Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode, Claude Code and Antigravity need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
 
 ## Compatibility
 
@@ -17,6 +17,7 @@ Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi
 | pi | 1.2.0 (the declared peer range; not checked at run time) | 1.8.0 | 0.24.0 | 0.24.0 | Optional: pi-subagents 0.90.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
 | OpenCode | 2.2.7 | 2.4.2 | 0.24.0 | 0.24.0 | |
 | Claude Code | 2.1.334 | 2.1.336 | 0.24.0 | 0.24.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
+| Antigravity | 1.5.20 | 1.5.20 | 0.24.0 | 0.24.0 | Requires Node 22.6 or newer. |
 
 To check another host release, see the smoke tests in [development](../development.md).
 
@@ -135,6 +136,17 @@ Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agen
 To check another release, run `bun run smoke:opencode` from a checkout (see [development](../development.md#smoke-test-against-a-real-opencode)).
 
 The TUI sidebar shows the plan with no extra setting. Set `experimental.todo: true` in `opencode.json` only if you want the plan in the desktop composer pill too.
+
+## Antigravity
+
+Antigravity 1.5.20 and Node 22.6 or newer are required. Install the plugin from a checkout, then install Kata's contract and attention hook:
+
+```sh
+agy plugin install /path/to/kata-plugin/plugins/antigravity
+kata agent-hook install antigravity
+```
+
+Start a conversation and keep its `task.md` checklist current. The plugin mirrors checklist items into Kata, assigns named `invoke_subagent` calls, and refuses `[x]` until the corresponding issue is closed with evidence. Check the hook output after editing `task.md`.
 
 ## Claude Code
 
