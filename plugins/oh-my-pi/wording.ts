@@ -71,7 +71,7 @@ export const RULES = {
 	summary: "Track multi-step work as a todo list stored in Kata.",
 	// A Docbank file is not in `EVIDENCE`: omp's close command (`closeCommand`) runs Kata's own close, which takes no `docbank:` value; the plugin's `done` links it first.
 	evidence: `${EVIDENCE_FORMS}, docbank:<node-id|/absolute/path> (Docbank file)`,
-	proof: `a \`message\` of ${PROOF_MIN}+ characters: what changed and how it was verified (a shorter one gains the task title and evidence)`,
+	proof: `a \`message\` of ${PROOF_MIN}+ characters: what changed and how it was verified`,
 	// Who does not get a done: `hold` is what the host's agent does with the item instead.
 	hold: (hold: string) => `Unverified work, an open PR, or a wait on the user, an agent or a service: ${hold}.`,
 	// `named`: how the host's agent names the issue its plan serves.
@@ -87,7 +87,7 @@ export const RULES = {
 	// `hold` is what the host's agent does with the work while its PR is open.
 	openPr: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, and run \`kata meta set <ref> work.pr_url <url>\` yourself to record it.`,
 	// The same for a host whose tool has `block`: the plugin records the PR and closes the task once a later session start finds it merged.
-	openPrBlock: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, with \`evidence: ["pr:<url>"]\`; the plugin records it, and closes the task when gh reports the PR merged at the start of a resumed session (a new session on an automatic parent does not look at an earlier session's tasks).`,
+	openPrBlock: (hold: string) => `A PR that is not merged yet is not evidence: ${hold}, with \`evidence: ["pr:<url>"]\`; the plugin records it and closes the task once gh reports the PR merged, at the start of a resumed session.`,
 	// `how` follows the clause: a host whose tool has no `takeover` parameter gives "" and names the user's command in `repeat`.
 	takeover: (repeat: string, how = " with `takeover: true`") => `If that session crashed or was killed (or the user says so), ${repeat}${how}; never take over work another session may still be doing.`,
 	// When a ticket item's ticket is closed: the prompt rule, the lead's own ticket-done line and the native-done note all say it this way (a subagent's ticket-done line says it in fewer words).
@@ -102,9 +102,9 @@ export const TODO_PARAMS = {
 	items: "tasks for flat init or append",
 	reason: "blocker note for block",
 	ref: "existing Kata issue this plan serves (init); one from your earlier `kata create` or `kata claim` goes here",
-	replace: "init: replace a plan that still has open tasks (they close as wontfix); without it init refuses",
-	takeover: "start/done/drop/rm/block/unblock: take over the named tasks from another session that started them and crashed or was killed (a session that ends normally releases its tasks); recorded on each issue",
-	message: `done: what changed and how it was verified (${PROOF_MIN}+ characters; a shorter message gains the task title and evidence); drop/rm: reason; init without ref: title for the automatic parent`,
+	replace: "init: replace a plan that still has open tasks (they close as wontfix)",
+	takeover: "start/done/drop/rm/block/unblock: take over the named tasks from another session that started them and crashed or was killed",
+	message: "done: what changed and how it was verified; drop/rm: reason; init without ref: title for the automatic parent",
 	body: "init without ref: body for the automatic parent; append of one item: body for that task",
 	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
