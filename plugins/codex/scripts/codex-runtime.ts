@@ -10,7 +10,7 @@ import { NATIVE_WORDING } from "../core/wording";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
 export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; agentId?: string; started?: boolean };
-export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[] };
+export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_output?: any };
 
 export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string, taskName?: string): CodexCall | undefined {
@@ -18,6 +18,8 @@ export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string
   if (taskName) return calls.find(call => !call.started && call.taskName === taskName);
   return undefined;
 }
+
+export const assistantMessage = (text: string): { role: "assistant"; content: string }[] => text.trim() ? [{ role: "assistant", content: text }] : [];
 
 const namespace = "codex";
 const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || ".", ".local", "state"), "kata-codex");
@@ -114,7 +116,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     });
     const ctx = hostContext({ cwd, id: eventId, entries: () => log.entries, ...(agent ? { delegate: agent } : {}) });
     const core = agent ? root.delegate(agent) : root;
-    await core.session.start(ctx, { wait: event.hook_event_name === "SessionEnd" ? 0 : 5000 }).catch(() => undefined);
+    const fast = event.hook_event_name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(String(event.tool_name || ""));
+    await core.session.start(ctx, { wait: event.hook_event_name === "SessionEnd" || fast ? 0 : 5000 }).catch(() => undefined);
     const persist = async () => { state.entries = log.entries; state.delegates = [...records.values()]; await save(id, state); };
     const result = await fn(core, ctx, state, persist, root);
     await persist();
