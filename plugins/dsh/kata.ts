@@ -98,8 +98,9 @@ function parsePlan(result: KataResult, project?: string): PlanItem[] | undefined
 	if (!candidates) return undefined;
 	const parsed: PlanItem[] = [];
 	for (const task of candidates) {
-		if (!task || typeof task !== "object" || typeof task.content !== "string") return undefined;
-		const status = task.status === "completed" || task.status === "abandoned" || task.status === "blocked" || task.status === "in_progress" ? task.status : "pending";
+		if (!task || typeof task !== "object" || typeof task.content !== "string" || !task.content.trim()) return undefined;
+		if (task.status !== undefined && !["completed", "abandoned", "blocked", "in_progress", "pending"].includes(task.status)) return undefined;
+		const status = task.status ?? "pending";
 		const rawRef = task.ref ?? task.qualified_id ?? task.issue_ref;
 		parsed.push({ content: task.content, status, blocker: typeof task.blocker === "string" ? task.blocker : undefined, ref: typeof rawRef === "string" && rawRef.trim() ? qualify(rawRef.trim(), project) : undefined });
 	}
@@ -303,7 +304,7 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 				if (key) state.pending = state.pending.filter(item => item.key !== key);
 				else if (state.pending.length === 1) state.pending = [];
 			}
-			else if (childKey) {
+			else if (childKey && key) {
 				const pending = key ? state.pending.find(item => item.key === key) : state.pending.length === 1 ? state.pending[0] : undefined;
 				if (pending) pending.childKey = childKey;
 			}
@@ -363,9 +364,9 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 		for (const delegate of state.delegates.values()) sessionTeammates.delete(delegate.id);
 		state.delegates.clear(); state.pending = [];
 		await persistState(ctx, id);
-		await runFor(ctx, settings, id, event?.agent?.session?.cwd ?? event?.agent?.cwd)(attentionArgs("end", settings, id));
 		states.delete(id);
 		gates.delete(id);
+		await runFor(ctx, settings, id, event?.agent?.session?.cwd ?? event?.agent?.cwd)(attentionArgs("end", settings, id)).catch(() => {});
 	});
 	register(ctx, "subagent/start", async (event: any) => {
 		const parent = String(event?.parentSessionId ?? "default");
