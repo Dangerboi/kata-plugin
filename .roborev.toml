@@ -12,4 +12,5 @@ SKILL.md carries type, status and generated under metadata, as
 docs/development.md describes; README, CHANGELOG and AGENTS.md carry none.
 Don't flag same-user filesystem access or trusted Kata definitions as
 injection.
+When .agents/REVIEW.md exists, read it and apply its cases.
 """
