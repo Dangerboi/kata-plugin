@@ -270,6 +270,7 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 			const checked = await gateFor(id, exec?.cwd).check(eventArguments(exec));
 			if (!checked.allow) return { kind: "deny", allow: "deny", reason: checked.reason };
 			await readPlan(ctx, settings, id, exec?.cwd);
+			if (state.planReadFailed) return { kind: "deny", allow: "deny", reason: "Kata plan could not be read; retry after Kata is available." };
 			await persistState(ctx, id);
 		}
 		if (/^(?:subagent|subagent_fork|delegate)$/i.test(name)) {
