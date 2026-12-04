@@ -90,7 +90,7 @@ function register(ctx: DshContext, event: string, handler: (...args: any[]) => u
 
 function parsePlan(result: KataResult, project?: string): PlanItem[] | undefined {
 	if (result.code !== 0) return undefined;
-	if (!resultText(result).trim()) return [];
+	if (!resultText(result).trim()) return undefined;
 	let value: any;
 	try { value = JSON.parse(resultText(result)); } catch { return undefined; }
 	const source = value?.plan ?? value?.todos ?? value?.tasks ?? value?.issue?.plan ?? value;
@@ -210,7 +210,7 @@ function guardRef(settings: DshSettings, state: SessionState, event: any, sessio
 				if (call.args.some(arg => arg === "--as" || arg.startsWith("--as="))) return "Refused: do not use --as. Run the command with the session teammate identity.";
 				const assignedTeammates = call.assignments.filter(word => assignedName(word) === "KATA_TEAMMATE").map(word => word.slice(word.indexOf("=") + 1));
 				const optionTeammates = optionValues(call.args, "--teammate");
-				if ((assignedTeammates.length === 0 && optionTeammates.length === 0) || assignedTeammates.some(value => value !== teammate) || optionTeammates.some(value => value !== teammate) || (assignedTeammates.length > 0 && optionTeammates.length > 0 && assignedTeammates.at(-1) !== optionTeammates.at(-1))) {
+				if (call.assignments.some(value => value.startsWith("KATA_TEAMMATE+=")) || (assignedTeammates.length === 0 && optionTeammates.length === 0) || assignedTeammates.some(value => value !== teammate) || optionTeammates.some(value => value !== teammate) || (assignedTeammates.length > 0 && optionTeammates.length > 0 && assignedTeammates.at(-1) !== optionTeammates.at(-1))) {
 					return `Refused: run Kata with --teammate ${teammate} so the work is attributed to this dsh session.`;
 				}
 			}
@@ -256,7 +256,7 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 		const id = sessionIdOf(exec);
 		const state = stateFor(id);
 		const name = toolName(exec);
-		if (name === "todo_write" || /^(?:subagent|subagent_fork|delegate)$/i.test(name) || shellTools.has(name.toLowerCase())) {
+		if (name === "todo_write" || /^(?:subagent|subagent_fork|delegate)$/i.test(name) || shellTools.has(name.toLowerCase()) || writeTools.has(name.toLowerCase())) {
 			await readPlan(ctx, settings, id, exec?.cwd);
 		}
 		const refusal = guardRef(settings, state, exec, id);
@@ -273,6 +273,7 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 			const cutoff = Date.now() - 60_000;
 			state.pending = state.pending.filter(item => item.createdAt >= cutoff);
 			const match = delegateMatch(state, eventArguments(exec));
+			if (state.planReadFailed) return { kind: "deny", allow: "deny", reason: "Kata plan could not be read; retry after Kata is available." };
 			if (match) {
 				if ([...state.delegates.values()].some(delegate => delegate.content === match.content) || state.pending.some(delegate => delegate.content === match.content)) return { kind: "deny", allow: "deny", reason: "Refused: \"" + match.content + "\" is already delegated and still active." };
 				const key = exec?.id ?? exec?.callId ?? exec?.toolCallId ?? exec?.runId;
@@ -285,7 +286,10 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 
 	register(ctx, "tools/post-execute", async (exec: any, result: any, next?: () => Promise<any>) => {
 		if (typeof result === "function" && !next) { next = result; result = undefined; }
-		const decision = next ? await next() : undefined;
+		let decision: any;
+		try {
+			decision = next ? await next() : undefined;
+		} finally {
 		if (/^(?:subagent|subagent_fork|delegate)$/i.test(toolName(exec))) {
 			const state = stateFor(sessionIdOf(exec));
 			const failed = result?.error || result?.isError || result?.code > 0;
@@ -300,6 +304,7 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 				if (pending) pending.childKey = childKey;
 			}
 			await persistState(ctx, sessionIdOf(exec));
+		}
 		}
 		if (!settings.liveInbox) return decision;
 		const text = await readInbox(ctx, settings, sessionIdOf(exec), exec?.agent?.session?.cwd ?? exec?.cwd);

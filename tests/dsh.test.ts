@@ -140,7 +140,7 @@ test("DeepSeek adapter requires explicit teammate attribution for shell Kata cal
 	const handlers = new Map<string, (...args: any[]) => any>();
 	const ctx = {
 		on(event: string, handler: (...args: any[]) => any) { handlers.set(event, handler); },
-		subprocess: { run: async () => ({ code: 0, stdout: "" }) },
+		subprocess: { run: async () => ({ code: 0, stdout: "[]" }) },
 	};
 	createPlugin(ctx, { liveInbox: false });
 	const pre = handlers.get("tools/pre-execute")!;
