@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+#### Contract
+
+- The todo rules in the system prompt, a delegate's assignment, the `Kata:` lines and the plan message say the same rules in fewer words: about 12% fewer tokens over a typical session, with every rule the agent needs still in place. Thanks to @salmonumbrella ([#221](https://github.com/Dangerboi/kata-plugin/issues/221)).
+
 ## [5.2.0] - 2026-12-04
 
 ### Added
