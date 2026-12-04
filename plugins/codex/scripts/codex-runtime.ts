@@ -30,7 +30,7 @@ const lockOf = (id: string) => `${fileOf(id)}.lock`;
 async function acquire(id: string): Promise<string> {
   await mkdir(path.dirname(fileOf(id)), { recursive: true });
   const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-  for (let attempt = 0; attempt < 100; attempt++) {
+  for (let attempt = 0; attempt < 320; attempt++) {
     try {
       await mkdir(lockOf(id));
       await writeFile(path.join(lockOf(id), "owner"), token);
@@ -39,7 +39,7 @@ async function acquire(id: string): Promise<string> {
       try {
         const info = await stat(lockOf(id));
         const age = Date.now() - info.mtimeMs;
-        if (age > 12_000) {
+        if (age > 20_000) {
           const owner = await readFile(path.join(lockOf(id), "owner"), "utf8").catch(() => "");
           const ownerPid = Number(owner.split(":", 1)[0]);
           let alive = false;
