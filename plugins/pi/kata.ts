@@ -1,4 +1,7 @@
+import os from "node:os";
 import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createAsides } from "./asides";
 import { createKataCore, entryName, PROMPT_TAGS, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
@@ -7,16 +10,18 @@ import { delegateWhere } from "./kata-toml";
 import { DESCRIPTION } from "./wording";
 import type { ChildParent } from "./pi-child";
 import { NO_JOB } from "./kata-cli";
-import { debugTo, switchValue } from "./platform";
-import { exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host";
-import { recordStore, type DelegateRecord } from "./delegates";
-import { delegateKeys, isSessionAddress, lastText } from "./model";
+import { debugTo, switchValue, transcriptEnv, type CoreEnvName, type Platform } from "./platform";
+import { execKata, exportTranscriptSession, nodePlatform, spawnEvents } from "./node-host";
+import { recordStore, spawnText, type DelegateRecord } from "./delegates";
+import { delegateKeys, isRecord, isSessionAddress, lastText } from "./model";
+import { quote } from "./shell-lex";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 
 const NAMESPACE = "pi";
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
 const PLUGIN_VERSION = "3.3.0";
 const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
+const SELF = fileURLToPath(import.meta.url);
 
 // pi also reads omp's names for the executable and the debug file; KATA_PI_LIVE_INBOX has no omp fallback.
 const ENV = { executable: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], debug: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], liveInbox: "KATA_PI_LIVE_INBOX" } as const;
@@ -42,11 +47,32 @@ type PiParent = ChildParent & { pid: number; provider?: string; model?: string; 
 // The marker a main session exports to the children it starts; a child accepts one that names another process.
 const PARENT_VAR = "KATA_PI_PARENT";
 const buildParent = (parent: PiParent): string => JSON.stringify(parent);
+function validMarker(marker: any): marker is PiParent {
+	return !!marker && Number.isInteger(marker.pid) && typeof marker.sessionId === "string" && typeof marker.workspace === "string" && typeof marker.teammate === "string";
+}
 function parseParent(raw: string | undefined): PiParent | undefined {
 	try {
 		const marker = JSON.parse(raw || "null");
-		if (marker && Number.isInteger(marker.pid) && marker.pid !== process.pid && typeof marker.sessionId === "string" && typeof marker.workspace === "string" && typeof marker.teammate === "string") return marker;
+		if (validMarker(marker) && marker.pid !== process.pid) return marker;
 	} catch { /* An invalid marker grants no parent binding. */ }
+	return undefined;
+}
+
+// The marker a pi-subagents lead hands this session through `options.extensionBindings`: the session is a child whatever process it runs in.
+const BINDING = "kata-pi/1";
+function boundParent(): PiParent | undefined {
+	try { const marker = JSON.parse(process.env.PI_SUBAGENT_EXTENSION_BINDINGS || "null")?.[BINDING]; return validMarker(marker) ? marker : undefined; }
+	catch { return undefined; }
+}
+
+// pi-subagents' API for loading this file into the children a session starts. Found next to kata-pi, else in pi's package folder; none when pi-subagents is not installed.
+async function requiredChildApi(): Promise<((input: { sessionId: string; extensions: { id: string; path: string }[] }) => { dispose(): void }) | undefined> {
+	const agentDir = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
+	for (const from of [import.meta.url, path.join(agentDir, "npm", "package.json")]) {
+		// The specifier resolves at run time from either folder, so a static import cannot name it.
+		try { return (await import(pathToFileURL(createRequire(from).resolve("pi-subagents/required-child-extensions")).href)).registerRequiredChildExtensions; }
+		catch { /* not installed there */ }
+	}
 	return undefined;
 }
 
@@ -82,7 +108,15 @@ function startingText(event: BeforeAgentStartEvent): string {
 export default async function piKata(pi: ExtensionAPI) {
 	// OMP loads this manifest too. Do not register a second todo tool there, or even ask its loader to resolve pi's TypeBox dependency.
 	if (runsInOmp(pi)) return;
-	const initial = parseParent(process.env[PARENT_VAR]);
+	const bound = boundParent();
+	const initial = bound ?? parseParent(process.env[PARENT_VAR]);
+	// A process that hosts other sessions too (a pi-subagents foreground child in its lead's process, or a background runner) is not this session's to write.
+	const shared = bound !== undefined || process.env.PI_SUBAGENT_RUNNER_PID === String(process.pid);
+	const overlay = new Map<string, string | undefined>();
+	const instanceEnv: Platform["env"] = shared
+		? { get: name => overlay.has(name) ? overlay.get(name) : process.env[name], set: (name, value) => { overlay.set(name, value); } }
+		: nodePlatform.env;
+	const platform: Platform = { ...nodePlatform, env: instanceEnv };
 	let role: Role = initial ? { kind: "child", parent: initial } : { kind: "main" };
 	const childParent = () => role.kind === "child" ? role.parent : undefined;
 	// Kata's native adapter may supply the contract and the inbox here; a child never defers to it.
@@ -90,7 +124,7 @@ export default async function piKata(pi: ExtensionAPI) {
 	const explicit = initial ? undefined : process.env.KATA_REF;
 	// An inherited lead ref is not the child's assigned issue. Keep this binding
 	// isolation separate from the native adapter's session-attention ownership.
-	if (initial) delete process.env.KATA_REF;
+	if (initial) instanceEnv.set("KATA_REF", undefined);
 	const debug = debugTo(firstSet(ENV.debug), nodePlatform.appendFile);
 	let current: DelegateRecord | undefined;
 	function savedOf(ctx: ExtensionContext): { record: DelegateRecord; marker?: PiParent } | undefined {
@@ -116,8 +150,10 @@ export default async function piKata(pi: ExtensionAPI) {
 	// A turn is running between the end of our `before_agent_start` and `agent_end`. pi reports itself busy during a turn start's setup too, where a message is queued into the run that is starting and so cannot be judged by that same turn start.
 	let running = false;
 	const asides = createAsides();
+	let ownMarker: PiParent | undefined;
+	let childLoading: { dispose(): void } | undefined;
 	const core = createKataCore({
-		platform: nodePlatform,
+		platform,
 		get liveInbox() {
 			const cwd = liveCwd;
 			if (cwd === undefined || switchValue(process.env[ENV.liveInbox]) === false) return undefined;
@@ -127,7 +163,10 @@ export default async function piKata(pi: ExtensionAPI) {
 				asides.deliver(() => { pi.sendMessage({ customType: "kata.inbox", content: text, display: true }, { triggerTurn: true, deliverAs: "steer" }); }, text, liveCtx?.sessionManager.getBranch().length ?? 0, running && liveCtx?.isIdle?.() !== true, done);
 			} };
 		},
-		exec: (file, args, { ctx: _ctx, ...options }) => pi.exec(file, args, options),
+		exec: (file, args, { ctx: _ctx, env, ...options }) => {
+			const extra = shared ? { ...Object.fromEntries([...overlay].map(([name, value]) => [name, value ?? ""])), ...env } : env;
+			return extra && Object.keys(extra).length ? execKata(file, args, { ...options, env: extra }) : pi.exec(file, args, options);
+		},
 		appendEntry: (...args) => pi.appendEntry(...args),
 		getSessionName: () => pi.getSessionName(),
 		allowUI: ctx => ctx.hasUI === true,
@@ -144,16 +183,51 @@ export default async function piKata(pi: ExtensionAPI) {
 	function follow(next: Lead, ctx: ExtensionContext) {
 		if (role.kind !== "child") { lead = next; exportParent(ctx); }
 	}
-	function exportParent(ctx: ExtensionContext) {
+	function parentMarker(ctx: ExtensionContext): PiParent {
 		const child = childParent();
-		if (child && !current?.ref) { process.env[PARENT_VAR] = buildParent({ ...child, via: process.env.KATA_TEAMMATE }); return; }
-		process.env[PARENT_VAR] = buildParent({ pid: process.pid, sessionId: ctx.sessionManager.getSessionId(),
+		if (child && !current?.ref) return { ...child, via: instanceEnv.get("KATA_TEAMMATE") };
+		return { pid: process.pid, sessionId: ctx.sessionManager.getSessionId(),
 			ref: child ? current?.ref : lead.parent || explicit,
 			workspace: child ? current?.binding?.workspace || child.workspace : lead.workspace || path.resolve(ctx.cwd),
 			label: child ? current?.binding?.label || child.label : lead.label,
-			teammate: process.env.KATA_TEAMMATE || "",
-			inbox: isSessionAddress(process.env.KATA_INBOX_USER || "") ? process.env.KATA_INBOX_USER : undefined,
-			...(ctx.model ? { provider: ctx.model.provider, model: ctx.model.id, thinking: pi.getThinkingLevel?.() } : {}) });
+			teammate: instanceEnv.get("KATA_TEAMMATE") || "",
+			inbox: isSessionAddress(instanceEnv.get("KATA_INBOX_USER") || "") ? instanceEnv.get("KATA_INBOX_USER") : undefined,
+			...(ctx.model ? { provider: ctx.model.provider, model: ctx.model.id, thinking: pi.getThinkingLevel?.() } : {}) };
+	}
+	function exportParent(ctx: ExtensionContext) {
+		ownMarker = parentMarker(ctx);
+		if (!shared) process.env[PARENT_VAR] = buildParent(ownMarker);
+	}
+
+	// pi-subagents reads a call's fields from `args` unless the call names a top-level `workflow` (`subagent_launch` has no `args`).
+	const fieldsOf = (input: Record<string, unknown>): Record<string, unknown> => input.workflow === undefined && isRecord(input.args) ? input.args : input;
+	// The `subagent` calls whose tasks are reserved, so the nested launches of a parallel workflow do not conflict with their own call's reservation.
+	const reservedCalls = new Set<string>();
+	async function subagentCall(event: { toolName: string; toolCallId: string; parentToolCallId?: string; input: Record<string, unknown> }, ctx: ExtensionContext) {
+		const main = role.kind !== "child";
+		const reserve = async (texts: string[]) => {
+			if (!main || !texts.length) return undefined;
+			const reason = await core.delegates.reserve(texts, event.toolCallId, NO_JOB);
+			return reason ? { block: true as const, reason } : undefined;
+		};
+		if (event.toolName === "subagent_launch") {
+			if (event.parentToolCallId && reservedCalls.has(event.parentToolCallId)) return undefined;
+			const input = event.input;
+			return typeof input.task === "string" ? reserve([spawnText({ prompt: input.task, name: typeof input.agent === "string" ? input.agent : undefined })]) : undefined;
+		}
+		const p = fieldsOf(event.input);
+		if (p.action !== undefined) return undefined;
+		const options = isRecord(p.options) ? p.options : (p.options = {});
+		const bindings = isRecord(options.extensionBindings) ? options.extensionBindings : (options.extensionBindings = {});
+		bindings[BINDING] = { ...(ownMarker ?? parentMarker(ctx)) };
+		const texts: string[] = [];
+		if (typeof p.agent === "string" && typeof p.task === "string") texts.push(spawnText({ prompt: p.task, description: typeof p.label === "string" ? p.label : undefined, name: p.agent }));
+		else if (event.input.workflow === "parallel" && isRecord(event.input.args) && Array.isArray(event.input.args.tasks)) {
+			for (const task of event.input.args.tasks) if (isRecord(task) && typeof task.task === "string") texts.push(spawnText({ prompt: task.task, description: typeof task.label === "string" ? task.label : undefined, name: typeof task.agent === "string" ? task.agent : undefined }));
+		}
+		const refused = await reserve(texts);
+		if (!refused && main && texts.length) reservedCalls.add(event.toolCallId);
+		return refused;
 	}
 
 	pi.registerTool({
@@ -218,19 +292,28 @@ export default async function piKata(pi: ExtensionAPI) {
 			(event.input as Record<string, unknown>).teammate = current.teammate;
 		}
 		const bash = event.toolName === "bash" && typeof event.input.command === "string";
-		const next = await core.tools.call(ctx, { startsChild: role.kind !== "child" && bash && launchesPi(event.input.command as string) });
+		const subagent = event.toolName === "subagent" || event.toolName === "subagent_launch";
+		const next = await core.tools.call(ctx, { startsChild: role.kind !== "child" && ((bash && launchesPi(event.input.command as string)) || subagent) });
 		follow(next, ctx);
+		if (subagent) { const refused = await subagentCall(event, ctx); if (refused) return refused; }
 		if (!bash) return;
 		let command = event.input.command as string;
 		if (childParent()) {
 			if (!current) return { block: true, reason: "Kata child binding is unavailable; retry after parent startup." };
-			try { command = core.shell.delegate(command, current.teammate, current.binding, undefined, await core.delegates.pinnedEnv(command, ctx.cwd, current.binding?.parent), current.binding ? await delegateWhere(nodePlatform, core.shell, command, ctx.cwd, current.binding.workspace) : undefined); }
+			try {
+				const transcript = shared ? { env: instanceEnv, agent: NAMESPACE, id: ctx.sessionManager.getSessionId() } : undefined;
+				const extra: Record<string, string> = { ...await core.delegates.pinnedEnv(command, ctx.cwd, current.binding?.parent), ...(shared ? { KATA_INBOX_USER: instanceEnv.get("KATA_INBOX_USER") ?? "" } : {}) };
+				command = core.shell.delegate(command, current.teammate, current.binding, transcript, extra, current.binding ? await delegateWhere(nodePlatform, core.shell, command, ctx.cwd, current.binding.workspace) : undefined);
+				// A pi started from this command joins this child, not the lead.
+				if (shared && launchesPi(command)) command = `export ${PARENT_VAR}=${quote(buildParent(ownMarker ?? parentMarker(ctx)))}; ${command}`;
+			}
 			catch (error) { return { block: true, reason: String(error) }; }
 		}
 		command = core.shell.useExecutable(command);
 		event.input.command = command;
 	});
 	pi.on("tool_result", async (event, ctx) => {
+		if (event.toolName === "subagent" || event.toolName === "subagent_launch") { core.delegates.release(event.toolCallId); reservedCalls.delete(event.toolCallId); }
 		const next = await core.tools.result(ctx, { ...event, details: undefined });
 		if (role.kind !== "child") lead = next;
 		// Under Kata's native adapter the inbox is Kata's to deliver.
@@ -290,15 +373,16 @@ export default async function piKata(pi: ExtensionAPI) {
 		forgetTodo();
 		asides.drop();
 		// A child replaces the session its lead exported.
-		exportTranscriptSession(NAMESPACE, ctx.sessionManager.getSessionId());
+		if (shared) { for (const [name, value] of Object.entries(transcriptEnv(instanceEnv, NAMESPACE, ctx.sessionManager.getSessionId()))) instanceEnv.set(name as CoreEnvName, value); }
+		else exportTranscriptSession(NAMESPACE, ctx.sessionManager.getSessionId());
 		// A child that fell back to main is a main session again in a session that replaces it.
 		if (role.kind === "fell-back") role = { kind: "main" };
 		const saved = savedOf(ctx);
 		if (saved?.marker && (!explicit || role.kind === "child")) {
 			role = { kind: "child", parent: saved.marker };
 			current = saved.record;
-			process.env.KATA_TEAMMATE = current.teammate;
-			delete process.env.KATA_REF;
+			instanceEnv.set("KATA_TEAMMATE", current.teammate);
+			instanceEnv.set("KATA_REF", undefined);
 		}
 		// A /fork replaces the source session in this process: the fork takes the tasks the source holds.
 		const forked = event?.reason === "fork";
@@ -308,7 +392,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		let next = await core.session.start(ctx, { child: started && !started.ref ? started.workspace : undefined, forked });
 		if (!next) { // Kata does not answer from the child's workspace: this is a main session now, but KATA_INBOX_USER is still the lead's address. Dropping it keeps this process's follower, tool results, prompts and /kata inbox, and a session that replaces this one here, off the lead's inbox. Its own children set theirs when they join.
 			role = { kind: "fell-back" };
-			nodePlatform.env.set("KATA_INBOX_USER", undefined);
+			instanceEnv.set("KATA_INBOX_USER", undefined);
 			next = await core.session.start(ctx, { forked }) as Lead;
 		}
 		const parent = childParent();
@@ -323,6 +407,18 @@ export default async function piKata(pi: ExtensionAPI) {
 		// Only the interactive main session has an editor; session_start fires again per session.
 		if (role.kind !== "child" && ctx.hasUI) core.offerTickets(ctx.ui);
 		follow(next, ctx);
+		if (role.kind === "main" && !shared) {
+			childLoading?.dispose(); childLoading = undefined;
+			const register = await requiredChildApi();
+			if (register) {
+				try { childLoading = register({ sessionId: ctx.sessionManager.getSessionId(), extensions: [{ id: "kata-pi", path: SELF }] }); }
+				catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					if (ctx.hasUI) ctx.ui.notify(`Kata could not load into pi-subagents children (${message}): their Kata calls run as this session's, and a foreground child gets no Kata issue.`, "warning");
+					debug(error);
+				}
+			}
+		}
 	});
 	// A compaction or another branch changes what the conversation holds: the plan is handed to pi as it is next time.
 	// The requests the live inbox delivered are in that conversation too: after a compaction the section carries them again.
@@ -336,6 +432,7 @@ export default async function piKata(pi: ExtensionAPI) {
 	// A reload continues the same session, so it is not an ending; neither is a fork, which goes on with the source's tasks.
 	pi.on("session_shutdown", async (event, ctx) => {
 		asides.drop();
+		childLoading?.dispose(); childLoading = undefined;
 		// The transcript pair is not cleared here: pi fires this on the old instance for reload/new/resume/fork, then the new instance's session_start in the same process, and a slow cleanup would delete the new pair. session_start overwrites it and process exit ends the rest.
 		const record = childParent() ? current : undefined;
 		// A fork into a saved session gets the source's tasks at its start (its header names the source); an in-memory one cannot, so they are released.
