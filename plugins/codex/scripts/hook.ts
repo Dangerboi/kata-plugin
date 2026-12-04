@@ -146,6 +146,7 @@ async function run() {
       if (!id && !outputChild && outputTask && call) {
         await root.delegates.start({ id: outputTask, sessionId: outputTask, leadSessionId: rootId, text: call.text, name: outputNickname || call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
         call.agentId = outputTask;
+        call.childId = outputTask;
         call.started = true;
       }
       if (!id && !outputChild && !outputTask) {
