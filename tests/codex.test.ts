@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { assistantMessage, selectDelegateCall, type CodexCall } from "../plugins/codex/scripts/codex-runtime";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -44,6 +44,7 @@ test("update_plan hooks persist Codex's accepted baseline from a schema payload"
   const fake = path.join(root, "kata");
   writeFileSync(fake, "#!/bin/sh\nprintf '%s\\n' '{\\\"details\\\":{\\\"kata\\\":{\\\"phases\\\":[]}}}'\n");
   chmodSync(fake, 0o755);
+  writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
   const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home") };
   const payload = (plan: unknown[]) => JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "update_plan", session_id: "plan", cwd: root, tool_input: { plan } });
   const first = spawnSync("bun", ["plugins/codex/scripts/hook.ts"], { cwd: path.resolve(import.meta.dir, ".."), input: payload([{ step: "Already complete", status: "completed" }, { step: "Still open", status: "pending" }]), encoding: "utf8", env });
@@ -69,4 +70,72 @@ test("Codex hook accepts Bash tool-result payloads and emits valid JSON when den
   expect(result.status).toBe(0);
   if (result.stdout.trim()) expect(JSON.parse(result.stdout)).toBeTruthy();
   rmSync(root, { recursive: true, force: true });
+});
+
+function hook(root: string, env: NodeJS.ProcessEnv, event: Record<string, unknown>) {
+  return spawnSync("bun", ["plugins/codex/scripts/hook.ts"], {
+    cwd: path.resolve(import.meta.dir, ".."), input: JSON.stringify(event), encoding: "utf8", env,
+  });
+}
+
+function lifecycleFixture() {
+  const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-lifecycle-"));
+  const fake = path.join(root, "kata");
+  writeFileSync(fake, `#!/bin/sh
+case "$1 $2" in
+  projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
+  version*) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
+  status*) printf '%s\\n' '{"actor":"codex-test"}' ;;
+  create*) printf '%s\\n' '{"issue":{"short_id":"parent","uid":"u-parent","title":"Parent","status":"open","metadata":{},"labels":[]},"event":{"project_name":"demo"}}' ;;
+  show*) printf '%s\\n' '{"issue":{"short_id":"parent","uid":"u-parent","title":"Parent","status":"open","metadata":{},"labels":[],"owner":"codex-test","revision":1},"children":[],"labels":[]}' ;;
+  list*) printf '%s\\n' '{"issues":[]}' ;;
+  *) printf '%s\\n' '{}' ;;
+esac
+`);
+  chmodSync(fake, 0o755);
+  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_REF_GUARD: "on" };
+  return { root, env, close: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite delegate Bash", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "lifecycle-lead", cwd: fixture.root };
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "v1-call", tool_input: { prompt: "Inspect the repository", agent_type: "scout" } }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "v1-call", tool_response: { agent_id: "v1-child" } }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "v1-child", thread_id: "v1-child" }).status).toBe(0);
+
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "v2-call", tool_input: { prompt: "Review the docs", task_name: "docs-task" } }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "v2-call", tool_response: { task_name: "docs-task", nickname: "Docs" } }).status).toBe(0);
+    const pending = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
+    expect(pending.calls).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v2-call", taskName: "docs-task" })]));
+    expect(pending.calls.find((call: any) => call.id === "v2-call").started).not.toBe(true);
+    expect(pending.delegates.some((delegate: any) => delegate.id === "docs-task")).toBe(false);
+
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "v2-child", task_name: "docs-task", thread_id: "v2-child" }).status).toBe(0);
+    const started = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
+    expect(started.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v1-child" }), expect.objectContaining({ id: "v2-child" })]));
+    expect(started.delegates.some((delegate: any) => delegate.id === "docs-task")).toBe(false);
+
+    const rewrite = hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "Bash", agent_id: "v2-child", tool_input: { command: "kata list" } });
+    expect(rewrite.status).toBe(0);
+    expect(JSON.parse(rewrite.stdout).hookSpecificOutput.updatedInput.command).toContain("--teammate");
+
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStop", agent_id: "v2-child", outcome: "completed", last_assistant_message: "Done" }).status).toBe(0);
+    const stopped = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
+    expect(stopped.calls.some((call: any) => call.id === "v2-call")).toBe(false);
+    expect(stopped.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v2-child", exited: "completed" })]));
+  } finally { fixture.close(); }
+});
+
+test("Codex hook subprocess performs an actual ref denial", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "ref-denial", cwd: fixture.root };
+    mkdirSync(path.join(fixture.root, "session"), { recursive: true });
+    writeFileSync(path.join(fixture.root, "session", "ref-denial.json"), JSON.stringify({ entries: [{ type: "custom", customType: "io.kata.codex.state", data: { version: 1, sessionId: "ref-denial", ownSessions: ["ref-denial"], plan: { parent: "demo#abc1", tasks: [], workspace: fixture.root } } }], plans: [], delegates: [], calls: [] }));
+    const result = hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "apply_patch", tool_input: { patchText: "*** Begin Patch\n*** Add File: note.txt\n+demo#abc1\n*** End Patch" } });
+    expect(result.status).toBe(0);
+    expect(result.stdout ? JSON.parse(result.stdout).hookSpecificOutput : {}).toMatchObject({ permissionDecision: "deny" });
+  } finally { fixture.close(); }
 });

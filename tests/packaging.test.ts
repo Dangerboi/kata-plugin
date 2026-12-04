@@ -49,7 +49,7 @@ test("the Codex manifest exposes its hook bundle and shared marketplace entry", 
   const hooks = json("plugins/codex/hooks/hooks.json");
   expect(hooks.hooks.PreToolUse[0].hooks[0].timeout).toBe(10);
   const marketplace = json(".claude-plugin/marketplace.json");
-  expect(marketplace.plugins).toEqual(expect.arrayContaining([expect.objectContaining({ name: "kata-codex", source: "./plugins/codex" })]));
+  expect(marketplace.plugins).toEqual(expect.arrayContaining([expect.objectContaining({ name: manifest.name, source: "./plugins/codex", version: manifest.version })]));
   expect(existsSync(path.join(root, "plugins/codex/scripts/status.ts"))).toBe(true);
   const tracked = Bun.spawnSync(["git", "ls-files", ".agents/plugins/marketplace.json"], { cwd: root, stdout: "pipe" });
   expect(tracked.stdout.toString()).toBe("");

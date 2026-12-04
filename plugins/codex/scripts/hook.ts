@@ -141,14 +141,10 @@ async function run() {
         call.agentId = outputChild;
         call.started = true;
       }
-      // Multi-agent v2 returns task_name and nickname without an agent id. Keep a
-      // durable delegate keyed by task_name so the child can be assigned on its first hook.
-      if (!id && !outputChild && outputTask && call) {
-        await root.delegates.start({ id: outputTask, sessionId: outputTask, leadSessionId: rootId, text: call.text, name: outputNickname || call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
-        call.agentId = outputTask;
-        call.childId = outputTask;
-        call.started = true;
-      }
+      // Multi-agent v2 returns task_name and nickname without an agent id. Keep
+      // the reservation unstarted until SubagentStart supplies the real child id.
+      // Starting a delegate under task_name would make the placeholder permanent
+      // and leave the actual child unbound.
       if (!id && !outputChild && !outputTask) {
         root.delegates.release(callId);
         state.calls = state.calls.filter((item: CodexCall) => item.id !== callId);
