@@ -1058,7 +1058,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (r && !FINAL.has(r.state)) await takeBackExit(job, r);
 		else {
 			if (r && resumable(r)) {
-				Object.assign(r, { exited: undefined, waiting: undefined, failure: undefined, idled: undefined, queuedExit: undefined, report: undefined, held: undefined, followUp: true }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", ranTool: false, restore: undefined, error: undefined });
+				Object.assign(r, { exited: undefined, waiting: undefined, failure: undefined, idled: undefined, queuedExit: undefined, report: undefined, held: undefined, followUp: true, ranTool: false }, r.reportedOn || r.blockedOn ? { state: "untracked" } : { state: "started", restore: undefined, error: undefined });
 			} else r = fresh(event);
 			save(job, r);
 		}

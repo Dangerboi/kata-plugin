@@ -25,7 +25,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Delegates
 
-- A subagent that fails before it runs a tool and answers nothing leaves no comment: its issue is rolled back and the lead's next `todo` result says why in one line, with no finding to open. Before, the plugin posted `Failed: error` as its report and named that comment as its finding. Thanks to @salmonumbrella ([#235](https://github.com/Dangerboi/kata-plugin/issues/235)).
+- A subagent that fails before it runs a tool and answers nothing leaves no comment: its issue is rolled back and the lead's next `todo` result says why in one line, with no finding to open. Before, an untracked subagent, or one on a follow-up run, posted `Failed: error` on the plan parent and the lead was told that comment was its finding; a tracked subagent's first run was rolled back with nothing said. Thanks to @salmonumbrella ([#235](https://github.com/Dangerboi/kata-plugin/issues/235)).
 
 ### Fixed
 

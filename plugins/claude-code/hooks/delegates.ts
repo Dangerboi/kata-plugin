@@ -272,13 +272,15 @@ export async function delegateTurn($: EngineInterface, e: TurnEnd) {
 	if (e.agentId === undefined) return;
 	try {
 		const found = await find($, e.agentId);
+		// The failure text of this turn is read once, whether or not the lead tracks the agent.
+		const why = runtime()?.failures.get(e.agentId);
+		runtime()?.failures.delete(e.agentId);
 		if (!found?.record) return;
 		const { rt, record } = found;
 		const outcome: DelegateOutcome = e.isAborted || e.reason === "aborted" ? "aborted" : e.reason === "answer" ? "completed" : "failed";
 		const answer = e.answer.trim();
 		// A failed turn with no answer has no report of its own: the core words one from its reason when the delegate ran a tool, and tells the lead instead when it ran none.
-		const reason = outcome === "failed" && !answer ? rt.failures.get(e.agentId) ?? e.reason : undefined;
-		rt.failures.delete(e.agentId);
+		const reason = outcome === "failed" && !answer ? why ?? e.reason : undefined;
 		const report = answer || (outcome === "completed" || outcome === "failed" ? "" : `Failed: ${e.reason}`);
 		// A subagent whose loop holds it for work of its own (a background command) is no exit: a teammate's rule, which always idles. Its
 		// next turn takes the issue up again, so the report is posted and the issue is kept. Whether it is held is read after the engine

@@ -127,6 +127,19 @@ test("an untracked subagent that fails before it runs a tool posts no report on 
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).toContain(`Kata: Parser scan failed before it ran a tool or answered, and left no comment: ${FAILURE}`);
 });
 
+test("a resumed untracked subagent that fails before it runs a tool in its new run posts nothing, though an earlier run used one", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "Please implement the parsing module carefully.", description: "Parser scan" }, "agent-fail-resumed");
+	await h.agentCall("agent-fail-resumed", "Read", { file_path: "src/parser.ts" });
+	await h.agentTurn("agent-fail-resumed", "The parsing module reads fine.");
+	expect(await planReports(h)).toHaveLength(1);
+	await h.spawn({ prompt: "Check it once more.", resume: { agentId: "agent-fail-resumed" } }, "agent-fail-resumed");
+	await h.fire("classic.StopFailure", { agent_id: "agent-fail-resumed", error: "invalid_request", last_assistant_message: FAILURE });
+	await failTurn(h, "agent-fail-resumed");
+	expect(await planReports(h)).toHaveLength(1);
+	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).toContain(`Kata: Parser scan failed before it ran a tool or answered, and left no comment: ${FAILURE}`);
+});
+
 test("a subagent that fails after it ran a tool, with no answer, posts the engine's failure text as its report", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Please implement parser module, then verify it.", description: "Parser work" }, "agent-fail-late");
