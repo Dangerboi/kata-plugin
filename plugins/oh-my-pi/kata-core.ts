@@ -382,6 +382,8 @@ class UnresolvedItem extends Error {
 // `task` is the task whose step Kata refused (none: a refused setup, init or parent mark); `removed` marks a refused removal (of a plain
 // task, or of a ticket item), whose item has left omp's list, so it is worded apart from the other steps.
 type MirrorFailure = { error: unknown; outage: boolean; task?: { content: string; ref?: string }; removed?: "task" | "ticket"; status?: true; landed?: "start" | "label"; again?: true };
+// What Kata's output says of a claim it refused.
+const DENIED_CLAIM = /already_claimed|not_found/;
 const outageOf = (error: unknown): boolean => isUnusable(error) || (error instanceof Error && error.cause !== undefined && outageOf(error.cause));
 const mapOf = <T>(value: unknown) => new Map<string, T>(Object.entries(typeof value === "object" && value ? value as Record<string, T> : {}));
 type NativeMemory = {
@@ -572,11 +574,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
-<<<<<<< HEAD
-			if (!state.plan.parent) await ensureParent(job, { delegated: true }, currentCtx);
-=======
-			if (!state.plan.parent) await ensureParent(job, { claimed: true }, currentCtx);
->>>>>>> 616b4070 (fix(claims): a claim that did not bind is adopted for delegates and told without a todo call)
+			if (!state.plan.parent) await ensureParent(job, { delegated: true, claimed: true }, currentCtx);
 			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 		},
 		describeParent: (job, where, delegate) => describeParent(job, where, delegate),
@@ -1958,7 +1956,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				await owned(job, note.ref, note.workspace);
 				await adoptParent(job, note.ref, ctx, note.workspace);
 				return !!state.plan.parent;
-			} catch (error) { debug(error); note.outcome = "refused"; note.reason = messageOf(error).replace(/\s+/g, " ").trim().slice(0, 200); }
+			} catch (error) {
+				debug(error);
+				// Only a refusal settles the note; an outage leaves it for the next spawn.
+				if (!outageOf(error)) { note.outcome = "refused"; note.reason = messageOf(error).replace(/\s+/g, " ").trim().slice(0, 200); }
+			}
 		}
 		return false;
 	}
@@ -3505,8 +3507,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		progressed = true;
 		const invocation = shellInvocation(ctx, event.toolName, event.input);
 		if (failedResult(event)) {
-			// A claim that failed on the client (a timeout after Kata applied it) may still own the issue: it is kept for a delegate to adopt, and tells the lead nothing.
-			if (invocation) for (const found of shell.call(invocation.command, invocation.cwd).calls) {
+			// A claim whose outcome is unknown (exit 1, 7 or 8: a timeout or a daemon error after Kata may have applied it) may still own the issue: it is kept for a delegate to adopt, and tells the lead
+			// nothing. Any other failure (exit 4 or 5: refused, already claimed, even by this actor's other session) or an unreadable exit code keeps nothing.
+			const text = textOf(event.content), exit = event.details?.exitCode ?? Number(/^Exit code (\d+)/m.exec(text)?.[1]);
+			if (invocation && [1, 7, 8].includes(exit) && !DENIED_CLAIM.test(text)) for (const found of shell.call(invocation.command, invocation.cwd).calls) {
 				const ref = found.target && !found.as && found.kind === "claim" ? qualify(found.target, found.project) : undefined;
 				if (ref && (QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref)) && !state.claimNotes.has(ref)) state.claimNotes.set(ref, { ref, workspace: callFolder(found), proven: false, failed: true, hadPlan: hasPlanned() });
 			}
@@ -3537,7 +3541,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			const workspace = callFolder(found);
 			const ref = qualify(found.target, found.project);
 			const names = QUALIFIED_REF_ONLY.test(ref) || SHORT_ID_ONLY.test(ref);
-			const note: ClaimNote | undefined = claiming && names ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
+			// A piped claim's visible output may show Kata refused it: no note then, since the issue is another session's or missing.
+			const note: ClaimNote | undefined = claiming && names && (found.proven || !DENIED_CLAIM.test(textOf(event.content))) ? { ref, workspace, proven: found.proven, hadPlan: hasPlanned() } : undefined;
 			if (note) state.claimNotes.set(ref, note);
 			// A word the shell expands (`$ref`, a glob) names nothing yet; only the shape of a ref counts. A bare id is recorded at once (with the
 			// plan's project when the workspace is its own) and replaced by the ref Kata resolves it to, in the background: the hook never waits.

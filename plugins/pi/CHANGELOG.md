@@ -34,7 +34,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Plans
 
-- A `kata claim` the lead's shell ran that did not bind (piped, chained with `;`, or failed after Kata applied it) is adopted as the plan parent when the first untracked child needs one, if Kata shows the issue open and owned by the session's actor, so the child's report lands on it instead of on a second automatic parent. Thanks to @salmonumbrella ([#233](https://github.com/Dangerboi/kata-plugin/issues/233)).
+- A `kata claim` the lead's shell ran that did not bind (piped, chained with `;`, or that timed out or hit a daemon error after Kata may have applied it) is adopted as the plan parent when the first untracked child needs one, if Kata shows the issue open and owned by the session's actor and teammate (it is refused when `KATA_TEAMMATE` is set and the claim carried none), so the child's report lands on it instead of on a second automatic parent. Thanks to @salmonumbrella ([#233](https://github.com/Dangerboi/kata-plugin/issues/233)).
 
 ## [3.1.0] - 2026-12-03
 

@@ -80,15 +80,12 @@ export const onToolCall: Hook<"tool.call"> = async ($, e, next) => {
 			toolName: String(e.tool).toLowerCase(),
 			isError: done?.isError === true || done?.deny !== undefined,
 			input: e,
-			content: typeof done?.result === "string" ? done.result : (done?.result as { stdout?: string } | undefined)?.stdout,
+			content: typeof done?.result === "string" ? done.result : (done?.result as { stdout?: string } | undefined)?.stdout ?? done?.text,
 			result: done?.result,
 		});
 		const told = rt.core.tools.unboundClaim(contextOf($, rt, latest.held));
-		if (told && done && done.deny === undefined) {
-			if (typeof done.text === "string") return { ...done, text: `${done.text}\n${told}` };
-			if (typeof done.result === "string") return { ...done, result: `${done.result}\n${told}` };
-			return { ...done, text: told };
-		}
+		// `context` is what the model reads after the result; `text` is only core's report of it.
+		if (told && done && done.deny === undefined) return { ...done, context: [...done.context ?? [], told] };
 	} catch (error) {
 		rt.debug(error);
 	}

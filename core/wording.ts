@@ -192,7 +192,10 @@ function claimLine(n: Extract<TodoNotice, { kind: "claim" }>): string {
 
 // The claim notice a host with no todo call in sight gets on a tool result: why the claim did not bind and how to bind it. Undefined when the host has no way to bind.
 export function unboundClaimLine(n: Extract<TodoNotice, { kind: "claim" }>, wording: ToolWording): string | undefined {
-	return wording.bind && `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. Bind it with ${wording.bind(n.ref)}.`;
+	if (!wording.bind) return undefined;
+	// A claim Kata or the plugin refused is not retried bare: only a bind that names the issue could change that.
+	const fix = n.why === "refused" ? "Bind it with `todo init` and `ref` only if it is yours" : `Bind it with ${wording.bind(n.ref)}`;
+	return `Kata: ${n.ref} is not the plan parent${n.parent ? `, which stays ${n.parent}` : ""}: ${claimReason(n)}. ${fix}.`;
 }
 
 // How many look-alikes one line names, and how long each quoted title runs.

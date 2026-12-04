@@ -983,10 +983,10 @@ test("Claude tells the lead, on the Bash result itself and once, that a piped cl
 	const ref = await issue("Piped claim");
 	const command = `kata claim ${ref} --if-unowned | tail -1`;
 	const first = await bash(h, command, async () => ({ result: "ok", text: "ok", isError: (await sh(command)).code !== 0 }));
-	expect(String(first.text)).toContain(`${ref} is not the plan parent`);
-	expect(String(first.text)).toContain("todo init");
+	expect(String(first.context)).toContain(`${ref} is not the plan parent`);
+	expect(String(first.context)).toContain("todo init");
 	const again = await bash(h, `kata claim ${ref} --if-unowned | tail -1`, () => ({ result: "ok", text: "ok" }));
-	expect(again.text).toBe("ok");
+	expect(again.context).toBeUndefined();
 	await h.spawn({ prompt: "Survey the unrelated build system.", description: "Survey" }, "agent-survey");
 	await h.agentTurn("agent-survey", "The layout is flat.");
 	expect(await sessionParents("claude", h.state.session, true)).toEqual([]);

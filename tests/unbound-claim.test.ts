@@ -7,8 +7,8 @@ const { kata, show, sessionParents, lead, LEAD, ticketRef, reportsOf } = delegat
 // A claim by the lead's actor, with the teammate mark the plugin's own writes give an issue it holds.
 const claim = async (ref: string) => { await kata(["claim", ref, "--json"]); await kata(["meta", "set", ref, "teammate", LEAD, "--json"]); };
 
-const claimResult = (a: ReturnType<typeof lead>, command: string, failed = false) =>
-  a.core.tools.result(a.ctx, { toolName: "bash", input: { command }, isError: failed, details: { exitCode: failed ? 1 : 0 } });
+const claimResult = (a: ReturnType<typeof lead>, command: string, exit = 0, content = "") =>
+  a.core.tools.result(a.ctx, { toolName: "bash", input: { command }, content, isError: exit !== 0, details: { exitCode: exit } });
 
 test("a piped claim is adopted for an untracked delegate: its report lands on the claimed issue and no automatic parent is made", async () => {
   const a = lead(); await a.view();
@@ -24,10 +24,23 @@ test("a claim whose command failed after Kata applied it is adopted too", async 
   const a = lead(); await a.view();
   const ref = await ticketRef("Claimed then timed out");
   await claim(ref);
-  await claimResult(a, `kata claim ${ref}`, true);
+  await claimResult(a, `kata claim ${ref}`, 7);
   await a.scout("late-scout", "Two folders.");
   expect(await sessionParents("omp", a.id, true)).toEqual([]);
   expect((await reportsOf(ref)).map(c => c.body)).toHaveLength(1);
+});
+
+test("a claim Kata refused (exit 5, also for the same actor's other session) or whose piped output says so is never adopted", async () => {
+  const a = lead(); await a.view();
+  const ref = await ticketRef("Held by the other session"), missing = await ticketRef("Piped refusal");
+  await claim(ref); await claim(missing);
+  await claimResult(a, `kata claim ${ref} --if-unowned`, 5, "ERR claim already_claimed");
+  await claimResult(a, `kata claim ${missing} | tail -1`, 0, "ERR claim already_claimed");
+  await a.scout("refused-scout", "Nothing.");
+  const [parent] = await sessionParents("omp", a.id, true);
+  expect(parent).toBeDefined();
+  expect(await reportsOf(ref)).toEqual([]);
+  expect(await reportsOf(missing)).toEqual([]);
 });
 
 test("a claim of an issue another actor owns is not adopted: the delegate gets an automatic parent", async () => {
@@ -63,6 +76,6 @@ test("a bare claim that binds, and a failed one, tell the lead nothing", async (
   const ref = await ticketRef("Bound by claim"), failed = await ticketRef("Failed claim");
   await claim(ref);
   await claimResult(a, `kata claim ${ref}`);
-  await claimResult(a, `kata claim ${failed}`, true);
+  await claimResult(a, `kata claim ${failed}`, 5);
   expect(a.core.tools.unboundClaim(a.ctx)).toBeUndefined();
 });
