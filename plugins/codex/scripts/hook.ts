@@ -1,4 +1,4 @@
-import { selectDelegateCall, withCore, type CodexEvent, type CodexPlan, type CodexCall } from "./codex-runtime";
+import { assistantMessage, selectDelegateCall, withCore, type CodexEvent, type CodexPlan, type CodexCall } from "./codex-runtime";
 import { spawnText, type DelegateAssignment } from "../core/delegates";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
@@ -130,7 +130,10 @@ async function run() {
         await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: call.text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
         call.started = true;
       }
-      if (!id && !call?.taskName) root.delegates.release(callId);
+      if (!id) {
+        root.delegates.release(callId);
+        state.calls = state.calls.filter((item: CodexCall) => item.id !== callId);
+      }
       await save();
     });
     return;
@@ -160,6 +163,7 @@ async function run() {
       const next = codexPlan(inputOf.plan);
       const refusal = await planUpdate(core, ctx, state, next);
       if (refusal) deny(refusal);
+      else { state.stopAttempts = 0; state.stopProgressed = true; }
     });
     return;
   }
@@ -192,10 +196,13 @@ async function run() {
   }
 
   if (name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch")) {
-    await withCore(event, async (core, ctx) => {
+    await withCore(event, async (core, ctx, state) => {
       const response = outputOf;
       const exitCode = response.exit_code ?? response.exitCode ?? response.status;
       await core.tools.result(ctx, { toolName: tool, input: inputOf, content: event.tool_response ?? event.tool_output, isError: event.is_error === true || event.error !== undefined || response.is_error === true || (typeof exitCode === "number" && exitCode !== 0) });
+      // A successful tool result is progress for the persistent Stop reminder cap.
+      state.stopAttempts = 0;
+      state.stopProgressed = true;
       const notice = core.tools.inbox(ctx);
       if (notice) context("PostToolUse", notice);
     });
@@ -211,9 +218,13 @@ async function run() {
     if (event.stop_hook_active === true) return;
     await withCore(event, async (core, ctx, state, save) => {
       const last = String(event.last_assistant_message ?? event.lastAssistantMessage ?? "");
-      const reminder = await core.session.stop(ctx, last ? [last] : []);
+      if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await save(); return; }
+      if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await save(); return; }
+      const reminder = await core.session.stop(ctx, assistantMessage(last));
       if (reminder) process.stdout.write(JSON.stringify({ decision: "block", reason: reminder }));
-      if (!reminder) { const notice = core.tools.inbox(ctx); if (notice) stopMessage(notice); }
+      if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; state.stopProgressed = false; }
+      else { state.stopAttempts = 0; state.stopProgressed = true; const notice = core.tools.inbox(ctx); if (notice) stopMessage(notice); }
+      await save();
     });
     return;
   }
@@ -224,4 +235,7 @@ async function run() {
 }
 
 try { await run(); }
-catch (error) { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); }
+catch (error) {
+  if (name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(tool)) deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");
+  else process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+}

@@ -10,7 +10,7 @@ Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi
 | pi | 1.2.0 (the declared peer range; not checked at run time) | 1.6.1 | 0.24.0 | 0.24.0 | |
 | OpenCode | 2.2.7 | 2.4.2 | 0.24.0 | 0.24.0 | |
 | Claude Code | 2.1.332 | 2.1.332 | 0.24.0 | 0.24.0 | The mod API is early access: a later Claude Code release can need a plugin update. |
-| Codex | 0.172.0 | 0.172.0 | 0.24.0 | 0.24.0 | Requires Bun 1.4+ for command hooks. |
+| Codex | 0.172.0 | — | 0.24.0 | — | Requires Bun 1.4+ for command hooks; host compatibility is not live-verified in this repository. |
 
 To check another host release, see the smoke tests in [development](../development.md).
 
