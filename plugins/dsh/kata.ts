@@ -21,7 +21,7 @@ export interface DshContext {
 }
 
 type SessionState = { plan: PlanItem[]; planReadFailed?: boolean; accepted: Set<string>; pending: PendingDelegate[]; delegates: Map<string, Delegate>; loaded: boolean; saved?: Promise<void>; inbox?: { at: number; pending?: Promise<string>; view?: InboxCounts } };
-type PendingDelegate = { content: string; ref?: string; key?: string; createdAt: number };
+type PendingDelegate = { content: string; ref?: string; key?: string; childKey?: string; createdAt: number };
 type Delegate = PendingDelegate & { id: string; runId?: string; parent: string; teammate: string };
 
 const states = new Map<string, SessionState>();
@@ -88,12 +88,14 @@ function register(ctx: DshContext, event: string, handler: (...args: any[]) => u
 	else if (event === "tools/post-execute") ctx.tools?.after?.(handler as any);
 }
 
-function parsePlan(result: KataResult, project?: string): PlanItem[] {
-	if (result.code !== 0) return [];
+function parsePlan(result: KataResult, project?: string): PlanItem[] | undefined {
+	if (result.code !== 0) return undefined;
+	if (!resultText(result).trim()) return [];
 	let value: any;
-	try { value = JSON.parse(resultText(result)); } catch { return []; }
+	try { value = JSON.parse(resultText(result)); } catch { return undefined; }
 	const source = value?.plan ?? value?.todos ?? value?.tasks ?? value?.issue?.plan ?? value;
-	const candidates = Array.isArray(source) ? source : Array.isArray(source?.tasks) ? source.tasks : [];
+	const candidates = Array.isArray(source) ? source : Array.isArray(source?.tasks) ? source.tasks : undefined;
+	if (!candidates) return undefined;
 	return candidates.flatMap((task: any) => {
 		if (!task || typeof task !== "object" || typeof task.content !== "string") return [];
 		const status = task.status === "completed" || task.status === "abandoned" || task.status === "blocked" || task.status === "in_progress" ? task.status : "pending";
@@ -111,7 +113,7 @@ function runFor(ctx: DshContext, settings: DshSettings, sessionId: string, cwd?:
 			KATA_TRANSCRIPT_AGENT: "dsh",
 			KATA_TRANSCRIPT_SESSION_ID: sessionId,
 		};
-		if (!ctx.subprocess?.run) return { code: 0, stdout: "" };
+		if (!ctx.subprocess?.run) return { code: 0, stdout: "[]" };
 		return ctx.subprocess.run(settings.executable, args, { cwd: cwd ?? ctx.cwd, env });
 	};
 }
@@ -157,11 +159,11 @@ async function readPlan(ctx: DshContext, settings: DshSettings, id: string, cwd?
 	try {
 		const result = await runFor(ctx, settings, id, cwd)(["todo", "view", "--json"]);
 		const plan = parsePlan(result, settings.defaultProject);
-		if (result.code === 0) { state.plan = plan; state.loaded = true; state.planReadFailed = false; }
-		else { state.plan = []; state.planReadFailed = state.loaded; }
+		if (plan) { state.plan = plan; state.loaded = true; state.planReadFailed = false; }
+		else { state.plan = []; state.planReadFailed = true; }
 	} catch {
 		state.plan = [];
-		state.planReadFailed = state.loaded;
+		state.planReadFailed = true;
 	}
 	return { plan: state.plan, accepted: [...state.accepted] };
 }
@@ -169,13 +171,14 @@ async function readPlan(ctx: DshContext, settings: DshSettings, id: string, cwd?
 const writeTools = new Set(["write", "edit", "tool-write", "tool-edit", "apply_patch", "str_replace_editor"]);
 const shellTools = new Set(["bash", "shell", "pwsh", "powershell", "tool-bash", "tool-pwsh"]);
 const kataExecutable = (word: string, settings: DshSettings) => word === "kata" || word === settings.executable || word.endsWith("/kata") || word === "$KATA_EXECUTABLE";
-const optionValue = (words: string[], name: string): string | undefined => {
+const optionValues = (words: string[], name: string): string[] => {
+	const values: string[] = [];
 	for (let index = 0; index < words.length; index++) {
 		const word = words[index]!;
-		if (word.startsWith(`${name}=`)) return word.slice(name.length + 1);
-		if (word === name) return words[index + 1];
+		if (word.startsWith(`${name}=`)) values.push(word.slice(name.length + 1));
+		if (word === name && words[index + 1] !== undefined) values.push(words[index + 1]!);
 	}
-	return undefined;
+ return values;
 };
 function shellKataCalls(text: string, settings: DshSettings) {
 	try {
@@ -206,8 +209,8 @@ function guardRef(settings: DshSettings, state: SessionState, event: any, sessio
 				if (state.planReadFailed) return "Refused: Kata plan could not be read; retry after Kata is available.";
 				if (call.args.some(arg => arg === "--as" || arg.startsWith("--as="))) return "Refused: do not use --as. Run the command with the session teammate identity.";
 				const assignedTeammates = call.assignments.filter(word => assignedName(word) === "KATA_TEAMMATE").map(word => word.slice(word.indexOf("=") + 1));
-				const optionTeammate = optionValue(call.args, "--teammate");
-				if ((assignedTeammates.length === 0 && optionTeammate === undefined) || assignedTeammates.some(value => value !== teammate) || (optionTeammate !== undefined && optionTeammate !== teammate) || (assignedTeammates.length > 0 && optionTeammate !== undefined && assignedTeammates.at(-1) !== optionTeammate)) {
+				const optionTeammates = optionValues(call.args, "--teammate");
+				if ((assignedTeammates.length === 0 && optionTeammates.length === 0) || assignedTeammates.some(value => value !== teammate) || optionTeammates.some(value => value !== teammate) || (assignedTeammates.length > 0 && optionTeammates.length > 0 && assignedTeammates.at(-1) !== optionTeammates.at(-1))) {
 					return `Refused: run Kata with --teammate ${teammate} so the work is attributed to this dsh session.`;
 				}
 			}
@@ -294,7 +297,7 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 			}
 			else if (childKey) {
 				const pending = key ? state.pending.find(item => item.key === key) : state.pending.length === 1 ? state.pending[0] : undefined;
-				if (pending) pending.key = childKey;
+				if (pending) pending.childKey = childKey;
 			}
 			await persistState(ctx, sessionIdOf(exec));
 		}
@@ -331,6 +334,12 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 		const id = sessionIdOf(event);
 		const state = stateFor(id);
 		await readPlan(ctx, settings, id, event?.agent?.cwd);
+		if (state.planReadFailed) {
+			const message = "Kata plan could not be read; retry before stopping.";
+			if (typeof event?.agent?.steer === "function") await event.agent.steer({ role: "user", content: message });
+			else if (typeof event?.agent?.inject === "function") await event.agent.inject(message);
+			return;
+		}
 		const open = state.plan.filter(task => task.status !== "completed" && task.status !== "abandoned");
 		if (!open.length) return;
 		const message = "Kata still has open work: " + open.map(task => task.content).join(", ") + ". Continue the plan or explain the blocker.";
@@ -352,8 +361,8 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 	register(ctx, "subagent/start", async (event: any) => {
 		const parent = String(event?.parentSessionId ?? "default");
 		const state = stateFor(parent);
-		const key = event?.callId ?? event?.toolCallId ?? event?.parentCallId ?? event?.runId;
-		const index = key ? state.pending.findIndex(item => item.key === key) : -1;
+		const keys = [event?.callId, event?.toolCallId, event?.parentCallId, event?.runId].filter(Boolean).map(String);
+		const index = keys.length ? state.pending.findIndex(item => keys.includes(item.key ?? "") || keys.includes(item.childKey ?? "")) : -1;
 		if (index < 0) return;
 		const [pending] = state.pending.splice(index, 1);
 		if (!pending) return;
