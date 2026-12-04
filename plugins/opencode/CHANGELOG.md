@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Added
+
+#### Plans
+
+- An automatic parent made for a session that only delegates is titled by the first subagent's `description`, retitled once when a second subagent spawns (to the words the two share, else the first with `(2 delegates)`), and its body lists one line per subagent. A parent `todo init` titled, one with plan tasks, and one a person retitled keep their title. Reports stay one full comment each. ([#234](https://github.com/Dangerboi/kata-plugin/issues/234))
+
 ### Changed
 
 #### Plans

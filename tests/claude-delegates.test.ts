@@ -855,6 +855,47 @@ test("an idle teammate is ended with the session: its issue is handed back for r
 	expect(await labelsOf(ref)).toContain("needs-review");
 });
 
+test("a session that only delegates gets an automatic parent titled by its first delegate, then by what two delegates share, with a body line each", async () => {
+	const h = host();
+	await h.start();
+	await h.spawn({ prompt: "Check the docs", description: "Audit docs links", name: "docs-a" }, "agent-title-a");
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	let issue = (await show(parent.qualified_id)).issue;
+	expect(issue.title).toBe("Audit docs links");
+	expect(issue.body).toContain("Todo plan from claude session");
+	expect(issue.body).toContain("- docs-a: Audit docs links");
+	await h.spawn({ prompt: "Check the guides", description: "Audit docs guides", name: "docs-b" }, "agent-title-b");
+	issue = (await show(parent.qualified_id)).issue;
+	expect(issue.title).toBe("Audit docs");
+	expect(issue.body).toContain("Todo plan from claude session");
+	expect(issue.body).toContain("- docs-a: Audit docs links");
+	expect(issue.body).toContain("- docs-b: Audit docs guides");
+	await h.spawn({ prompt: "Check the tests", description: "Audit tests", name: "docs-c" }, "agent-title-c");
+	issue = (await show(parent.qualified_id)).issue;
+	expect(issue.title).toBe("Audit docs");
+	expect(issue.body).toContain("- docs-c: Audit tests");
+	await h.agentTurn("agent-title-a", "Links fine.");
+	issue = (await show(parent.qualified_id)).issue;
+	expect(issue.body.split("\n").filter((line: string) => line.startsWith("- "))).toHaveLength(3);
+});
+
+test("two delegates with nothing in common retitle the parent with the first one's description and a count", async () => {
+	const h = host();
+	await h.start();
+	await h.spawn({ prompt: "Survey one", description: "Survey build scripts" }, "agent-count-a");
+	await h.spawn({ prompt: "Survey two", description: "Read changelog" }, "agent-count-b");
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	expect((await show(parent.qualified_id)).issue.title).toBe("Survey build scripts (2 delegates)");
+});
+
+test("a parent the lead's plan has tasks under keeps its title when delegates are listed", async () => {
+	const h = await started();
+	await h.spawn({ prompt: "Survey the build scripts and list the slow ones.", description: "Survey" }, "agent-keep-title");
+	const [parent] = await sessionParents("claude", h.state.session, true);
+	const issue = (await show(parent.qualified_id)).issue;
+	expect(issue.title).not.toBe("Survey");
+});
+
 test("an idle untracked teammate does not keep the automatic parent open at session end, and its later idle reports land on that parent", async () => {
 	const h = host();
 	await h.start();

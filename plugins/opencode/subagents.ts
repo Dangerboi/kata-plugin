@@ -114,7 +114,7 @@ export function install(seam: Seam): void {
 		const begins = !!call && (!!role.record || !call.followUp);
 		if (call && begins) {
 			runs.set(event.sessionID, call.run = { childID: event.sessionID, startedAt: Date.now(), over: false });
-			await lead.began(event.sessionID, { text: spawnText(call), name: call.description || undefined, agent: call.agent, call: call.id, untracked: !!call.followUp });
+			await lead.began(event.sessionID, { text: spawnText(call), name: call.description || undefined, description: call.description || undefined, agent: call.agent, call: call.id, untracked: !!call.followUp });
 		}
 		// A background call has returned by now: nothing is left to wait for.
 		if (call?.background) drop(lead, call);

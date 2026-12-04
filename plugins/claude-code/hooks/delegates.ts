@@ -200,6 +200,7 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		leadSessionId: lead,
 		text,
 		name: e.name || e.description || undefined,
+		description: e.description || undefined,
 		agent: e.subagentType || undefined,
 		parentAgentId: e.parentAgentId,
 		isTeammate: e.isTeammate,
