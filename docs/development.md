@@ -128,7 +128,7 @@ generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T08:00:00Z" }
 ---
 ```
 
-- **`type`:** `Tutorial` in `docs/tutorials/`, `Guide` in `docs/how-to/`, `Reference` in `docs/reference/`, `Explanation` in `docs/explanation/`.
+- **`type`:** `Tutorial` in `docs/tutorials/`, `Guide` in `docs/how-to/`, `Reference` in `docs/reference/`, `Explanation` in `docs/explanation/`. A page outside those folders takes whichever of the four describes it: `docs/development.md` is a `Guide` and `GLOSSARY.md` a `Reference`.
 - **`title`:** the page's name where nothing else gives context, such as an index or a search result. Write it for that reader; don't copy the H1. `Limits of what the plugins can track`, not `Limits`.
 - **`description`:** one sentence of 280 characters or fewer.
 - **`generated`:** who wrote this version and when: `by` is `<tool>/<model>` for an agent or `human:<name>` for a person, `at` is a quoted UTC timestamp. Set it again when the page's meaning changes, not for a typo.
