@@ -858,6 +858,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// The plan parent's children as the last `load` read them.
 	let loaded: KataIssue[] = [];
+	// The plan parent's title as last read, kept with its ref so a child of another parent never gets it.
+	let loadedParent: { ref: string; title: string } | undefined;
 	// The key a task's window is kept under: a ticket item is told apart from the others of its ticket by its text.
 	const windowKey = (task: Task) => task.ticket ? `${task.ticket}\n${task.content}` : task.ref || task.content;
 	const noteAppeared = () => state.seen.appear(state.plan.tasks.map(windowKey));
@@ -868,6 +870,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		const ref = state.plan.parent;
 		try {
 			const shown = await showParent(job, ref, cwd);
+			loadedParent = { ref, title: shown.issue.title };
 			await rehome(job, shown, ref, cwd);
 			const children = shown.children ?? [];
 			loaded = children;
@@ -987,6 +990,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			await ensureParent(job, { list: phases }, ctx);
 			if (state.plan.local) { restartPlan(withNamed(local), true); return; }
 			const cwd = state.plan.workspace;
+			// The plan went local before any parent was read: read its title for the replayed child bodies.
+			if (!loadedParent || !namesPlanParent(state.plan.parent, state.aliases, loadedParent.ref)) loadedParent = { ref: state.plan.parent!, title: (await showParent(job, state.plan.parent!, cwd)).issue.title };
 			// Only what the local plan holds blocks: a task completed or dropped while Kata was down is no open blocker.
 			const pool: Task[] = [];
 			for (const t of local) await create(job, t.phase, t.content, cwd, pool, t.status);
@@ -1332,8 +1337,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// `pool`: the plan's tasks as the caller sees them, whose open ones of the earlier phase block this task; the new task joins it
 	// as `status`, so the next create of the same call (the plan is not reloaded between them) waits on it too.
 	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending"): Promise<void> {
-		const created = await keyedCreate(job, `${namespace}-kata:${digest(state.plan.parent!, phase, content)}`, [
-			"--parent", state.plan.parent!, "--project", projectOf(state.plan.parent!), "--body", `Todo task in phase "${phase}".`,
+		const parent = state.plan.parent;
+		const body = loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`;
+		const created = await keyedCreate(job, `${namespace}-kata:${digest(parent!, phase, content)}`, [
+			"--parent", parent!, "--project", projectOf(parent!), "--body", body,
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
 			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []),
 			...blockersFor(phase, pool).flatMap(ref => ["--blocked-by", ref]), "--", content,

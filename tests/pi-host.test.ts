@@ -303,6 +303,19 @@ test("a replay after an outage starts no task that a local block, drop or rm lef
   expect(children.filter((c: any) => c.metadata["todo.status"] === "in_progress")).toEqual([]);
 });
 
+test("a child replayed from a local plan links its parent in the body", async () => {
+  const dir = path.join(scratch, "pi-replay-body"); mkdirSync(dir); execFileSync("git", ["init", "-q"], { cwd: dir }); execFileSync("git", ["remote", "add", "origin", "https://github.com/someone/pi-replay-body.git"], { cwd: dir });
+  let offline = true;
+  const app = await host({ cwd: dir, before: () => offline ? down() : undefined }); await app.event("session_start", { reason: "startup" });
+  await app.init(["Replayed body"]);
+  offline = false;
+  await app.call({ op: "append", items: ["Online body"] });
+  const parent = (await kata(["list", "--project", "pi-replay-body", "--status", "all", "--json"])).issues.find((i: any) => !["Replayed body", "Online body"].includes(i.title));
+  const ref = `pi-replay-body#${parent.short_id}`;
+  const child = (await show(ref)).children.find((c: any) => c.title === "Replayed body");
+  expect(child.body).toBe(`Part of ${ref}: ${parent.title}. Todo task in phase "Tasks".`);
+});
+
 for (const [scope, workspace, enabled, expected] of [
   ["user", "", true, true], ["project", cwd, true, true],
   ["project", path.dirname(cwd), true, true], ["project", cwd + "-sibling", true, false],
