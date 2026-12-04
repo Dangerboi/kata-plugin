@@ -237,6 +237,7 @@ export const TODO_SCHEMA = {
 		replace: { type: "boolean", description: TODO_PARAMS.replace },
 		takeover: { type: "boolean", description: TODO_PARAMS.takeover },
 		message: { type: "string", description: TODO_PARAMS.message },
+		body: { type: "string", description: TODO_PARAMS.body },
 		evidence: strings(TODO_PARAMS.evidence),
 	},
 	required: ["op"],
@@ -1340,9 +1341,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// `pool`: the plan's tasks as the caller sees them, whose open ones of the earlier phase block this task; the new task joins it
 	// as `status`, so the next create of the same call (the plan is not reloaded between them) waits on it too.
-	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending"): Promise<void> {
+	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending", given?: string): Promise<void> {
 		const parent = state.plan.parent;
-		const body = loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`;
+		const body = given ?? (loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`);
 		const created = await keyedCreate(job, `${namespace}-kata:${digest(parent!, phase, content)}`, [
 			"--parent", parent!, "--project", projectOf(parent!), "--body", body,
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
@@ -1841,8 +1842,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 
 	// Creates the session's automatic parent. When the key replays a parent that is closed or that a person deleted, the new parent
 	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue.
-	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string): Promise<Created> {
-		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", `Todo plan from ${namespace} session ${sessionId}.`, ...(teammate !== undefined ? ["--teammate", teammate] : []),
+	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string, body?: string): Promise<Created> {
+		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? `Todo plan from ${namespace} session ${sessionId}.`, ...(teammate !== undefined ? ["--teammate", teammate] : []),
 			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, "--label", keys.label, "--", title];
 		let key = `${namespace}-session:${sessionId}`;
 		for (const spent = new Set<string>(); ;) {
@@ -1871,6 +1872,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// A Pi child may establish the automatic parent before the lead uses todo.
 			session: () => probedSession(job, ctx),
 		});
+		if (choice.parent && givenBody(params.body) !== undefined) throw new Error(NO_PARENT_BODY);
 		if (choice.parent && isExplicitParent(choice) && (choice.provenance === "init" || !namesPlanParent(state.plan.parent, state.aliases, choice.parent))) {
 			state.requestedRef = choice.parent;
 			try { await adopt(job, choice.parent, ctx); }
@@ -1895,7 +1897,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		let where: Awaited<ReturnType<typeof destination>>, created: Created;
 		try {
 			where = await destination(job, cwd);
-			created = await createAutomaticParent(job, sessionId, title, where, cwd);
+			created = await createAutomaticParent(job, sessionId, title, where, cwd, undefined, givenBody(params.body));
 		} catch (error) {
 			// A folder with no git ancestor is refused client-side, so the probe never reached the daemon.
 			if (!isUnusable(error)) throw error;
@@ -2075,7 +2077,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		currentId ||= sid(ctx);
 	}
 
+	const NO_PARENT_BODY = "body is for the automatic parent init creates, and this init creates none (the plan already has a parent, or every item is a ticket item), so nothing changed. Drop body.";
+	// The `body` a call gives the issue it creates; blank is as good as none.
+	const givenBody = (body: unknown): string | undefined => typeof body === "string" && body.trim() ? body.trim() : undefined;
+
 	async function apply(job: Job, params: any, ctx: HostContext): Promise<string> {
+		if (givenBody(params.body) !== undefined) {
+			const items: string[] = params.items?.length ? params.items : params.task ? [params.task] : [];
+			if (params.op === "init" && params.ref) throw new Error("body is for the plan parent init creates, and init with ref uses an existing issue as the parent, so nothing changed. Drop body or ref.");
+			if (params.op === "append" && items.length !== 1) throw new Error("body is one task's body, and append with several items would give it to each, so nothing changed. Append one item per body.");
+			if (params.op === "append" && itemTicket(items[0])) throw new Error("body is for a task the plugin creates, and a ticket item uses its ticket's issue, so nothing changed. Drop body.");
+			if (params.op !== "init" && params.op !== "append") throw new Error(`body is for init or append, not ${params.op}, so nothing changed.`);
+		}
 		await enterPlan(job, ctx, { replay: params.op === "view", initRef: params.ref ?? (!state.bound ? state.requestedRef : undefined) });
 		if (state.plan.local) {
 			try { await replayLocal(job, ctx); }
@@ -2102,6 +2115,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			if (state.plan.parent && state.plan.auto) await load(job, state.plan.workspace);
 			const choice = await decidePlanParent(parentSources(ctx, params.ref));
 			const target = choice.parent;
+			if (givenBody(params.body) !== undefined && (target || !needsParent(desired.map(d => d.content)))) throw new Error(NO_PARENT_BODY);
 			if (target) {
 				const workspace = choice.workspace;
 				const keepsParent = choice.provenance === "init" ? target === state.plan.parent || state.aliases.has(target) : namesPlanParent(state.plan.parent, state.aliases, target);
@@ -2187,7 +2201,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 						if (existing.length > 1) throw new Error(`Ambiguous local task "${content}"; no task was appended.`);
 						if (!existing.length) state.plan.tasks.push(localTask(phase, content));
 					} else {
-						await create(job, phase, content, cwd, pool);
+						await create(job, phase, content, cwd, pool, "pending", givenBody(params.body));
 						for (const task of state.plan.tasks.filter(t => itemKey(t) === key)) settlement.cancelRemoval(task.ref);
 					}
 				}

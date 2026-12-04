@@ -4,6 +4,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Added
+
+#### Plans
+
+- `todo` takes an optional `body`: the automatic parent's body on `init` without `ref`, or the body of a single appended task. It is refused with `init` and `ref`, with an `init` that creates no automatic parent (the plan already has a parent, or every item is a ticket item), with an `append` of several items or of a ticket item, and on any op other than `init` or `append`. While Kata is down (a local plan) `body` is not kept, and the replay uses the default text. Thanks to @salmonumbrella ([#231](https://github.com/Dangerboi/kata-plugin/issues/231)).
+
 ### Changed
 
 #### Plans
