@@ -1,6 +1,6 @@
 // The rules an agent needs from the text the plugins send it, which nothing refuses when they go missing: a rule dropped from a
 // host's text fails silently. Each rule names the texts that carry it and the patterns that must all match in each; wording may
-// change, a rule may not disappear. Tests use `missingRules` to check that a text carries a rule without pinning its sentence.
+// change, a rule may not disappear. A test can use `missingRules` to check that a text carries a rule without pinning its sentence.
 //
 //   bun run check:rules
 
