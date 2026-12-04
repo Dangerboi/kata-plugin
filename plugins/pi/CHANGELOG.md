@@ -17,17 +17,22 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - Todo-created child issue bodies link the parent issue and title, while retaining the task phase.
 - `start` of a second item says which item went back to pending, and that a delegate spawned on an item starts it.
-
-### Fixed
-
-#### Delegates
-
-- A child whose prompt names a blocked plan item or ticket item still takes nothing (the item stays blocked, unclaimed and unstarted), but its report goes on that item's issue, the ticket for a ticket item, instead of the plan parent. A later run of the same child reports on the same issue. Thanks to @salmonumbrella ([#238](https://github.com/Dangerboi/kata-plugin/issues/238)).
+- The `Kata parent <ref>: no tasks.` line for an automatic parent says how to move the plan to another issue. The `todo` tool's `ref` parameter says a ref from an earlier `kata create` or `kata claim` goes there. Thanks to @salmonumbrella ([#233](https://github.com/Dangerboi/kata-plugin/issues/233)).
 
 #### Delegates
 
 - A prompt that names the plan parent by its ref or its quoted title is no longer told it "named no plan item or ticket", and gets no guess: the delegate stays untracked and its report goes on the parent. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
 - The "looks like" guess for an untracked delegate needs two thirds of an item's title words, not half, so a long prompt that shares a couple of words with a short title gets no guess. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
+
+### Fixed
+
+#### Plans
+
+- A `kata claim` the lead's shell ran that did not bind (piped, chained with `;`, or that timed out or hit a daemon error after Kata may have applied it) is adopted as the plan parent when the first untracked child needs one, if Kata shows the issue open and owned by the session's actor and teammate (it is refused when `KATA_TEAMMATE` is set and the claim carried none), so the child's report lands on it instead of on a second automatic parent. Thanks to @salmonumbrella ([#233](https://github.com/Dangerboi/kata-plugin/issues/233)).
+
+#### Delegates
+
+- A child whose prompt names a blocked plan item or ticket item still takes nothing (the item stays blocked, unclaimed and unstarted), but its report goes on that item's issue, the ticket for a ticket item, instead of the plan parent. A later run of the same child reports on the same issue. Thanks to @salmonumbrella ([#238](https://github.com/Dangerboi/kata-plugin/issues/238)).
 
 ## [3.1.0] - 2026-12-03
 

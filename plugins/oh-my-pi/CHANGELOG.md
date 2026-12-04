@@ -15,6 +15,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Plans
 
 - Todo-created child issue bodies link the parent issue and title, while retaining the task phase.
+- The `Kata parent <ref>: no tasks.` line for an automatic parent says how to move the plan to another issue. Thanks to @salmonumbrella ([#233](https://github.com/Dangerboi/kata-plugin/issues/233)).
 
 #### Delegates
 
@@ -22,6 +23,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - The "looks like" guess for an untracked delegate needs two thirds of an item's title words, not half, so a long prompt that shares a couple of words with a short title gets no guess. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
 
 ### Fixed
+
+#### Plans
+
+- A `kata claim` the lead's shell ran that did not bind (piped, chained with `;`, or that timed out or hit a daemon error after Kata may have applied it) is adopted as the plan parent when the first untracked subagent needs one, if Kata shows the issue open and owned by the session's actor and teammate (it is refused when `KATA_TEAMMATE` is set and the claim carried none), so the subagent's report lands on it instead of on a second automatic parent. Thanks to @salmonumbrella ([#233](https://github.com/Dangerboi/kata-plugin/issues/233)).
 
 #### Delegates
 
