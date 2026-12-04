@@ -100,15 +100,15 @@ export const TODO_PARAMS = {
 	task: "verbatim task content or Kata ref",
 	items: "tasks for flat init or append",
 	reason: "blocker note for block",
-	ref: "existing Kata issue the plan serves (init), e.g. from your earlier `kata create` or `kata claim`",
+	ref: "existing Kata issue the plan serves (init)",
 	replace: "init: replace a plan that still has open tasks (they close as wontfix)",
-	takeover: "start/done/drop/rm/block/unblock: take over tasks another session started and crashed or was killed",
+	takeover: "start/done/drop/rm/block/unblock: take over tasks a crashed or killed session started",
 	message: "done: the proof; drop/rm: reason; init without ref: title for the automatic parent",
 	body: "init without ref: body for the automatic parent; append of one item: body for that task",
 	evidence: `required for done: ${RULES.evidence}. ${OPEN_PR_BLOCK}`,
 };
 
-export const DESCRIPTION = `${RULES.summary} Ops: init, append, start, done, block, unblock, drop, rm, view. Name a task by its text or ref, no generated IDs; lost it: view. init and done start the next pending plain task.
+export const DESCRIPTION = `${RULES.summary} Name a task by its text or ref, no generated IDs; lost it: view. init and done start the next pending plain task.
 Init before work with 3+ steps or several requests, and ${RULES.parent("pass `ref` for")}
 - done closes the task's issue. It needs \`evidence\` (${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("block with a reason; none if delegated")}
 - drop/rm close the issue as wontfix (ticket item: a comment only).
