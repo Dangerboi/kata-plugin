@@ -9,19 +9,21 @@ import { messageOf } from "./platform";
 export type SessionView = {
 	workspace: string; scope: string; outage: string; project?: string;
 	actor?: string; actorError?: string; actorLocal?: boolean; teammate: string;
-	inbox: { address?: string; none?: "unset" | "personal"; delivery?: "live" | "per prompt" | "failed" | "kata" };
+	inbox: { address?: string; none?: "unset" | "personal"; delivery?: "live" | "per prompt" | "failed" | "kata"; /** Kata's error code of the failed read. */ code?: string };
 	refs: string[]; contract: "off" | "not-fetched" | number; contractError?: string; contractSource?: string; counts?: InboxCounts;
 	settings: { executable: string; refGuard: boolean; liveInbox: boolean; debug: boolean; contractSource?: string };
 	// What Kata's own hook reports, read only when the plugin leaves the contract (or the inbox) to it; `hookHarness` names the harness asked.
 	hook?: AgentHook; hookHarness?: string;
+	// Who writes session attention, when the host asked: this plugin, or what Kata's own hook read says.
+	attention?: "plugin" | AgentHook;
 	// `kata`: what the compatibility check learned (absent: Kata never answered it); `host`: the host's own name and version, where it exposes one.
 	versions: { plugin?: string; kata?: { version?: string; meets?: boolean }; host?: string };
 };
-// What a host tells `/kata status` of itself. `harness`: the harness Kata's agent hook is read for when the plugin leaves the contract
+// What a host tells `/kata status` of itself. `attention`: show who writes session attention (a host whose attention follows Kata's status); `harness`: the harness Kata's agent hook is read for when the plugin leaves the contract
 // (or the inbox) to it; `adapterLoaded`: the host knows Kata's adapter is loaded for the folder, whatever the offline status says.
-export type ViewOptions = { context?: boolean; nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean; plugin?: string; host?: string };
+export type ViewOptions = { attention?: boolean; context?: boolean; nativeInbox?: boolean; harness?: string; adapterLoaded?: boolean; plugin?: string; host?: string };
 // `native`: the host leaves the inbox to Kata; `unsupplied`: Kata's hook was read and does not supply it, or the read failed (`unknown`); `text` is what it said.
-export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; native?: true; unsupplied?: { kind: "none" | "unknown"; text: string } };
+export type InboxView = { address?: string; none?: "unset" | "personal"; text?: string; counts?: InboxCounts; failed?: string; /** Kata's error code of the failed read, when it gave one. */ code?: string; native?: true; unsupplied?: { kind: "none" | "unknown"; text: string } };
 
 /** Whether the hook read says Kata supplies what the plugin leaves to it; unread (undefined) counts as supplied. */
 export const supplies = (hook: AgentHook | undefined): boolean => !hook || hook.kind === "hook" || hook.kind === "loaded";
@@ -42,6 +44,13 @@ export function parseKataCommand(args: string): KataSubcommand | undefined {
 const firstLine = (text: string) => text.split("\n")[0]!.trim();
 const noInbox = (none: "unset" | "personal" | undefined) =>
 	none === "personal" ? "KATA_INBOX_USER names a personal inbox; set it to <user>/<name>" : "KATA_INBOX_USER is unset";
+/** The inbox line's note when the address is `<actor>/<name>` and the teammate setting is not `<name>`: Kata sends replies to a comment's `actor/teammate`. */
+function teammateHint(address: string | undefined, teammate: string): string {
+	const name = address?.includes("/") ? address.slice(address.indexOf("/") + 1).trim() : "";
+	if (!name || teammate.trim() === name) return "";
+	return teammate ? ` · KATA_TEAMMATE=${teammate} differs from ${name}; set KATA_TEAMMATE=${name} to receive replies to your comments`
+		: ` · set KATA_TEAMMATE=${name} to receive replies to your comments`;
+}
 const others = (n: number) => `${n} request${n === 1 ? "" : "s"} from another actor not shown`;
 const DELIVERY = { live: "live", "per prompt": "per prompt", failed: "last read failed", kata: "kata supplies it" } as const;
 
@@ -60,11 +69,11 @@ export function statusText(view: SessionView): string {
 		: `${view.workspace}${view.project ? ` (project ${view.project})` : ""}`;
 	const supplied = view.hook && view.hookHarness ? hookText(view.hook, view.hookHarness) : undefined;
 	const delivery = view.inbox.delivery === "kata" && supplied ? supplied : DELIVERY[view.inbox.delivery ?? "per prompt"];
-	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}` : `none — ${noInbox(view.inbox.none)}`;
+	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}${teammateHint(view.inbox.address, view.teammate)}` : `none — ${noInbox(view.inbox.none)}`;
 	const counts = view.counts;
 	const requests = !view.inbox.address ? "none"
 		: view.inbox.delivery === "kata" ? supplies(view.hook) || !supplied ? "Kata supplies the inbox, without this plugin's actor filter" : supplied
-		: view.inbox.delivery === "failed" ? "read failed"
+		: view.inbox.delivery === "failed" ? `read failed${view.inbox.code ? `: ${view.inbox.code}` : ""}`
 		: !counts ? "not read yet"
 		: !counts.trusted && !counts.foreign ? "none"
 		: [`${counts.trusted} trusted`, ...counts.foreign ? [others(counts.foreign)] : []].join(" · ");
@@ -72,16 +81,18 @@ export function statusText(view: SessionView): string {
 	const contract = view.contract === "off" ? supplied ?? "off — kata agent-hook supplies it"
 		: view.contract === "not-fetched" ? view.contractError ? `unavailable${from} — ${firstLine(view.contractError)}` : "not fetched yet"
 		: `${view.contract} bytes${from}`;
+	const attention = view.attention === "plugin" ? "plugin" : view.attention && view.hookHarness ? hookText(view.attention, view.hookHarness) + (view.attention.kind === "unknown" ? "; the plugin writes none" : "") : undefined;
 	const on = (flag: boolean) => flag ? "on" : "off";
 	const s = view.settings;
 	const rows: [string, string][] = [
 		["workspace", where],
 		["actor", view.actor === undefined ? `unknown${view.actorError ? ` (${firstLine(view.actorError)})` : ""}`
-			: view.actorLocal ? `${view.actor} (local fallback: KATA_AUTHOR, USER or git, not reported by Kata; Kata reports it once a plan exists)` : view.actor],
+			: view.actorLocal ? `${view.actor} (not confirmed by Kata yet)` : view.actor],
 		["teammate", view.teammate || "none"],
 		["inbox", inbox],
 		["refs", view.refs.length ? view.refs.join(", ") : "none"],
 		["contract", contract],
+		...attention ? [["attention", attention] as [string, string]] : [],
 		["requests", requests],
 		["settings", `executable=${s.executable} · ref guard ${on(s.refGuard)} · live inbox ${on(s.liveInbox)} · debug ${on(s.debug)} · contract source ${s.contractSource ?? "built-in"}`],
 		["versions", versionsText(view.versions)],
