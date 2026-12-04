@@ -96,12 +96,14 @@ function parsePlan(result: KataResult, project?: string): PlanItem[] | undefined
 	const source = value?.plan ?? value?.todos ?? value?.tasks ?? value?.issue?.plan ?? value;
 	const candidates = Array.isArray(source) ? source : Array.isArray(source?.tasks) ? source.tasks : undefined;
 	if (!candidates) return undefined;
-	return candidates.flatMap((task: any) => {
-		if (!task || typeof task !== "object" || typeof task.content !== "string") return [];
+	const parsed: PlanItem[] = [];
+	for (const task of candidates) {
+		if (!task || typeof task !== "object" || typeof task.content !== "string") return undefined;
 		const status = task.status === "completed" || task.status === "abandoned" || task.status === "blocked" || task.status === "in_progress" ? task.status : "pending";
 		const rawRef = task.ref ?? task.qualified_id ?? task.issue_ref;
-		return [{ content: task.content, status, blocker: typeof task.blocker === "string" ? task.blocker : undefined, ref: typeof rawRef === "string" && rawRef.trim() ? qualify(rawRef.trim(), project) : undefined }];
-	});
+		parsed.push({ content: task.content, status, blocker: typeof task.blocker === "string" ? task.blocker : undefined, ref: typeof rawRef === "string" && rawRef.trim() ? qualify(rawRef.trim(), project) : undefined });
+	}
+	return parsed;
 }
 
 function runFor(ctx: DshContext, settings: DshSettings, sessionId: string, cwd?: string) {
@@ -113,7 +115,7 @@ function runFor(ctx: DshContext, settings: DshSettings, sessionId: string, cwd?:
 			KATA_TRANSCRIPT_AGENT: "dsh",
 			KATA_TRANSCRIPT_SESSION_ID: sessionId,
 		};
-		if (!ctx.subprocess?.run) return { code: 0, stdout: "[]" };
+		if (!ctx.subprocess?.run) return { code: 1, stdout: "" };
 		return ctx.subprocess.run(settings.executable, args, { cwd: cwd ?? ctx.cwd, env });
 	};
 }
@@ -195,6 +197,7 @@ function guardRef(settings: DshSettings, state: SessionState, event: any, sessio
 	if (!settings.refGuard) return undefined;
 	const name = toolName(event).toLowerCase();
 	const text = eventText(event);
+	if (state.planReadFailed && (writeTools.has(name) || shellTools.has(name))) return "Refused: Kata plan could not be read; retry after Kata is available.";
 	const known = state.plan.flatMap(task => task.ref ? [task.ref, task.ref.split("#").at(-1)!] : []);
 	const project = settings.defaultProject?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const qualified = project ? new RegExp(`(?<![\\w./#-])${project}#[0-9a-hjkmnp-tv-z]{4,26}(?![\\w-])`, "i").test(text) : false;
@@ -272,12 +275,13 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 			const state = stateFor(id);
 			const cutoff = Date.now() - 60_000;
 			state.pending = state.pending.filter(item => item.createdAt >= cutoff);
+			const key = exec?.id ?? exec?.callId ?? exec?.toolCallId ?? exec?.runId;
 			const match = delegateMatch(state, eventArguments(exec));
 			if (state.planReadFailed) return { kind: "deny", allow: "deny", reason: "Kata plan could not be read; retry after Kata is available." };
 			if (match) {
+				if (!key) return { kind: "deny", allow: "deny", reason: "Refused: delegate call has no correlation id." };
 				if ([...state.delegates.values()].some(delegate => delegate.content === match.content) || state.pending.some(delegate => delegate.content === match.content)) return { kind: "deny", allow: "deny", reason: "Refused: \"" + match.content + "\" is already delegated and still active." };
-				const key = exec?.id ?? exec?.callId ?? exec?.toolCallId ?? exec?.runId;
-				if (key) state.pending.push({ ...match, key, createdAt: Date.now() });
+				state.pending.push({ ...match, key, createdAt: Date.now() });
 			}
 		}
 		return next ? next() : undefined;
