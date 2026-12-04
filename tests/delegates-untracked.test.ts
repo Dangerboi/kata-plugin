@@ -331,6 +331,18 @@ test("a delegate whose text names no item but resembles one is told to the lead 
   expect(await untrackedLines(a, "Lead step three")).toEqual([]);
 });
 
+test("a delegate whose text names the plan parent, by its ref or its quoted title, is untracked without a line or a guess, and its report goes on the parent", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step"]);
+  const title = (await show(parent)).issue.title as string;
+  await runs(a, "by-ref", `Research the sigma widget layout for ${parent} and report back`);
+  await runs(a, "by-title", `Research the sigma widget layout for the plan "${title}" and report back`);
+  expect(await untrackedLines(a, "Lead step")).toEqual([]);
+  await a.delegates.apply(a.started("by-ref-2", `Research for ${parent}`), NO_JOB);
+  await a.delegates.apply({ type: "reported", id: "by-ref-2", text: "Nothing odd." }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "by-ref-2", outcome: "completed" }, NO_JOB);
+  expect((await reportsOf(parent)).map(c => c.body)).toEqual(["Report from subagent by-ref-2:\n\nNothing odd."]);
+});
+
 test("a tie, or one shared word, gets the generic line", async () => {
   const a = lead(); await a.plan(["Fix parser tests", "Fix parser docs", "Tidy the widget", "Lead step"]);
   await runs(a, "tie", "fix the parser");

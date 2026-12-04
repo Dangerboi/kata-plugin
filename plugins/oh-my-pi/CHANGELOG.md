@@ -10,6 +10,11 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 - Todo-created child issue bodies link the parent issue and title, while retaining the task phase.
 
+#### Delegates
+
+- A prompt that names the plan parent by its ref or its quoted title is no longer told it "named no plan item or ticket", and gets no guess: the delegate stays untracked and its report goes on the parent. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
+- The "looks like" guess for an untracked delegate needs two thirds of an item's title words, not half, so a long prompt that shares a couple of words with a short title gets no guess. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
+
 ### Fixed
 
 #### Delegates

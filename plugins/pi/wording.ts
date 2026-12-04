@@ -163,7 +163,8 @@ export type TodoNotice =
 	| { kind: "finding"; name: string; ref: string; handle: string; outcome: "completed" | "failed" | "aborted" | "ended" }
 	// A delegate that failed before it ran a tool or answered: it left no comment, so there is no finding to name. `reason` is the host's own words, else its code.
 	| { kind: "delegate-failed"; name: string; reason: string }
-	| { kind: "untracked"; name: string; title?: string; ref?: string }
+	// `now`: told at its spawn, while it runs, instead of after it exited.
+	| { kind: "untracked"; name: string; title?: string; ref?: string; now?: true }
 	// `itemRef`: the qualified ref a list item can name, when the claimed id is known well enough to qualify it.
 	| { kind: "claim"; ref: string; itemRef?: string; parent?: string; why: ClaimWhy; reason?: string };
 
@@ -204,7 +205,10 @@ export function todoNoticeLine(n: TodoNotice): string {
 		case "unresolved": return `Kata: item "${n.content.replace(/\s+/g, " ").trim()}" is not tracked: ${n.why === "missing" ? `${n.ref} was not found (kata show)` : n.why === "closed" ? `${n.ref} is already closed, and the plugin never reopens a ticket` : `${n.ref} is held by another actor, teammate or session`}. Fix it with todo rm and append (name an open ticket of yours), or drop the ref to make it a plan task.`;
 		case "finding": return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
 		case "delegate-failed": return `Kata: ${n.name} failed before it ran a tool or answered, and left no comment: ${escapeMarkup(n.reason)}`;
-		case "untracked": return `Kata: subagent ${n.name} ran untracked: its task text named no plan item or ticket. ${n.title ? `It looks like "${n.title}"${n.ref ? ` (${n.ref})` : ""}; name a plan item by its exact title or ref to track it.` : "Name a plan item by its exact title or ref to track it."}`;
+		case "untracked": {
+			const how = `name a plan item by its exact title or ref to track it${n.now ? "; this run stays untracked, so relaunch it with the item named to track it" : ""}.`;
+			return `Kata: subagent ${n.name} ${n.now ? "runs" : "ran"} untracked: its task text named no plan item or ticket. ${n.title ? `It looks like "${n.title}"${n.ref ? ` (${n.ref})` : ""}; ${how}` : `${how[0].toUpperCase()}${how.slice(1)}`}`;
+		}
 		case "claim": return claimLine(n);
 		case "parent-unowned": return `Kata: parent ${n.ref} has no owner, and the plugin claims only the issues it makes${n.claim ? `: run \`kata claim ${n.ref}\` to own it` : ""}.`;
 		case "parent-open": return `Kata: the plan has no open task left. Parent ${n.ref} is not the plugin's, so it stays open: close it yourself once its own work is done and verified.`;

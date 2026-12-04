@@ -33,6 +33,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - A subagent that fails with no answer reports the failure's own words (`Failed: There's an issue with the selected model …`) when Claude Code gives them, instead of the code `error`. Thanks to @salmonumbrella ([#235](https://github.com/Dangerboi/kata-plugin/issues/235)).
 
+#### Delegates
+
+- A spawn whose prompt names no plan item or ticket is now told to the lead in the `Agent` call's own result, while there is still time to relaunch it with a name, and the exit does not repeat it. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
+- A prompt that names the plan parent by its ref or its quoted title is no longer told it "named no plan item or ticket", and gets no guess: the delegate stays untracked and its report goes on the parent. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
+- The "looks like" guess for an untracked delegate needs two thirds of an item's title words, not half, so a long prompt that shares a couple of words with a short title gets no guess. Thanks to @salmonumbrella ([#237](https://github.com/Dangerboi/kata-plugin/issues/237)).
+
 ## [3.0.0] - 2026-12-03
 
 ### Added

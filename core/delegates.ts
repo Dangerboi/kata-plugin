@@ -1,5 +1,5 @@
 import { namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
-import type { ToolWording } from "./wording";
+import { todoNoticeLine, type ToolWording } from "./wording";
 import { escapeRegExp, hasRef, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
@@ -13,6 +13,14 @@ import { messageOf } from "./platform";
 
 // ------------------------------------------------------------------ what a spawn works
 
+// Whether the text names the title: it is the whole text, or quoted in it, or (three or more words) stands in it whole.
+export function namesTitle(text: string, title: string): boolean {
+	const phrase = escapeRegExp(title.trim());
+	if (text.trim().toLowerCase() === title.trim().toLowerCase()) return true;
+	if (new RegExp(`["'\`\u201c\u2018]\\s*${phrase}\\s*["'\`\u201d\u2019]`, "i").test(text)) return true;
+	return title.trim().split(/\s+/).length >= 3 && new RegExp(`(?<![\\w])${phrase}(?![\\w])`, "i").test(text);
+}
+
 // The open tasks a text names: title (case-insensitive, whole words; a one- or
 // two-word title only quoted or as the whole text), qualified ref, short id
 // after a marker, since a bare id can be an ordinary word ("test"), or for a
@@ -20,12 +28,7 @@ import { messageOf } from "./platform";
 // `parent`, which is no work target. A title inside a longer title the text
 // names yields to the longer one; a task named only by a ref shadows nothing.
 export function namedTasks(tasks: Task[], text: string, parent?: string): Task[] {
-	const titled = (title: string) => {
-		const phrase = escapeRegExp(title.trim());
-		if (text.trim().toLowerCase() === title.trim().toLowerCase()) return true;
-		if (new RegExp(`["'\`\u201c\u2018]\\s*${phrase}\\s*["'\`\u201d\u2019]`, "i").test(text)) return true;
-		return title.trim().split(/\s+/).length >= 3 && new RegExp(`(?<![\\w])${phrase}(?![\\w])`, "i").test(text);
-	};
+	const titled = (title: string) => namesTitle(text, title);
 	const cited = (ref: string) => wholeRef(ref).test(text);
 	const named = tasks.filter(t => OPEN.has(t.status) && (titled(t.content) || cited(t.ref) || (!!t.ticket && t.ticket !== parent && cited(t.ticket)) ||
 		new RegExp(`(?:\\b(?:issue|kata|ref|task)\\b\\s*[:=]?\\s*|(?<![\\w.-])#)${escapeRegExp(shortIdOf(t.ref))}(?![\\w-])`, "i").test(text)));
@@ -89,7 +92,8 @@ const itemTitle = (t: Pick<Task, "content">): string => itemTicket(t.content)?.a
 const wordsOf = (text: string): Set<string> => new Set(text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
 
 // The plan item a spawn's text most resembles, for the lead's advice when the text named none: each eligible open item scores the words (lowercase letters and digits,
-// three or more) of its title that the text has. The best wins only with at least two such words, at least half of its title's, and a score strictly above every other item's.
+// three or more) of its title that the text has. The best wins only with at least two such words, at least two thirds of its title's (a long prompt shares a couple of words with
+// any short title by chance, and a wrong item is worse than none), and a score strictly above every other item's.
 // `ref` is the ticket for a ticket item, else the task's own; none for a local plan, whose items have no issue yet. Advice only: nothing is bound to it.
 export type Resemblance = { title: string; ref?: string };
 export function resemblingItem(tasks: readonly Task[], text: string, { skip, local }: { skip?: (t: Task) => boolean; local?: boolean } = {}): Resemblance | undefined {
@@ -102,7 +106,7 @@ export function resemblingItem(tasks: readonly Task[], text: string, { skip, loc
 		if (!best || score > best.score) { if (best) runnerUp = best.score; best = { task, score, size: title.size }; }
 		else if (score > runnerUp) runnerUp = score;
 	}
-	if (!best || best.score < 2 || best.score * 2 < best.size || best.score <= runnerUp) return undefined;
+	if (!best || best.score < 2 || best.score * 3 < best.size * 2 || best.score <= runnerUp) return undefined;
 	return { title: itemTitle(best.task), ...(local ? {} : { ref: best.task.ticket ?? best.task.ref }) };
 }
 // Whether the item `match` named is still open in `tasks`.
@@ -215,7 +219,7 @@ export interface DelegateRecord {
 	// or nowhere for a conflict.
 	refused?: Refused;
 	// Set when the spawn's text was read against a plan with items and named none of them or a ticket (not for a refusal, a blank text, or an event that made it untracked):
-	// `match` is the open item the text most resembles, found while the text was at hand; `told` is set by the todo result that told the lead.
+	// `match` is the open item the text most resembles, found while the text was at hand; `told` is set by the todo result that told the lead, or by the host at the spawn (see `untrackedAtSpawn`).
 	unnamed?: { match?: Resemblance; told?: boolean };
 }
 
@@ -337,6 +341,11 @@ export interface Delegates {
 	check(texts: string[], call: string | undefined, scope: Scope | undefined, within: Job): Promise<Reservation[]>;
 	// The call is over: what its spawns reserved and no delegate took is free again, and a check of it still running reserves nothing.
 	release(call: string): void;
+	// A delegate that began and named no plan item or ticket (see DelegateRecord `unnamed`) is told to the lead at once: the line, or undefined when it is or may be
+	// tracked. The host puts it in the spawn's result and then says it reached the lead (`toldAtSpawn`).
+	untrackedAtSpawn(id: string, within: Job): Promise<string | undefined>;
+	// The line `untrackedAtSpawn` made reached the lead: the exit tells nothing more.
+	toldAtSpawn(id: string, within: Job): Promise<void>;
 	// Reads what the texts of a call's spawns work (see check) against the lead's plan: the text of the refusal that makes the
 	// call refuse its spawns, or undefined. A check that fails otherwise (Kata unusable) is logged and the spawns run unreserved.
 	reserve(texts: string[], call: string | undefined, within: Job): Promise<string | undefined>;
@@ -514,10 +523,54 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		r.state = "untracked";
 	}
 
+	// What a text that named no plan item or ticket is told as: undefined when it did name one, or the plan parent (a ref or its quoted title; its report goes there anyway),
+	// or the plan has no items; else the open item it resembles, if any.
+	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
+		const named = namedTargets(src.tasks, r.text, projects, src.parent);
+		if (!src.tasks.length || named.tasks.length || named.tickets.length) return undefined;
+		if (src.parent && (wholeRef(src.parent).test(r.text) || await namesParentTitle(job, src, r.text))) return undefined;
+		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
+		return match ? { match } : {};
+	}
+	// Whether the text quotes the plan parent's title. Only read when the text names nothing else, so Kata is asked rarely; an unreadable parent is not named.
+	async function namesParentTitle(job: Job, src: Source, text: string): Promise<boolean> {
+		try { return namesTitle(text, (await env.kata.show(job, src.parent!, src.workspace)).issue.title); }
+		catch (error) { env.debug(error); return false; }
+	}
+	const scopeOf = (r: DelegateRecord): Scope => ({ parent: r.parent, workspace: r.workspace, label: r.parentLabel, leadTeammate: r.leadTeammate, teammate: r.teammate, leadSession: r.leadSessionId });
+
+	// The line that tells a spawn that named nothing at once, or undefined when the delegate is (or may be) tracked. It marks nothing told: the host calls
+	// `toldAtSpawn` once the line reached the lead, and until then the exit still tells it.
+	async function untrackedAtSpawn(id: string, within: Job): Promise<string | undefined> {
+		try {
+			return await env.serial(async job => {
+				const r = env.store.get(id);
+				if (!r || r.exited || r.planRef || !r.text.trim() || (r.state !== "started" && r.state !== "untracked") || r.refused) return undefined;
+				const own = spawnOf.get(r);
+				if (own && reservations.get(own.call)?.[own.index]?.ref) return undefined;
+				if (!r.unnamed) {
+					const src = await source(job, scopeOf(r));
+					r.unnamed = await unnamedBy(job, r, src, await env.kata.projectNames(job, src.workspace));
+				}
+				if (!r.unnamed || r.unnamed.told) return undefined;
+				save(job, r);
+				const { match } = r.unnamed;
+				return todoNoticeLine({ kind: "untracked", name: nameOf(r), now: true, ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) });
+			}, within);
+		} catch (error) { env.debug(error); }
+	}
+
+	function toldAtSpawn(id: string, within: Job): Promise<void> {
+		return env.serial(async job => {
+			const r = env.store.get(id);
+			if (r?.unnamed) { r.unnamed.told = true; save(job, r); }
+		}, within).catch(env.debug);
+	}
+
 	// Decides what the delegate works and writes the assignment. A delegate that names nothing, or something the rules
 	// refuse, is untracked; one that cannot be decided yet (no plan, or a local plan) stays started for a later use.
 	async function decide(job: Job, r: DelegateRecord) {
-		const scope: Scope = { parent: r.parent, workspace: r.workspace, label: r.parentLabel, leadTeammate: r.leadTeammate, teammate: r.teammate, leadSession: r.leadSessionId };
+		const scope = scopeOf(r);
 		let src: Source | undefined;
 		if (!r.planRef) {
 			const own = spawnOf.get(r), reserved = own && take(own.call, own.index);
@@ -545,11 +598,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (found.blocked) { r.blockedOn = { ref: found.blocked.ref, workspace: src.workspace }; r.state = "untracked"; return; }
 			if (!found.ref) {
 				r.state = "untracked";
-				const named = namedTargets(src.tasks, r.text, projects, src.parent);
-				if (src.tasks.length && !named.tasks.length && !named.tickets.length) {
-					const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
-					r.unnamed = match ? { match } : {};
-				}
+				r.unnamed ??= await unnamedBy(job, r, src, projects);
 				return;
 			}
 			r.planRef = found.ref;
@@ -1169,6 +1218,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		start: (host, within) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox(), teammate: teammateFor(host.id, host.leadSessionId), ...host }, within),
 		check,
 		release: call => { reservations.delete(call); checks.delete(call); },
+		untrackedAtSpawn,
+		toldAtSpawn,
 		async reserve(texts, call, within) {
 			try { await check(texts, call, undefined, within); }
 			catch (error) {
