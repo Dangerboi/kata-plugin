@@ -10,8 +10,14 @@ import { NATIVE_WORDING } from "../core/wording";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
 export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; agentId?: string; started?: boolean };
-export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; compacted?: boolean; stopAttempts?: number };
+export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[] };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_output?: any };
+
+export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string, taskName?: string): CodexCall | undefined {
+  if (agentId) return calls.find(call => call.agentId === agentId);
+  if (taskName) return calls.find(call => !call.started && call.taskName === taskName);
+  return undefined;
+}
 
 const namespace = "codex";
 const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || ".", ".local", "state"), "kata-codex");
@@ -19,17 +25,27 @@ const safeId = (id: string) => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160)
 const fileOf = (id: string) => path.join(dataRoot(), "session", `${safeId(id)}.json`);
 const lockOf = (id: string) => `${fileOf(id)}.lock`;
 
-async function acquire(id: string): Promise<void> {
+async function acquire(id: string): Promise<string> {
   await mkdir(path.dirname(fileOf(id)), { recursive: true });
-  for (let attempt = 0; attempt < 240; attempt++) {
+  const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  for (let attempt = 0; attempt < 120; attempt++) {
     try {
       await mkdir(lockOf(id));
-      await writeFile(path.join(lockOf(id), "owner"), `${process.pid}:${Date.now()}`);
-      return;
+      await writeFile(path.join(lockOf(id), "owner"), token);
+      return token;
     } catch {
       try {
-        const age = Date.now() - (await stat(lockOf(id))).mtimeMs;
-        if (age > 15_000) await rm(lockOf(id), { recursive: true, force: true });
+        const info = await stat(lockOf(id));
+        const age = Date.now() - info.mtimeMs;
+        if (age > 12_000) {
+          const owner = await readFile(path.join(lockOf(id), "owner"), "utf8").catch(() => "");
+          const ownerPid = Number(owner.split(":", 1)[0]);
+          let alive = false;
+          if (Number.isInteger(ownerPid) && ownerPid > 0) {
+            try { process.kill(ownerPid, 0); alive = true; } catch { /* stale owner */ }
+          }
+          if (!alive) await rm(lockOf(id), { recursive: true, force: true });
+        }
       } catch { /* owner may have released it between stat and rm */ }
       await new Promise(resolve => setTimeout(resolve, 25));
     }
@@ -37,7 +53,10 @@ async function acquire(id: string): Promise<void> {
   throw new Error(`Timed out acquiring Codex state lock for ${safeId(id)}`);
 }
 
-async function releaseFile(id: string): Promise<void> { await rm(lockOf(id), { recursive: true, force: true }).catch(() => undefined); }
+async function releaseFile(id: string, token: string): Promise<void> {
+  const owner = await readFile(path.join(lockOf(id), "owner"), "utf8").catch(() => "");
+  if (owner === token) await rm(lockOf(id), { recursive: true, force: true }).catch(() => undefined);
+}
 
 async function load(id: string): Promise<CodexState> {
   try {
@@ -65,9 +84,10 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
   const previous = locks.get(id) ?? Promise.resolve();
   let release!: () => void;
   const current = new Promise<void>(resolve => { release = resolve; });
-  locks.set(id, previous.then(() => current));
+  const chain = previous.then(() => current);
+  locks.set(id, chain);
   await previous;
-  await acquire(id);
+  const token = await acquire(id);
   try {
     const state = await load(id);
     const records = new Map(state.delegates.map(record => [record.id, record]));
@@ -101,8 +121,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     return result;
   } finally {
     release();
-    locks.delete(id);
-    await releaseFile(id);
+    if (locks.get(id) === chain) locks.delete(id);
+    await releaseFile(id, token);
   }
 }
 
