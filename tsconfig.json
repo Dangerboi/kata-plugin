@@ -19,6 +19,7 @@
     "plugins/pi/*.ts",
     "plugins/opencode/*.ts",
     "plugins/antigravity/*.ts",
-    "scripts/*.ts"
+    "scripts/*.ts",
+    "evals/**/*.ts"
   ]
 }
