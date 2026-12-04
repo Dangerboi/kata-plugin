@@ -1,8 +1,11 @@
-import { withCore, type CodexEvent, type CodexPlan, type CodexCall } from "./codex-runtime";
+import { selectDelegateCall, withCore, type CodexEvent, type CodexPlan, type CodexCall } from "./codex-runtime";
 import { spawnText, type DelegateAssignment } from "../core/delegates";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
+import { delegateWhere } from "../core/kata-toml";
+
+export const PLUGIN_VERSION = "0.1.0";
 
 const input = await new Promise<string>(resolve => {
   let text = "";
@@ -75,9 +78,10 @@ async function promptContext(core: any, ctx: any): Promise<string> {
 async function delegateStart(root: any, core: any, ctx: any, state: any) {
   const id = agentId;
   if (!id) return;
-  let call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.agentId === id);
+  let call: CodexCall | undefined = selectDelegateCall(state.calls, id);
   const taskName = eventAgent(event.task_name);
-  if (!call) call = state.calls.find((item: CodexCall) => !item.started && (!taskName || item.taskName === taskName));
+  if (!call && taskName) call = selectDelegateCall(state.calls, undefined, taskName);
+  if (!call && !taskName) return;
   const text = call?.text || textFrom(inputOf);
   await root.delegates.start({
     id,
@@ -120,6 +124,7 @@ async function run() {
       const outputTask = eventAgent(outputOf.task_name) || eventAgent(outputOf.taskName) || eventAgent(outputOf.nickname);
       const fallback = id ? state.calls.find((item: CodexCall) => !item.agentId && (!outputTask || item.taskName === outputTask)) : undefined;
       const call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.id === callId) || fallback;
+      if (call && outputTask) call.taskName = outputTask;
       if (id && call) {
         call.agentId = id;
         await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: call.text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
@@ -164,11 +169,6 @@ async function run() {
     return;
   }
 
-  if (name === "PostCompact") {
-    await withCore(event, async (_core, _ctx, state, save) => { state.compacted = true; await save(); });
-    return;
-  }
-
   if (name === "PreToolUse" && (tool === "Bash" || tool === "apply_patch")) {
     await withCore(event, async (core, ctx, _state, _save, root) => {
       if (agentId) await root.delegates.used(agentId, NO_JOB);
@@ -183,7 +183,7 @@ async function run() {
       const assignment = core.delegates.assignment(ctx);
       try {
         const rewritten = assignment
-          ? core.shell.delegate(command, assignment.teammate, assignment.binding, { env: nodePlatform.env, agent: "codex", id: agentId || rootId } as any)
+          ? core.shell.delegate(command, assignment.teammate, assignment.binding, { env: nodePlatform.env, agent: "codex", id: agentId || rootId }, {}, await delegateWhere(nodePlatform, core.shell, command, inputOf.workdir || event.cwd || process.cwd(), assignment.binding.workspace))
           : core.shell.withTranscript(command, { env: nodePlatform.env, agent: "codex", id: rootId } as any);
         if (rewritten !== command) allow({ ...inputOf, command: rewritten });
       } catch (error) { deny(error instanceof Error ? error.message : String(error)); }
@@ -213,8 +213,7 @@ async function run() {
       const last = String(event.last_assistant_message ?? event.lastAssistantMessage ?? "");
       const reminder = await core.session.stop(ctx, last ? [last] : []);
       if (reminder) process.stdout.write(JSON.stringify({ decision: "block", reason: reminder }));
-      if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; await save(); }
-      else { state.stopAttempts = 0; await save(); const notice = core.tools.inbox(ctx); if (notice) stopMessage(notice); }
+      if (!reminder) { const notice = core.tools.inbox(ctx); if (notice) stopMessage(notice); }
     });
     return;
   }

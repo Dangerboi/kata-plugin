@@ -181,6 +181,8 @@ Each plugin keeps a `CHANGELOG.md` in its folder (`plugins/pi`, `plugins/oh-my-p
 
 ## Releases
 
+Codex releases use the `codex-v<version>` tag and install from `plugins/codex` through the repository marketplace.
+
 Installs come from the marketplaces (`kata@kata-plugin` in omp, `kata-cc@kata-plugin` in Claude Code), Git, and npm: `@dangerboi/kata-pi`, listed in the [Pi package gallery](https://pi.dev/packages) through its `pi-package` keyword, and `@dangerboi/kata-omp`, listed on [omp packages](https://omppackages.com) through its `omp-plugin` keyword (the catalog reads npm and takes up to about six hours to show a new version). npm refuses the unscoped name `kata-pi` as too close to an existing package. The OpenCode package is `@dangerboi/kata-opencode`. The marketplace registers the omp plugin under its package name too, so a marketplace install and an npm install share one slot in omp.
 
 Each package releases on its own tag: `pi-v<version>`, `omp-v<version>`, `opencode-v<version>` and `claude-code-v<version>`. A release never carries another package with it, so a change in `core/` reaches each package with that package's next release. Up to kata-plugin 1.12.0, `v<version>` tags released pi and omp together; each of those release commits also carries the `pi-v` and `omp-v` tags its changelogs link. The workflow no longer runs for `v*` tags. To release a plugin:
