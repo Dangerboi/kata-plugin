@@ -31,6 +31,7 @@ const outputOf = (() => {
 })();
 const callId = String(event.tool_use_id || event.tool_call_id || event.call_id || event.id || `${name}:${Date.now()}`);
 const eventAgent = (value: unknown) => typeof value === "string" && value ? value : undefined;
+const agentType = eventAgent(event.agent_type) || eventAgent(event.agentType);
 const agentFromOutput = eventAgent(outputOf.agent_id) || eventAgent(outputOf.agentId) || eventAgent(outputOf.agent?.id);
 const textFrom = (value: Record<string, any>) => String(value.message || value.prompt || value.task_name || value.task || value.description || "").trim();
 const phasesOf = (plan: CodexPlan): NativePhase[] => plan.map(phase => ({ name: phase.name, tasks: phase.tasks.map(item => ({ content: item.content, status: item.status as NativeStatus })) }));
@@ -74,6 +75,13 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   let call: CodexCall | undefined = selectDelegateCall(state.calls, agentId, undefined, id);
   const taskName = eventAgent(event.task_name);
   const nickname = eventAgent(event.nickname);
+  // Codex's real SubagentStart schema supplies only agent_id and agent_type.
+  // When the start races the spawn_agent PostToolUse, correlate the one
+  // unstarted call of that type from PreToolUse. Never invent a task_name.
+  if (!call && agentId) {
+    const candidates = state.calls.filter((item: CodexCall) => !item.started && (!agentType || item.agent === agentType));
+    if (candidates.length === 1) call = candidates[0];
+  }
   if (!call && taskName) call = selectDelegateCall(state.calls, undefined, taskName);
   if (!call && nickname) call = selectDelegateCall(state.calls, undefined, nickname);
   if (!call && !taskName && !nickname) return;
@@ -89,7 +97,7 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
     leadSessionId: rootId,
     text,
     name: call?.name || eventAgent(event.nickname),
-    agent: call?.agent || eventAgent(event.agent_type),
+    agent: call?.agent || agentType,
     call: call?.id,
     index: 0,
     untracked: !call,
@@ -141,13 +149,13 @@ async function run() {
         call.agentId = outputChild;
         call.started = true;
       }
-      // Multi-agent v2 returns task_name and nickname without an agent id. Keep
-      // the reservation unstarted until SubagentStart supplies the real child id.
-      // Starting a delegate under task_name would make the placeholder permanent
-      // and leave the actual child unbound.
-      if (!id && !outputChild && !outputTask) {
-        root.delegates.release(callId);
-        state.calls = state.calls.filter((item: CodexCall) => item.id !== callId);
+      // A v2 result with only task_name/nickname cannot identify a child. Do
+      // not fabricate an id or leave a reservation that can never be settled.
+      // The child remains an untracked run unless SubagentStart raced this
+      // event and already attached its real agent_id.
+      if (call && !id && !outputChild && !call.agentId) {
+        root.delegates.release(call.id);
+        state.calls = state.calls.filter((item: CodexCall) => item !== call);
       }
       await save();
     });
