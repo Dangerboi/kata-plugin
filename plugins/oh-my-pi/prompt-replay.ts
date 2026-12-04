@@ -6,7 +6,7 @@ export const PROMPT_MESSAGE = "kata-prompt";
 type Details = { inbox: string; plan: string };
 
 // The hidden message that brings the model's plan up to date.
-export const planMessage = (plan: string) => tagged("todo", `This is the current plan and replaces earlier plan messages.\n${plan}`);
+export const planMessage = (plan: string) => tagged("todo", `Current plan; it replaces earlier plan messages.\n${plan}`);
 
 export function promptReplay(tools: Pick<KataCore["tools"], "delivered">) {
 	// The inbox a delegate's tool result last showed, and where the branch stood then.

@@ -22,7 +22,7 @@ export const SCHEMA: Schema = {
 				properties: {
 					content: { type: "string", description: "Exact task text; also the item's identity." },
 					status: { type: "string", enum: LIST_STATUSES },
-					message: { type: "string", description: `completed: what changed and how it was verified (${PROOF_MIN}+ characters; a shorter message gains the task title and evidence).` },
+					message: { type: "string", description: `completed: what changed and how it was verified (${PROOF_MIN}+ characters).` },
 					evidence: { type: "array", items: { type: "string" }, description: `completed: ${RULES.evidence}. ${OPEN_PR_HOLD}` },
 					reason: { type: "string", description: "cancelled: why." },
 					blocker: { type: "string", description: "in_progress: what the item is waiting on; with `evidence` [\"pr:<url>\"] it is the review of that PR." },
@@ -31,12 +31,12 @@ export const SCHEMA: Schema = {
 			},
 		},
 		ref: { type: "string", description: "First call: the existing Kata issue this plan serves." },
-		takeover: { type: "boolean", description: "Take over the items this call changes from another session that started them and crashed or was killed; recorded on each issue." },
+		takeover: { type: "boolean", description: "Take over the items this call changes from a crashed or killed session." },
 	},
 	required: ["todos"],
 };
 
-export const DESCRIPTION = `${RULES.summary} Send the WHOLE list on every call: todos [{content, status}] with status pending, in_progress, completed or cancelled. An item is identified by its exact content: keep it as listed, and send back items you did not write.
+export const DESCRIPTION = `${RULES.summary} Send the WHOLE list on every call: todos [{content, status}] (status: pending, in_progress, completed, cancelled). An item is identified by its exact content; send back items you did not write.
 Create the list before work with 3+ steps or several requests, one item per request, and ${RULES.parent("on the first call pass `ref` for")} A call that disagrees with the Kata plan is refused and changes nothing.
 - completed closes the item's issue. It needs \`evidence\` (an array: ${RULES.evidence}) and ${RULES.proof}. ${RULES.hold("keep the item in_progress and set `blocker` to the reason; remove it to resume")}
 - cancelled closes the issue as wontfix (a ticket item: only a comment) and needs \`reason\`.
