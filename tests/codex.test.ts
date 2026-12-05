@@ -153,6 +153,7 @@ test("Codex records v2 children that start before both spawn results", { timeout
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "second-child", agent_type: "scout" }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "first", tool_response: { task_name: "first-task", nickname: "First" } }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "second", tool_response: { task_name: "second-task", nickname: "Second" } }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "Stop", last_assistant_message: "Done" }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "v2-race-lead.json"), "utf8"));
     expect(state.delegates).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: "first-child", state: "untracked" }),
