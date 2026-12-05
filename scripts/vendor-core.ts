@@ -52,7 +52,10 @@ for (const target of targets) {
 	const dir = path.join(root, target.dir);
 	const modules = reached(target);
 	if (!existsSync(dir)) {
-		if (check && modules.length === 0) continue;
+		if (check) {
+			if (modules.length > 0) throw new Error(`${target.dir} is stale; run bun run build:plugins.`);
+			continue;
+		}
 		mkdirSync(dir, { recursive: true });
 	}
 	for (const name of modules) {

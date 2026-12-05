@@ -409,7 +409,7 @@ export function handle(event: HookEvent): HookResult {
   if (event.hookEventName === "PreToolUse" && name === "run_command") {
     const command = commandText(event);
     const refs = Object.values(state.refs);
-    const segments = command.split(/[;&|]+/);
+    const segments = command.split(/[;&|\n]+/);
     const identityAssignment = segments.some(segment => /^(?:(?:export|env)\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:KATA_AUTHOR|KATA_TEAMMATE|KATA_INBOX_USER|KATA_TRANSCRIPT_AGENT|KATA_TRANSCRIPT_SESSION_ID)\s*=/i.test(segment.trimStart()));
     const identityOverride = segments.some(segment => /\bkata\b/i.test(segment)) && (identityAssignment || segments.some(segment => /\bkata\b/i.test(segment) && /--as(?:=|\s)/i.test(segment)));
     if (identityOverride) return { decision: "deny", reason: "Kata identity and transcript overrides are controlled by the Antigravity hook." };
@@ -485,6 +485,7 @@ export function handle(event: HookEvent): HookResult {
     const canceled = String(event.terminationReason ?? "").toUpperCase() === "USER_CANCELED";
     if (!canceled && !event.continuationActive && event.fullyIdle !== false) {
       for (const child of Object.values(state.children)) if (child.status === "assigned") child.status = "done";
+      save(id, state);
     }
     const childOpen = Object.values(state.children).some(child => child.status === "assigned");
     if (!canceled && !event.continuationActive && event.fullyIdle !== false && (childOpen || state.tasks.some(item => item.status === "open" || item.status === "working"))) {
@@ -496,7 +497,7 @@ export function handle(event: HookEvent): HookResult {
 
 function injectKataEnv(command: string, id: string): string {
   const env = `KATA_TRANSCRIPT_AGENT=antigravity KATA_TRANSCRIPT_SESSION_ID=${shellQuote(id)}`;
-  return command.replace(/(^|[;&|]\s*)(kata(?:\s+--teammate\s+'[^']*')?\s+close\b)/gi, `$1${env} $2`);
+  return command.replace(/(^|[;&|\n]\s*)(kata(?:\s+--teammate\s+'[^']*')?\s+close\b)/gim, `$1${env} $2`);
 }
 
 const realPath = (value: string) => { try { return realpathSync(value); } catch { return path.resolve(value); } };
