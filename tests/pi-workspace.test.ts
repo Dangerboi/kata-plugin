@@ -167,3 +167,12 @@ test("a shell call that names another project's folder tells the lead, also once
   await app.event("tool_call", { toolName: "bash", input: { command: "ls", cwd: folder } });
   expect(textOf(await app.call({ op: "view" }))).toContain(`Kata: this work is in ${project} (${folder}); the plan is in pitest.`);
 });
+
+test("a plan under a parent named with ref gets no line about another project's folder", async () => {
+  const other = await otherRepo();
+  const app = await start();
+  const ticket = await issue("Tracker ticket");
+  await app.call({ op: "init", ref: `pitest#${ticket}`, items: ["Under the named parent"] });
+  await app.event("tool_call", { toolName: "write", input: { path: path.join(other.folder, "a.ts"), content: "x" } });
+  expect(textOf(await app.call({ op: "view" }))).not.toContain("this work is in");
+});

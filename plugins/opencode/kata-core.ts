@@ -1890,8 +1890,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	}
 
 	// Creates the session's automatic parent. When the key replays a parent that is closed or that a person deleted, the new parent
-	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue. `scope`: the project of a
-	// folder the plan was moved to (`todo init` with `workspace`), whose parent is another issue than the one the session's own key names.
+	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue. `scope`: for a plan moved to another folder's project
+	// (`todo init` with `workspace`), that project and the parent it left, so a retry reaches the same new parent and a later move into the same project makes another.
 	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string, body?: string, delegated = false, scope?: string): Promise<Created> {
 		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? `Todo plan from ${namespace} session ${sessionId}.`, ...(teammate !== undefined ? ["--teammate", teammate] : []),
 			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(delegated ? ["--meta", `${keys.title}=${title}`, ...(title === NAMELESS_PLAN_TITLE ? ["--meta", `${keys.titled}=true`] : [])] : []), "--label", keys.label, "--", title];
@@ -1956,7 +1956,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		try {
 			// A moved plan's folder names its project in its `.kata.toml`, so Kata reads the project from it.
 			where = moved ? {} : await destination(job, cwd);
-			created = await createAutomaticParent(job, sessionId, title, where, cwd, undefined, givenBody(params.body), !!params.delegated, moved?.project);
+			created = await createAutomaticParent(job, sessionId, title, where, cwd, undefined, givenBody(params.body), !!params.delegated, moved && `${moved.project}${state.plan.parent ? `:from:${state.plan.parent}` : ""}`);
 		} catch (error) {
 			// A folder with no git ancestor is refused client-side, so the probe never reached the daemon.
 			if (moved || !isUnusable(error)) throw error;
@@ -3542,7 +3542,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// the lead's next todo result says so, once per project and plan. A write tool's files count, and a shell call's folder when the call names one.
 	async function noteWorkFolder(ctx: HostContext, call: { tool: string; input: unknown }): Promise<void> {
 		const parent = state.plan.parent;
-		if (!parent || state.plan.local || (main(ctx) ? sid(ctx) !== currentId : !host.delegateStore.of(ctx))) return;
+		// Only a plan `workspace` can move hears of it: an automatic parent, with no KATA_REF or assigned issue fixing it.
+		if (!parent || state.plan.local || !state.plan.auto || state.assignedRef || configuredRef() || (main(ctx) ? sid(ctx) !== currentId : !host.delegateStore.of(ctx))) return;
 		const base = ctx.cwd ?? platform.cwd();
 		const inShell = isShellTool(call.tool), { cwd, workdir } = (call.input ?? {}) as { cwd?: unknown; workdir?: unknown };
 		const named = inShell ? [cwd || workdir].filter((folder): folder is string => typeof folder === "string" && !!folder) : writtenFiles(call.tool, call.input);
