@@ -1,7 +1,7 @@
 ---
 type: Guide
 title: Install the Kata plugin for your host
-description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code and Antigravity, with the Kata and host versions each release was tested against.
+description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code and Antigravity, with minimum and reference host and Kata versions.
 generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
 ---
 
@@ -17,7 +17,7 @@ Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi
 | pi | 1.2.0 (the declared peer range; not checked at run time) | 1.8.0 | 0.24.0 | 0.24.0 | Optional: pi-subagents 0.90.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
 | OpenCode | 2.2.7 | 2.4.2 | 0.24.0 | 0.24.0 | |
 | Claude Code | 2.1.334 | 2.1.336 | 0.24.0 | 0.24.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
-| Antigravity | 1.5.20 | 1.5.20 | 0.24.0 | 0.24.0 | Requires Node 22.6 or newer. Live-validated with `agy plugin validate --strict`. |
+| Antigravity | 1.5.20 | — | 0.24.0 | — | Requires Node 22.6 or newer. The plugin manifest passes the static `agy plugin validate --strict` check. |
 
 To check another host release, see the smoke tests in [development](../development.md).
 
@@ -139,7 +139,7 @@ The TUI sidebar shows the plan with no extra setting. Set `experimental.todo: tr
 
 ## Antigravity
 
-Antigravity 1.5.20 or newer and Node 22.6 or newer are required. The adapter was live-validated against Antigravity 1.5.20 with `agy plugin validate --strict`. Install the plugin from a checkout, then install Kata's contract and attention hook:
+Antigravity 1.5.20 or newer and Node 22.6 or newer are required. The plugin manifest passes the static `agy plugin validate --strict` check. Install the plugin from a checkout, then install Kata's contract and attention hook:
 
 ```sh
 agy plugin install /path/to/kata-plugin/plugins/antigravity
