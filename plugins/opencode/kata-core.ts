@@ -9,12 +9,12 @@ import { autoParentCloses, createSettlement, MAX_FAILURES, openChildren, type Pe
 import { createKata, isKataCode, isUnusable, KataError, locateDaemon, NO_JOB, type Job } from "./kata-cli";
 import { debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { createTicketCompletion } from "./autocomplete";
-import { offendingRefs } from "./ref-guard";
+import { offendingRefs, writtenFiles } from "./ref-guard";
 import { mcpBlocks, mcpOutcome, mcpToolCommands, mcpVerb, type McpOutcome } from "./mcp";
 import { delegateCommand, delegateContext, untrackedDelegateContext } from "./delegate-context";
 import { kataShell, movesActor, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, itemTicket, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, NAMELESS_PLAN_TITLE, delegateEntry, delegateLabel, delegatesTitle, ownWriteLanded, isRecord, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, itemTicket, leadArchiveId, META, NEEDS_REVIEW, NO_PROOF_REASONS, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, NAMELESS_PLAN_TITLE, delegateEntry, delegateLabel, delegatesTitle, ownWriteLanded, isRecord, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type AttentionDecision, type ParentStart } from "./attention";
@@ -22,8 +22,8 @@ import { createAppliedLists, listDigest } from "./applied-lists";
 import { createPiChild } from "./pi-child";
 import { createLabels } from "./agentsview";
 import { LIMITS } from "./limits";
-import { expandHome, projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
+import { expandHome, findKataToml, projectOfToml, readKataToml } from "./kata-toml";
+import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, workFolderLine, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { forkSourceOf, sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHooks, type AgentHook, type AgentHooks } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
@@ -158,6 +158,8 @@ export function savedSnapshot(entries: readonly unknown[] | undefined, namespace
 // The entry that names the plan parent: written when it is set or rehomed, and as `parent: null` once a person deleted it, so
 // that a resumed or forked session does not look for it again.
 type ParentEntry = { parent: string | null; workspace?: string; sessionId?: string; auto?: boolean; label?: string };
+// A folder a plan is made in at the agent's request, and the project its `.kata.toml` names.
+type PlanFolder = { folder: string; project: string };
 const parentEntry = (namespace: string) => entryName(namespace, "parent");
 function savedParent(branch: readonly any[], namespace: string, owner: string | undefined, from: SavedParent | undefined): SavedParent | undefined {
 	let stored = from;
@@ -216,7 +218,7 @@ const itemKey = (item: { phase: string; content: string }) => `${item.phase}\u00
 const TODO_OPS = ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "view"] as const;
 export const TODO_COMMANDS = ["start", "done", "drop", "rm", "append", "block", "unblock", "takeover"] as const;
 // The `/todo` subcommands a native host routes to `todo.command`; its own `/todo` handles the rest.
-export const NATIVE_TODO_COMMANDS = ["takeover", "ref"] as const;
+export const NATIVE_TODO_COMMANDS = ["takeover", "ref", "workspace"] as const;
 
 const strings = (description?: string) => ({ type: "array", items: { type: "string" }, ...(description ? { description } : {}) });
 /** The `todo` tool's input as one JSON Schema object; every host that takes ops passes it on as it is. */
@@ -234,6 +236,7 @@ export const TODO_SCHEMA = {
 		items: strings(TODO_PARAMS.items),
 		reason: { type: "string", description: TODO_PARAMS.reason },
 		ref: { type: "string", description: TODO_PARAMS.ref },
+		workspace: { type: "string", description: TODO_PARAMS.workspace },
 		replace: { type: "boolean", description: TODO_PARAMS.replace },
 		takeover: { type: "boolean", description: TODO_PARAMS.takeover },
 		message: { type: "string", description: TODO_PARAMS.message },
@@ -1887,11 +1890,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	}
 
 	// Creates the session's automatic parent. When the key replays a parent that is closed or that a person deleted, the new parent
-	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue.
-	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string, body?: string, delegated = false): Promise<Created> {
+	// takes a key derived from that one, so a retry, the lead and its pi children all reach the same issue. `scope`: for a plan moved to another folder's project
+	// (`todo init` with `workspace`), that project and the parent it left, so a retry reaches the same new parent and a later move into the same project makes another.
+	async function createAutomaticParent(job: Job, sessionId: string, title: string, where: { project?: string; label?: string }, workspace: string, teammate?: string, body?: string, delegated = false, scope?: string): Promise<Created> {
 		const args = [...(where.project ? ["--project", where.project] : []), ...(where.label ? ["--label", where.label] : []), "--body", body ?? `Todo plan from ${namespace} session ${sessionId}.`, ...(teammate !== undefined ? ["--teammate", teammate] : []),
 			"--meta", `${keys.session}=${sessionId}`, "--meta", `${keys.workspace}=${workspace}`, ...(delegated ? ["--meta", `${keys.title}=${title}`, ...(title === NAMELESS_PLAN_TITLE ? ["--meta", `${keys.titled}=true`] : [])] : []), "--label", keys.label, "--", title];
-		let key = `${namespace}-session:${sessionId}`;
+		let key = `${namespace}-session:${sessionId}${scope ? `:in:${scope}` : ""}`;
 		for (const spent = new Set<string>(); ;) {
 			const created = await keyedCreate(job, key, args, workspace);
 			// A key that replays a closed parent, or a deleted one, hands over to the key derived from that parent, one hop at a time.
@@ -1937,24 +1941,90 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			}
 		}
 		if (params.claimed && await adoptClaimed(job, ctx)) return state.plan.parent;
+		return newAutomaticParent(job, ctx, params);
+	}
+
+	// Creates the session's automatic parent and makes it the plan's: in the session's folder, or in `moved.folder`, the folder `todo init`'s
+	// `workspace` named, whose project is `moved.project`.
+	// `beforeBind`: runs once the parent exists and before the plan takes it, while the plan is still the one the session had.
+	async function newAutomaticParent(job: Job, ctx: HostContext, params: any, moved?: PlanFolder, beforeBind?: (ref: string) => Promise<void>): Promise<string | undefined> {
 		const sessionId = sid(ctx);
 		if (typeof sessionId !== "string" || !sessionId.trim()) throw new Error("Kata needs a real session id before creating an automatic parent.");
 		const title = ((params.message as string | undefined)?.trim() || host.getSessionName?.() || `Todo plan: ${(params.list ?? []).map((p: any) => p.phase).join(", ") || "tasks"}`).slice(0, TITLE_MAX);
-		const cwd = path.resolve(ctx.cwd);
+		const cwd = moved?.folder ?? path.resolve(ctx.cwd);
 		let where: Awaited<ReturnType<typeof destination>>, created: Created;
 		try {
-			where = await destination(job, cwd);
-			created = await createAutomaticParent(job, sessionId, title, where, cwd, undefined, givenBody(params.body), !!params.delegated);
+			// A moved plan's folder names its project in its `.kata.toml`, so Kata reads the project from it.
+			where = moved ? {} : await destination(job, cwd);
+			created = await createAutomaticParent(job, sessionId, title, where, cwd, undefined, givenBody(params.body), !!params.delegated, moved && `${moved.project}${state.plan.parent ? `:from:${state.plan.parent}` : ""}`);
 		} catch (error) {
 			// A folder with no git ancestor is refused client-side, so the probe never reached the daemon.
-			if (!isUnusable(error)) throw error;
+			if (moved || !isUnusable(error)) throw error;
 			wentDown(error);
 			goLocal(ctx); return;
 		}
 		const { ref } = created;
 		await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision }));
+		await beforeBind?.(ref);
 		setParent({ parent: ref, workspace: cwd, sessionId, auto: true, label: where.label });
 		return ref;
+	}
+
+	// The folder `todo init`'s `workspace` (or omp's `/todo workspace`) names and the project its `.kata.toml` names. `moves`: that project is not the plan's
+	// (with no parent yet, not the project of the session's folder's `.kata.toml`), so the plan gets a new automatic parent there. Refused, changing nothing, when
+	// a parent the plan must keep fixes it (KATA_REF, a delegate's assignment, an init `ref`, a parent named explicitly), when Kata is unreachable, or when no
+	// `.kata.toml` names a project.
+	async function planFolder(params: { workspace?: unknown; ref?: unknown }, ctx: HostContext): Promise<PlanFolder & { moves: boolean }> {
+		const given = typeof params.workspace === "string" ? params.workspace.trim() : "";
+		if (!given) throw new Error("workspace needs the folder of the repo the work is in, so nothing changed.");
+		if (params.ref) throw new Error("init takes ref or workspace, not both: ref names an existing parent, workspace the folder whose project gets a new one. Nothing changed.");
+		const fixed = state.assignedRef ? `Your assigned issue ${state.assignedRef}` : configuredRef() ? `KATA_REF (${configuredRef()})` : undefined;
+		if (fixed) throw new Error(`${fixed} fixes the plan parent, so workspace is not used and nothing changed.`);
+		if (state.plan.local) throw new Error("Kata is unreachable, so the plan is kept locally and has no project yet; workspace needs Kata. Nothing changed.");
+		const folder = path.resolve(ctx.cwd, home(given));
+		const found = await findKataToml(platform, folder);
+		const project = found && projectOfToml(found.text);
+		if (!project) throw new Error(`${folder} has no .kata.toml naming a Kata project (looked for up to its git root), so nothing changed. Run kata init there, or leave workspace out.`);
+		const here = state.plan.parent ? projectOf(state.plan.parent) : await workspaceProject(ctx.cwd);
+		if (project === here) return { folder, project, moves: false };
+		if (state.plan.parent && !state.plan.auto) throw new Error(`The plan's parent ${state.plan.parent} was named explicitly, so workspace does not replace it and nothing changed. To plan in ${project}, name an issue there as the parent instead.`);
+		return { folder, project, moves: true };
+	}
+
+	// Moves the plan to a new automatic parent in `to.folder`'s project. The automatic parent it leaves keeps its issues: one that holds no work (no child, or only
+	// children closed without a claim of work) is closed as wontfix naming the new one (Kata takes a `superseded-by` ref only in the issue's own project); any
+	// other is closed by the settlement audit like every automatic parent.
+	// `left`: the open tasks of the plan it leaves, closed in their project as replaced once the new parent exists (so a create that fails leaves the old plan whole) and
+	// before the plan takes it, so a close Kata defers is retried under the parent it belongs to. The parent left behind records where the plan went (`moved`), so the
+	// settlement audit closes it as wontfix once such a close lands; a close that fails is left to the lead, who is told how to close it.
+	async function movePlan(job: Job, ctx: HostContext, params: any, to: PlanFolder, left: Task[] = []): Promise<string | undefined> {
+		const old = state.plan.auto ? state.plan.parent : undefined, oldWorkspace = state.plan.workspace, oldParent = state.plan.parent;
+		const failed: string[] = [];
+		const ref = await newAutomaticParent(job, ctx, params, to, async made => {
+			if (old) await kata.run(job, ["meta", "set", old, keys.moved, made], oldWorkspace).catch(debug);
+			for (const task of left) {
+				try { await remove(job, task, { message: `replaced by a new todo plan in ${to.project} (${made})` }, oldWorkspace); }
+				catch (error) {
+					if (error instanceof ClosePending) continue;
+					debug(error);
+					failed.push(`Kata: the plan moved to ${made}, but closing ${task.ref} ("${task.content}") in ${projectOf(task.ref)} failed (${messageOf(error)}); close it with ${wontfixCommand(task.ref)}.`);
+				}
+			}
+		});
+		if (!ref) return ref;
+		// A line queued about this project for the plan it left asks for what was just done.
+		if (oldParent) state.lead.told(`work-folder:${oldParent}:${to.project}`);
+		for (const [i, line] of failed.entries()) tellLead(`moved-left:${ref}:${i}`, line);
+		if (old) await retireLeft(job, old, oldWorkspace, ref).catch(debug);
+		return ref;
+	}
+
+	async function retireLeft(job: Job, old: string, workspace: string, by: string): Promise<void> {
+		const shown = await kata.show(job, old, workspace);
+		if (shown.issue.status !== "open" || (shown.children ?? []).some(c => c.status !== "closed" || !NO_PROOF_REASONS.has(c.closed_reason ?? ""))) return;
+		const decision = await owned(job, old, workspace, { revision: shown.issue.revision });
+		await kata.run(job, ["close", old, "--if-match", String(decision.revision), "--wontfix", "--message", `This session moved its plan to ${by}, in project ${projectOf(by)}; this parent held no completed work.`], workspace);
+		settlement.dropAutoParent(old);
 	}
 
 	// Lists a delegate in the body of an automatic parent made for delegates (the one carrying `keys.title`, the title the plugin gave it). The
@@ -2216,6 +2286,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			const wanted = new Set(desired.map(itemKey));
 			const resolved = await resolveNamed(job, desired, state.plan.workspace, d => !state.named.some(t => itemKey(t) === itemKey(d)));
 			if (state.plan.parent && state.plan.auto) await load(job, state.plan.workspace);
+			// `workspace` naming another project's folder: a new automatic parent is made there, and the plan's open tasks are closed as replaced where they are.
+			const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
+			if (moving?.moves) {
+				if (!needsParent(desired.map(d => d.content))) throw new Error("workspace places the plan's parent issue, and a plan of only ticket items has none, so nothing changed. Leave workspace out.");
+				const left = state.plan.tasks.filter(t => !t.ticket && OPEN.has(t.status));
+				if (left.length && params.replace !== true) throw new Error(`init with workspace makes a new plan in ${moving.project}, and the open tasks of ${state.plan.parent} would stay in ${projectOf(state.plan.parent!)}, so nothing changed:\n${left.map(t => `- ${MARK[t.status]} ${t.content}`).join("\n")}\nTo close them there as replaced, call init again with replace: true.`);
+				refuseDropped(params.replace === true, state.plan.tasks, new Set(state.plan.tasks.filter(t => t.ticket && wanted.has(itemKey(t))).map(itemKey)));
+				await movePlan(job, ctx, params, moving, left);
+				// The new parent took the body; the rest of the init runs under it as under any parent.
+				params = { ...params, body: undefined };
+			}
 			const choice = await decidePlanParent(parentSources(ctx, params.ref));
 			const target = choice.parent;
 			if (givenBody(params.body) !== undefined && (target || !needsParent(desired.map(d => d.content)))) throw new Error(NO_PARENT_BODY);
@@ -3455,12 +3536,37 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// Only the issue the command prints is this session's work; every other ref in its text (links, children, parent, prose) teaches its project.
 		for (const ref of output.refs) state.learnedProjects.add(projectOf(ref));
 	}
+	// The project each folder's `.kata.toml` names, with the folder that holds it, read once per folder a call names.
+	const workFolders = new Map<string, Promise<{ folder: string; project?: string } | undefined>>();
+	// A tool call of the lead's, or of a delegate this session runs, that writes in a folder whose `.kata.toml` names another project than the plan's:
+	// the lead's next todo result says so, once per project and plan. A write tool's files count, and a shell call's folder when the call names one.
+	async function noteWorkFolder(ctx: HostContext, call: { tool: string; input: unknown }): Promise<void> {
+		const parent = state.plan.parent;
+		// Only a plan `workspace` can move hears of it: an automatic parent, with no KATA_REF or assigned issue fixing it.
+		if (!parent || state.plan.local || !state.plan.auto || state.assignedRef || configuredRef() || (main(ctx) ? sid(ctx) !== currentId : !host.delegateStore.of(ctx))) return;
+		const base = ctx.cwd ?? platform.cwd();
+		const inShell = isShellTool(call.tool), { cwd, workdir } = (call.input ?? {}) as { cwd?: unknown; workdir?: unknown };
+		const named = inShell ? [cwd || workdir].filter((folder): folder is string => typeof folder === "string" && !!folder) : writtenFiles(call.tool, call.input);
+		for (const name of named) {
+			// A written file's folder; a shell call's folder, and `ast_edit`'s paths (folders as well as files), as they are.
+			const at = path.resolve(base, home(name)), origin = inShell || call.tool.toLowerCase() === "ast_edit" ? at : path.dirname(at);
+			if (!workFolders.has(origin)) workFolders.set(origin, findKataToml(platform, origin).then(found => found && { folder: found.folder, project: projectOfToml(found.text) }));
+			const found = await workFolders.get(origin)!;
+			// A folder that names no project yet is read again next time: a `kata init` there may give it one.
+			if (!found?.project) { workFolders.delete(origin); continue; }
+			if (found.project === projectOf(parent)) continue;
+			tellLead(`work-folder:${parent}:${found.project}`, workFolderLine(found.project, found.folder, projectOf(parent), wording));
+		}
+	}
 	// Called before a tool runs: the text that refuses a call that would put a Kata ref into the repository, or undefined to let it run. It
 	// never rejects: an error, a slow check or an off switch (KATA_REF_GUARD=off, 0, false or no) lets the call through. `also`: refs a host knows that
 	// this core does not (a delegate on another thread asks its lead); called once, inside the bound, and only for a call that adds text.
+	// Every host calls it before each write and shell call, so it also notes the folder the call works in (`noteWorkFolder`), whatever the switch says,
+	// within the same bound, so the line is queued before the call runs.
 	function refGuard(ctx: HostContext, call: { tool: string; input: unknown }, also: MoreRefs = () => undefined): Promise<string | undefined> {
-		if (!refGuardOn()) return Promise.resolve(undefined);
-		return bounded((async () => {
+		const noted = bounded(noteWorkFolder(ctx, call).catch(debug), LIMITS.refGuardMs);
+		if (!refGuardOn()) return noted.then(() => undefined);
+		return Promise.all([noted, bounded((async () => {
 			const cwd = ctx.cwd ?? platform.cwd();
 			await learnCall(ctx, call);
 			const workspaces = await Promise.all([...new Set([cwd, state.plan.workspace])].map(root => canonicalPath(platform, ".", root)));
@@ -3490,7 +3596,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			});
 			if (!found.length) return undefined;
 			return `Refused: this ${call.tool} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;
-		})(), LIMITS.refGuardMs);
+		})(), LIMITS.refGuardMs)]).then(([, refused]) => refused);
 	}
 
 	// `/todo ref <id>`: makes the Kata issue the plan's parent at once, loading its open children, but only for the session's first plan (as a claim does; an empty automatic parent is retired). A plan that has had a task or ticket item keeps its parent.
@@ -3526,12 +3632,34 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}, { ctx });
 	}
 
+	// `/todo workspace <folder>`: makes the plan in the Kata project the folder's `.kata.toml` names, at once, with a new automatic parent there, but only for the session's
+	// first plan, as `/todo ref` binds. An empty automatic parent the session already had is closed as superseded by the new one.
+	function pinWorkspace(ctx: HostContext, folder: string | undefined): Promise<string> {
+		if (!folder) return Promise.resolve("/todo workspace needs the folder of the repo the plan's work is in: /todo workspace <folder>.");
+		if (!main(ctx)) return Promise.resolve("/todo workspace sets the main session's plan.");
+		return serial(async job => {
+			try {
+				await enterPlan(job, ctx, { replay: false });
+				const to = await planFolder({ workspace: folder }, ctx);
+				if (!to.moves) return `The plan is already in ${to.project}${state.plan.parent ? `, under ${state.plan.parent}` : ""}.`;
+				if (hasPlanned()) return `This plan has had tasks, so it stays in ${state.plan.parent ? projectOf(state.plan.parent) : "its project"}. To plan in ${to.project}, start the next session in ${to.folder}.`;
+				const ref = await movePlan(job, ctx, {}, to);
+				persist(job);
+				return `${ref} is now this plan's parent, in ${to.project}.`;
+			} catch (error) {
+				debug(error);
+				return `/todo workspace ${folder} failed: ${messageOf(error)}`;
+			}
+		}, { ctx });
+	}
+
 	// `changed`: the command ran a plan-changing subcommand and Kata took it; a view, a refusal and a failure change nothing the model must hear of.
 	async function command(ctx: HostContext, args: string): Promise<{ text: string; changed: boolean }> {
 		const match = /^(\S+)?(?:\s+([\s\S]*))?$/.exec(args.trim());
 		const sub = match?.[1] ?? "";
 		const arg = match?.[2]?.trim() || undefined;
 		if (sub === "ref" && options.native) return { text: await pinRef(ctx, arg), changed: false };
+		if (sub === "workspace" && options.native) return { text: await pinWorkspace(ctx, arg), changed: false };
 		const user = setting("USER") || "user";
 		const supported: Record<"" | (typeof TODO_COMMANDS)[number], any> = {
 			"": { op: "view" },

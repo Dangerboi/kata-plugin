@@ -1,6 +1,6 @@
 // Generated from core/settlement.ts; edit there.
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
-import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, missionCloseArgs, NO_PROOF_REASONS, REPORT_HEADING, reviewLabelArgs, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
+import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, missionCloseArgs, NO_PROOF_REASONS, REPORT_HEADING, reviewLabelArgs, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
 
@@ -93,16 +93,22 @@ function workOf(namespace: string, children: readonly KataIssue[]): { proven: Ka
 	return { proven, missionCount };
 }
 
+// The parent a plan moved to from this automatic parent (`todo init` with `workspace`), when it records one.
+const movedTo = (namespace: string, issue: KataIssue): string | undefined => {
+	const value = issue.metadata?.[sessionParentKeys(namespace).moved];
+	return typeof value === "string" && value ? value : undefined;
+};
+
 // What the settlement audit does with this automatic parent: "closed" when it already closed it, "closes" when it will once delegated work settles
-// (every child is closed, an open mission is closed by the audit, with some work of its own or a mission to show), undefined otherwise. A parent
-// whose children are all wontfix gets a review label instead.
+// (every child is closed, an open mission is closed by the audit, with some work of its own, a mission to show, or a plan that moved elsewhere),
+// undefined otherwise. A parent whose children are all wontfix gets a review label instead, unless its plan moved.
 export function autoParentCloses(namespace: string, view: KataShow, binding: Pick<Binding, "sessionId" | "auto">): "closed" | "closes" | undefined {
 	if (!isAutomaticParent(namespace, view.issue, binding.sessionId, binding.auto)) return undefined;
 	if (view.issue.status === "closed") return "closed";
 	const children = view.children ?? [];
 	if (!children.length || children.some(c => c.status !== "closed" && !isMission(namespace, c))) return undefined;
 	const { proven, missionCount } = workOf(namespace, children);
-	return proven.length > 0 || missionCount > 0 ? "closes" : undefined;
+	return proven.length > 0 || missionCount > 0 || movedTo(namespace, view.issue) ? "closes" : undefined;
 }
 
 function proofArgs(items: any[]): string[] {
@@ -310,6 +316,9 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				} else if (!proven.length && missionCount) {
 					verdict = ["--wontfix"];
 					basis = `It held no proven work, only ${runsPhrase} and tasks closed without proof, so it is closed as wontfix, not as done.`;
+				} else if (!proven.length && movedTo(namespace, initial.issue)) {
+					verdict = ["--wontfix"];
+					basis = `The plan moved to ${movedTo(namespace, initial.issue)} in another project, and this parent held no completed work, so it is closed as wontfix, not as done.`;
 				} else if (proven.length && proven.every(c => c.closed_reason === "audit-no-change")) {
 					// Kata takes only no-change-audit and reviewed-paths evidence with this reason: a hidden child, or evidence of an unknown type, is named, not cited.
 					verdict = ["--audit-no-change", "--evidence", evidenceValue("no-change-audit", "every child issue was closed as an audit that found nothing to change"), ...proofArgs(evidence.filter(e => e.type !== "external"))];

@@ -10,6 +10,7 @@ export const WORDING: ToolWording = {
 	takeOverFirst: "send the list with takeover: true",
 	// A claim the agent runs in its shell does not reach the plugin here.
 	feedsClaims: false,
-	// todowrite takes `ref` only on a session's first call, so the way out of a shared ticket is a fresh session.
+	// todowrite takes `ref` and `workspace` only on a session's first call, so the way out of a shared ticket, or of a plan in another project, is a fresh session.
 	planUnder: ticket => `start a session whose first todowrite passes ref ${ticket}`,
+	planIn: folder => `start the next session in ${folder}, or pass workspace: "${folder}" on a session's first todowrite call`,
 };

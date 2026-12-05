@@ -6,6 +6,11 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Added
 
+#### Plans
+
+- `todo init` takes `workspace: <folder>` for work in another repo whose `.kata.toml` names another Kata project: the plan gets a new automatic parent in that project. A plan with open tasks needs `replace: true`, which closes them in the old project as replaced. Thanks to @salmonumbrella ([#270](https://github.com/Dangerboi/kata-plugin/issues/270)).
+- When the lead writes in a folder whose `.kata.toml` names another project than the plan's, its next `todo` result says so once per project, with how to plan there.
+
 #### Delegates
 
 - Children started by pi-subagents bind themselves to Kata. The plugin registers itself as a required child extension, hands each child the lead's parent marker through the call's extension bindings, and reserves the `subagent` call's tasks, refusing one that names an item another run holds. A child, foreground or background, gets its own issue, assignment, report and hand-back, and keeps its identity in its own instance, so children sharing a process no longer share a teammate; each of its shell commands starts with that identity, so scripts it runs act as the child too. The plugin warns when pi-subagents cannot take the registration. Thanks to @salmonumbrella ([#266](https://github.com/Dangerboi/kata-plugin/issues/266)).

@@ -213,6 +213,12 @@ function addedBy(tool: string, input: unknown, folder: string | undefined, resol
 	}
 }
 
+// The files a write tool's call changes, as the call names them (relative ones against the session's folder); none for a shell call or any other tool.
+export function writtenFiles(tool: string, input: unknown): string[] {
+	if (isShellTool(tool)) return [];
+	return [...new Set(addedBy(tool, input, undefined, joinFolder).flatMap(added => added.files ?? []).filter(file => !INTERNAL_URL.test(file)))];
+}
+
 export interface RefGuardCall {
 	// The session's folder: where a shell command runs when the call names no folder, and what a relative message file is read from.
 	folder?: string;

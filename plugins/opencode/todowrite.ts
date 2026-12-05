@@ -31,6 +31,7 @@ export const SCHEMA: Schema = {
 			},
 		},
 		ref: { type: "string", description: "First call: the existing Kata issue this plan serves." },
+		workspace: { type: "string", description: "First call: another repo's folder the work is in; the plan goes in its Kata project." },
 		takeover: { type: "boolean", description: "Take over the items this call changes from a crashed or killed session." },
 	},
 	required: ["todos"],
@@ -60,21 +61,21 @@ function check(schema: Schema, value: unknown, where: string): void {
 	} else if (typeof value !== schema.type) throw new Error(`${where} must be a ${schema.type}.`);
 }
 
-function parseInput(input: unknown): { todos: ListItem[]; ref?: string; takeover: boolean } {
+function parseInput(input: unknown): { todos: ListItem[]; ref?: string; workspace?: string; takeover: boolean } {
 	if (!input || typeof input !== "object") throw new Error("todowrite needs todos: [{content, status}], the whole list.");
 	check(SCHEMA, input, "");
-	const { todos, ref, takeover } = input as { todos: ListItem[]; ref?: string; takeover?: boolean };
-	return { todos, ref: ref?.trim() || undefined, takeover: takeover === true };
+	const { todos, ref, workspace, takeover } = input as { todos: ListItem[]; ref?: string; workspace?: string; takeover?: boolean };
+	return { todos, ref: ref?.trim() || undefined, workspace: workspace?.trim() || undefined, takeover: takeover === true };
 }
 
 const planOf = (result: TodoResult): PlanItem[] => (result.kata.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr }) => ({ content, status, blocker, ref, pr })));
 // The items whose ticket one of this session's delegates holds, by content and by ref, with the ticket and the delegate: no start while it does, it starts once the delegate lets go.
 const heldOf = (result: TodoResult): Map<string, { ref: string; delegate: string }> => new Map((result.kata.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).flatMap(t => [[t.content, { ref: t.ref, delegate: t.held! }], [t.ref, { ref: t.ref, delegate: t.held! }]] as const)));
 
-function coreOp(op: ListOp, init: { ref?: string } | undefined, takeover: boolean): [string, Record<string, unknown>] {
+function coreOp(op: ListOp, init: { ref?: string; workspace?: string } | undefined, takeover: boolean): [string, Record<string, unknown>] {
 	const taken = takeover ? { takeover: true } : {};
 	switch (op.op) {
-		case "append": return init ? ["init", { items: op.items, ...(init.ref ? { ref: init.ref } : {}) }] : ["append", { items: op.items }];
+		case "append": return init ? ["init", { items: op.items, ...(init.ref ? { ref: init.ref } : {}), ...(init.workspace ? { workspace: init.workspace } : {}) }] : ["append", { items: op.items }];
 		case "start": return ["start", { task: op.task, ...taken }];
 		case "done": return ["done", { task: op.task, message: op.message, evidence: op.evidence, ...taken }];
 		case "drop": return ["drop", { task: op.task, message: op.message, evidence: op.evidence, ...taken }];
@@ -98,7 +99,7 @@ function withEarlier(text: string, earlier: string[]): string {
 }
 
 async function write(seam: Seam, planner: Planner, input: unknown) {
-	const { todos, ref, takeover } = parseInput(input);
+	const { todos, ref, workspace, takeover } = parseInput(input);
 	return planner.batch(async job => {
 		// This view only reads the plan the diff starts from: a refused list throws it away, so it leaves the owed lines for the result that is returned.
 		let result = await planner.todo("view", {}, job, true);
@@ -108,7 +109,7 @@ async function write(seam: Seam, planner: Planner, input: unknown) {
 		const diff = diffTodoList(planOf(result), accepted, todos, WORDING, item => planner.seen(item.content));
 		if ("refusal" in diff) throw new Error(diff.refusal);
 
-		let init = hasPlan ? undefined : { ref };
+		let init = hasPlan ? undefined : { ref, workspace };
 		const stayed: string[] = [];
 		let ran = false;
 		// The Kata lines of the results before the last one, which is the only one whose text this call returns.

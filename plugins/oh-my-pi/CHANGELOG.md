@@ -4,6 +4,13 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Plans
+
+- `/todo workspace <folder>` makes the session's first plan in the Kata project the folder's `.kata.toml` names, for work in another repo. Thanks to @salmonumbrella ([#270](https://github.com/Dangerboi/kata-plugin/issues/270)).
+- When the lead or a `task` subagent writes in a folder whose `.kata.toml` names another project than the plan's, the lead's next `todo` result says so once per project, with how to plan there.
+
 ### Changed
 
 #### Inbox and attention

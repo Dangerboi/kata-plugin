@@ -4,6 +4,13 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Added
+
+#### Plans
+
+- The first `todowrite` takes `workspace: <folder>` for work in another repo whose `.kata.toml` names another Kata project: the plan is made in that project. Thanks to @salmonumbrella ([#270](https://github.com/Dangerboi/kata-plugin/issues/270)).
+- When the lead or a delegate writes in a folder whose `.kata.toml` names another project than the plan's, the lead's next `todowrite` result says so once per project, with how to plan there.
+
 ### Fixed
 
 #### Plans

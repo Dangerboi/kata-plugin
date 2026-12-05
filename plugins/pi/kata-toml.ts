@@ -12,10 +12,15 @@ export function projectOfToml(text: string): string | undefined {
 
 // The `.kata.toml` Kata reads for a folder: the nearest one above it, up to the git root, found without starting the daemon.
 export async function readKataToml(host: Pick<Platform, "path" | "readFile" | "realpath">, origin: string): Promise<string | undefined> {
+	return (await findKataToml(host, origin))?.text;
+}
+
+// The same, with the folder that holds it.
+export async function findKataToml(host: Pick<Platform, "path" | "readFile" | "realpath">, origin: string): Promise<{ folder: string; text: string } | undefined> {
 	const { path } = host;
 	let dir = origin;
 	for (;;) {
-		try { return await host.readFile(path.join(dir, ".kata.toml")); } catch { /* no config here */ }
+		try { return { folder: dir, text: await host.readFile(path.join(dir, ".kata.toml")) }; } catch { /* no config here */ }
 		try { await host.realpath(path.join(dir, ".git")); return undefined; } catch { /* keep walking */ }
 		const parent = path.dirname(dir);
 		if (parent === dir) return undefined;
