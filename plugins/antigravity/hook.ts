@@ -700,7 +700,7 @@ export function handle(event: HookEvent): HookResult {
       }
       save(id, state);
       const { next: _next, createdRefs: _createdRefs, ...publicResult } = result;
-      return publicResult;
+      return Object.keys(publicResult).length ? publicResult : ask();
     }
     return result.decision ? result : {};
   }
