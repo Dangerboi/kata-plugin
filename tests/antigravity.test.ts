@@ -146,6 +146,45 @@ test("adopting a prefixed ref does not settle the existing task first", () => is
   }
 }));
 
+test("does not settle an explicitly adopted ref when the item is removed", () => isolatedData(root => {
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  const fakeKata = path.join(root, "fake-kata");
+  const log = path.join(root, "kata.log");
+  writeFileSync(fakeKata, `#!/bin/sh
+printf '%s\\n' "$*" >> "$KATA_LOG"
+case "$1" in show) printf '{"issue":{"status":"open"}}';; esac
+`);
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  const previousLog = process.env.KATA_LOG;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  process.env.KATA_LOG = log;
+  try {
+    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "adopted", status: "open", ref: "demo#adopt" }], refs: { adopted: "demo#adopt" }, children: {} }));
+    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] demo#adopt: adopted" } } };
+    expect(handle(event)).toEqual({});
+    const remove = { ...event, toolCall: { ...event.toolCall, args: { Path: "task.md", Content: "" } } };
+    expect(handle(remove)).toEqual({});
+    expect(readFileSync(log, "utf8")).not.toContain("close demo#adopt");
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
+    else process.env.KATA_EXECUTABLE = previousKata;
+    if (previousLog === undefined) delete process.env.KATA_LOG;
+    else process.env.KATA_LOG = previousLog;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
+
+test("does not bind blocked or held plan items to subagents", () => isolatedData(root => {
+  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [
+    { phase: "Plan", content: "blocked", status: "blocked", ref: "demo#block" },
+    { phase: "Plan", content: "held", status: "held", ref: "demo#held" },
+  ], refs: { blocked: "demo#block", held: "demo#held" }, children: {} }));
+  const result = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-blocked", name: "invoke_subagent", args: { Subagents: [{ Prompt: "blocked" }, { Prompt: "held" }] } } });
+  expect(result).toEqual({});
+  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children).toEqual({});
+}));
+
 test("reopens a ref that this hook settled before accepting it again", () => isolatedData(root => {
   const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
   const fakeKata = path.join(root, "fake-kata");
