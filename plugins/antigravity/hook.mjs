@@ -1954,10 +1954,18 @@ function createPendingTasks(plan, cwd, conversationId) {
     const created = createIssue(item, cwd, conversationId, identity);
     if (created.error || !created.ref)
       return created.error || `Kata create returned no issue ref for '${item.content}'.`;
-    item.ref = created.ref;
-    plan.refs[identity] = created.ref;
-    if (!created.replayed)
-      plan.created.push(created.ref);
+    let final = created;
+    if (created.replayed && created.status === "closed") {
+      const fresh = createIssue(item, cwd, conversationId, identity, created.ref);
+      if (fresh.error || !fresh.ref)
+        return fresh.error || `Kata create returned no issue ref for '${item.content}'.`;
+      final = fresh;
+    }
+    const ref = final.ref;
+    item.ref = ref;
+    plan.refs[identity] = ref;
+    if (!final.replayed)
+      plan.created.push(ref);
   }
   return;
 }

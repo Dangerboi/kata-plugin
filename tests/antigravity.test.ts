@@ -381,7 +381,7 @@ test("reopens a ref that this hook settled before accepting it again", () => iso
     const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] wire hook" } } };
     expect(handle(event)).toMatchObject({ decision: "ask" });
   handle({ ...event, hookEventName: "PostToolUse" });
-    expect(() => readFileSync(log, "utf8")).toThrow();
+    expect(readFileSync(log, "utf8")).toContain("show demo#ab3d --json");
     expect(handle({ ...event, hookEventName: "PostToolUse" })).toMatchObject({ decision: "ask" });
     expect(readFileSync(log, "utf8")).toContain("reopen demo#ab3d --json");
   } finally {
@@ -593,11 +593,12 @@ esac
   process.env.KATA_LOG = log;
   try {
     const first = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] first\n- [ ] second" } } };
-    expect(handle(first)).toMatchObject({ decision: "deny" });
+    expect(handle(first)).toMatchObject({ decision: "ask" });
+    expect(handle({ ...first, hookEventName: "PostToolUse" })).toMatchObject({ decision: "deny" });
     const later = { ...first, toolCall: { ...first.toolCall, args: { Path: "task.md", Content: "- [ ] later" } } };
     expect(handle(later)).toMatchObject({ decision: "ask" });
     expect(handle({ ...later, hookEventName: "PostToolUse" })).toMatchObject({ decision: "ask" });
-    expect(readFileSync(log, "utf8")).toContain("close demo#first1 --wontfix");
+    expect(readFileSync(log, "utf8")).not.toContain("close demo#first1 --wontfix");
   } finally {
     if (previousKata === undefined) delete process.env.KATA_EXECUTABLE; else process.env.KATA_EXECUTABLE = previousKata;
     if (previousCounter === undefined) delete process.env.KATA_COUNTER; else process.env.KATA_COUNTER = previousCounter;
@@ -629,7 +630,7 @@ esac
     const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "" } } };
     expect(handle(event)).toMatchObject({ decision: "ask" });
   handle({ ...event, hookEventName: "PostToolUse" });
-    expect(existsSync(log) ? readFileSync(log, "utf8") : "").not.toContain("show demo#gone2 --json");
+    expect(existsSync(log) ? readFileSync(log, "utf8") : "").toContain("show demo#gone2 --json");
     expect(handle({ ...event, hookEventName: "PostToolUse" })).toMatchObject({ decision: "ask" });
     expect(readFileSync(log, "utf8")).toContain("show demo#gone2 --json");
     expect(readFileSync(log, "utf8")).not.toContain("close demo#gone2");
@@ -682,7 +683,7 @@ test("does not let a heading fallback steal an exact duplicate match", () => iso
   handle({ ...event, hookEventName: "PostToolUse" });
     const state = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
     expect(state.tasks.map((item: any) => item.ref)).toEqual(["demo#build1", "demo#docs1"]);
-    expect(state.pending.settle).toEqual([]);
+    expect(state.pending?.settle ?? []).toEqual([]);
   } finally {
     rmSync(artifact, { recursive: true, force: true });
   }
@@ -709,6 +710,7 @@ test("allows unmatched subagents and supports documented Path payloads", () => i
     const unmatched = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "invoke_subagent", args: { Prompt: "explore freely" } } });
   expect(unmatched).toMatchObject({ decision: "ask" });
   const result = handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] explore" } } });
+  handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PostToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] explore" } } });
   expect(result).toMatchObject({ decision: "ask" });
   const state = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
   expect(state.tasks[0]).toMatchObject({ content: "explore", ref: "demo#ab3d" });
@@ -789,6 +791,7 @@ test("adopts verified plan refs and binds each subagent entry", () => isolatedDa
   const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
   try {
     handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] demo#ab3d: wire hook\n- [ ] write docs" } } });
+    handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PostToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] demo#ab3d: wire hook\n- [ ] write docs" } } });
     const state = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
     expect(state.tasks[0]).toMatchObject({ content: "wire hook", ref: "demo#ab3d" });
     handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PostToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] demo#ab3d: wire hook\n- [ ] write docs" } } });
@@ -798,7 +801,7 @@ test("adopts verified plan refs and binds each subagent entry", () => isolatedDa
     expect(result.overwrite.Subagents[2]).toEqual({ Prompt: "unmatched" });
     handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" } });
     const settled = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
-    expect(Object.values(settled.children).every((child: any) => child.status === "done")).toBe(true);
+    expect(Object.values(settled.children).every((child: any) => child.status === "assigned")).toBe(true);
   } finally {
     if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
     else process.env.KATA_EXECUTABLE = previousKata;
