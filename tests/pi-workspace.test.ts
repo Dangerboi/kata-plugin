@@ -6,8 +6,8 @@ import { piFixture } from "./pi-fixture";
 
 // A plan made in the Kata project of another repo's folder (`todo init` with `workspace`), and the lead's line when its work is in such a folder.
 const { scratch, kata, show, issue, unique, host } = piFixture();
-const start = async () => {
-  const app = await host();
+const start = async (options: { before?: (args: string[], opts: any) => unknown } = {}) => {
+  const app = await host(options);
   await app.event("session_start", { reason: "startup" });
   return app;
 };
@@ -49,6 +49,27 @@ test("init with workspace on a plan with open tasks is refused until replace, th
   expect((await show(old)).issue.closed_reason).toBe("wontfix");
   const parent = textOf(moved).match(new RegExp(`${other.project}#[a-z0-9]+`))![0];
   expect((await children(parent)).map((c: any) => c.title)).toEqual(["Continue there"]);
+});
+
+test("init with workspace and body gives the new parent the body and its tasks", async () => {
+  const other = await otherRepo();
+  const app = await start();
+  await app.call({ op: "init", items: ["Before the move"] });
+  const moved = await app.call({ op: "init", workspace: other.folder, replace: true, body: "Plan for the other repo.", items: ["After the move"] });
+  expect(moved.isError, textOf(moved)).toBeUndefined();
+  const parent = textOf(moved).match(new RegExp(`${other.project}#[a-z0-9]+`))![0];
+  expect((await show(parent)).issue.body).toBe("Plan for the other repo.");
+  expect((await children(parent)).map((c: any) => c.title)).toEqual(["After the move"]);
+});
+
+test("a move whose new parent cannot be made leaves the old plan's tasks open", async () => {
+  const other = await otherRepo();
+  const app = await start({ before: (args: string[], opts: any) => args[0] === "create" && opts.cwd === other.folder ? { code: 1, stdout: "", stderr: "create refused" } : undefined });
+  const old = textOf(await app.call({ op: "init", items: ["Keep me open"] })).match(/pitest#[a-z0-9]+/)![0];
+  const failed = await app.call({ op: "init", workspace: other.folder, replace: true, items: ["Never made"] });
+  expect(failed.isError).toBe(true);
+  expect((await children(old)).map((c: any) => c.status)).toEqual(["open"]);
+  expect((await show(old)).issue.status).toBe("open");
 });
 
 test("init with workspace naming the plan's own project keeps the plan", async () => {

@@ -1992,10 +1992,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// Moves the plan to a new automatic parent in `to.folder`'s project. The automatic parent it leaves keeps its issues: one that holds no work (no child, or only
 	// children closed without a claim of work) is closed as wontfix naming the new one (Kata takes a `superseded-by` ref only in the issue's own project); any
 	// other is closed by the settlement audit like every automatic parent.
-	async function movePlan(job: Job, ctx: HostContext, params: any, to: PlanFolder): Promise<string | undefined> {
+	// `left`: the open tasks of the plan it leaves, closed in their project as replaced once the new parent exists, so a create that fails leaves the old plan whole.
+	async function movePlan(job: Job, ctx: HostContext, params: any, to: PlanFolder, left: Task[] = []): Promise<string | undefined> {
 		const old = state.plan.auto ? state.plan.parent : undefined, oldWorkspace = state.plan.workspace;
 		const ref = await newAutomaticParent(job, ctx, params, to);
-		if (old && ref) await retireLeft(job, old, oldWorkspace, ref).catch(debug);
+		if (!ref) return ref;
+		for (const task of left) await remove(job, task, { message: `replaced by a new todo plan in ${to.project} (${ref})` }, oldWorkspace);
+		if (old) await retireLeft(job, old, oldWorkspace, ref).catch(debug);
 		return ref;
 	}
 
@@ -2266,19 +2269,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			const wanted = new Set(desired.map(itemKey));
 			const resolved = await resolveNamed(job, desired, state.plan.workspace, d => !state.named.some(t => itemKey(t) === itemKey(d)));
 			if (state.plan.parent && state.plan.auto) await load(job, state.plan.workspace);
-			// `workspace` naming another project's folder: the plan's open tasks are closed as replaced where they are, and a new automatic parent is made there.
+			// `workspace` naming another project's folder: a new automatic parent is made there, and the plan's open tasks are closed as replaced where they are.
 			const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
 			if (moving?.moves) {
 				if (!needsParent(desired.map(d => d.content))) throw new Error("workspace places the plan's parent issue, and a plan of only ticket items has none, so nothing changed. Leave workspace out.");
 				const left = state.plan.tasks.filter(t => !t.ticket && OPEN.has(t.status));
 				if (left.length && params.replace !== true) throw new Error(`init with workspace makes a new plan in ${moving.project}, and the open tasks of ${state.plan.parent} would stay in ${projectOf(state.plan.parent!)}, so nothing changed:\n${left.map(t => `- ${MARK[t.status]} ${t.content}`).join("\n")}\nTo close them there as replaced, call init again with replace: true.`);
 				refuseDropped(params.replace === true, state.plan.tasks, new Set(state.plan.tasks.filter(t => t.ticket && wanted.has(itemKey(t))).map(itemKey)));
-				for (const task of left) await remove(job, task, { message: `replaced by a new todo plan in ${moving.project}` }, state.plan.workspace);
-				await movePlan(job, ctx, params, moving);
+				await movePlan(job, ctx, params, moving, left);
+				// The new parent took the body; the rest of the init runs under it as under any parent.
+				params = { ...params, body: undefined };
 			}
 			const choice = await decidePlanParent(parentSources(ctx, params.ref));
 			const target = choice.parent;
-			if (givenBody(params.body) !== undefined && !moving?.moves && (target || !needsParent(desired.map(d => d.content)))) throw new Error(NO_PARENT_BODY);
+			if (givenBody(params.body) !== undefined && (target || !needsParent(desired.map(d => d.content)))) throw new Error(NO_PARENT_BODY);
 			if (target) {
 				const workspace = choice.workspace;
 				const keepsParent = choice.provenance === "init" ? target === state.plan.parent || state.aliases.has(target) : namesPlanParent(state.plan.parent, state.aliases, target);
@@ -3523,10 +3527,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const parent = state.plan.parent;
 		if (!parent || state.plan.local || (main(ctx) ? sid(ctx) !== currentId : !host.delegateStore.of(ctx))) return;
 		const base = ctx.cwd ?? platform.cwd();
-		const shellFolder = (input: unknown) => { const { cwd, workdir } = (input ?? {}) as { cwd?: unknown; workdir?: unknown }; const folder = cwd || workdir; return typeof folder === "string" && folder ? [folder] : []; };
-		const named = isShellTool(call.tool) ? shellFolder(call.input) : writtenFiles(call.tool, call.input);
-		for (const file of named) {
-			const origin = path.resolve(base, home(file));
+		const inShell = isShellTool(call.tool), { cwd, workdir } = (call.input ?? {}) as { cwd?: unknown; workdir?: unknown };
+		const named = inShell ? [cwd || workdir].filter((folder): folder is string => typeof folder === "string" && !!folder) : writtenFiles(call.tool, call.input);
+		for (const name of named) {
+			// A written file's folder; a shell call's folder, and `ast_edit`'s paths (folders as well as files), as they are.
+			const at = path.resolve(base, home(name)), origin = inShell || call.tool.toLowerCase() === "ast_edit" ? at : path.dirname(at);
 			if (!workFolders.has(origin)) workFolders.set(origin, findKataToml(platform, origin).then(found => found && { folder: found.folder, project: projectOfToml(found.text) }));
 			const found = await workFolders.get(origin)!;
 			if (!found?.project || found.project === projectOf(parent)) continue;
