@@ -61,23 +61,23 @@ export function taskFile(event: HookEvent): string | undefined {
 export function applyEdit(current: string, args: Record<string, any>): string {
   const whole = argString(args, "content", "Content", "CodeContent");
   if (whole !== undefined) return whole;
-  const replacementEntries = args.Replacements ?? args.replacements ?? args.ReplacementContents;
+  const replacementEntries = args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
   if (Array.isArray(replacementEntries)) {
     return replacementEntries.reduce((text: string, entry: Record<string, any>) => {
       const target = argString(entry, "Target", "target", "TargetContent") ?? "";
       const replacement = argString(entry, "Replacement", "replacement", "ReplacementContent") ?? "";
-      return target ? text.replace(target, () => replacement) : text;
+      return target ? (args.AllowMultiple === true ? text.replaceAll(target, replacement) : text.replace(target, () => replacement)) : text;
     }, current);
   }
   if (Array.isArray(args.TargetContent) && Array.isArray(args.ReplacementContent)) {
     return args.TargetContent.reduce((text: string, target: unknown, index: number) => {
       const replacement = args.ReplacementContent[index];
-      return typeof target === "string" && typeof replacement === "string" ? text.replace(target, () => replacement) : text;
+      return typeof target === "string" && typeof replacement === "string" ? (args.AllowMultiple === true ? text.replaceAll(target, replacement) : text.replace(target, () => replacement)) : text;
     }, current);
   }
   const target = argString(args, "Target", "target", "TargetContent") ?? "";
   const replacement = argString(args, "Replacement", "replacement", "ReplacementContent") ?? "";
-  return target ? current.replace(target, () => replacement) : current;
+  return target ? (args.AllowMultiple === true ? current.replaceAll(target, replacement) : current.replace(target, () => replacement)) : current;
 }
 
 const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -307,15 +307,18 @@ function inWorkspace(event: HookEvent, file: string): boolean {
 function writeContent(event: HookEvent): { file?: string; text?: string } {
   const args = event.toolCall?.args ?? {};
   const writeTool = ["write_file", "write_to_file"].includes(String(event.toolCall?.name));
-  const entries = args.Replacements ?? args.replacements ?? args.ReplacementContents;
+  const entries = args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
   const replacements = Array.isArray(entries)
     ? entries.map((entry: Record<string, any>) => argString(entry, "Replacement", "replacement", "ReplacementContent", "newText", "new_string") ?? "").join("\n")
+    : undefined;
+  const parallel = Array.isArray(args.ReplacementContent)
+    ? args.ReplacementContent.filter((value: unknown): value is string => typeof value === "string").join("\n")
     : undefined;
   return {
     file: argString(args, "Path", "path", "file_path", "TargetFile", "target"),
     text: writeTool
       ? argString(args, "content", "Content", "CodeContent")
-      : replacements ?? argString(args, "Replacement", "replacement", "ReplacementContent", "newText", "new_string")
+      : replacements ?? parallel ?? argString(args, "Replacement", "replacement", "ReplacementContent", "newText", "new_string")
   };
 }
 
