@@ -1,4 +1,4 @@
-import { assistantMessage, selectDelegateCall, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexReservation, type CodexUnboundStart } from "./codex-runtime";
+import { assistantMessage, selectDelegateCall, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexReservation, type CodexStart, type CodexUnboundStart } from "./codex-runtime";
 import { Refusal, spawnText, teammateFor, type DelegateAssignment } from "../core/delegates";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
@@ -87,7 +87,35 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
     (!nickname || !start.nickname || start.nickname === nickname));
   const pendingIndex = pendingMatches.length === 1 ? pending.indexOf(pendingMatches[0]) : -1;
   const pendingAmbiguous = pendingMatches.length > 1;
-  if (!call && pendingIndex >= 0) {
+  // Without a child type, every unstarted call remains a possible owner, so
+  // do not consume one tombstone by guessing across agent types.
+  const compatibleCalls = state.calls.filter((item: CodexCall) => !item.started && (!agentType || item.agent === agentType));
+  // A tombstone and an unstarted call of the same type cannot identify which
+  // child owns which reservation. Release those calls before recording this
+  // start as untracked, so a later child cannot take one by elimination.
+  const pendingHasCompetingCall = !call && pendingMatches.length > 0 && compatibleCalls.length > 0;
+  if (pendingHasCompetingCall) {
+    for (const competing of compatibleCalls) root.delegates.release(competing.id);
+    state.calls = state.calls.filter((item: CodexCall) => !compatibleCalls.includes(item));
+  }
+  if (!call && (pendingHasCompetingCall || pendingAmbiguous)) {
+    // This child cannot own any one of the compatible tombstones. Retire the
+    // tombstones and record the child immediately as untracked, so a later
+    // spawn cannot claim it by elimination.
+    // A unique tombstone alongside a competing call still represents the
+    // other child, so leave it for that later start. With several tombstones
+    // and no competing calls, retire one pairing for this child.
+    if (!pendingHasCompetingCall && pendingMatches.length) {
+      const index = pending.indexOf(pendingMatches[0]);
+      if (index >= 0) pending.splice(index, 1);
+    }
+    state.pendingStarts = pending;
+    await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: "", name: nickname, agent: agentType, index: 0, untracked: true }, NO_JOB);
+    const prompt = await promptContext(core, ctx);
+    context("SubagentStart", prompt || assignmentText(root.delegates.assignment(ctx)));
+    return;
+  }
+  if (!call && pendingIndex >= 0 && !pendingHasCompetingCall) {
     pending.splice(pendingIndex, 1);
     state.pendingStarts = pending;
     await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: "", name: nickname, agent: agentType, index: 0, untracked: true }, NO_JOB);
@@ -180,7 +208,13 @@ async function run() {
         const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
         const expectedType = outputAgentType || call.agent;
         const matching = expectedType ? unbound.filter(start => start.agentType === expectedType) : [];
-        const index = matching.length === 1 ? unbound.indexOf(matching[0]) : -1;
+        const pending = (state.pendingStarts as CodexStart[] | undefined) ?? [];
+        const competingCalls = state.calls.some((item: CodexCall) => item !== call && !item.started && (!expectedType || item.agent === expectedType));
+        const competingTombstones = expectedType && pending.some(start => !start.agentType || start.agentType === expectedType);
+        // A start can be attached here only when this call is its sole
+        // possible owner. Otherwise retain both sides as tombstones and let
+        // the eventual explicit child identity settle them as untracked.
+        const index = matching.length === 1 && !competingCalls && !competingTombstones ? unbound.indexOf(matching[0]) : -1;
         if (index >= 0) {
           id = unbound[index].id;
           unbound.splice(index, 1);
@@ -200,9 +234,21 @@ async function run() {
       if (call && !id && !outputChild && !call.agentId) {
         root.delegates.release(call.id);
         state.calls = state.calls.filter((item: CodexCall) => item !== call);
-        const pending = state.pendingStarts ?? [];
-        pending.push({ agentType: call.agent, taskName: outputTask, nickname: outputNickname });
-        state.pendingStarts = pending;
+        const expectedType = outputAgentType || call.agent;
+        const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
+        const matching = expectedType ? unbound.filter(start => start.agentType === expectedType) : [];
+        if (matching.length) {
+          for (const start of matching) {
+            const index = unbound.indexOf(start);
+            if (index >= 0) unbound.splice(index, 1);
+            await root.delegates.start({ id: start.id, sessionId: start.id, leadSessionId: rootId, text: "", agent: start.agentType, index: 0, untracked: true }, NO_JOB);
+          }
+          state.unboundStarts = unbound;
+        } else if (!expectedType || !state.delegates.some((record: any) => record.state === "untracked" && record.agent === expectedType)) {
+          const pending = state.pendingStarts ?? [];
+          pending.push({ agentType: call.agent, taskName: outputTask, nickname: outputNickname });
+          state.pendingStarts = pending;
+        }
       } else if (call && id && occupied) {
         // A duplicate agent id cannot safely identify this call. Retaining it
         // would let a later task-name start consume the wrong reservation.
@@ -222,6 +268,13 @@ async function run() {
   if (name === "SubagentStop") {
     await withCore(event, async (_core, _ctx, state, _save, root) => {
       if (!agentId) return;
+      // A raced child can finish before its spawn result identifies the
+      // reservation. Record that run before applying report and exit events,
+      // otherwise the delegate store drops both events as unknown.
+      const known = state.delegates.some(record => record.id === agentId);
+      if (!known) {
+        await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: "", agent: agentType, index: 0, untracked: true }, NO_JOB);
+      }
       const report = String(event.last_assistant_message || event.lastAssistantMessage || "").trim();
       if (report) await root.delegates.apply({ type: "reported", id: agentId, text: report }, NO_JOB);
       const reason = String(event.outcome || event.status || event.stop_reason || event.reason || "ended").toLowerCase();
