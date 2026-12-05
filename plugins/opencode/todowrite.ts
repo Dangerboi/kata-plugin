@@ -31,7 +31,7 @@ export const SCHEMA: Schema = {
 			},
 		},
 		ref: { type: "string", description: "First call: the existing Kata issue this plan serves." },
-		workspace: { type: "string", description: "First call: folder of the repo the work is in, when its .kata.toml names another Kata project than the session's folder: the plan is made in that project." },
+		workspace: { type: "string", description: "First call: another repo's folder the work is in; the plan goes in its Kata project." },
 		takeover: { type: "boolean", description: "Take over the items this call changes from a crashed or killed session." },
 	},
 	required: ["todos"],

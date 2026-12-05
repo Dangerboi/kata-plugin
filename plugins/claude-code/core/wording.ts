@@ -107,7 +107,7 @@ export const TODO_PARAMS = {
 	items: "tasks for flat init or append",
 	reason: "blocker note for block",
 	ref: "existing Kata issue the plan serves (init)",
-	workspace: "init: folder of the repo the work is in, when its .kata.toml names another Kata project than the session's folder: the plan is made in that project",
+	workspace: "init: another repo's folder the work is in; the plan goes in its Kata project",
 	replace: "init: replace a plan that still has open tasks (they close as wontfix)",
 	takeover: "start/done/drop/rm/block/unblock: take over tasks a crashed or killed session started",
 	message: "done: the proof; drop/rm: reason; init without ref: title for the automatic parent",
