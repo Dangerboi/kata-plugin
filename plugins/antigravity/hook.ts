@@ -461,9 +461,10 @@ function createPendingTasks(plan: MirrorPlan, cwd: string, conversationId: strin
       if (fresh.error || !fresh.ref) return fresh.error || `Kata create returned no issue ref for '${item.content}'.`;
       final = fresh;
     }
-    item.ref = final.ref;
-    plan.refs[identity] = final.ref;
-    if (!final.replayed) plan.created.push(final.ref);
+    const ref = final.ref!;
+    item.ref = ref;
+    plan.refs[identity] = ref;
+    if (!final.replayed) plan.created.push(ref);
   }
   return undefined;
 }
