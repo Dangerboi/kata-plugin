@@ -546,7 +546,7 @@ function mirror(state, proposed, cwd, conversationId) {
     }
     if (item.ref && item.status !== "done") {
       const hookSettled = Boolean(state.settled?.[item.ref]);
-      if (!createdNow || hookSettled) {
+      if (hookSettled) {
         const result = ensureOpenRef(item.ref, cwd, hookSettled);
         if (result.error)
           return { decision: "deny", reason: `Kata could not reopen ${item.ref} for '${item.content}': ${result.error}` };
@@ -763,6 +763,11 @@ ${plan}` } }] };
   }
   if (event.hookEventName === "Stop") {
     const canceled = String(event.terminationReason ?? "").toUpperCase() === "USER_CANCELED";
+    if (!canceled && !event.continuationActive && event.fullyIdle !== false) {
+      for (const child of Object.values(state.children))
+        if (child.status === "assigned")
+          child.status = "done";
+    }
     const childOpen = Object.values(state.children).some((child) => child.status === "assigned");
     if (!canceled && !event.continuationActive && event.fullyIdle !== false && (childOpen || state.tasks.some((item) => item.status === "open" || item.status === "working"))) {
       return { decision: "continue", reason: childOpen ? "A Kata subagent assignment is still active. Continue until it reports back." : "The Kata plan still has open tasks. Continue until each is closed with evidence, then mark task.md items [x]." };

@@ -270,7 +270,7 @@ function mirror(state: State, proposed: string, cwd: string, conversationId: str
       // by an earlier attempt. That evidence must remain closed rather than
       // being reopened as a fresh plan item. Reopening is reserved for refs
       // this hook itself settled when a prior plan removed them.
-      if (!createdNow || hookSettled) {
+      if (hookSettled) {
         const result = ensureOpenRef(item.ref, cwd, hookSettled);
         if (result.error) return { decision: "deny", reason: `Kata could not reopen ${item.ref} for '${item.content}': ${result.error}` };
       }
@@ -483,6 +483,9 @@ export function handle(event: HookEvent): HookResult {
 
   if (event.hookEventName === "Stop") {
     const canceled = String(event.terminationReason ?? "").toUpperCase() === "USER_CANCELED";
+    if (!canceled && !event.continuationActive && event.fullyIdle !== false) {
+      for (const child of Object.values(state.children)) if (child.status === "assigned") child.status = "done";
+    }
     const childOpen = Object.values(state.children).some(child => child.status === "assigned");
     if (!canceled && !event.continuationActive && event.fullyIdle !== false && (childOpen || state.tasks.some(item => item.status === "open" || item.status === "working"))) {
       return { decision: "continue", reason: childOpen ? "A Kata subagent assignment is still active. Continue until it reports back." : "The Kata plan still has open tasks. Continue until each is closed with evidence, then mark task.md items [x]." };
