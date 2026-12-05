@@ -208,8 +208,8 @@ export const isMission = (namespace: string, issue: Pick<KataIssue, "metadata">)
 export const missionCloseArgs = (ref: string) => ["close", ref, "--wontfix", "--message", `${ref} recorded the run of a subagent that had no Kata issue of its own, in an earlier version of the plugin; its report is in the comments. Closed without a claim that any work was completed.`];
 
 // What marks a session's automatic parent, the issue the plugin makes for a plan that serves no existing one: its metadata
-// keys (the flag, the session that owns it, the workspace it was made from) and its label.
-export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, title: `${namespace}.parent_title`, titled: `${namespace}.parent_title_from_delegates`, workspace: `${namespace}.workspace`, label: `${namespace}-session` });
+// keys (the flag, the session that owns it, the workspace it was made from, the parent a plan moved to from it) and its label.
+export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.auto_parent`, session: `${namespace}.session_id`, title: `${namespace}.parent_title`, titled: `${namespace}.parent_title_from_delegates`, workspace: `${namespace}.workspace`, moved: `${namespace}.moved_to`, label: `${namespace}-session` });
 // The metadata a delegate's issue carries under the host's namespace: the subagent that holds it, the id its own session has in AgentsView and, for a host that observes its delegates, their run state and parent agent. Hosts name keys of another namespace through it too.
 export const delegateKeys = (namespace: string) => ({
 	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,
