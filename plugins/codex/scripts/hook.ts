@@ -65,7 +65,7 @@ async function planUpdate(core: any, ctx: any, state: any, next: CodexPlan): Pro
 }
 
 async function promptContext(core: any, ctx: any): Promise<string> {
-  const { sections } = await core.session.beforePrompt(ctx, { context: false, inbox: false });
+  const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
   return [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo].filter(Boolean).join("\n\n");
 }
 
