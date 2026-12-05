@@ -151,7 +151,7 @@ function editHasLineScope(value: Record<string, any>): boolean {
 
 function ambiguousEditTarget(current: string, args: Record<string, any>): boolean {
   const targets: { value: string; scoped: boolean }[] = [];
-  const entries = args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
+  const entries = args.Edits ?? args.edits ?? args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
   if (Array.isArray(entries)) {
     for (const entry of entries) {
       if (entry && typeof entry === "object") {
@@ -167,7 +167,7 @@ function ambiguousEditTarget(current: string, args: Record<string, any>): boolea
     const value = argString(args, "Target", "target", "TargetContent", "oldText", "old_string");
     if (value) targets.push({ value, scoped: editHasLineScope(args) });
   }
-  return targets.some(({ value, scoped }) => !scoped && current.indexOf(value) !== current.lastIndexOf(value));
+  return targets.some(({ value, scoped }) => !scoped && args.AllowMultiple !== true && current.indexOf(value) !== current.lastIndexOf(value));
 }
 
 const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -482,7 +482,7 @@ function inWorkspace(event: HookEvent, file: string): boolean {
 function writeContent(event: HookEvent): { file?: string; text?: string } {
   const args = event.toolCall?.args ?? {};
   const writeTool = ["write_file", "write_to_file"].includes(String(event.toolCall?.name));
-  const entries = args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
+  const entries = args.Edits ?? args.edits ?? args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
   const replacements = Array.isArray(entries)
     ? entries.map((entry: Record<string, any>) => argString(entry, "Replacement", "replacement", "ReplacementContent", "newText", "new_string") ?? "").join("\n")
     : undefined;
@@ -571,7 +571,7 @@ function bindDelegate(state: State, event: HookEvent): HookResult {
   const suffixFor = (task: TaskItem) => `\n\nKata assignment: ${task.ref || task.content}. Close it with evidence before reporting done.`;
   if (array) {
     const key = Array.isArray(args.Subagents) ? "Subagents" : "subagents";
-    return { overwrite: { [key]: values.map(value => {
+    return { decision: "ask", overwrite: { [key]: values.map(value => {
       const task = matchingTaskValue(state, value).task;
       if (!task) return value;
       const promptKey = Object.prototype.hasOwnProperty.call(value, "Prompt") ? "Prompt" : "prompt";
@@ -580,7 +580,7 @@ function bindDelegate(state: State, event: HookEvent): HookResult {
   }
   const task = bindings[0].task!;
   const key = Object.prototype.hasOwnProperty.call(args, "Prompt") ? "Prompt" : "prompt";
-  return { overwrite: { [key]: `${String(args[key] ?? "")}${suffixFor(task)}` } };
+  return { decision: "ask", overwrite: { [key]: `${String(args[key] ?? "")}${suffixFor(task)}` } };
 }
 
 export function handle(event: HookEvent): HookResult {
@@ -595,7 +595,7 @@ export function handle(event: HookEvent): HookResult {
     const shell = kataShell({ basename: file => path.basename(file), executable: process.env.KATA_EXECUTABLE || "kata", vars: [] });
     const transcriptOverride = [...command.matchAll(/\b(KATA_TRANSCRIPT_AGENT|KATA_TRANSCRIPT_SESSION_ID)=([^\s;&|]+)/gi)]
       .some(match => match[1].toUpperCase() === "KATA_TRANSCRIPT_AGENT" ? match[2].replace(/^['\"]|['\"]$/g, "") !== "antigravity" : match[2].replace(/^['\"]|['\"]$/g, "") !== id);
-    const identityOverride = /\bkata\b/i.test(command) && (Boolean(shell.identityAssignment(command)) || transcriptOverride || /\bkata\b[\s\S]*--(?:as|teammate)(?:=|\s)/i.test(command));
+    const identityOverride = /\bkata\b/i.test(command) && (Boolean((shell as any).identityAssignment?.(command)) || transcriptOverride || /\bKATA_(?:AUTHOR|TEAMMATE|ACTOR|USER|SESSION_ID)=/i.test(command) || /\bkata\b[\s\S]*--(?:as|teammate)(?:=|\s)/i.test(command));
     if (identityOverride) return { decision: "deny", reason: "Kata identity and transcript overrides are controlled by the Antigravity hook." };
     const guard = gitMessageGuard(command, refs);
     if (guard) return { decision: "deny", reason: guard };
@@ -605,7 +605,7 @@ export function handle(event: HookEvent): HookResult {
       .replaceAll("KATA_TRANSCRIPT_AGENT='antigravity'", "KATA_TRANSCRIPT_AGENT=antigravity");
     if (routed === command) return ask();
     const key = typeof event.toolCall?.args?.CommandLine === "string" ? "CommandLine" : "command";
-    return { overwrite: { [key]: routed } };
+    return { decision: "ask", overwrite: { [key]: routed } };
   }
 
   if (event.hookEventName === "PreToolUse" && name === "invoke_subagent") {
@@ -751,6 +751,6 @@ if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(pro
   process.stdin.on("data", chunk => input += chunk);
   process.stdin.on("end", () => {
     try { process.stdout.write(JSON.stringify(handle(JSON.parse(input)))); }
-    catch { process.stdout.write("{}"); }
+    catch { process.stdout.write(JSON.stringify({ decision: "ask" })); }
   });
 }
