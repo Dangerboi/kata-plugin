@@ -49,7 +49,7 @@ The plugin closes the automatic parent only when the session is archived or dele
 
 ## Claude Code
 
-Install `kata-cc` as the [installation guide](../how-to/install.md#claude-code) shows, then install Kata's hook, which Claude Code needs for the contract and inbox unless the plugin's `contract` option is on:
+Install `kata-cc` as the [installation guide](../how-to/install.md#claude-code) shows, then install Kata's hook, which Claude Code needs for the contract unless the plugin's `contract` option is on:
 
 ```sh
 kata agent-hook install claude --local

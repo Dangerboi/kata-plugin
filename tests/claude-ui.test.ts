@@ -236,7 +236,7 @@ test("an unknown /kata subcommand answers with the usage before any session work
 	expect(h.calls).toEqual([]);
 });
 
-test("/kata says Kata supplies the inbox only with the mod's contract and live inbox both off", async () => {
+test("/kata names the plugin's inbox delivery whatever the contract option", async () => {
 	const address = `${author}/kata-owner`;
 	const rows = async (contract: boolean, liveInbox: boolean) => {
 		const h = host({ env: { KATA_INBOX_USER: address }, options: { kataExecutable: binary, contract, liveInbox } });
@@ -247,7 +247,7 @@ test("/kata says Kata supplies the inbox only with the mod's contract and live i
 		return text.split("\n").find((line: string) => line.startsWith("inbox      "))?.slice(11);
 	};
 	const hint = " · set KATA_TEAMMATE=kata-owner to receive replies to your comments";
-	expect(await rows(false, false)).toBe(`${address} · none — run kata agent setup claude${hint}`);
+	expect(await rows(false, false)).toBe(`${address} · per prompt${hint}`);
 	expect(await rows(true, false)).toBe(`${address} · per prompt${hint}`);
 	expect(await rows(false, true)).toBe(`${address} · live${hint}`);
 });

@@ -68,7 +68,7 @@ export default {
 			// The plan section changes with almost every plan change, and a changed system prompt breaks the provider's cache for the
 			// whole history after it. While the request window holds a `todowrite` result the model has the plan already, so no section is built and Kata is not read for it.
 			const held = holdsPlan(event.messages, "todowrite");
-			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { context: false, plan: !held });
+			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { contract: false, inbox: false, plan: !held });
 			if (sections.todo && !held) event.system.push({ type: "text", text: sections.todo });
 		});
 		const onLead = (types: readonly string[], act: (lead: Lead, type: string) => Promise<unknown>) => seam.events(types, async (event, role) => {

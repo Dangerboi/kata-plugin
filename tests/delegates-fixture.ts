@@ -49,7 +49,7 @@ export function delegatesFixture() {
     const delegate = (name: string) => {
       const own = agent(), delegateCtx = { cwd, agent: { kind: "sub", id: name }, sessionManager: { getSessionId: () => name } };
       return {
-        assignment: async () => (await own.session.beforePrompt(delegateCtx, { context: false })).sections.assignment,
+        assignment: async () => (await own.session.beforePrompt(delegateCtx, { contract: false, inbox: false })).sections.assignment,
         unassigned: async () => (await own.todo.apply(delegateCtx, "view", {}, NO_JOB)).content[0].text as string,
         todo: (op: string, params: Record<string, unknown>) => own.todo.apply(delegateCtx, op as any, params, NO_JOB),
       };

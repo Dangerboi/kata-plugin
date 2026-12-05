@@ -48,11 +48,10 @@ export interface Settings {
 	debugFile?: string;
 	// The `contract` option as given.
 	contractOption: boolean;
-	// Whether the plugin adds the contract and inbox sections to prompts: the `contract` option, unless Kata's own contract hook is
-	// configured for the session (a session start sets it, `standDown` in lead.ts): `kata agent setup claude` owns them then.
+	// Whether the plugin adds the contract section to prompts: the `contract` option, unless Kata's own contract hook is
+	// configured for the session (a session start sets it, `standDown` in lead.ts): `kata agent setup claude` owns it then.
+	// The inbox section is always the plugin's.
 	context: boolean;
-	// With the contract and the live inbox both off, Kata's agent hook reads the inbox into each prompt, unfiltered.
-	nativeInbox: boolean;
 	liveInbox: boolean;
 	// The core's lookup for its settings (`CORE_SETTINGS`), from the options plugin.json declares (`refGuard`, `contractSource`):
 	// an option wins over the variable (a boolean option only turns the setting off); anything else is left to the core's environment.
@@ -69,7 +68,6 @@ export function resolveSettings(options: Record<string, unknown> | undefined, en
 		debugFile: trimmed(options?.debugFile) ?? env.get("KATA_CLAUDE_DEBUG"),
 		contractOption: context,
 		context,
-		nativeInbox: !context && !liveInbox,
 		liveInbox,
 		env: name => {
 			const setting = coreSetting(name);

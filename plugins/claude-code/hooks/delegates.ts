@@ -1,4 +1,4 @@
-import type { AgentInfo, AgentSpawnResult, EngineInterface, Hook, Next } from "claude-code";
+import type { AgentInfo, AgentSpawnResult, EngineInterface, Hook, Next, ToolCallResult } from "claude-code";
 import { NO_JOB } from "../core/kata-cli";
 import { isUntracked, spawnText, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
 import { delegateWhere, expandHome } from "../core/kata-toml";
@@ -57,11 +57,11 @@ async function find($: EngineInterface, agentId: string): Promise<Found | undefi
 	return { rt, session, record };
 }
 
-// Kata's own hook gives a subagent no contract, and the binding already carries the issue and the comment and close commands.
-const DELEGATE_SECTIONS = ["assignment"] as const satisfies readonly (typeof PROMPT_SECTIONS)[number][];
+// Kata's hook gives a subagent no contract. A delegate's own inbox opens its prompt and then arrives on its tool results.
+const DELEGATE_SECTIONS = ["assignment", "inbox"] as const satisfies readonly (typeof PROMPT_SECTIONS)[number][];
 
 async function assignmentNote($: EngineInterface, rt: Runtime, session: Session, id: string, ms: number): Promise<string | undefined> {
-	const asked = await waitFor($, rt, rt.core.delegate(id).session.beforePrompt(contextOf($, rt, session, id), { context: rt.settings.context, inbox: false }), ms);
+	const asked = await waitFor($, rt, rt.core.delegate(id).session.beforePrompt(contextOf($, rt, session, id), { contract: false }), ms);
 	if (!asked) return undefined;
 	const { sections } = asked;
 	return DELEGATE_SECTIONS.flatMap(name => {
@@ -349,8 +349,18 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	live?.deciding.get(e.agentId)?.cancel();
 	const result = await delegateCall($, e, next);
 	if (live) noteBackground(live, e, result);
-	return result;
+	return live ? withInbox($, live, e.agentId, result) : result;
 };
+
+// A delegate's own Kata inbox, after any of its tool results but `todo`: what changed since it last saw it (see `tools.inbox`).
+function withInbox($: EngineInterface, rt: Runtime, agentId: string, result: ToolCallResult): ToolCallResult {
+	const session = rt.bound;
+	if (result.deny !== undefined || !session) return result;
+	const record = recordOf(session, agentId);
+	if (!record) return result;
+	const notice = rt.core.delegate(record.id).tools.inbox(contextOf($, rt, session, record.id));
+	return notice ? { ...result, context: [...(result.context ?? []), notice] } : result;
+}
 
 // A background command is one the engine accepted and started. The result of the call the hook gets back is the engine's: `{ result: { backgroundTaskId, … }, text: "Command
 // running in background with ID: <id>. …" }` (Claude Code 2.1.334). The agent stops one with `TaskStop` (`task_id`, or its deprecated `shell_id`) or the older

@@ -198,6 +198,10 @@ export type InboxFollower = {
 	/** Opens the event stream again from the cursor it had (the scope it follows changed), keeping every request, what was told and the cursor. */
 	restream(): void;
 };
+// What the lead's live follower tells the delegates' cores: the slot key of each delegate's inbox, the delegates a stream line
+// named, and whether a follower runs. A delegate then reads its inbox when the stream names it, not on the poll interval.
+export type InboxSignals = { following: boolean; keys: Map<string, string>; due: Set<string> };
+export const createInboxSignals = (): InboxSignals => ({ following: false, keys: new Map(), due: new Set() });
 export type InboxFollowerDeps = {
 	address: string;
 	/** The session's own actor: only requests it wrote are trusted. */
@@ -207,6 +211,8 @@ export type InboxFollowerDeps = {
 	spawn(cursor: number | undefined): InboxStream | Promise<InboxStream>;
 	/** Hands the notice to the host. `done(true)` once the session has it, `done(false)` when it could not be delivered (the request stays in the section); both run at once, in the caller's turn. */
 	deliver(text: string, done: (committed: boolean) => void): void;
+	/** Every stream line, before it is parsed. */
+	line?(line: string): void;
 	/** A reply to a comment (a stream line with a `reply_kind`) was seen: the core reads the verdicts it may hold. */
 	replied?(): void;
 	/** The trusted requests rendered for the `<kata_inbox>` section ("" when there are none), and the requests and actor it was rendered from. The text leaves out a request delivered (or being delivered) to the session; `requests` has all of them, and `told` counts the delivered ones. */
@@ -525,6 +531,7 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 	}
 
 	function onLine(line: string) {
+		deps.line?.(line);
 		const id = eventIdOf(line);
 		if (id !== undefined && id > cursor) cursor = id;
 		if (line.includes('"reply_kind"')) deps.replied?.();

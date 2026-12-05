@@ -246,7 +246,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		const native = nativeSupplies(ctx.cwd);
 		if (native) core.session.stopInbox();
 		if (role.kind !== "child") asides.settle(ctx.sessionManager.getBranch());
-		const { sections: text, lead: next } = await core.session.beforePrompt(ctx, { context: !native });
+		const { sections: text, lead: next } = await core.session.beforePrompt(ctx, { contract: !native, inbox: !native });
 		if (role.kind !== "child") lead = next;
 		const sections = event.systemPromptOptions.sections;
 		if (text.contract) sections[PROMPT_TAGS.contract] = text.contract;
