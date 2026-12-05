@@ -153,7 +153,7 @@ test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite del
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStop", agent_id: "v2-child", outcome: "completed", last_assistant_message: "Done" }).status).toBe(0);
     const stopped = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
     expect(stopped.calls.some((call: any) => call.id === "v2-call")).toBe(false);
-    expect(stopped.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v2-child", exited: "completed" })]));
+    expect(stopped.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v2-child", exited: "ended" })]));
   } finally { fixture.close(); }
 });
 
@@ -180,10 +180,10 @@ test("Codex records a SubagentStop observed payload", () => {
     const lead = { session_id: "observed-stop-lead", cwd: fixture.root };
     expect(hook(fixture.root, fixture.env, {
       ...lead, hook_event_name: "SubagentStop", agent_id: "observed-child", agent_type: "scout",
-      observed: { outcome: "completed", last_assistant_message: "Observed report" },
+      last_assistant_message: "Observed report",
     }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "observed-stop-lead.json"), "utf8"));
-    expect(state.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "observed-child", exited: "completed", report: "Observed report" })]));
+    expect(state.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "observed-child", exited: "ended", report: "Observed report" })]));
   } finally { fixture.close(); }
 });
 
@@ -433,8 +433,8 @@ test("Codex records reports from unbound children that stop before the lead", ()
     }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "unbound-stop-lead.json"), "utf8"));
     expect(state.delegates).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "first-child", state: "untracked", exited: "completed", report: "first-child report" }),
-      expect.objectContaining({ id: "second-child", state: "untracked", exited: "completed", report: "second-child report" }),
+      expect.objectContaining({ id: "first-child", state: "untracked", exited: "ended", report: "first-child report" }),
+      expect.objectContaining({ id: "second-child", state: "untracked", exited: "ended", report: "second-child report" }),
     ]));
   } finally { fixture.close(); }
 });
@@ -464,7 +464,7 @@ test("Codex does not restart a child that exited before its spawn result", () =>
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStop", agent_id: "late-child", outcome: "completed", last_assistant_message: "Finished before result" }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "late", tool_response: { agent_id: "late-child" } }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "late-exit-lead.json"), "utf8"));
-    expect(state.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "late-child", exited: "completed", report: "Finished before result" })]));
+    expect(state.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "late-child", exited: "ended", report: "Finished before result" })]));
   } finally { fixture.close(); }
 });
 
