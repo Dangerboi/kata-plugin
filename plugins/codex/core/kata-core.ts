@@ -1,7 +1,7 @@
 // Generated from core/kata-core.ts; edit there.
 import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent, type ParentSources, type SavedParent } from "./plan-parent";
 import { createVerdicts } from "./verdicts";
-import { countInbox, createInboxFollower, createReplyStore, escapeMarkup, inboxRequests, knownProjectHead, projectHead, replyLookups, trustedInbox, type InboxFollower, type LiveInbox } from "./inbox";
+import { countInbox, createInboxFollower, createInboxSignals, createReplyStore, escapeMarkup, inboxRequests, knownProjectHead, projectHead, replyLookups, slotKey, trustedInbox, type InboxFollower, type InboxSignals, type LiveInbox } from "./inbox";
 import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, resemblanceOpen, type DelegateAssignment, type DelegateEvent, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
 import { createLeadNotices, type LeadNotices, type SavedLeadNotices } from "./lead-notices";
 import { createSeen, passingRuns, type Seen } from "./seen";
@@ -12,7 +12,7 @@ import { createTicketCompletion } from "./autocomplete";
 import { offendingRefs } from "./ref-guard";
 import { mcpBlocks, mcpOutcome, mcpToolCommands, mcpVerb, type McpOutcome } from "./mcp";
 import { delegateCommand, delegateContext, untrackedDelegateContext } from "./delegate-context";
-import { kataShell, type KataCall } from "./shell";
+import { kataShell, movesActor, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
 import { attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, itemTicket, leadArchiveId, META, NEEDS_REVIEW, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, WORKING, NAMELESS_PLAN_TITLE, delegateEntry, delegateLabel, delegatesTitle, ownWriteLanded, isRecord, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, SHORT_ID_ONLY, sameRef } from "./refs";
@@ -362,13 +362,13 @@ export type KataCore = ReturnType<typeof buildCore> & {
 	delegate(id: string): KataCore;
 };
 
-export function createKataCore(host: CoreHost, options: CoreOptions): KataCore {
+export function createKataCore(host: CoreHost, options: CoreOptions, signals: InboxSignals = createInboxSignals()): KataCore {
 	const delegateCores = new Map<string, KataCore>();
 	return {
-		...buildCore(host, options, () => delegateCores.clear()),
+		...buildCore(host, options, () => delegateCores.clear(), signals),
 		delegate(id) {
 			let known = delegateCores.get(id);
-			if (!known) delegateCores.set(id, known = createKataCore(delegateHost(host, id), options));
+			if (!known) delegateCores.set(id, known = createKataCore(delegateHost(host, id), options, signals));
 			return known;
 		},
 	};
@@ -503,7 +503,7 @@ const newSessionState = (workspace: string): SessionState => ({
 });
 
 // `newSession` runs after the host's `switched`, when a bind makes a different session the core's.
-function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void) {
+function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void, signals: InboxSignals) {
 	const namespace = options.namespace;
 	const wording = options.wording ?? (options.native ? NATIVE_WORDING : TODO_WORDING);
 	const listName = wording.list ?? "the todo list";
@@ -1320,7 +1320,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// `adopted`: the issue is one a create refused with `idempotency_mismatch`, and carries the labels `show` lists.
 	// `candidates`: the issues Kata found alike when the create was made (a plan task's; a replay answers by key before Kata looks for look-alikes).
 	type Candidate = { short_id: string; qualified_id: string; title: string; uid: string };
-	type Created = { ref: string; issue: KataIssue; adopted?: true; candidates?: Candidate[] };
+	// `replayed`: Kata answered with the key's first create (`original_event`), so this call wrote nothing.
+	type Created = { ref: string; issue: KataIssue; adopted?: true; replayed?: true; candidates?: Candidate[] };
 	const candidatesOf = (error: unknown): Candidate[] => {
 		const list = (error as KataError).info?.data?.candidates;
 		return Array.isArray(list) ? list.filter((c): c is Candidate => !!c && typeof c.qualified_id === "string" && typeof c.title === "string") : [];
@@ -1360,7 +1361,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		}
 		const event = out?.event ?? out?.original_event;
 		if (typeof out?.issue?.short_id !== "string" || !event?.project_name) throw new Error("kata create returned no issue identity");
-		return { ref: qualify(out.issue.short_id, event.project_name), issue: out.issue, ...(candidates?.length ? { candidates } : {}) };
+		return { ref: qualify(out.issue.short_id, event.project_name), issue: out.issue, ...(out.event ? {} : { replayed: true as const }), ...(candidates?.length ? { candidates } : {}) };
 	}
 
 	// Reopens a closed issue and checks it again at the revision the reopen leaves, so any other change in between refuses.
@@ -1375,15 +1376,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending", given?: string): Promise<void> {
 		const parent = state.plan.parent;
 		const body = given ?? (loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`);
+		const blockers = blockersFor(phase, pool);
 		const created = await keyedCreate(job, `${namespace}-kata:${digest(parent!, phase, content)}`, [
 			"--parent", parent!, "--project", projectOf(parent!), "--body", body,
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
 			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []),
-			...blockersFor(phase, pool).flatMap(ref => ["--blocked-by", ref]), "--", content,
+			...blockers.flatMap(ref => ["--blocked-by", ref]), "--", content,
 		], cwd, true);
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
 		pool.push({ ref, content, phase, status });
+		// A replay writes no links; a new task's `--blocked-by` bumps each blocker once.
+		if (!created.adopted && !created.replayed) for (const blocker of blockers) await rebaseClose(job, blocker, cwd, 1);
 		if (created.candidates) await warnLookalikes(job, ref, issue.uid, content, created.candidates, pool);
 		// Replays may restore removed work, but never another writer's task.
 		if (issue.status === "closed" || issue.metadata?.[META.removed] === true) {
@@ -1759,7 +1763,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			try { await transition(job, task, "abandoned", { ...change, remove: true }, cwd); }
 			catch (error) {
 				// A close Kata defers leaves the task open for a while, and an open blocker holds its dependants: free them now. A close that lands frees them itself.
-				if (error instanceof ClosePending) await unblockDependants(job, task, cwd);
+				if (error instanceof ClosePending) await rebaseClose(job, task.ref, cwd, await unblockDependants(job, task, cwd));
 				throw error;
 			}
 		}
@@ -1768,12 +1772,23 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		settlement.cancelTaskClose(task.ref);
 	}
 
-	// Takes `task` out of the blockers of the open tasks that wait on it, as the plan last read them from Kata. Best effort: a link left behind only holds the dependant back.
-	async function unblockDependants(job: Job, task: Task, cwd: string): Promise<void> {
+	// Takes `task` out of the blockers of the open tasks that wait on it, as the plan last read them from Kata, and returns how many
+	// links it removed. Best effort: a link left behind only holds the dependant back.
+	async function unblockDependants(job: Job, task: Task, cwd: string): Promise<number> {
+		let removed = 0;
 		for (const child of loaded) {
 			if (child.status !== "open" || !child.blocked_by?.some(b => b.qualified_id === task.ref)) continue;
-			await kata.run(job, ["edit", qualifiedRef(child, state.plan.parent!), "--remove-blocked-by", task.ref], cwd).catch(debug);
+			await kata.run(job, ["edit", qualifiedRef(child, state.plan.parent!), "--remove-blocked-by", task.ref], cwd).then(() => removed++, debug);
 		}
+		return removed;
+	}
+
+	// Kata after 0.24 bumps both ends of a link write: a close pended on `ref` moves past the `bumps` revisions our own links added,
+	// so the drain does not take them for another writer's change. Best effort: a failed read leaves the close to be dropped.
+	async function rebaseClose(job: Job, ref: string, cwd: string, bumps: number): Promise<void> {
+		if (!bumps || !settlement.hasTaskClose(ref)) return;
+		try { settlement.rebaseTaskClose(ref, (await kata.show(job, ref, cwd)).issue.revision, bumps); }
+		catch (error) { debug(error); }
 	}
 
 	// Auto-start, run by init and done only, begins a plain task: a ticket item is never started by it, as claiming a ticket is the model's call, made with an explicit start.
@@ -3758,7 +3773,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			// it reads none, and never the lead's. A pi child's own process already holds its address in KATA_INBOX_USER.
 			if (record && inbox && mode.kind === "session") {
 				const user = mode.user, own = user.endsWith(`/${record.teammate}`);
-				inboxRead = readInbox(entry, job, cwd, delegates.assignment(ctx)?.ref, mine => own ? user : `${mine}/${record.teammate}`);
+				inboxRead = readInbox(entry, job, cwd, delegates.assignment(ctx)?.ref, mine => { const at = own ? user : `${mine}/${record.teammate}`; signals.keys.set(record.id, slotKey(at)); return at; });
 			}
 		} else if (mode.kind === "personal") {
 			// A bare actor is a person's own inbox (requests written for them, read by kata inbox and tern-kata's
@@ -3892,6 +3907,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	// `liveRequests`: every request the follower holds, so `/kata inbox` lists those the model was told by a notice as well as the ones `liveInbox` (the section) still carries.
 	let liveInbox: string | undefined, liveRequests: { requests: unknown[]; mine: string; told: number } | undefined, follower: InboxFollower | undefined;
 	function stopFollower() {
+		if (follower) signals.following = false;
 		follower?.stop();
 		follower = undefined;
 		followed = undefined;
@@ -3934,6 +3950,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				return live.spawn([options.executable, "events", "--tail", "--json", ...workspace ? ["--workspace", cwd] : [], ...args, ...(cursor ? ["--last-event-id", String(cursor)] : [])], cwd);
 			},
 			deliver: (text, done) => deliverLive(live, text, done),
+			line: text => {
+				const all = text.includes('"reset_required"') || text.includes('"type":"issue.soft_deleted"') || text.includes('"type":"issue.restored"');
+				for (const [id, key] of signals.keys) if (all || text.includes(key)) signals.due.add(id);
+			},
 			publish: (text, snapshot) => { liveInbox = text; liveRequests = snapshot; },
 			head: async () => {
 				const { args: scope, workspace } = await inboxScope(job, cwd);
@@ -3949,6 +3969,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			replied: () => void verdicts.poll({ live: true, force: true }),
 			replies: { get: replyStore.get, load: (ref, re) => replyStore.load(ref, re, showFor(job, cwd)) },
 		});
+		signals.following = true;
 		follower.start();
 	}
 
@@ -3985,8 +4006,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 		return lead();
 	};
 	// Kata's own hook gives a subagent no contract, and a delegate's assignment already says what to comment and close, so only the main session reads one.
-	const warmFor = (ctx: HostContext, inbox = true) => { kickVerdicts(ctx); return warmRead(ctx, inbox); };
-	const warmRead = (ctx: HostContext, inbox: boolean) => warm(ctx, readsOf(ctx), { inbox: inbox && !(main(ctx) && !!follower), contract: main(ctx) });
+	const warmFor = (ctx: HostContext, inbox = true, contract = true) => { kickVerdicts(ctx); return warmRead(ctx, inbox, contract); };
+	const warmRead = (ctx: HostContext, inbox: boolean, contract: boolean) => warm(ctx, readsOf(ctx), { inbox: inbox && !(main(ctx) && !!follower), contract: contract && main(ctx) });
 	const prefetch = (ctx: HostContext) => { if (options.prefetch) void warmFor(ctx); };
 
 	const piChild = createPiChild({ namespace, platform, delegateStore: host.delegateStore, delegates, kata, setting, sessionName: () => host.getSessionName?.(), sid, currentId: () => currentId,
@@ -3997,7 +4018,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 	async function shutdown(ctx: HostContext, reason: ShutdownReason = { kind: "end" }): Promise<void> {
 		see(ctx);
 		// A delegate's reads live in its own core (the lead's core never holds them) and go when its own session ends.
-		if (!main(ctx)) { const own = host.delegateStore.of(ctx); if (own) delegateReads.delete(own.id); }
+		if (!main(ctx)) { const own = host.delegateStore.of(ctx); if (own) { delegateReads.delete(own.id); signals.keys.delete(own.id); signals.due.delete(own.id); } }
 		if (!main(ctx) && reason.kind !== "delegate") return;
 		stopFollower();
 		verdicts.stop();
@@ -4173,14 +4194,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				return resumable ? holdsWork(snapshotNow(), owing()) : owing();
 			},
 			shutdown,
-			// What the next prompt carries. `context: false` leaves the contract and inbox to another extension; `inbox: false` says the host shows a delegate no inbox section, so none is read nor named; `plan: false` says the host will not send the plan section, so Kata is not read for it.
-			async beforePrompt(ctx: HostContext, prompt: { after?: Promise<unknown>; context?: boolean; inbox?: boolean; plan?: boolean } = {}): Promise<{ sections: PromptSections; lead: Lead }> {
+			// What the next prompt carries. `contract: false` leaves the contract to another extension; `inbox: false` says the host shows no inbox section, so none is read nor named; `plan: false` says the host will not send the plan section, so Kata is not read for it.
+			async beforePrompt(ctx: HostContext, prompt: { after?: Promise<unknown>; contract?: boolean; inbox?: boolean; plan?: boolean } = {}): Promise<{ sections: PromptSections; lead: Lead }> {
 				see(ctx);
-				const context = prompt.context !== false;
+				const contract = prompt.contract !== false, wantsInbox = prompt.inbox !== false;
 				// A delegate cannot learn its assignment later, so its prompt waits for it (`after`) up to `LIMITS.delegateBindMs`. The
 				// contract and inbox reads keep their usual budget; a slower read lands in the cache for the next turn.
 				if (!main(ctx)) await bounded(Promise.resolve(prompt.after), LIMITS.delegateBindMs);
-				const turnReads = context ? warmFor(ctx, prompt.inbox !== false) : undefined;
+				const turnReads = contract || wantsInbox ? warmFor(ctx, wantsInbox, contract) : undefined;
 				let fresh: boolean | undefined;
 				const read = prompt.plan !== false && !options.native ? reloadPlan(ctx, "delegated")?.then(ok => { fresh = ok; }) : undefined;
 				await bounded(Promise.all([
@@ -4192,7 +4213,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				if (turnReads) {
 					const { entry } = turnReads;
 					// Only the main session is given the contract; a non-main entry may be the lead's.
-					if (main(ctx)) {
+					if (contract && main(ctx)) {
 						if (entry.contract) sections.contract = entry.contract;
 						else if (entry.contractError) {
 							const how = entry.contractSource
@@ -4202,13 +4223,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 							sections.contractStub = true;
 						}
 					}
-					warnContract(ctx, entry);
+					if (contract) warnContract(ctx, entry);
 					const inbox = main(ctx) && liveInbox !== undefined ? liveInbox : entry.inbox;
-					if (turnReads.showsInbox && prompt.inbox !== false) sections.inbox = turnReads.inboxEligible ? inbox : "";
+					if (turnReads.showsInbox && wantsInbox) sections.inbox = turnReads.inboxEligible ? inbox : "";
 					if (main(ctx) && follower && liveRequests && liveRequests.told > 0) sections.inboxTold = true;
 					if (sections.inbox) entry.delivered = sections.inbox;
 				}
-				const record = turnReads?.record ?? (!main(ctx) && !context ? host.delegateStore.of(ctx) : undefined);
+				const record = turnReads?.record ?? (!main(ctx) && !turnReads ? host.delegateStore.of(ctx) : undefined);
 				const assigned = record ? delegates.assignment(ctx) : undefined;
 				// Known once the inbox read resolved it; a read still running leaves the line out.
 				const inboxAddress = record ? turnReads?.entry.address : undefined;
@@ -4236,15 +4257,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 				kickVerdicts(ctx);
 				if (main(ctx) && follower) return undefined;
 				if (!main(ctx) && !host.delegateStore.of(ctx)) return undefined;
-				const reads = readsOf(ctx), { entry } = reads;
+				const reads = readsOf(ctx), { entry, record } = reads;
 				const inbox = entry.inbox ?? "";
 				let notice: string | undefined;
 				if (inbox !== (entry.delivered ?? "")) {
 					entry.delivered = inbox;
 					notice = tagged("inbox", inbox || "Kata inbox: empty now; the earlier requests need no action.");
 				}
-				const interval = inboxIntervalMs();
-				if (!entry.inboxPending && (entry.polledAt === undefined || performance.now() - entry.polledAt >= interval)) void warm(ctx, reads, { contract: false });
+				const now = performance.now(), polled = entry.polledAt;
+				const due = polled === undefined || (record && signals.following ? signals.due.has(record.id) || now - polled >= LIMITS.followedInboxPollMs : now - polled >= inboxIntervalMs());
+				if (!entry.inboxPending && due) { if (record) signals.due.delete(record.id); void warm(ctx, reads, { contract: false }); }
 				return notice;
 			},
 			// A tool is about to run. `startsChild`: it may start an agent that inherits this session's plan parent, so the parent is established first.
@@ -4338,6 +4360,19 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void)
 			retryAssignment: delegates.retryAssignment,
 			woken: delegates.woken,
 			join: piChild.join,
+			// The `extraEnv` of a delegate's command that runs Kata: `KATA_AUTHOR` pinned to this session's actor, so no `USER=` or
+			// `env -u` in the command moves its Kata calls to another actor. Kata's own order (KATA_AUTHOR, then USER) stands in when
+			// Kata does not answer; with neither, this throws the refusal to show the delegate. `onlyWhenMoved`: a host that refuses a
+			// changed call (Claude Code's auto mode) and keeps no variable between calls pins only a command that may move the actor.
+			async pinnedEnv(command: string, cwd: string, ref?: string, { onlyWhenMoved = false } = {}): Promise<Record<string, string>> {
+				if (!shell.commands(command).length || (onlyWhenMoved && !movesActor(command))) return {};
+				try { return { KATA_AUTHOR: await actor(NO_JOB, cwd, ref) }; }
+				catch (error) {
+					const local = setting("KATA_AUTHOR") || setting("USER");
+					if (local) return { KATA_AUTHOR: local };
+					throw new Error(`Kata did not report the actor this subagent's Kata calls run as (${error instanceof Error ? error.message : String(error)}); run the command again.`);
+				}
+			},
 		},
 		offerTickets: completion.offer,
 		suggestTickets: completion.suggest,
