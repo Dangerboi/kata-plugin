@@ -2,8 +2,8 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { namesTitle, namedTasks } from "../../core/delegates.ts";
-import { NO_PROOF_REASONS, type Task } from "../../core/model.ts";
+import { namedTasks } from "./core/delegates.ts";
+import { NO_PROOF_REASONS, type Task } from "./core/model.ts";
 
 export type TaskStatus = "open" | "working" | "done" | "blocked" | "held";
 export type TaskItem = { content: string; status: TaskStatus; phase: string; ref?: string };
@@ -346,7 +346,6 @@ function matchingTaskValue(state: State, value: Record<string, any>): { task?: T
   for (const text of prompts) {
     const found = [...new Set([
       ...namedTasks(tasks, text),
-      ...tasks.filter(task => (task.status === "pending" || task.status === "in_progress") && namesTitle(text, task.content)),
     ])].filter(task => task.status === "pending" || task.status === "in_progress");
     if (found.length > 1) return { ambiguous: found.map(task => state.tasks[tasks.indexOf(task)]) };
     if (found.length === 1) return { task: state.tasks[tasks.indexOf(found[0])] };
@@ -491,7 +490,7 @@ export function handle(event: HookEvent): HookResult {
 
 function injectKataEnv(command: string, id: string): string {
   const env = `KATA_TRANSCRIPT_AGENT=antigravity KATA_TRANSCRIPT_SESSION_ID=${shellQuote(id)}`;
-  return command.replace(/(^|[;&|]\s*)(kata(?:\s+--teammate\s+'[^']*')?\s+close\b)/i, `$1${env} $2`);
+  return command.replace(/(^|[;&|]\s*)(kata(?:\s+--teammate\s+'[^']*')?\s+close\b)/gi, `$1${env} $2`);
 }
 
 const realPath = (value: string) => { try { return realpathSync(value); } catch { return path.resolve(value); } };
