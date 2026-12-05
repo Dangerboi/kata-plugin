@@ -1,0 +1,92 @@
+import { expect, test } from "bun:test";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { eventually } from "./kata-fixture";
+import { piFixture } from "./pi-fixture";
+
+// A plan made in the Kata project of another repo's folder (`todo init` with `workspace`), and the lead's line when its work is in such a folder.
+const { scratch, kata, show, issue, unique, host } = piFixture();
+const start = async () => {
+  const app = await host();
+  await app.event("session_start", { reason: "startup" });
+  return app;
+};
+const textOf = (result: any): string => result.content[0].text;
+// A folder whose `.kata.toml` names a project of its own.
+async function otherRepo(project = `piother${unique()}`) {
+  const folder = path.join(scratch, `repo-${unique()}`); mkdirSync(folder);
+  await kata(["init", "--project", project, "--json"], folder);
+  return { folder, project };
+}
+const children = async (parent: string) => (await show(parent)).children ?? [];
+
+test("init with workspace makes the plan's parent and tasks in the project that folder's .kata.toml names", async () => {
+  const other = await otherRepo();
+  const app = await start();
+  const result = await app.call({ op: "init", workspace: other.folder, items: ["Work in the other repo"] });
+  expect(result.isError).toBeUndefined();
+  const parent = textOf(result).match(new RegExp(`${other.project}#[a-z0-9]+`))?.[0];
+  expect(parent).toBeDefined();
+  expect((await children(parent!)).map((c: any) => c.title)).toEqual(["Work in the other repo"]);
+});
+
+test("init with workspace on a plan with open tasks is refused until replace, then closes them as replaced and retires the parent", async () => {
+  const other = await otherRepo();
+  const app = await start();
+  const first = textOf(await app.call({ op: "init", items: ["Started here"] }));
+  const old = first.match(/pitest#[a-z0-9]+/)![0];
+  const refused = await app.call({ op: "init", workspace: other.folder, items: ["Continue there"] });
+  expect(refused.isError).toBe(true);
+  expect(textOf(refused)).toContain(`makes a new plan in ${other.project}`);
+  expect((await children(old)).map((c: any) => c.status)).toEqual(["open"]);
+
+  const moved = await app.call({ op: "init", workspace: other.folder, replace: true, items: ["Continue there"] });
+  expect(moved.isError).toBeUndefined();
+  const [task] = await children(old);
+  expect(task.status).toBe("closed");
+  expect(task.closed_reason).toBe("wontfix");
+  expect((await show(old)).issue.status).toBe("closed");
+  expect((await show(old)).issue.closed_reason).toBe("wontfix");
+  const parent = textOf(moved).match(new RegExp(`${other.project}#[a-z0-9]+`))![0];
+  expect((await children(parent)).map((c: any) => c.title)).toEqual(["Continue there"]);
+});
+
+test("init with workspace naming the plan's own project keeps the plan", async () => {
+  const app = await start();
+  const first = textOf(await app.call({ op: "init", items: ["Stay here"] }));
+  const parent = first.match(/pitest#[a-z0-9]+/)![0];
+  const again = await app.call({ op: "init", workspace: ".", items: ["Stay here"] });
+  expect(again.isError).toBeUndefined();
+  expect(textOf(again)).toContain(parent);
+});
+
+test("init with workspace refuses a folder with no .kata.toml, and ref with workspace, changing nothing", async () => {
+  const bare = path.join(scratch, `bare-${unique()}`); mkdirSync(bare);
+  const other = await otherRepo();
+  const app = await start();
+  const none = await app.call({ op: "init", workspace: bare, items: ["Nowhere"] });
+  expect(none.isError).toBe(true);
+  expect(textOf(none)).toContain("has no .kata.toml naming a Kata project");
+  const ticket = await issue("Existing parent");
+  const both = await app.call({ op: "init", workspace: other.folder, ref: `pitest#${ticket}`, items: ["Both"] });
+  expect(both.isError).toBe(true);
+  expect(textOf(both)).toContain("ref or workspace, not both");
+  expect((await children(`pitest#${ticket}`)).length).toBe(0);
+});
+
+test("a write in another project's folder tells the lead once on its next todo result, with how to plan there", async () => {
+  const other = await otherRepo(), third = await otherRepo();
+  const app = await start();
+  await app.call({ op: "init", items: ["Edit the other repo"] });
+  const lineFor = (repo: { folder: string; project: string }) => `Kata: this work is in ${repo.project} (${repo.folder}); the plan is in pitest. To plan there, call todo op=init with workspace: "${repo.folder}"`;
+  await app.event("tool_call", { toolName: "write", input: { path: path.join(scratch, "here.ts"), content: "x" } });
+  await app.event("tool_call", { toolName: "write", input: { path: path.join(other.folder, "src", "a.ts"), content: "x" } });
+  await eventually(async () => textOf(await app.call({ op: "view" })).includes(lineFor(other)), true);
+  // Told once per project: a second write there adds nothing, while a third project's write is told.
+  await app.event("tool_call", { toolName: "edit", input: { path: path.join(other.folder, "b.ts"), edits: [{ oldText: "a", newText: "b" }] } });
+  await app.event("tool_call", { toolName: "write", input: { path: path.join(third.folder, "c.ts"), content: "x" } });
+  let view = "";
+  await eventually(async () => (view = textOf(await app.call({ op: "view" }))).includes(lineFor(third)), true);
+  expect(view).not.toContain(lineFor(other));
+  expect(view).not.toContain("this work is in pitest");
+});

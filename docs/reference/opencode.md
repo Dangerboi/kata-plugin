@@ -31,7 +31,7 @@ Plugin options sit next to the package in `opencode.json`. Each option falls bac
 
 Variables come from the OpenCode server process, not from the shell that starts a client. The default background service does not see variables set in the launching shell; only `opencode run --standalone` does. Use plugin options, or the service's own environment. `KATA_CLOSE_TRANSCRIPT_ENABLED` is read from the same server environment at each close (see below).
 
-Where the plan lives follows the [oh-my-pi rules](oh-my-pi.md#where-the-plan-lives) with `ref` and `defaultProject` in place of `KATA_REF` and `KATA_DEFAULT_PROJECT`: the setting, then the plan parent saved for the session, then the folder's Kata project, then `defaultProject`, then the inferred project. Nothing is created until the first plan change.
+Where the plan lives follows the [oh-my-pi rules](oh-my-pi.md#where-the-plan-lives) with `ref` and `defaultProject` in place of `KATA_REF` and `KATA_DEFAULT_PROJECT`: the setting, then the plan parent saved for the session, then the folder's Kata project, then `defaultProject`, then the inferred project. Nothing is created until the first plan change. For work in another repo with its own `.kata.toml`, the first `todowrite` takes `workspace: <folder>` ([Work in another repo](oh-my-pi.md#work-in-another-repo)).
 
 ## The `todowrite` tool
 

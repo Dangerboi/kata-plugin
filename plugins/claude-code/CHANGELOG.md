@@ -6,6 +6,11 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Added
 
+#### Plans
+
+- `todo init` takes `workspace: <folder>` for work in another repo whose `.kata.toml` names another Kata project: the plan gets a new automatic parent in that project. A plan with open tasks needs `replace: true`, which closes them in the old project as replaced. Thanks to @salmonumbrella ([#270](https://github.com/Dangerboi/kata-plugin/issues/270)).
+- When the lead or a subagent writes in a folder whose `.kata.toml` names another project than the plan's, the lead's next `todo` result says so once per project, with how to plan there.
+
 #### Inbox and attention
 
 - A subagent reads its own inbox, `<actor>/<its teammate>`, when the lead runs with `KATA_INBOX_USER=<actor>/<name>`. Its prompt names the address and carries the requests waiting at spawn, and a later tool result (not `todo`) carries what changed since it last saw them. Thanks to @salmonumbrella ([#265](https://github.com/Dangerboi/kata-plugin/issues/265)).
