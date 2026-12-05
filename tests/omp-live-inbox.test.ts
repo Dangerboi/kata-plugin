@@ -7,12 +7,13 @@ const store = realKata({ prefix: "live", author: "v2-builder", project: "omp-v2-
 const { scratch, cwd, run, kata } = store;
 const issue = () => store.issue(`Live inbox ${unique()}`);
 const children = () => inboxChildren(cwd);
-// The follower's seed read is the second `kata inbox` call, after the prefetch's: a request sent before it may predate the stream's head.
-const followed = (app: { calls: string[][] }) => app.calls.filter(a => a[0] === "inbox").length >= 2;
+// The follower's seed read is the second `kata inbox` call, after the prefetch's: a request sent before it may predate the stream's head. It counts once
+// Kata answered it: a read still running leaves the follower without a snapshot, so `/kata inbox` reads Kata fresh instead.
+const followed = (app: { answered: string[][] }) => app.answered.filter(a => a[0] === "inbox").length >= 2;
 
 function host(options: { agent?: object; sessionFile?: string; before?: (args: string[]) => unknown; /** `reject`: omp drops the aside and rejects its promise (PromptDroppedError); `silent`: it neither commits nor says. */ drop?: "reject" | "silent" } = {}) {
-	const sid = `live-${unique()}`, sent: any[][] = [];
-	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), before: options.before, cwd, sid, sessionFile: options.sessionFile ?? `${scratch}/${sid}.jsonl`, agent: options.agent,
+	const sid = `live-${unique()}`, sent: any[][] = [], answered: string[][] = [];
+	const app = ompHost({ run: async (args, opts) => { const result = await run(args, opts.cwd, opts.timeout); answered.push(args); return result; }, before: options.before, cwd, sid, sessionFile: options.sessionFile ?? `${scratch}/${sid}.jsonl`, agent: options.agent,
 		// omp commits an aside to the branch as a user message; a dropped one (a rewind, a new session) rejects its promise with PromptDroppedError.
 		sendUserMessage: (...args) => {
 			sent.push(args);
@@ -27,7 +28,7 @@ function host(options: { agent?: object; sessionFile?: string; before?: (args: s
 	});
 	Object.assign(app.ctx, { hasUI: true });
 	const shown = async () => { await app.commands.get("kata").handler("inbox", app.ctx); return String(app.notices.filter((n: any[]) => n[1] === "info").at(-1)?.[0]); };
-	return { sent, calls: app.calls, event: app.event, section, shown, emit: app.emit, ctx: app.ctx };
+	return { sent, calls: app.calls, answered, event: app.event, section, shown, emit: app.emit, ctx: app.ctx };
 }
 
 const apps: ReturnType<typeof host>[] = [];

@@ -271,6 +271,16 @@ export async function later<T>(fn: () => Promise<T>): Promise<T> {
 	try { return await fn(); } finally { setSystemTime(); }
 }
 
+/**
+ * Runs `fn` with `limits.boundMs` (what a prompt waits for the reads it needs) raised to `ms`: a loaded machine must not turn a read that answers
+ * into one that ran out. `limits` is the LIMITS of the host under test (`plugins/<host>/limits`), not core's: each host loads its own vendored copy.
+ */
+export async function withBound<T>(limits: { readonly boundMs: number }, ms: number, fn: () => Promise<T>): Promise<T> {
+	const writable = limits as { boundMs: number }, saved = writable.boundMs;
+	writable.boundMs = ms;
+	try { return await fn(); } finally { writable.boundMs = saved; }
+}
+
 // Reads until `done` accepts the value or `ms` pass; returns the last value read. The deadline uses `performance.now()`
 // because tests that pin the clock with `setSystemTime` freeze `Date.now()`.
 export async function poll<T>(read: () => T | Promise<T>, done: (value: T) => boolean, ms: number): Promise<T> {

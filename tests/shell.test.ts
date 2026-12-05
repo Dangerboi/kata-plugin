@@ -631,9 +631,11 @@ test("a variable set from nested forms is read in linear time", async () => {
     ["K=$(which git) ×", n => "K=$(which git); ".repeat(n) + "$K x", 8_000],
   ];
   const measured = (shape: (typeof shapes)[number]): [string, () => Promise<number>] => [shape[0], () => growth(n => shell.variableCommand(shape[1](n)), shape[2])];
-  expect(await nonLinear(shapes.filter(shape => shape[0] !== "K=$(K=$(").map(measured))).toEqual([]);
-  // Reads 1.3 to 1.4 under heavy load though its CPU time is linear; quadratic work reads about 2.
-  expect(await measured(shapes[0])[1]()).toBeLessThan(1.5);
+  // These read 1.3 to 1.4 under heavy load though their CPU time is linear: `$(echo ` reads 1.30 to 1.32 on CI runners and 1.15 idle, and its cost
+  // per nesting level stays flat up to 64,000 levels. Quadratic work reads about 2.
+  const loose = ["K=$(K=$(", "$(echo "];
+  expect(await nonLinear(shapes.filter(shape => !loose.includes(shape[0])).map(measured))).toEqual([]);
+  for (const shape of shapes.filter(shape => loose.includes(shape[0]))) expect([shape[0], await measured(shape)[1]() < 1.5]).toEqual([shape[0], true]);
   const started = performance.now();
   for (const [, make, size] of shapes) shell.variableCommand(make(size));
   expect(performance.now() - started).toBeLessThan(3_000);
