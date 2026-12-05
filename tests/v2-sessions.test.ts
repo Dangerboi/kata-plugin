@@ -134,7 +134,7 @@ test("an empty KATA_CLOSE_TRANSCRIPT_ENABLED reaches a delegate's Bash close rew
   await child.event("before_agent_start", { systemPrompt: ["child base"] });
   await app.call({ op: "view" });
   const rewritten = await child.event("tool_call", { toolName: "bash", input: { command: "kata close v2test#ab12 --done" } });
-  expect(rewritten.input.command).toStartWith("env KATA_TRANSCRIPT_AGENT='omp' KATA_TRANSCRIPT_SESSION_ID='delegate-empty-id' KATA_CLOSE_TRANSCRIPT_ENABLED='' kata ");
+  expect(rewritten.input.command).toStartWith("env KATA_TRANSCRIPT_AGENT='omp' KATA_TRANSCRIPT_SESSION_ID='delegate-empty-id' KATA_CLOSE_TRANSCRIPT_ENABLED='' KATA_AUTHOR='v2-builder' kata ");
   await child.event("session_shutdown");
 });
 
@@ -256,7 +256,7 @@ test("a delegate's close carries the transcript identity from its session file h
   const close = () => child.event("tool_call", { toolName: "bash", input: { command: `kata close v2test#${tracked.short_id} --done --message '${message}' --test 'header fixture'` } });
   expect((await close()).input.command).not.toContain("KATA_TRANSCRIPT");
   writeFileSync(sessionFile, '{"type":"session","version":3,"id":"delegate-header-id"}\n{"type":"message"}\n');
-  expect((await close()).input.command).toStartWith("env KATA_TRANSCRIPT_AGENT='omp' KATA_TRANSCRIPT_SESSION_ID='delegate-header-id' kata ");
+  expect((await close()).input.command).toStartWith("env KATA_TRANSCRIPT_AGENT='omp' KATA_TRANSCRIPT_SESSION_ID='delegate-header-id' KATA_AUTHOR='v2-builder' kata ");
   await child.event("session_shutdown");
 });
 

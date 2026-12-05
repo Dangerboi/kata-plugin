@@ -808,9 +808,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const meta = issue.metadata ?? {};
 		const marked = isHandBackAttention(meta[META.attentionMsg]), notices = handBackNotices(meta);
 		if (!marked && !notices.length) return;
-		if (hasLabel(issue, NEEDS_REVIEW)) await env.kata.run(job, reviewLabelArgs(ref, false), cwd);
+		// Kata after 0.24 bumps the revision on a label write, so the flag writes below are guarded by the revision the label write shows.
+		let current = issue;
+		if (hasLabel(issue, NEEDS_REVIEW)) current = { ...issue, revision: revisionOf(await env.kata.run(job, reviewLabelArgs(ref, false), cwd), issue.revision) };
 		if (marked) {
-			let current = issue;
 			if (meta[META.attention] === "needs-human" || meta[META.attention] === "stuck") current = await env.work(job, ref, META.attention, "ok", cwd, current);
 			await env.work(job, ref, META.attentionMsg, undefined, cwd, current);
 		}

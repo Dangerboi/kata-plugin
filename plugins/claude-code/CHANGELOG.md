@@ -4,6 +4,18 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+#### Plans
+
+- An automatic parent closes when a purge in a child's project hides that child's close event from `kata events`: the child is cited by ref with the evidence types `kata audit closes` lists, and the parent's close message names it. Before, the parent stayed open with `needs-review`. Thanks to @salmonumbrella ([#260](https://github.com/Dangerboi/kata-plugin/issues/260)).
+- A task close Kata's sibling throttle deferred still lands when the plugin's own link writes move the task's revision, as Kata releases after 0.24 do: removing a task frees its dependants, and a task appended behind it blocks on it. Before, the deferred close was dropped. Thanks to @salmonumbrella ([#257](https://github.com/Dangerboi/kata-plugin/issues/257)).
+
+#### Delegates
+
+- A subagent that takes back an issue it handed back clears the hand-back's flag and message when removing `needs-review` moves the issue's revision, as Kata releases after 0.24 do. Thanks to @salmonumbrella ([#257](https://github.com/Dangerboi/kata-plugin/issues/257)).
+- A subagent's Bash `kata` command that assigns `USER` or `KATA_AUTHOR`, clears variables (`env -u`, `env -i`, `unset`) or sources a file runs as the lead's actor: it carries `KATA_AUTHOR` set to the actor Kata reports for the lead. A command that does none of these runs as written, so auto mode does not refuse the command a subagent's assignment gives. Thanks to @salmonumbrella ([#261](https://github.com/Dangerboi/kata-plugin/issues/261)).
+
 ## [3.2.0] - 2026-12-04
 
 ### Changed

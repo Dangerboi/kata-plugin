@@ -224,7 +224,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		let command = event.input.command as string;
 		if (childParent()) {
 			if (!current) return { block: true, reason: "Kata child binding is unavailable; retry after parent startup." };
-			try { command = core.shell.delegate(command, current.teammate, current.binding, undefined, {}, current.binding ? await delegateWhere(nodePlatform, core.shell, command, ctx.cwd, current.binding.workspace) : undefined); }
+			try { command = core.shell.delegate(command, current.teammate, current.binding, undefined, await core.delegates.pinnedEnv(command, ctx.cwd, current.binding?.parent), current.binding ? await delegateWhere(nodePlatform, core.shell, command, ctx.cwd, current.binding.workspace) : undefined); }
 			catch (error) { return { block: true, reason: String(error) }; }
 		}
 		command = core.shell.useExecutable(command);

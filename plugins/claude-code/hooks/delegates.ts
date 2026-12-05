@@ -331,10 +331,13 @@ export async function delegateWoken($: EngineInterface, agentId: string) {
 }
 
 // A close records the lead's session: a delegate has none of its own (its transcript is inside the lead's). Changes nothing,
-// so a refusal can name the exact command to run.
+// so a refusal can name the exact command to run. The actor pin goes only on a command that may move the actor (`USER=`, `env -u`):
+// Claude Code keeps no variable between Bash calls, and auto mode refuses a changed call, so the assignment's own command runs as written.
 async function shellRoute(rt: Runtime, session: Session, command: string, teammate: string, binding?: Binding, dir?: string): Promise<string> {
+	const cwd = binding?.workspace ?? rt.platform.cwd();
 	const where = binding ? await delegateWhere(rt.platform, rt.core.shell, command, dir ? rt.platform.path.resolve(rt.platform.cwd(), expandHome(rt.platform, dir)) : rt.platform.cwd(), binding.workspace) : undefined;
-	return rt.core.shell.delegate(command, teammate, binding, { env: rt.platform.env, agent: NAMESPACE, id: session.id }, {}, where);
+	const pinned = await rt.core.delegates.pinnedEnv(command, cwd, binding?.parent, { onlyWhenMoved: true });
+	return rt.core.shell.delegate(command, teammate, binding, { env: rt.platform.env, agent: NAMESPACE, id: session.id }, pinned, where);
 }
 
 // A subagent's tool calls: the first one tells the core the delegate did something, and its kata commands carry its teammate

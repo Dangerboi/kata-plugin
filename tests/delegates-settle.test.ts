@@ -22,6 +22,32 @@ for (const outcome of ["completed", "aborted"] as const) test(`a delegate that r
   expect(await a.delegated("Build the gamma widget")).toBe(false);
 });
 
+test("a follow-up on a handed-back issue clears the flag, its message, the label and the notify when the label write moves the revision", async () => {
+  const a = lead(); const parent = await a.plan(["Build the hb1 widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the hb1 widget");
+  await a.delegates.apply(a.started("hb1", "Build the hb1 widget"), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "hb1" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "hb1", outcome: "completed" }, NO_JOB);
+  expect((await show(ref)).issue.metadata["work.attention"]).toBe("needs-human");
+  // Kata after 0.24 bumps the revision on a label write, and its output shows the revision it leaves.
+  fault.rewrite = async (args, out) => {
+    const at = args.indexOf("label");
+    if (at < 0 || args[at + 1] !== "rm" || out.code !== 0) return out;
+    const target = args[at + 2]!;
+    await kata(["meta", "set", target, "test.bump", "1", "--json"]);
+    const written = JSON.parse(out.stdout);
+    return { ...out, stdout: JSON.stringify({ ...written, issue: { ...written.issue, revision: (await show(target)).issue.revision } }) };
+  };
+  await a.delegates.apply(a.started("hb1", "Build the hb1 widget"), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "hb1" }, NO_JOB);
+  fault.rewrite = undefined;
+  const view = await show(ref);
+  expect(labels(view)).not.toContain("needs-review");
+  expect(view.issue.metadata["work.attention"]).toBe("ok");
+  expect(view.issue.metadata["work.attention_msg"]).toBeUndefined();
+  expect(Object.keys(view.issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
+});
+
 test("an issue the lead closes after a delegate handed it back loses the hand-back's flag, message and notify at the next todo call", async () => {
   const a = lead(); const parent = await a.plan(["Build the gamma2 widget", "Lead step"]);
   const ref = await refOf(parent, "Build the gamma2 widget");

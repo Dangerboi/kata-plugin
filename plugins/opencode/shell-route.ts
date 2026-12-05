@@ -60,11 +60,11 @@ export function install(seam: Seam): void {
 		if (!shell.commands(command).length) return;
 		if (role.kind === "lead") command = shell.withTranscript(command, { env: nodePlatform.env, agent: NAMESPACE, id: event.sessionID }, seam.settings.kataEnv);
 		else {
-			const { KATA_AUTHOR } = seam.settings.kataEnv;
 			const binding = role.assignment?.binding;
 			try {
 				const where = binding ? await delegateWhere(nodePlatform, shell, command, event.input.cwd || event.input.workdir || seam.ctx.location.directory, binding.workspace) : undefined;
-				command = shell.delegate(command, role.teammate, binding, { env: nodePlatform.env, agent: NAMESPACE, id: event.sessionID }, KATA_AUTHOR ? { KATA_AUTHOR } : {}, where);
+				const pinned = await role.lead.core.delegates.pinnedEnv(command, binding?.workspace ?? seam.ctx.location.directory, binding?.parent);
+				command = shell.delegate(command, role.teammate, binding, { env: nodePlatform.env, agent: NAMESPACE, id: event.sessionID }, pinned, where);
 			}
 			catch (error) { throw new CallRefused(error instanceof Error ? error.message : String(error)); }
 		}
