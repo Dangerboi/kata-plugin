@@ -34,6 +34,8 @@ export interface ToolWording {
 	feedsClaims: boolean;
 	// How the agent binds an issue as the plan parent (a clause that follows "with"); absent when no way of its own does.
 	bind?(ref: string): string;
+	// How the agent makes the plan in the Kata project of `folder`, another repo's (a clause that follows "To plan there,").
+	planIn(folder: string): string;
 }
 
 // The `todo` tool of pi, which takes ops. (omp's own tool takes the same ops, but has no takeover or ref parameter: see NATIVE_WORDING.)
@@ -48,6 +50,7 @@ export const TODO_WORDING: ToolWording = {
 	feedsClaims: true,
 	planUnder: ticket => `todo init with ref ${ticket}`,
 	bind: ref => `\`todo init\` with \`ref: ${ref}\`, or the bare \`kata claim ${ref}\``,
+	planIn: folder => `call todo op=init with workspace: "${folder}" (replace: true closes this plan's open tasks as replaced)`,
 };
 
 // omp's own todo tool, whose list is mirrored into Kata. It has no `replace`, `takeover` or `ref` parameter: a held task is taken over by
@@ -61,6 +64,8 @@ export const NATIVE_WORDING: ToolWording = {
 	planUnder: ticket => `create each one with kata create --parent ${ticket}`,
 	list: "omp's todo list",
 	bind: ref => `the bare \`kata claim ${ref}\` or the user's \`/todo ref ${ref}\``,
+	// The user's `/todo workspace` moves only a plan that has had no task yet, as `/todo ref` binds only the session's first plan.
+	planIn: folder => `start the next session in ${folder}, or before a session's first plan ask the user to run /todo workspace ${folder}`,
 };
 
 // What every host's tool description says the same way; each host's description puts the rest in the words of its own tool.
@@ -102,6 +107,7 @@ export const TODO_PARAMS = {
 	items: "tasks for flat init or append",
 	reason: "blocker note for block",
 	ref: "existing Kata issue the plan serves (init)",
+	workspace: "init: another repo's folder the work is in; the plan goes in its Kata project",
 	replace: "init: replace a plan that still has open tasks (they close as wontfix)",
 	takeover: "start/done/drop/rm/block/unblock: take over tasks a crashed or killed session started",
 	message: "done: the proof; drop/rm: reason; init without ref: title for the automatic parent",
@@ -214,6 +220,10 @@ export function lookalikeLine(task: { ref: string; content: string }, alike: { r
 
 // The line of a native host's todo result whose mirror pass had not answered by the wait's end, for a list that adds a task.
 export const REFS_PENDING = "Kata: refs not assigned yet; they come with the next prompt.";
+
+// The lead's line when it, or one of its delegates, writes in a folder whose `.kata.toml` names another project than the plan's: once per project and plan.
+export const workFolderLine = (project: string, folder: string, planProject: string, w: ToolWording) =>
+	`Kata: this work is in ${project} (${folder}); the plan is in ${planProject}. To plan there, ${w.planIn(folder)}.`;
 
 export function todoNoticeLine(n: TodoNotice): string {
 	switch (n.kind) {
