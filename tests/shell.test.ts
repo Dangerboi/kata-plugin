@@ -635,7 +635,12 @@ test("a variable set from nested forms is read in linear time", async () => {
   // per nesting level stays flat up to 64,000 levels. Quadratic work reads about 2.
   const loose = ["K=$(K=$(", "$(echo "];
   expect(await nonLinear(shapes.filter(shape => !loose.includes(shape[0])).map(measured))).toEqual([]);
-  for (const shape of shapes.filter(shape => loose.includes(shape[0]))) expect([shape[0], await measured(shape)[1]() < 1.5]).toEqual([shape[0], true]);
+  const slow: string[] = [];
+  for (const shape of shapes.filter(shape => loose.includes(shape[0]))) {
+    const reading = await measured(shape)[1]();
+    if (reading >= 1.5) slow.push(`${shape[0]} ${reading.toFixed(3)}`);
+  }
+  expect(slow).toEqual([]);
   const started = performance.now();
   for (const [, make, size] of shapes) shell.variableCommand(make(size));
   expect(performance.now() - started).toBeLessThan(3_000);
