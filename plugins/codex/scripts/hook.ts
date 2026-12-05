@@ -250,7 +250,7 @@ async function run() {
             await root.delegates.start({ id: start.id, sessionId: start.id, leadSessionId: rootId, text: "", agent: start.agentType, index: 0, untracked: true }, NO_JOB);
           }
           state.unboundStarts = unbound;
-          if (expectedType && matching.length > 1) {
+          if (expectedType) {
             const pending = state.pendingStarts ?? [];
             const competing = state.calls.filter((row: CodexCall) => !row.started && row.agent === expectedType);
             const tombstones = Math.max(0, competing.length - (matching.length - 1));

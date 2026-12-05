@@ -109,8 +109,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
   // when this bounded wait expires and asks Codex to retry.
   let token: string;
   try {
-    const lifecycle = event.hook_event_name === "SubagentStart" || event.hook_event_name === "SubagentStop";
-    token = await acquire(id, event.hook_event_name === "SessionEnd" ? 500 : lifecycle ? 5_000 : 2_000);
+    token = await acquire(id, event.hook_event_name === "SessionEnd" ? 500 : 5_000);
   } catch (error) {
     release();
     if (locks.get(id) === chain) locks.delete(id);

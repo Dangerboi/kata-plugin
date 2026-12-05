@@ -209,6 +209,40 @@ test("Codex does not give a same-type reservation to an unbindable v2 child", ()
   } finally { fixture.close(); }
 });
 
+test("Codex retires competing calls when one unbound child races a v2 result", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "single-unbound-competing-lead", cwd: fixture.root };
+    const spawn = (id: string, prompt: string) => hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id,
+      tool_input: { prompt, agent_type: "scout" },
+    });
+    expect(spawn("first", "First task").status).toBe(0);
+    expect(spawn("second", "Second task").status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "SubagentStart", agent_id: "first-child", agent_type: "scout",
+    }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "first",
+      tool_response: { task_name: "first-task", nickname: "First", agent_type: "scout" },
+    }).status).toBe(0);
+    const afterResult = JSON.parse(readFileSync(path.join(fixture.root, "session", "single-unbound-competing-lead.json"), "utf8"));
+    expect(afterResult.calls ?? []).toEqual([]);
+    expect(afterResult.pendingStarts ?? []).toEqual([expect.objectContaining({ agentType: "scout" })]);
+    expect(afterResult.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "first-child", state: "untracked" })]));
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "SubagentStart", agent_id: "second-child", agent_type: "scout",
+    }).status).toBe(0);
+    const final = JSON.parse(readFileSync(path.join(fixture.root, "session", "single-unbound-competing-lead.json"), "utf8"));
+    expect(final.calls ?? []).toEqual([]);
+    expect(final.pendingStarts ?? []).toEqual([]);
+    expect(final.delegates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "first-child", state: "untracked" }),
+      expect.objectContaining({ id: "second-child", state: "untracked" }),
+    ]));
+  } finally { fixture.close(); }
+});
+
 test("Codex binds reverse-order v2 results only to a unique child type", () => {
   const fixture = lifecycleFixture();
   try {
