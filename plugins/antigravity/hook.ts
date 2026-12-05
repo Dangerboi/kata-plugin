@@ -1,9 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { Buffer } from "node:buffer";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { namedTasks } from "./core/delegates.ts";
 import { NO_PROOF_REASONS, type Task } from "./core/model.ts";
+import { commandSegments } from "./core/shell-lex.ts";
+import { kataShell } from "./core/shell.ts";
 
 export type TaskStatus = "open" | "working" | "done" | "blocked" | "held";
 export type TaskItem = { content: string; status: TaskStatus; phase: string; ref?: string };
@@ -11,6 +14,16 @@ export type ChildState = { content: string; ref?: string; status: "assigned" | "
 export type HookEvent = Record<string, any>;
 export type HookResult = Record<string, any>;
 export const PLUGIN_VERSION = "1.0.0";
+
+type MirrorPlan = {
+  tasks: TaskItem[];
+  refs: Record<string, string>;
+  settle: string[];
+  reopen: string[];
+  adopted: Record<string, true>;
+  created: string[];
+};
+type SideEffectRetry = Pick<MirrorPlan, "settle" | "reopen" | "created">;
 
 type State = {
   tasks: TaskItem[];
@@ -21,7 +34,8 @@ type State = {
   /** Refs this hook closed while removing plan items, eligible for reopening if re-added. */
   settled?: Record<string, "wontfix">;
   sentPlan?: string;
-  pending?: { tasks: TaskItem[]; refs: Record<string, string> };
+  pending?: MirrorPlan;
+  retry?: SideEffectRetry;
 };
 
 const lineRe = /^(\s*)(?:[-*+]\s+)?\[([ x\/!~])\]\s+(.*)$/i;
@@ -61,23 +75,99 @@ export function taskFile(event: HookEvent): string | undefined {
 export function applyEdit(current: string, args: Record<string, any>): string {
   const whole = argString(args, "content", "Content", "CodeContent");
   if (whole !== undefined) return whole;
-  const replacementEntries = args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
+  const replacePairs = (text: string, pairs: { target: string; replacement: string; scope: Record<string, any> }[]) => {
+    const edits: { start: number; end: number; value: string }[] = [];
+    for (const { target, replacement, scope } of pairs) {
+      if (!target) continue;
+    const startValue = scope.StartLine ?? scope.startLine ?? scope.start_line ?? scope.LineStart ?? scope.lineStart ?? scope.line_start;
+    const endValue = scope.EndLine ?? scope.endLine ?? scope.end_line ?? scope.LineEnd ?? scope.lineEnd ?? scope.line_end;
+    const range = scope.Range ?? scope.range ?? scope.lineRange ?? scope.line_range;
+    const rangeStart = Array.isArray(range) ? range[0] : range && typeof range === "object" ? range.start ?? range.StartLine : undefined;
+    const rangeEnd = Array.isArray(range) ? range[1] : range && typeof range === "object" ? range.end ?? range.EndLine : undefined;
+    const startLine = Number(startValue ?? rangeStart);
+    const endLine = Number(endValue ?? rangeEnd ?? startValue ?? rangeStart);
+      let from = 0;
+      let to = text.length;
+      if (Number.isInteger(startLine) && startLine >= 1) {
+        const lines = text.split(/(?<=\n)/);
+        from = lines.slice(0, Math.min(startLine, lines.length) - 1).join("").length;
+        to = lines.slice(0, Math.min(Number.isInteger(endLine) && endLine >= startLine ? endLine : startLine, lines.length)).join("").length;
+      }
+      const multiple = args.AllowMultiple === true || scope.AllowMultiple === true;
+      let at = text.indexOf(target, from);
+      let found = false;
+      while (at >= from && at + target.length <= to) {
+        edits.push({ start: at, end: at + target.length, value: replacement });
+        found = true;
+        if (!multiple) break;
+        at = text.indexOf(target, at + target.length);
+      }
+      if (!found) throw new Error(`edit target not found: ${target}`);
+    }
+    edits.sort((a, b) => b.start - a.start);
+    for (let index = 1; index < edits.length; index += 1) if (edits[index - 1].start < edits[index].end) throw new Error("edit ranges overlap");
+    for (const edit of edits) text = text.slice(0, edit.start) + edit.value + text.slice(edit.end);
+    return text;
+  };
+  const replacementEntries = args.Edits ?? args.edits ?? args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
   if (Array.isArray(replacementEntries)) {
-    return replacementEntries.reduce((text: string, entry: Record<string, any>) => {
-      const target = argString(entry, "Target", "target", "TargetContent") ?? "";
-      const replacement = argString(entry, "Replacement", "replacement", "ReplacementContent") ?? "";
-      return target ? (args.AllowMultiple === true ? text.replaceAll(target, replacement) : text.replace(target, () => replacement)) : text;
-    }, current);
+    return replacePairs(current, replacementEntries.map((entry: Record<string, any>) => {
+      const target = argString(entry, "Target", "target", "TargetContent", "OldText", "oldText", "old_string", "Original", "original") ?? "";
+      const replacement = argString(entry, "Replacement", "replacement", "ReplacementContent", "NewText", "newText", "new_string", "Updated", "updated") ?? "";
+      return { target, replacement, scope: { ...args, ...entry, AllowMultiple: (entry.AllowMultiple ?? args.AllowMultiple) === true } };
+    }));
   }
   if (Array.isArray(args.TargetContent) && Array.isArray(args.ReplacementContent)) {
-    return args.TargetContent.reduce((text: string, target: unknown, index: number) => {
+    return replacePairs(current, args.TargetContent.map((target: unknown, index: number) => {
       const replacement = args.ReplacementContent[index];
-      return typeof target === "string" && typeof replacement === "string" ? (args.AllowMultiple === true ? text.replaceAll(target, replacement) : text.replace(target, () => replacement)) : text;
-    }, current);
+      return { target: typeof target === "string" ? target : "", replacement: typeof replacement === "string" ? replacement : "", scope: args };
+    }));
   }
-  const target = argString(args, "Target", "target", "TargetContent") ?? "";
-  const replacement = argString(args, "Replacement", "replacement", "ReplacementContent") ?? "";
-  return target ? (args.AllowMultiple === true ? current.replaceAll(target, replacement) : current.replace(target, () => replacement)) : current;
+  if (Array.isArray(args.Target) && Array.isArray(args.Replacement)) {
+    return replacePairs(current, args.Target.map((target: unknown, index: number) => {
+      const replacement = args.Replacement[index];
+      return { target: typeof target === "string" ? target : "", replacement: typeof replacement === "string" ? replacement : "", scope: args };
+    }));
+  }
+  const target = argString(args, "Target", "target", "TargetContent", "oldText", "old_string") ?? "";
+  const replacement = argString(args, "Replacement", "replacement", "ReplacementContent", "newText", "new_string") ?? "";
+  return replacePairs(current, [{ target, replacement, scope: args }]);
+}
+
+function editPayloadRecognized(args: Record<string, any>): boolean {
+  if (argString(args, "content", "Content", "CodeContent") !== undefined) return true;
+  const entries = args.Edits ?? args.edits ?? args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
+  if (Array.isArray(entries)) return true;
+  if (Array.isArray(args.TargetContent) && Array.isArray(args.ReplacementContent)) return true;
+  if (Array.isArray(args.Target) && Array.isArray(args.Replacement)) return true;
+  return argString(args, "Target", "target", "TargetContent", "oldText", "old_string") !== undefined
+    || argString(args, "Replacement", "replacement", "ReplacementContent", "newText", "new_string") !== undefined;
+}
+
+function editHasLineScope(value: Record<string, any>): boolean {
+  return ["StartLine", "EndLine", "startLine", "endLine", "start_line", "end_line", "LineStart", "LineEnd", "lineStart", "lineEnd", "line_start", "line_end", "Range", "range", "lineRange", "line_range"]
+    .some(name => value[name] !== undefined);
+}
+
+function ambiguousEditTarget(current: string, args: Record<string, any>): boolean {
+  const targets: { value: string; scoped: boolean }[] = [];
+  const entries = args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
+  if (Array.isArray(entries)) {
+    for (const entry of entries) {
+      if (entry && typeof entry === "object") {
+        const value = argString(entry, "Target", "target", "TargetContent", "oldText", "old_string");
+        if (value) targets.push({ value, scoped: editHasLineScope(entry) || editHasLineScope(args) });
+      }
+    }
+  } else if (Array.isArray(args.TargetContent) && Array.isArray(args.ReplacementContent)) {
+    for (const value of args.TargetContent) if (typeof value === "string" && value) targets.push({ value, scoped: editHasLineScope(args) });
+  } else if (Array.isArray(args.Target) && Array.isArray(args.Replacement)) {
+    for (const value of args.Target) if (typeof value === "string" && value) targets.push({ value, scoped: editHasLineScope(args) });
+  } else {
+    const value = argString(args, "Target", "target", "TargetContent", "oldText", "old_string");
+    if (value) targets.push({ value, scoped: editHasLineScope(args) });
+  }
+  return targets.some(({ value, scoped }) => !scoped && current.indexOf(value) !== current.lastIndexOf(value));
 }
 
 const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -93,13 +183,42 @@ const statePath = (id: string) => {
   mkdirSync(dataRoot(), { recursive: true });
   return path.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_")}.json`);
 };
+const sharedRefsPath = () => path.join(dataRoot(), "antigravity-refs.json");
+
+function sharedRefs(): string[] {
+  try {
+    const refs = JSON.parse(readFileSync(sharedRefsPath(), "utf8"));
+    return Array.isArray(refs) ? refs.filter((ref): ref is string => typeof ref === "string") : [];
+  } catch { return []; }
+}
+
+function rememberRefs(refs: readonly string[]): void {
+  const merged = [...new Set([...sharedRefs(), ...refs])];
+  const target = sharedRefsPath();
+  const temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  writeFileSync(temporary, JSON.stringify(merged));
+  renameSync(temporary, target);
+}
 
 function emptyState(): State { return { tasks: [], refs: {}, children: {}, settled: {}, adopted: {} }; }
 
 function load(id: string): State {
   try {
     const state = JSON.parse(readFileSync(statePath(id), "utf8")) as Partial<State>;
-    return { ...emptyState(), ...state, tasks: state.tasks ?? [], refs: state.refs ?? {}, children: state.children ?? {}, settled: state.settled ?? {}, adopted: state.adopted ?? {} };
+    const pending = state.pending
+      ? {
+        tasks: state.pending.tasks ?? [],
+        refs: state.pending.refs ?? {},
+        settle: state.pending.settle ?? [],
+        reopen: state.pending.reopen ?? [],
+        adopted: state.pending.adopted ?? state.adopted ?? {},
+        created: state.pending.created ?? [],
+      }
+      : undefined;
+    const retry = state.retry
+      ? { reopen: state.retry.reopen ?? [], settle: state.retry.settle ?? [], created: state.retry.created ?? [] }
+      : undefined;
+    return { ...emptyState(), ...state, tasks: state.tasks ?? [], refs: state.refs ?? {}, children: state.children ?? {}, settled: state.settled ?? {}, adopted: state.adopted ?? {}, pending, retry };
   } catch { return emptyState(); }
 }
 
@@ -108,6 +227,7 @@ function save(id: string, state: State): void {
   const temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   writeFileSync(temporary, JSON.stringify(state, null, 2));
   renameSync(temporary, target);
+  rememberRefs([...Object.values(state.refs), ...Object.values(state.pending?.refs ?? {})]);
 }
 
 function kata(args: string[], cwd: string): { code: number; stdout: string; stderr: string } {
@@ -162,8 +282,9 @@ function ensureOpenRef(ref: string, cwd: string, allowReopen: boolean): { error?
     : { error: reopened.stderr.trim() || `kata reopen exited with status ${reopened.code}`, status };
 }
 
-function createIssue(item: TaskItem, cwd: string, conversationId: string, fresh = false): { ref?: string; replayed?: boolean; status?: string; error?: string } {
-  const key = `antigravity:${conversationId}:${item.content}${fresh ? `:fresh:${Date.now()}:${Math.random().toString(36).slice(2)}` : ""}`;
+function createIssue(item: TaskItem, cwd: string, conversationId: string, identity: string, afterRef?: string): { ref?: string; replayed?: boolean; status?: string; error?: string } {
+  const encodedIdentity = Buffer.from(identity, "utf8").toString("base64url");
+  const key = `antigravity:${conversationId}:${encodedIdentity}${afterRef ? `:after:${afterRef}` : ""}`;
   const result = kata(["create", "--json", "--force-new", "--priority", "none", "--body", "Antigravity task", "--idempotency-key", key, "--", item.content], cwd);
   if (result.code !== 0) return { error: result.stderr.trim() || `kata create exited with status ${result.code}` };
   const ref = issueRef(result.stdout);
@@ -193,30 +314,42 @@ function closeGuard(ref: string | undefined, cwd: string): string | undefined {
   return undefined;
 }
 
-function settleRemoved(ref: string, cwd: string): string | undefined {
+function settleRemoved(ref: string, cwd: string): { error?: string; closed: boolean } {
   // A task can disappear from the artifact after another process already closed
   // its issue with evidence. Keep that proof intact instead of replacing it
   // with a wontfix close (which Kata correctly rejects for a closed issue).
   const view = kata(["show", ref, "--json"], cwd);
   try {
     const parsed = JSON.parse(view.stdout) as { issue?: { status?: unknown } };
-    if (parsed.issue?.status === "closed") return undefined;
+    if (String(parsed.issue?.status ?? "").toLowerCase() === "closed") return { closed: false };
   } catch { /* fall through and let close report the read/close failure */ }
   const result = kata([
     "close", ref, "--wontfix",
     "--message",
     "Removed from the Antigravity task plan before completion; no work is requested by this plan anymore.",
   ], cwd);
-  return result.code === 0 ? undefined : result.stderr.trim() || `kata close exited with status ${result.code}`;
+  return result.code === 0
+    ? { closed: true }
+    : { closed: false, error: result.stderr.trim() || `kata close exited with status ${result.code}` };
 }
 
-function mirror(state: State, proposed: string, cwd: string, conversationId: string): HookResult & { next?: { tasks: TaskItem[]; refs: Record<string, string> } } {
+function taskIdentity(item: TaskItem, index: number, tasks: readonly TaskItem[]): string {
+  const occurrence = tasks.slice(0, index).filter(candidate => candidate.phase === item.phase && candidate.content === item.content).length;
+  return `${item.phase}\u0000${item.content}\u0000${occurrence}`;
+}
+
+function identities(tasks: readonly TaskItem[]): Map<TaskItem, string> {
+  return new Map(tasks.map((item, index) => [item, taskIdentity(item, index, tasks)]));
+}
+
+function mirror(state: State, proposed: string, cwd: string, conversationId: string, create = true): HookResult & { next?: MirrorPlan; createdRefs?: string[] } {
   const next = parseTask(proposed);
-  const prior = state.pending?.tasks ?? state.tasks;
+  const prior = state.tasks;
   // Normalize adopted refs before comparing against the previous plan. Otherwise
   // `demo#abcd: task` looks like a new item, so the old `task` is closed as
   // removed before the adoption below can reuse its open issue.
   const adoptedRefs = { ...(state.adopted ?? {}) };
+  const createdRefs: string[] = [];
   for (const item of next) {
     const prefix = planRef(item.content);
     if (!prefix) continue;
@@ -225,73 +358,108 @@ function mirror(state: State, proposed: string, cwd: string, conversationId: str
     item.ref = prefix.ref;
     adoptedRefs[prefix.ref] = true;
   }
+  const priorIds = identities(prior);
+  const nextIds = identities(next);
+  const claimed = new Set<TaskItem>();
+  const exactMatches = new Map<TaskItem, TaskItem>();
   for (const item of next) {
-    const old = prior.find(candidate => candidate.content === item.content || (!!item.ref && candidate.ref === item.ref));
+    const exact = prior.find(candidate => priorIds.get(candidate) === nextIds.get(item));
+    if (exact) {
+      exactMatches.set(item, exact);
+      claimed.add(exact);
+    }
+  }
+  const matched = new Map<TaskItem, TaskItem | undefined>();
+  const priorFor = (item: TaskItem) => {
+    if (matched.has(item)) return matched.get(item);
+    const exact = exactMatches.get(item);
+    if (exact) {
+      matched.set(item, exact);
+      return exact;
+    }
+    const sameContent = prior.filter(candidate => !claimed.has(candidate) && candidate.content === item.content);
+    const fallback = sameContent.length === 1 ? sameContent[0] : undefined;
+    if (fallback) claimed.add(fallback);
+    matched.set(item, fallback);
+    return fallback;
+  };
+  for (const item of next) {
+    const old = priorFor(item) ?? prior.find(candidate => !!item.ref && candidate.ref === item.ref);
     if (!item.ref && old?.ref) item.ref = old.ref;
     if (item.status !== "done") continue;
     if (item.ref && state.settled?.[item.ref]) {
-      // Read the ref so callers receive a normal Kata interaction record while
-      // ensuring a previously wontfix-settled item cannot be marked complete.
-      kata(["show", item.ref, "--json"], cwd);
       return { decision: "deny", reason: `Kata ref ${item.ref} was already settled by this hook and cannot be marked [x].` };
     }
-    if (old?.status !== "done") {
+    if (!(old?.status === "done" && old.ref === item.ref)) {
       const reason = closeGuard(item.ref, cwd);
       if (reason) return { decision: "deny", reason };
     }
   }
   for (const item of next) {
-    const old = prior.find(candidate => candidate.content === item.content || (!!item.ref && candidate.ref === item.ref));
+    const old = priorFor(item) ?? prior.find(candidate => !!item.ref && candidate.ref === item.ref);
     if (!item.ref && old?.ref) item.ref = old.ref;
-    let createdNow = false;
-    if (!item.ref && item.status !== "done") {
-      createdNow = true;
-      let created = createIssue(item, cwd, conversationId);
-      if (created.error) return { decision: "deny", reason: `Kata could not mirror '${item.content}': ${created.error}` };
+    const identity = nextIds.get(item)!;
+    if (!item.ref && item.status !== "done" && create) {
+      let created = createIssue(item, cwd, conversationId, identity);
+      if (created.error) return { decision: "deny", reason: `Kata could not mirror '${item.content}': ${created.error}`, createdRefs };
       if (created.replayed && !state.settled?.[created.ref!]) {
         let replayStatus = created.status;
         if (!replayStatus) {
           const checked = ensureOpenRef(created.ref!, cwd, false);
-          if (checked.error) return { decision: "deny", reason: `Kata could not read replayed ref ${created.ref} for '${item.content}': ${checked.error}` };
+          if (checked.error) return { decision: "deny", reason: `Kata could not read replayed ref ${created.ref} for '${item.content}': ${checked.error}`, createdRefs };
           replayStatus = checked.status;
         }
         if (replayStatus === "closed") {
-          const fresh = createIssue(item, cwd, conversationId, true);
-          if (fresh.error) return { decision: "deny", reason: `Kata could not create a fresh issue for '${item.content}': ${fresh.error}` };
-          if (fresh.replayed) return { decision: "deny", reason: `Kata replayed closed ref ${created.ref} and could not create a fresh issue for '${item.content}'.` };
-          created = fresh;
+          let latestRef = created.ref;
+          let acceptedReplay = false;
+          for (let attempt = 0; attempt < 4; attempt += 1) {
+            const fresh = createIssue(item, cwd, conversationId, identity, latestRef);
+            if (fresh.error) return { decision: "deny", reason: `Kata could not create a fresh issue for '${item.content}': ${fresh.error}`, createdRefs };
+            created = fresh;
+            if (!fresh.replayed) break;
+            latestRef = fresh.ref;
+            let freshStatus = fresh.status;
+            if (!freshStatus) {
+              const checked = ensureOpenRef(fresh.ref!, cwd, false);
+              if (checked.error) return { decision: "deny", reason: `Kata could not read replayed ref ${fresh.ref} for '${item.content}': ${checked.error}`, createdRefs };
+              freshStatus = checked.status;
+            }
+            if (freshStatus !== "closed") {
+              acceptedReplay = true;
+              break;
+            }
+          }
+          if (created.replayed && !acceptedReplay) return { decision: "deny", reason: `Kata replayed closed ref ${latestRef} and could not create a fresh issue for '${item.content}'.`, createdRefs };
         }
       }
       item.ref = created.ref;
-    }
-    if (item.ref && item.status !== "done") {
-      const hookSettled = Boolean(state.settled?.[item.ref]);
-      // Idempotent create replays can return an issue that was already closed
-      // by an earlier attempt. That evidence must remain closed rather than
-      // being reopened as a fresh plan item. Reopening is reserved for refs
-      // this hook itself settled when a prior plan removed them.
-      if (hookSettled) {
-        const result = ensureOpenRef(item.ref, cwd, hookSettled);
-        if (result.error) return { decision: "deny", reason: `Kata could not reopen ${item.ref} for '${item.content}': ${result.error}` };
-      }
-      if (hookSettled) delete state.settled?.[item.ref];
-    }
-    if (item.status === "done" && old?.status !== "done") {
-      // Completion was validated in the side-effect-free preflight above.
+      if (!created.replayed && created.ref) createdRefs.push(created.ref);
     }
   }
   // Settle removed items only after every proposed item has passed validation.
   // A denied write must not close unrelated refs as a side effect.
-  for (const old of prior) {
-    if (!old.ref || old.status === "done" || adoptedRefs[old.ref] || next.some(item => item.content === old.content || item.ref === old.ref)) continue;
-    const error = settleRemoved(old.ref, cwd);
-    if (error) return { decision: "deny", reason: `Kata could not settle removed task ${old.ref}: ${error}` };
-    state.settled ??= {};
-    state.settled[old.ref] = "wontfix";
+  const settle = prior.flatMap(old => {
+    if (!old.ref || old.status === "done" || adoptedRefs[old.ref]) return [];
+    const retained = next.some(item => item.ref === old.ref);
+    if (retained) return [];
+    return [old.ref];
+  });
+  const reopen = next.flatMap(item => item.ref && state.settled?.[item.ref] && item.status !== "done" ? [item.ref] : []);
+  const refs = Object.fromEntries(next.flatMap(item => item.ref ? [[nextIds.get(item)!, item.ref] as const] : []));
+  return { next: { tasks: next, refs, settle, reopen, adopted: adoptedRefs, created: createdRefs } };
+}
+
+function createPendingTasks(plan: MirrorPlan, cwd: string, conversationId: string): string | undefined {
+  for (const [index, item] of plan.tasks.entries()) {
+    if (item.ref || item.status === "done") continue;
+    const identity = taskIdentity(item, index, plan.tasks);
+    const created = createIssue(item, cwd, conversationId, identity);
+    if (created.error || !created.ref) return created.error || `Kata create returned no issue ref for '${item.content}'.`;
+    item.ref = created.ref;
+    plan.refs[identity] = created.ref;
+    if (!created.replayed) plan.created.push(created.ref);
   }
-  state.adopted = adoptedRefs;
-  const refs = Object.fromEntries(next.flatMap(item => item.ref ? [[item.content, item.ref] as const] : []));
-  return { next: { tasks: next, refs } };
+  return undefined;
 }
 
 function commandText(event: HookEvent): string { return String(argString(event.toolCall?.args ?? {}, "CommandLine", "command") ?? ""); }
@@ -314,11 +482,14 @@ function writeContent(event: HookEvent): { file?: string; text?: string } {
   const parallel = Array.isArray(args.ReplacementContent)
     ? args.ReplacementContent.filter((value: unknown): value is string => typeof value === "string").join("\n")
     : undefined;
+  const parallelReplacement = Array.isArray(args.Replacement)
+    ? args.Replacement.filter((value: unknown): value is string => typeof value === "string").join("\n")
+    : undefined;
   return {
     file: argString(args, "Path", "path", "file_path", "TargetFile", "target"),
     text: writeTool
       ? argString(args, "content", "Content", "CodeContent")
-      : replacements ?? parallel ?? argString(args, "Replacement", "replacement", "ReplacementContent", "newText", "new_string")
+      : replacements ?? parallel ?? parallelReplacement ?? argString(args, "Replacement", "replacement", "ReplacementContent", "newText", "new_string")
   };
 }
 
@@ -326,11 +497,15 @@ const isWriteTool = (name: string) => name === "write_file" || name === "write_t
 const isEditTool = (name: string) => name === "edit_file" || name === "replace_file_content" || name === "multi_replace_file_content";
 
 function gitMessageGuard(command: string, refs: readonly string[]): string | undefined {
-  if (!/\bgit(?:\s+[^;&|]*)?\s+(?:commit|merge|tag|notes)\b/i.test(command)) return undefined;
-  return refGuard(command, refs);
+  for (const segment of commandSegments(command)) {
+    const text = [...segment.words.map(word => word.value), ...segment.bodies].join("\n");
+    if (/\bgit(?:\s+[^;&|]*)?\s+(?:commit|merge|tag|notes)\b/i.test(text)) {
+      const guard = refGuard(text, refs);
+      if (guard) return guard;
+    }
+  }
+  return undefined;
 }
-
-function shellQuote(value: string): string { return `'${value.replaceAll("'", "'\\''")}'`; }
 
 function delegateArgs(args: Record<string, any>): { values: Record<string, any>[]; array: boolean } {
   if (Array.isArray(args.Subagents)) return { values: args.Subagents.filter(value => value && typeof value === "object"), array: true };
@@ -402,24 +577,26 @@ function bindDelegate(state: State, event: HookEvent): HookResult {
 }
 
 export function handle(event: HookEvent): HookResult {
+  const ask = (): HookResult => ({ decision: "ask" });
   const id = String(event.conversationId || "default");
   const state = load(id);
   const cwd = typeof event.cwd === "string" ? event.cwd : Array.isArray(event.workspacePaths) && typeof event.workspacePaths[0] === "string" ? event.workspacePaths[0] : process.cwd();
   const name = String(event.toolCall?.name ?? "");
   if (event.hookEventName === "PreToolUse" && name === "run_command") {
     const command = commandText(event);
-    const refs = Object.values(state.refs);
-    const segments = command.split(/[;&|\n]+/);
-    const identityAssignment = segments.some(segment => /^(?:(?:export|env)\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:KATA_AUTHOR|KATA_TEAMMATE|KATA_INBOX_USER|KATA_TRANSCRIPT_AGENT|KATA_TRANSCRIPT_SESSION_ID)\s*=/i.test(segment.trimStart()));
-    const identityOverride = segments.some(segment => /\bkata\b/i.test(segment)) && (identityAssignment || segments.some(segment => /\bkata\b/i.test(segment) && /--as(?:=|\s)/i.test(segment)));
+    const refs = [...new Set([...Object.values(state.refs), ...sharedRefs()])];
+    const shell = kataShell({ basename: file => path.basename(file), executable: process.env.KATA_EXECUTABLE || "kata", vars: [] });
+    const transcriptOverride = [...command.matchAll(/\b(KATA_TRANSCRIPT_AGENT|KATA_TRANSCRIPT_SESSION_ID)=([^\s;&|]+)/gi)]
+      .some(match => match[1].toUpperCase() === "KATA_TRANSCRIPT_AGENT" ? match[2].replace(/^['\"]|['\"]$/g, "") !== "antigravity" : match[2].replace(/^['\"]|['\"]$/g, "") !== id);
+    const identityOverride = /\bkata\b/i.test(command) && (Boolean(shell.identityAssignment(command)) || transcriptOverride || /\bkata\b[\s\S]*--(?:as|teammate)(?:=|\s)/i.test(command));
     if (identityOverride) return { decision: "deny", reason: "Kata identity and transcript overrides are controlled by the Antigravity hook." };
     const guard = gitMessageGuard(command, refs);
     if (guard) return { decision: "deny", reason: guard };
-    let routed = command;
-    if (/\bkata(?:\s+--teammate\s+'[^']*')?\s+close\b/i.test(routed) && !/\bKATA_TRANSCRIPT_AGENT=/.test(routed)) {
-      routed = injectKataEnv(routed, id);
-    }
-    if (routed === command) return {};
+    const transcript = { env: { get: (name: string) => process.env[name] }, agent: "antigravity", id };
+    const routed = shell.withTranscript(command, transcript)
+      .replaceAll("env KATA_TRANSCRIPT_AGENT='antigravity'", "KATA_TRANSCRIPT_AGENT=antigravity")
+      .replaceAll("KATA_TRANSCRIPT_AGENT='antigravity'", "KATA_TRANSCRIPT_AGENT=antigravity");
+    if (routed === command) return ask();
     const key = typeof event.toolCall?.args?.CommandLine === "string" ? "CommandLine" : "command";
     return { overwrite: { [key]: routed } };
   }
@@ -427,33 +604,102 @@ export function handle(event: HookEvent): HookResult {
   if (event.hookEventName === "PreToolUse" && name === "invoke_subagent") {
     const result = bindDelegate(state, event);
     save(id, state);
-    return result;
+    return Object.keys(result).length ? result : ask();
   }
 
   const file = taskFile(event);
   const write = writeContent(event);
   if (event.hookEventName === "PreToolUse" && !file && write.file && inWorkspace(event, write.file) && write.text) {
-    const guard = refGuard(write.text, Object.values(state.refs));
+    const guard = refGuard(write.text, [...new Set([...Object.values(state.refs), ...sharedRefs()])]);
     if (guard) return { decision: "deny", reason: guard };
   }
 
   if (file && (isWriteTool(name) || isEditTool(name))) {
     if (event.hookEventName === "PostToolUse") {
-      if (!event.error && state.pending) {
-        state.tasks = state.pending.tasks;
-        state.refs = state.pending.refs;
+      if (!event.error && (state.pending || state.retry)) {
+        const pending = state.pending;
+        if (pending) {
+          const createError = createPendingTasks(pending, cwd, id);
+          if (createError) return { decision: "deny", reason: createError };
+        }
+        const retry: SideEffectRetry = {
+          reopen: [...(state.retry?.reopen ?? []), ...(pending?.reopen ?? [])],
+          settle: [...(state.retry?.settle ?? []), ...(state.retry?.created ?? []), ...(pending?.settle ?? []), ...(pending?.created ?? [])],
+          created: [],
+        };
+        if (pending) {
+          state.tasks = pending.tasks;
+          state.refs = pending.refs;
+          state.adopted = pending.adopted;
+          delete state.pending;
+        }
+        const activeRefs = new Set(state.tasks.flatMap(item => item.ref ? [item.ref] : []));
+        retry.settle = retry.settle.filter(ref => !activeRefs.has(ref));
+        state.retry = retry;
+        save(id, state);
+        for (const ref of [...retry.reopen]) {
+          const result = ensureOpenRef(ref, cwd, true);
+          if (result.error) {
+            save(id, state);
+            return { decision: "deny", reason: `Kata could not reopen ${ref}: ${result.error}` };
+          }
+          delete state.settled?.[ref];
+          retry.reopen.shift();
+          save(id, state);
+        }
+        for (const ref of [...retry.settle]) {
+          const result = settleRemoved(ref, cwd);
+          if (result.error) {
+            save(id, state);
+            return { decision: "deny", reason: `Kata could not settle removed task ${ref}: ${result.error}` };
+          }
+          if (result.closed) {
+            state.settled ??= {};
+            state.settled[ref] = "wontfix";
+          }
+          retry.settle.shift();
+          save(id, state);
+        }
+        delete state.retry;
+        save(id, state);
+      }
+      if (event.error && state.pending?.created?.length) {
+        state.retry ??= { reopen: [], settle: [], created: [] };
+        state.retry.created.push(...state.pending.created);
       }
       delete state.pending;
       save(id, state);
-      return {};
+      return ask();
     }
     const current = existsSync(file) ? readFileSync(file, "utf8") : "";
-    const proposed = applyEdit(current, event.toolCall?.args || {});
-    const result = mirror(state, proposed, cwd, id);
+    if (event.hookEventName === "PreToolUse" && isEditTool(name) && !editPayloadRecognized(event.toolCall?.args || {})) {
+      return { decision: "deny", reason: "Antigravity edit payload could not be interpreted for task.md." };
+    }
+    if (event.hookEventName === "PreToolUse" && isEditTool(name) && ambiguousEditTarget(current, event.toolCall?.args || {})) {
+      return { decision: "deny", reason: "Antigravity edit target occurs more than once in task.md. Scope the edit to a line range." };
+    }
+    let proposed: string;
+    try {
+      proposed = applyEdit(current, event.toolCall?.args || {});
+    } catch {
+      return { decision: "deny", reason: "Antigravity edit target was not found in task.md or its ranges overlap." };
+    }
+    const result = mirror(state, proposed, cwd, id, false);
     if (event.hookEventName === "PreToolUse") {
-      if (result.next) state.pending = result.next;
+      if (result.createdRefs?.length) {
+        state.retry ??= { reopen: [], settle: [], created: [] };
+        state.retry.created.push(...result.createdRefs);
+      }
+      if (result.next) {
+        if (state.pending?.created?.length) {
+          state.retry ??= { reopen: [], settle: [], created: [] };
+          const nextRefs = new Set(result.next.tasks.flatMap(item => item.ref ? [item.ref] : []));
+          state.retry.created.push(...state.pending.created.filter(ref => !nextRefs.has(ref)));
+        }
+        state.pending = result.next;
+      }
       save(id, state);
-      const { next: _next, ...publicResult } = result;
+      const { next: _next, createdRefs: _createdRefs, ...publicResult } = result;
       return publicResult;
     }
     return result.decision ? result : {};
@@ -467,18 +713,15 @@ export function handle(event: HookEvent): HookResult {
       save(id, state);
       return { injectSteps: [{ systemMessage: { systemMessage: `Current Kata plan (refs are prefixes):\n${plan}` } }] };
     }
-    return {};
+    return ask();
   }
 
   if (event.hookEventName === "PostToolUse" && name === "invoke_subagent") {
     const callId = typeof event.toolCall?.id === "string" ? event.toolCall.id : undefined;
     const keys = callId ? Object.keys(state.children).filter(key => key === callId || key.startsWith(`${callId}:`)) : [];
     if (event.error) for (const key of keys) delete state.children[key];
-    else for (const key of keys) {
-      state.children[key].status = "done";
-    }
     save(id, state);
-    return {};
+    return ask();
   }
 
   if (event.hookEventName === "Stop") {
@@ -487,17 +730,11 @@ export function handle(event: HookEvent): HookResult {
       for (const child of Object.values(state.children)) if (child.status === "assigned") child.status = "done";
       save(id, state);
     }
-    const childOpen = Object.values(state.children).some(child => child.status === "assigned");
-    if (!canceled && !event.continuationActive && event.fullyIdle !== false && (childOpen || state.tasks.some(item => item.status === "open" || item.status === "working"))) {
-      return { decision: "continue", reason: childOpen ? "A Kata subagent assignment is still active. Continue until it reports back." : "The Kata plan still has open tasks. Continue until each is closed with evidence, then mark task.md items [x]." };
+    if (!canceled && !event.continuationActive && event.fullyIdle !== false && state.tasks.some(item => item.status === "open" || item.status === "working")) {
+      return { decision: "continue", reason: "The Kata plan still has open tasks. Continue until each is closed with evidence, then mark task.md items [x]." };
     }
   }
-  return {};
-}
-
-function injectKataEnv(command: string, id: string): string {
-  const env = `KATA_TRANSCRIPT_AGENT=antigravity KATA_TRANSCRIPT_SESSION_ID=${shellQuote(id)}`;
-  return command.replace(/(^|[;&|\n]\s*)(kata(?:\s+--teammate\s+'[^']*')?\s+close\b)/gim, `$1${env} $2`);
+  return ask();
 }
 
 const realPath = (value: string) => { try { return realpathSync(value); } catch { return path.resolve(value); } };
