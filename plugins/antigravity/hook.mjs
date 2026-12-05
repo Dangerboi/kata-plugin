@@ -1505,7 +1505,6 @@ function kataShell({ basename, executable, vars }) {
     call,
     folders,
     withTranscript,
-    identityAssignment,
     mcpCommands,
     mcpDelegate,
     delegate: (command, teammate, binding, transcript, extraEnv = {}, where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where)),
@@ -1636,7 +1635,7 @@ function editHasLineScope(value) {
 }
 function ambiguousEditTarget(current, args) {
   const targets = [];
-  const entries = args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
+  const entries = args.Edits ?? args.edits ?? args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
   if (Array.isArray(entries)) {
     for (const entry of entries) {
       if (entry && typeof entry === "object") {
@@ -1658,7 +1657,7 @@ function ambiguousEditTarget(current, args) {
     if (value)
       targets.push({ value, scoped: editHasLineScope(args) });
   }
-  return targets.some(({ value, scoped }) => !scoped && current.indexOf(value) !== current.lastIndexOf(value));
+  return targets.some(({ value, scoped }) => !scoped && args.AllowMultiple !== true && current.indexOf(value) !== current.lastIndexOf(value));
 }
 var escaped = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var token = (value) => new RegExp(`(?<![\\w./#-])${escaped(value)}(?![\\w-])`, "i");
@@ -1981,7 +1980,7 @@ function inWorkspace(event, file) {
 function writeContent(event) {
   const args = event.toolCall?.args ?? {};
   const writeTool = ["write_file", "write_to_file"].includes(String(event.toolCall?.name));
-  const entries = args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
+  const entries = args.Edits ?? args.edits ?? args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
   const replacements = Array.isArray(entries) ? entries.map((entry) => argString(entry, "Replacement", "replacement", "ReplacementContent", "newText", "new_string") ?? "").join(`
 `) : undefined;
   const parallel = Array.isArray(args.ReplacementContent) ? args.ReplacementContent.filter((value) => typeof value === "string").join(`
@@ -2071,7 +2070,7 @@ function bindDelegate(state, event) {
 Kata assignment: ${task.ref || task.content}. Close it with evidence before reporting done.`;
   if (array) {
     const key = Array.isArray(args.Subagents) ? "Subagents" : "subagents";
-    return { overwrite: { [key]: values.map((value) => {
+    return { decision: "ask", overwrite: { [key]: values.map((value) => {
       const task = matchingTaskValue(state, value).task;
       if (!task)
         return value;
@@ -2081,7 +2080,7 @@ Kata assignment: ${task.ref || task.content}. Close it with evidence before repo
   }
   const task = bindings[0].task;
   const key = Object.prototype.hasOwnProperty.call(args, "Prompt") ? "Prompt" : "prompt";
-  return { overwrite: { [key]: `${String(args[key] ?? "")}${suffixFor(task)}` } };
+  return { decision: "ask", overwrite: { [key]: `${String(args[key] ?? "")}${suffixFor(task)}` } };
 }
 function handle(event) {
   const ask = () => ({ decision: "ask" });
@@ -2094,7 +2093,7 @@ function handle(event) {
     const refs = [...new Set([...Object.values(state.refs), ...sharedRefs()])];
     const shell = kataShell({ basename: (file) => path.basename(file), executable: process.env.KATA_EXECUTABLE || "kata", vars: [] });
     const transcriptOverride = [...command.matchAll(/\b(KATA_TRANSCRIPT_AGENT|KATA_TRANSCRIPT_SESSION_ID)=([^\s;&|]+)/gi)].some((match) => match[1].toUpperCase() === "KATA_TRANSCRIPT_AGENT" ? match[2].replace(/^['\"]|['\"]$/g, "") !== "antigravity" : match[2].replace(/^['\"]|['\"]$/g, "") !== id);
-    const identityOverride = /\bkata\b/i.test(command) && (Boolean(shell.identityAssignment(command)) || transcriptOverride || /\bkata\b[\s\S]*--(?:as|teammate)(?:=|\s)/i.test(command));
+    const identityOverride = /\bkata\b/i.test(command) && (Boolean(shell.identityAssignment?.(command)) || transcriptOverride || /\bKATA_(?:AUTHOR|TEAMMATE|ACTOR|USER|SESSION_ID)=/i.test(command) || /\bkata\b[\s\S]*--(?:as|teammate)(?:=|\s)/i.test(command));
     if (identityOverride)
       return { decision: "deny", reason: "Kata identity and transcript overrides are controlled by the Antigravity hook." };
     const guard = gitMessageGuard(command, refs);
@@ -2105,7 +2104,7 @@ function handle(event) {
     if (routed === command)
       return ask();
     const key = typeof event.toolCall?.args?.CommandLine === "string" ? "CommandLine" : "command";
-    return { overwrite: { [key]: routed } };
+    return { decision: "ask", overwrite: { [key]: routed } };
   }
   if (event.hookEventName === "PreToolUse" && name === "invoke_subagent") {
     const result = bindDelegate(state, event);
@@ -2260,7 +2259,7 @@ if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(pro
     try {
       process.stdout.write(JSON.stringify(handle(JSON.parse(input))));
     } catch {
-      process.stdout.write("{}");
+      process.stdout.write(JSON.stringify({ decision: "ask" }));
     }
   });
 }

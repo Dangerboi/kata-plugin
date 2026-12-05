@@ -1,6 +1,6 @@
 # Kata Plugin
 
-Kata work tracking for oh-my-pi, pi, OpenCode, Claude Code and Antigravity. Plans, and the delegations that name their items or a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
+Kata work tracking for oh-my-pi, pi, OpenCode and Claude Code. Plans, and the delegations that name their items or a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close; automatic parents close after their children finish.
 
 | Plugin | Tracks |
 | --- | --- |
@@ -8,7 +8,6 @@ Kata work tracking for oh-my-pi, pi, OpenCode, Claude Code and Antigravity. Plan
 | [pi](docs/reference/pi.md) | Plans and delegate Pi processes |
 | [OpenCode](docs/reference/opencode.md) | Plans, as one whole-list `todowrite` tool checked against Kata, and the `subagent` delegates that work them |
 | [Claude Code](docs/reference/claude-code.md) | Plans, as one `todo` tool in place of the task tools, and the agents that work them: `Agent` subagents, Workflow agents and teammates |
-| [Antigravity](docs/reference/antigravity.md) | `task.md` plans, `invoke_subagent` delegates and command-hook Stop/ref guards |
 
 ## Quick start
 
@@ -20,7 +19,6 @@ Install the plugin for your host, run the Kata hook step if the table asks for i
 | pi | `pi install npm:@dangerboi/kata-pi` | Optional: `kata agent-hook install pi` | `/kata status` |
 | OpenCode | add `{ "plugins": [{ "package": "@dangerboi/kata-opencode", "options": {} }] }` to `opencode.json` | Required: `kata agent-hook install opencode` | `/kata status` |
 | Claude Code | `/plugin install kata-cc --marketplace Dangerboi/kata-plugin` | Required unless the plugin's `contract` option is on (it replaces the contract; the inbox is always the plugin's; the plugin then writes session attention itself unless Kata's attention hooks are installed): `kata agent setup claude` | `/kata status` |
-| Antigravity | `agy plugin install /path/to/kata-plugin/plugins/antigravity` | Required: `kata agent-hook install antigravity` | task.md and hook output |
 
 Kata starts its daemon on first use. The [install guide](docs/how-to/install.md) has the other install routes (npm for oh-my-pi, a local checkout), updates and plugin options; [Use with Kata agent hooks](docs/how-to/use-with-kata-agent-hooks.md) says what each hook adds. Then follow the [first session tutorial](docs/tutorials/first-session.md).
 

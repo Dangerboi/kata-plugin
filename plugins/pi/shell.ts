@@ -443,7 +443,7 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 	}
 
 	return {
-		commands, variableCommand, call, folders, withTranscript, identityAssignment, mcpCommands, mcpDelegate,
+		commands, variableCommand, call, folders, withTranscript, mcpCommands, mcpDelegate,
 		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}, where?: Where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where)),
 		// Each bare `kata` word that runs Kata, as the configured executable.
 		useExecutable: (command: string) => executable === "kata" ? command : splice(command, commands(command).filter(invocation => invocation.executable.value === "kata").map(invocation => ({ start: invocation.executable.start, end: invocation.executable.end, value: quote(executable) }))),
