@@ -160,7 +160,6 @@ test("Codex records v2 children that start before both spawn results", { timeout
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "v2-race-lead.json"), "utf8"));
     expect(state.pendingStarts ?? []).toEqual([]);
     expect(state.unboundStarts ?? []).toEqual([]);
-    expect(state.untrackedCredits ?? {}).toEqual({});
   } finally { fixture.close(); }
 });
 
@@ -361,7 +360,7 @@ test("Codex records reports from unbound children that stop before the lead", ()
   } finally { fixture.close(); }
 });
 
-test("Codex retires untracked credits when a child exits", () => {
+test("Codex retires unmatched v2 reservations when a child exits", () => {
   const fixture = lifecycleFixture();
   try {
     const lead = { session_id: "credit-retire-lead", cwd: fixture.root };
@@ -423,6 +422,28 @@ test("Codex denies guarded tools when the state lock times out", { timeout: 1000
     expect(JSON.parse(result.stdout).hookSpecificOutput).toMatchObject({
       permissionDecision: "deny",
     });
+  } finally { fixture.close(); }
+});
+
+test("Codex drops an empty spawn result so the task can be retried", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "empty-spawn-lead", cwd: fixture.root };
+    const spawn = (id: string) => hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id,
+      tool_input: { prompt: "Retry this task", agent_type: "scout" },
+    });
+    expect(spawn("first").status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "first",
+      tool_response: {},
+    }).status).toBe(0);
+    const failed = JSON.parse(readFileSync(path.join(fixture.root, "session", "empty-spawn-lead.json"), "utf8"));
+    expect(failed.calls ?? []).toEqual([]);
+    expect(failed.pendingStarts ?? []).toEqual([]);
+    expect(spawn("second").status).toBe(0);
+    const retried = JSON.parse(readFileSync(path.join(fixture.root, "session", "empty-spawn-lead.json"), "utf8"));
+    expect(retried.calls).toEqual([expect.objectContaining({ id: "second" })]);
   } finally { fixture.close(); }
 });
 

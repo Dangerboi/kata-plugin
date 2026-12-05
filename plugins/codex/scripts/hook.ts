@@ -229,6 +229,10 @@ async function run() {
         if (!existing?.exited) await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: call.text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
         call.started = true;
       }
+      if (call && !call.started && !call.agentId && !id && !outputTask && !outputNickname) {
+        root.delegates.release(call.id);
+        state.calls = state.calls.filter((item: CodexCall) => item !== call);
+      }
       // A v2 result with only task_name/nickname cannot identify a child. Do
       // not fabricate an id or leave a reservation that can never be settled.
       // The child remains an untracked run unless SubagentStart raced this
