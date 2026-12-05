@@ -193,21 +193,29 @@ function mirror(state: State, proposed: string, cwd: string, conversationId: str
   // Normalize adopted refs before comparing against the previous plan. Otherwise
   // `demo#abcd: task` looks like a new item, so the old `task` is closed as
   // removed before the adoption below can reuse its open issue.
+  const adoptedRefs = { ...(state.adopted ?? {}) };
   for (const item of next) {
     const prefix = planRef(item.content);
     if (!prefix) continue;
     if (!verifyRef(prefix.ref, cwd)) return { decision: "deny", reason: `Kata ref ${prefix.ref} in this plan item could not be verified with kata show.` };
     item.content = prefix.content;
     item.ref = prefix.ref;
-    state.adopted ??= {};
-    state.adopted[prefix.ref] = true;
+    adoptedRefs[prefix.ref] = true;
   }
-  for (const old of prior) {
-    if (!old.ref || old.status === "done" || state.adopted?.[old.ref] || next.some(item => item.content === old.content || item.ref === old.ref)) continue;
-    const error = settleRemoved(old.ref, cwd);
-    if (error) return { decision: "deny", reason: `Kata could not settle removed task ${old.ref}: ${error}` };
-    state.settled ??= {};
-    state.settled[old.ref] = "wontfix";
+  for (const item of next) {
+    const old = prior.find(candidate => candidate.content === item.content || (!!item.ref && candidate.ref === item.ref));
+    if (!item.ref && old?.ref) item.ref = old.ref;
+    if (item.status !== "done") continue;
+    if (item.ref && state.settled?.[item.ref]) {
+      // Read the ref so callers receive a normal Kata interaction record while
+      // ensuring a previously wontfix-settled item cannot be marked complete.
+      kata(["show", item.ref, "--json"], cwd);
+      return { decision: "deny", reason: `Kata ref ${item.ref} was already settled by this hook and cannot be marked [x].` };
+    }
+    if (old?.status !== "done") {
+      const reason = closeGuard(item.ref, cwd);
+      if (reason) return { decision: "deny", reason };
+    }
   }
   for (const item of next) {
     const old = prior.find(candidate => candidate.content === item.content || (!!item.ref && candidate.ref === item.ref));
@@ -221,15 +229,41 @@ function mirror(state: State, proposed: string, cwd: string, conversationId: str
     }
     if (item.ref && item.status !== "done") {
       const hookSettled = Boolean(state.settled?.[item.ref]);
-      const error = ensureOpenRef(item.ref, cwd, hookSettled || replayedCreate);
+      // Idempotent create replays can return an issue that was already closed
+      // by an earlier attempt. That evidence must remain closed rather than
+      // being reopened as a fresh plan item. Reopening is reserved for refs
+      // this hook itself settled when a prior plan removed them.
+      const error = replayedCreate && !hookSettled
+        ? ensureOpenRef(item.ref, cwd, false)
+        : ensureOpenRef(item.ref, cwd, hookSettled);
+      if (replayedCreate && !hookSettled) {
+        const view = kata(["show", item.ref, "--json"], cwd);
+        let status: string | undefined;
+        try {
+          const parsed = JSON.parse(view.stdout) as { issue?: { status?: unknown } };
+          if (typeof parsed.issue?.status === "string") status = parsed.issue.status.toLowerCase();
+        } catch { /* ensureOpenRef reports malformed responses below */ }
+        if (view.code === 0 && status === "closed") {
+          return { decision: "deny", reason: `Kata replayed closed ref ${item.ref} cannot be reopened for '${item.content}'.` };
+        }
+      }
       if (error) return { decision: "deny", reason: `Kata could not reopen ${item.ref} for '${item.content}': ${error}` };
       if (hookSettled) delete state.settled?.[item.ref];
     }
     if (item.status === "done" && old?.status !== "done") {
-      const reason = closeGuard(item.ref, cwd);
-      if (reason) return { decision: "deny", reason };
+      // Completion was validated in the side-effect-free preflight above.
     }
   }
+  // Settle removed items only after every proposed item has passed validation.
+  // A denied write must not close unrelated refs as a side effect.
+  for (const old of prior) {
+    if (!old.ref || old.status === "done" || state.adopted?.[old.ref] || next.some(item => item.content === old.content || item.ref === old.ref)) continue;
+    const error = settleRemoved(old.ref, cwd);
+    if (error) return { decision: "deny", reason: `Kata could not settle removed task ${old.ref}: ${error}` };
+    state.settled ??= {};
+    state.settled[old.ref] = "wontfix";
+  }
+  state.adopted = adoptedRefs;
   const refs = Object.fromEntries(next.flatMap(item => item.ref ? [[item.content, item.ref] as const] : []));
   return { next: { tasks: next, refs } };
 }
@@ -282,6 +316,22 @@ function bindDelegate(state: State, event: HookEvent): HookResult {
   if (typeof callId !== "string") return {};
   const bindings = values.map((value, index) => ({ value, task: matchingTaskValue(state, value), key: array ? `${callId}:${index}` : callId })).filter(binding => binding.task);
   if (!bindings.length) return {};
+  const assigned = Object.entries(state.children).filter(([key, child]) => child.status === "assigned" && key !== callId && !key.startsWith(`${callId}:`));
+  for (const { task, key } of bindings) {
+    const duplicate = assigned.find(([, child]) => (task!.ref && child.ref === task!.ref) || (!task!.ref && !child.ref && child.content === task!.content));
+    if (duplicate) {
+      return { decision: "deny", reason: `Kata task '${task!.content}' is already assigned to another subagent.` };
+    }
+  }
+  for (let index = 0; index < bindings.length; index += 1) {
+    for (let priorIndex = 0; priorIndex < index; priorIndex += 1) {
+      const current = bindings[index].task!;
+      const previous = bindings[priorIndex].task!;
+      if ((current.ref && current.ref === previous.ref) || (!current.ref && !previous.ref && current.content === previous.content)) {
+        return { decision: "deny", reason: `Kata task '${current.content}' was assigned more than once in this subagent call.` };
+      }
+    }
+  }
   for (const { task, key } of bindings) state.children[key] = { content: task!.content, ref: task!.ref, status: "assigned" };
   const suffixFor = (task: TaskItem) => `\n\nKata assignment: ${task.ref || task.content}. Close it with evidence before reporting done.`;
   if (array) {

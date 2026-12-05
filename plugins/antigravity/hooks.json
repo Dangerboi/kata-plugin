@@ -1,49 +1,23 @@
 {
   "SessionStart": {
-    "SessionStart": [
-      {
-        "command": "node --experimental-strip-types ./hook.ts"
-      }
-    ]
+    "SessionStart": [{ "command": "node ./hook.mjs" }]
   },
   "PreInvocation": {
-    "PreInvocation": [
-      {
-        "command": "node --experimental-strip-types ./hook.ts"
-      }
-    ]
+    "PreInvocation": [{ "command": "node ./hook.mjs" }]
   },
   "PreToolUse": {
-    "PreToolUse": [
-      {
-        "matcher": "write_file|edit_file|run_command|invoke_subagent",
-        "command": "node --experimental-strip-types ./hook.ts",
-        "hooks": [
-          {
-            "command": "node --experimental-strip-types ./hook.ts"
-          }
-        ]
-      }
-    ]
+    "PreToolUse": [{
+      "matcher": "write_file|edit_file|run_command|invoke_subagent",
+      "hooks": [{ "type": "command", "command": "node ./hook.mjs" }]
+    }]
   },
   "PostToolUse": {
-    "PostToolUse": [
-      {
-        "matcher": "write_file|edit_file|invoke_subagent",
-        "command": "node --experimental-strip-types ./hook.ts",
-        "hooks": [
-          {
-            "command": "node --experimental-strip-types ./hook.ts"
-          }
-        ]
-      }
-    ]
+    "PostToolUse": [{
+      "matcher": "write_file|edit_file|invoke_subagent",
+      "hooks": [{ "type": "command", "command": "node ./hook.mjs" }]
+    }]
   },
   "Stop": {
-    "Stop": [
-      {
-        "command": "node --experimental-strip-types ./hook.ts"
-      }
-    ]
+    "Stop": [{ "command": "node ./hook.mjs" }]
   }
 }

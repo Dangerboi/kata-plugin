@@ -3,5 +3,6 @@
   "version": "1.0.0",
   "description": "Kata tracking for Antigravity CLI task artifacts and subagents",
   "author": { "name": "Dangerboi" },
+  "logo": "assets/logo.svg",
   "license": "MIT"
 }

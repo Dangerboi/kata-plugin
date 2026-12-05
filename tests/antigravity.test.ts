@@ -1,8 +1,23 @@
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { applyEdit, handle, parseTask, refGuard, taskFile } from "../plugins/antigravity/hook";
+
+test("the packaged hook command starts under plain Node", () => {
+  const hooks = JSON.parse(readFileSync(path.join(import.meta.dir, "../plugins/antigravity/hooks.json"), "utf8"));
+  const command = hooks.SessionStart.SessionStart[0].command as string;
+  expect(command).toBe("node ./hook.mjs");
+  const [executable, ...args] = command.split(" ");
+  const result = spawnSync(executable, args, {
+    cwd: path.join(import.meta.dir, "../plugins/antigravity"),
+    input: JSON.stringify({ hookEventName: "SessionStart", conversationId: "node-smoke" }),
+    encoding: "utf8",
+  });
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({});
+});
 
 function isolatedData<T>(run: (root: string) => T): T {
   const previous = process.env.PLUGIN_DATA;
@@ -212,6 +227,49 @@ test("reopens a ref that this hook settled before accepting it again", () => iso
   }
 }));
 
+test("refuses a completed item whose ref this hook already settled", () => isolatedData(root => {
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  const fakeKata = path.join(root, "fake-kata");
+  const log = path.join(root, "kata.log");
+  writeFileSync(fakeKata, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$KATA_LOG\"\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"closed\"}}';; esac\n");
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  const previousLog = process.env.KATA_LOG;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  process.env.KATA_LOG = log;
+  try {
+    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }], refs: { "wire hook": "demo#ab3d" }, children: {}, settled: { "demo#ab3d": "wontfix" } }));
+    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [x] wire hook" } } };
+    expect(handle(event)).toMatchObject({ decision: "deny" });
+    expect(readFileSync(log, "utf8")).not.toContain("close demo#ab3d");
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE; else process.env.KATA_EXECUTABLE = previousKata;
+    if (previousLog === undefined) delete process.env.KATA_LOG; else process.env.KATA_LOG = previousLog;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
+
+test("does not reopen a closed replayed create", () => isolatedData(root => {
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  const fakeKata = path.join(root, "fake-kata");
+  const log = path.join(root, "kata.log");
+  writeFileSync(fakeKata, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$KATA_LOG\"\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"closed\"}}';; create) printf '{\"issue\":{\"qualified_id\":\"demo#repl1\"},\"original_event\":{}}';; esac\n");
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  const previousLog = process.env.KATA_LOG;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  process.env.KATA_LOG = log;
+  try {
+    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] replayed" } } };
+    expect(handle(event)).toMatchObject({ decision: "deny" });
+    expect(readFileSync(log, "utf8")).not.toContain("reopen demo#repl1");
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE; else process.env.KATA_EXECUTABLE = previousKata;
+    if (previousLog === undefined) delete process.env.KATA_LOG; else process.env.KATA_LOG = previousLog;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
+
 test("leaves an evidence-closed ref closed while another task remains open", () => isolatedData(root => {
   const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
   const fakeKata = path.join(root, "fake-kata");
@@ -337,6 +395,11 @@ test("allows unmatched subagents and supports documented Path payloads", () => i
     else process.env.KATA_EXECUTABLE = previousKata;
     rmSync(artifact, { recursive: true, force: true });
   }
+}));
+
+test("rejects a second subagent for an assigned task", () => isolatedData(root => {
+  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }], refs: { "wire hook": "demo#ab3d" }, children: { "spawn-1": { content: "wire hook", ref: "demo#ab3d", status: "assigned" } } }));
+  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-2", name: "invoke_subagent", args: { Prompt: "wire hook" } } })).toMatchObject({ decision: "deny" });
 }));
 
 test("adopts verified plan refs and binds each subagent entry", () => isolatedData(root => {
