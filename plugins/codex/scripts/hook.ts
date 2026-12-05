@@ -33,18 +33,21 @@ const outputOf = (() => {
 })();
 const callId = String(event.tool_use_id || event.tool_call_id || event.call_id || event.id || `${name}:${Date.now()}`);
 const eventAgent = (value: unknown) => typeof value === "string" && value ? value : undefined;
-const objectField = (value: unknown, ...keys: string[]) => {
+const identity = (value: unknown): string | undefined => {
+  const direct = eventAgent(value);
+  if (direct) return direct;
   const object = asObject(value);
-  for (const key of keys) {
-    const found = eventAgent(object[key]);
-    if (found) return found;
+  for (const key of ["ref", "ciphertext", "task_name", "taskName", "agent_path", "agentPath", "id"]) {
+    if (!(key in object)) continue;
+    const nested = identity(object[key]);
+    if (nested) return nested;
   }
   return undefined;
 };
 const agentType = eventAgent(event.agent_type) || eventAgent(event.agentType);
 const agentFromOutput = eventAgent(outputOf.agent_id) || eventAgent(outputOf.agentId) || eventAgent(outputOf.agent?.id);
 const threadSpawn = asObject(event.thread_spawn ?? event.threadSpawn);
-const threadSpawnPath = objectField(threadSpawn, "agent_path", "agentPath") || eventAgent(event.agent_path) || eventAgent(event.agentPath);
+const threadSpawnPath = identity(threadSpawn.agent_path || threadSpawn.agentPath || event.agent_path || event.agentPath);
 const textFrom = (value: Record<string, any>) => String(value.message || value.prompt || value.task_name || value.task || value.description || "").trim();
 const phasesOf = (plan: CodexPlan): NativePhase[] => plan.map(phase => ({ name: phase.name, tasks: phase.tasks.map(item => ({ content: item.content, status: item.status as NativeStatus })) }));
 const codexPlan = (value: unknown): CodexPlan => {
@@ -85,7 +88,7 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   const id = agentId || (typeof event.thread_id === "string" ? event.thread_id : rootId);
   if (!id) return;
   let call: CodexCall | undefined = selectDelegateCall(state.calls, agentId, undefined, id);
-  const taskName = eventAgent(event.task_name) || eventAgent(event.taskName) || objectField(threadSpawn, "task_name", "taskName");
+  const taskName = identity(event.task_name) || identity(event.taskName) || identity(threadSpawn.task_name || threadSpawn.taskName);
   const nickname = eventAgent(event.nickname);
   if (!call && threadSpawnPath) call = state.calls.find((item: CodexCall) => item.agentPath === threadSpawnPath || item.taskName === threadSpawnPath);
   if (!call && taskName) call = selectDelegateCall(state.calls, undefined, taskName);
@@ -207,10 +210,11 @@ async function run() {
   if (name === "PostToolUse" && isSpawnTool(tool)) {
     await withCore(event, async (_core, ctx, state, save, root) => {
       const outputAgentType = eventAgent(outputOf.agent_type) || eventAgent(outputOf.agentType);
-      const outputTask = eventAgent(outputOf.task_name) || eventAgent(outputOf.taskName) || eventAgent(outputOf.ref) || eventAgent(outputOf.task_ref);
+      const outputTask = identity(outputOf.task_name) || identity(outputOf.taskName) || identity(outputOf.ref) || identity(outputOf.task_ref);
       const outputNickname = eventAgent(outputOf.nickname);
       const outputChild = eventAgent(outputOf.thread_id) || eventAgent(outputOf.threadId) || eventAgent(outputOf.conversation_id) || eventAgent(outputOf.conversationId);
-      const outputPath = objectField(outputOf.thread_spawn ?? outputOf.threadSpawn, "agent_path", "agentPath") || eventAgent(outputOf.agent_path) || eventAgent(outputOf.agentPath);
+      const outputSpawn = asObject(outputOf.thread_spawn ?? outputOf.threadSpawn);
+      const outputPath = identity(outputSpawn.agent_path || outputSpawn.agentPath || outputOf.agent_path || outputOf.agentPath);
       let id = agentFromOutput || outputChild;
       const call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.id === callId);
       if (call && outputTask) call.taskName = outputTask;
