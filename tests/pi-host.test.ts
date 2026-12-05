@@ -5,8 +5,8 @@ import { mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Value } from "typebox/value";
 import { DESCRIPTION, TODO_PARAMS } from "../core/wording";
-import { LIMITS } from "../core/limits";
-import { eventually, finishes, holdKata } from "./kata-fixture";
+import { LIMITS } from "../plugins/pi/limits";
+import { eventually, finishes, holdKata, withBound } from "./kata-fixture";
 import { PR_BLOCK } from "./open-pr";
 import { siblingThrottle } from "./kata-errors";
 import { expectRules } from "./rules";
@@ -218,15 +218,8 @@ async function delegated(app: Awaited<ReturnType<typeof host>>) {
 }
 const sectionOf = (app: Awaited<ReturnType<typeof host>>) => async () => { const event: any = { systemPromptOptions: { sections: {} } }; await app.event("before_agent_start", event); return event.systemPromptOptions.sections.kata_todo as string | undefined; };
 
-// The read the prompt waits for is bounded by `boundMs`; a loaded machine must not turn a read that answers into one that ran out.
-const limits = LIMITS as { boundMs: number };
-async function withBound<T>(ms: number, run: () => Promise<T>): Promise<T> {
-  const saved = limits.boundMs; limits.boundMs = ms;
-  try { return await run(); } finally { limits.boundMs = saved; }
-}
-
 test("pi reads the plan from Kata before it builds the plan section, so a task its delegate closed elsewhere shows as done, not delegated", async () => {
-  await withBound(10000, async () => {
+  await withBound(LIMITS, 10000, async () => {
     process.env.KATA_PI_LIVE_INBOX = "0";
     const app = await host(); await app.event("session_start", { reason: "startup" });
     const prompt = sectionOf(app);
@@ -251,7 +244,7 @@ test("pi reads Kata for the plan section only while a task is open and delegated
 
 // A compaction makes the section due, and the read that precedes it fails or runs out: no section is sent rather than the stale one.
 test("a plan section whose read fails is not sent from memory, and the next prompt sends it once the read answers", async () => {
-  await withBound(10000, async () => {
+  await withBound(LIMITS, 10000, async () => {
     process.env.KATA_PI_LIVE_INBOX = "0";
     let away = false;
     const app = await host({ before: (args: string[]) => away && args[0] === "show" ? down() : undefined }); await app.event("session_start", { reason: "startup" });
@@ -285,7 +278,7 @@ test("a plan section whose read runs out is not sent from memory either", async 
   expect(await prompt()).toBeUndefined();
   hold = false; release();
   await app.event("session_compact", {});
-  await withBound(10000, async () => expect(await prompt()).toMatch(/\[x\] Closed by a child/));
+  await withBound(LIMITS, 10000, async () => expect(await prompt()).toMatch(/\[x\] Closed by a child/));
 });
 
 test("a replay after an outage starts no task that a local block, drop or rm left unstarted", async () => {

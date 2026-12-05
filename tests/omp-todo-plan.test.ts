@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 import { daemonUnavailable } from "./kata-errors";
-import { LIMITS } from "../core/limits";
+import { LIMITS } from "../plugins/oh-my-pi/limits";
+import { withBound } from "./kata-fixture";
 import type { TodoPhase } from "./omp-native-todo";
 
 // The lead's omp `todo` result carries the plan section once its own list is applied in Kata, and the next prompt then skips the plan.
@@ -253,7 +254,8 @@ test("a plugin reload between the result and the prompt loses the record: the pl
   await a.event("session_shutdown");
   const resumed = host({ sid: a.sid, entries });
   await resumed.event("session_start"); await resumed.contractReady;
-  try { expect((await prompt(resumed)).message.content).toContain("Current plan"); }
+  // The resumed session binds in the background; the prompt waits for that bind only `boundMs`, which a loaded machine may outrun.
+  try { await withBound(LIMITS, 10_000, async () => expect((await prompt(resumed)).message.content).toContain("Current plan")); }
   finally { await resumed.event("session_shutdown"); }
 });
 

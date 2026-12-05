@@ -245,7 +245,8 @@ test("the lead's next todo result names the finding of a scout that settled, onc
   const report = ((await show(ref)).comments as any[]).find(c => c.body.startsWith("Report from subagent"));
   const textOf = (result: any) => result.content.map((c: any) => c.text).join("\n");
   const line = `Kata: Survey finished ${ref}; its finding is ${ref}:${report.handle.replace("c:", "")}`;
-  expect(textOf(await app.call({ op: "view" })).split("\n")).toContain(line);
+  // The report is in Kata before the settle has read back its handle: the finding is known once that read answered.
+  await eventually(async () => textOf(await app.call({ op: "view" })).split("\n").includes(line), true);
   expect(textOf(await app.call({ op: "view" }))).not.toContain("its finding is");
   expect(textOf(await app.call({ op: "start", task: "Implement gadget" }))).not.toContain("its finding is");
   expect(textOf(await app.call({ op: "start", task: "Write gadget docs" }))).not.toContain("its finding is");
