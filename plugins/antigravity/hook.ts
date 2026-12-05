@@ -2,8 +2,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { namedTasks } from "./core/delegates";
-import type { Task as CoreTask } from "./core/model";
+import { matchDelegateTask, type DelegateTask } from "./core/antigravity-delegate.ts";
 
 export type TaskStatus = "open" | "working" | "done" | "blocked" | "held";
 export type TaskItem = { content: string; status: TaskStatus; phase: string; ref?: string };
@@ -16,6 +15,8 @@ type State = {
   tasks: TaskItem[];
   refs: Record<string, string>;
   children: Record<string, ChildState>;
+  /** Explicitly adopted refs are never auto-settled when removed from task.md. */
+  adopted?: Record<string, true>;
   /** Refs this hook closed while removing plan items, eligible for reopening if re-added. */
   settled?: Record<string, "wontfix">;
   sentPlan?: string;
@@ -78,12 +79,12 @@ const statePath = (id: string) => {
   return path.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_")}.json`);
 };
 
-function emptyState(): State { return { tasks: [], refs: {}, children: {}, settled: {} }; }
+function emptyState(): State { return { tasks: [], refs: {}, children: {}, settled: {}, adopted: {} }; }
 
 function load(id: string): State {
   try {
     const state = JSON.parse(readFileSync(statePath(id), "utf8")) as Partial<State>;
-    return { ...emptyState(), ...state, tasks: state.tasks ?? [], refs: state.refs ?? {}, children: state.children ?? {}, settled: state.settled ?? {} };
+    return { ...emptyState(), ...state, tasks: state.tasks ?? [], refs: state.refs ?? {}, children: state.children ?? {}, settled: state.settled ?? {}, adopted: state.adopted ?? {} };
   } catch { return emptyState(); }
 }
 
@@ -198,9 +199,11 @@ function mirror(state: State, proposed: string, cwd: string, conversationId: str
     if (!verifyRef(prefix.ref, cwd)) return { decision: "deny", reason: `Kata ref ${prefix.ref} in this plan item could not be verified with kata show.` };
     item.content = prefix.content;
     item.ref = prefix.ref;
+    state.adopted ??= {};
+    state.adopted[prefix.ref] = true;
   }
   for (const old of prior) {
-    if (!old.ref || old.status === "done" || next.some(item => item.content === old.content || item.ref === old.ref)) continue;
+    if (!old.ref || old.status === "done" || state.adopted?.[old.ref] || next.some(item => item.content === old.content || item.ref === old.ref)) continue;
     const error = settleRemoved(old.ref, cwd);
     if (error) return { decision: "deny", reason: `Kata could not settle removed task ${old.ref}: ${error}` };
     state.settled ??= {};
@@ -264,14 +267,9 @@ function delegateArgs(args: Record<string, any>): { values: Record<string, any>[
 
 function matchingTaskValue(state: State, value: Record<string, any>): TaskItem | undefined {
   const prompts = [value.Prompt, value.prompt, value.description, value.Description].filter((text): text is string => typeof text === "string");
-  const tasks: CoreTask[] = state.tasks.map((item, index) => ({
-    ref: item.ref ?? `antigravity#${String(index).padStart(4, "0")}`,
-    content: item.content,
-    phase: item.phase,
-    status: item.status === "working" ? "in_progress" : item.status === "blocked" ? "blocked" : item.status === "open" ? "pending" : item.status === "done" ? "completed" : "abandoned",
-  }));
+  const tasks: DelegateTask[] = state.tasks.map(item => ({ ref: item.ref, content: item.content, status: item.status }));
   for (const text of prompts) {
-    const found = namedTasks(tasks, text)[0];
+    const found = matchDelegateTask(tasks, text);
     if (found) return state.tasks[tasks.indexOf(found)];
   }
   return undefined;

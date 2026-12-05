@@ -139,14 +139,14 @@ The TUI sidebar shows the plan with no extra setting. Set `experimental.todo: tr
 
 ## Antigravity
 
-Antigravity 1.5.20 or newer and Node 22.6 or newer are required. The plugin manifest passes the static `agy plugin validate --strict` check. Install the plugin from a checkout, then install Kata's contract and attention hook:
+Antigravity 1.5.20 or newer and Node 22.6 or newer are required. Install the plugin from a checkout, then install Kata's contract and attention hook:
 
 ```sh
 agy plugin install /path/to/kata-plugin/plugins/antigravity
 kata agent-hook install antigravity
 ```
 
-Start a conversation and keep its `task.md` checklist current. The plugin mirrors checklist items into Kata, assigns named `invoke_subagent` calls, and refuses `[x]` until the corresponding issue is closed with evidence. Check the hook output after editing `task.md`.
+Keep the conversation's `task.md` checklist current. The plugin mirrors checklist items into Kata, assigns named `invoke_subagent` calls, and refuses `[x]` until the corresponding issue is closed with evidence.
 
 ## Claude Code
 
