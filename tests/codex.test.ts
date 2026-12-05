@@ -442,6 +442,29 @@ test("Codex does not use a FIFO fallback for an unknown spawn result", () => {
   } finally { fixture.close(); }
 });
 
+test("Codex marks an unrecorded spawn result before a child starts", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "unrecorded-spawn-lead", cwd: fixture.root };
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "missing",
+      tool_response: { agent_type: "scout" },
+    }).status).toBe(0);
+    const marked = JSON.parse(readFileSync(path.join(fixture.root, "session", "unrecorded-spawn-lead.json"), "utf8"));
+    expect(marked.pendingStarts).toEqual([expect.objectContaining({ agentType: "scout" })]);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "later",
+      tool_input: { prompt: "Later task", agent_type: "scout" },
+    }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "SubagentStart", agent_id: "unrecorded-child", agent_type: "scout",
+    }).status).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "unrecorded-spawn-lead.json"), "utf8"));
+    expect(state.calls ?? []).toEqual([]);
+    expect(state.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "unrecorded-child", state: "untracked" })]));
+  } finally { fixture.close(); }
+});
+
 test("Codex denies guarded tools when the state lock times out", { timeout: 10000 }, () => {
   const fixture = lifecycleFixture();
   try {

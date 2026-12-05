@@ -222,6 +222,11 @@ async function run() {
         }
       }
       const occupied = id && state.calls.some((item: CodexCall) => item !== call && (item.agentId === id || item.childId === id));
+      if (!call && !id && outputAgentType && !outputTask && !outputNickname) {
+        const pending = (state.pendingStarts as CodexStart[] | undefined) ?? [];
+        pending.push({ agentType: outputAgentType, taskName: outputTask, nickname: outputNickname });
+        state.pendingStarts = pending;
+      }
       if (id && call && !occupied) {
         state.unboundStarts = (state.unboundStarts ?? []).filter((start: CodexUnboundStart) => start.id !== id);
         call.agentId = id;
