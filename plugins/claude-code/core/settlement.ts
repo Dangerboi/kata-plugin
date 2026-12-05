@@ -83,6 +83,8 @@ export const openChildren = (view: KataShow, ticket: string): string[] => (view.
 // The work an automatic parent's closed children show: those that prove a change (a close without proof, as wontfix, duplicate or superseded, proves none) and the legacy mission issues an earlier version made to record a delegate's run.
 // Kata takes these kinds only under their own close reason, never under the parent's `--done`.
 const OWN_REASON_EVIDENCE: ReadonlySet<string> = new Set(["duplicate-of", "superseded-by", "no-change-audit"]);
+// The evidence types the audit knows how to carry over. A type Kata added since is cited as external evidence on its child instead of stopping the parent's close.
+const KNOWN_EVIDENCE: ReadonlySet<string> = new Set(["attachment", ...EVIDENCE.map(spec => spec.kind)]);
 
 function workOf(namespace: string, children: readonly KataIssue[]): { proven: KataIssue[]; missionCount: number } {
 	const proven: KataIssue[] = [];
@@ -115,7 +117,7 @@ function proofArgs(items: any[]): string[] {
 		const value = item[EVIDENCE.find(spec => spec.kind === item.type)?.field ?? ""];
 		if (typeof value === "string" && value.trim()) values.add(evidenceValue(item.type, value));
 		else if (item.type === "reviewed-paths" && Array.isArray(item.paths) && item.paths.length) for (const file of item.paths) { if (typeof file !== "string" || !file.trim()) throw new Error("Malformed Kata evidence"); values.add(evidenceValue("reviewed-paths", file)); }
-		else throw new Error("Malformed or unknown Kata evidence");
+		else throw new Error("Malformed Kata evidence");
 	}
 	return evidenceArgs(values);
 }
@@ -252,6 +254,8 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				const audits = new Map<string, any[]>();
 				// Children whose close event a purge in their project hides from `kata events`: cited by ref and the audit's evidence types.
 				const hidden: string[] = [];
+				// Evidence of a type the plugin does not know, as `<type> evidence on <child-ref>`: cited as external evidence, or named where Kata takes none.
+				const unknown = new Set<string>();
 				let changed = false;
 				for (const child of proven) {
 					let project = child.qualified_id ? projectOf(child.qualified_id) : undefined;
@@ -275,6 +279,12 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 					// Kata accepts attachment:<id> only when the closed issue carries attachment.<id>: copy the child's frozen descriptor
 					// (origin included) to the parent; across projects, or with no descriptor, cite the document by name instead.
 					for (const item of event.payload.evidence) {
+						if (typeof item?.type === "string" && item.type.trim() && !KNOWN_EVIDENCE.has(item.type)) {
+							const account = `${item.type} evidence on ${qualifiedRef(child, parent)}`;
+							evidence.push({ type: "external", account });
+							unknown.add(account);
+							continue;
+						}
 						if (item.type !== "attachment" || typeof item.attachment_id !== "string") { evidence.push(item); continue; }
 						const descriptor = item.attachment;
 						if (child.project_id === initial.issue.project_id && descriptor && typeof descriptor === "object") {
@@ -301,10 +311,11 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 					verdict = ["--wontfix"];
 					basis = `It held no proven work, only ${runsPhrase} and tasks closed without proof, so it is closed as wontfix, not as done.`;
 				} else if (proven.length && proven.every(c => c.closed_reason === "audit-no-change")) {
-					// Kata takes only no-change-audit and reviewed-paths evidence with this reason: a hidden child is named, not cited.
+					// Kata takes only no-change-audit and reviewed-paths evidence with this reason: a hidden child, or evidence of an unknown type, is named, not cited.
 					verdict = ["--audit-no-change", "--evidence", evidenceValue("no-change-audit", "every child issue was closed as an audit that found nothing to change"), ...proofArgs(evidence.filter(e => e.type !== "external"))];
 					basis = "Every child was an audit that found nothing to change; their reviewed paths are carried over.";
 					if (hidden.length) basis += ` The close events of ${hidden.join(", ")} are hidden by a purge in the project, so their reviewed paths are not carried over.`;
+					if (unknown.size) basis += ` The plugin does not know the evidence type of ${[...unknown].join(", ")}, so it is not carried over.`;
 				} else {
 					const proof = proofArgs(evidence);
 					if (!proof.length) throw new Error("Kata child close evidence union is empty");

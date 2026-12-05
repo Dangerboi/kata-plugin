@@ -307,6 +307,49 @@ test("auto parent cites a cross-project child's attachment by name instead of li
   expect((await show(parent)).issue.metadata[`attachment.${ATTACHMENT_ID}`]).toBeUndefined();
 });
 
+// Kata 0.24.0 refuses an evidence type it does not know at close, so the child's close event gains one on its way to the audit.
+function unknownEvidenceHost() {
+  const state = { child: "" };
+  const app = host({ before: async (args: string[], opts: any) => {
+    if (args[0] !== "events" || !args.includes("--limit")) return undefined;
+    const out = await run(args, opts.cwd);
+    const page = JSON.parse(out.stdout);
+    const event = page.events?.[0];
+    if (event?.type === "issue.closed" && event.issue_uid === state.child) event.payload.evidence.push({ type: "confirmed", comment: "c:abc123" }, { type: "confirmed", comment: "c:def456" });
+    return { ...out, stdout: JSON.stringify(page) };
+  } });
+  return { app, state };
+}
+
+test("auto parent cites a child's evidence of a type the plugin does not know as external evidence on that child", async () => {
+  const { app, state } = unknownEvidenceHost();
+  await app.event("session_start"); const parent = await app.init(["Newer evidence task"]);
+  const kid = (await show(parent)).children[0];
+  state.child = kid.uid;
+  expect((await app.done("Newer evidence task")).isError).toBeUndefined();
+  await app.event("session_stop", { messages: [] });
+  await eventually(async () => (await show(parent)).issue.status, "closed");
+  const [close] = await closesOf(parent);
+  expect(close.payload.evidence).toContainEqual({ type: "external", account: `confirmed evidence on v2test#${kid.short_id}` });
+  expect(close.payload.evidence).toContainEqual({ type: "test", command: "bun test fixture" });
+  expect((await show(parent)).labels.some((l: any) => l.label === "needs-review")).toBe(false);
+});
+
+test("an auto parent of audits names a child's evidence of an unknown type in its close message instead of citing it", async () => {
+  const { app, state } = unknownEvidenceHost();
+  await app.event("session_start"); const parent = await app.init(["Newer evidence audit"]);
+  const kid = (await show(parent)).children[0];
+  state.child = kid.uid;
+  await kata(["close", `v2test#${kid.short_id}`, "--audit-no-change", "--message", "Audited the current implementation and verified no additional changes were required.", "--reviewed", "README.md", "--evidence", "no-change-audit:Existing behavior already satisfies the specification", "--json"]);
+  await app.call({ op: "done", task: "Newer evidence audit" });
+  await app.event("session_stop", { messages: [] });
+  await eventually(async () => (await show(parent)).issue.status, "closed");
+  const [close] = await closesOf(parent);
+  expect(close.payload.reason).toBe("audit-no-change");
+  expect(close.payload.evidence.some((e: any) => e.type === "external")).toBe(false);
+  expect(close.payload.message).toContain(`The plugin does not know the evidence type of confirmed evidence on v2test#${kid.short_id}, so it is not carried over.`);
+});
+
 test("advisor tool calls cannot steal the main session's spawn coordinator", async () => {
   const app = host(); await app.event("session_start"); const parent = await app.init(["Advisor-safe delegation"]);
   await app.event("tool_call", { toolName: "bash", input: { command: "echo advisor" } }, { ...app.ctx, agent: { kind: "sub", id: "advisor" } });
