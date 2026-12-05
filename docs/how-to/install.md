@@ -14,7 +14,7 @@ Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi
 | Host | Minimum host | Tested host | Minimum Kata | Tested Kata | Notes |
 | --- | --- | --- | --- | --- | --- |
 | oh-my-pi | 19.3.0 | 19.4.4 | 0.24.0 | 0.24.0 | An older omp gets a notice instead of the todo backend. Transcript presenters need 19.4.0 or later with `extensionRenderers.transcriptPresenters`. |
-| pi | 1.2.0 (the declared peer range; not checked at run time) | 1.8.0 | 0.24.0 | 0.24.0 | |
+| pi | 1.2.0 (the declared peer range; not checked at run time) | 1.8.0 | 0.24.0 | 0.24.0 | Optional: pi-subagents 0.90.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
 | OpenCode | 2.2.7 | 2.4.2 | 0.24.0 | 0.24.0 | |
 | Claude Code | 2.1.334 | 2.1.336 | 0.24.0 | 0.24.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
 

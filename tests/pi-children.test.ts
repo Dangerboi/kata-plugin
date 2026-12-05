@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { eventually, fakeAgentsview, later } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
@@ -15,6 +16,17 @@ async function childOf(options: any = {}) {
   const child = await host(options); await child.event("session_start", { reason: "startup" });
   return child;
 }
+// A lead with no pi-subagents installed: the registration lookup finds nothing in a scratch pi folder.
+process.env.PI_CODING_AGENT_DIR = mkdtempSync(path.join(os.tmpdir(), "pi-agent-"));
+const SUBAGENT_ENV = ["KATA_HOME", "KATA_TEAMMATE", "KATA_INBOX_USER", "KATA_PI_PARENT", "KATA_TRANSCRIPT_AGENT", "KATA_TRANSCRIPT_SESSION_ID", "KATA_REF", "PI_SUBAGENT_EXTENSION_BINDINGS", "PI_SUBAGENT_RUNNER_PID", "PI_CODING_AGENT_DIR"];
+async function keepingEnv(run: () => Promise<void>) {
+  const saved = Object.fromEntries(SUBAGENT_ENV.map(key => [key, process.env[key]]));
+  // A shared child's Kata calls run through execKata, which has the process environment only, not the fake host's.
+  process.env.KATA_HOME = home;
+  try { await run(); }
+  finally { for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+}
+const snapshot = () => Object.fromEntries(SUBAGENT_ENV.map(key => [key, process.env[key]]));
 function leaveChild() { for (const key of ["KATA_TEAMMATE", "KATA_INBOX_USER", "KATA_PI_PARENT"]) delete process.env[key]; }
 
 for (const nativeOrder of ["native-first", "plugin-first"] as const) test(`a pi child's prompt carries no Kata contract or lead inbox from Kata's own adapter with ${nativeOrder}`, async () => {
@@ -845,3 +857,178 @@ test("a child's automatic parent is adopted when the default priority changed be
     expect((await show(parents[0].qualified_id)).issue.priority).toBe(2);
   } finally { writeFileSync(config, ""); leaveChild(); }
 });
+
+test("a session bound through pi-subagents' extension bindings is a child and writes no process environment", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  const ref = await lead.init(["Bound pi work", "Remaining lead work"]);
+  const marker = JSON.parse(process.env.KATA_PI_PARENT!);
+  process.env.PI_SUBAGENT_EXTENSION_BINDINGS = JSON.stringify({ "kata-pi/1": marker, "other/1": {} });
+  const child = await host({ sid: `pi-bound-${unique()}` });
+  delete process.env.PI_SUBAGENT_EXTENSION_BINDINGS;
+  const before = snapshot();
+  await child.event("session_start", { reason: "startup" });
+  const prompt: any = { prompt: "Complete Bound pi work", systemPromptOptions: { sections: {} } };
+  await child.event("before_agent_start", prompt);
+  const record = delegateRecord(child);
+  expect(record.teammate).not.toBe(marker.teammate);
+  expect(prompt.systemPromptOptions.sections.kata_binding).toContain(record.ref);
+  expect((await show(record.ref)).issue.metadata.teammate).toBe(record.teammate);
+  expect((await show(record.ref)).issue.metadata["pi.subagent_id"]).toBe(child.sid);
+  expect(snapshot()).toEqual(before);
+  const command = { command: `kata comment '${record.ref}' --body x` };
+  await child.event("tool_call", { toolName: "bash", input: command });
+  expect(command.command).toContain(`--teammate '${record.teammate}'`);
+  const closing = { command: `kata close '${record.ref}' --done --message '${message}' --test 'bound child' ` };
+  await child.event("tool_call", { toolName: "bash", input: closing });
+  expect(closing.command).toContain(`KATA_TRANSCRIPT_SESSION_ID='${child.sid}'`);
+  expect(ref).toBeDefined();
+}));
+
+test("two sessions in one runner process each keep their own child identity", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Runner first work", "Runner second work"]);
+  process.env.PI_SUBAGENT_RUNNER_PID = String(process.pid);
+  asChild();
+  const first = await host({ sid: `pi-runner-a-${unique()}` }), second = await host({ sid: `pi-runner-b-${unique()}` });
+  const before = snapshot();
+  for (const child of [first, second]) await child.event("session_start", { reason: "startup" });
+  await first.event("before_agent_start", { prompt: "Complete Runner first work", systemPromptOptions: { sections: {} } });
+  await second.event("before_agent_start", { prompt: "Complete Runner second work", systemPromptOptions: { sections: {} } });
+  const [a, b] = [delegateRecord(first), delegateRecord(second)];
+  expect(a.ref).toBeDefined(); expect(b.ref).toBeDefined();
+  expect(a.ref).not.toBe(b.ref);
+  expect(a.teammate).not.toBe(b.teammate);
+  expect(snapshot()).toEqual(before);
+  for (const [child, record] of [[first, a], [second, b]] as const) {
+    const command = { command: `kata comment '${record.ref}' --body x` };
+    await child.event("tool_call", { toolName: "bash", input: command });
+    expect(command.command).toContain(`--teammate '${record.teammate}'`);
+  }
+}));
+
+test("a lead hands pi-subagents children its marker in the call's options, in args.options when the fields sit in args", async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Spawned pi work", "Remaining lead work"]);
+  const flat: any = { agent: "worker", task: "Complete Spawned pi work" };
+  expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "call-1", input: flat }))?.block).toBeUndefined();
+  const marker = flat.options.extensionBindings["kata-pi/1"];
+  expect(marker.sessionId).toBe(lead.sid);
+  // pi-subagents refuses a binding that is not plain JSON, an undefined field included.
+  expect(Object.values(marker).includes(undefined)).toBe(false);
+  expect(marker.ref).toBe(JSON.parse(process.env.KATA_PI_PARENT!).ref);
+  expect(marker.ref).toBeDefined();
+  await lead.event("tool_result", { toolName: "subagent", toolCallId: "call-1", input: flat, content: [{ type: "text", text: "done" }] });
+  const nested: any = { args: { agent: "worker", task: "Complete Spawned pi work" } };
+  await lead.event("tool_call", { toolName: "subagent", toolCallId: "call-2", input: nested });
+  expect(nested.args.options.extensionBindings["kata-pi/1"].sessionId).toBe(lead.sid);
+  expect(nested.options).toBeUndefined();
+  const status: any = { action: "status" };
+  await lead.event("tool_call", { toolName: "subagent", toolCallId: "call-3", input: status });
+  expect(status).toEqual({ action: "status" });
+  leaveChild();
+});
+
+test("a lead refuses a pi-subagents call whose task names a plan item an earlier running call holds, and lets it through once released", async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  const ref = await lead.init(["Held subagent task", "Free subagent task"]);
+  expect(ref).toBeDefined();
+  // An earlier call that is still running holds its task.
+  expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "held-1", input: { agent: "worker", task: "Complete Held subagent task" } }))?.block).toBeUndefined();
+  const refused = await lead.event("tool_call", { toolName: "subagent", toolCallId: "held-0", input: { agent: "worker", task: "Complete Held subagent task" } });
+  expect(refused.block).toBe(true);
+  expect(refused.reason).toContain("already delegated");
+  const parallel: any = { workflow: "parallel", args: { tasks: [{ agent: "a", task: "Complete Free subagent task" }, { agent: "b", task: "Complete Held subagent task" }] } };
+  expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "held-2", input: parallel })).block).toBe(true);
+  expect(parallel.options.extensionBindings["kata-pi/1"].sessionId).toBe(lead.sid);
+  const free = { agent: "worker", task: "Complete Free subagent task" };
+  expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "free-1", input: free }))?.block).toBeUndefined();
+  expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "free-2", input: { ...free } })).block).toBe(true);
+  await lead.event("tool_result", { toolName: "subagent", toolCallId: "free-1", input: free, content: [{ type: "text", text: "done" }] });
+  expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "free-3", input: { ...free } }))?.block).toBeUndefined();
+  leaveChild();
+});
+
+function requiredChildFolder(body: string) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "pi-rce-"));
+  const pkg = path.join(dir, "npm", "node_modules", "pi-subagents");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(path.join(dir, "npm", "package.json"), "{}");
+  writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "pi-subagents", type: "module", exports: { "./required-child-extensions": "./rce.mjs" } }));
+  writeFileSync(path.join(pkg, "rce.mjs"), body);
+  return dir;
+}
+
+test("a lead registers kata-pi as a required pi-subagents child extension and disposes it at shutdown", () => keepingEnv(async () => {
+  const state = globalThis as any;
+  state.__kataRce = { calls: [], disposed: 0 };
+  process.env.PI_CODING_AGENT_DIR = requiredChildFolder(`export function registerRequiredChildExtensions(input) { globalThis.__kataRce.calls.push(input); return { dispose() { globalThis.__kataRce.disposed++; } }; }`);
+  try {
+    const lead = await host(); await lead.event("session_start", { reason: "startup" });
+    expect(state.__kataRce.calls).toEqual([{ sessionId: lead.sid, extensions: [{ id: "kata-pi", path: path.join(import.meta.dir, "../plugins/pi/kata.ts") }] }]);
+    expect(state.__kataRce.disposed).toBe(0);
+    await lead.event("session_shutdown", { reason: "quit" });
+    expect(state.__kataRce.disposed).toBe(1);
+  } finally { delete state.__kataRce; }
+}));
+
+test("a lead warns once when pi-subagents refuses the registration", () => keepingEnv(async () => {
+  process.env.PI_CODING_AGENT_DIR = requiredChildFolder(`export function registerRequiredChildExtensions() { throw new Error("another extension registered"); }`);
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  const warnings = lead.notices.filter((n: any[]) => n[1] === "warning");
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0][0]).toContain("pi-subagents");
+  expect(warnings[0][0]).toContain("another extension registered");
+}));
+
+test("a subagent management call makes no automatic parent; a spawning call does", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.event("tool_call", { toolName: "subagent", toolCallId: "m-1", input: { action: "status" } });
+  expect(await sessionParents("pi", lead.sid, true)).toHaveLength(0);
+  await lead.event("tool_call", { toolName: "subagent", toolCallId: "m-2", input: { agent: "worker", task: "Survey the build" } });
+  expect(await sessionParents("pi", lead.sid, true)).toHaveLength(1);
+  leaveChild();
+}));
+
+test("subagent_launch: a nested launch of a reserved parallel call passes, a top-level one naming a held item is blocked", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Launch task one", "Launch task two"]);
+  const parallel = { workflow: "parallel", args: { tasks: [{ agent: "a", task: "Complete Launch task one" }] } };
+  expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "p-1", input: parallel }))?.block).toBeUndefined();
+  const nested = await lead.event("tool_call", { toolName: "subagent_launch", toolCallId: "l-1", parentToolCallId: "p-1", input: { agent: "a", task: "Complete Launch task one" } });
+  expect(nested?.block).toBeUndefined();
+  const top = await lead.event("tool_call", { toolName: "subagent_launch", toolCallId: "l-2", input: { agent: "a", task: "Complete Launch task one" } });
+  expect(top.block).toBe(true);
+  leaveChild();
+}));
+
+test("a runner-shared child's pi launch drops the inherited bindings before exporting its own marker", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Runner launch work", "Remaining lead work"]);
+  process.env.PI_SUBAGENT_RUNNER_PID = String(process.pid);
+  asChild();
+  const child = await host(); await child.event("session_start", { reason: "startup" });
+  await child.event("before_agent_start", { prompt: "Complete Runner launch work", systemPromptOptions: { sections: {} } });
+  const launch = { command: "pi -p 'x'" };
+  await child.event("tool_call", { toolName: "bash", input: launch });
+  expect(launch.command).toStartWith("unset PI_SUBAGENT_EXTENSION_BINDINGS; ");
+  expect(launch.command).toContain("export KATA_PI_PARENT=");
+}));
+
+test("a runner-shared child's every bash command carries its own identity, not the lead's", () => keepingEnv(async () => {
+  const lead = await host(); await lead.event("session_start", { reason: "startup" });
+  await lead.init(["Runner env work", "Remaining lead work"]);
+  const leadPair = [process.env.KATA_TRANSCRIPT_SESSION_ID, process.env.KATA_TEAMMATE];
+  process.env.PI_SUBAGENT_RUNNER_PID = String(process.pid);
+  asChild();
+  const child = await host({ sid: `pi-env-${unique()}` }); await child.event("session_start", { reason: "startup" });
+  await child.event("before_agent_start", { prompt: "Complete Runner env work", systemPromptOptions: { sections: {} } });
+  const { teammate } = delegateRecord(child);
+  const run = { command: "sh -c 'env'" };
+  await child.event("tool_call", { toolName: "bash", input: run });
+  expect(run.command).toContain(`export KATA_TEAMMATE='${teammate}'; `);
+  expect(run.command).toContain(`export KATA_TRANSCRIPT_SESSION_ID='${child.sid}'; `);
+  expect(run.command).toContain("unset KATA_REF; ");
+  expect(run.command).toContain("unset PI_SUBAGENT_EXTENSION_BINDINGS; ");
+  expect(run.command).not.toContain(leadPair[0]!);
+  expect([process.env.KATA_TRANSCRIPT_SESSION_ID, process.env.KATA_TEAMMATE]).toEqual(leadPair);
+}));
