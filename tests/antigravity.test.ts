@@ -17,7 +17,7 @@ test("the packaged hook command starts under plain Node", () => isolatedData(roo
     env: { ...process.env, PLUGIN_DATA: root },
   });
   expect(result.status).toBe(0);
-  expect(JSON.parse(result.stdout)).toEqual({});
+  expect(JSON.parse(result.stdout)).toMatchObject({ decision: "ask" });
 }));
 
 test("the shipped hook.mjs preserves the TypeScript hook behavior", () => isolatedData(root => {
@@ -355,7 +355,7 @@ test("does not bind blocked or held plan items to subagents", () => isolatedData
     { phase: "Plan", content: "held", status: "held", ref: "demo#held" },
   ], refs: { blocked: "demo#block", held: "demo#held" }, children: {} }));
   const result = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-blocked", name: "invoke_subagent", args: { Subagents: [{ Prompt: "blocked" }, { Prompt: "held" }] } } });
-  expect(result).toEqual({});
+  expect(result).toMatchObject({ decision: "ask" });
   expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children).toEqual({});
 }));
 
@@ -692,9 +692,9 @@ test("allows unmatched subagents and supports documented Path payloads", () => i
   const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
   try {
     const unmatched = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "invoke_subagent", args: { Prompt: "explore freely" } } });
-  expect(unmatched).toEqual({});
+  expect(unmatched).toMatchObject({ decision: "ask" });
   const result = handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] explore" } } });
-  expect(result).toEqual({});
+  expect(result).toMatchObject({ decision: "ask" });
   const state = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
   expect(state.pending.tasks[0]).toMatchObject({ content: "explore", ref: "demo#ab3d" });
   } finally {
