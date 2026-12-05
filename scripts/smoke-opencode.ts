@@ -31,6 +31,8 @@ type Scenario = {
 	scripts: Record<string, Turn[]>;
 	/** Prompts sent to the lead's session after its first run, in order (`opencode run --session`). `compactFirst` compacts the session first (`session.compact` through `opencode api`; `opencode run` sends `/compact` as plain text): that call only queues the compaction, to run before the session's next model call, which is this prompt's. */
 	laterSteps?: { prompt: string; compactFirst?: true }[];
+	/** Installs Kata's own OpenCode hook (`kata agent-hook install opencode`, user scope, under the run's synthetic HOME and XDG folders) before OpenCode starts. */
+	nativeHook?: true;
 	check?(store: Store): Promise<Check[]>;
 };
 
@@ -141,6 +143,29 @@ SCENARIOS.push({
 			{ name: "the lead planned, called subagent and ended with text", ok: lead.length >= 3, detail: `${lead.length} lead requests` },
 			{ name: "the child's first message is the subagent preamble and the prompt", ok: store.requests().find(r => r.agent === "[smoke:fg-child]")?.users[0]?.startsWith(SUBAGENT_PREFIX) === true, detail: JSON.stringify(store.requests().find(r => r.agent === "[smoke:fg-child]")?.users) },
 			...delegateChecks(store, issues, "[smoke:fg-child]", "FG-REPORT"),
+		];
+	},
+});
+SCENARIOS.push({
+	name: "delegate-native",
+	nativeHook: true,
+	prompt: "[smoke:nt-lead] Plan the parser work and hand the first item to a subagent.",
+	scripts: {
+		"[smoke:nt-lead]": [
+			planOf(DELEGATE_PLAN),
+			[{ tool: "subagent", args: { agent: "general", description: "Build parser", prompt: `[smoke:nt-child] Work on "${DELEGATE_PLAN[0]}" and report back.` } }],
+			["lead done"],
+			["the report arrived"],
+		],
+		"[smoke:nt-child]": delegateChild("NT-REPORT parser built, not closed."),
+	},
+	async check(store) {
+		const lead = store.requests().filter(r => r.agent === "[smoke:nt-lead]");
+		const child = store.requests().filter(r => r.agent === "[smoke:nt-child]");
+		return [
+			{ name: "Kata's hook gave the lead its contract", ok: lead[0]?.system.includes("<kata_contract>") === true, detail: lead[0]?.system.slice(0, 600) },
+			{ name: "the child's system prompt carries neither Kata's contract nor its inbox", ok: child.length > 0 && child.every(r => !r.system.includes("<kata_contract>") && !r.system.includes("<kata_inbox>")), detail: child[0]?.system.slice(0, 600) },
+			{ name: "the child still carries its assignment", ok: !!parseAssignment(child[0]?.system ?? ""), detail: child[0]?.system.slice(-600) },
 		];
 	},
 });
@@ -342,6 +367,10 @@ async function run(scenario: Scenario) {
 	try {
 		project.init();
 		writeConfig(work, provider.url);
+		if (scenario.nativeHook) {
+			const installed = spawnSync("kata", ["agent-hook", "install", "opencode"], { env, cwd: work, encoding: "utf8" });
+			report("Kata's OpenCode hook installed", installed.status === 0, `exit ${installed.status}\n${installed.stdout}${installed.stderr}`);
+		}
 		const { code, output, events } = await opencodeRun(env, work, ["--standalone"], scenario.prompt);
 		report("opencode exited cleanly", code === 0, `exit ${code}\n${lastLines(output)}`);
 		const steps = scenario.laterSteps ?? [];

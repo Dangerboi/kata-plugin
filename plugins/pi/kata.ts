@@ -251,6 +251,15 @@ export default async function piKata(pi: ExtensionAPI) {
 		const sections = event.systemPromptOptions.sections;
 		if (text.contract) sections[PROMPT_TAGS.contract] = text.contract;
 		if (text.inbox) sections[PROMPT_TAGS.inbox] = text.inbox;
+		if (role.kind === "child") {
+			// Kata's own pi adapter, when it ran first, gave this session the contract and the lead's inbox: a child has its assignment and its own inbox.
+			delete sections[PROMPT_TAGS.contract];
+			if (!text.inbox) delete sections[PROMPT_TAGS.inbox];
+			const forced = event.systemPromptOptions.forceSystemPrompt;
+			if (typeof forced === "string") event.systemPromptOptions.forceSystemPrompt = forced
+				.replace(/\n\n<kata_contract>\n[\s\S]*?\n<\/kata_contract>/g, "")
+				.replace(/\n\n<kata_inbox>\n[\s\S]*?\n<\/kata_inbox>/g, "");
+		}
 		if (text.assignment) sections[PROMPT_TAGS.assignment] = text.assignment;
 		// A plan the model's own `todo` call just returned is already in the conversation: hand pi the text it holds (none, when it
 		// holds no section), so it adds nothing. Any other change reaches pi as it is.

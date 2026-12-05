@@ -497,6 +497,19 @@ async function running(host: OpenCodeInstance, leadID: string, prompt: string) {
 	return { child, system, ref: assignmentOf(system).ref };
 }
 
+test("a delegate's context drops Kata's own contract and lead inbox, keeps its assignment; the lead keeps both", async () => {
+	const { host, id } = await startLead({ nativeContext: true });
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const { child } = await spawn(host, id, { prompt: "Implement parser module", description: "Parser", background: true });
+	const system = (await host.context(child.id)).system.join("\n");
+	expect(system).not.toContain("KATA CONTRACT");
+	expect(system).not.toContain("LEAD INBOX");
+	expect(system).toContain("Your Kata issue");
+	const lead = (await host.context(id)).system.join("\n");
+	expect(lead).toContain("KATA CONTRACT");
+	expect(lead).toContain("LEAD INBOX");
+});
+
 test("a delegate's todowrite while another delegate exits hands the other's issue back once, under the lead's teammate", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));

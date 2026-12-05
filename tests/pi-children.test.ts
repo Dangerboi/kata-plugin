@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { eventually, fakeAgentsview, later } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
@@ -8,7 +8,7 @@ import { launchesPi } from "../plugins/pi/kata";
 import { piFixture } from "./pi-fixture";
 
 // Child sessions: binding to a plan task or ticket, naming, reports, hand-back, models, throttled closes and automatic parents.
-const { cwd, home, run, kata, show, issue, closesOf, sessionParents, deleteIssue, host, asChild, evidence, message, unique } = piFixture();
+const { cwd, home, nativeKey, globalRegistry, run, kata, show, issue, closesOf, sessionParents, deleteIssue, host, asChild, evidence, message, unique } = piFixture();
 
 async function childOf(options: any = {}) {
   asChild();
@@ -16,6 +16,33 @@ async function childOf(options: any = {}) {
   return child;
 }
 function leaveChild() { for (const key of ["KATA_TEAMMATE", "KATA_INBOX_USER", "KATA_PI_PARENT"]) delete process.env[key]; }
+
+for (const nativeOrder of ["native-first", "plugin-first"] as const) test(`a pi child's prompt carries no Kata contract or lead inbox from Kata's own adapter with ${nativeOrder}`, async () => {
+  const leadAddress = process.env.KATA_INBOX_USER = `pi-builder/lead-${unique()}`;
+  try {
+    globalRegistry[nativeKey] = { adapters: new Map(), active: new Map() };
+    const parent = await host({ nativeOrder, cwd: realpathSync(cwd) }); await parent.event("session_start", { reason: "startup" });
+    await parent.init(["Delegated native work", "Remaining lead work"]);
+    await kata(["notify", await issue("lead inbox request"), "--to", leadAddress, "--message", "lead-only-request", "--json"]);
+    asChild();
+    globalRegistry[nativeKey] = { adapters: new Map(), active: new Map() };
+    const child = await host({ nativeOrder, cwd: realpathSync(cwd) }); await child.event("session_start", { reason: "startup" });
+    const forced = "Base prompt";
+    const prompt: any = { prompt: "Complete Delegated native work", systemPromptOptions: { sections: {}, forceSystemPrompt: forced } };
+    await child.event("before_agent_start", prompt);
+    const { sections, forceSystemPrompt } = prompt.systemPromptOptions;
+    expect(sections.kata_binding).toContain(delegateRecord(child).ref);
+    if (nativeOrder === "native-first") {
+      expect(sections.kata_contract).toBeUndefined();
+      expect(forceSystemPrompt).not.toContain("<kata_contract>");
+      expect(JSON.stringify(sections.kata_inbox ?? "")).not.toContain("lead-only-request");
+      expect(forceSystemPrompt).not.toContain("<kata_inbox>");
+    } else {
+      // Kata's adapter runs after the plugin's handler and writes what it writes: the documented limit.
+      expect(sections.kata_contract).toBeDefined();
+    }
+  } finally { leaveChild(); }
+});
 
 test("pi child named binding owns its issue and closes with its teammate", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
