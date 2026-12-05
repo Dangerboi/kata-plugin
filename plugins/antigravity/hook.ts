@@ -257,7 +257,7 @@ function mirror(state: State, proposed: string, cwd: string, conversationId: str
   // Settle removed items only after every proposed item has passed validation.
   // A denied write must not close unrelated refs as a side effect.
   for (const old of prior) {
-    if (!old.ref || old.status === "done" || state.adopted?.[old.ref] || next.some(item => item.content === old.content || item.ref === old.ref)) continue;
+    if (!old.ref || old.status === "done" || adoptedRefs[old.ref] || next.some(item => item.content === old.content || item.ref === old.ref)) continue;
     const error = settleRemoved(old.ref, cwd);
     if (error) return { decision: "deny", reason: `Kata could not settle removed task ${old.ref}: ${error}` };
     state.settled ??= {};
