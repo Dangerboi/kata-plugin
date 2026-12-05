@@ -111,7 +111,7 @@ test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite del
     expect(pending.calls.some((call: any) => call.id === "v2-call")).toBe(false);
     expect(pending.delegates.some((delegate: any) => delegate.id === "docs-task")).toBe(false);
 
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "v2-child", task_name: "docs-task", thread_id: "v2-child" }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "v2-child", agent_type: "scout", thread_id: "v2-child" }).status).toBe(0);
     const started = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
     expect(started.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v1-child" })]));
     expect(started.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v2-child", state: "untracked" })]));

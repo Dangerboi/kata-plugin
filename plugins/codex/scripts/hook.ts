@@ -102,9 +102,9 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
     if (candidates.length === 1) call = candidates[0];
   }
   if (!call && !taskName && !nickname) {
-    // A real SubagentStart may race every spawn PostToolUse. Keep an
-    // untracked record immediately so its report and outcome are not lost.
-    await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: "", agent: agentType, index: 0, untracked: true }, NO_JOB);
+    // A real SubagentStart may race every spawn PostToolUse. Keep the child id
+    // until the result can tie it to a call, otherwise v1 would be permanently
+    // untracked even though its result later supplies the stable id.
     const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
     if (!unbound.some(start => start.id === id)) unbound.push({ id, agentType });
     state.unboundStarts = unbound;
@@ -190,12 +190,6 @@ async function run() {
         await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: call.text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
         call.started = true;
       }
-      if (!id && outputChild && call) {
-        await root.delegates.start({ id: outputChild, sessionId: outputChild, leadSessionId: rootId, text: call.text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
-        call.childId = outputChild;
-        call.agentId = outputChild;
-        call.started = true;
-      }
       // A v2 result with only task_name/nickname cannot identify a child. Do
       // not fabricate an id or leave a reservation that can never be settled.
       // The child remains an untracked run unless SubagentStart raced this
@@ -231,6 +225,7 @@ async function run() {
       const outcome = reason.includes("abort") || reason.includes("cancel") ? "aborted" : reason.includes("error") || reason.includes("fail") ? "failed" : reason.includes("complete") ? "completed" : "ended";
       await root.delegates.apply({ type: "exited", id: agentId, outcome }, NO_JOB);
       state.calls = state.calls.filter((call: CodexCall) => call.agentId !== agentId);
+      state.unboundStarts = (state.unboundStarts ?? []).filter((start: CodexUnboundStart) => start.id !== agentId);
     });
     return;
   }
@@ -238,7 +233,6 @@ async function run() {
   if (name === "PreToolUse" && tool === "update_plan") {
     if (agentId) return deny("Only the lead Codex session can replace the shared Kata plan.");
     await withCore(event, async (core, ctx, state, _save, root) => {
-      if (agentId) await root.delegates.used(agentId, NO_JOB);
       const next = codexPlan(inputOf.plan);
       const refusal = await planUpdate(core, ctx, state, next);
       if (refusal) deny(refusal);
@@ -306,6 +300,9 @@ async function run() {
   if (name === "Stop") {
     if (event.stop_hook_active === true) return;
     await withCore(event, async (core, ctx, state, save, root) => {
+      for (const start of state.unboundStarts ?? []) {
+        await root.delegates.start({ id: start.id, sessionId: start.id, leadSessionId: rootId, text: "", agent: start.agentType, index: 0, untracked: true }, NO_JOB);
+      }
       // A child that never emitted SubagentStart cannot be bound after the
       // lead stops. Drop its tombstones and reservations before saving.
       for (const call of state.calls.filter((item: CodexCall) => !item.started)) root.delegates.release(call.id);
