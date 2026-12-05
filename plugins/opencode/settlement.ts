@@ -255,7 +255,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				// Children whose close event a purge in their project hides from `kata events`: cited by ref and the audit's evidence types.
 				const hidden: string[] = [];
 				// Evidence of a type the plugin does not know, as `<type> evidence on <child-ref>`: cited as external evidence, or named where Kata takes none.
-				const unknown: string[] = [];
+				const unknown = new Set<string>();
 				let changed = false;
 				for (const child of proven) {
 					let project = child.qualified_id ? projectOf(child.qualified_id) : undefined;
@@ -282,7 +282,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 						if (typeof item?.type === "string" && item.type.trim() && !KNOWN_EVIDENCE.has(item.type)) {
 							const account = `${item.type} evidence on ${qualifiedRef(child, parent)}`;
 							evidence.push({ type: "external", account });
-							unknown.push(account);
+							unknown.add(account);
 							continue;
 						}
 						if (item.type !== "attachment" || typeof item.attachment_id !== "string") { evidence.push(item); continue; }
@@ -315,7 +315,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 					verdict = ["--audit-no-change", "--evidence", evidenceValue("no-change-audit", "every child issue was closed as an audit that found nothing to change"), ...proofArgs(evidence.filter(e => e.type !== "external"))];
 					basis = "Every child was an audit that found nothing to change; their reviewed paths are carried over.";
 					if (hidden.length) basis += ` The close events of ${hidden.join(", ")} are hidden by a purge in the project, so their reviewed paths are not carried over.`;
-					if (unknown.length) basis += ` The plugin does not know the evidence type of ${unknown.join(", ")}, so it is not carried over.`;
+					if (unknown.size) basis += ` The plugin does not know the evidence type of ${[...unknown].join(", ")}, so it is not carried over.`;
 				} else {
 					const proof = proofArgs(evidence);
 					if (!proof.length) throw new Error("Kata child close evidence union is empty");
