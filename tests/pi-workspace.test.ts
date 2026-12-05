@@ -72,6 +72,30 @@ test("a move whose new parent cannot be made leaves the old plan's tasks open", 
   expect((await show(old)).issue.status).toBe("open");
 });
 
+test("a close of an old task that fails during a move still moves the plan and tells the lead how to close it", async () => {
+  const other = await otherRepo();
+  let oldTask = "";
+  const app = await start({ before: (args: string[]) => args[0] === "close" && oldTask && args[1].endsWith(`#${oldTask}`) ? { code: 1, stdout: "", stderr: "close refused for a reason of its own" } : undefined });
+  const old = textOf(await app.call({ op: "init", items: ["Fails to close"] })).match(/pitest#[a-z0-9]+/)![0];
+  oldTask = (await children(old))[0].short_id;
+  const moved = await app.call({ op: "init", workspace: other.folder, replace: true, items: ["Moved anyway"] });
+  expect(moved.isError, textOf(moved)).toBeUndefined();
+  expect(textOf(moved)).toContain(`but closing pitest#${oldTask} ("Fails to close") in pitest failed`);
+  expect(textOf(moved)).toContain(`kata close pitest#${oldTask} --wontfix`);
+  const parent = textOf(moved).match(new RegExp(`${other.project}#[a-z0-9]+`))![0];
+  expect((await children(parent)).map((c: any) => c.title)).toEqual(["Moved anyway"]);
+});
+
+test("the line about a folder's project is dropped once init moves the plan there", async () => {
+  const other = await otherRepo();
+  const app = await start();
+  await app.call({ op: "init", items: ["Before the write"] });
+  await app.event("tool_call", { toolName: "write", input: { path: path.join(other.folder, "a.ts"), content: "x" } });
+  const moved = await app.call({ op: "init", workspace: other.folder, replace: true, items: ["After the write"] });
+  expect(moved.isError, textOf(moved)).toBeUndefined();
+  expect(textOf(moved)).not.toContain("this work is in");
+});
+
 test("init with workspace naming the plan's own project keeps the plan", async () => {
   const app = await start();
   const first = textOf(await app.call({ op: "init", items: ["Stay here"] }));

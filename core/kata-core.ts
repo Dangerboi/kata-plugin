@@ -1992,11 +1992,21 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// children closed without a claim of work) is closed as wontfix naming the new one (Kata takes a `superseded-by` ref only in the issue's own project); any
 	// other is closed by the settlement audit like every automatic parent.
 	// `left`: the open tasks of the plan it leaves, closed in their project as replaced once the new parent exists, so a create that fails leaves the old plan whole.
+	// The plan has moved by then: a close Kata defers is retried by the settlement, and one that fails is left to the lead, who is told how to close it.
 	async function movePlan(job: Job, ctx: HostContext, params: any, to: PlanFolder, left: Task[] = []): Promise<string | undefined> {
-		const old = state.plan.auto ? state.plan.parent : undefined, oldWorkspace = state.plan.workspace;
+		const old = state.plan.auto ? state.plan.parent : undefined, oldWorkspace = state.plan.workspace, oldParent = state.plan.parent;
 		const ref = await newAutomaticParent(job, ctx, params, to);
 		if (!ref) return ref;
-		for (const task of left) await remove(job, task, { message: `replaced by a new todo plan in ${to.project} (${ref})` }, oldWorkspace);
+		// A line queued about this project for the plan it left asks for what was just done.
+		if (oldParent) state.lead.told(`work-folder:${oldParent}:${to.project}`);
+		for (const task of left) {
+			try { await remove(job, task, { message: `replaced by a new todo plan in ${to.project} (${ref})` }, oldWorkspace); }
+			catch (error) {
+				if (error instanceof ClosePending) continue;
+				debug(error);
+				tellLead(`moved-left:${task.ref}`, `Kata: the plan moved to ${ref}, but closing ${task.ref} ("${task.content}") in ${projectOf(task.ref)} failed (${messageOf(error)}); close it with ${wontfixCommand(task.ref)}.`);
+			}
+		}
 		if (old) await retireLeft(job, old, oldWorkspace, ref).catch(debug);
 		return ref;
 	}
@@ -3540,11 +3550,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// Called before a tool runs: the text that refuses a call that would put a Kata ref into the repository, or undefined to let it run. It
 	// never rejects: an error, a slow check or an off switch (KATA_REF_GUARD=off, 0, false or no) lets the call through. `also`: refs a host knows that
 	// this core does not (a delegate on another thread asks its lead); called once, inside the bound, and only for a call that adds text.
-	// Every host calls it before each write and shell call, so it also notes the folder the call works in (`noteWorkFolder`), whatever the switch says.
+	// Every host calls it before each write and shell call, so it also notes the folder the call works in (`noteWorkFolder`), whatever the switch says,
+	// within the same bound, so the line is queued before the call runs.
 	function refGuard(ctx: HostContext, call: { tool: string; input: unknown }, also: MoreRefs = () => undefined): Promise<string | undefined> {
-		void noteWorkFolder(ctx, call).catch(debug);
-		if (!refGuardOn()) return Promise.resolve(undefined);
-		return bounded((async () => {
+		const noted = bounded(noteWorkFolder(ctx, call).catch(debug), LIMITS.refGuardMs);
+		if (!refGuardOn()) return noted.then(() => undefined);
+		return Promise.all([noted, bounded((async () => {
 			const cwd = ctx.cwd ?? platform.cwd();
 			await learnCall(ctx, call);
 			const workspaces = await Promise.all([...new Set([cwd, state.plan.workspace])].map(root => canonicalPath(platform, ".", root)));
@@ -3574,7 +3585,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			});
 			if (!found.length) return undefined;
 			return `Refused: this ${call.tool} call puts ${found.join(", ")} into the repository, where Kata refs do not resolve. Describe the behaviour instead and retry.`;
-		})(), LIMITS.refGuardMs);
+		})(), LIMITS.refGuardMs)]).then(([, refused]) => refused);
 	}
 
 	// `/todo ref <id>`: makes the Kata issue the plan's parent at once, loading its open children, but only for the session's first plan (as a claim does; an empty automatic parent is retired). A plan that has had a task or ticket item keeps its parent.
