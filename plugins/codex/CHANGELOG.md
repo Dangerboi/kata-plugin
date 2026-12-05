@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve raced Codex child lifecycles without FIFO binding when v2 spawn results lack a stable child identifier.
+- Deny guarded tool calls when the hook state lock times out, and include the plugin-owned inbox in Codex prompt context without duplicating Kata's contract hook.
+
 ## [0.1.0] - 2026-12-04
 
 ### Added

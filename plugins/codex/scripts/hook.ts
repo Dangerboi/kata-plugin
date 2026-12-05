@@ -81,10 +81,11 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   // A v2 result can arrive before SubagentStart with only task_name/nickname.
   // Consume its tombstone before looking at ordinary reservations. Otherwise
   // an earlier unbindable child can take the only remaining same-type call.
-  const pendingIndex = pending.findIndex(start =>
+  const pendingMatches = pending.filter(start =>
     (!agentType || !start.agentType || start.agentType === agentType) &&
     (!taskName || !start.taskName || start.taskName === taskName) &&
     (!nickname || !start.nickname || start.nickname === nickname));
+  const pendingIndex = pendingMatches.length === 1 ? pending.indexOf(pendingMatches[0]) : -1;
   if (!call && pendingIndex >= 0) {
     pending.splice(pendingIndex, 1);
     state.pendingStarts = pending;
@@ -168,8 +169,7 @@ async function run() {
       const outputNickname = eventAgent(outputOf.nickname);
       const outputChild = eventAgent(outputOf.thread_id) || eventAgent(outputOf.threadId) || eventAgent(outputOf.conversation_id) || eventAgent(outputOf.conversationId);
       let id = agentFromOutput || outputChild;
-      const fallback = id ? state.calls.find((item: CodexCall) => !item.agentId && (!outputTask || item.taskName === outputTask) && (!outputNickname || item.nickname === outputNickname)) : undefined;
-      const call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.id === callId) || fallback;
+      const call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.id === callId);
       if (call && outputTask) call.taskName = outputTask;
       if (call && outputNickname) call.nickname = outputNickname;
       if (call && outputChild) call.childId = outputChild;
@@ -177,7 +177,8 @@ async function run() {
       // before this result, attach the result to the already-recorded run.
       if (call && !id) {
         const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
-        const matching = unbound.filter(start => !outputAgentType || !start.agentType || start.agentType === outputAgentType || start.agentType === call.agent);
+        const expectedType = outputAgentType || call.agent;
+        const matching = expectedType ? unbound.filter(start => start.agentType === expectedType) : [];
         const index = matching.length === 1 ? unbound.indexOf(matching[0]) : -1;
         if (index >= 0) {
           id = unbound[index].id;
@@ -335,8 +336,9 @@ async function run() {
 
 try { await run(); }
 catch (error) {
-  if (!(error instanceof Error && error.message.startsWith("Timed out acquiring Codex state lock"))) {
-    if (name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(tool)) deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");
-    else process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  if (name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(tool)) {
+    deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");
+  } else if (!(error instanceof Error && error.message.startsWith("Timed out acquiring Codex state lock"))) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
   }
 }
