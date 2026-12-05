@@ -256,7 +256,7 @@ function mirror(state, proposed, cwd, conversationId) {
     if (item.status === "done" && old?.status !== "done") {}
   }
   for (const old of prior) {
-    if (!old.ref || old.status === "done" || state.adopted?.[old.ref] || next.some((item) => item.content === old.content || item.ref === old.ref))
+    if (!old.ref || old.status === "done" || adoptedRefs[old.ref] || next.some((item) => item.content === old.content || item.ref === old.ref))
       continue;
     const error = settleRemoved(old.ref, cwd);
     if (error)
