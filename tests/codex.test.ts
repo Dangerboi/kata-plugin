@@ -131,6 +131,9 @@ test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite del
     const rewrite = hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "Bash", agent_id: "v2-child", tool_input: { command: "kata list" } });
     expect(rewrite.status).toBe(0);
     expect(JSON.parse(rewrite.stdout).hookSpecificOutput.updatedInput.command).toContain("--teammate");
+    const actorOverride = hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "Bash", agent_id: "v2-child", tool_input: { command: "USER=other kata list" } });
+    expect(actorOverride.status).toBe(0);
+    expect(JSON.parse(actorOverride.stdout).hookSpecificOutput.updatedInput.command).toContain("KATA_AUTHOR");
 
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStop", agent_id: "v2-child", outcome: "completed", last_assistant_message: "Done" }).status).toBe(0);
     const stopped = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
@@ -262,6 +265,30 @@ test("Codex keeps reverse-order v2 tombstones unbound when types are ambiguous",
       expect.objectContaining({ id: "first-child", state: "untracked" }),
       expect.objectContaining({ id: "second-child", state: "untracked" }),
     ]));
+  } finally { fixture.close(); }
+});
+
+test("Codex does not bind a later reservation through ambiguous v2 tombstones", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "ambiguous-pending-lead", cwd: fixture.root };
+    const spawn = (id: string, prompt: string) => hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id,
+      tool_input: { prompt, agent_type: "scout" },
+    });
+    expect(spawn("first", "First task").status).toBe(0);
+    expect(spawn("second", "Second task").status).toBe(0);
+    for (const id of ["first", "second"]) expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: id,
+      tool_response: { task_name: `${id}-task` },
+    }).status).toBe(0);
+    expect(spawn("third", "Third task").status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "SubagentStart", agent_id: "first-child", agent_type: "scout",
+    }).status).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "ambiguous-pending-lead.json"), "utf8"));
+    expect(state.calls).toEqual([expect.objectContaining({ id: "third" })]);
+    expect(state.unboundStarts).toEqual([expect.objectContaining({ id: "first-child", agentType: "scout" })]);
   } finally { fixture.close(); }
 });
 
