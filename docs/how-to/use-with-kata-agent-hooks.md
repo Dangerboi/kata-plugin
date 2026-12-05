@@ -15,7 +15,7 @@ Kata's hooks add the contract, the inbox and session attention. This plugin adds
 | oh-my-pi | None; the plugin supplies the contract and writes attention itself | |
 | OpenCode | Required | `kata agent-hook install opencode` |
 | Claude Code | Required unless the plugin's `contract` option is on, which replaces the contract and the inbox and has the plugin write session attention itself unless Kata's attention hooks are installed | `kata agent setup claude` |
-| Codex | Required | `kata agent-hook install codex` |
+| Codex | Required for contract and session attention | `kata agent-hook install codex` |
 
 Run `/kata status` after the install to check it worked. Where the plugin leaves the contract to Kata, its contract line carries the hook: `kata hook (user)` or `kata hook (project)` when the hook is installed, `none — run <command>` when it is not, `unknown — <reason>` when Kata could not say. OpenCode always shows it, oh-my-pi never does, and pi and Claude Code show it only while they leave the contract to Kata ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#display)).
 
@@ -27,7 +27,7 @@ Where Kata's hook supplies the inbox and where the plugin does, the rules differ
 
 | | Kata's hook | This plugin |
 | --- | --- | --- |
-| Who writes the inbox section | OpenCode; Claude Code unless its `contract` option is on (`kata agent setup claude`); pi under the native adapter; Codex | oh-my-pi; pi without the native adapter; Claude Code only with `contract` on (its live inbox, when on, keeps the section current; with `contract` off it only delivers requests as messages) |
+| Who writes the inbox section | OpenCode; Claude Code unless its `contract` option is on (`kata agent setup claude`); pi under the native adapter | oh-my-pi; pi without the native adapter; Claude Code only with `contract` on (its live inbox, when on, keeps the section current; with `contract` off it only delivers requests as messages); Codex |
 | Addresses read | Any: whatever `KATA_INBOX_USER` names, a bare `<actor>` included | Only `<actor>/<name>`; a bare `<actor>` is a personal inbox and the session reads none |
 | Senders shown | Every request, whoever wrote it | Only requests whose `from` is the session's own actor |
 
@@ -39,7 +39,7 @@ Where Kata's hook supplies the inbox and where the plugin does, the rules differ
 kata agent-hook install codex
 ```
 
-The Codex plugin supplies plan and delegate tracking. Kata's hook supplies the contract, inbox and session attention.
+The Codex plugin supplies plan, delegate tracking and the inbox section. Kata's hook supplies the contract and session attention.
 
 ## Pi
 
