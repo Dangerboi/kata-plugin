@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { eventually } from "./kata-fixture";
+import { eventually, later } from "./kata-fixture";
+import { siblingThrottle } from "./kata-errors";
 import { piFixture } from "./pi-fixture";
 
 // A plan made in the Kata project of another repo's folder (`todo init` with `workspace`), and the lead's line when its work is in such a folder.
@@ -84,6 +85,26 @@ test("a close of an old task that fails during a move still moves the plan and t
   expect(textOf(moved)).toContain(`kata close pitest#${oldTask} --wontfix`);
   const parent = textOf(moved).match(new RegExp(`${other.project}#[a-z0-9]+`))![0];
   expect((await children(parent)).map((c: any) => c.title)).toEqual(["Moved anyway"]);
+});
+
+test("an old task's close Kata defers during a move lands later, and the parent it left closes as wontfix naming the new plan", async () => {
+  const other = await otherRepo();
+  let throttle = false;
+  const app = await start({ before: (args: string[]) => args[0] === "close" && throttle ? siblingThrottle() : undefined });
+  const old = textOf(await app.call({ op: "init", items: ["Deferred close"] })).match(/pitest#[a-z0-9]+/)![0];
+  throttle = true;
+  const moved = await app.call({ op: "init", workspace: other.folder, replace: true, items: ["After the deferred close"] });
+  expect(moved.isError, textOf(moved)).toBeUndefined();
+  expect((await show(old)).issue.status).toBe("open");
+  throttle = false;
+  await later(async () => {
+    await app.call({ op: "view" });
+    await eventually(async () => (await show(old)).issue.status, "closed");
+  });
+  const shown = await show(old);
+  expect(shown.issue.closed_reason).toBe("wontfix");
+  expect((shown.labels ?? []).map((l: any) => l.label ?? l)).not.toContain("needs-review");
+  expect((await children(old))[0].closed_reason).toBe("wontfix");
 });
 
 test("the line about a folder's project is dropped once init moves the plan there", async () => {

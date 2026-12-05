@@ -1945,7 +1945,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// Creates the session's automatic parent and makes it the plan's: in the session's folder, or in `moved.folder`, the folder `todo init`'s
 	// `workspace` named, whose project is `moved.project`.
-	async function newAutomaticParent(job: Job, ctx: HostContext, params: any, moved?: PlanFolder): Promise<string | undefined> {
+	// `beforeBind`: runs once the parent exists and before the plan takes it, while the plan is still the one the session had.
+	async function newAutomaticParent(job: Job, ctx: HostContext, params: any, moved?: PlanFolder, beforeBind?: (ref: string) => Promise<void>): Promise<string | undefined> {
 		const sessionId = sid(ctx);
 		if (typeof sessionId !== "string" || !sessionId.trim()) throw new Error("Kata needs a real session id before creating an automatic parent.");
 		const title = ((params.message as string | undefined)?.trim() || host.getSessionName?.() || `Todo plan: ${(params.list ?? []).map((p: any) => p.phase).join(", ") || "tasks"}`).slice(0, TITLE_MAX);
@@ -1963,6 +1964,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		const { ref } = created;
 		await markAutomaticParent(job, ref, cwd, await owned(job, ref, cwd, { mayClaim: true, revision: created.issue.revision }));
+		await beforeBind?.(ref);
 		setParent({ parent: ref, workspace: cwd, sessionId, auto: true, label: where.label });
 		return ref;
 	}
@@ -1991,22 +1993,27 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// Moves the plan to a new automatic parent in `to.folder`'s project. The automatic parent it leaves keeps its issues: one that holds no work (no child, or only
 	// children closed without a claim of work) is closed as wontfix naming the new one (Kata takes a `superseded-by` ref only in the issue's own project); any
 	// other is closed by the settlement audit like every automatic parent.
-	// `left`: the open tasks of the plan it leaves, closed in their project as replaced once the new parent exists, so a create that fails leaves the old plan whole.
-	// The plan has moved by then: a close Kata defers is retried by the settlement, and one that fails is left to the lead, who is told how to close it.
+	// `left`: the open tasks of the plan it leaves, closed in their project as replaced once the new parent exists (so a create that fails leaves the old plan whole) and
+	// before the plan takes it, so a close Kata defers is retried under the parent it belongs to. The parent left behind records where the plan went (`moved`), so the
+	// settlement audit closes it as wontfix once such a close lands; a close that fails is left to the lead, who is told how to close it.
 	async function movePlan(job: Job, ctx: HostContext, params: any, to: PlanFolder, left: Task[] = []): Promise<string | undefined> {
 		const old = state.plan.auto ? state.plan.parent : undefined, oldWorkspace = state.plan.workspace, oldParent = state.plan.parent;
-		const ref = await newAutomaticParent(job, ctx, params, to);
+		const failed: string[] = [];
+		const ref = await newAutomaticParent(job, ctx, params, to, async made => {
+			if (old) await kata.run(job, ["meta", "set", old, keys.moved, made], oldWorkspace).catch(debug);
+			for (const task of left) {
+				try { await remove(job, task, { message: `replaced by a new todo plan in ${to.project} (${made})` }, oldWorkspace); }
+				catch (error) {
+					if (error instanceof ClosePending) continue;
+					debug(error);
+					failed.push(`Kata: the plan moved to ${made}, but closing ${task.ref} ("${task.content}") in ${projectOf(task.ref)} failed (${messageOf(error)}); close it with ${wontfixCommand(task.ref)}.`);
+				}
+			}
+		});
 		if (!ref) return ref;
 		// A line queued about this project for the plan it left asks for what was just done.
 		if (oldParent) state.lead.told(`work-folder:${oldParent}:${to.project}`);
-		for (const task of left) {
-			try { await remove(job, task, { message: `replaced by a new todo plan in ${to.project} (${ref})` }, oldWorkspace); }
-			catch (error) {
-				if (error instanceof ClosePending) continue;
-				debug(error);
-				tellLead(`moved-left:${task.ref}`, `Kata: the plan moved to ${ref}, but closing ${task.ref} ("${task.content}") in ${projectOf(task.ref)} failed (${messageOf(error)}); close it with ${wontfixCommand(task.ref)}.`);
-			}
-		}
+		for (const [i, line] of failed.entries()) tellLead(`moved-left:${ref}:${i}`, line);
 		if (old) await retireLeft(job, old, oldWorkspace, ref).catch(debug);
 		return ref;
 	}
