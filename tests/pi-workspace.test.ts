@@ -156,3 +156,14 @@ test("a write in another project's folder tells the lead once on its next todo r
   expect(view).not.toContain(lineFor(other));
   expect(view).not.toContain("this work is in pitest");
 });
+
+test("a shell call that names another project's folder tells the lead, also once that folder gets its .kata.toml after a first call", async () => {
+  const app = await start();
+  await app.call({ op: "init", items: ["Run in the other repo"] });
+  const folder = path.join(scratch, `late-${unique()}`), project = `pilate${unique()}`; mkdirSync(folder);
+  await app.event("tool_call", { toolName: "bash", input: { command: "ls", cwd: folder } });
+  expect(textOf(await app.call({ op: "view" }))).not.toContain("this work is in");
+  await kata(["init", "--project", project, "--json"], folder);
+  await app.event("tool_call", { toolName: "bash", input: { command: "ls", cwd: folder } });
+  expect(textOf(await app.call({ op: "view" }))).toContain(`Kata: this work is in ${project} (${folder}); the plan is in pitest.`);
+});

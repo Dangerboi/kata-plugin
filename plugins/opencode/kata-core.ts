@@ -3551,7 +3551,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			const at = path.resolve(base, home(name)), origin = inShell || call.tool.toLowerCase() === "ast_edit" ? at : path.dirname(at);
 			if (!workFolders.has(origin)) workFolders.set(origin, findKataToml(platform, origin).then(found => found && { folder: found.folder, project: projectOfToml(found.text) }));
 			const found = await workFolders.get(origin)!;
-			if (!found?.project || found.project === projectOf(parent)) continue;
+			// A folder that names no project yet is read again next time: a `kata init` there may give it one.
+			if (!found?.project) { workFolders.delete(origin); continue; }
+			if (found.project === projectOf(parent)) continue;
 			tellLead(`work-folder:${parent}:${found.project}`, workFolderLine(found.project, found.folder, projectOf(parent), wording));
 		}
 	}
