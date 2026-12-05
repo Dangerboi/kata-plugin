@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-// ../../core/refs.ts
+// core/refs.ts
 var ID_CHAR = "[0-9a-hjkmnp-tv-z]";
 var QUALIFIED_REF = `(?<![\\w./#-])[A-Za-z0-9_][\\w.-]*#${ID_CHAR}{4,26}(?![\\w-])`;
 var QUALIFIED_REF_ONLY = new RegExp(`^${QUALIFIED_REF}$`, "i");
@@ -14,7 +14,7 @@ var shortIdOf = (ref) => ref.slice(ref.lastIndexOf("#") + 1);
 var escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var wholeRef = (id, flags) => new RegExp(`(?<![\\w./#-])${escapeRegExp(id)}(?![\\w-])`, flags);
 
-// ../../core/sha256.ts
+// core/sha256.ts
 var K = new Uint32Array([
   1116352408,
   1899447441,
@@ -82,7 +82,7 @@ var K = new Uint32Array([
   3329325298
 ]);
 
-// ../../core/model.ts
+// core/model.ts
 var OPEN = new Set(["pending", "in_progress", "blocked"]);
 var WORKING = new Set(["in_progress", "blocked"]);
 var NO_PROOF_REASONS = new Set(["wontfix", "duplicate", "superseded"]);
@@ -113,7 +113,7 @@ var EVIDENCE = [
   { kind: "superseded-by", field: "issue_ref" }
 ];
 
-// ../../core/limits.ts
+// core/limits.ts
 var OMP_HANDLER_BUDGET_MS = 30000;
 var DELEGATE_PROMPT_MS = 3000;
 var LIMITS = {
@@ -176,17 +176,17 @@ var LIMITS = {
   retimeMaxS: 24 * 60 * 60
 };
 
-// ../../core/platform.ts
+// core/platform.ts
 var TRANSCRIPT_ENV = ["KATA_TRANSCRIPT_AGENT", "KATA_TRANSCRIPT_SESSION_ID", "KATA_CLOSE_TRANSCRIPT_ENABLED"];
 var [AGENT, SESSION, ENABLED] = TRANSCRIPT_ENV;
 
-// ../../core/kata-cli.ts
+// core/kata-cli.ts
 var MINIMUM = [0, 24, 0];
 var MINIMUM_VERSION = MINIMUM.join(".");
 var READS = new Set(["show", "list", "status", "version", "agent-contract-hook", "inbox", "events", "audit"]);
 var writes = globalThis[Symbol.for("kata.plugin.writes")] ??= { count: 0 };
 
-// ../../core/shell-lex.ts
+// core/shell-lex.ts
 var FD_TEXT = String.raw`\d+|\{[A-Za-z_]\w*\}`;
 var FD = new RegExp(`^(?:${FD_TEXT})$`);
 var REDIRECT_PARTS = new RegExp(`^(${FD_TEXT})?([<>][<>|&]*)([^]*)$`);
@@ -199,13 +199,13 @@ var PREFIX_VALUES = {
   timeout: new Set(["-s", "--signal", "-k", "--kill-after"])
 };
 
-// ../../core/inbox.ts
+// core/inbox.ts
 var encoder = new TextEncoder;
 var INBOX_BUDGET = 8 * 1024;
 var projectHeads = new Map;
 var workspaceProjects = new Map;
 
-// ../../core/wording.ts
+// core/wording.ts
 var EVIDENCE_FORMS = EVIDENCE.filter((e) => e.hint).map((e) => `${e.kind}:${e.hint}${e.note ? ` (${e.note})` : ""}`).join(", ");
 var TEST_FLAG = "--test '<command>'";
 var CLOSE_EVIDENCE_FLAGS = (() => {
@@ -271,7 +271,7 @@ Init before work with 3+ steps or several requests, and ${RULES.parent("pass `re
 - ${RULES.delegate({ list: "plan", where: "the delegate's task text", title: "title", agent: "delegate" })}
 ${RULES.refusal}`;
 
-// ../../core/delegates.ts
+// core/delegates.ts
 function namesTitle(text, title) {
   const phrase = escapeRegExp(title.trim());
   if (text.trim().toLowerCase() === title.trim().toLowerCase())
@@ -333,23 +333,23 @@ function applyEdit(current, args) {
   const whole = argString(args, "content", "Content", "CodeContent");
   if (whole !== undefined)
     return whole;
-  const replacementEntries = args.Replacements ?? args.replacements ?? args.ReplacementContents;
+  const replacementEntries = args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
   if (Array.isArray(replacementEntries)) {
     return replacementEntries.reduce((text, entry) => {
       const target = argString(entry, "Target", "target", "TargetContent") ?? "";
       const replacement = argString(entry, "Replacement", "replacement", "ReplacementContent") ?? "";
-      return target ? text.replace(target, () => replacement) : text;
+      return target ? args.AllowMultiple === true ? text.replaceAll(target, replacement) : text.replace(target, () => replacement) : text;
     }, current);
   }
   if (Array.isArray(args.TargetContent) && Array.isArray(args.ReplacementContent)) {
     return args.TargetContent.reduce((text, target, index) => {
       const replacement = args.ReplacementContent[index];
-      return typeof target === "string" && typeof replacement === "string" ? text.replace(target, () => replacement) : text;
+      return typeof target === "string" && typeof replacement === "string" ? args.AllowMultiple === true ? text.replaceAll(target, replacement) : text.replace(target, () => replacement) : text;
     }, current);
   }
   const target = argString(args, "Target", "target", "TargetContent") ?? "";
   const replacement = argString(args, "Replacement", "replacement", "ReplacementContent") ?? "";
-  return target ? current.replace(target, () => replacement) : current;
+  return target ? args.AllowMultiple === true ? current.replaceAll(target, replacement) : current.replace(target, () => replacement) : current;
 }
 var escaped = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var token = (value) => new RegExp(`(?<![\\w./#-])${escaped(value)}(?![\\w-])`, "i");
@@ -581,12 +581,14 @@ function inWorkspace(event, file) {
 function writeContent(event) {
   const args = event.toolCall?.args ?? {};
   const writeTool = ["write_file", "write_to_file"].includes(String(event.toolCall?.name));
-  const entries = args.Replacements ?? args.replacements ?? args.ReplacementContents;
+  const entries = args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
   const replacements = Array.isArray(entries) ? entries.map((entry) => argString(entry, "Replacement", "replacement", "ReplacementContent", "newText", "new_string") ?? "").join(`
+`) : undefined;
+  const parallel = Array.isArray(args.ReplacementContent) ? args.ReplacementContent.filter((value) => typeof value === "string").join(`
 `) : undefined;
   return {
     file: argString(args, "Path", "path", "file_path", "TargetFile", "target"),
-    text: writeTool ? argString(args, "content", "Content", "CodeContent") : replacements ?? argString(args, "Replacement", "replacement", "ReplacementContent", "newText", "new_string")
+    text: writeTool ? argString(args, "content", "Content", "CodeContent") : replacements ?? parallel ?? argString(args, "Replacement", "replacement", "ReplacementContent", "newText", "new_string")
   };
 }
 var isWriteTool = (name) => name === "write_file" || name === "write_to_file";
@@ -616,8 +618,7 @@ function matchingTaskValue(state, value) {
   }));
   for (const text of prompts) {
     const found = [...new Set([
-      ...namedTasks(tasks, text),
-      ...tasks.filter((task) => (task.status === "pending" || task.status === "in_progress") && namesTitle(text, task.content))
+      ...namedTasks(tasks, text)
     ])].filter((task) => task.status === "pending" || task.status === "in_progress");
     if (found.length > 1)
       return { ambiguous: found.map((task) => state.tasks[tasks.indexOf(task)]) };
@@ -771,7 +772,7 @@ ${plan}` } }] };
 }
 function injectKataEnv(command, id) {
   const env = `KATA_TRANSCRIPT_AGENT=antigravity KATA_TRANSCRIPT_SESSION_ID=${shellQuote(id)}`;
-  return command.replace(/(^|[;&|]\s*)(kata(?:\s+--teammate\s+'[^']*')?\s+close\b)/i, `$1${env} $2`);
+  return command.replace(/(^|[;&|]\s*)(kata(?:\s+--teammate\s+'[^']*')?\s+close\b)/gi, `$1${env} $2`);
 }
 var realPath = (value) => {
   try {
