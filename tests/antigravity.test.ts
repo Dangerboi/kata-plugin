@@ -146,7 +146,7 @@ test("adopting a prefixed ref does not settle the existing task first", () => is
   }
 }));
 
-test("reopens a closed ref before accepting an open task", () => isolatedData(root => {
+test("reopens a ref that this hook settled before accepting it again", () => isolatedData(root => {
   const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
   const fakeKata = path.join(root, "fake-kata");
   const log = path.join(root, "kata.log");
@@ -159,11 +159,38 @@ test("reopens a closed ref before accepting an open task", () => isolatedData(ro
   try {
     writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
       tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
-      refs: { "wire hook": "demo#ab3d" }, children: {}
+      refs: { "wire hook": "demo#ab3d" }, children: {}, settled: { "demo#ab3d": "wontfix" }
     }));
     const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] wire hook" } } };
     expect(handle(event)).toEqual({});
     expect(readFileSync(log, "utf8")).toContain("reopen demo#ab3d --json");
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
+    else process.env.KATA_EXECUTABLE = previousKata;
+    if (previousLog === undefined) delete process.env.KATA_LOG;
+    else process.env.KATA_LOG = previousLog;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
+
+test("leaves an evidence-closed ref closed while another task remains open", () => isolatedData(root => {
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  const fakeKata = path.join(root, "fake-kata");
+  const log = path.join(root, "kata.log");
+  writeFileSync(fakeKata, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$KATA_LOG\"\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"closed\"}}';; esac\n");
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  const previousLog = process.env.KATA_LOG;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  process.env.KATA_LOG = log;
+  try {
+    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
+      tasks: [{ phase: "Plan", content: "already verified", status: "working", ref: "demo#done1" }],
+      refs: { "already verified": "demo#done1" }, children: {}
+    }));
+    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [/] already verified" } } };
+    expect(handle(event)).toEqual({});
+    expect(readFileSync(log, "utf8")).not.toContain("reopen demo#done1");
   } finally {
     if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
     else process.env.KATA_EXECUTABLE = previousKata;

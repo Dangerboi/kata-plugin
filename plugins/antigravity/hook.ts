@@ -14,6 +14,8 @@ type State = {
   tasks: TaskItem[];
   refs: Record<string, string>;
   children: Record<string, ChildState>;
+  /** Refs this hook closed while removing plan items, eligible for reopening if re-added. */
+  settled?: Record<string, "wontfix">;
   sentPlan?: string;
   pending?: { tasks: TaskItem[]; refs: Record<string, string> };
 };
@@ -74,12 +76,12 @@ const statePath = (id: string) => {
   return path.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_")}.json`);
 };
 
-function emptyState(): State { return { tasks: [], refs: {}, children: {} }; }
+function emptyState(): State { return { tasks: [], refs: {}, children: {}, settled: {} }; }
 
 function load(id: string): State {
   try {
     const state = JSON.parse(readFileSync(statePath(id), "utf8")) as Partial<State>;
-    return { ...emptyState(), ...state, tasks: state.tasks ?? [], refs: state.refs ?? {}, children: state.children ?? {} };
+    return { ...emptyState(), ...state, tasks: state.tasks ?? [], refs: state.refs ?? {}, children: state.children ?? {}, settled: state.settled ?? {} };
   } catch { return emptyState(); }
 }
 
@@ -127,7 +129,7 @@ function verifyRef(ref: string, cwd: string): boolean {
   } catch { return false; }
 }
 
-function ensureOpenRef(ref: string, cwd: string): string | undefined {
+function ensureOpenRef(ref: string, cwd: string, allowReopen: boolean): string | undefined {
   const view = kata(["show", ref, "--json"], cwd);
   let status: string | undefined;
   try {
@@ -135,18 +137,20 @@ function ensureOpenRef(ref: string, cwd: string): string | undefined {
     if (typeof parsed.issue?.status === "string") status = parsed.issue.status.toLowerCase();
   } catch { /* fail closed below */ }
   if (view.code !== 0 || !status) return `Kata ref ${ref} could not be read before opening the task.`;
-  if (status !== "closed") return undefined;
+  if (status !== "closed" || !allowReopen) return undefined;
   const reopened = kata(["reopen", ref, "--json"], cwd);
   return reopened.code === 0
     ? undefined
     : reopened.stderr.trim() || `kata reopen exited with status ${reopened.code}`;
 }
 
-function createIssue(item: TaskItem, cwd: string, conversationId: string): { ref?: string; error?: string } {
+function createIssue(item: TaskItem, cwd: string, conversationId: string): { ref?: string; replayed?: boolean; error?: string } {
   const result = kata(["create", "--json", "--force-new", "--priority", "none", "--body", "Antigravity task", "--idempotency-key", `antigravity:${conversationId}:${item.content}`, "--", item.content], cwd);
   if (result.code !== 0) return { error: result.stderr.trim() || `kata create exited with status ${result.code}` };
   const ref = issueRef(result.stdout);
-  return ref ? { ref } : { error: "Kata create returned no issue ref." };
+  let replayed = false;
+  try { replayed = Boolean((JSON.parse(result.stdout) as { original_event?: unknown }).original_event); } catch { /* issueRef reports the plain-text form below */ }
+  return ref ? { ref, replayed } : { error: "Kata create returned no issue ref." };
 }
 
 function closeGuard(ref: string | undefined, cwd: string): string | undefined {
@@ -185,18 +189,24 @@ function mirror(state: State, proposed: string, cwd: string, conversationId: str
     if (!old.ref || old.status === "done" || next.some(item => item.content === old.content || item.ref === old.ref)) continue;
     const error = settleRemoved(old.ref, cwd);
     if (error) return { decision: "deny", reason: `Kata could not settle removed task ${old.ref}: ${error}` };
+    state.settled ??= {};
+    state.settled[old.ref] = "wontfix";
   }
   for (const item of next) {
     const old = prior.find(candidate => candidate.content === item.content || (!!item.ref && candidate.ref === item.ref));
     if (!item.ref && old?.ref) item.ref = old.ref;
+    let replayedCreate = false;
     if (!item.ref && item.status !== "done") {
       const created = createIssue(item, cwd, conversationId);
       if (created.error) return { decision: "deny", reason: `Kata could not mirror '${item.content}': ${created.error}` };
       item.ref = created.ref;
+      replayedCreate = Boolean(created.replayed);
     }
     if (item.ref && item.status !== "done") {
-      const error = ensureOpenRef(item.ref, cwd);
+      const hookSettled = Boolean(state.settled?.[item.ref]);
+      const error = ensureOpenRef(item.ref, cwd, hookSettled || replayedCreate);
       if (error) return { decision: "deny", reason: `Kata could not reopen ${item.ref} for '${item.content}': ${error}` };
+      if (hookSettled) delete state.settled?.[item.ref];
     }
     if (item.status === "done" && old?.status !== "done") {
       const reason = closeGuard(item.ref, cwd);
