@@ -19,6 +19,21 @@ test("the packaged hook command starts under plain Node", () => {
   expect(JSON.parse(result.stdout)).toEqual({});
 });
 
+test("the shipped hook.mjs preserves the TypeScript hook behavior", () => isolatedData(root => {
+  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [], refs: { task: "demo#ab3d" }, children: {} }));
+  const event = { conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "cd /tmp && kata close demo#ab3d --done" } } };
+  const expected = handle(event);
+  const result = spawnSync("node", ["./hook.mjs"], {
+    cwd: path.join(import.meta.dir, "../plugins/antigravity"),
+    input: JSON.stringify(event),
+    encoding: "utf8",
+    env: { ...process.env, PLUGIN_DATA: root },
+  });
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual(expected);
+  expect(JSON.parse(result.stdout).overwrite.CommandLine).toContain("KATA_TRANSCRIPT_AGENT=antigravity");
+}));
+
 function isolatedData<T>(run: (root: string) => T): T {
   const previous = process.env.PLUGIN_DATA;
   const root = mkdtempSync(path.join(os.tmpdir(), "kata-antigravity-test-"));
@@ -43,6 +58,18 @@ test("parses Antigravity task checklist phases and statuses", () => {
 test("applies write_file content and edit_file replacement", () => {
   expect(applyEdit("old\n", { Target: "old", Replacement: "new" })).toBe("new\n");
   expect(applyEdit("old", { Content: "whole file" })).toBe("whole file");
+  expect(applyEdit("old", { CodeContent: "whole file" })).toBe("whole file");
+  expect(applyEdit("old\none\n", { TargetContent: "old", ReplacementContent: "new" })).toBe("new\none\n");
+  expect(applyEdit("old\none\n", { Replacements: [{ TargetContent: "old", ReplacementContent: "new" }, { TargetContent: "one", ReplacementContent: "two" }] })).toBe("new\ntwo\n");
+  expect(applyEdit("old\none\n", { TargetContent: ["old", "one"], ReplacementContent: ["new", "two"] })).toBe("new\ntwo\n");
+});
+
+test("accepts Antigravity native file tool names and payloads", () => {
+  expect(applyEdit("native write", { TargetContent: "native write", ReplacementContent: "native replace" })).toBe("native replace");
+  expect(applyEdit("native replace", { Replacements: [{ TargetContent: "native replace", ReplacementContent: "native multi" }] })).toBe("native multi");
+  const hooks = JSON.parse(readFileSync(path.join(import.meta.dir, "../plugins/antigravity/hooks.json"), "utf8"));
+  expect(hooks.PreToolUse.PreToolUse[0].matcher).toContain("write_to_file");
+  expect(hooks.PreToolUse.PreToolUse[0].matcher).toContain("multi_replace_file_content");
 });
 
 test("recognizes only the artifact task file", () => {
@@ -84,6 +111,24 @@ test("commits task mirrors only after a successful PostToolUse", () => isolatedD
   expect(handle(event)).toEqual({});
   expect(handle({ ...event, hookEventName: "PostToolUse" })).toEqual({});
   expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).tasks).toEqual([{ phase: "Plan", content: "finished", status: "done", ref: "demo#ab3d" }]);
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
+    else process.env.KATA_EXECUTABLE = previousKata;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
+
+test("rejects a completed item closed without proof", () => isolatedData(root => {
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  const fakeKata = path.join(root, "fake-kata");
+  writeFileSync(fakeKata, "#!/bin/sh\nprintf '{\"issue\":{\"status\":\"closed\",\"closed_reason\":\"wontfix\"}}'\n");
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  try {
+    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "finished", status: "open", ref: "demo#ab3d" }], refs: { finished: "demo#ab3d" }, children: {} }));
+    const result = handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { TargetFile: "task.md", Content: "- [x] finished" } } });
+    expect(result).toMatchObject({ decision: "deny" });
   } finally {
     if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
     else process.env.KATA_EXECUTABLE = previousKata;
@@ -400,6 +445,14 @@ test("allows unmatched subagents and supports documented Path payloads", () => i
 test("rejects a second subagent for an assigned task", () => isolatedData(root => {
   writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }], refs: { "wire hook": "demo#ab3d" }, children: { "spawn-1": { content: "wire hook", ref: "demo#ab3d", status: "assigned" } } }));
   expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-2", name: "invoke_subagent", args: { Prompt: "wire hook" } } })).toMatchObject({ decision: "deny" });
+}));
+
+test("rejects a subagent prompt that names multiple plan tasks", () => isolatedData(root => {
+  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [
+    { phase: "Plan", content: "Build alpha", status: "open", ref: "demo#alfa" },
+    { phase: "Plan", content: "Build beta", status: "open", ref: "demo#beta" },
+  ], refs: { "Build alpha": "demo#alfa", "Build beta": "demo#beta" }, children: {} }));
+  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-many", name: "invoke_subagent", args: { Prompt: 'Build "Build alpha", then "Build beta"' } } })).toMatchObject({ decision: "deny", reason: expect.stringMatching(/more than one/i) });
 }));
 
 test("adopts verified plan refs and binds each subagent entry", () => isolatedData(root => {
