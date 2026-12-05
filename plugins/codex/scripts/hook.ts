@@ -177,7 +177,8 @@ async function run() {
       // before this result, attach the result to the already-recorded run.
       if (call && !id) {
         const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
-        const index = unbound.findIndex(start => !outputAgentType || !start.agentType || start.agentType === outputAgentType || start.agentType === call.agent);
+        const matching = unbound.filter(start => !outputAgentType || !start.agentType || start.agentType === outputAgentType || start.agentType === call.agent);
+        const index = matching.length === 1 ? unbound.indexOf(matching[0]) : -1;
         if (index >= 0) {
           id = unbound[index].id;
           unbound.splice(index, 1);
