@@ -86,6 +86,7 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
     (!taskName || !start.taskName || start.taskName === taskName) &&
     (!nickname || !start.nickname || start.nickname === nickname));
   const pendingIndex = pendingMatches.length === 1 ? pending.indexOf(pendingMatches[0]) : -1;
+  const pendingAmbiguous = pendingMatches.length > 1;
   if (!call && pendingIndex >= 0) {
     pending.splice(pendingIndex, 1);
     state.pendingStarts = pending;
@@ -98,7 +99,7 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   // When the start races the spawn_agent PostToolUse, correlate the one
   // unstarted call of that type from PreToolUse only when it is unambiguous.
   // Never guess FIFO when parallel same-type calls are still in flight.
-  if (!call && agentId) {
+  if (!call && agentId && !pendingAmbiguous) {
     const candidates = state.calls.filter((item: CodexCall) => !item.started && (!agentType || item.agent === agentType));
     if (candidates.length === 1) call = candidates[0];
   }
@@ -267,9 +268,11 @@ async function run() {
         const delegate = !!agentId;
         const teammate = assignment?.teammate || teammateFor(agentId || rootId, rootId);
         const binding = assignment?.binding;
-        const where = binding ? await delegateWhere(nodePlatform, core.shell, command, inputOf.workdir || event.cwd || process.cwd(), binding.workspace) : undefined;
+        const cwd = inputOf.workdir || event.cwd || process.cwd();
+        const where = binding ? await delegateWhere(nodePlatform, core.shell, command, cwd, binding.workspace) : undefined;
+        const pinned = delegate ? await core.delegates.pinnedEnv(command, cwd, binding?.parent) : {};
         const rewritten = delegate
-          ? core.shell.delegate(command, teammate, binding, { env: nodePlatform.env, agent: "codex", id: agentId || rootId }, {}, where)
+          ? core.shell.delegate(command, teammate, binding, { env: nodePlatform.env, agent: "codex", id: agentId || rootId }, pinned, where)
           : core.shell.withTranscript(command, { env: nodePlatform.env, agent: "codex", id: rootId });
         if (rewritten !== command) allow({ ...inputOf, command: rewritten });
       } catch (error) { deny(error instanceof Error ? error.message : String(error)); }
