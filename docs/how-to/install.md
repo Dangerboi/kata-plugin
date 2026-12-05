@@ -184,3 +184,15 @@ For one run without installing, load the folder: `claude --plugin-dir /path/to/k
 Run `kata agent setup claude` for Kata's contract and attention; it is required unless the plugin's `contract` option is on. The option replaces the contract; the inbox is always the plugin's. With it on, the plugin writes session attention itself unless Kata's attention hooks are installed. Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#claude-code). Options (`liveInbox`, `refGuard`, `contract`, `kataExecutable`, `debugFile`) are listed in the [reference](../reference/claude-code.md#settings). Optional: send the plans of repos that have no Kata project to one Kata project by exporting `KATA_DEFAULT_PROJECT` where Claude Code runs. The close of each task records the Claude Code session ([Record agent sessions on closes](record-session-transcripts.md)).
 
 To check another release, run `bun run validate:claude` and `bun run test:claude`, and, when a login and a few cents of spend are acceptable, `bun run smoke:claude` from a checkout (see [development](../development.md#smoke-test-against-a-real-claude-code)).
+
+## Codex
+
+Needs Codex 0.172.0 or later. Install the plugin and Kata's native hooks:
+
+```sh
+codex plugin marketplace add Dangerboi/kata-plugin
+codex plugin add kata-codex@kata-plugin
+kata agent-hook install codex
+```
+
+Enable Codex's native plan tool with `[tools.update_plan] enabled = true`, then trust the plugin's hooks in `/hooks`. Check the install with the status command from the plugin reference.
