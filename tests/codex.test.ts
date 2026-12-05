@@ -72,6 +72,21 @@ test("Codex hook accepts a failed Bash tool result without crashing", () => {
   rmSync(root, { recursive: true, force: true });
 });
 
+test("Codex treats text-only Bash failures as errors with an unknown exit code", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-bash-text-"));
+  const fake = path.join(root, "kata");
+  writeFileSync(fake, "#!/bin/sh\nprintf '{}\\n'\n");
+  chmodSync(fake, 0o755);
+  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home") };
+  const result = spawnSync("bun", ["plugins/codex/scripts/hook.ts"], {
+    cwd: path.resolve(import.meta.dir, ".."),
+    input: JSON.stringify({ hook_event_name: "PostToolUse", tool_name: "Bash", session_id: "bash-text", cwd: root, tool_input: { command: "false" }, tool_response: { output: "Command failed" } }),
+    encoding: "utf8", env,
+  });
+  expect(result.status).toBe(0);
+  rmSync(root, { recursive: true, force: true });
+});
+
 function hook(root: string, env: NodeJS.ProcessEnv, event: Record<string, unknown>) {
   return spawnSync("bun", ["plugins/codex/scripts/hook.ts"], {
     cwd: path.resolve(import.meta.dir, ".."), input: JSON.stringify(event), encoding: "utf8", env,
@@ -139,6 +154,36 @@ test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite del
     const stopped = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
     expect(stopped.calls.some((call: any) => call.id === "v2-call")).toBe(false);
     expect(stopped.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v2-child", exited: "completed" })]));
+  } finally { fixture.close(); }
+});
+
+test("Codex matches collaboration.spawn_agent and exact thread_spawn agent paths", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "collaboration-shape-lead", cwd: fixture.root };
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PreToolUse", tool_name: "collaboration.spawn_agent", tool_use_id: "collab-call",
+      tool_input: { message: "Inspect the docs", task_name: "/root/docs", agent_type: "scout" },
+    }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "SubagentStart", agent_id: "collab-child", agent_type: "scout",
+      thread_spawn: { agent_path: "/root/docs" },
+    }).status).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "collaboration-shape-lead.json"), "utf8"));
+    expect(state.calls).toEqual([expect.objectContaining({ id: "collab-call", agentId: "collab-child", started: true })]);
+  } finally { fixture.close(); }
+});
+
+test("Codex records a SubagentStop observed payload", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "observed-stop-lead", cwd: fixture.root };
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "SubagentStop", agent_id: "observed-child", agent_type: "scout",
+      observed: { outcome: "completed", last_assistant_message: "Observed report" },
+    }).status).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "observed-stop-lead.json"), "utf8"));
+    expect(state.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "observed-child", exited: "completed", report: "Observed report" })]));
   } finally { fixture.close(); }
 });
 
@@ -523,8 +568,8 @@ esac
     const result = hook(root, env, { hook_event_name: "UserPromptSubmit", session_id: "inbox-lead", cwd: root });
     expect(result.status).toBe(0);
     const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
-    expect(context).not.toContain("Please review this");
-    expect(context).not.toContain("Kata inbox for");
+    expect(context).toContain("Please review this");
+    expect(context).toContain("Kata inbox for");
     expect(context).not.toContain("<kata_contract>");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

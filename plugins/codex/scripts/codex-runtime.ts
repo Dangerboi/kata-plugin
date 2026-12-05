@@ -10,7 +10,7 @@ import { NATIVE_WORDING } from "../core/wording";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
 export type CodexReservation = { ref?: string; ticket?: boolean; title?: string; blocked?: { ref: string; workspace?: string } };
-export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; nickname?: string; agentId?: string; childId?: string; started?: boolean; reserved?: CodexReservation[] };
+export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; agentPath?: string; nickname?: string; agentId?: string; childId?: string; started?: boolean; reserved?: CodexReservation[] };
 // A v2 spawn result can identify a task but not the child that will emit
 // SubagentStart. Keep a tombstone for that unbindable start so it cannot make
 // a later same-type spawn consume another call's reservation.

@@ -6,6 +6,8 @@ import { nodePlatform } from "../core/node-host";
 import { delegateWhere } from "../core/kata-toml";
 export { PLUGIN_VERSION } from "../version";
 
+const isSpawnTool = (value: string) => ["spawn_agent", "Agent", "collaboration.spawn_agent", "collaborationspawn_agent"].includes(value);
+
 const input = await new Promise<string>(resolve => {
   let text = "";
   process.stdin.setEncoding("utf8");
@@ -31,8 +33,18 @@ const outputOf = (() => {
 })();
 const callId = String(event.tool_use_id || event.tool_call_id || event.call_id || event.id || `${name}:${Date.now()}`);
 const eventAgent = (value: unknown) => typeof value === "string" && value ? value : undefined;
+const objectField = (value: unknown, ...keys: string[]) => {
+  const object = asObject(value);
+  for (const key of keys) {
+    const found = eventAgent(object[key]);
+    if (found) return found;
+  }
+  return undefined;
+};
 const agentType = eventAgent(event.agent_type) || eventAgent(event.agentType);
 const agentFromOutput = eventAgent(outputOf.agent_id) || eventAgent(outputOf.agentId) || eventAgent(outputOf.agent?.id);
+const threadSpawn = asObject(event.thread_spawn ?? event.threadSpawn);
+const threadSpawnPath = objectField(threadSpawn, "agent_path", "agentPath") || eventAgent(event.agent_path) || eventAgent(event.agentPath);
 const textFrom = (value: Record<string, any>) => String(value.message || value.prompt || value.task_name || value.task || value.description || "").trim();
 const phasesOf = (plan: CodexPlan): NativePhase[] => plan.map(phase => ({ name: phase.name, tasks: phase.tasks.map(item => ({ content: item.content, status: item.status as NativeStatus })) }));
 const codexPlan = (value: unknown): CodexPlan => {
@@ -65,7 +77,7 @@ async function planUpdate(core: any, ctx: any, state: any, next: CodexPlan): Pro
 }
 
 async function promptContext(core: any, ctx: any): Promise<string> {
-  const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: false });
+  const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
   return [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo].filter(Boolean).join("\n\n");
 }
 
@@ -73,8 +85,9 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   const id = agentId || (typeof event.thread_id === "string" ? event.thread_id : rootId);
   if (!id) return;
   let call: CodexCall | undefined = selectDelegateCall(state.calls, agentId, undefined, id);
-  const taskName = eventAgent(event.task_name);
+  const taskName = eventAgent(event.task_name) || eventAgent(event.taskName) || objectField(threadSpawn, "task_name", "taskName");
   const nickname = eventAgent(event.nickname);
+  if (!call && threadSpawnPath) call = state.calls.find((item: CodexCall) => item.agentPath === threadSpawnPath || item.taskName === threadSpawnPath);
   if (!call && taskName) call = selectDelegateCall(state.calls, undefined, taskName);
   if (!call && nickname) call = selectDelegateCall(state.calls, undefined, nickname);
   const pending = (state.pendingStarts as Array<{ agentType?: string; taskName?: string; nickname?: string }> | undefined) ?? [];
@@ -165,7 +178,7 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
 }
 
 async function run() {
-  if (name === "PreToolUse" && (tool === "spawn_agent" || tool === "Agent")) {
+  if (name === "PreToolUse" && isSpawnTool(tool)) {
     await withCore(event, async (_core, ctx, state, save, root) => {
       const text = spawnText({ prompt: textFrom(inputOf), description: inputOf.description, name: inputOf.agent_type });
       await root.tools.call(ctx, { startsChild: true });
@@ -191,15 +204,18 @@ async function run() {
     return;
   }
 
-  if (name === "PostToolUse" && (tool === "spawn_agent" || tool === "Agent")) {
+  if (name === "PostToolUse" && isSpawnTool(tool)) {
     await withCore(event, async (_core, ctx, state, save, root) => {
       const outputAgentType = eventAgent(outputOf.agent_type) || eventAgent(outputOf.agentType);
-      const outputTask = eventAgent(outputOf.task_name) || eventAgent(outputOf.taskName);
+      const outputTask = eventAgent(outputOf.task_name) || eventAgent(outputOf.taskName) || eventAgent(outputOf.ref) || eventAgent(outputOf.task_ref);
       const outputNickname = eventAgent(outputOf.nickname);
       const outputChild = eventAgent(outputOf.thread_id) || eventAgent(outputOf.threadId) || eventAgent(outputOf.conversation_id) || eventAgent(outputOf.conversationId);
+      const outputPath = objectField(outputOf.thread_spawn ?? outputOf.threadSpawn, "agent_path", "agentPath") || eventAgent(outputOf.agent_path) || eventAgent(outputOf.agentPath);
       let id = agentFromOutput || outputChild;
       const call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.id === callId);
       if (call && outputTask) call.taskName = outputTask;
+      if (call && outputTask) call.agentPath = outputTask;
+      if (call && outputPath) call.agentPath = outputPath;
       if (call && outputNickname) call.nickname = outputNickname;
       if (call && outputChild) call.childId = outputChild;
       // v2 returns task metadata without a child id. If that child started
@@ -295,9 +311,10 @@ async function run() {
       if (!known) {
         await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: "", agent: agentType, index: 0, untracked: true }, NO_JOB);
       }
-      const report = String(event.last_assistant_message || event.lastAssistantMessage || "").trim();
+      const observed = asObject(event.observed ?? event.payload ?? event.result);
+      const report = String(event.last_assistant_message || event.lastAssistantMessage || observed.last_assistant_message || observed.lastAssistantMessage || "").trim();
       if (report) await root.delegates.apply({ type: "reported", id: agentId, text: report }, NO_JOB);
-      const reason = String(event.outcome || event.status || event.stop_reason || event.reason || "ended").toLowerCase();
+      const reason = String(event.outcome || event.status || event.stop_reason || event.reason || observed.outcome || observed.status || observed.stop_reason || observed.reason || "ended").toLowerCase();
       const outcome = reason.includes("abort") || reason.includes("cancel") ? "aborted" : reason.includes("error") || reason.includes("fail") ? "failed" : reason.includes("complete") ? "completed" : "ended";
       await root.delegates.apply({ type: "exited", id: agentId, outcome }, NO_JOB);
       state.calls = state.calls.filter((call: CodexCall) => call.agentId !== agentId);
@@ -356,8 +373,12 @@ async function run() {
   if (name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch")) {
     await withCore(event, async (core, ctx, state) => {
       const response = outputOf;
+      const rawContent = event.tool_response ?? event.tool_output;
       const exitCode = response.exit_code ?? response.exitCode ?? response.status;
-      await core.tools.result(ctx, { toolName: tool, input: inputOf, content: event.tool_response ?? event.tool_output, isError: event.is_error === true || event.error !== undefined || response.is_error === true || (typeof exitCode === "number" && exitCode !== 0) });
+      const details = { exitCode: typeof exitCode === "number" ? exitCode : null };
+      const text = typeof rawContent === "string" ? rawContent : [response.output, response.stdout, response.stderr, response.error, response.message].filter(value => typeof value === "string").join("\n");
+      const textFailure = (typeof response.stderr === "string" && response.stderr.trim().length > 0) || /\b(?:error|failed|failure|exit\s+code\s*[1-9]\d*)\b/i.test(text);
+      await core.tools.result(ctx, { toolName: tool, input: inputOf, content: rawContent, details, isError: event.is_error === true || event.error !== undefined || response.is_error === true || textFailure || (typeof exitCode === "number" && exitCode !== 0) });
       // A successful tool result is progress for the persistent Stop reminder cap.
       state.stopAttempts = 0;
       state.stopProgressed = true;
