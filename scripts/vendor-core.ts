@@ -15,6 +15,11 @@ const targets = [
 	{ dir: "plugins/pi", importer: "plugins/pi" },
 	{ dir: "plugins/opencode", importer: "plugins/opencode" },
 	{ dir: "plugins/claude-code/core", importer: "plugins/claude-code/hooks" },
+	// Antigravity's hook is self-contained, but delegates use the same title/ref
+	// matching rules as the other hosts. Keep that shared implementation vendored
+	// under the plugin so the Node hook does not reach into the repository at run
+	// time.
+	{ dir: "plugins/antigravity/core", importer: "plugins/antigravity" },
 ];
 
 const SPECIFIER = /(?:from|import\s*\(?)\s*["'](\.[^"']*)["']/g;
