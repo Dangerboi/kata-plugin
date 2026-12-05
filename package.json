@@ -28,6 +28,7 @@
     "test:changed": "bun tests/run.ts changed",
     "test:revisions": "bun tests/run.ts revisions",
     "build:plugins": "bun scripts/vendor-core.ts",
+    "build:antigravity": "bun run --cwd plugins/antigravity build",
     "check:plugins": "bun scripts/vendor-core.ts --check",
     "measure:wording": "bun scripts/measure-wording.ts",
     "check:rules": "bun scripts/check-rules.ts",

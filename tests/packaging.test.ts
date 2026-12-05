@@ -91,6 +91,21 @@ test("the version `/kata status` reports is the version each plugin's manifest s
   }
 });
 
+test("the Antigravity release manifests and hook commands stay aligned", () => {
+  const packageManifest = json("plugins/antigravity/package.json");
+  const pluginManifest = json("plugins/antigravity/.antigravity-plugin/plugin.json");
+  expect(pluginManifest).toMatchObject({ name: "kata-antigravity", version: packageManifest.version });
+  const hooks = json("plugins/antigravity/hooks.json") as Record<string, Record<string, { command: string; hooks?: { type: string; command: string }[] }[]>>;
+  for (const spec of Object.values(hooks)) for (const entries of Object.values(spec)) for (const entry of entries) {
+    expect(entry.command ?? entry.hooks?.[0]?.command).toBe("node ./hook.mjs");
+  }
+  const run = Bun.spawnSync(["npm", "pack", "--dry-run", "--json"], { cwd: path.join(root, "plugins/antigravity"), stderr: "pipe" });
+  expect(run.exitCode).toBe(0);
+  const packed = JSON.parse(run.stdout.toString());
+  const files = (Array.isArray(packed) ? packed[0] : Object.values<{ files: { path: string }[] }>(packed)[0]).files.map((file: { path: string }) => file.path);
+  expect(files).toEqual(expect.arrayContaining(["hook.mjs", "hooks.json", ".antigravity-plugin/plugin.json", "package.json"]));
+});
+
 for (const plugin of ["pi", "oh-my-pi", "opencode"]) {
   test(`the ${plugin} npm tarball carries the license, changelog and every module, and leaves the folder clean`, () => {
     const dir = path.join(root, "plugins", plugin);
