@@ -105,8 +105,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
   locks.set(id, chain);
   await previous;
   // Leave enough of Codex's hook budget for the operation itself. A lock held
-  // by another hook is an availability issue, so hook.ts lets the tool pass
-  // through when this short wait expires.
+  // by another hook is an availability issue, so hook.ts denies guarded tools
+  // when this bounded wait expires and asks Codex to retry.
   let token: string;
   try {
     token = await acquire(id, event.hook_event_name === "SessionEnd" ? 500 : 2_000);

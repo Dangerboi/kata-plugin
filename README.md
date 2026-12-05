@@ -20,6 +20,7 @@ Install the plugin for your host, run the Kata hook step if the table asks for i
 | pi | `pi install npm:@dangerboi/kata-pi` | Optional: `kata agent-hook install pi` | `/kata status` |
 | OpenCode | add `{ "plugins": [{ "package": "@dangerboi/kata-opencode", "options": {} }] }` to `opencode.json` | Required: `kata agent-hook install opencode` | `/kata status` |
 | Claude Code | `/plugin install kata-cc --marketplace Dangerboi/kata-plugin` | Required unless the plugin's `contract` option is on (it replaces the contract; the inbox is always the plugin's; the plugin then writes session attention itself unless Kata's attention hooks are installed): `kata agent setup claude` | `/kata status` |
+| Codex | `codex plugin marketplace add Dangerboi/kata-plugin`<br>`codex plugin add kata-codex@kata-plugin` | Required: `kata agent-hook install codex` | `bun /path/to/kata-codex/scripts/status.ts` |
 
 Kata starts its daemon on first use. The [install guide](docs/how-to/install.md) has the other install routes (npm for oh-my-pi, a local checkout), updates and plugin options; [Use with Kata agent hooks](docs/how-to/use-with-kata-agent-hooks.md) says what each hook adds. Then follow the [first session tutorial](docs/tutorials/first-session.md).
 
@@ -41,7 +42,7 @@ Claude Code:
 
 https://github.com/user-attachments/assets/250e6602-7761-4e98-b266-ad2356caae85
 
-Host behavior, inbox delivery, the ref guard and per-host settings are in the references: [oh-my-pi](docs/reference/oh-my-pi.md), [pi](docs/reference/pi.md), [OpenCode](docs/reference/opencode.md) and [Claude Code](docs/reference/claude-code.md).
+Host behavior, inbox delivery, the ref guard and per-host settings are in the references: [oh-my-pi](docs/reference/oh-my-pi.md), [pi](docs/reference/pi.md), [OpenCode](docs/reference/opencode.md), [Claude Code](docs/reference/claude-code.md) and [Codex](docs/reference/codex.md).
 
 Needs Kata and the selected harness at the versions in the [compatibility table](docs/how-to/install.md#compatibility). Plan tools report incompatible installations; see [runtime compatibility](docs/how-to/install.md#runtime-compatibility). The omp plugin delegates session attention to `kata agent-hook attention-native`. Bun and Node are needed for development.
 

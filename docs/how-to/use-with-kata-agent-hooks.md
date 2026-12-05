@@ -7,7 +7,7 @@ generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
 
 # Use with Kata agent hooks
 
-Kata's hooks add the contract, the inbox and session attention, except on Claude Code and Codex, where the plugin supplies the inbox. This plugin adds the plan and delegate tracking (versions: see [compatibility](install.md#compatibility)). Which hosts need the hook:
+Kata's hooks add the contract, the inbox and session attention, except on Claude Code, where the plugin supplies the inbox. This plugin adds the plan and delegate tracking (versions: see [compatibility](install.md#compatibility)). Which hosts need the hook:
 
 | Host | Hook | Command |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ Kata's hooks add the contract, the inbox and session attention, except on Claude
 | oh-my-pi | None; the plugin supplies the contract and writes attention itself | |
 | OpenCode | Required | `kata agent-hook install opencode` |
 | Claude Code | Required unless the plugin's `contract` option is on, which replaces the contract and has the plugin write session attention itself unless Kata's attention hooks are installed; the inbox is always the plugin's | `kata agent setup claude` |
-| Codex | Required for contract and session attention | `kata agent-hook install codex` |
+| Codex | Required for contract, inbox and session attention | `kata agent-hook install codex` |
 
 Run `/kata status` after the install to check it worked. Where the plugin leaves the contract to Kata, its contract line carries the hook: `kata hook (user)` or `kata hook (project)` when the hook is installed, `none — run <command>` when it is not, `unknown — <reason>` when Kata could not say. OpenCode always shows it, oh-my-pi never does, and pi and Claude Code show it only while they leave the contract to Kata ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#display)).
 
@@ -27,7 +27,7 @@ Where Kata's hook supplies the inbox and where the plugin does, the rules differ
 
 | | Kata's hook | This plugin |
 | --- | --- | --- |
-| Who writes the inbox section | OpenCode; pi under the native adapter | oh-my-pi; pi without the native adapter; Claude Code, with its `contract` option on or off (its live inbox, when on, keeps the section current); Codex |
+| Who writes the inbox section | OpenCode; pi under the native adapter; Codex | oh-my-pi; pi without the native adapter; Claude Code, with its `contract` option on or off (its live inbox, when on, keeps the section current) |
 | Addresses read | Any: whatever `KATA_INBOX_USER` names, a bare `<actor>` included | Only `<actor>/<name>`; a bare `<actor>` is a personal inbox and the session reads none |
 | Senders shown | Every request, whoever wrote it | Only requests whose `from` is the session's own actor |
 
@@ -39,7 +39,7 @@ A delegate reads an inbox only when the lead runs with `KATA_INBOX_USER=<actor>/
 kata agent-hook install codex
 ```
 
-The Codex plugin supplies plan, delegate tracking and the inbox section. Kata's hook supplies the contract and session attention.
+The Codex plugin supplies plan and delegate tracking. Kata's hook supplies the contract, inbox and session attention.
 
 ## Pi
 
@@ -49,7 +49,7 @@ kata agent-hook install pi
 
 The Claude Code mod with its `contract` option on reads `kata agent-hook status claude --json` once when a session starts and behaves as with the option off when Kata's contract hook is configured for the user or the session's project. `/kata status` shows what Kata's hook supplies in Claude Code, pi (under the native adapter) and OpenCode, and says `none — run …` with the install command when the hook is missing. The pi plugin checks the native adapter registry at prompt time. When a contract-enabled adapter covers the current folder, native code alone fetches and inserts contract/inbox sections. Otherwise, the plugin provides those sections. The `kata_todo` section is separate and other extensions' sections are preserved.
 
-Kata's pi hook keeps delegate sessions off the lead's attention with `KATA_ATTENTION_HOST` and does nothing inside omp. Kata gives that hook no contract outside folders with a `.kata.toml`, and the hook passes the session folder as `--workspace`. After upgrading Kata, rerun the install command above and restart pi (a stale hook: see [troubleshoot](troubleshoot.md)). The plugin leaves native attention to that hook and keeps the main process's `KATA_REF`. Delegate processes inherit the plugin's own parent marker (including the parent's provider, model and thinking level), receive a distinct teammate and their own assignment, and receive no contract (Kata's own hook gives a subagent none). A delegate still clears the inherited lead `KATA_REF` so its own assigned issue wins. Todo start/block operations still update their task's guarded attention; unfinished children request review on their own issues. See the [pi reference](../reference/pi.md).
+Kata's pi hook keeps delegate sessions off the lead's attention with `KATA_ATTENTION_HOST` and does nothing inside omp. Kata gives that hook no contract outside folders with a `.kata.toml`, and the hook passes the session folder as `--workspace`. After upgrading Kata, rerun the install command above and restart pi (a stale hook: see [troubleshoot](troubleshoot.md)). The plugin leaves native attention to that hook and keeps the main process's `KATA_REF`. Delegate processes inherit the plugin's own parent marker (including the parent's provider, model and thinking level), receive a distinct teammate and their own assignment, and receive no contract. When the plugin's handler runs after Kata's adapter (a package install), the plugin removes the contract and the lead's inbox that adapter added to a delegate's prompt, and the delegate's own inbox stays; when it runs first (a settings `extensions` entry, or `-e`), Kata's adapter runs last and gives the delegate its contract and inbox anyway. A delegate still clears the inherited lead `KATA_REF` so its own assigned issue wins. Todo start/block operations still update their task's guarded attention; unfinished children request review on their own issues. See the [pi reference](../reference/pi.md).
 
 ## Oh-my-pi
 

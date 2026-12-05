@@ -65,7 +65,7 @@ async function planUpdate(core: any, ctx: any, state: any, next: CodexPlan): Pro
 }
 
 async function promptContext(core: any, ctx: any): Promise<string> {
-  const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
+  const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: false });
   return [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo].filter(Boolean).join("\n\n");
 }
 
@@ -97,15 +97,15 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   if (pendingHasCompetingCall) {
     for (const competing of compatibleCalls) root.delegates.release(competing.id);
     state.calls = state.calls.filter((item: CodexCall) => !compatibleCalls.includes(item));
+    for (const competing of compatibleCalls) pending.push({ agentType: competing.agent });
+    if (pendingIndex >= 0) pending.splice(pendingIndex, 1);
   }
   if (!call && (pendingHasCompetingCall || pendingAmbiguous)) {
     // This child cannot own any one of the compatible tombstones. Retire the
     // tombstones and record the child immediately as untracked, so a later
     // spawn cannot claim it by elimination.
-    // A unique tombstone alongside a competing call still represents the
-    // other child, so leave it for that later start. With several tombstones
-    // and no competing calls, retire one pairing for this child.
-    if (!pendingHasCompetingCall && pendingMatches.length) {
+    // Retire exactly one tombstone for the child that just started.
+    if (pendingMatches.length) {
       const index = pending.indexOf(pendingMatches[0]);
       if (index >= 0) pending.splice(index, 1);
     }
@@ -204,10 +204,10 @@ async function run() {
       if (call && outputChild) call.childId = outputChild;
       // v2 returns task metadata without a child id. If that child started
       // before this result, attach the result to the already-recorded run.
-      if (call && !id) {
+      if (call && !id && !call.agentId) {
         const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
         const expectedType = outputAgentType || call.agent;
-        const matching = expectedType ? unbound.filter(start => start.agentType === expectedType) : [];
+        const matching = expectedType ? unbound.filter(start => start.agentType === expectedType) : [...unbound];
         const pending = (state.pendingStarts as CodexStart[] | undefined) ?? [];
         const competingCalls = state.calls.some((item: CodexCall) => item !== call && !item.started && (!expectedType || item.agent === expectedType));
         const competingTombstones = expectedType && pending.some(start => !start.agentType || start.agentType === expectedType);
@@ -223,15 +223,17 @@ async function run() {
       }
       const occupied = id && state.calls.some((item: CodexCall) => item !== call && (item.agentId === id || item.childId === id));
       if (id && call && !occupied) {
+        state.unboundStarts = (state.unboundStarts ?? []).filter((start: CodexUnboundStart) => start.id !== id);
         call.agentId = id;
-        await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: call.text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
+        const existing = state.delegates.find(record => record.id === id);
+        if (!existing?.exited) await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: call.text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
         call.started = true;
       }
       // A v2 result with only task_name/nickname cannot identify a child. Do
       // not fabricate an id or leave a reservation that can never be settled.
       // The child remains an untracked run unless SubagentStart raced this
       // event and already attached its real agent_id.
-      if (call && !id && !outputChild && !call.agentId) {
+      if (call && !id && !outputChild && !call.agentId && (outputTask || outputNickname)) {
         root.delegates.release(call.id);
         state.calls = state.calls.filter((item: CodexCall) => item !== call);
         const expectedType = outputAgentType || call.agent;
@@ -244,7 +246,16 @@ async function run() {
             await root.delegates.start({ id: start.id, sessionId: start.id, leadSessionId: rootId, text: "", agent: start.agentType, index: 0, untracked: true }, NO_JOB);
           }
           state.unboundStarts = unbound;
-        } else if (!expectedType || !state.delegates.some((record: any) => record.state === "untracked" && record.agent === expectedType)) {
+          if (expectedType && matching.length > 1) {
+            const pending = state.pendingStarts ?? [];
+            const competing = state.calls.filter((row: CodexCall) => !row.started && row.agent === expectedType);
+            const tombstones = Math.max(0, competing.length - (matching.length - 1));
+            for (const item of competing) root.delegates.release(item.id);
+            for (const item of competing.slice(0, tombstones)) pending.push({ agentType: item.agent });
+            state.calls = state.calls.filter((row: CodexCall) => !competing.includes(row));
+            state.pendingStarts = pending;
+          }
+        } else {
           const pending = state.pendingStarts ?? [];
           pending.push({ agentType: call.agent, taskName: outputTask, nickname: outputNickname });
           state.pendingStarts = pending;
@@ -356,7 +367,10 @@ async function run() {
   }
 
   if (name === "Stop") {
-    if (event.stop_hook_active === true) return;
+    if (event.stop_hook_active === true) {
+      await withCore(event, async (core, ctx) => { await core.session.settle(ctx); });
+      return;
+    }
     await withCore(event, async (core, ctx, state, save, root) => {
       for (const start of state.unboundStarts ?? []) {
         await root.delegates.start({ id: start.id, sessionId: start.id, leadSessionId: rootId, text: "", agent: start.agentType, index: 0, untracked: true }, NO_JOB);
@@ -368,12 +382,12 @@ async function run() {
       state.pendingStarts = [];
       state.unboundStarts = [];
       const last = String(event.last_assistant_message ?? event.lastAssistantMessage ?? "");
-      if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await save(); return; }
-      if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await save(); return; }
+      if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); await save(); return; }
+      if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await core.session.settle(ctx); await save(); return; }
       const reminder = await core.session.stop(ctx, assistantMessage(last));
       if (reminder) process.stdout.write(JSON.stringify({ decision: "block", reason: reminder }));
       if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; state.stopProgressed = false; }
-      else { state.stopAttempts = 0; state.stopProgressed = true; }
+      else { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); }
       await save();
     });
     return;
