@@ -314,7 +314,7 @@ async function run() {
       const observed = asObject(event.observed ?? event.payload ?? event.result);
       const report = String(event.last_assistant_message || event.lastAssistantMessage || observed.last_assistant_message || observed.lastAssistantMessage || "").trim();
       if (report) await root.delegates.apply({ type: "reported", id: agentId, text: report }, NO_JOB);
-      const reason = String(event.outcome || event.status || event.stop_reason || event.reason || observed.outcome || observed.status || observed.stop_reason || observed.reason || "ended").toLowerCase();
+      const reason = String(event.outcome || event.status || event.stop_reason || event.reason || observed.outcome || observed.status || observed.stop_reason || observed.reason || ((event.ended === true || observed.ended === true) ? "completed" : "ended")).toLowerCase();
       const outcome = reason.includes("abort") || reason.includes("cancel") ? "aborted" : reason.includes("error") || reason.includes("fail") ? "failed" : reason.includes("complete") ? "completed" : "ended";
       await root.delegates.apply({ type: "exited", id: agentId, outcome }, NO_JOB);
       state.calls = state.calls.filter((call: CodexCall) => call.agentId !== agentId);
