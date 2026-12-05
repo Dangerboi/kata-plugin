@@ -15,6 +15,10 @@
         "typescript": "7.0.2",
       },
     },
+    "plugins/antigravity": {
+      "name": "@dangerboi/kata-antigravity",
+      "version": "1.0.0",
+    },
     "plugins/oh-my-pi": {
       "name": "@dangerboi/kata-omp",
       "version": "5.4.0",
@@ -74,6 +78,8 @@
     "@aws/lambda-invoke-store": ["@aws/lambda-invoke-store@0.3.0", "", {}, "sha512-sl4Bm6yiMNYrZKkqqDFWN0UfnWhlS8ivKxrYl+6t0gCLrqr8y3B2IqZZbFRkfaVVp7C/baApyh71P+LeE1A2sQ=="],
 
     "@babel/runtime": ["@babel/runtime@7.29.7", "", {}, "sha512-Nq8OhGWiZIZGV6hLHoyAKLLcJihP/xFeBMGJoUrxTX2psI8dCifzLhZISFb+VWS3wFMRDmCGw5R+dOySCqPLhw=="],
+
+    "@dangerboi/kata-antigravity": ["@dangerboi/kata-antigravity@workspace:plugins/antigravity"],
 
     "@dangerboi/kata-omp": ["@dangerboi/kata-omp@workspace:plugins/oh-my-pi"],
 
