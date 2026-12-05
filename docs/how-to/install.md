@@ -124,7 +124,7 @@ Plugin options (all optional) go in the `options` object: `executable`, `ref`, `
 
 Variables you export in the shell that starts a client reach the plugin only with `opencode run --standalone`. The default background service does not see them, and a second client on the same server does not change them. Use plugin options, or set the variable in the service's environment.
 
-The plugin does not inject Kata's contract, inbox or attention, so Kata's hook is required. Install it:
+The plugin does not inject Kata's contract, inbox or attention, so Kata's hook is required. Kata's hook starts session attention at the first prompt of a root session and never ends it; the end comes from a launcher that runs `kata attention-hook end` in an `EXIT` trap ([Kata's recipe](https://github.com/kenn-io/kata/blob/main/docs/operations/agent-orchestration.md#keep-attention-truthful-with-hooks)), and the plugin writes none. Install it:
 
 ```sh
 kata agent-hook install opencode

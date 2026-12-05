@@ -52,7 +52,7 @@ Kata has no omp harness, so there is nothing to install. For a `KATA_REF` sessio
 kata agent-hook install opencode
 ```
 
-Run it once for the contract, the inbox and session attention. The OpenCode plugin asks the core for the plan section only (`context: false`) and leaves the contract, the inbox and attention to Kata's hook, so nothing needs configuring on the plugin side. The installer probes `opencode --version` to pick the v1 or v2 API (`--api v1|v2` overrides the probe) and installs at user scope; add `--local` for the project folder, or `--attention=false` for the contract alone. Do not install a second session-attention writer for the same issue alongside it.
+Run it once for the contract, the inbox and session attention. The OpenCode plugin asks the core for the plan section only (`context: false`) and leaves the contract, the inbox and attention to Kata's hook, so nothing needs configuring on the plugin side. The installer probes `opencode --version` to pick the v1 or v2 API (`--api v1|v2` overrides the probe) and installs at user scope; add `--local` for the project folder, or `--attention=false` for the contract alone. Kata's OpenCode hook starts session attention at the first prompt of a root session and never ends it; the end comes from a launcher that runs `kata attention-hook end` in an `EXIT` trap ([Kata's recipe](https://github.com/kenn-io/kata/blob/main/docs/operations/agent-orchestration.md#keep-attention-truthful-with-hooks)). The plugin writes no attention end of its own. Do not install a second session-attention writer for the same issue alongside it.
 
 ## Claude Code
 

@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Fixed
+
+#### Inbox and attention
+
+- The README says Kata's OpenCode hook starts session attention at the first prompt of a root session and never ends it, that a launcher ends it with `kata attention-hook end`, and that the plugin writes no attention end. Thanks to @salmonumbrella ([#264](https://github.com/Dangerboi/kata-plugin/issues/264)).
+
 ## [2.3.0] - 2026-12-04
 
 ### Changed
