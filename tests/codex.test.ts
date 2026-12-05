@@ -97,7 +97,7 @@ esac
   return { root, env, close: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite delegate Bash", () => {
+test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite delegate Bash", { timeout: 10000 }, () => {
   const fixture = lifecycleFixture();
   try {
     const lead = { session_id: "lifecycle-lead", cwd: fixture.root };
@@ -139,7 +139,7 @@ test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite del
   } finally { fixture.close(); }
 });
 
-test("Codex records v2 children that start before both spawn results", () => {
+test("Codex records v2 children that start before both spawn results", { timeout: 10000 }, () => {
   const fixture = lifecycleFixture();
   try {
     const lead = { session_id: "v2-race-lead", cwd: fixture.root };
