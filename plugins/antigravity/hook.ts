@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { namedTasks } from "./core/delegates";
+import type { Task as CoreTask } from "./core/model";
 
 export type TaskStatus = "open" | "working" | "done" | "blocked" | "held";
 export type TaskItem = { content: string; status: TaskStatus; phase: string; ref?: string };
@@ -262,11 +264,17 @@ function delegateArgs(args: Record<string, any>): { values: Record<string, any>[
 
 function matchingTaskValue(state: State, value: Record<string, any>): TaskItem | undefined {
   const prompts = [value.Prompt, value.prompt, value.description, value.Description].filter((text): text is string => typeof text === "string");
-  return state.tasks.find(item => item.status !== "done" && prompts.some(text => {
-    if (text.trim() === item.content.trim()) return true;
-    if (item.ref && new RegExp(`(?<![\\w#-])${escaped(item.ref)}(?![\\w-])`, "i").test(text)) return true;
-    return ["\"", "'", "`"].some(quote => new RegExp(`${quote}${escaped(item.content)}${quote}`, "i").test(text));
+  const tasks: CoreTask[] = state.tasks.map((item, index) => ({
+    ref: item.ref ?? `antigravity#${String(index).padStart(4, "0")}`,
+    content: item.content,
+    phase: item.phase,
+    status: item.status === "working" ? "in_progress" : item.status === "blocked" ? "blocked" : item.status === "open" ? "pending" : item.status === "done" ? "completed" : "abandoned",
   }));
+  for (const text of prompts) {
+    const found = namedTasks(tasks, text)[0];
+    if (found) return state.tasks[tasks.indexOf(found)];
+  }
+  return undefined;
 }
 
 function bindDelegate(state: State, event: HookEvent): HookResult {
