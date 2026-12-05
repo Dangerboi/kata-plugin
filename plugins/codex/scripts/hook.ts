@@ -1,5 +1,5 @@
-import { assistantMessage, selectDelegateCall, withCore, type CodexEvent, type CodexPlan, type CodexCall } from "./codex-runtime";
-import { spawnText, teammateFor, type DelegateAssignment } from "../core/delegates";
+import { assistantMessage, selectDelegateCall, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexReservation, type CodexUnboundStart } from "./codex-runtime";
+import { Refusal, spawnText, teammateFor, type DelegateAssignment } from "../core/delegates";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
@@ -101,7 +101,17 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
     const candidates = state.calls.filter((item: CodexCall) => !item.started && (!agentType || item.agent === agentType));
     if (candidates.length === 1) call = candidates[0];
   }
-  if (!call && !taskName && !nickname) return;
+  if (!call && !taskName && !nickname) {
+    // A real SubagentStart may race every spawn PostToolUse. Keep an
+    // untracked record immediately so its report and outcome are not lost.
+    await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: "", agent: agentType, index: 0, untracked: true }, NO_JOB);
+    const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
+    if (!unbound.some(start => start.id === id)) unbound.push({ id, agentType });
+    state.unboundStarts = unbound;
+    const prompt = await promptContext(core, ctx);
+    context("SubagentStart", prompt || assignmentText(root.delegates.assignment(ctx)));
+    return;
+  }
   if (call?.started) {
     const prompt = await promptContext(core, ctx);
     context("SubagentStart", prompt || assignmentText(root.delegates.assignment(ctx)));
@@ -125,19 +135,27 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
 }
 
 async function run() {
-  if (agentId && name !== "SubagentStart" && name !== "SubagentStop" && !(tool === "spawn_agent" || tool === "Agent" || tool === "Bash" || tool === "apply_patch")) {
-    await withCore(event, async (_core, _ctx, _state, _save, root) => { await root.delegates.used(agentId, NO_JOB); });
-  }
-
   if (name === "PreToolUse" && (tool === "spawn_agent" || tool === "Agent")) {
     await withCore(event, async (_core, ctx, state, save, root) => {
       const text = spawnText({ prompt: textFrom(inputOf), description: inputOf.description, name: inputOf.agent_type });
       await root.tools.call(ctx, { startsChild: true });
       let refusal: string | undefined;
-      try { refusal = await root.delegates.reserve([text], callId, NO_JOB); } catch { /* Kata outage: the child decides on first use. */ }
+      let reserved: CodexReservation[] | undefined;
+      try {
+        reserved = await root.delegates.check([text], callId, undefined, NO_JOB);
+        const refs = new Set(reserved.flatMap(item => item.ref ? [item.ref] : []));
+        const duplicate = state.calls.find((call: CodexCall) => !call.started && call.reserved?.some(item => item.ref && refs.has(item.ref)));
+        if (duplicate) {
+          root.delegates.release(callId);
+          refusal = `Task ${[...refs][0] ?? ""} is already delegated.`;
+        }
+      } catch (error) {
+        refusal = error instanceof Refusal ? error.message : undefined;
+        /* Kata outage: the child decides on first use. */
+      }
       if (refusal) return deny(refusal);
       state.calls = state.calls.filter((call: CodexCall) => call.id !== callId);
-      state.calls.push({ id: callId, text, name: inputOf.description, agent: inputOf.agent_type, taskName: inputOf.task_name });
+      state.calls.push({ id: callId, text, name: inputOf.description, agent: inputOf.agent_type, taskName: inputOf.task_name, ...(reserved ? { reserved } : {}) });
       await save();
     });
     return;
@@ -145,15 +163,27 @@ async function run() {
 
   if (name === "PostToolUse" && (tool === "spawn_agent" || tool === "Agent")) {
     await withCore(event, async (_core, ctx, state, save, root) => {
-      const id = agentFromOutput;
+      const outputAgentType = eventAgent(outputOf.agent_type) || eventAgent(outputOf.agentType);
       const outputTask = eventAgent(outputOf.task_name) || eventAgent(outputOf.taskName);
       const outputNickname = eventAgent(outputOf.nickname);
       const outputChild = eventAgent(outputOf.thread_id) || eventAgent(outputOf.threadId) || eventAgent(outputOf.conversation_id) || eventAgent(outputOf.conversationId);
+      let id = agentFromOutput || outputChild;
       const fallback = id ? state.calls.find((item: CodexCall) => !item.agentId && (!outputTask || item.taskName === outputTask) && (!outputNickname || item.nickname === outputNickname)) : undefined;
       const call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.id === callId) || fallback;
       if (call && outputTask) call.taskName = outputTask;
       if (call && outputNickname) call.nickname = outputNickname;
       if (call && outputChild) call.childId = outputChild;
+      // v2 returns task metadata without a child id. If that child started
+      // before this result, attach the result to the already-recorded run.
+      if (call && !id) {
+        const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
+        const index = unbound.findIndex(start => !outputAgentType || !start.agentType || start.agentType === outputAgentType || start.agentType === call.agent);
+        if (index >= 0) {
+          id = unbound[index].id;
+          unbound.splice(index, 1);
+          state.unboundStarts = unbound;
+        }
+      }
       const occupied = id && state.calls.some((item: CodexCall) => item !== call && (item.agentId === id || item.childId === id));
       if (id && call && !occupied) {
         call.agentId = id;
@@ -207,7 +237,8 @@ async function run() {
 
   if (name === "PreToolUse" && tool === "update_plan") {
     if (agentId) return deny("Only the lead Codex session can replace the shared Kata plan.");
-    await withCore(event, async (core, ctx, state, _save) => {
+    await withCore(event, async (core, ctx, state, _save, root) => {
+      if (agentId) await root.delegates.used(agentId, NO_JOB);
       const next = codexPlan(inputOf.plan);
       const refusal = await planUpdate(core, ctx, state, next);
       if (refusal) deny(refusal);
@@ -217,7 +248,10 @@ async function run() {
   }
 
   if (name === "PostToolUse" && tool === "update_plan") {
-    await withCore(event, async (core, ctx) => { context("PostToolUse", `Current Kata plan:\n${viewPlan(await core.todo.apply(ctx, "view", {}, NO_JOB))}`); });
+    await withCore(event, async (core, ctx, _state, _save, root) => {
+      if (agentId) await root.delegates.used(agentId, NO_JOB);
+      context("PostToolUse", `Current Kata plan:\n${viewPlan(await core.todo.apply(ctx, "view", {}, NO_JOB))}`);
+    });
     return;
   }
 
@@ -261,7 +295,8 @@ async function run() {
   }
 
   if (name === "UserPromptSubmit" || name === "SessionStart") {
-    await withCore(event, async (core, ctx, state) => {
+    await withCore(event, async (core, ctx, state, _save, root) => {
+      if (agentId) await root.delegates.used(agentId, NO_JOB);
       if (!agentId) { state.stopAttempts = 0; state.stopProgressed = true; }
       context(name, await promptContext(core, ctx));
     });
@@ -276,6 +311,7 @@ async function run() {
       for (const call of state.calls.filter((item: CodexCall) => !item.started)) root.delegates.release(call.id);
       state.calls = state.calls.filter((item: CodexCall) => item.started);
       state.pendingStarts = [];
+      state.unboundStarts = [];
       const last = String(event.last_assistant_message ?? event.lastAssistantMessage ?? "");
       if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await save(); return; }
       if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await save(); return; }
@@ -292,6 +328,7 @@ async function run() {
     await withCore(event, async (core, ctx, state, save) => {
       state.calls = [];
       state.pendingStarts = [];
+      state.unboundStarts = [];
       await save();
       await core.session.end(ctx, { resumable: true });
     });
@@ -300,6 +337,8 @@ async function run() {
 
 try { await run(); }
 catch (error) {
-  if (name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(tool)) deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");
-  else process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  if (!(error instanceof Error && error.message.startsWith("Timed out acquiring Codex state lock"))) {
+    if (name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(tool)) deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");
+    else process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  }
 }

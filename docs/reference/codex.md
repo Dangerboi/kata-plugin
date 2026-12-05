@@ -2,7 +2,7 @@
 type: Reference
 title: Codex plugin reference
 description: Configure and use Kata's native Codex adapter for plans, delegates and command hooks.
-generated: { by: codex, at: "2026-12-04T00:00:00Z" }
+generated: { by: codex/gpt-6.2-sol, at: "2026-12-04T23:50:24Z" }
 ---
 
 # Codex reference

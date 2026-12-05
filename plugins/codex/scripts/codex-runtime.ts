@@ -9,12 +9,14 @@ import { NO_JOB } from "../core/kata-cli";
 import { NATIVE_WORDING } from "../core/wording";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
-export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; nickname?: string; agentId?: string; childId?: string; started?: boolean };
+export type CodexReservation = { ref?: string; ticket?: boolean; title?: string; blocked?: { ref: string; workspace?: string } };
+export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; nickname?: string; agentId?: string; childId?: string; started?: boolean; reserved?: CodexReservation[] };
 // A v2 spawn result can identify a task but not the child that will emit
 // SubagentStart. Keep a tombstone for that unbindable start so it cannot make
 // a later same-type spawn consume another call's reservation.
 export type CodexStart = { agentType?: string; taskName?: string; nickname?: string };
-export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; pendingStarts?: CodexStart[]; stopAttempts?: number; stopProgressed?: boolean };
+export type CodexUnboundStart = { id: string; agentType?: string };
+export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; pendingStarts?: CodexStart[]; unboundStarts?: CodexUnboundStart[]; stopAttempts?: number; stopProgressed?: boolean };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_output?: any };
 
 export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string, taskName?: string, childId?: string): CodexCall | undefined {
@@ -31,12 +33,12 @@ const safeId = (id: string) => id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160)
 const fileOf = (id: string) => path.join(dataRoot(), "session", `${safeId(id)}.json`);
 const lockOf = (id: string) => `${fileOf(id)}.lock`;
 
-async function acquire(id: string): Promise<string> {
+async function acquire(id: string, waitMs: number): Promise<string> {
   await mkdir(path.dirname(fileOf(id)), { recursive: true });
   const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-  // Codex gives command hooks a ten second budget. Leave roughly two seconds
-  // for the core operation after ordinary contention has cleared.
-  for (let attempt = 0; attempt < 320; attempt++) {
+  // Keep lock contention short enough to leave the hook time for its core call.
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
     try {
       await mkdir(lockOf(id));
       await writeFile(path.join(lockOf(id), "owner"), token);
@@ -62,7 +64,7 @@ async function acquire(id: string): Promise<string> {
           }
         }
       } catch { /* owner may have released it between stat and rm */ }
-      await new Promise(resolve => setTimeout(resolve, 25));
+      await new Promise(resolve => setTimeout(resolve, Math.min(25, Math.max(1, deadline - Date.now()))));
     }
   }
   throw new Error(`Timed out acquiring Codex state lock for ${safeId(id)}`);
@@ -102,7 +104,17 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
   const chain = previous.then(() => current);
   locks.set(id, chain);
   await previous;
-  const token = await acquire(id);
+  // Leave enough of Codex's hook budget for the operation itself. A lock held
+  // by another hook is an availability issue, so hook.ts lets the tool pass
+  // through when this short wait expires.
+  let token: string;
+  try {
+    token = await acquire(id, event.hook_event_name === "SessionEnd" ? 500 : 2_000);
+  } catch (error) {
+    release();
+    if (locks.get(id) === chain) locks.delete(id);
+    throw error;
+  }
   try {
     const state = await load(id);
     const records = new Map(state.delegates.map(record => [record.id, record]));

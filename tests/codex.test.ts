@@ -56,7 +56,7 @@ test("update_plan hooks persist Codex's accepted baseline from a schema payload"
   rmSync(root, { recursive: true, force: true });
 });
 
-test("Codex hook accepts a failed Bash tool-result payload without crashing", () => {
+test("Codex hook accepts a failed Bash tool result without crashing", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-bash-"));
   const fake = path.join(root, "kata");
   writeFileSync(fake, "#!/bin/sh\nprintf '{}\\n'\n");
@@ -114,7 +114,8 @@ test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite del
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "v2-child", task_name: "docs-task", thread_id: "v2-child" }).status).toBe(0);
     const started = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
     expect(started.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v1-child" })]));
-    expect(started.delegates.some((delegate: any) => delegate.id === "docs-task")).toBe(false);
+    expect(started.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v2-child", state: "untracked" })]));
+    expect(started.pendingStarts ?? []).toEqual([]);
 
     // The real Codex schema can emit SubagentStart before the spawn tool's
     // result. The pending call is correlated by the unique child start and
@@ -135,6 +136,30 @@ test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite del
     const stopped = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
     expect(stopped.calls.some((call: any) => call.id === "v2-call")).toBe(false);
     expect(stopped.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v2-child", exited: "completed" })]));
+  } finally { fixture.close(); }
+});
+
+test("Codex records v2 children that start before both spawn results", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "v2-race-lead", cwd: fixture.root };
+    const spawn = (id: string, prompt: string) => hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id,
+      tool_input: { prompt, agent_type: "scout" },
+    });
+    expect(spawn("first", "First task").status).toBe(0);
+    expect(spawn("second", "Second task").status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "first-child", agent_type: "scout" }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "second-child", agent_type: "scout" }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "first", tool_response: { task_name: "first-task", nickname: "First" } }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "second", tool_response: { task_name: "second-task", nickname: "Second" } }).status).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "v2-race-lead.json"), "utf8"));
+    expect(state.delegates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "first-child", state: "untracked" }),
+      expect.objectContaining({ id: "second-child", state: "untracked" }),
+    ]));
+    expect(state.pendingStarts ?? []).toEqual([]);
+    expect(state.unboundStarts ?? []).toEqual([]);
   } finally { fixture.close(); }
 });
 
