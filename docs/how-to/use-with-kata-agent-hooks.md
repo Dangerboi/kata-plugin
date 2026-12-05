@@ -27,11 +27,11 @@ Where Kata's hook supplies the inbox and where the plugin does, the rules differ
 
 | | Kata's hook | This plugin |
 | --- | --- | --- |
-| Who writes the inbox section | OpenCode; Claude Code unless its `contract` option is on (`kata agent setup claude`); pi under the native adapter | oh-my-pi; pi without the native adapter; Claude Code only with `contract` on (its live inbox, when on, keeps the section current; with `contract` off it only delivers requests as messages); Codex |
+| Who writes the inbox section | OpenCode; pi under the native adapter | oh-my-pi; pi without the native adapter; Claude Code, with its `contract` option on or off (its live inbox, when on, keeps the section current); Codex |
 | Addresses read | Any: whatever `KATA_INBOX_USER` names, a bare `<actor>` included | Only `<actor>/<name>`; a bare `<actor>` is a personal inbox and the session reads none |
 | Senders shown | Every request, whoever wrote it | Only requests whose `from` is the session's own actor |
 
-`/kata status` and `/kata inbox` say which side supplies the inbox ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#live-inbox), [OpenCode](../reference/opencode.md), [oh-my-pi](../reference/oh-my-pi.md#live-inbox-delivery)).
+A delegate reads an inbox only when the lead runs with `KATA_INBOX_USER=<actor>/<name>`: see [give delegates an inbox](give-delegates-an-inbox.md). `/kata status` and `/kata inbox` say which side supplies the inbox ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#live-inbox), [OpenCode](../reference/opencode.md), [oh-my-pi](../reference/oh-my-pi.md#live-inbox-delivery)).
 
 ## Codex
 
