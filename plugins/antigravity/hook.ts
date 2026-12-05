@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { matchDelegateTask, type DelegateTask } from "./core/antigravity-delegate.ts";
+import { namesTitle, namedTasks } from "../../core/delegates.ts";
+import { NO_PROOF_REASONS, type Task } from "../../core/model.ts";
 
 export type TaskStatus = "open" | "working" | "done" | "blocked" | "held";
 export type TaskItem = { content: string; status: TaskStatus; phase: string; ref?: string };
@@ -58,10 +59,24 @@ export function taskFile(event: HookEvent): string | undefined {
 }
 
 export function applyEdit(current: string, args: Record<string, any>): string {
-  const whole = argString(args, "content", "Content");
+  const whole = argString(args, "content", "Content", "CodeContent");
   if (whole !== undefined) return whole;
-  const target = argString(args, "Target", "target") ?? "";
-  const replacement = argString(args, "Replacement", "replacement") ?? "";
+  const replacementEntries = args.Replacements ?? args.replacements ?? args.ReplacementContents;
+  if (Array.isArray(replacementEntries)) {
+    return replacementEntries.reduce((text: string, entry: Record<string, any>) => {
+      const target = argString(entry, "Target", "target", "TargetContent") ?? "";
+      const replacement = argString(entry, "Replacement", "replacement", "ReplacementContent") ?? "";
+      return target ? text.replace(target, () => replacement) : text;
+    }, current);
+  }
+  if (Array.isArray(args.TargetContent) && Array.isArray(args.ReplacementContent)) {
+    return args.TargetContent.reduce((text: string, target: unknown, index: number) => {
+      const replacement = args.ReplacementContent[index];
+      return typeof target === "string" && typeof replacement === "string" ? text.replace(target, () => replacement) : text;
+    }, current);
+  }
+  const target = argString(args, "Target", "target", "TargetContent") ?? "";
+  const replacement = argString(args, "Replacement", "replacement", "ReplacementContent") ?? "";
   return target ? current.replace(target, () => replacement) : current;
 }
 
@@ -132,39 +147,47 @@ function verifyRef(ref: string, cwd: string): boolean {
   } catch { return false; }
 }
 
-function ensureOpenRef(ref: string, cwd: string, allowReopen: boolean): string | undefined {
+function ensureOpenRef(ref: string, cwd: string, allowReopen: boolean): { error?: string; status?: string } {
   const view = kata(["show", ref, "--json"], cwd);
   let status: string | undefined;
   try {
     const parsed = JSON.parse(view.stdout) as { issue?: { status?: unknown } };
     if (typeof parsed.issue?.status === "string") status = parsed.issue.status.toLowerCase();
   } catch { /* fail closed below */ }
-  if (view.code !== 0 || !status) return `Kata ref ${ref} could not be read before opening the task.`;
-  if (status !== "closed" || !allowReopen) return undefined;
+  if (view.code !== 0 || !status) return { error: `Kata ref ${ref} could not be read before opening the task.` };
+  if (status !== "closed" || !allowReopen) return { status };
   const reopened = kata(["reopen", ref, "--json"], cwd);
   return reopened.code === 0
-    ? undefined
-    : reopened.stderr.trim() || `kata reopen exited with status ${reopened.code}`;
+    ? { status: "open" }
+    : { error: reopened.stderr.trim() || `kata reopen exited with status ${reopened.code}`, status };
 }
 
-function createIssue(item: TaskItem, cwd: string, conversationId: string): { ref?: string; replayed?: boolean; error?: string } {
-  const result = kata(["create", "--json", "--force-new", "--priority", "none", "--body", "Antigravity task", "--idempotency-key", `antigravity:${conversationId}:${item.content}`, "--", item.content], cwd);
+function createIssue(item: TaskItem, cwd: string, conversationId: string, fresh = false): { ref?: string; replayed?: boolean; status?: string; error?: string } {
+  const key = `antigravity:${conversationId}:${item.content}${fresh ? `:fresh:${Date.now()}:${Math.random().toString(36).slice(2)}` : ""}`;
+  const result = kata(["create", "--json", "--force-new", "--priority", "none", "--body", "Antigravity task", "--idempotency-key", key, "--", item.content], cwd);
   if (result.code !== 0) return { error: result.stderr.trim() || `kata create exited with status ${result.code}` };
   const ref = issueRef(result.stdout);
   let replayed = false;
-  try { replayed = Boolean((JSON.parse(result.stdout) as { original_event?: unknown }).original_event); } catch { /* issueRef reports the plain-text form below */ }
-  return ref ? { ref, replayed } : { error: "Kata create returned no issue ref." };
+  let status: string | undefined;
+  try {
+    const parsed = JSON.parse(result.stdout) as { original_event?: unknown; issue?: { status?: unknown } };
+    replayed = Boolean(parsed.original_event);
+    if (typeof parsed.issue?.status === "string") status = parsed.issue.status.toLowerCase();
+  } catch { /* issueRef reports the plain-text form below */ }
+  return ref ? { ref, replayed, status } : { error: "Kata create returned no issue ref." };
 }
 
 function closeGuard(ref: string | undefined, cwd: string): string | undefined {
   if (!ref) return "A completed task must have a verified Kata ref before it can be marked [x].";
   const view = kata(["show", ref, "--json"], cwd);
   let status: string | undefined;
+  let closedReason: string | undefined;
   try {
-    const parsed = JSON.parse(view.stdout) as { issue?: { status?: unknown } };
+    const parsed = JSON.parse(view.stdout) as { issue?: { status?: unknown; closed_reason?: unknown } };
     if (typeof parsed.issue?.status === "string") status = parsed.issue.status.toLowerCase();
+    if (typeof parsed.issue?.closed_reason === "string") closedReason = parsed.issue.closed_reason.toLowerCase();
   } catch { /* fail closed below */ }
-  if (view.code !== 0 || status !== "closed") {
+  if (view.code !== 0 || status !== "closed" || NO_PROOF_REASONS.has(closedReason ?? "")) {
     return `Close ${ref} with evidence first, then mark this item [x]. Run: kata close ${ref} --done --message \"describe the result\" --test \"command\"`;
   }
   return undefined;
@@ -220,12 +243,26 @@ function mirror(state: State, proposed: string, cwd: string, conversationId: str
   for (const item of next) {
     const old = prior.find(candidate => candidate.content === item.content || (!!item.ref && candidate.ref === item.ref));
     if (!item.ref && old?.ref) item.ref = old.ref;
-    let replayedCreate = false;
+    let createdNow = false;
     if (!item.ref && item.status !== "done") {
-      const created = createIssue(item, cwd, conversationId);
+      createdNow = true;
+      let created = createIssue(item, cwd, conversationId);
       if (created.error) return { decision: "deny", reason: `Kata could not mirror '${item.content}': ${created.error}` };
+      if (created.replayed && !state.settled?.[created.ref!]) {
+        let replayStatus = created.status;
+        if (!replayStatus) {
+          const checked = ensureOpenRef(created.ref!, cwd, false);
+          if (checked.error) return { decision: "deny", reason: `Kata could not read replayed ref ${created.ref} for '${item.content}': ${checked.error}` };
+          replayStatus = checked.status;
+        }
+        if (replayStatus === "closed") {
+          const fresh = createIssue(item, cwd, conversationId, true);
+          if (fresh.error) return { decision: "deny", reason: `Kata could not create a fresh issue for '${item.content}': ${fresh.error}` };
+          if (fresh.replayed) return { decision: "deny", reason: `Kata replayed closed ref ${created.ref} and could not create a fresh issue for '${item.content}'.` };
+          created = fresh;
+        }
+      }
       item.ref = created.ref;
-      replayedCreate = Boolean(created.replayed);
     }
     if (item.ref && item.status !== "done") {
       const hookSettled = Boolean(state.settled?.[item.ref]);
@@ -233,21 +270,10 @@ function mirror(state: State, proposed: string, cwd: string, conversationId: str
       // by an earlier attempt. That evidence must remain closed rather than
       // being reopened as a fresh plan item. Reopening is reserved for refs
       // this hook itself settled when a prior plan removed them.
-      const error = replayedCreate && !hookSettled
-        ? ensureOpenRef(item.ref, cwd, false)
-        : ensureOpenRef(item.ref, cwd, hookSettled);
-      if (replayedCreate && !hookSettled) {
-        const view = kata(["show", item.ref, "--json"], cwd);
-        let status: string | undefined;
-        try {
-          const parsed = JSON.parse(view.stdout) as { issue?: { status?: unknown } };
-          if (typeof parsed.issue?.status === "string") status = parsed.issue.status.toLowerCase();
-        } catch { /* ensureOpenRef reports malformed responses below */ }
-        if (view.code === 0 && status === "closed") {
-          return { decision: "deny", reason: `Kata replayed closed ref ${item.ref} cannot be reopened for '${item.content}'.` };
-        }
+      if (!createdNow || hookSettled) {
+        const result = ensureOpenRef(item.ref, cwd, hookSettled);
+        if (result.error) return { decision: "deny", reason: `Kata could not reopen ${item.ref} for '${item.content}': ${result.error}` };
       }
-      if (error) return { decision: "deny", reason: `Kata could not reopen ${item.ref} for '${item.content}': ${error}` };
       if (hookSettled) delete state.settled?.[item.ref];
     }
     if (item.status === "done" && old?.status !== "done") {
@@ -280,11 +306,21 @@ function inWorkspace(event: HookEvent, file: string): boolean {
 
 function writeContent(event: HookEvent): { file?: string; text?: string } {
   const args = event.toolCall?.args ?? {};
+  const writeTool = ["write_file", "write_to_file"].includes(String(event.toolCall?.name));
+  const entries = args.Replacements ?? args.replacements ?? args.ReplacementContents;
+  const replacements = Array.isArray(entries)
+    ? entries.map((entry: Record<string, any>) => argString(entry, "Replacement", "replacement", "ReplacementContent", "newText", "new_string") ?? "").join("\n")
+    : undefined;
   return {
     file: argString(args, "Path", "path", "file_path", "TargetFile", "target"),
-    text: event.toolCall?.name === "write_file" ? argString(args, "content", "Content") : argString(args, "Replacement", "replacement", "newText", "new_string")
+    text: writeTool
+      ? argString(args, "content", "Content", "CodeContent")
+      : replacements ?? argString(args, "Replacement", "replacement", "ReplacementContent", "newText", "new_string")
   };
 }
+
+const isWriteTool = (name: string) => name === "write_file" || name === "write_to_file";
+const isEditTool = (name: string) => name === "edit_file" || name === "replace_file_content" || name === "multi_replace_file_content";
 
 function gitMessageGuard(command: string, refs: readonly string[]): string | undefined {
   if (!/\bgit(?:\s+[^;&|]*)?\s+(?:commit|merge|tag|notes)\b/i.test(command)) return undefined;
@@ -299,14 +335,23 @@ function delegateArgs(args: Record<string, any>): { values: Record<string, any>[
   return { values: [args], array: false };
 }
 
-function matchingTaskValue(state: State, value: Record<string, any>): TaskItem | undefined {
+function matchingTaskValue(state: State, value: Record<string, any>): { task?: TaskItem; ambiguous?: TaskItem[] } {
   const prompts = [value.Prompt, value.prompt, value.description, value.Description].filter((text): text is string => typeof text === "string");
-  const tasks: DelegateTask[] = state.tasks.map(item => ({ ref: item.ref, content: item.content, status: item.status }));
+  const tasks: Task[] = state.tasks.map((item, index) => ({
+    ref: item.ref ?? `antigravity#${index.toString(36).padStart(4, "0")}`,
+    content: item.content,
+    phase: item.phase,
+    status: (item.status === "open" ? "pending" : item.status === "working" ? "in_progress" : item.status === "blocked" ? "blocked" : "completed") as Task["status"],
+  }));
   for (const text of prompts) {
-    const found = matchDelegateTask(tasks, text);
-    if (found) return state.tasks[tasks.indexOf(found)];
+    const found = [...new Set([
+      ...namedTasks(tasks, text),
+      ...tasks.filter(task => (task.status === "pending" || task.status === "in_progress") && namesTitle(text, task.content)),
+    ])].filter(task => task.status === "pending" || task.status === "in_progress");
+    if (found.length > 1) return { ambiguous: found.map(task => state.tasks[tasks.indexOf(task)]) };
+    if (found.length === 1) return { task: state.tasks[tasks.indexOf(found[0])] };
   }
-  return undefined;
+  return {};
 }
 
 function bindDelegate(state: State, event: HookEvent): HookResult {
@@ -314,7 +359,13 @@ function bindDelegate(state: State, event: HookEvent): HookResult {
   const { values, array } = delegateArgs(args);
   const callId = event.toolCall?.id;
   if (typeof callId !== "string") return {};
-  const bindings = values.map((value, index) => ({ value, task: matchingTaskValue(state, value), key: array ? `${callId}:${index}` : callId })).filter(binding => binding.task);
+  const matches = values.map((value, index) => ({ value, match: matchingTaskValue(state, value), key: array ? `${callId}:${index}` : callId }));
+  const ambiguous = matches.find(binding => binding.match.ambiguous?.length);
+  if (ambiguous) {
+    const names = ambiguous.match.ambiguous!.map(task => `"${task.content}"`).join(", ");
+    return { decision: "deny", reason: `Subagent prompt names more than one Kata task (${names}). Name one task per subagent and split the work across tasks.` };
+  }
+  const bindings = matches.map(binding => ({ ...binding, task: binding.match.task })).filter(binding => binding.task);
   if (!bindings.length) return {};
   const assigned = Object.entries(state.children).filter(([key, child]) => child.status === "assigned" && key !== callId && !key.startsWith(`${callId}:`));
   for (const { task, key } of bindings) {
@@ -337,7 +388,7 @@ function bindDelegate(state: State, event: HookEvent): HookResult {
   if (array) {
     const key = Array.isArray(args.Subagents) ? "Subagents" : "subagents";
     return { overwrite: { [key]: values.map(value => {
-      const task = matchingTaskValue(state, value);
+      const task = matchingTaskValue(state, value).task;
       if (!task) return value;
       const promptKey = Object.prototype.hasOwnProperty.call(value, "Prompt") ? "Prompt" : "prompt";
       return { ...value, [promptKey]: `${String(value[promptKey] ?? "")}${suffixFor(task)}` };
@@ -384,7 +435,7 @@ export function handle(event: HookEvent): HookResult {
     if (guard) return { decision: "deny", reason: guard };
   }
 
-  if (file && (name === "write_file" || name === "edit_file")) {
+  if (file && (isWriteTool(name) || isEditTool(name))) {
     if (event.hookEventName === "PostToolUse") {
       if (!event.error && state.pending) {
         state.tasks = state.pending.tasks;
