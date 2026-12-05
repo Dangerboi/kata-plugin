@@ -158,12 +158,9 @@ test("Codex records v2 children that start before both spawn results", { timeout
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "second", tool_response: { task_name: "second-task", nickname: "Second" } }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "Stop", last_assistant_message: "Done" }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "v2-race-lead.json"), "utf8"));
-    expect(state.delegates).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "first-child", state: "untracked" }),
-      expect.objectContaining({ id: "second-child", state: "untracked" }),
-    ]));
     expect(state.pendingStarts ?? []).toEqual([]);
     expect(state.unboundStarts ?? []).toEqual([]);
+    expect(state.untrackedCredits ?? {}).toEqual({});
   } finally { fixture.close(); }
 });
 
@@ -275,10 +272,7 @@ test("Codex keeps reverse-order v2 tombstones unbound when types are ambiguous",
     }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "Stop", last_assistant_message: "Done" }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "reverse-tombstone-lead.json"), "utf8"));
-    expect(state.delegates).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "first-child", state: "untracked" }),
-      expect.objectContaining({ id: "second-child", state: "untracked" }),
-    ]));
+    expect(state.pendingStarts ?? []).toEqual([]);
   } finally { fixture.close(); }
 });
 
@@ -307,6 +301,7 @@ test("Codex does not bind a later reservation through ambiguous v2 tombstones", 
   } finally { fixture.close(); }
 });
 
+
 test("Codex materializes ambiguous starts before both v2 results settle", () => {
   const fixture = lifecycleFixture();
   try {
@@ -332,10 +327,7 @@ test("Codex materializes ambiguous starts before both v2 results settle", () => 
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "ambiguous-unbound-lead.json"), "utf8"));
     expect(state.calls ?? []).toEqual([]);
     expect(state.unboundStarts ?? []).toEqual([]);
-    expect(state.delegates).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "first-child", state: "untracked" }),
-      expect.objectContaining({ id: "second-child", state: "untracked" }),
-    ]));
+    expect(state.pendingStarts ?? []).toEqual([]);
     expect(spawn("third", "Third task").status).toBe(0);
     expect(hook(fixture.root, fixture.env, {
       ...lead, hook_event_name: "SubagentStart", agent_id: "third-child", agent_type: "scout",
@@ -366,6 +358,35 @@ test("Codex records reports from unbound children that stop before the lead", ()
       expect.objectContaining({ id: "first-child", state: "untracked", exited: "completed", report: "first-child report" }),
       expect.objectContaining({ id: "second-child", state: "untracked", exited: "completed", report: "second-child report" }),
     ]));
+  } finally { fixture.close(); }
+});
+
+test("Codex retires untracked credits when a child exits", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "credit-retire-lead", cwd: fixture.root };
+    const spawn = (id: string) => hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id, tool_input: { prompt: `${id} task`, agent_type: "scout" } });
+    for (const id of ["first", "second"]) expect(spawn(id).status).toBe(0);
+    for (const id of ["first-child", "second-child"]) expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: id, agent_type: "scout" }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "first", tool_response: { task_name: "first-task" } }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStop", agent_id: "first-child", agent_type: "scout", outcome: "completed", last_assistant_message: "Done" }).status).toBe(0);
+    expect(spawn("third").status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "third", tool_response: { task_name: "third-task" } }).status).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "credit-retire-lead.json"), "utf8"));
+    expect(state.pendingStarts ?? []).toEqual([expect.objectContaining({ agentType: "scout" })]);
+  } finally { fixture.close(); }
+});
+
+test("Codex does not restart a child that exited before its spawn result", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "late-exit-lead", cwd: fixture.root };
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "late", tool_input: { prompt: "Late task", agent_type: "scout" } }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "late-child", agent_type: "scout" }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStop", agent_id: "late-child", outcome: "completed", last_assistant_message: "Finished before result" }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "late", tool_response: { agent_id: "late-child" } }).status).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "late-exit-lead.json"), "utf8"));
+    expect(state.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "late-child", exited: "completed", report: "Finished before result" })]));
   } finally { fixture.close(); }
 });
 
@@ -405,7 +426,7 @@ test("Codex denies guarded tools when the state lock times out", { timeout: 1000
   } finally { fixture.close(); }
 });
 
-test("Codex prompt context owns the inbox without duplicating the contract", () => {
+test("Codex prompt context leaves the inbox and contract to Kata's hook", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-inbox-"));
   const fake = path.join(root, "kata");
   writeFileSync(fake, `#!/bin/sh
@@ -424,8 +445,8 @@ esac
     const result = hook(root, env, { hook_event_name: "UserPromptSubmit", session_id: "inbox-lead", cwd: root });
     expect(result.status).toBe(0);
     const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
-    expect(context).toContain("Please review this");
-    expect(context).toContain("Kata inbox for");
+    expect(context).not.toContain("Please review this");
+    expect(context).not.toContain("Kata inbox for");
     expect(context).not.toContain("<kata_contract>");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

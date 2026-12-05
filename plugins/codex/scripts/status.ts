@@ -10,7 +10,7 @@ const read = async (args: string[]) => {
 
 export async function status(): Promise<string> {
   const hook = await readAgentHook(read, "codex");
-  return [`plugin ${PLUGIN_VERSION}`, `kata hook ${hookText(hook, "codex")}`].join("\n");
+  return [`plugin ${PLUGIN_VERSION}`, hookText(hook, "codex")].join("\n");
 }
 
 if (import.meta.main) {
