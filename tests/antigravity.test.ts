@@ -332,7 +332,7 @@ test("leaves an evidence-closed ref closed while another task remains open", () 
     }));
     const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [/] already verified" } } };
     expect(handle(event)).toEqual({});
-    expect(readFileSync(log, "utf8")).not.toContain("reopen demo#done1");
+    expect(() => readFileSync(log, "utf8")).toThrow();
   } finally {
     if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
     else process.env.KATA_EXECUTABLE = previousKata;
