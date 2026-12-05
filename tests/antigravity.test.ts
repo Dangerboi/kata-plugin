@@ -200,6 +200,75 @@ test("leaves an evidence-closed ref closed while another task remains open", () 
   }
 }));
 
+test("settles a removed open ref with a Kata-valid wontfix message", () => isolatedData(root => {
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  const fakeKata = path.join(root, "fake-kata");
+  const log = path.join(root, "kata.log");
+  writeFileSync(fakeKata, `#!/bin/sh
+printf '%s\\n' "$*" >> "$KATA_LOG"
+case "$1" in
+  show) printf '{"issue":{"status":"open"}}' ;;
+  close) exit 0 ;;
+esac
+`);
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  const previousLog = process.env.KATA_LOG;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  process.env.KATA_LOG = log;
+  try {
+    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
+      tasks: [{ phase: "Plan", content: "removed", status: "open", ref: "demo#gone1" }],
+      refs: { removed: "demo#gone1" }, children: {},
+    }));
+    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "" } } };
+    expect(handle(event)).toEqual({});
+    const close = readFileSync(log, "utf8").split("\n").find(line => line.startsWith("close demo#gone1"));
+    expect(close).toBeDefined();
+    const message = close!.match(/--message (.*)$/)?.[1] ?? "";
+    expect(message.length).toBeGreaterThanOrEqual(60);
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
+    else process.env.KATA_EXECUTABLE = previousKata;
+    if (previousLog === undefined) delete process.env.KATA_LOG;
+    else process.env.KATA_LOG = previousLog;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
+
+test("does not settle a removed ref that Kata already closed", () => isolatedData(root => {
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  const fakeKata = path.join(root, "fake-kata");
+  const log = path.join(root, "kata.log");
+  writeFileSync(fakeKata, `#!/bin/sh
+printf '%s\\n' "$*" >> "$KATA_LOG"
+case "$1" in
+  show) printf '{"issue":{"status":"closed"}}' ;;
+esac
+`);
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  const previousLog = process.env.KATA_LOG;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  process.env.KATA_LOG = log;
+  try {
+    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
+      tasks: [{ phase: "Plan", content: "removed", status: "open", ref: "demo#gone2" }],
+      refs: { removed: "demo#gone2" }, children: {},
+    }));
+    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "" } } };
+    expect(handle(event)).toEqual({});
+    expect(readFileSync(log, "utf8")).toContain("show demo#gone2 --json");
+    expect(readFileSync(log, "utf8")).not.toContain("close demo#gone2");
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
+    else process.env.KATA_EXECUTABLE = previousKata;
+    if (previousLog === undefined) delete process.env.KATA_LOG;
+    else process.env.KATA_LOG = previousLog;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
+
 test("renders blocked and held markers in the injected plan", () => isolatedData(root => {
   writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [
     { phase: "Plan", content: "blocked", status: "blocked", ref: "demo#ab3d" },

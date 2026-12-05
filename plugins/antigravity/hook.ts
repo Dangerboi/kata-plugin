@@ -168,7 +168,19 @@ function closeGuard(ref: string | undefined, cwd: string): string | undefined {
 }
 
 function settleRemoved(ref: string, cwd: string): string | undefined {
-  const result = kata(["close", ref, "--wontfix", "--message", "Removed from the Antigravity task plan."], cwd);
+  // A task can disappear from the artifact after another process already closed
+  // its issue with evidence. Keep that proof intact instead of replacing it
+  // with a wontfix close (which Kata correctly rejects for a closed issue).
+  const view = kata(["show", ref, "--json"], cwd);
+  try {
+    const parsed = JSON.parse(view.stdout) as { issue?: { status?: unknown } };
+    if (parsed.issue?.status === "closed") return undefined;
+  } catch { /* fall through and let close report the read/close failure */ }
+  const result = kata([
+    "close", ref, "--wontfix",
+    "--message",
+    "Removed from the Antigravity task plan before completion; no work is requested by this plan anymore.",
+  ], cwd);
   return result.code === 0 ? undefined : result.stderr.trim() || `kata close exited with status ${result.code}`;
 }
 
