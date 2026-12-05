@@ -83,6 +83,8 @@ export const openChildren = (view: KataShow, ticket: string): string[] => (view.
 // The work an automatic parent's closed children show: those that prove a change (a close without proof, as wontfix, duplicate or superseded, proves none) and the legacy mission issues an earlier version made to record a delegate's run.
 // Kata takes these kinds only under their own close reason, never under the parent's `--done`.
 const OWN_REASON_EVIDENCE: ReadonlySet<string> = new Set(["duplicate-of", "superseded-by", "no-change-audit"]);
+// The evidence types the audit knows how to carry over. A type Kata added since is cited as external evidence on its child instead of stopping the parent's close.
+const KNOWN_EVIDENCE: ReadonlySet<string> = new Set(["attachment", ...EVIDENCE.map(spec => spec.kind)]);
 
 function workOf(namespace: string, children: readonly KataIssue[]): { proven: KataIssue[]; missionCount: number } {
 	const proven: KataIssue[] = [];
@@ -115,7 +117,7 @@ function proofArgs(items: any[]): string[] {
 		const value = item[EVIDENCE.find(spec => spec.kind === item.type)?.field ?? ""];
 		if (typeof value === "string" && value.trim()) values.add(evidenceValue(item.type, value));
 		else if (item.type === "reviewed-paths" && Array.isArray(item.paths) && item.paths.length) for (const file of item.paths) { if (typeof file !== "string" || !file.trim()) throw new Error("Malformed Kata evidence"); values.add(evidenceValue("reviewed-paths", file)); }
-		else throw new Error("Malformed or unknown Kata evidence");
+		else throw new Error("Malformed Kata evidence");
 	}
 	return evidenceArgs(values);
 }
@@ -275,6 +277,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 					// Kata accepts attachment:<id> only when the closed issue carries attachment.<id>: copy the child's frozen descriptor
 					// (origin included) to the parent; across projects, or with no descriptor, cite the document by name instead.
 					for (const item of event.payload.evidence) {
+						if (typeof item?.type === "string" && item.type.trim() && !KNOWN_EVIDENCE.has(item.type)) { evidence.push({ type: "external", account: `${item.type} evidence on ${qualifiedRef(child, parent)}` }); continue; }
 						if (item.type !== "attachment" || typeof item.attachment_id !== "string") { evidence.push(item); continue; }
 						const descriptor = item.attachment;
 						if (child.project_id === initial.issue.project_id && descriptor && typeof descriptor === "object") {

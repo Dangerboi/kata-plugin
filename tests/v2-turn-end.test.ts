@@ -307,6 +307,29 @@ test("auto parent cites a cross-project child's attachment by name instead of li
   expect((await show(parent)).issue.metadata[`attachment.${ATTACHMENT_ID}`]).toBeUndefined();
 });
 
+// Kata 0.24.0 refuses an evidence type it does not know at close, so the child's close event gains one on its way to the audit.
+test("auto parent cites a child's evidence of a type the plugin does not know as external evidence on that child", async () => {
+  let child = "";
+  const app = host({ before: async (args: string[], opts: any) => {
+    if (args[0] !== "events" || !args.includes("--limit")) return undefined;
+    const out = await run(args, opts.cwd);
+    const page = JSON.parse(out.stdout);
+    const event = page.events?.[0];
+    if (event?.type === "issue.closed" && event.issue_uid === child) event.payload.evidence.push({ type: "confirmed", comment: "c:abc123" });
+    return { ...out, stdout: JSON.stringify(page) };
+  } });
+  await app.event("session_start"); const parent = await app.init(["Newer evidence task"]);
+  const kid = (await show(parent)).children[0];
+  child = kid.uid;
+  expect((await app.done("Newer evidence task")).isError).toBeUndefined();
+  await app.event("session_stop", { messages: [] });
+  await eventually(async () => (await show(parent)).issue.status, "closed");
+  const [close] = await closesOf(parent);
+  expect(close.payload.evidence).toContainEqual({ type: "external", account: `confirmed evidence on v2test#${kid.short_id}` });
+  expect(close.payload.evidence).toContainEqual({ type: "test", command: "bun test fixture" });
+  expect((await show(parent)).labels.some((l: any) => l.label === "needs-review")).toBe(false);
+});
+
 test("advisor tool calls cannot steal the main session's spawn coordinator", async () => {
   const app = host(); await app.event("session_start"); const parent = await app.init(["Advisor-safe delegation"]);
   await app.event("tool_call", { toolName: "bash", input: { command: "echo advisor" } }, { ...app.ctx, agent: { kind: "sub", id: "advisor" } });
