@@ -187,7 +187,7 @@ To check another release, run `bun run validate:claude` and `bun run test:claude
 
 ## Codex
 
-Needs Codex 0.172.0 or later. Install the plugin and Kata's native hooks:
+Install the Codex plugin and Kata's native hooks:
 
 ```sh
 codex plugin marketplace add Dangerboi/kata-plugin

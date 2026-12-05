@@ -4,6 +4,7 @@ import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { delegateWhere } from "../core/kata-toml";
+import { readFileSync } from "node:fs";
 export { PLUGIN_VERSION } from "../version";
 
 const isSpawnTool = (value: string) => ["spawn_agent", "Agent", "collaboration.spawn_agent", "collaborationspawn_agent"].includes(value);
@@ -48,6 +49,18 @@ const agentType = eventAgent(event.agent_type) || eventAgent(event.agentType);
 const agentFromOutput = eventAgent(outputOf.agent_id) || eventAgent(outputOf.agentId) || eventAgent(outputOf.agent?.id);
 const threadSpawn = asObject(event.thread_spawn ?? event.threadSpawn);
 const threadSpawnPath = identity(threadSpawn.agent_path || threadSpawn.agentPath || event.agent_path || event.agentPath);
+const transcriptSpawnPath = (() => {
+  const file = event.transcript_path || event.transcriptPath;
+  if (typeof file !== "string") return undefined;
+  try {
+    const first = readFileSync(file, "utf8").split(/\r?\n/, 1)[0];
+    const row = asObject(JSON.parse(first));
+    const source = asObject(row.payload ?? row.source);
+    const subagent = asObject(source.subagent);
+    const spawn = asObject(subagent.thread_spawn ?? subagent.threadSpawn);
+    return identity(spawn.agent_path || spawn.agentPath);
+  } catch { return undefined; }
+})();
 const textFrom = (value: Record<string, any>) => String(value.message || value.prompt || value.task_name || value.task || value.description || "").trim();
 const phasesOf = (plan: CodexPlan): NativePhase[] => plan.map(phase => ({ name: phase.name, tasks: phase.tasks.map(item => ({ content: item.content, status: item.status as NativeStatus })) }));
 const codexPlan = (value: unknown): CodexPlan => {
@@ -90,7 +103,8 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   let call: CodexCall | undefined = selectDelegateCall(state.calls, agentId, undefined, id);
   const taskName = identity(event.task_name) || identity(event.taskName) || identity(threadSpawn.task_name || threadSpawn.taskName);
   const nickname = eventAgent(event.nickname);
-  if (!call && threadSpawnPath) call = state.calls.find((item: CodexCall) => item.agentPath === threadSpawnPath || item.taskName === threadSpawnPath);
+  const observedPath = threadSpawnPath || transcriptSpawnPath;
+  if (!call && observedPath) call = state.calls.find((item: CodexCall) => item.agentPath === observedPath || item.taskName === observedPath || observedPath.endsWith(`/${item.taskName}`));
   if (!call && taskName) call = selectDelegateCall(state.calls, undefined, taskName);
   if (!call && nickname) call = selectDelegateCall(state.calls, undefined, nickname);
   const pending = (state.pendingStarts as Array<{ agentType?: string; taskName?: string; nickname?: string }> | undefined) ?? [];
@@ -315,12 +329,9 @@ async function run() {
       if (!known) {
         await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: "", agent: agentType, index: 0, untracked: true }, NO_JOB);
       }
-      const observed = asObject(event.observed ?? event.payload ?? event.result);
-      const report = String(event.last_assistant_message || event.lastAssistantMessage || observed.last_assistant_message || observed.lastAssistantMessage || "").trim();
+      const report = String(event.last_assistant_message || event.lastAssistantMessage || "").trim();
       if (report) await root.delegates.apply({ type: "reported", id: agentId, text: report }, NO_JOB);
-      const reason = String(event.outcome || event.status || event.stop_reason || event.reason || observed.outcome || observed.status || observed.stop_reason || observed.reason || ((event.ended === true || observed.ended === true) ? "completed" : "ended")).toLowerCase();
-      const outcome = reason.includes("abort") || reason.includes("cancel") ? "aborted" : reason.includes("error") || reason.includes("fail") ? "failed" : reason.includes("complete") ? "completed" : "ended";
-      await root.delegates.apply({ type: "exited", id: agentId, outcome }, NO_JOB);
+      await root.delegates.apply({ type: "exited", id: agentId, outcome: "ended" }, NO_JOB);
       state.calls = state.calls.filter((call: CodexCall) => call.agentId !== agentId);
       state.unboundStarts = (state.unboundStarts ?? []).filter((start: CodexUnboundStart) => start.id !== agentId);
     });
@@ -381,8 +392,7 @@ async function run() {
       const exitCode = response.exit_code ?? response.exitCode ?? response.status;
       const details = { exitCode: typeof exitCode === "number" ? exitCode : null };
       const text = typeof rawContent === "string" ? rawContent : [response.output, response.stdout, response.stderr, response.error, response.message].filter(value => typeof value === "string").join("\n");
-      const textFailure = (typeof response.stderr === "string" && response.stderr.trim().length > 0) || /\b(?:error|failed|failure|exit\s+code\s*[1-9]\d*)\b/i.test(text);
-      await core.tools.result(ctx, { toolName: tool, input: inputOf, content: rawContent, details, isError: event.is_error === true || event.error !== undefined || response.is_error === true || textFailure || (typeof exitCode === "number" && exitCode !== 0) });
+      await core.tools.result(ctx, { toolName: tool, input: inputOf, content: rawContent, details, isError: event.is_error === true || event.error !== undefined || (typeof exitCode === "number" && exitCode !== 0) });
       // A successful tool result is progress for the persistent Stop reminder cap.
       state.stopAttempts = 0;
       state.stopProgressed = true;
