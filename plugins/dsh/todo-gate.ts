@@ -45,40 +45,48 @@ export function createTodoGate(
 	run: KataRunner,
 	options: { allowParallelInProgress?: boolean } = {},
 ): TodoGate {
+	let tail = Promise.resolve();
+	const check = async (input: unknown): Promise<{ allow: true } | { allow: false; reason: string }> => {
+		let incoming: ListItem[];
+		try { incoming = parse(input); } catch (error) { return { allow: false, reason: `Refused: ${error instanceof Error ? error.message : String(error)}` }; }
+		if (options.allowParallelInProgress === false && incoming.filter(item => item.status === "in_progress").length > 1) return { allow: false, reason: "Refused: todo_write allows only one in_progress item in this dsh profile." };
+		const current = await readPlan();
+		gate.plan = current.plan;
+		gate.accepted = new Set(current.accepted ?? []);
+		for (const item of incoming.filter(item => item.status === "completed")) {
+			const task = gate.plan.find(candidate => candidate.content === item.content);
+			if (!task?.ref) return { allow: false, reason: `Refused: the Kata issue for "${item.content}" is unknown. Close its issue with kata close <ref> --done --message "..." --test "..." before marking it completed.` };
+			const shown = await run(["show", task.ref, "--json"]);
+			if (!issueIsClosed(shown)) return { allow: false, reason: `Refused: ${task.ref} is still open. Close it with kata close ${task.ref} --done --message "..." --test "...", then mark "${item.content}" completed.` };
+		}
+		const checked = incoming.map(item => item.status === "completed"
+			? { ...item, message: "Completed after the Kata issue was closed and verified by dsh.", evidence: ["kata show --json"] }
+			: item);
+		const result = diffTodoList(gate.plan, gate.accepted, checked, wording);
+		if ("refusal" in result) return { allow: false, reason: result.refusal };
+		for (const op of result.ops) {
+			const args = op.op === "append"
+				? ["todo", gate.plan.length ? "append" : "init", "--items", ...op.items]
+				: op.op === "start" ? ["todo", "start", op.task]
+				: op.op === "done" ? ["todo", "done", op.task, "--message", op.message, ...op.evidence.flatMap(evidence => ["--evidence", evidence])]
+				: op.op === "drop" ? ["todo", "drop", op.task, "--message", op.message]
+				: op.op === "block" ? ["todo", "block", op.task, "--reason", op.reason]
+				: ["todo", "unblock", op.task];
+			if (!args.length) continue;
+			const written = await run(args);
+			if (written.code !== 0) return { allow: false, reason: textOf(written) || "Kata rejected the plan change" };
+		}
+		gate.accepted = new Set([...gate.accepted, ...incoming.map(item => item.content)]);
+		return { allow: true };
+	};
 	const gate: TodoGate = {
 		plan: [],
 		accepted: new Set(),
-		async check(input) {
-			let incoming: ListItem[];
-			try { incoming = parse(input); } catch (error) { return { allow: false, reason: `Refused: ${error instanceof Error ? error.message : String(error)}` }; }
-			if (options.allowParallelInProgress === false && incoming.filter(item => item.status === "in_progress").length > 1) return { allow: false, reason: "Refused: todo_write allows only one in_progress item in this dsh profile." };
-			const current = await readPlan();
-			gate.plan = current.plan;
-			gate.accepted = new Set(current.accepted ?? []);
-			for (const item of incoming.filter(item => item.status === "completed")) {
-				const task = gate.plan.find(candidate => candidate.content === item.content);
-				if (!task?.ref) return { allow: false, reason: `Refused: the Kata issue for "${item.content}" is unknown. Close its issue with kata close <ref> --done --message "..." --test "..." before marking it completed.` };
-				const shown = await run(["show", task.ref, "--json"]);
-				if (!issueIsClosed(shown)) return { allow: false, reason: `Refused: ${task.ref} is still open. Close it with kata close ${task.ref} --done --message "..." --test "...", then mark "${item.content}" completed.` };
-			}
-			const checked = incoming.map(item => item.status === "completed"
-				? { ...item, message: "Completed after the Kata issue was closed and verified by dsh.", evidence: ["kata show --json"] }
-				: item);
-			const result = diffTodoList(gate.plan, gate.accepted, checked, wording);
-			if ("refusal" in result) return { allow: false, reason: result.refusal };
-			for (const op of result.ops) {
-				const args = op.op === "append"
-					? ["todo", gate.plan.length ? "append" : "init", "--items", ...op.items]
-					: op.op === "start" ? ["todo", "start", op.task]
-					: op.op === "done" ? []
-					: op.op === "drop" ? ["todo", "drop", op.task, "--message", op.message]
-					: op.op === "block" ? ["todo", "block", op.task, "--reason", op.reason]
-					: ["todo", "unblock", op.task];
-				if (!args.length) continue;
-				const written = await run(args);
-				if (written.code !== 0) return { allow: false, reason: textOf(written) || "Kata rejected the plan change" };
-			}
-			return { allow: true };
+		check(input) {
+			const safe = () => check(input).catch(error => ({ allow: false as const, reason: `Refused: ${error instanceof Error ? error.message : String(error)}` }));
+			const current = tail.then(safe, safe);
+			tail = current.then(() => undefined, () => undefined);
+			return current;
 		},
 	};
 	return gate;

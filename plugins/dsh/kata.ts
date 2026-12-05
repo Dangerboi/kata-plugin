@@ -20,7 +20,7 @@ export interface DshContext {
 	system?: { add?: (text: string) => unknown; section?: (text: string) => unknown };
 }
 
-type SessionState = { plan: PlanItem[]; planReadFailed?: boolean; accepted: Set<string>; pending: PendingDelegate[]; delegates: Map<string, Delegate>; loaded: boolean; saved?: Promise<void>; inbox?: { at: number; pending?: Promise<string>; view?: InboxCounts } };
+type SessionState = { plan: PlanItem[]; planReadFailed?: boolean; planRead?: Promise<void>; accepted: Set<string>; pending: PendingDelegate[]; delegates: Map<string, Delegate>; loaded: boolean; saved?: Promise<void>; inbox?: { at: number; pending?: Promise<string>; view?: InboxCounts } };
 type PendingDelegate = { content: string; ref?: string; key?: string; childKey?: string; createdAt: number };
 type Delegate = PendingDelegate & { id: string; runId?: string; parent: string; teammate: string };
 
@@ -136,17 +136,26 @@ async function readInbox(ctx: DshContext, settings: DshSettings, id: string, cwd
 }
 
 async function assignDelegate(ctx: DshContext, settings: DshSettings, delegate: Delegate, cwd?: string) {
-	if (!delegate.ref) return;
+	if (!delegate.ref) return true;
 	const run = runFor(ctx, settings, delegate.parent, cwd);
 	const teammate = delegate.teammate;
-	await run(["claim", delegate.ref, "--if-unowned", "--teammate", teammate]);
-	for (const args of [
-		["meta", "set", delegate.ref, "teammate", teammate],
-		["meta", "set", delegate.ref, "dsh.subagent_id", delegate.id],
-		["meta", "set", delegate.ref, "dsh.parent_agent_id", delegate.parent],
-		["meta", "set", delegate.ref, "dsh.status", "running"],
-		["meta", "set", delegate.ref, "todo.status", "in_progress"],
-	]) await run(args);
+	try {
+		const claimed = await run(["claim", delegate.ref, "--if-unowned", "--teammate", teammate]);
+		if (claimed.code !== 0) return false;
+		for (const args of [
+			["meta", "set", delegate.ref, "teammate", teammate],
+			["meta", "set", delegate.ref, "dsh.subagent_id", delegate.id],
+			["meta", "set", delegate.ref, "dsh.parent_agent_id", delegate.parent],
+			["meta", "set", delegate.ref, "dsh.status", "running"],
+			["meta", "set", delegate.ref, "todo.status", "in_progress"],
+		]) {
+			const written = await run(args);
+			if (written.code !== 0) return false;
+		}
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 async function finishDelegate(ctx: DshContext, settings: DshSettings, delegate: Delegate, outcome: string, cwd?: string) {
@@ -159,15 +168,20 @@ async function finishDelegate(ctx: DshContext, settings: DshSettings, delegate: 
 
 async function readPlan(ctx: DshContext, settings: DshSettings, id: string, cwd?: string) {
 	const state = stateFor(id);
-	try {
-		const result = await runFor(ctx, settings, id, cwd)(["todo", "view", "--json"]);
-		const plan = parsePlan(result, settings.defaultProject);
-		if (plan) { state.plan = plan; state.loaded = true; state.planReadFailed = false; }
-		else { state.plan = []; state.planReadFailed = true; }
-	} catch {
-		state.plan = [];
-		state.planReadFailed = true;
-	}
+	if (state.planRead) { await state.planRead; return { plan: state.plan, accepted: [...state.accepted] }; }
+	state.planRead = (async () => {
+		try {
+			const result = await runFor(ctx, settings, id, cwd)(["todo", "view", "--json"]);
+			const plan = parsePlan(result, settings.defaultProject);
+			if (plan) { state.plan = plan; state.loaded = true; state.planReadFailed = false; }
+			else { state.plan = []; state.planReadFailed = true; }
+		} catch {
+			state.plan = [];
+			state.planReadFailed = true;
+		}
+	})();
+	try { await state.planRead; }
+	finally { state.planRead = undefined; }
 	return { plan: state.plan, accepted: [...state.accepted] };
 }
 
@@ -267,8 +281,10 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 		if (refusal) return { kind: "deny", allow: "deny", reason: refusal };
 		if (name === "todo_write") {
 			if (state.planReadFailed) return { kind: "deny", allow: "deny", reason: "Kata plan could not be read; retry after Kata is available." };
-			const checked = await gateFor(id, exec?.cwd).check(eventArguments(exec));
+			const gate = gateFor(id, exec?.cwd);
+			const checked = await gate.check(eventArguments(exec));
 			if (!checked.allow) return { kind: "deny", allow: "deny", reason: checked.reason };
+			state.accepted = new Set(gate.accepted);
 			await readPlan(ctx, settings, id, exec?.cwd);
 			if (state.planReadFailed) return { kind: "deny", allow: "deny", reason: "Kata plan could not be read; retry after Kata is available." };
 			await persistState(ctx, id);
@@ -363,6 +379,7 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 		const state = stateFor(id);
 		for (const delegate of state.delegates.values()) await finishDelegate(ctx, settings, delegate, "aborted", event?.agent?.session?.cwd ?? event?.agent?.cwd).catch(() => {});
 		for (const delegate of state.delegates.values()) sessionTeammates.delete(delegate.id);
+		sessionTeammates.delete(id);
 		state.delegates.clear(); state.pending = [];
 		await persistState(ctx, id);
 		states.delete(id);
@@ -379,10 +396,15 @@ export function createPlugin(ctx: DshContext, options: Record<string, unknown> =
 		if (!pending) return;
 		const id = String(event.id);
 		const teammate = "dsh-" + id.replace(/[^a-z0-9-]/gi, "-").slice(-24);
+		const delegate = { ...pending, id, runId: String(event.runId ?? id), parent, teammate };
+		if (!await assignDelegate(ctx, settings, delegate, event?.cwd ?? ctx.cwd)) {
+			state.pending.unshift(pending);
+			await persistState(ctx, parent);
+			return;
+		}
 		sessionTeammates.set(id, teammate);
-		state.delegates.set(id, { ...pending, id, runId: String(event.runId ?? id), parent, teammate });
+		state.delegates.set(id, delegate);
 		await persistState(ctx, parent);
-		await assignDelegate(ctx, settings, state.delegates.get(id)!, event?.cwd ?? ctx.cwd);
 	});
 	register(ctx, "subagent/end", async (event: any) => {
 		const parent = String(event?.parentSessionId ?? "default");
