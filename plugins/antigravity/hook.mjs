@@ -1505,6 +1505,7 @@ function kataShell({ basename, executable, vars }) {
     call,
     folders,
     withTranscript,
+    identityAssignment,
     mcpCommands,
     mcpDelegate,
     delegate: (command, teammate, binding, transcript, extraEnv = {}, where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where)),
@@ -1641,23 +1642,23 @@ function ambiguousEditTarget(current, args) {
       if (entry && typeof entry === "object") {
         const value = argString(entry, "Target", "target", "TargetContent", "oldText", "old_string");
         if (value)
-          targets.push({ value, scoped: editHasLineScope(entry) || editHasLineScope(args) });
+          targets.push({ value, scoped: editHasLineScope(entry) || editHasLineScope(args), multiple: entry.AllowMultiple === true || args.AllowMultiple === true });
       }
     }
   } else if (Array.isArray(args.TargetContent) && Array.isArray(args.ReplacementContent)) {
     for (const value of args.TargetContent)
       if (typeof value === "string" && value)
-        targets.push({ value, scoped: editHasLineScope(args) });
+        targets.push({ value, scoped: editHasLineScope(args), multiple: args.AllowMultiple === true });
   } else if (Array.isArray(args.Target) && Array.isArray(args.Replacement)) {
     for (const value of args.Target)
       if (typeof value === "string" && value)
-        targets.push({ value, scoped: editHasLineScope(args) });
+        targets.push({ value, scoped: editHasLineScope(args), multiple: args.AllowMultiple === true });
   } else {
     const value = argString(args, "Target", "target", "TargetContent", "oldText", "old_string");
     if (value)
-      targets.push({ value, scoped: editHasLineScope(args) });
+      targets.push({ value, scoped: editHasLineScope(args), multiple: args.AllowMultiple === true });
   }
-  return targets.some(({ value, scoped }) => !scoped && args.AllowMultiple !== true && current.indexOf(value) !== current.lastIndexOf(value));
+  return targets.some(({ value, scoped, multiple }) => !scoped && !multiple && current.indexOf(value) !== current.lastIndexOf(value));
 }
 var escaped = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var token = (value) => new RegExp(`(?<![\\w./#-])${escaped(value)}(?![\\w-])`, "i");
@@ -1773,18 +1774,52 @@ function createIssue(item, cwd, conversationId, identity, afterRef) {
   const encodedIdentity = Buffer.from(identity, "utf8").toString("base64url");
   const key = `antigravity:${conversationId}:${encodedIdentity}${afterRef ? `:after:${afterRef}` : ""}`;
   const result = kata(["create", "--json", "--force-new", "--priority", "none", "--body", "Antigravity task", "--idempotency-key", key, "--", item.content], cwd);
-  if (result.code !== 0)
+  if (result.code !== 0) {
+    try {
+      const parsed = JSON.parse(result.stdout || result.stderr);
+      const error = parsed.error;
+      const code = error?.code ?? parsed.code;
+      const uid = error?.data?.uid ?? parsed.data?.uid;
+      if (code === "idempotency_deleted" && typeof uid === "string") {
+        return { deleted: uid, error: String(error?.message ?? (result.stderr.trim() || "Kata idempotency key refers to a deleted issue.")) };
+      }
+    } catch {}
     return { error: result.stderr.trim() || `kata create exited with status ${result.code}` };
+  }
   const ref = issueRef(result.stdout);
   let replayed = false;
   let status;
   try {
     const parsed = JSON.parse(result.stdout);
     replayed = Boolean(parsed.original_event);
-    if (typeof parsed.issue?.status === "string")
-      status = parsed.issue.status.toLowerCase();
+    const value = parsed.issue?.status ?? parsed.data?.issue?.status ?? parsed.data?.status;
+    if (typeof value === "string")
+      status = value.toLowerCase();
   } catch {}
   return ref ? { ref, replayed, status } : { error: "Kata create returned no issue ref." };
+}
+function createOpenIssue(item, cwd, conversationId, identity) {
+  let after;
+  for (let attempt = 0;attempt < 8; attempt += 1) {
+    const created = createIssue(item, cwd, conversationId, identity, after);
+    if (created.deleted) {
+      after = `deleted:${created.deleted}`;
+      continue;
+    }
+    if (created.error || !created.ref)
+      return { error: created.error || `Kata create returned no issue ref for '${item.content}'.` };
+    let status = created.status;
+    if (created.replayed && !status) {
+      const checked = ensureOpenRef(created.ref, cwd, false);
+      if (checked.error)
+        return { error: checked.error };
+      status = checked.status;
+    }
+    if (status !== "closed")
+      return { ref: created.ref, replayed: created.replayed };
+    after = created.ref;
+  }
+  return { error: `Kata replayed closed refs for '${item.content}' and could not create a fresh open issue.` };
 }
 function closeGuard(ref, cwd) {
   if (!ref)
@@ -1890,46 +1925,11 @@ function mirror(state, proposed, cwd, conversationId, create = true) {
       item.ref = old.ref;
     const identity = nextIds.get(item);
     if (!item.ref && item.status !== "done" && create) {
-      let created = createIssue(item, cwd, conversationId, identity);
-      if (created.error)
-        return { decision: "deny", reason: `Kata could not mirror '${item.content}': ${created.error}`, createdRefs };
-      if (created.replayed && !state.settled?.[created.ref]) {
-        let replayStatus = created.status;
-        if (!replayStatus) {
-          const checked = ensureOpenRef(created.ref, cwd, false);
-          if (checked.error)
-            return { decision: "deny", reason: `Kata could not read replayed ref ${created.ref} for '${item.content}': ${checked.error}`, createdRefs };
-          replayStatus = checked.status;
-        }
-        if (replayStatus === "closed") {
-          let latestRef = created.ref;
-          let acceptedReplay = false;
-          for (let attempt = 0;attempt < 4; attempt += 1) {
-            const fresh = createIssue(item, cwd, conversationId, identity, latestRef);
-            if (fresh.error)
-              return { decision: "deny", reason: `Kata could not create a fresh issue for '${item.content}': ${fresh.error}`, createdRefs };
-            created = fresh;
-            if (!fresh.replayed)
-              break;
-            latestRef = fresh.ref;
-            let freshStatus = fresh.status;
-            if (!freshStatus) {
-              const checked = ensureOpenRef(fresh.ref, cwd, false);
-              if (checked.error)
-                return { decision: "deny", reason: `Kata could not read replayed ref ${fresh.ref} for '${item.content}': ${checked.error}`, createdRefs };
-              freshStatus = checked.status;
-            }
-            if (freshStatus !== "closed") {
-              acceptedReplay = true;
-              break;
-            }
-          }
-          if (created.replayed && !acceptedReplay)
-            return { decision: "deny", reason: `Kata replayed closed ref ${latestRef} and could not create a fresh issue for '${item.content}'.`, createdRefs };
-        }
-      }
+      const created = createOpenIssue(item, cwd, conversationId, identity);
+      if (created.error || !created.ref)
+        return { decision: "deny", reason: `Kata could not mirror '${item.content}': ${created.error || "Kata create returned no issue ref."}`, createdRefs };
       item.ref = created.ref;
-      if (!created.replayed && created.ref)
+      if (!created.replayed)
         createdRefs.push(created.ref);
     }
   }
@@ -1950,44 +1950,9 @@ function createPendingTasks(plan, cwd, conversationId, settled) {
     if (item.ref || item.status === "done")
       continue;
     const identity = taskIdentity(item, index, plan.tasks);
-    let created = createIssue(item, cwd, conversationId, identity);
+    const created = createOpenIssue(item, cwd, conversationId, identity);
     if (created.error || !created.ref)
       return created.error || `Kata create returned no issue ref for '${item.content}'.`;
-    if (created.replayed && !settled?.[created.ref]) {
-      let replayStatus = created.status;
-      if (!replayStatus) {
-        const checked = ensureOpenRef(created.ref, cwd, false);
-        if (checked.error)
-          return `Kata could not read replayed ref ${created.ref} for '${item.content}': ${checked.error}`;
-        replayStatus = checked.status;
-      }
-      if (replayStatus === "closed") {
-        let latestRef = created.ref;
-        let acceptedReplay = false;
-        for (let attempt = 0;attempt < 4; attempt += 1) {
-          const fresh = createIssue(item, cwd, conversationId, identity, latestRef);
-          if (fresh.error || !fresh.ref)
-            return fresh.error || `Kata create returned no issue ref for '${item.content}'.`;
-          created = fresh;
-          if (!fresh.replayed)
-            break;
-          latestRef = fresh.ref;
-          let freshStatus = fresh.status;
-          if (!freshStatus) {
-            const checked = ensureOpenRef(fresh.ref, cwd, false);
-            if (checked.error)
-              return `Kata could not read replayed ref ${fresh.ref} for '${item.content}': ${checked.error}`;
-            freshStatus = checked.status;
-          }
-          if (freshStatus !== "closed") {
-            acceptedReplay = true;
-            break;
-          }
-        }
-        if (created.replayed && !acceptedReplay)
-          return `Kata replayed closed ref ${latestRef} and could not create a fresh issue for '${item.content}'.`;
-      }
-    }
     const ref = created.ref;
     item.ref = ref;
     plan.refs[identity] = ref;
@@ -2022,6 +1987,18 @@ function writeContent(event) {
 }
 var isWriteTool = (name) => name === "write_file" || name === "write_to_file";
 var isEditTool = (name) => name === "edit_file" || name === "replace_file_content" || name === "multi_replace_file_content";
+function postWriteSucceeded(event) {
+  if (event.error !== undefined && event.error !== null && event.error !== false)
+    return false;
+  const result = event.result;
+  if (!result || typeof result !== "object")
+    return true;
+  if (result.success === false || result.ok === false || result.isError === true || result.failed === true)
+    return false;
+  if (typeof result.status === "string" && /^(?:error|failed|failure|denied)$/i.test(result.status))
+    return false;
+  return result.error === undefined || result.error === null || result.error === false;
+}
 function gitMessageGuard(command, refs) {
   for (const segment of commandSegments(command)) {
     const text = [...segment.words.map((word) => word.value), ...segment.bodies].join(`
@@ -2121,7 +2098,7 @@ function handle(event) {
     const refs = [...new Set([...Object.values(state.refs), ...sharedRefs()])];
     const shell = kataShell({ basename: (file) => path.basename(file), executable: process.env.KATA_EXECUTABLE || "kata", vars: [] });
     const transcriptOverride = [...command.matchAll(/\b(KATA_TRANSCRIPT_AGENT|KATA_TRANSCRIPT_SESSION_ID)=([^\s;&|]+)/gi)].some((match) => match[1].toUpperCase() === "KATA_TRANSCRIPT_AGENT" ? match[2].replace(/^['\"]|['\"]$/g, "") !== "antigravity" : match[2].replace(/^['\"]|['\"]$/g, "") !== id);
-    const identityOverride = /\bkata\b/i.test(command) && (transcriptOverride || /\bKATA_(?:AUTHOR|TEAMMATE|ACTOR|USER|INBOX_USER|SESSION_ID)=/i.test(command) || /\bkata\b[\s\S]*--(?:as|teammate)(?:=|\s)/i.test(command));
+    const identityOverride = /\bkata\b/i.test(command) && (Boolean(shell.identityAssignment(command)) || transcriptOverride || /\bKATA_(?:ACTOR|USER|SESSION_ID)=/i.test(command) || /\bkata\b[\s\S]*--(?:as|teammate)(?:=|\s)/i.test(command));
     if (identityOverride)
       return { decision: "deny", reason: "Kata identity and transcript overrides are controlled by the Antigravity hook." };
     const guard = gitMessageGuard(command, refs);
@@ -2148,7 +2125,7 @@ function handle(event) {
   }
   if (file && (isWriteTool(name) || isEditTool(name))) {
     if (event.hookEventName === "PostToolUse") {
-      const writeSucceeded = !event.error;
+      const writeSucceeded = postWriteSucceeded(event);
       if (writeSucceeded && (state.pending || state.retry)) {
         const pending = state.pending;
         if (pending) {
@@ -2173,28 +2150,33 @@ function handle(event) {
         retry.settle = retry.settle.filter((ref) => !activeRefs.has(ref));
         state.retry = retry;
         save(id, state);
+        let retryError;
         for (const ref of [...retry.reopen]) {
           const result = ensureOpenRef(ref, cwd, true);
           if (result.error) {
-            save(id, state);
-            return { decision: "deny", reason: `Kata could not reopen ${ref}: ${result.error}` };
+            retryError ??= `Kata could not reopen ${ref}: ${result.error}`;
+            continue;
           }
           delete state.settled?.[ref];
-          retry.reopen.shift();
+          retry.reopen = retry.reopen.filter((candidate) => candidate !== ref);
           save(id, state);
         }
         for (const ref of [...retry.settle]) {
           const result = settleRemoved(ref, cwd);
           if (result.error) {
-            save(id, state);
-            return { decision: "deny", reason: `Kata could not settle removed task ${ref}: ${result.error}` };
+            retryError ??= `Kata could not settle removed task ${ref}: ${result.error}`;
+            continue;
           }
           if (result.closed) {
             state.settled ??= {};
             state.settled[ref] = "wontfix";
           }
-          retry.settle.shift();
+          retry.settle = retry.settle.filter((candidate) => candidate !== ref);
           save(id, state);
+        }
+        if (retryError) {
+          save(id, state);
+          return { decision: "deny", reason: retryError };
         }
         delete state.retry;
         save(id, state);
