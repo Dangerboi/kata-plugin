@@ -228,12 +228,12 @@ export interface DelegateRecord {
 	unnamed?: { match?: Resemblance; told?: boolean };
 }
 
-// A record as the lead's snapshot keeps it. A prompt is only read to decide an assignment, which a restored record never
-// does, so it is left out; an ended record also leaves out what its next run starts without.
+// A record as the lead saves it (in its snapshot while unfinished, in its own finished entry once finished). A prompt is only read to
+// decide an assignment, which a restored record never does, so it is left out; a finished record also leaves out what its next run starts without.
 export type SavedDelegate = Omit<DelegateRecord, "text">;
 
-// What a later run of an ended delegate goes on with: the issue it was assigned, or the issue its report went on (the plan parent, or the blocked item it named). An
-// ended record without either has nothing in Kata to resume, so it is not saved and a later run starts a new record.
+// What a later run of a finished delegate goes on with: the issue it was assigned, or the issue its report went on (the plan parent, or the blocked item it named). A
+// finished record without either has nothing in Kata to resume, so it is not saved, unless the lead is still owed its line (see `saved`), and a later run starts a new record.
 const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.reportedOn || r.blockedOn);
 
 // Who found the issue closed: the lead (with its teammate and the sessions it counts as its own), or a delegate, as when it closes its ticket.
@@ -387,10 +387,10 @@ export interface Delegates {
 	// The ids of those delegates: a turn end that waits for them stops once a pass leaves the same ones.
 	pendingIds(): string[];
 	owes(): boolean;
-	// The records the lead's snapshot keeps: the unfinished ones with something written to Kata, and the ended ones a later
-	// run can resume (see resumable).
+	// The records the lead saves: the unfinished ones with something written to Kata (in its snapshot), and the finished ones a later
+	// run can resume (each in its own entry; see resumable). Either kind is also kept while the lead is still owed its line.
 	saved(): SavedDelegate[];
-	// Takes back the records a past run of this lead saved, those not already in memory. An ended one is back at once, for a
+	// Takes back the records a past run of this lead saved, those not already in memory. A finished one is back at once, for a
 	// later run to resume. An unfinished one comes back as exited and settles in the background, on the lead's queue, so the
 	// caller does not wait for Kata.
 	restore(records: SavedDelegate[], within: Job): void;
@@ -1309,7 +1309,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				return mission ? { ...rest, reportedOn: rest.reportedOn ?? mission, state: "recorded" } : r;
 			};
 			const lost = records.map(legacy).filter(r => !env.store.get(r.id));
-			// Not saved again: the snapshot they come from holds them.
+			// Put back without a save of their own: the lead's next save writes what its entries do not already hold.
 			for (const r of lost) if (FINAL.has(r.state)) env.store.put(back(r));
 			const unsettled = lost.filter(r => !FINAL.has(r.state));
 			if (unsettled.length) void env.serial(async job => {
