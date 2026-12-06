@@ -278,17 +278,29 @@ test("a new reply that takes the event id of an unreadable one from a restored d
 
 test("a restore between two pages of one read keeps a cursor held before an unreadable reply, and the retry reads that reply again", async () => {
 	const events: any[] = [replyEvent(11, 1), ...Array.from({ length: LIMITS.verdictPage }, (_, i) => ({ event_id: 12 + i, type: "issue.created" }))];
-	// After the first page, the daemon comes back from a database whose head is 300.
-	const t = harness({ events, authors, head: 10, restored: true, showFails: () => true, afterFetch: read => { if (read === 1) events.splice(events.findIndex(e => e.event_id === 300) + 1); return undefined; } });
+	// After the first page, the daemon comes back from a database whose head is 300; a reply takes id 301 while Kata answers the reset.
+	const restore = (read: number) => { if (read === 1) events.splice(events.findIndex(e => e.event_id === 300) + 1); if (read === 2) events.push(replyEvent(301, 2)); return undefined; };
+	const t = harness({ events, authors, head: 10, restored: true, findings: { [uid(2)]: "builder" }, showFails: () => true, afterFetch: restore });
 	t.v.arm(); await t.v.poll({ force: true });
 	// The read goes on from the restored head; the held reply is looked up once in it, not again.
 	expect(t.reads).toEqual([10, 510, 300]);
 	expect(t.heads).toEqual([10, 300]);
 	expect(t.shows).toHaveLength(1);
+	expect(t.delivered.map(d => d.verdict.id)).toEqual([301]);
 	expect(t.cursor()).toBe(10);
+	// The retry reads from the held cursor: the reply is looked up again, and the verdict past the head is not handed over twice.
 	await t.fire();
 	expect(t.reads.at(-1)).toBe(10);
 	expect(t.shows).toHaveLength(2);
+	expect(t.delivered).toHaveLength(1);
+});
+
+test("a cursor held at exactly the restored head lets go of the reply it was held before, which the restore took away", async () => {
+	const events: any[] = [{ event_id: 249, type: "issue.created" }, replyEvent(250, 1), ...Array.from({ length: LIMITS.verdictPage - 2 }, (_, i) => ({ event_id: 251 + i, type: "issue.created" }))];
+	const t = harness({ events, authors, head: 248, restored: true, showFails: () => true, afterFetch: read => { if (read === 1) events.splice(1); return undefined; } });
+	t.v.arm(); await t.v.poll({ force: true });
+	expect(t.cursor()).toBe(249);
+	expect(t.timers).toEqual([]);
 });
 
 test("a reply to a saved finding needs no lookup, and costs none of the lookup cap", async () => {
