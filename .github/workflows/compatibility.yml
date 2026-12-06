@@ -92,3 +92,7 @@ jobs:
 
       - name: Required rules
         run: bun run check:rules
+
+      # Every Markdown page carries the frontmatter docs/development.md ("Docs and skills") asks for.
+      - name: Docs frontmatter
+        run: bun run check:docs
