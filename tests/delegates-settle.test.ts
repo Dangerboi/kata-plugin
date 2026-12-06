@@ -95,6 +95,19 @@ test("a hand back after an old CLI refused --no-replace sends only the plain not
   }
 });
 
+test("a hand back after an old daemon refused --no-replace tries the flag again", async () => {
+  const sent: string[][] = [];
+  const refusal = { code: 3, stdout: JSON.stringify({ error: { code: "daemon_api_too_old", message: "notify --no-replace needs a newer daemon" } }), stderr: "" };
+  fault.rewrite = (args, out) => { if (args[0] !== "notify") return out; sent.push(args); return args.includes("--no-replace") ? { ...out, ...refusal } : out; };
+  const a = lead(); const parent = await a.plan(["Build the hbdrem1 widget", "Build the hbdrem2 widget", "Lead step"]);
+  for (const name of ["hbdrem1", "hbdrem2"]) {
+    await a.delegates.apply(a.started(name, `Build the ${name} widget`), NO_JOB);
+    await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+    await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+  }
+  expect(sent.map(args => args.includes("--no-replace"))).toEqual([true, false, true, false]);
+});
+
 test("a hand back whose --no-replace notify is held by someone else's request sends no second notify and still completes", async () => {
   const sent: string[][] = [];
   fault.rewrite = (args, out) => { if (args[0] !== "notify") return out; sent.push(args); return heldAnswer("a question"); };

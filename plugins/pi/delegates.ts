@@ -773,8 +773,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	// A Kata CLI before `kata notify --no-replace` answers the unknown flag with its usage exit (2) and no code; a newer CLI with an older daemon answers `daemon_api_too_old`.
-	const refusesNoReplace = (error: unknown) => error instanceof KataError && (error.code === "daemon_api_too_old" || (error.code === undefined && error.info.exit === 2));
-	// Whether hand backs still try `--no-replace`. A refusal is remembered for this instance, so a Kata without the flag pays one failing call, not one per hand back; an upgraded Kata is picked up by a new session.
+	const cliLacksNoReplace = (error: unknown) => error instanceof KataError && error.code === undefined && error.info.exit === 2;
+	const daemonLacksNoReplace = (error: unknown) => isKataCode(error, "daemon_api_too_old");
+	// Whether hand backs still try `--no-replace`. The CLI's refusal is remembered for this process (a CLI upgraded meanwhile is picked up when the host restarts), so a Kata CLI without the flag pays one failing call.
+	// A daemon's is not remembered: a restarted or other daemon may have the flag, so each hand back asks again.
 	let noReplace = true;
 
 	async function handBack(job: Job, r: DelegateRecord, ref: string, cwd: string, quiet: boolean) {
@@ -794,7 +796,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			else {
 				try { await env.kata.run(job, [...notify, "--no-replace"], cwd); }
 				catch (error) {
-					if (refusesNoReplace(error)) { noReplace = false; await env.kata.run(job, notify, cwd); }
+					if (cliLacksNoReplace(error)) { noReplace = false; await env.kata.run(job, notify, cwd); }
+					else if (daemonLacksNoReplace(error)) await env.kata.run(job, notify, cwd);
 					else if (isKataCode(error, "notification_held")) { if (isHandBackNotice((error as KataError).info.data?.message)) await env.kata.run(job, notify, cwd); }
 					else throw error;
 				}
