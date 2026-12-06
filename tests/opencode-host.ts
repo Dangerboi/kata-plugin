@@ -37,6 +37,10 @@ export interface FakeSession {
 	created: number;
 	/** When the session was archived (`time.archived` of `session.get`); a test sets and clears it. */
 	archived?: number;
+	/** `session.get` of this session rejects with an error that is not `Session.NotFoundError`, as a failing server would. */
+	getFails?: boolean;
+	/** Called at each `session.get` of this session; the answer waits for the promise it returns, as a slow server's would. */
+	getHold?: () => Promise<void> | undefined;
 }
 
 interface CreateSessionInput {
@@ -76,6 +80,8 @@ export interface OpenCodeInstance {
 	readonly sessions: Map<string, FakeSession>;
 	/** Registration errors the tool editor reported (invalid definitions are skipped, like OpenCode). */
 	readonly registrationErrors: { name: string; message: string }[];
+	/** The session ids `ctx.session.get` was asked for, in order. */
+	readonly gets: string[];
 	/** Registered tools after the plugin's transforms, keyed by effective name. */
 	tools(): Map<string, any>;
 	tool(name: string): any | undefined;
@@ -166,6 +172,7 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 	let registry = new Map<string, any>();
 	const commands = new Map<string, any>();
 	let posted: string[] = [];
+	const gets: string[] = [];
 	let stopped = false, cleanup: ((() => Promise<void> | void) & { eventsHandled?(): Promise<void> }) | undefined;
 
 	// Tool.Service state. Deviation: a transform runs once, when the plugin registers it; OpenCode replays transforms on
@@ -248,7 +255,14 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 				if (name !== "context") throw new Error(`fake OpenCode host does not provide session hook ${name}`);
 				return register(hooks.context, callback);
 			},
-			get: async (input: { sessionID: string }) => encodeSession(requireSession(input.sessionID)),
+			get: async (input: { sessionID: string }) => {
+				gets.push(input.sessionID);
+				const session = shared.sessions.get(input.sessionID);
+				const hold = session?.getHold?.();
+				if (hold) await hold;
+				if (session?.getFails) throw new Error("fake OpenCode host: session.get failed");
+				return encodeSession(requireSession(input.sessionID));
+			},
 			// OpenCode runs the session on a synthetic message unless `resume` is false: a reply meant for the person must not.
 			synthetic: async (input: { sessionID: string; text: string; resume?: boolean }) => {
 				if (input.resume !== false) throw new Error("synthetic message would resume the session (pass resume: false)");
@@ -366,6 +380,7 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 		shared,
 		sessions: shared.sessions,
 		registrationErrors,
+		gets,
 		tools: () => new Map(registry),
 		tool: (name: string) => registry.get(name),
 		async command(name: string, sessionID: string, text = "") {
