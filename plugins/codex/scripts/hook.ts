@@ -49,19 +49,19 @@ const agentType = eventAgent(event.agent_type) || eventAgent(event.agentType);
 const agentFromOutput = eventAgent(outputOf.agent_id) || eventAgent(outputOf.agentId) || eventAgent(outputOf.agent?.id);
 const threadSpawn = asObject(event.thread_spawn ?? event.threadSpawn);
 const threadSpawnPath = identity(threadSpawn.agent_path || threadSpawn.agentPath || event.agent_path || event.agentPath);
-const transcriptSpawnPath = (() => {
-  const file = event.transcript_path || event.transcriptPath;
+const transcriptSpawnPath = (sourceEvent: CodexEvent) => {
+  const file = sourceEvent.transcript_path || sourceEvent.transcriptPath;
   if (typeof file !== "string") return undefined;
   try {
     const first = readFileSync(file, "utf8").split(/\r?\n/, 1)[0];
     const row = asObject(JSON.parse(first));
-    const source = asObject(row.payload ?? row.source);
+    const source = asObject(row.payload ? asObject(row.payload).source : row.source);
     const subagent = asObject(source.subagent);
     const spawn = asObject(subagent.thread_spawn ?? subagent.threadSpawn);
     return identity(spawn.agent_path || spawn.agentPath);
   } catch { return undefined; }
-})();
-const textFrom = (value: Record<string, any>) => String(value.message || value.prompt || value.task_name || value.task || value.description || "").trim();
+};
+const textFrom = (value: Record<string, any>) => String(value.task_name || value.taskName || value.prompt || value.description || (typeof value.message === "string" && !/^gAAAA/.test(value.message) ? value.message : "")).trim();
 const phasesOf = (plan: CodexPlan): NativePhase[] => plan.map(phase => ({ name: phase.name, tasks: phase.tasks.map(item => ({ content: item.content, status: item.status as NativeStatus })) }));
 const codexPlan = (value: unknown): CodexPlan => {
   const items = Array.isArray(value) ? value : [];
@@ -103,7 +103,7 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   let call: CodexCall | undefined = selectDelegateCall(state.calls, agentId, undefined, id);
   const taskName = identity(event.task_name) || identity(event.taskName) || identity(threadSpawn.task_name || threadSpawn.taskName);
   const nickname = eventAgent(event.nickname);
-  const observedPath = threadSpawnPath || transcriptSpawnPath;
+  const observedPath = threadSpawnPath || transcriptSpawnPath(event);
   if (!call && observedPath) call = state.calls.find((item: CodexCall) => item.agentPath === observedPath || item.taskName === observedPath || observedPath.endsWith(`/${item.taskName}`));
   if (!call && taskName) call = selectDelegateCall(state.calls, undefined, taskName);
   if (!call && nickname) call = selectDelegateCall(state.calls, undefined, nickname);
@@ -276,7 +276,10 @@ async function run() {
       // not fabricate an id or leave a reservation that can never be settled.
       // The child remains an untracked run unless SubagentStart raced this
       // event and already attached its real agent_id.
-      if (call && !id && !outputChild && !call.agentId && (outputTask || outputNickname)) {
+      if (call && !id && !outputChild && !call.agentId && outputTask) {
+        call.agentPath = outputTask;
+        call.taskName = outputTask;
+      } else if (call && !id && !outputChild && !call.agentId && outputNickname) {
         root.delegates.release(call.id);
         state.calls = state.calls.filter((item: CodexCall) => item !== call);
         const expectedType = outputAgentType || call.agent;
@@ -391,7 +394,6 @@ async function run() {
       const rawContent = event.tool_response ?? event.tool_output;
       const exitCode = response.exit_code ?? response.exitCode ?? response.status;
       const details = { exitCode: typeof exitCode === "number" ? exitCode : null };
-      const text = typeof rawContent === "string" ? rawContent : [response.output, response.stdout, response.stderr, response.error, response.message].filter(value => typeof value === "string").join("\n");
       await core.tools.result(ctx, { toolName: tool, input: inputOf, content: rawContent, details, isError: event.is_error === true || event.error !== undefined || (typeof exitCode === "number" && exitCode !== 0) });
       // A successful tool result is progress for the persistent Stop reminder cap.
       state.stopAttempts = 0;
