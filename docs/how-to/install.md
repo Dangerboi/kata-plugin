@@ -1,13 +1,13 @@
 ---
 type: Guide
 title: Install the Kata plugin for your host
-description: How to install the Kata plugin for oh-my-pi, pi, OpenCode and Claude Code, with the Kata and host versions each release was tested against.
+description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code and Antigravity, with the Kata and host versions each release was tested against.
 generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
 ---
 
 # Install
 
-Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode and Claude Code need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
+Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode, Claude Code and Antigravity need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
 
 ## Compatibility
 
@@ -185,3 +185,14 @@ For one run without installing, load the folder: `claude --plugin-dir /path/to/k
 Run `kata agent setup claude` for Kata's contract and attention; it is required unless the plugin's `contract` option is on. The option replaces the contract; the inbox is always the plugin's. With it on, the plugin writes session attention itself unless Kata's attention hooks are installed. Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agent-hooks.md#claude-code). Options (`liveInbox`, `refGuard`, `contract`, `kataExecutable`, `debugFile`) are listed in the [reference](../reference/claude-code.md#settings). Optional: send the plans of repos that have no Kata project to one Kata project by exporting `KATA_DEFAULT_PROJECT` where Claude Code runs. The close of each task records the Claude Code session ([Record agent sessions on closes](record-session-transcripts.md)).
 
 To check another release, run `bun run validate:claude` and `bun run test:claude`, and, when a login and a few cents of spend are acceptable, `bun run smoke:claude` from a checkout (see [development](../development.md#smoke-test-against-a-real-claude-code)).
+
+## Antigravity
+
+Requires Antigravity 1.5.23 or newer and Node 22.6 or newer. Install the plugin from a checkout and install Kata's contract and attention hook:
+
+```sh
+agy plugin install /path/to/kata-plugin/plugins/antigravity
+kata agent-hook install antigravity
+```
+
+The plugin mirrors the `task.md` artifact, guards repository writes that contain Kata refs, and binds `invoke_subagent` calls to plan tasks. It stores state under `PLUGIN_DATA` (a temporary directory is used when it is unset). Reinstall from the updated checkout after upgrading the plugin.
