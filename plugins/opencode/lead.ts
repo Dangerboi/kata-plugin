@@ -116,7 +116,9 @@ export function createLead(deps: LeadDeps): Lead {
 		const run: { looked: boolean; rerun: boolean } = attempt = { looked: false, rerun: true };
 		again = (async () => {
 			while (run.rerun) { run.looked = run.rerun = false; await endAgain(() => { run.looked = true; }).catch(debug); }
-		})().finally(() => { attempt = undefined; });
+			// Cleared in the step that found no rerun: a kick after it starts a new attempt.
+			attempt = undefined;
+		})();
 	}
 
 	const records = new Map<string, DelegateRecord>();
