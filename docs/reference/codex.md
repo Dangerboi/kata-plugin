@@ -39,4 +39,4 @@ Run the bundled status script from the installed plugin directory:
 bun /path/to/kata-codex/scripts/status.ts
 ```
 
-It prints the Codex agent-hook status reported by Kata.
+It prints the plugin version (`kata-codex 0.1.0`) followed by the Codex agent-hook status reported by Kata.

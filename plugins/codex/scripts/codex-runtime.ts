@@ -20,8 +20,14 @@ export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: D
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_output?: any };
 
 export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string, taskName?: string, childId?: string): CodexCall | undefined {
-  if (agentId || childId) return calls.find(call => (agentId && (call.agentId === agentId || call.nickname === agentId)) || (childId && call.childId === childId));
-  if (taskName) return calls.find(call => !call.started && (call.taskName === taskName || call.nickname === taskName));
+  if (agentId || childId) {
+    const matches = calls.filter(call => (agentId && (call.agentId === agentId || call.nickname === agentId)) || (childId && call.childId === childId));
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+  if (taskName) {
+    const matches = calls.filter(call => !call.started && (call.taskName === taskName || call.nickname === taskName));
+    return matches.length === 1 ? matches[0] : undefined;
+  }
   return undefined;
 }
 

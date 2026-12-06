@@ -228,6 +228,57 @@ test("Codex binds a child from the real transcript_path rollout shape", () => {
   } finally { fixture.close(); }
 });
 
+test("Codex binds transcript paths in either event order and only when unique", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "transcript-order-lead", cwd: fixture.root };
+    const transcript = path.join(fixture.root, "rollout-order.jsonl");
+    writeFileSync(transcript, `${JSON.stringify({ payload: { source: { subagent: { thread_spawn: { agent_path: "/root/order" } } } } })}\n`);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "SubagentStart", agent_id: "early-child", agent_type: "scout", transcript_path: transcript,
+    }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "early-call",
+      transcript_path: transcript, tool_input: { prompt: "Early task", agent_type: "scout" },
+    }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "early-call",
+      transcript_path: transcript, tool_response: { task_name: "early-task" },
+    }).status).toBe(0);
+    const bound = JSON.parse(readFileSync(path.join(fixture.root, "session", "transcript-order-lead.json"), "utf8"));
+    expect(bound.calls).toEqual([expect.objectContaining({ id: "early-call", agentId: "early-child", started: true })]);
+
+    const duplicate = path.join(fixture.root, "rollout-duplicate.jsonl");
+    writeFileSync(duplicate, `${JSON.stringify({ payload: { source: { subagent: { thread_spawn: { agent_path: "/root/duplicate" } } } } })}\n`);
+    for (const call of ["duplicate-a", "duplicate-b"]) {
+      expect(hook(fixture.root, fixture.env, {
+        ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: call,
+        transcript_path: duplicate, tool_input: { prompt: call, agent_type: "scout" },
+      }).status).toBe(0);
+    }
+    for (const child of ["duplicate-a-child", "duplicate-b-child"]) {
+      expect(hook(fixture.root, fixture.env, {
+        ...lead, hook_event_name: "SubagentStart", agent_id: child, agent_type: "scout", transcript_path: duplicate,
+      }).status).toBe(0);
+    }
+    for (const call of ["duplicate-a", "duplicate-b"]) {
+      expect(hook(fixture.root, fixture.env, {
+        ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: call,
+        transcript_path: duplicate, tool_response: { task_name: call },
+      }).status).toBe(0);
+    }
+    const ambiguous = JSON.parse(readFileSync(path.join(fixture.root, "session", "transcript-order-lead.json"), "utf8"));
+    expect(ambiguous.calls).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "duplicate-a" }),
+      expect.objectContaining({ id: "duplicate-b" }),
+    ]));
+    expect(ambiguous.unboundStarts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "duplicate-a-child", agentPath: "/root/duplicate" }),
+      expect.objectContaining({ id: "duplicate-b-child", agentPath: "/root/duplicate" }),
+    ]));
+  } finally { fixture.close(); }
+});
+
 test("Codex does not bind a lone same-type start by elimination", () => {
   const fixture = lifecycleFixture();
   try {

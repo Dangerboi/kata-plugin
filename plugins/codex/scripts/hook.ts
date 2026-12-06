@@ -139,7 +139,10 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
     const matches = state.calls.filter((item: CodexCall) => !item.started && (item.taskName === taskName || item.nickname === taskName));
     if (matches.length === 1) call = matches[0];
   }
-  if (!call && nickname) call = selectDelegateCall(state.calls, undefined, nickname);
+  if (!call && nickname) {
+    const matches = state.calls.filter((item: CodexCall) => !item.started && item.nickname === nickname);
+    if (matches.length === 1) call = matches[0];
+  }
   const pending = (state.pendingStarts as CodexStart[] | undefined) ?? [];
   // An unrecorded result is only usable when the later start repeats its
   // readable task name or nickname and no call remains that could own it.
