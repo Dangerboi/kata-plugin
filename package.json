@@ -27,7 +27,7 @@
     "test:files": "bun tests/run.ts",
     "test:changed": "bun tests/run.ts changed",
     "test:revisions": "bun tests/run.ts revisions",
-    "build:antigravity": "bun --cwd plugins/antigravity build",
+    "build:antigravity": "bun run --cwd plugins/antigravity build",
     "check:antigravity": "bun scripts/check-antigravity-bundle.ts",
     "build:plugins": "bun scripts/vendor-core.ts && bun run build:antigravity",
     "check:plugins": "bun scripts/vendor-core.ts --check && bun run check:antigravity",

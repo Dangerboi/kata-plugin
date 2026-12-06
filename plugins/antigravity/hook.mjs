@@ -1863,11 +1863,10 @@ function taskIdentity(item, index, tasks) {
 function identities(tasks) {
   return new Map(tasks.map((item, index) => [item, taskIdentity(item, index, tasks)]));
 }
-function mirror(state, proposed, cwd, conversationId, create = true) {
+function mirror(state, proposed, cwd) {
   const next = parseTask(proposed);
   const prior = state.tasks;
   const adoptedRefs = { ...state.adopted ?? {} };
-  const createdRefs = [];
   for (const item of next) {
     const prefix = planRef(item.content);
     if (!prefix)
@@ -1924,15 +1923,6 @@ function mirror(state, proposed, cwd, conversationId, create = true) {
     const old = priorFor(item) ?? prior.find((candidate) => !!item.ref && candidate.ref === item.ref);
     if (!item.ref && old?.ref)
       item.ref = old.ref;
-    const identity = nextIds.get(item);
-    if (!item.ref && item.status !== "done" && create) {
-      const created = createOpenIssue(item, cwd, conversationId, identity);
-      if (created.error || !created.ref)
-        return { decision: "deny", reason: `Kata could not mirror '${item.content}': ${created.error || "Kata create returned no issue ref."}`, createdRefs };
-      item.ref = created.ref;
-      if (!created.replayed)
-        createdRefs.push(created.ref);
-    }
   }
   const settle = prior.flatMap((old) => {
     if (!old.ref || old.status === "done" || adoptedRefs[old.ref])
@@ -1944,7 +1934,7 @@ function mirror(state, proposed, cwd, conversationId, create = true) {
   });
   const reopen = next.flatMap((item) => item.ref && state.settled?.[item.ref] && item.status !== "done" ? [item.ref] : []);
   const refs = Object.fromEntries(next.flatMap((item) => item.ref ? [[nextIds.get(item), item.ref]] : []));
-  return { next: { tasks: next, refs, settle, reopen, adopted: adoptedRefs, created: createdRefs } };
+  return { next: { tasks: next, refs, settle, reopen, adopted: adoptedRefs, created: [] } };
 }
 function createPendingTasks(plan, cwd, conversationId, settled) {
   for (const [index, item] of plan.tasks.entries()) {
@@ -2205,12 +2195,8 @@ function handle(event) {
     } catch {
       return { decision: "deny", reason: "Antigravity edit target was not found in task.md or its ranges overlap." };
     }
-    const result = mirror(state, proposed, cwd, id, false);
+    const result = mirror(state, proposed, cwd);
     if (event.hookEventName === "PreToolUse") {
-      if (result.createdRefs?.length) {
-        state.retry ??= { reopen: [], settle: [], created: [] };
-        state.retry.created.push(...result.createdRefs);
-      }
       if (result.next) {
         if (state.pending?.created?.length) {
           state.retry ??= { reopen: [], settle: [], created: [] };
@@ -2220,7 +2206,7 @@ function handle(event) {
         state.pending = result.next;
       }
       save(id, state);
-      const { next: _next, createdRefs: _createdRefs, ...publicResult } = result;
+      const { next: _next, ...publicResult } = result;
       return Object.keys(publicResult).length ? publicResult : ask();
     }
     return result.decision ? result : {};

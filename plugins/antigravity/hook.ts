@@ -372,14 +372,13 @@ function identities(tasks: readonly TaskItem[]): Map<TaskItem, string> {
   return new Map(tasks.map((item, index) => [item, taskIdentity(item, index, tasks)]));
 }
 
-function mirror(state: State, proposed: string, cwd: string, conversationId: string, create = true): HookResult & { next?: MirrorPlan; createdRefs?: string[] } {
+function mirror(state: State, proposed: string, cwd: string): HookResult & { next?: MirrorPlan } {
   const next = parseTask(proposed);
   const prior = state.tasks;
   // Normalize adopted refs before comparing against the previous plan. Otherwise
   // `demo#abcd: task` looks like a new item, so the old `task` is closed as
   // removed before the adoption below can reuse its open issue.
   const adoptedRefs = { ...(state.adopted ?? {}) };
-  const createdRefs: string[] = [];
   for (const item of next) {
     const prefix = planRef(item.content);
     if (!prefix) continue;
@@ -428,13 +427,6 @@ function mirror(state: State, proposed: string, cwd: string, conversationId: str
   for (const item of next) {
     const old = priorFor(item) ?? prior.find(candidate => !!item.ref && candidate.ref === item.ref);
     if (!item.ref && old?.ref) item.ref = old.ref;
-    const identity = nextIds.get(item)!;
-    if (!item.ref && item.status !== "done" && create) {
-      const created = createOpenIssue(item, cwd, conversationId, identity);
-      if (created.error || !created.ref) return { decision: "deny", reason: `Kata could not mirror '${item.content}': ${created.error || "Kata create returned no issue ref."}`, createdRefs };
-      item.ref = created.ref;
-      if (!created.replayed) createdRefs.push(created.ref);
-    }
   }
   // Settle removed items only after every proposed item has passed validation.
   // A denied write must not close unrelated refs as a side effect.
@@ -446,7 +438,7 @@ function mirror(state: State, proposed: string, cwd: string, conversationId: str
   });
   const reopen = next.flatMap(item => item.ref && state.settled?.[item.ref] && item.status !== "done" ? [item.ref] : []);
   const refs = Object.fromEntries(next.flatMap(item => item.ref ? [[nextIds.get(item)!, item.ref] as const] : []));
-  return { next: { tasks: next, refs, settle, reopen, adopted: adoptedRefs, created: createdRefs } };
+  return { next: { tasks: next, refs, settle, reopen, adopted: adoptedRefs, created: [] } };
 }
 
 function createPendingTasks(plan: MirrorPlan, cwd: string, conversationId: string, settled?: State["settled"]): string | undefined {
@@ -704,12 +696,8 @@ export function handle(event: HookEvent): HookResult {
     } catch {
       return { decision: "deny", reason: "Antigravity edit target was not found in task.md or its ranges overlap." };
     }
-    const result = mirror(state, proposed, cwd, id, false);
+    const result = mirror(state, proposed, cwd);
     if (event.hookEventName === "PreToolUse") {
-      if (result.createdRefs?.length) {
-        state.retry ??= { reopen: [], settle: [], created: [] };
-        state.retry.created.push(...result.createdRefs);
-      }
       if (result.next) {
         if (state.pending?.created?.length) {
           state.retry ??= { reopen: [], settle: [], created: [] };
@@ -719,7 +707,7 @@ export function handle(event: HookEvent): HookResult {
         state.pending = result.next;
       }
       save(id, state);
-      const { next: _next, createdRefs: _createdRefs, ...publicResult } = result;
+      const { next: _next, ...publicResult } = result;
       return Object.keys(publicResult).length ? publicResult : ask();
     }
     return result.decision ? result : {};
