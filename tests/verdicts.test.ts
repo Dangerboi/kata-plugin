@@ -276,14 +276,19 @@ test("a new reply that takes the event id of an unreadable one from a restored d
 	expect(t.cursor()).toBe(10);
 });
 
-test("a restore between two pages of one read keeps a cursor held before an unreadable reply, which is read again", async () => {
+test("a restore between two pages of one read keeps a cursor held before an unreadable reply, and the retry reads that reply again", async () => {
 	const events: any[] = [replyEvent(11, 1), ...Array.from({ length: LIMITS.verdictPage }, (_, i) => ({ event_id: 12 + i, type: "issue.created" }))];
 	// After the first page, the daemon comes back from a database whose head is 300.
 	const t = harness({ events, authors, head: 10, restored: true, showFails: () => true, afterFetch: read => { if (read === 1) events.splice(events.findIndex(e => e.event_id === 300) + 1); return undefined; } });
 	t.v.arm(); await t.v.poll({ force: true });
+	// The read goes on from the restored head; the held reply is looked up once in it, not again.
+	expect(t.reads).toEqual([10, 510, 300]);
 	expect(t.heads).toEqual([10, 300]);
+	expect(t.shows).toHaveLength(1);
 	expect(t.cursor()).toBe(10);
-	expect(t.timers).toHaveLength(1);
+	await t.fire();
+	expect(t.reads.at(-1)).toBe(10);
+	expect(t.shows).toHaveLength(2);
 });
 
 test("a reply to a saved finding needs no lookup, and costs none of the lookup cap", async () => {

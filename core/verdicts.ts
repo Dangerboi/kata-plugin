@@ -137,10 +137,12 @@ export function createVerdicts(deps: VerdictDeps) {
 			// A cursor older than a purge gets only the marker: the gap is lost, and reading goes on after it.
 			if (page?.reset_required === true) deps.debug(new Error(`kata events reset the verdict cursor to ${next}`));
 			// A read past the head of a daemon restored from an older database (Kata after 0.24.0) gets that head: the ids past it will name
-			// new events. The cursor moves down to it (a cursor held before an unread reply stays), and reading goes on from the cursor.
+			// new events, and reading goes on from it. A cursor past it moves down to it; one held before an unread reply below it stays,
+			// so the retry reads that reply again.
 			if (page?.reset_required === true && next < from) {
-				cursor = pos = Math.min(next, cursor!); again = false;
-				if (deps.session() === session) { deps.cursor.set(cursor); deps.freshHead(next); }
+				pos = next;
+				if (next < cursor!) { cursor = next; again = false; }
+				if (deps.session() === session) { deps.cursor.set(cursor!); deps.freshHead(next); }
 				continue;
 			}
 			for (const raw of events) {
