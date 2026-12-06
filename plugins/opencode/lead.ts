@@ -97,7 +97,7 @@ interface LeadDeps {
 
 // Where the lead is in its life. `live`: `flagged` says whether storage records it as an ended session (unknown until read
 // once). `owing`: it ended and the core says to keep it, so storage records it as ended; `changed`: its core saved a change
-// since its last end looked at the core, so what it kept may be finished now. `ended`: forgotten, and nothing more is saved. `suspended`: the instance is going away.
+// since its last end's look at the core returned, so what it kept may be finished now. `ended`: forgotten, and nothing more is saved. `suspended`: the instance is going away.
 type State = { kind: "live"; flagged?: boolean } | { kind: "owing"; changed: boolean } | { kind: "ended" } | { kind: "suspended" };
 
 export function createLead(deps: LeadDeps): Lead {
@@ -174,9 +174,8 @@ export function createLead(deps: LeadDeps): Lead {
 	}
 	const releaseAll = () => { for (const call of Array.from(reserved)) release(call); };
 
-	// One end at a time. A change saved after its look at the core may be one it did not see, so it ends once more. What the
-	// core saves while it ends is taken as seen: the end's own state, and the jobs queued ahead of it; a delegate's note saved
-	// outside the queue is followed by a job queued behind the end, which saves again.
+	// One end at a time. A change saved after its look at the core returned may be one it did not see, so it ends once more.
+	// What the core saves while it ends is taken as seen: the end's own state, and the jobs queued ahead of it.
 	let ending: Promise<boolean> | undefined;
 	let endingResumable = true;
 	function end(resumable = true): Promise<boolean> {

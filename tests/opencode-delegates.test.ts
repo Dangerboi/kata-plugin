@@ -659,8 +659,8 @@ test("an archived lead that still owes work asks OpenCode for its fate once when
 	expect(fates() - before).toBe(1);
 });
 
-test("a change saved while an archived lead's fate read is out gets a read of its own when the answer is unknown", async () => {
-	const { host, session, untracked, fates } = await owingLead();
+test("a change saved while an archived lead's fate read is out gets a read of its own when the answer is unknown, and so does a later change", async () => {
+	const { host, session, tracked, untracked, fates } = await owingLead();
 	const { promise: held, resolve: answer } = Promise.withResolvers<void>();
 	let first = true;
 	session.getHold = () => first ? (first = false, held) : undefined;
@@ -671,8 +671,11 @@ test("a change saved while an archived lead's fate read is out gets a read of it
 	expect(fates() - before).toBe(1);
 	answer();
 	expect(await until(() => fates() - before === 2)).toBe(true);
+	// That attempt is over, unknown again: the next settle asks once more.
+	session.getFails = false;
+	await interrupted(host, tracked);
 	await host.shutdown();
-	expect(fates() - before).toBe(2);
+	expect(fates() - before).toBe(3);
 });
 
 test("an instance going away waits for an end attempt whose fate read is still out", async () => {
