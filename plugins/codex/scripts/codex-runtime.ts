@@ -139,6 +139,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
       wording: {
         ...NATIVE_WORDING,
         tool: "update_plan",
+        plan: "Use update_plan.",
+        planFirst: "Call update_plan first.",
         list: "Codex's update_plan list",
         refresh: "Send the whole update_plan list again to refresh.",
         leftOut: "Resend the complete update_plan list with omitted work restored.",
@@ -146,7 +148,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
         takeOverFirst: "ask the user to take over the issue before delegating it",
         planUnder: ticket => `create each one with kata create --parent ${ticket}`,
         bind: ref => `the bare kata claim ${ref}`,
-        planIn: folder => `run update_plan from ${folder}`,
+        planIn: folder => `start the next session in ${folder}`,
       },
       delegateHost: { status: "codex.status", parentAgent: "codex.parent_agent" },
     });

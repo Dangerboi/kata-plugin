@@ -41,8 +41,17 @@ export function namedTasks(tasks: Task[], text: string, parent?: string): Task[]
 // no plan item (the plan parent itself is no work target). Only refs of the
 // registered `projects` are tickets; any other look-alike is text.
 export function namedTargets(tasks: Task[], text: string, projects: ReadonlySet<string>, parent?: string): { tasks: Task[]; tickets: string[] } {
+	// Some hosts cannot put `#` in a task name and encode a qualified ref as
+	// `project_shortid`. Decode only names Kata actually knows. Prefer an exact
+	// project spelling so underscores remain valid project characters, then
+	// accept the dash-to-underscore spelling used by hosts that normalize names.
+	const decoded = text.replace(/(?<![\w.-])([A-Za-z0-9_.-]+)_([A-Za-z0-9]{4,})(?![\w-])/g, (whole, project: string, shortId: string) => {
+		if (projects.has(project)) return `${project}#${shortId}`;
+		const dashed = project.replaceAll("_", "-");
+		return projects.has(dashed) ? `${dashed}#${shortId}` : whole;
+	});
 	const known = new Set(tasks.map(t => t.ref));
-	return { tasks: namedTasks(tasks, text, parent), tickets: qualifiedRefs(text, projects).filter(ref => !known.has(ref) && ref !== parent) };
+	return { tasks: namedTasks(tasks, decoded, parent), tickets: qualifiedRefs(decoded, projects).filter(ref => !known.has(ref) && ref !== parent) };
 }
 
 // Why a spawn cannot be delegated as it is. `targets`: the tickets and plan items it named, when it named more than one.
