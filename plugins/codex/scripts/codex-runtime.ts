@@ -136,7 +136,18 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
       env: name => process.env[name],
       closeParent: "shutdown",
       native: true,
-      wording: { ...NATIVE_WORDING, tool: "update_plan", list: "Codex's update_plan list", refresh: "Send the whole update_plan list again to refresh." },
+      wording: {
+        ...NATIVE_WORDING,
+        tool: "update_plan",
+        list: "Codex's update_plan list",
+        refresh: "Send the whole update_plan list again to refresh.",
+        leftOut: "Resend the complete update_plan list with omitted work restored.",
+        retryTakeover: "claim the issue with kata claim <ref> and resend the update_plan list",
+        takeOverFirst: "claim the issue with kata claim <ref> before delegating it",
+        planUnder: ticket => `create each one with kata create --parent ${ticket}`,
+        bind: ref => `the Kata ref ${ref} in the spawn's task_name`,
+        planIn: folder => `run update_plan from ${folder}`,
+      },
       delegateHost: { status: "codex.status", parentAgent: "codex.parent_agent" },
     });
     const ctx = hostContext({ cwd, id: eventId, entries: () => log.entries, ...(agent ? { delegate: agent } : {}) });
