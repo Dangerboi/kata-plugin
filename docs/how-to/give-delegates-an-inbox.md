@@ -1,6 +1,6 @@
 ---
 type: Guide
-title: Give delegates an inbox
+title: Give plugin delegates their own Kata inbox
 description: How to run the lead with a session inbox address so each delegate reads its own Kata inbox, and what the lead and each kind of delegate receives on oh-my-pi, pi, Claude Code and OpenCode.
 generated: { by: claude-code/claude-sonnet-5-5, at: "2026-12-04T12:00:00Z" }
 ---
