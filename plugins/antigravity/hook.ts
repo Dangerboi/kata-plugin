@@ -317,10 +317,10 @@ function createOpenIssue(item: TaskItem, cwd: string, conversationId: string, id
     if (created.deleted) { after = `deleted:${created.deleted}`; continue; }
     if (created.error || !created.ref) return { error: created.error || `Kata create returned no issue ref for '${item.content}'.` };
     let status = created.status;
-    if (created.replayed && !status) {
+    if (created.replayed) {
       const checked = ensureOpenRef(created.ref, cwd, false);
-      if (checked.error) return { error: checked.error };
-      status = checked.status;
+      if (!checked.error) status = checked.status;
+      else if (!status) return { error: checked.error };
     }
     if (status !== "closed") return { ref: created.ref, replayed: created.replayed };
     after = created.ref;
