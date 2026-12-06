@@ -774,7 +774,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// A Kata CLI before `kata notify --no-replace` answers the unknown flag with its usage exit (2) and no code; a newer CLI with an older daemon answers `daemon_api_too_old`.
 	const cliLacksNoReplace = (error: unknown) => error instanceof KataError && error.code === undefined && error.info.exit === 2;
 	const daemonLacksNoReplace = (error: unknown) => isKataCode(error, "daemon_api_too_old");
-	// Whether hand backs still try `--no-replace`. The CLI's refusal is remembered for this process (a CLI upgraded meanwhile is picked up when the host restarts), so a Kata CLI without the flag pays one failing call.
+	// Whether hand backs still try `--no-replace`. The CLI's refusal is remembered by this Delegates (one per core: on omp, pi and Claude Code it lives with the process, on OpenCode
+	// with the lead session), so a Kata CLI without the flag pays one failing call; a CLI upgraded meanwhile is picked up by the next core.
 	// A daemon's is not remembered: a restarted or other daemon may have the flag, so each hand back asks again.
 	let noReplace = true;
 
