@@ -8,7 +8,9 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
-- A lead that runs many `task` subagents no longer makes its session file and omp's memory grow with the square of their number. Each saved state the plugin appends held every finished subagent the lead could still continue, so with 93 subagents it was 54 KB, and the file kept every copy. Each finished subagent is now saved once in its own entry, and again only when its own record changes or after a `/tree` back to before that entry. Sessions saved by earlier versions resume as before.
+- A lead that runs many `task` subagents no longer makes its session file and omp's memory grow with the square of their number.
+  - Each saved state the plugin appends held every finished subagent the lead could still continue: with 93 subagents it was 54 KB, and the file kept every copy.
+  - Each finished subagent is now saved once in its own entry, and again only when its own record changes or after a `/tree` back to before that entry. Sessions saved by earlier versions resume as before.
   - An earlier version of the plugin that resumes a session saved this way does not see its finished subagents: a later run of one is tracked as a new spawn.
 
 #### Inbox and attention
