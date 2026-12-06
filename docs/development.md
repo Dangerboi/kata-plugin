@@ -88,6 +88,7 @@ The `resume` scenario (scripted only) persists the lead's session and delegates 
 bun run smoke:omp                       # every scenario, scripted model
 bun run smoke:omp --scenario default    # one scenario
 bun run smoke:omp --verbose             # also print omp's JSON event stream
+SMOKE_JOBS=4 bun run smoke:omp          # scenarios at once (default: CPU count, at most 8)
 bun run smoke:omp --live --model anthropic/<model>    # same checks with a real model (prefer a subscription)
 ```
 

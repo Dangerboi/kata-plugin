@@ -1,4 +1,5 @@
 // omp loads the scenario file, and so this module, inside its own process: nothing here may read argv or install a handler at load.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -159,15 +160,24 @@ export function startChild(file: string, args: string[], options: { env: NodeJS.
 export async function runToEnd(file: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd: string; timeout: number }): Promise<{ code: number | null; output: string }> {
 	const child = startChild(file, args, options);
 	const code = await child.closed;
-	if (flag("--verbose")) console.log(child.output.text);
+	if (flag("--verbose")) out(child.output.text);
 	return { code, output: child.output.text };
 }
 
 // ---- Report ----
 let failures = 0;
+const sinks = new AsyncLocalStorage<string[]>();
+/** Prints a line, or buffers it when called from inside `buffered`, so scenarios running side by side keep their output apart. */
+export const out = (line: string) => { const sink = sinks.getStore(); if (sink) sink.push(line); else console.log(line); };
+/** Runs `run` with every `out` and `report` line it (and what it awaits) makes collected, and returns them. */
+export async function buffered(run: () => Promise<void>): Promise<string[]> {
+	const lines: string[] = [];
+	await sinks.run(lines, run);
+	return lines;
+}
 export function report(name: string, ok: boolean, detail?: string) {
 	if (!ok) failures++;
-	console.log(`${ok ? "PASS" : "FAIL"} ${name}${!ok && detail ? ` (${detail})` : ""}`);
+	out(`${ok ? "PASS" : "FAIL"} ${name}${!ok && detail ? ` (${detail})` : ""}`);
 }
 /** Reports the checks `run` returns; a `run` that throws is one failed check named `name`. */
 export async function reportChecks(run: () => Check[] | Promise<Check[]>, name = "store readable") {
@@ -177,6 +187,6 @@ export async function reportChecks(run: () => Check[] | Promise<Check[]>, name =
 	for (const check of checks) report(check.name, check.ok, check.detail);
 }
 export function verdict(): number {
-	console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
+	out(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 	return failures ? 1 : 0;
 }

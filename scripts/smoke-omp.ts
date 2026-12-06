@@ -12,9 +12,10 @@
 // a throwaway store either way; your live Kata store is never written.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync, type Dirent } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { PROJECT, SCENARIOS, type Prompt, type Request, type ToolUse, type Scenario, type Session, type Store } from "./smoke-omp-scenarios";
-import { cleanEnv, FOREIGN_AGENT_ENV, flag, kataProject, lastLines, option, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check } from "./smoke-lib";
+import { buffered, cleanEnv, FOREIGN_AGENT_ENV, flag, kataProject, lastLines, option, out, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check } from "./smoke-lib";
 import { MODEL, PROVIDER } from "./smoke-provider";
 import { linesIn, SMOKE_ENV } from "./smoke-records";
 
@@ -111,13 +112,13 @@ async function drive(scenario: Scenario, args: string[], env: NodeJS.ProcessEnv,
 	}
 	child.proc.stdin!.end();
 	const code = await child.closed;
-	if (flag("--verbose")) console.log(output.text);
+	if (flag("--verbose")) out(output.text);
 	return { code, output: output.text, checks };
 }
 
 async function run(scenario: Scenario) {
-	if (live && !scenario.livePrompt) { console.log(`\n# scenario ${scenario.name} skipped: scripted only`); return; }
-	console.log(`\n# scenario ${scenario.name}${live ? " (live)" : " (scripted)"}`);
+	if (live && !scenario.livePrompt) { out(`\n# scenario ${scenario.name} skipped: scripted only`); return; }
+	out(`\n# scenario ${scenario.name}${live ? " (live)" : " (scripted)"}`);
 	const dir = path.join(tmp, scenario.name);
 	const work = path.join(dir, "repo"), agentDir = path.join(dir, "agent"), kataHome = path.join(dir, "kata"), ompConfig = path.join(dir, "omp-config.yml");
 	const records = path.join(dir, "requests.jsonl"), prompts = path.join(dir, "prompts.jsonl"), tools = path.join(dir, "tools.jsonl");
@@ -159,6 +160,22 @@ async function run(scenario: Scenario) {
 	}
 }
 
-try { for (const scenario of scenarios) await run(scenario); }
+// Scenarios share nothing but the scratch root: each has its own directory, KATA_HOME and daemon, omp process and records, so they run side by side.
+// A scenario's output is held until every one before it has printed, which keeps the log in scenario order. SMOKE_JOBS sets the pool size.
+const LONGEST_FIRST = ["workers-slow-kata", "inbox", "workers"];
+const jobs = Math.max(1, Math.min(scenarios.length, Number(process.env.SMOKE_JOBS) || Math.min(os.availableParallelism(), 8)));
+const rank = (s: Scenario) => { const at = LONGEST_FIRST.indexOf(s.name); return at < 0 ? LONGEST_FIRST.length : at; };
+const queue = [...scenarios].sort((a, b) => rank(a) - rank(b) || scenarios.indexOf(a) - scenarios.indexOf(b));
+const finished = new Map<Scenario, string[]>();
+let printed = 0;
+const flush = () => { for (let lines = finished.get(scenarios[printed]); lines; lines = finished.get(scenarios[printed])) { for (const line of lines) console.log(line); printed++; } };
+const worker = async () => {
+	for (let scenario = queue.shift(); scenario; scenario = queue.shift()) {
+		const current = scenario;
+		finished.set(current, await buffered(() => run(current)));
+		flush();
+	}
+};
+try { await Promise.all(Array.from({ length: jobs }, worker)); }
 finally { teardown(); }
 process.exit(verdict());
