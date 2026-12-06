@@ -4,6 +4,13 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Fixed
+
+#### Inbox and attention
+
+- The live inbox and a lead's verdict lines start in a project with more than 1000 Kata events on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page.
+- A shell `kata notify` with `--if-from <actor>` before its issue is read as naming that issue, not the actor.
+
 ## [3.3.0] - 2026-12-05
 
 ### Added

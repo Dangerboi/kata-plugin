@@ -58,7 +58,7 @@ for (const [hook, shown] of [[true, "kata hook (user)"], [false, "kata hook (pro
 			await app.kata("status");
 			const rows = Object.fromEntries(app.notes().at(-1)!.split("\n").map(line => { const [, label, value] = line.match(/^(\S+)\s+(.*)$/) ?? []; return [label, value]; }));
 			expect(rows).toMatchObject({ inbox: `${address} · ${shown} · set KATA_TEAMMATE=kata-native to receive replies to your comments`, contract: shown, requests: "Kata supplies the inbox, without this plugin's actor filter" });
-			expect(rows.versions).toMatch(/^plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+( · pi \S+)?$/);
+			expect(rows.versions).toMatch(/^plugin \d+\.\d+\.\d+ · kata \d+\.\d+\.\d+(?:-[^\s·]+)?( · pi \S+)?$/);
 			expect(app.notes().at(-1)).toEndWith("\nMore: kata doctor");
 			await app.kata("inbox");
 			expect(app.notes().at(-1)).toStartWith(`Kata inbox for "${address}" (this plugin's trusted view; Kata supplies the inbox without that filter)`);

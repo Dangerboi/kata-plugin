@@ -152,10 +152,12 @@ test("a deleted or restored issue re-reads the inbox, which then omits or lists 
 	t.follow.stop();
 });
 
-// A Kata that holds `ids` (ascending) and, like 0.24.0, answers at most 1000 events per page whatever `--limit` asks.
-const fakeKata = (ids: number[], calls: number[] = [], uid = "uid") => async (args: string[]) => {
+// A Kata that holds `ids` (ascending) and, like 0.24.0, answers at most 1000 events per page whatever `--limit` asks. With `daemonHead`
+// (the newest event of any project), a cursor past it is answered as Kata after 0.24 does: a reset to that head, with no events.
+const fakeKata = (ids: number[], calls: number[] = [], uid = "uid", daemonHead?: number) => async (args: string[]) => {
 	const after = Number(args[args.indexOf("--after") + 1]);
 	calls.push(after);
+	if (daemonHead !== undefined && after > daemonHead) return JSON.stringify({ reset_required: true, reset_after_id: daemonHead, events: [], next_after_id: daemonHead });
 	const events = ids.filter(id => id > after).slice(0, Math.min(1000, Number(args[args.indexOf("--limit") + 1])));
 	return JSON.stringify({ events: events.map(event_id => ({ event_id, project_uid: uid })), next_after_id: events.at(-1) ?? after });
 };
@@ -182,6 +184,17 @@ test("projectHead of an empty project is 0, and a page without events is an erro
 
 test("projectHead refuses a purge marker that does not advance the cursor", async () => {
 	await expect(projectHead(async () => JSON.stringify({ reset_required: true, events: [], next_after_id: 0 }))).rejects.toThrow();
+});
+
+test("projectHead on a Kata that resets a cursor past the daemon's head finds the project's newest event, and from a floor past that head starts over there", async () => {
+	for (const extra of [0, 1, 5000]) {
+		const ids = Array.from({ length: 81_000 }, (_, i) => (i + 1) * 3), calls: number[] = [];
+		expect(await projectHead(fakeKata(ids, calls, "uid", ids.at(-1)! + extra))).toBe(ids.at(-1)!);
+		expect(calls.length).toBeLessThan(40);
+	}
+	for (const count of [0, 1, 999, 1000, 1001, 2000, 2001]) expect(await projectHead(fakeKata(Array.from({ length: count }, (_, i) => i + 1), [], "uid", count))).toBe(count);
+	// A floor saved before the daemon was restored from an older database.
+	expect(await projectHead(fakeKata(Array.from({ length: 3000 }, (_, i) => i + 1), [], "uid", 3000), 9000)).toBe(3000);
 });
 
 test("the stream starts at the head, and requests that existed then are shown but never delivered", async () => {
