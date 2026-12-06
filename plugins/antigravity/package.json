@@ -1,0 +1,12 @@
+{
+  "name": "@dangerboi/kata-antigravity",
+  "version": "1.0.0",
+  "description": "Kata tracking for Antigravity CLI",
+  "type": "module",
+  "engines": { "node": ">=22.6.0" },
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "build": "bun build hook.ts --target node --format esm --outfile hook.mjs"
+  }
+}

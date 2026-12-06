@@ -71,7 +71,7 @@ test("omp settings schema and reference match the resolver", async () => {
 });
 
 test("each plugin's newest changelog release is the version its manifest ships", () => {
-  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json" };
+  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json", antigravity: "package.json" };
   for (const [plugin, manifest] of Object.entries(manifests)) {
     // pi's package changelog parser: a "## " heading that starts with a version, else the section is skipped.
     const versions = readFileSync(path.join(root, "plugins", plugin, "CHANGELOG.md"), "utf8").split("\n")
@@ -84,11 +84,26 @@ test("each plugin's newest changelog release is the version its manifest ships",
 });
 
 test("the version `/kata status` reports is the version each plugin's manifest ships", () => {
-  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"] };
+  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"], antigravity: ["hook.ts", "package.json"] };
   for (const [plugin, [source, manifest]] of Object.entries(sources)) {
     const reported = readFileSync(path.join(root, "plugins", plugin, source), "utf8").match(/^(?:export )?const PLUGIN_VERSION = "([^"]+)";$/m)?.[1];
     expect({ plugin, reported }).toEqual({ plugin, reported: json(`plugins/${plugin}/${manifest}`).version });
   }
+});
+
+test("the Antigravity release manifests and hook commands stay aligned", () => {
+  const packageManifest = json("plugins/antigravity/package.json");
+  const pluginManifest = json("plugins/antigravity/.antigravity-plugin/plugin.json");
+  expect(pluginManifest).toMatchObject({ name: "kata-antigravity", version: packageManifest.version });
+  const hooks = json("plugins/antigravity/hooks.json") as Record<string, Record<string, { command: string; hooks?: { type: string; command: string }[] }[]>>;
+  for (const spec of Object.values(hooks)) for (const entries of Object.values(spec)) for (const entry of entries) {
+    expect(entry.command ?? entry.hooks?.[0]?.command).toBe("node ./hook.mjs");
+  }
+  const run = Bun.spawnSync(["npm", "pack", "--dry-run", "--json"], { cwd: path.join(root, "plugins/antigravity"), stderr: "pipe" });
+  expect(run.exitCode).toBe(0);
+  const packed = JSON.parse(run.stdout.toString());
+  const files = (Array.isArray(packed) ? packed[0] : Object.values<{ files: { path: string }[] }>(packed)[0]).files.map((file: { path: string }) => file.path);
+  expect(files).toEqual(expect.arrayContaining(["hook.mjs", "hooks.json", ".antigravity-plugin/plugin.json", "package.json"]));
 });
 
 for (const plugin of ["pi", "oh-my-pi", "opencode"]) {
