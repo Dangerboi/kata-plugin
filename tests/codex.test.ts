@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { assistantMessage, selectDelegateCall, type CodexCall } from "../plugins/codex/scripts/codex-runtime";
+import { assistantMessage, codexBashDetails, selectDelegateCall, type CodexCall } from "../plugins/codex/scripts/codex-runtime";
 import { namedTargets } from "../plugins/codex/core/delegates";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -27,6 +27,14 @@ test("Codex task-name ref decoding preserves underscore projects", () => {
   const task = { ref: "my_project#abc1", content: "Implement the docs", phase: "Tasks", status: "pending" as const };
   expect(namedTargets([task], "my_project_abc1", new Set(["my_project"]))).toEqual({ tasks: [task], tickets: [] });
   expect(namedTargets([], "my_project_abc1", new Set(["my-project"]))).toEqual({ tasks: [], tickets: ["my-project#abc1"] });
+  expect(namedTargets([], "my-project_abc1", new Set(["my_project"]))).toEqual({ tasks: [], tickets: ["my_project#abc1"] });
+  expect(namedTargets([], "my_project_iiii", new Set(["my_project"]))).toEqual({ tasks: [], tickets: [] });
+});
+
+test("Codex keeps numeric Bash outcomes and marks text-only outcomes unknown", () => {
+  expect(codexBashDetails({ exit_code: 1, stderr: "failed" })).toEqual({ exitCode: 1, isError: true });
+  expect(codexBashDetails({ exitCode: 0, output: "ok" })).toEqual({ exitCode: 0, isError: false });
+  expect(codexBashDetails({ output: "Command failed" })).toEqual({ exitCode: null, isError: false });
 });
 
 test("the hook does not block a user question at Stop", () => {
@@ -208,14 +216,34 @@ test("Codex binds a child from the real transcript_path rollout shape", () => {
       ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "transcript-call",
       tool_input: { prompt: "Inspect the docs", task_name: "docs-task", agent_type: "scout" },
     }).status).toBe(0);
-    const saved = JSON.parse(readFileSync(path.join(fixture.root, "session", "transcript-path-lead.json"), "utf8"));
-    saved.calls[0].agentPath = "/root/docs";
-    writeFileSync(path.join(fixture.root, "session", "transcript-path-lead.json"), JSON.stringify(saved));
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "transcript-call",
+      tool_response: { task_name: "docs-task" }, transcript_path: transcript,
+    }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, {
       ...lead, hook_event_name: "SubagentStart", agent_id: "transcript-child", agent_type: "scout", transcript_path: transcript,
     }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "transcript-path-lead.json"), "utf8"));
     expect(state.calls).toEqual([expect.objectContaining({ id: "transcript-call", agentId: "transcript-child", started: true })]);
+  } finally { fixture.close(); }
+});
+
+test("Codex does not bind a lone same-type start by elimination", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "no-elimination-lead", cwd: fixture.root };
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "call",
+      tool_input: { prompt: "Inspect the docs", agent_type: "scout" },
+    }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "SubagentStart", agent_id: "child", agent_type: "scout",
+    }).status).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "no-elimination-lead.json"), "utf8"));
+    expect(state.calls).toEqual([expect.objectContaining({ id: "call" })]);
+    expect(state.calls[0].started).toBeFalsy();
+    expect(state.unboundStarts).toEqual([expect.objectContaining({ id: "child" })]);
+    expect(state.delegates).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "child" })]));
   } finally { fixture.close(); }
 });
 
@@ -327,7 +355,7 @@ test("Codex retires competing calls when one unbound child races a v2 result", (
   } finally { fixture.close(); }
 });
 
-test("Codex binds reverse-order v2 results only to a unique child type", () => {
+test("Codex keeps reverse-order v2 results unbound even with unique child types", () => {
   const fixture = lifecycleFixture();
   try {
     const lead = { session_id: "reverse-v2-lead", cwd: fixture.root };
@@ -344,8 +372,8 @@ test("Codex binds reverse-order v2 results only to a unique child type", () => {
       ...lead, hook_event_name: "SubagentStart", agent_id: "second-child", agent_type: "builder",
     }).status).toBe(0);
 
-    // Results arrive in reverse order. The requested type is the same, so the
-    // result's exact child type must disambiguate the two unbound starts.
+    // Results arrive in reverse order. A child type is not a stable identity,
+    // so neither result may claim an unbound start by elimination.
     expect(hook(fixture.root, fixture.env, {
       ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "second",
       tool_response: { task_name: "second-task", nickname: "Second", agent_type: "builder" },
@@ -356,10 +384,13 @@ test("Codex binds reverse-order v2 results only to a unique child type", () => {
     }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "reverse-v2-lead.json"), "utf8"));
     expect(state.calls).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "first", agentId: "first-child", started: true }),
-      expect.objectContaining({ id: "second", agentId: "second-child", started: true }),
+      expect.objectContaining({ id: "first" }),
+      expect.objectContaining({ id: "second" }),
     ]));
-    expect(state.unboundStarts ?? []).toEqual([]);
+    expect(state.unboundStarts ?? []).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "first-child" }),
+      expect.objectContaining({ id: "second-child" }),
+    ]));
   } finally { fixture.close(); }
 });
 
@@ -546,8 +577,8 @@ test("Codex marks an unrecorded spawn result before a child starts", () => {
       ...lead, hook_event_name: "SubagentStart", agent_id: "unrecorded-child", agent_type: "scout",
     }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "unrecorded-spawn-lead.json"), "utf8"));
-    expect((state.calls ?? []).length).toBe(0);
-    expect(state.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "unrecorded-child", state: "untracked" })]));
+    expect((state.calls ?? []).length).toBe(1);
+    expect(state.delegates).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "unrecorded-child" })]));
   } finally { fixture.close(); }
 });
 

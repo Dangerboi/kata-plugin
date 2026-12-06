@@ -45,10 +45,11 @@ export function namedTargets(tasks: Task[], text: string, projects: ReadonlySet<
 	// `project_shortid`. Decode only names Kata actually knows. Prefer an exact
 	// project spelling so underscores remain valid project characters, then
 	// accept the dash-to-underscore spelling used by hosts that normalize names.
-	const decoded = text.replace(/(?<![\w.-])([A-Za-z0-9_.-]+)_([A-Za-z0-9]{4,})(?![\w-])/g, (whole, project: string, shortId: string) => {
-		if (projects.has(project)) return `${project}#${shortId}`;
-		const dashed = project.replaceAll("_", "-");
-		return projects.has(dashed) ? `${dashed}#${shortId}` : whole;
+	const decoded = text.replace(/(?<![\w.-])([A-Za-z0-9_.-]+)_([0-9a-hjkmnp-tv-z]{4,26})(?![\w-])/gi, (whole, encodedProject: string, shortId: string) => {
+		if (projects.has(encodedProject)) return `${encodedProject}#${shortId}`;
+		const normalized = encodedProject.replaceAll("-", "_");
+		const candidates = [...projects].filter(project => project.replaceAll("-", "_") === normalized);
+		return candidates.length === 1 ? `${candidates[0]}#${shortId}` : whole;
 	});
 	const known = new Set(tasks.map(t => t.ref));
 	return { tasks: namedTasks(tasks, decoded, parent), tickets: qualifiedRefs(decoded, projects).filter(ref => !known.has(ref) && ref !== parent) };

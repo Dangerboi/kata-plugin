@@ -14,8 +14,8 @@ export type CodexCall = { id: string; text: string; name?: string; agent?: strin
 // A v2 spawn result can identify a task but not the child that will emit
 // SubagentStart. Keep a tombstone for that unbindable start so it cannot make
 // a later same-type spawn consume another call's reservation.
-export type CodexStart = { agentType?: string; taskName?: string; nickname?: string };
-export type CodexUnboundStart = { id: string; agentType?: string };
+export type CodexStart = { agentType?: string; taskName?: string; nickname?: string; agentPath?: string };
+export type CodexUnboundStart = { id: string; agentType?: string; taskName?: string; nickname?: string; agentPath?: string };
 export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; pendingStarts?: CodexStart[]; unboundStarts?: CodexUnboundStart[]; stopAttempts?: number; stopProgressed?: boolean };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_output?: any };
 
@@ -23,6 +23,16 @@ export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string
   if (agentId || childId) return calls.find(call => (agentId && (call.agentId === agentId || call.nickname === agentId)) || (childId && call.childId === childId));
   if (taskName) return calls.find(call => !call.started && (call.taskName === taskName || call.nickname === taskName));
   return undefined;
+}
+
+/** Parse the fields Codex may return for a Bash hook result. */
+export function codexBashDetails(response: Record<string, any>, event: Record<string, any> = {}): { exitCode: number | null; isError: boolean } {
+  const rawExit = response.exit_code ?? response.exitCode ?? response.status;
+  const exitCode = typeof rawExit === "number" ? rawExit : null;
+  const isError = event.is_error === true || event.isError === true || event.error !== undefined ||
+    response.is_error === true || response.isError === true || response.error !== undefined ||
+    (exitCode !== null && exitCode !== 0);
+  return { exitCode, isError };
 }
 
 export const assistantMessage = (text: string): { role: "assistant"; content: string }[] => text.trim() ? [{ role: "assistant", content: text }] : [];
