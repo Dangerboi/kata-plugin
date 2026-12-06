@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Inbox and attention
 
-- The live inbox starts once Kata holds more than 1000 events, on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page.
+- The live inbox starts once its project holds more than 1000 events, on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page.
 
 #### Repository content
 
