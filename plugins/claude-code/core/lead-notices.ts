@@ -33,11 +33,18 @@ export function createLeadNotices() {
 		},
 		// Whether the key is told already (taken by a result, marked by `told`, or restored from a snapshot).
 		has(key: string): boolean { return told.has(key); },
+		// Whether a line is queued under the key.
+		queued(key: string): boolean { return queue.some(n => n.key === key); },
 		// Marks a key told without queueing a line: its news was delivered another way, so a queued or restored copy is dropped too.
 		told(key: string): void {
 			queue = queue.filter(n => n.key !== key);
 			told.delete(key); told.add(key);
 			while (told.size > LIMITS.toldNoticeKeys) told.delete(told.values().next().value as string);
+		},
+		// Keys that no longer name what they did: they stop being told, and a line still queued under one is kept under a key no notice uses.
+		retire(match: (key: string) => boolean): void {
+			told = new Set([...told].filter(key => !match(key)));
+			queue = queue.map(n => match(n.key) ? { ...n, key: `retired:${n.key}` } : n);
 		},
 		saved(): SavedLeadNotices {
 			return { ...(queue.length ? { notices: structuredClone(queue) } : {}), ...(told.size ? { told: [...told] } : {}) };

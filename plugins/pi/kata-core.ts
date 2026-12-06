@@ -4029,6 +4029,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// ------------------------------------------------------------ verdicts
 
+	// A verdict key as versions before the comment-uid key wrote it: `verdict:<event id>`.
+	const LEGACY_VERDICT_KEY = /^verdict:(\d+)$/;
+	const legacyPast = (head: number) => (key: string) => { const m = LEGACY_VERDICT_KEY.exec(key); return !!m && Number(m[1]) > head; };
+
 	// The seconds between inbox reads (`KATA_INBOX_POLL_SECONDS`), as milliseconds.
 	const inboxIntervalMs = () => {
 		const raw = setting("KATA_INBOX_POLL_SECONDS");
@@ -4045,6 +4049,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// Read fresh each time, not remembered: a head kept for the process would start a different Kata store past its events.
 		head: () => projectHead(args => kata.run(NO_JOB, [...args, "--all"], workingDir(), { workspace: false })),
 		cursor: { get: () => state.verdictCursor, set: id => { state.verdictCursor = id; } },
+		// Keys an earlier version wrote by event id, past the head a read found, name events no read has seen yet (a restored daemon gives those ids again).
+		freshHead: head => state.lead.retire(legacyPast(head)),
 		events: (after, limit) => kata.run(NO_JOB, ["events", "--all", "--json", "--after", String(after), "--limit", String(limit)], workingDir(), { workspace: false }),
 		show: ref => kata.run(NO_JOB, ["show", ref, "--json"], workingDir()),
 		actor: () => actor(NO_JOB, workingDir()),
@@ -4052,13 +4058,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		issues: () => currentId ? host.delegateStore.records(currentId).filter(r => r.leadSessionId === currentId).flatMap(r => [r.ref, r.planRef, r.finding?.ref, r.reportedOn?.ref].filter((ref): ref is string => !!ref)) : [],
 		finding: uid => { const r = currentId ? host.delegateStore.records(currentId).find(r => r.leadSessionId === currentId && r.finding?.uid === uid) : undefined; return r ? { teammate: r.teammate, handle: r.finding?.handle } : undefined; },
 		leadTeammate: ownTeammate,
-		deliver: ({ id, text }, live) => {
+		deliver: ({ id, uid, text }, live) => {
 			// A live delivery that fails leaves the verdict queued for the next todo result: its cursor has moved on, so nothing else would tell the lead.
 			// Queued on the session the read began in, whichever session is current when it ends, and kept while the plan is local: the cursor has moved past the event.
-			const session = state, queue = () => tellLead(`verdict:${id}`, text, undefined, session, true);
+			const session = state, key = `verdict:${uid}`, queue = () => tellLead(key, text, undefined, session, true);
 			// A verdict delivered live is told under its key too, and a told key is not delivered again: a resume that reads it again (the cursor was held before an unreadable reply) does not tell it twice, live or queued.
-			if (session.lead.has(`verdict:${id}`)) return;
-			if (live && follower && host.liveInbox) { try { deliverLive(host.liveInbox, text, committed => committed ? session.lead.told(`verdict:${id}`) : queue()); } catch (error) { debug(error); queue(); } }
+			// The key is the reply's comment uid, which a restored daemon never gives again. A session an earlier version saved holds event-id keys, told or
+			// still queued: they stand for the verdict until a head below them retires them.
+			const legacy = `verdict:${id}`;
+			if (session.lead.has(key) || session.lead.has(legacy) || session.lead.queued(legacy)) return;
+			if (live && follower && host.liveInbox) { try { deliverLive(host.liveInbox, text, committed => committed ? session.lead.told(key) : queue()); } catch (error) { debug(error); queue(); } }
 			else queue();
 		},
 		setTimer: (fn, ms) => platform.setTimer(fn, ms),

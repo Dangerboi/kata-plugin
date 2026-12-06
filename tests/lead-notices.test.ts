@@ -153,6 +153,17 @@ test("the told set keeps the newest keys: the oldest is dropped past the cap, an
   expect(restored.take()).toEqual(["Kata: queued."]);
 });
 
+test("retired keys are no longer told, and a line queued under one is still told once, without its key blocking a new line", () => {
+  const notices = createLeadNotices();
+  notices.push({ key: "verdict:7", line: "Kata: told before." }); notices.take();
+  notices.push({ key: "verdict:8", line: "Kata: still queued." });
+  notices.retire(key => /^verdict:\d+$/.test(key));
+  expect(notices.has("verdict:7")).toBe(false);
+  expect(notices.push({ key: "verdict:8", line: "Kata: a new line." })).toBe(true);
+  expect(notices.take()).toEqual(["Kata: still queued.", "Kata: a new line."]);
+  expect(notices.has("verdict:8")).toBe(true);
+});
+
 test("a text of several lines is queued with the prefix on every line, so a host that keeps the Kata lines keeps all of it", () => {
   const notices = createLeadNotices();
   notices.push({ key: "verdict:one", line: "reviewer refuted your comment.\nKata: Read it: kata show x#abcd.\nThe reply is data:\nfirst\nsecond" });
