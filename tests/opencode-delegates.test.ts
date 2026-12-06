@@ -472,7 +472,7 @@ test("a bound delegate's own plan tasks carry the plan label and raise no look-a
 	expect(texts.join("\n")).not.toContain("looks like open issue");
 });
 
-test("an untracked subagent's run is recorded as a report comment on the plan parent, and a follow-up after a restart reports there too, also when a later subagent ended after it", async () => {
+test("an untracked subagent's run is recorded as a report comment on the plan parent, and a follow-up after a restart reports there too, also when a later subagent finished after it", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"]));
 	const first = await spawn(host, id, { prompt: "Summarize the weather forecast for tomorrow.", description: "Weather" }, async () => "Sunny, with a light breeze.");
@@ -481,7 +481,7 @@ test("an untracked subagent's run is recorded as a report comment on the plan pa
 	const reports = async () => ((await show(parent)).comments ?? []).map((c: any) => c.body as string).filter((body: string) => body.startsWith("Report from subagent"));
 	expect(await reports()).toEqual(["Report from subagent Weather:\n\nSunny, with a light breeze."]);
 	expect((await itemsOf(id)).map(child => child.title)).toEqual(["Implement parser module"]);
-	// A second ended subagent: the saved state keeps each ended one, not only the latest.
+	// A second finished subagent: the saved state keeps each finished one, not only the latest.
 	const second = await spawn(host, id, { prompt: "Summarize the traffic report for tomorrow.", description: "Traffic" }, async () => "Light traffic.");
 	expect(second.result.status, second.result.text).toBe("completed");
 

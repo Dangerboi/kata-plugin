@@ -9,9 +9,9 @@ interface EntryLog {
 	// The core's latest entry of each type (its snapshot, its parent binding, one per finished delegate), oldest first.
 	readonly entries: SavedEntry[];
 	// Replaces the latest entry of `customType` and saves them all. A failed save goes to `debug`; the next save writes the
-	// entries again, whole, so what it missed is not lost while the session goes on. Returns the save that writes it: appends
-	// made before a queued save starts (the several entries of one core save) share one.
-	append(customType: string, data: unknown): Promise<unknown>;
+	// entries again, whole, so what it missed is not lost while the session goes on. Appends made before a queued save starts
+	// (the several entries of one core save) share it.
+	append(customType: string, data: unknown): void;
 	flush(): Promise<unknown>;
 	settled(): Promise<unknown>;
 	// Later appends still change `entries` and save nothing: the session ended and its saved state is no longer this log's.
@@ -26,7 +26,7 @@ export function entryLog(init: { entries?: readonly SavedEntry[]; save(entries: 
 		entries: structuredClone([...init.entries ?? []]),
 		append(customType, data) {
 			log.entries.splice(0, log.entries.length, ...withEntry(log.entries, customType, data));
-			return log.flush();
+			void log.flush();
 		},
 		flush() {
 			if (queued) return queued;
