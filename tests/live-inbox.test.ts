@@ -472,6 +472,23 @@ test("a reset frame re-reads the inbox and moves the cursor", async () => {
 	t.follow.stop();
 });
 
+test("a reset below the cursor (a daemon restored from an older database) lets a request with a lower event id through; a forward reset still drops one", async () => {
+	for (const [after, next, expected] of [[400, 401, 2], [600, 450, 1]] as const) {
+		const inbox = [{ ref: "abcd", ...slot("one") }];
+		const t = follower({ requests: () => inbox });
+		t.follow.start(); await tick();
+		t.streams[0].push(slotLine(500, "abcd", slot("one")));
+		await tick();
+		expect(t.delivered).toHaveLength(1);
+		t.streams[0].push(JSON.stringify({ reset_required: true, reset_after_id: after }));
+		await tick();
+		t.streams[0].push(slotLine(next, "abcd", slot("two")));
+		await tick();
+		expect(t.delivered).toHaveLength(expected);
+		t.follow.stop();
+	}
+});
+
 test("stop kills the stream child, cancels the restart and ignores lines of the stopped generation", async () => {
 	const t = follower();
 	t.follow.start(); await tick();

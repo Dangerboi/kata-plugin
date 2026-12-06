@@ -547,7 +547,12 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 		const event = parseStreamLine(line, key);
 		if (!event) return;
 		if (event.type === "reread") { void readInbox(true); return; }
-		if (event.type === "reset") { cursor = event.after; void readInbox(); return; }
+		if (event.type === "reset") {
+			// A reset below the cursor is a daemon restored from an older database: its new events get ids below the stored ones, so those
+			// ids must not drop them. A forward reset (past a purge) keeps them. A line already queued with an old id may still apply after this.
+			if (event.after < cursor) for (const state of states.values()) state.eventId = undefined;
+			cursor = event.after; void readInbox(); return;
+		}
 		const { to, eventId, ref } = event, gen = generation;
 		// The actor is resolved again before each event, in arrival order, so a plan that appeared since the last read counts.
 		pending = pending.then(async () => { await refreshActor(); if (gen === generation) apply(ref, to, { eventId, quiet: false }); }).catch(deps.debug);
