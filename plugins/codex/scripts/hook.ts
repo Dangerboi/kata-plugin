@@ -21,7 +21,7 @@ const tool = String(event.tool_name || event.tool || "");
 const rootId = String(event.session_id || event.thread_id || "unknown");
 const asObject = (value: unknown): Record<string, any> => value && typeof value === "object" ? value as Record<string, any> : {};
 const eventAgent = (value: unknown) => typeof value === "string" && value ? value : undefined;
-const observedEvent = asObject(event.observed ?? event.observation ?? event.subagent_stop ?? event.subagent ?? event.result);
+const observedEvent = name === "SubagentStop" ? asObject(event.observed ?? event.observation ?? event.subagent_stop ?? event.subagent ?? event.result) : {};
 const agentId = typeof event.agent_id === "string" ? event.agent_id : typeof event.agentId === "string" ? event.agentId :
   eventAgent(observedEvent.agent_id) || eventAgent(observedEvent.agentId);
 
