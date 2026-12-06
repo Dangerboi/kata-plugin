@@ -19,7 +19,7 @@ import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./s
 
 const NAMESPACE = "pi";
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
-const PLUGIN_VERSION = "3.4.0";
+const PLUGIN_VERSION = "3.3.0";
 const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
 const SELF = fileURLToPath(import.meta.url);
 
