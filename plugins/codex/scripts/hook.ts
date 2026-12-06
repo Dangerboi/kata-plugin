@@ -94,7 +94,12 @@ async function planUpdate(core: any, ctx: any, state: any, next: CodexPlan): Pro
 
 async function promptContext(core: any, ctx: any): Promise<string> {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
-  return [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo].filter(Boolean).join("\n\n");
+  return [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo]
+    .filter(Boolean).join("\n\n")
+    .replaceAll(/\/todo\b/gi, "update_plan")
+    .replaceAll(/\btodo done\b/gi, "update_plan")
+    .replaceAll(/\btodo drop\b/gi, "update_plan")
+    .replaceAll(/\btodo append\b/gi, "update_plan");
 }
 
 async function delegateStart(root: any, core: any, ctx: any, state: any) {
@@ -392,9 +397,8 @@ async function run() {
     await withCore(event, async (core, ctx, state) => {
       const response = outputOf;
       const rawContent = event.tool_response ?? event.tool_output;
-      const exitCode = response.exit_code ?? response.exitCode ?? response.status;
-      const details = { exitCode: typeof exitCode === "number" ? exitCode : null };
-      await core.tools.result(ctx, { toolName: tool, input: inputOf, content: rawContent, details, isError: event.is_error === true || event.error !== undefined || (typeof exitCode === "number" && exitCode !== 0) });
+      const details = { exitCode: null };
+      await core.tools.result(ctx, { toolName: tool, input: inputOf, content: rawContent, details });
       // A successful tool result is progress for the persistent Stop reminder cap.
       state.stopAttempts = 0;
       state.stopProgressed = true;
