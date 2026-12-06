@@ -30,19 +30,23 @@ export function kataMcp(store: Pick<ReturnType<typeof kataStore>, "binary" | "cw
     await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" } });
     send({ jsonrpc: "2.0", method: "notifications/initialized" });
   }
-  /** Calls a Kata tool by its verb (`claim`, `show`, ...), loading the section that holds it first, as an agent must. */
+  /**
+   * Calls a Kata tool by its verb (`claim`, `show`, ...), loading the section that holds it first, as an agent must. Kata 0.24 names its tools
+   * `kata.<verb>`; later versions `kata_<verb>`, the separator its loaders show.
+   */
   async function call(verb: string, args: object): Promise<McpResult> {
     await start();
     const tools = (await rpc("tools/list", {})).result.tools.map((tool: any) => tool.name as string);
-    if (!tools.includes(`kata.${verb}`)) {
-      for (const loader of tools.filter((name: string) => name.startsWith("kata.load_") && !loaded.has(name))) {
+    const sep = tools.some((name: string) => name.startsWith("kata_")) ? "_" : ".", name = `kata${sep}${verb}`;
+    if (!tools.includes(name)) {
+      for (const loader of tools.filter((tool: string) => tool.startsWith(`kata${sep}load_`) && !loaded.has(tool))) {
         loaded.add(loader);
         await rpc("tools/call", { name: loader, arguments: {} });
-        if ((await rpc("tools/list", {})).result.tools.some((tool: any) => tool.name === `kata.${verb}`)) break;
+        if ((await rpc("tools/list", {})).result.tools.some((tool: any) => tool.name === name)) break;
       }
     }
-    const answer = await rpc("tools/call", { name: `kata.${verb}`, arguments: args });
-    if (answer.error) throw new Error(`kata.${verb}: ${JSON.stringify(answer.error)}`);
+    const answer = await rpc("tools/call", { name, arguments: args });
+    if (answer.error) throw new Error(`${name}: ${JSON.stringify(answer.error)}`);
     return answer.result;
   }
   return { call, stop: () => { child?.kill(); child = undefined; } };

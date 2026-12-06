@@ -107,11 +107,21 @@ test("rm whose close Kata defers removes the dependants' links to the removed ta
   expect(await ready()).toContain("Held c");
 });
 
-// Kata after 0.24 bumps both ends of a link write. The host bumps the target of each link the plugin writes, as that Kata does,
-// and throttles every close until `lift`: a close pended before the plugin's own link write still lands once the throttle clears.
+// Kata after 0.24 bumps both ends of a link write. On a Kata that does not, the host bumps the target of each link the plugin writes,
+// as that Kata does; either way it throttles every close until `lift`: a close pended before the plugin's own link write still lands
+// once the throttle clears.
+let bumpsLinks: Promise<boolean> | undefined;
+const kataBumpsLinks = () => bumpsLinks ??= (async () => {
+  const [target, source] = [await issue("Link bump probe target"), await issue("Link bump probe source")];
+  const before = (await show(target)).issue.revision;
+  await kata(["edit", source, "--blocked-by", target, "--json"]);
+  const bumped = (await show(target)).issue.revision !== before;
+  for (const ref of [source, target].map(refOf)) await kata(["delete", ref, "--force", "--confirm", `DELETE ${ref}`, "--json"]);
+  return bumped;
+})();
 function linkBumping() {
   let throttled = true;
-  const bump = (ref: string) => kata(["meta", "set", ref, "test.bump", String(Date.now()), "--json"]);
+  const bump = async (ref: string) => { if (!await kataBumpsLinks()) await kata(["meta", "set", ref, "test.bump", String(Date.now()), "--json"]); };
   const app = host({ before: async (a: string[]) => {
     if (a[0] === "close" && throttled) return siblingThrottle();
     if (a[0] === "edit") { const at = a.indexOf("--remove-blocked-by"); if (at >= 0) await bump(a[at + 1]!); }

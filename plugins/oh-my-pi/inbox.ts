@@ -313,9 +313,10 @@ const HEAD_PAGE = 1000;
 
 type HeadWalk = { head: number; project?: string };
 
-// Kata has no head-only query, but `--after N` past the head is an empty page, so "is there anything after N" is one cheap call. The walk
-// reads one page from `from`; a short page ends it. A full page raises the floor to its last id and the probe jumps ahead by doubling steps
-// until a page is empty, then bisects between the two: about log2(events/1000) calls beyond the first, not one call per page.
+// Kata has no head-only query, but `--after N` past the head is an empty page (0.24) or a reset to the daemon's head (later versions), so
+// "is there anything after N" is one cheap call. The walk reads one page from `from`; a short page ends it. A full page raises the floor to
+// its last id and the probe jumps ahead by doubling steps until a page is empty or reset to the head, then bisects between the two: about
+// log2(events/1000) calls beyond the first, not one call per page.
 // `known` lets the walk jump to a head already found for the project its pages turn out to belong to.
 async function walkHead(run: (args: string[]) => Promise<string>, from: number, known?: (project: string) => number | undefined): Promise<HeadWalk> {
 	let floor = from, ceiling: number | undefined, step = HEAD_PAGE, probe = from, project: string | undefined;
@@ -325,12 +326,17 @@ async function walkHead(run: (args: string[]) => Promise<string>, from: number, 
 		const uid = page.events[0]?.project_uid;
 		if (typeof uid === "string") project = uid;
 		const next: number = page.next_after_id;
-		// A cursor older than a purge gets no events, only the purge marker as the id to continue from.
-		if (page.reset_required === true) {
-			if (next <= probe) throw new Error("kata events page did not advance");
+		if (page.reset_required === true && next > probe) {
+			// A cursor older than a purge gets no events, only the purge marker as the id to continue from.
 			floor = Math.max(floor, next); probe = floor; continue;
 		}
-		if (page.events.length === 0) {
+		if (page.reset_required === true) {
+			// A cursor past the daemon's head gets that head, the newest event of any project: nothing is after it. A floor past it (a
+			// cursor or a known head from before the daemon was restored) is not an event of this daemon, so the head is where it starts over.
+			if (next === probe) throw new Error("kata events page did not advance");
+			if (next <= floor) return { head: next, project };
+			ceiling = next;
+		} else if (page.events.length === 0) {
 			// Nothing after `probe`: the head is at most `probe`.
 			if (probe === floor) return { head: floor, project };
 			ceiling = probe;
@@ -349,7 +355,10 @@ async function walkHead(run: (args: string[]) => Promise<string>, from: number, 
 	}
 }
 
-/** The id of the newest event of the project, by paging `kata events --after` from `from`: a few calls however long the log is. */
+/**
+ * The id of the newest event of the project, by paging `kata events --after` from `from`: a few calls however long the log is. From a floor
+ * past a restored daemon's head (Kata after 0.24.0) it is that head, which may belong to another project: nothing of this one is after it.
+ */
 export async function projectHead(run: (args: string[]) => Promise<string>, from = 0): Promise<number> {
 	return (await walkHead(run, from)).head;
 }
