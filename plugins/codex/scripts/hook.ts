@@ -21,7 +21,7 @@ const tool = String(event.tool_name || event.tool || "");
 const rootId = String(event.session_id || event.thread_id || "unknown");
 const asObject = (value: unknown): Record<string, any> => value && typeof value === "object" ? value as Record<string, any> : {};
 const eventAgent = (value: unknown) => typeof value === "string" && value ? value : undefined;
-const observedEvent = asObject(event.observed ?? event.observation ?? event.subagent_stop ?? event.result);
+const observedEvent = asObject(event.observed ?? event.observation ?? event.subagent_stop ?? event.subagent ?? event.result);
 const agentId = typeof event.agent_id === "string" ? event.agent_id : typeof event.agentId === "string" ? event.agentId :
   eventAgent(observedEvent.agent_id) || eventAgent(observedEvent.agentId);
 
@@ -311,7 +311,7 @@ async function run() {
       if (!known) {
         await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: "", agent: agentType, index: 0, untracked: true }, NO_JOB);
       }
-      const report = String(event.last_assistant_message || event.lastAssistantMessage || observedEvent.report || observedEvent.last_assistant_message || observedEvent.lastAssistantMessage || observedEvent.message || "").trim();
+      const report = String(event.last_assistant_message || event.lastAssistantMessage || event.report || observedEvent.report || observedEvent.last_assistant_message || observedEvent.lastAssistantMessage || observedEvent.message || "").trim();
       if (report) await root.delegates.apply({ type: "reported", id: agentId, text: report }, NO_JOB);
       await root.delegates.apply({ type: "exited", id: agentId, outcome: "ended" }, NO_JOB);
       state.calls = state.calls.filter((call: CodexCall) => call.agentId !== agentId);
