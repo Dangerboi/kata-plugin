@@ -595,7 +595,7 @@ export function handle(event: HookEvent): HookResult {
     const shell = kataShell({ basename: file => path.basename(file), executable: process.env.KATA_EXECUTABLE || "kata", vars: [] });
     const transcriptOverride = [...command.matchAll(/\b(KATA_TRANSCRIPT_AGENT|KATA_TRANSCRIPT_SESSION_ID)=([^\s;&|]+)/gi)]
       .some(match => match[1].toUpperCase() === "KATA_TRANSCRIPT_AGENT" ? match[2].replace(/^['\"]|['\"]$/g, "") !== "antigravity" : match[2].replace(/^['\"]|['\"]$/g, "") !== id);
-    const identityOverride = /\bkata\b/i.test(command) && (Boolean((shell as any).identityAssignment?.(command)) || transcriptOverride || /\bKATA_(?:AUTHOR|TEAMMATE|ACTOR|USER|SESSION_ID)=/i.test(command) || /\bkata\b[\s\S]*--(?:as|teammate)(?:=|\s)/i.test(command));
+    const identityOverride = /\bkata\b/i.test(command) && (Boolean((shell as any).identityAssignment?.(command)) || transcriptOverride || /\bKATA_(?:AUTHOR|TEAMMATE|ACTOR|USER|INBOX_USER|SESSION_ID)=/i.test(command) || /\bkata\b[\s\S]*--(?:as|teammate)(?:=|\s)/i.test(command));
     if (identityOverride) return { decision: "deny", reason: "Kata identity and transcript overrides are controlled by the Antigravity hook." };
     const guard = gitMessageGuard(command, refs);
     if (guard) return { decision: "deny", reason: guard };
