@@ -39,6 +39,11 @@ export function createLeadNotices() {
 			told.delete(key); told.add(key);
 			while (told.size > LIMITS.toldNoticeKeys) told.delete(told.values().next().value as string);
 		},
+		// Keys that no longer name what they did: they stop being told, and a line still queued under one is kept under a key no notice uses.
+		retire(match: (key: string) => boolean): void {
+			told = new Set([...told].filter(key => !match(key)));
+			queue = queue.map(n => match(n.key) ? { ...n, key: `retired:${n.key}` } : n);
+		},
 		saved(): SavedLeadNotices {
 			return { ...(queue.length ? { notices: structuredClone(queue) } : {}), ...(told.size ? { told: [...told] } : {}) };
 		},

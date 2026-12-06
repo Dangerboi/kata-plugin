@@ -15,6 +15,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
+- A lead's verdict lines in its `todowrite` result go on after its Kata daemon is restored from an older database, on Kata releases after 0.24.0: the next read starts at the restored daemon's newest event, and a reply that gets the event id of a verdict told earlier is still told. Before, they stopped until the new events passed the old ones.
+  - An earlier version of the plugin that resumes a lead this version saved can tell a verdict line it told before once more.
 - A lead's verdict lines in its `todowrite` result start on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page. Before, they could fail to start once Kata held 1000 or more events.
 - An archived or deleted lead that still owes work asks OpenCode whether its session ended once per burst of changes its subagents make, such as a run settling, instead of once per saved entry and again after each end of its own.
   - When OpenCode cannot answer, a change saved while it was asked, or any later one, asks again; a question left unanswered for 10 seconds counts as not answered.

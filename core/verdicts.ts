@@ -8,7 +8,8 @@ import { asRecord, isExitNote, REPORT_HEADING } from "./model";
 import { commentHandle, handleSuffix, qualify, sameRef, shortIdOf } from "./refs";
 
 const KINDS = new Set(["confirm", "refute", "supersede", "reply"]);
-export type Verdict = { id: number; text: string };
+// `id`: the reply's event id, which a daemon restored from an older database can give again; `uid`: its comment uid, which it never does.
+export type Verdict = { id: number; uid: string; text: string };
 export type VerdictDeps = {
 	/** Milliseconds on a monotonic clock. */
 	now(): number;
@@ -19,6 +20,8 @@ export type VerdictDeps = {
 	/** The newest event id of the store (every project): the cursor starts there, so earlier history is never read. */
 	head(): Promise<number>;
 	cursor: { get(): number | undefined; set(id: number): void };
+	/** The cursor moved down to the head of a daemon restored from an older database: event ids past that head will name other events now. */
+	rewound(): void;
 	/** The raw output of `kata events --all --json --after <after> --limit <limit>` (every project); rejects when Kata cannot answer. */
 	events(after: number, limit: number): Promise<string>;
 	/** The raw output of `kata show <ref> --json`. */
@@ -131,6 +134,14 @@ export function createVerdicts(deps: VerdictDeps) {
 			if (typeof next !== "number") throw new Error("kata events returned no page");
 			// A cursor older than a purge gets only the marker: the gap is lost, and reading goes on after it.
 			if (page?.reset_required === true) deps.debug(new Error(`kata events reset the verdict cursor to ${next}`));
+			// A cursor past the head of a daemon restored from an older database (Kata after 0.24.0) gets that head: the ids past it will
+			// name new events, so the cursor moves down to it, the records kept by event id go, and reading goes on from there.
+			if (page?.reset_required === true && next < from) {
+				cursor = pos = next; again = false;
+				handed.clear(); failures.clear();
+				if (deps.session() === session) { deps.cursor.set(next); deps.rewound(); }
+				continue;
+			}
 			for (const raw of events) {
 				const reply = replyOf(raw);
 				if (!reply) { const id = asRecord(raw)?.event_id; if (typeof id === "number") advance(id); continue; }
@@ -158,7 +169,7 @@ export function createVerdicts(deps: VerdictDeps) {
 						const text = verdictText({ of: delegate, replier: reply.teammate ? `${reply.actor}/${reply.teammate}` : reply.actor, kind: reply.kind,
 							targetHandle, targetIssue: reply.targetIssue, replyHandle, replyIssue: reply.replyIssue }, reply.body);
 						if (again) handed.add(reply.id);
-						deps.deliver({ id: reply.id, text }, live);
+						deps.deliver({ id: reply.id, uid: reply.replyUid, text }, live);
 					}
 				}
 				advance(reply.id);

@@ -17,6 +17,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Inbox and attention
 
 - The live inbox and a lead's verdict lines start on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page. Before, they could fail to start once Kata held 1000 or more events.
+- A lead's verdict lines go on after its Kata daemon is restored from an older database, on Kata releases after 0.24.0: the next read starts at the restored daemon's newest event, and a reply that gets the event id of a verdict told earlier is still told. Before, they stopped until the new events passed the old ones.
+  - An earlier version of the plugin that resumes a lead this version saved can tell a verdict line it told before once more.
 
 #### Repository content
 
