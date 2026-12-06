@@ -34,10 +34,27 @@ async function handBackOverHeldRequest(name: string) {
   await kata(["notify", ref, "--to", `lead-actor/${LEAD}`, "--message", `held-request-${name}`, "--json"]);
   await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
   const view = await show(ref);
-  // The lead's request slot on the issue: the message it holds now.
-  const [, held] = Object.entries(view.issue.metadata).find(([key]) => slotAddress(key) === `lead-actor/${LEAD}`) ?? [];
-  return { ref, view, slot: toSlot(typeof held === "string" ? JSON.parse(held) : held)?.message ?? "" };
+  return { ref, view, slot: leadSlot(view) };
 }
+// The lead's request slot on the issue: the message it holds now.
+function leadSlot(view: Awaited<ReturnType<typeof show>>): string {
+  const [, held] = Object.entries(view.issue.metadata).find(([key]) => slotAddress(key) === `lead-actor/${LEAD}`) ?? [];
+  return toSlot(typeof held === "string" ? JSON.parse(held) : held)?.message ?? "";
+}
+
+test("a second delegate that exits without closing replaces the plugin's own earlier hand-back notice on the lead's slot", async () => {
+  const text = "Build the hbtwice widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await refOf(parent, text);
+  await a.delegates.apply(a.started("hbtwiceA", text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "hbtwiceA" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "hbtwiceA", outcome: "completed" }, NO_JOB);
+  expect(leadSlot(await show(ref))).toContain("Subagent hbtwiceA completed without closing");
+  await a.delegates.apply(a.started("hbtwiceB", text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "hbtwiceB" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "hbtwiceB", outcome: "completed" }, NO_JOB);
+  expect(leadSlot(await show(ref))).toContain("Subagent hbtwiceB completed without closing");
+});
 
 test("a hand back leaves a request someone else left the lead on that issue where Kata can refuse to replace it, and replaces it where it cannot", async () => {
   const { view, slot } = await handBackOverHeldRequest("hbheld");

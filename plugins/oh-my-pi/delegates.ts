@@ -782,13 +782,18 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
 		if (!quiet) {
 			await env.kata.run(job, reviewLabelArgs(ref), cwd);
-			const notify = ["notify", ref, "--to", r.leadInbox ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`, "--message", handBackNotice(nameOf(r), r.exited!, ref)];
+			const to = r.leadInbox ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
+			const notify = ["notify", ref, "--to", to, "--message", handBackNotice(nameOf(r), r.exited!, ref)];
 			// Kata keeps one request per issue and recipient and a plain notify replaces it: a request someone else left the lead stays in place, and the label and attention carry the hand back.
+			// The plugin's own earlier hand-back notice in that slot is no one else's request, so the new one replaces it.
 			// A Kata or daemon from before `--no-replace` refuses the flag: the plain notify then replaces the held request, as those releases always did.
-			try { await env.kata.run(job, [...notify, "--no-replace"], cwd); }
-			catch (error) {
-				if (refusesNoReplace(error)) await env.kata.run(job, notify, cwd);
-				else if (!isKataCode(error, "notification_held")) throw error;
+			if (handBackNotices(issue.metadata ?? {}).includes(to)) await env.kata.run(job, notify, cwd);
+			else {
+				try { await env.kata.run(job, [...notify, "--no-replace"], cwd); }
+				catch (error) {
+					if (refusesNoReplace(error)) await env.kata.run(job, notify, cwd);
+					else if (!isKataCode(error, "notification_held")) throw error;
+				}
 			}
 		}
 		if (holding(r, issue)) await env.kata.run(job, ["meta", "unset", ref, keySubagent], cwd);
