@@ -772,7 +772,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return read.revision + 1;
 	}
 
-	const refusesNoReplace = (error: unknown) => error instanceof KataError && (error.code === "daemon_api_too_old" || /unknown flag: --no-replace/.test(error.message));
+	// A Kata CLI before `kata notify --no-replace` answers the unknown flag with its usage exit (2) and no code; a newer CLI with an older daemon answers `daemon_api_too_old`.
+	const refusesNoReplace = (error: unknown) => error instanceof KataError && (error.code === "daemon_api_too_old" || (error.code === undefined && error.info.exit === 2));
+	// Whether hand backs still try `--no-replace`. A refusal is remembered for this instance, so a Kata without the flag pays one failing call, not one per hand back; an upgraded Kata is picked up by a new session.
+	let noReplace = true;
 
 	async function handBack(job: Job, r: DelegateRecord, ref: string, cwd: string, quiet: boolean) {
 		const lead = r.leadTeammate;
@@ -784,15 +787,16 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			await env.kata.run(job, reviewLabelArgs(ref), cwd);
 			const to = r.leadInbox ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
 			const notify = ["notify", ref, "--to", to, "--message", handBackNotice(nameOf(r), r.exited!, ref)];
-			// Kata keeps one request per issue and recipient and a plain notify replaces it: a request someone else left the lead stays in place, and the label and attention carry the hand back.
-			// The plugin's own earlier hand-back notice in that slot is no one else's request, so the new one replaces it.
-			// A Kata or daemon from before `--no-replace` refuses the flag: the plain notify then replaces the held request, as those releases always did.
-			if (handBackNotices(issue.metadata ?? {}).includes(to)) await env.kata.run(job, notify, cwd);
+			// Kata keeps one request per issue and recipient and a plain notify replaces it. Where Kata has `--no-replace`, a request already on the lead's slot that is not a hand-back notice stays,
+			// and the review label (and the attention flag, where the plugin writes it) carry the hand back. The plugin's own earlier hand-back notice is no one else's request, so the new one replaces it.
+			// The decision is the conflict's own answer, not an earlier read. A Kata or daemon from before `--no-replace` refuses the flag: the plain notify then replaces the held request, as those releases always did.
+			if (!noReplace) await env.kata.run(job, notify, cwd);
 			else {
 				try { await env.kata.run(job, [...notify, "--no-replace"], cwd); }
 				catch (error) {
-					if (refusesNoReplace(error)) await env.kata.run(job, notify, cwd);
-					else if (!isKataCode(error, "notification_held")) throw error;
+					if (refusesNoReplace(error)) { noReplace = false; await env.kata.run(job, notify, cwd); }
+					else if (isKataCode(error, "notification_held")) { if (isHandBackNotice((error as KataError).info.data?.message)) await env.kata.run(job, notify, cwd); }
+					else throw error;
 				}
 			}
 		}

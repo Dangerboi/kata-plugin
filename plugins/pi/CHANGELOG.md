@@ -15,7 +15,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
-- A hand back no longer replaces a request someone else left the lead on that issue, on Kata releases that have `kata notify --no-replace` (after 0.24.0); the issue still gets `needs-review` and the attention flag. Thanks to @salmonumbrella ([#267](https://github.com/Dangerboi/kata-plugin/issues/267)).
+- A hand back no longer replaces a request someone else left the lead on that issue, on Kata releases after 0.24.0 (CLI and daemon both have `kata notify --no-replace`); the issue still gets `needs-review` and the attention flag. Thanks to @salmonumbrella ([#267](https://github.com/Dangerboi/kata-plugin/issues/267)).
 
 #### Inbox and attention
 

@@ -15,7 +15,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
-- A hand back no longer replaces a request someone else left the lead on that issue, on Kata releases that have `kata notify --no-replace` (after 0.24.0); the issue still gets `needs-review` and the attention flag. Thanks to @salmonumbrella ([#267](https://github.com/Dangerboi/kata-plugin/issues/267)).
+- A hand back no longer replaces a request someone else left the lead on that issue, on Kata releases after 0.24.0 (CLI and daemon both have `kata notify --no-replace`); the issue still gets `needs-review` and the attention flag. Thanks to @salmonumbrella ([#267](https://github.com/Dangerboi/kata-plugin/issues/267)).
 - A lead's verdict lines in its `todowrite` result go on after its Kata daemon is restored from an older database, on Kata releases after 0.24.0. Before, they stopped until Kata had recorded as many events again as the restore took away.
   - An earlier version of the plugin that resumes a lead this version saved can tell a verdict line it told before once more.
 - A lead's verdict lines in its `todowrite` result start on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page. Before, they could fail to start once Kata held 1000 or more events.
