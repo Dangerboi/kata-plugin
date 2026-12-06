@@ -233,7 +233,7 @@ export interface DelegateRecord {
 export type SavedDelegate = Omit<DelegateRecord, "text">;
 
 // What a later run of a finished delegate goes on with: the issue it was assigned, or the issue its report went on (the plan parent, or the blocked item it named). A
-// finished record without either has nothing in Kata to resume, so it is not saved and a later run starts a new record.
+// finished record without either has nothing in Kata to resume, so it is not saved, unless the lead is still owed its line (see `saved`), and a later run starts a new record.
 const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.reportedOn || r.blockedOn);
 
 // Who found the issue closed: the lead (with its teammate and the sessions it counts as its own), or a delegate, as when it closes its ticket.
@@ -388,7 +388,7 @@ export interface Delegates {
 	pendingIds(): string[];
 	owes(): boolean;
 	// The records the lead saves: the unfinished ones with something written to Kata (in its snapshot), and the finished ones a later
-	// run can resume (each in its own entry; see resumable).
+	// run can resume (each in its own entry; see resumable). Either kind is also kept while the lead is still owed its line.
 	saved(): SavedDelegate[];
 	// Takes back the records a past run of this lead saved, those not already in memory. A finished one is back at once, for a
 	// later run to resume. An unfinished one comes back as exited and settles in the background, on the lead's queue, so the
