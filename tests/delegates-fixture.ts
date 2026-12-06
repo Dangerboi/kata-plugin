@@ -1,8 +1,8 @@
 import { beforeEach, expect } from "bun:test";
-import { createKataCore, snapshotEntry } from "../core/kata-core";
+import { createKataCore, endedEntry, isEndedEntry, savedDelegates as savedOf, snapshotEntry } from "../core/kata-core";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
-import { type DelegateEvent } from "../core/delegates";
+import { FINAL, type DelegateEvent } from "../core/delegates";
 import { type ToolWording } from "../core/wording";
 import { EVIDENCE, fakeAgentsview, MESSAGE, memoryDelegateStore, planParent, realKata, unique } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
@@ -96,13 +96,21 @@ export function delegatesFixture() {
   };
 
   const latestSnapshot = (entries: any[]) => entries.filter(e => e.customType === snapshotEntry("omp")).at(-1)?.data;
-  const savedDelegates = (entries: any[]) => latestSnapshot(entries)?.delegates;
+  // The records the lead saved, as its resume reads them: the latest snapshot's unfinished ones and the ended ones in their own entries.
+  const savedDelegates = (entries: any[]): any[] => {
+    const snapshot = latestSnapshot(entries), session = snapshot?.sessionId ?? entries.find(e => isEndedEntry("omp", e.customType ?? ""))?.data.sessionId;
+    return session ? savedOf(entries, "omp", session, snapshot) : [];
+  };
   const requestsFor = async (ref: string) => (await kata(["inbox", "--for", `lead-actor/${LEAD}`, "--json"])).requests.filter((r: any) => r.ref.endsWith(ref.split("#").pop()!)).length;
-  // The newest saved snapshot with `change` applied to its first delegate, as a process that died at that point would have left it.
+  // The saved entries with `change` applied to the first saved delegate, as a process that died at that point would have left them:
+  // a snapshot holding it when it is unfinished, its ended entry when it ended.
   const withSnapshot = (entries: any[], change: (record: any) => void) => {
-    const data = structuredClone(latestSnapshot(entries));
-    change(data.delegates[0]);
-    return [...structuredClone(entries), { type: "custom", customType: snapshotEntry("omp"), data }];
+    const snapshot = latestSnapshot(entries), record = structuredClone(savedDelegates(entries)[0]);
+    change(record);
+    const saved = FINAL.has(record.state)
+      ? { type: "custom", customType: endedEntry("omp", record.id), data: { version: 1, sessionId: snapshot.sessionId, id: record.id, record } }
+      : { type: "custom", customType: snapshotEntry("omp"), data: { ...structuredClone(snapshot), delegates: [record, ...(snapshot.delegates ?? []).filter((d: any) => d.id !== record.id)] } };
+    return [...structuredClone(entries), saved];
   };
   const reportsOf = async (ref: string): Promise<{ body: string; teammate?: string; handle?: string }[]> => ((await show(ref)).comments ?? []).filter((c: { body: string }) => c.body.startsWith("Report from subagent"));
 

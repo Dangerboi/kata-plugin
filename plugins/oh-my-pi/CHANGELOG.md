@@ -6,6 +6,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Fixed
 
+#### Delegates
+
+- A lead that runs many `task` subagents no longer makes its session file and omp's memory grow with the square of their number. Each saved state the plugin appends held every ended subagent the lead could still resume, so with 93 subagents it was 54 KB, and the file kept every copy. Each ended subagent is now saved once in its own entry, and again only when its own record changes. Sessions saved by earlier versions resume as before.
+
 #### Inbox and attention
 
 - The live inbox and a lead's verdict lines start on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page. Before, they could fail to start once Kata held 1000 or more events.

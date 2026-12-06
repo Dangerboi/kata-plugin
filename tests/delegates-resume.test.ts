@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
+import { isEndedEntry, snapshotEntry } from "../core/kata-core";
 import { holdKata, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A lead resumed after a delegate's settle was cut short: saved records, restore points, forks and /tree.
-const { kata, show, reopenings, sessionParents, deleteIssue, labels, fault, lead, LEAD, refOf, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
+const { kata, show, reopenings, sessionParents, deleteIssue, labels, fault, lead, LEAD, refOf, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, latestSnapshot, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
 
 test("a lead resumed with a delegate's hand back unfinished finishes it: needs-review, needs-human, a request to the lead", async () => {
   const a = lead(); const parent = await a.plan(["Build the xi widget", "Lead step"]);
@@ -88,7 +89,53 @@ test("a fork does not settle the source's delegates", async () => {
   const view = await show(ref);
   expect(labels(view)).not.toContain("needs-review");
   expect(view.issue.metadata).toMatchObject({ teammate: "mate-rho", "omp.subagent_id": "rho", "omp.status": "running" });
-  expect(savedDelegates(f.entries.slice(a.entries.length))).toBeUndefined();
+  expect(savedDelegates(f.entries.slice(a.entries.length))).toEqual([]);
+});
+
+test("each ended delegate is saved once per change of its own, not again with every later change of the lead", async () => {
+  const a = lead(); await a.plan(["Lead step"]);
+  await a.scout("g1-scout", "First.");
+  const mentions = (id: string) => a.entries.filter(e => JSON.stringify(e.data).includes(`"${id}"`)).length;
+  const first = mentions("g1-scout");
+  for (const n of [2, 3, 4]) await a.scout(`g${n}-scout`, "More.");
+  expect(mentions("g1-scout")).toBe(first);
+  const b = await resume(a);
+  expect(b.store.records().map(r => r.id).sort()).toEqual(["g1-scout", "g2-scout", "g3-scout", "g4-scout"]);
+});
+
+test("a session saved by an earlier version, with ended delegates in its snapshot, restores them and keeps them past the next resume", async () => {
+  const a = lead(); await a.plan(["Lead step", "Lead step two"]);
+  await a.scout("lg-scout", "Legacy.");
+  // An earlier version kept every saved record in the snapshot and wrote no ended entries.
+  const records = savedDelegates(a.entries), snapshot = latestSnapshot(a.entries);
+  const legacy = [...structuredClone(a.entries.filter(e => !isEndedEntry("omp", e.customType))), { type: "custom", customType: snapshotEntry("omp"), data: { ...structuredClone(snapshot), delegates: records } }];
+  const b = await resume(a, { entries: legacy });
+  expect(b.store.get("lg-scout")).toMatchObject({ reportedOn: {} });
+  expect((await b.core.todo.apply(b.ctx, "start", { task: "Lead step" }, NO_JOB)).isError).toBeFalsy();
+  const c = await resume(b);
+  expect(c.store.get("lg-scout")).toMatchObject({ reportedOn: {} });
+});
+
+test("a delegate that ended and runs again is restored from the snapshot that holds its new run, not from its older ended entry", async () => {
+  const a = lead(); await a.plan(["Lead step"]);
+  await a.scout("again-scout", "First.");
+  // The process dies while the second run is still going.
+  await a.delegates.apply(a.started("again-scout", "List the top-level directories of the repository", { agent: "scout" }), NO_JOB);
+  expect(savedDelegates(a.entries)).toMatchObject([{ id: "again-scout", state: "untracked", followUp: true }]);
+  const b = await resume(a);
+  await b.view();
+  expect(b.store.get("again-scout")).toMatchObject({ followUp: true, exited: "aborted" });
+});
+
+test("a /tree to before a delegate ended saves its ended record again on the new branch at the lead's next change", async () => {
+  const a = lead(); await a.plan(["Lead step"]);
+  const older = a.entries.length;
+  await a.scout("tr-scout", "Done.");
+  a.entries.splice(older);
+  await a.core.session.tree(a.ctx);
+  expect((await a.core.todo.apply(a.ctx, "start", { task: "Lead step" }, NO_JOB)).isError).toBeFalsy();
+  const b = await resume(a);
+  expect(b.store.get("tr-scout")).toMatchObject({ reportedOn: {} });
 });
 
 test("a /tree back to an older snapshot does not settle an already settled delegate again", async () => {
