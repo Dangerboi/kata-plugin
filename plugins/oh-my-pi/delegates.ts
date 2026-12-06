@@ -797,7 +797,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			else {
 				try { await env.kata.run(job, [...notify, "--no-replace"], cwd); }
 				catch (error) {
-					if (cliLacksNoReplace(error)) { noReplace = false; await env.kata.run(job, notify, cwd); }
+					// Latched once the plain notify lands: a usage error that is not the flag fails it the same way and leaves the flag on.
+					if (cliLacksNoReplace(error)) { await env.kata.run(job, notify, cwd); noReplace = false; }
 					else if (daemonLacksNoReplace(error)) await env.kata.run(job, notify, cwd);
 					else if (isKataCode(error, "notification_held")) { if (isHandBackNotice((error as KataError).info.data?.message)) await env.kata.run(job, notify, cwd); }
 					else throw error;
