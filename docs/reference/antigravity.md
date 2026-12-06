@@ -2,7 +2,7 @@
 type: Reference
 title: Antigravity CLI Kata plugin
 description: The Antigravity command-hook adapter's task mirroring, delegate binding, guards and lifecycle.
-generated: { by: codex, at: "2026-12-04T00:00:00Z" }
+generated: { by: codex/gpt-6.2-sol, at: "2026-12-04T00:00:00Z" }
 ---
 
 # Antigravity CLI
