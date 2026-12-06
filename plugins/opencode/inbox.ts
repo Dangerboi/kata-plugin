@@ -334,7 +334,7 @@ async function walkHead(run: (args: string[]) => Promise<string>, from: number, 
 			// A cursor past the daemon's head gets that head, the newest event of any project: nothing is after it. A floor past it (a
 			// cursor or a known head from before the daemon was restored) is not an event of this daemon, so the head is where it starts over.
 			if (next === probe) throw new Error("kata events page did not advance");
-			if (probe === floor || next <= floor) return { head: next, project };
+			if (next <= floor) return { head: next, project };
 			ceiling = next;
 		} else if (page.events.length === 0) {
 			// Nothing after `probe`: the head is at most `probe`.
@@ -355,7 +355,10 @@ async function walkHead(run: (args: string[]) => Promise<string>, from: number, 
 	}
 }
 
-/** The id of the newest event of the project, by paging `kata events --after` from `from`: a few calls however long the log is. */
+/**
+ * The id of the newest event of the project, by paging `kata events --after` from `from`: a few calls however long the log is. From a floor
+ * past a restored daemon's head (Kata after 0.24.0) it is that head, which may belong to another project: nothing of this one is after it.
+ */
 export async function projectHead(run: (args: string[]) => Promise<string>, from = 0): Promise<number> {
 	return (await walkHead(run, from)).head;
 }

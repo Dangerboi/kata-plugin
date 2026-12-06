@@ -8,8 +8,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Inbox and attention
 
-- The live inbox and a lead's verdict lines start in a project with more than 1000 Kata events on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page.
-- A shell `kata notify` with `--if-from <actor>` before its issue is read as naming that issue, not the actor.
+- The live inbox and a lead's verdict lines start once Kata holds more than 1000 events, on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page.
+  - On those releases, verdict lines also go on after the Kata daemon is restored from an older database.
+
+#### Repository content
+
+- The ref guard learns the issue a shell `kata notify` names after `--if-from <actor>`, not the actor.
 
 ## [5.4.0] - 2026-12-05
 

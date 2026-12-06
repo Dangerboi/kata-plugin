@@ -130,8 +130,10 @@ export function createVerdicts(deps: VerdictDeps) {
 			const page = asRecord(JSON.parse(raw));
 			const events = Array.isArray(page?.events) ? page.events : [], next = page?.next_after_id;
 			if (typeof next !== "number") throw new Error("kata events returned no page");
-			// A cursor older than a purge gets only the marker: the gap is lost, and reading goes on after it.
+			// A cursor older than a purge gets only the marker: the gap is lost, and reading goes on after it. A cursor past the daemon's
+			// head (Kata after 0.24.0, on a daemon restored from an older database) gets that head: the cursor starts over there.
 			if (page?.reset_required === true) deps.debug(new Error(`kata events reset the verdict cursor to ${next}`));
+			if (page?.reset_required === true && next < from) { cursor = pos = next; if (deps.session() === session) deps.cursor.set(next); continue; }
 			for (const raw of events) {
 				const reply = replyOf(raw);
 				if (!reply) { const id = asRecord(raw)?.event_id; if (typeof id === "number") advance(id); continue; }

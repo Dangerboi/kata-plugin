@@ -10,7 +10,7 @@ function replyEvent(id: number, target: number, o: { kind?: string; teammate?: s
 	return { event_id: id, type: "issue.commented", project_name: "proj", issue_short_id: "vrfy", related_issue_short_id: o.issue ?? `t${String(target).padStart(3, "0")}x`, actor: o.actor ?? "lead-actor",
 		payload: { reply_to_uid: uid(target), reply_kind: o.kind ?? "refute", comment_uid: uid(id), teammate: o.teammate ?? "verifier", body: o.body ?? "no" } };
 }
-function harness(o: { session?: () => string | undefined; headGate?: Promise<void>; afterFetch?: (read: number) => Promise<void> | undefined; events?: any[]; authors?: Record<string, string>; handle?: string; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; findingHandles?: Record<string, string>; issues?: string[]; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number } = {}) {
+function harness(o: { session?: () => string | undefined; headGate?: Promise<void>; afterFetch?: (read: number) => Promise<void> | undefined; events?: any[]; authors?: Record<string, string>; handle?: string; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; findingHandles?: Record<string, string>; issues?: string[]; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number; daemonHead?: () => number } = {}) {
 	const delivered: { verdict: Verdict; live: boolean }[] = [], shows: string[] = [], reads: number[] = [], debugged: unknown[] = [];
 	let cursor: number | undefined, clock = 0;
 	const timers: { fn: () => void; ms: number }[] = [];
@@ -24,6 +24,8 @@ function harness(o: { session?: () => string | undefined; headGate?: Promise<voi
 			await o.afterFetch?.(reads.length);
 			if (o.pageFails?.()) throw new Error("kata is down");
 			if (o.purgedBefore !== undefined && after < o.purgedBefore) return JSON.stringify({ events: [], reset_required: true, next_after_id: o.purgedBefore });
+			// Kata after 0.24.0 answers a cursor past the daemon's head with a reset to that head.
+			if (o.daemonHead && after > o.daemonHead()) return JSON.stringify({ events: [], reset_required: true, next_after_id: o.daemonHead() });
 			return JSON.stringify({ events: page, next_after_id: next });
 		},
 		show: async ref => {
@@ -232,6 +234,18 @@ test("a cursor older than a purge goes on from the marker; the lost gap is noted
 	expect(String((t.debugged[0] as Error).message)).toContain("reset");
 	expect(t.delivered.map(d => d.verdict.id)).toEqual([30]);
 	expect(t.cursor()).toBe(30);
+});
+
+test("a cursor past the head of a daemon restored from an older database starts over at that head, and later verdicts are handed over", async () => {
+	const events = [replyEvent(5, 1), replyEvent(30, 2)];
+	const t = harness({ events, authors, head: 9000, daemonHead: () => events.at(-1)!.event_id });
+	t.v.arm(); await t.v.poll({ force: true });
+	expect(t.cursor()).toBe(30);
+	expect(t.delivered).toEqual([]);
+	events.push(replyEvent(31, 3));
+	await t.v.poll({ force: true });
+	expect(t.delivered.map(d => d.verdict.id)).toEqual([31]);
+	expect(t.cursor()).toBe(31);
 });
 
 test("a reply to a saved finding needs no lookup, and costs none of the lookup cap", async () => {

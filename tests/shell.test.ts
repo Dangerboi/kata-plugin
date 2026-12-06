@@ -499,6 +499,7 @@ test("Kata issue operands respect flags and command arity", () => {
     ["kata wait j7x2 k7x2", ["j7x2", "k7x2"]],
     ["kata label add m7x2 beef", ["m7x2"]],
     ["kata edit n7x2 --parent p7x2,r7x2", ["p7x2", "r7x2", "n7x2"]],
+    ["kata notify --to lead --clear --if-from work s7x2", ["s7x2"]],
   ] as const) {
     expect(callRefs(shell.commands(command)[0].words), command).toEqual([...refs]);
   }
