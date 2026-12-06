@@ -16,6 +16,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Delegates
 
 - A lead's verdict lines in its `todowrite` result start on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page. Before, they could fail to start once Kata held 1000 or more events.
+- An archived or deleted lead that still owes work asks OpenCode whether its session ended once per change a subagent makes, instead of once per saved entry and again after each end of its own; a server shutdown waits for every such check.
 
 #### Repository content
 

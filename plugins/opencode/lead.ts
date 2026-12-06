@@ -104,12 +104,20 @@ export function createLead(deps: LeadDeps): Lead {
 	// A `kind` check the compiler does not narrow on, for code that awaits between checks.
 	const is = (kind: State["kind"]) => state.kind === kind;
 	const log = entryLog({ entries: deps.entries, save: entries => storage.saveEntries(id, entries), debug });
-	let again: Promise<unknown> = Promise.resolve();
 	function appendEntry(customType: string, data: unknown) {
 		log.append(customType, data);
 		if (state.kind === "owing") { state.changed = true; kick(); }
 	}
-	function kick() { again = endAgain().catch(debug); }
+	// One end attempt at a time; `again` covers it to the end. A change saved before its fate read answers is the attempt's to
+	// handle (the end that read leads to looks at the core then); one saved after it makes the attempt run once more.
+	let again: Promise<void> = Promise.resolve(), attempt: { looked: boolean; rerun: boolean } | undefined;
+	function kick() {
+		if (attempt) { if (attempt.looked) attempt.rerun = true; return; }
+		const run: { looked: boolean; rerun: boolean } = attempt = { looked: false, rerun: true };
+		again = (async () => {
+			while (run.rerun) { run.looked = run.rerun = false; await endAgain(() => { run.looked = true; }).catch(debug); }
+		})().finally(() => { attempt = undefined; });
+	}
 
 	const records = new Map<string, DelegateRecord>();
 	const delegates = recordStore(() => records, ctx => records.get(sessionIdOf(ctx) ?? ""));
@@ -156,7 +164,8 @@ export function createLead(deps: LeadDeps): Lead {
 	}
 	const releaseAll = () => { for (const call of Array.from(reserved)) release(call); };
 
-	// One end at a time. A change saved while it runs may be later than its last look at the core, so it ends once more.
+	// One end at a time. A change saved after its look at the core may be one it did not see, so it ends once more; what the
+	// core saves while it ends (the end's own state, and the jobs queued ahead of it) is what it saw.
 	let ending: Promise<boolean> | undefined;
 	let endingResumable = true;
 	function end(resumable = true): Promise<boolean> {
@@ -166,8 +175,8 @@ export function createLead(deps: LeadDeps): Lead {
 			endingResumable = resumable;
 			releaseAll();
 			await bound;
-			if (state.kind === "owing") state.changed = false;
 			const keep = await core.session.end(ctx, { resumable });
+			if (state.kind === "owing") state.changed = false;
 			// Owing from here: a change saved during the awaits below ends the session again.
 			if (keep && state.kind === "live") state = { kind: "owing", changed: false };
 			await log.settled();
@@ -188,9 +197,12 @@ export function createLead(deps: LeadDeps): Lead {
 	}
 	// What an ended lead kept may be finished now: it ends again, once OpenCode confirms its session is still ended. A
 	// session that is back is no ended session any more. Not while the instance goes away: the next setup looks again.
-	async function endAgain() {
-		if (!is("owing") || ending) return;
+	// `looked` runs once what decides the attempt is known: the fate read answered, or no read is needed (an end in flight
+	// kicks again when it is done).
+	async function endAgain(looked: () => void) {
+		if (state.kind !== "owing" || !state.changed || ending) return looked();
 		const fate = await deps.fate();
+		looked();
 		if (fate === "alive" || !is("suspended")) await revive(fate);
 	}
 	async function flagged(): Promise<boolean> {
