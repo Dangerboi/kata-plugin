@@ -598,7 +598,7 @@ esac
     const later = { ...first, toolCall: { ...first.toolCall, args: { Path: "task.md", Content: "- [ ] later" } } };
     expect(handle(later)).toMatchObject({ decision: "ask" });
     expect(handle({ ...later, hookEventName: "PostToolUse" })).toMatchObject({ decision: "ask" });
-    expect(readFileSync(log, "utf8")).not.toContain("close demo#first1 --wontfix");
+    expect(readFileSync(log, "utf8")).toContain("close demo#first1 --wontfix");
   } finally {
     if (previousKata === undefined) delete process.env.KATA_EXECUTABLE; else process.env.KATA_EXECUTABLE = previousKata;
     if (previousCounter === undefined) delete process.env.KATA_COUNTER; else process.env.KATA_COUNTER = previousCounter;

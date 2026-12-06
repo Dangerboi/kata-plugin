@@ -623,11 +623,15 @@ export function handle(event: HookEvent): HookResult {
 
   if (file && (isWriteTool(name) || isEditTool(name))) {
     if (event.hookEventName === "PostToolUse") {
-      if (!event.error && (state.pending || state.retry)) {
+      const writeSucceeded = !event.error && !(typeof event.result === "string" && /\b(?:failed|failure|error|denied)\b/i.test(event.result));
+      if (writeSucceeded && (state.pending || state.retry)) {
         const pending = state.pending;
         if (pending) {
           const createError = createPendingTasks(pending, cwd, id);
-          if (createError) return { decision: "deny", reason: createError };
+          if (createError) {
+            save(id, state);
+            return { decision: "deny", reason: createError };
+          }
         }
         const retry: SideEffectRetry = {
           reopen: [...(state.retry?.reopen ?? []), ...(pending?.reopen ?? [])],
