@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
-- A lead's verdict lines in its `todowrite` result start once Kata holds more than 1000 events, on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page.
+- A lead's verdict lines in its `todowrite` result start on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page. Before, they could fail to start once Kata held 1000 or more events.
 
 #### Repository content
 

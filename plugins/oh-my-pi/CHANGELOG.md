@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Inbox and attention
 
-- The live inbox starts once its project holds more than 1000 events, and a lead's verdict lines once Kata does, on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page.
+- The live inbox and a lead's verdict lines start on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page. Before, they could fail to start once Kata held 1000 or more events.
 
 #### Repository content
 
