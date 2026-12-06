@@ -13,6 +13,8 @@ import { WORDING } from "./host-wording";
 
 // How long a hook waits for a session's first binding to its plan before it carries on without the plan.
 const READY_MS = 10_000;
+// How long an end attempt waits for OpenCode to say what became of the lead's session; a later answer counts as unknown.
+const FATE_MS = 10_000;
 
 // What OpenCode says of a session: "gone" (it no longer holds it), "archived", "alive", or "unknown" when the read failed otherwise.
 export type Fate = "alive" | "archived" | "gone" | "unknown";
@@ -95,7 +97,7 @@ interface LeadDeps {
 
 // Where the lead is in its life. `live`: `flagged` says whether storage records it as an ended session (unknown until read
 // once). `owing`: it ended and the core says to keep it, so storage records it as ended; `changed`: its core saved a change
-// since its last end began, so what it kept may be finished now. `ended`: forgotten, and nothing more is saved. `suspended`: the instance is going away.
+// since its last end looked at the core, so what it kept may be finished now. `ended`: forgotten, and nothing more is saved. `suspended`: the instance is going away.
 type State = { kind: "live"; flagged?: boolean } | { kind: "owing"; changed: boolean } | { kind: "ended" } | { kind: "suspended" };
 
 export function createLead(deps: LeadDeps): Lead {
@@ -108,14 +110,20 @@ export function createLead(deps: LeadDeps): Lead {
 		log.append(customType, data);
 		if (state.kind === "owing") { state.changed = true; kick(); }
 	}
-	// One end attempt at a time; `again` covers it to the end. A change saved before its fate read answers is the attempt's to
-	// handle (the end that read leads to looks at the core then); one saved after it makes the attempt run once more.
-	let again: Promise<void> = Promise.resolve(), attempt: { looked: boolean; rerun: boolean } | undefined;
+	// One end attempt at a time; `again` covers it to the end. A change saved while its fate read is out is that read's to handle:
+	// the end it leads to looks at the core then, and an unknown answer, which leads to none, runs the attempt once more. A change
+	// saved after the read answered makes it run once more too.
+	type Attempt = { looked: boolean; waiting: boolean; rerun: boolean };
+	let again: Promise<void> = Promise.resolve(), attempt: Attempt | undefined;
 	function kick() {
-		if (attempt) { if (attempt.looked) attempt.rerun = true; return; }
-		const run: { looked: boolean; rerun: boolean } = attempt = { looked: false, rerun: true };
+		if (attempt) { if (attempt.looked) attempt.rerun = true; else attempt.waiting = true; return; }
+		const run: Attempt = attempt = { looked: false, waiting: false, rerun: true };
 		again = (async () => {
-			while (run.rerun) { run.looked = run.rerun = false; await endAgain(() => { run.looked = true; }).catch(debug); }
+			while (run.rerun) {
+				run.looked = run.waiting = run.rerun = false;
+				const fate = await endAgain(() => { run.looked = true; }).catch((error: unknown) => { debug(error); return undefined; });
+				if (fate === "unknown" && run.waiting) run.rerun = true;
+			}
 			// Cleared in the step that found no rerun: a kick after it starts a new attempt.
 			attempt = undefined;
 		})();
@@ -166,8 +174,9 @@ export function createLead(deps: LeadDeps): Lead {
 	}
 	const releaseAll = () => { for (const call of Array.from(reserved)) release(call); };
 
-	// One end at a time. A change saved after its look at the core may be one it did not see, so it ends once more; what the
-	// core saves while it ends (the end's own state, and the jobs queued ahead of it) is what it saw.
+	// One end at a time. A change saved after its look at the core may be one it did not see, so it ends once more. What the
+	// core saves while it ends is taken as seen: the end's own state, and the jobs queued ahead of it; a delegate's note saved
+	// outside the queue is followed by a job queued behind the end, which saves again.
 	let ending: Promise<boolean> | undefined;
 	let endingResumable = true;
 	function end(resumable = true): Promise<boolean> {
@@ -200,12 +209,13 @@ export function createLead(deps: LeadDeps): Lead {
 	// What an ended lead kept may be finished now: it ends again, once OpenCode confirms its session is still ended. A
 	// session that is back is no ended session any more. Not while the instance goes away: the next setup looks again.
 	// `looked` runs once what decides the attempt is known: the fate read answered, or no read is needed (an end in flight
-	// kicks again when it is done).
-	async function endAgain(looked: () => void) {
-		if (state.kind !== "owing" || !state.changed || ending) return looked();
-		const fate = await deps.fate();
+	// kicks again when it is done). Returns the fate read, if any; a read OpenCode does not answer within FATE_MS is unknown.
+	async function endAgain(looked: () => void): Promise<Fate | undefined> {
+		if (state.kind !== "owing" || !state.changed || ending) { looked(); return undefined; }
+		const fate = await waitAtMost(deps.fate(), FATE_MS, debug, nodePlatform) ?? "unknown";
 		looked();
 		if (fate === "alive" || !is("suspended")) await revive(fate);
+		return fate;
 	}
 	async function flagged(): Promise<boolean> {
 		if (state.kind === "owing") return true;

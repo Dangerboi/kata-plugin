@@ -634,35 +634,61 @@ test("a background call whose child never reaches a context hook frees its item 
 	expect(statusOf(await item(id, "Implement parser module"))).toBe("closed:done");
 });
 
-test("an archived lead that still owes work asks OpenCode for its fate once when a delegate finishes, also after a read that failed", async () => {
+// A lead archived while two delegates run: it stays an ended session that owes work, and ends again when its core saves a change.
+// `fates` counts its reads of the lead's session (`sessionOf` caches every other read of it).
+async function owingLead() {
 	const { host, id } = await startLead();
 	const session = host.sessions.get(id)!;
-	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"], ["Update the docs", "pending"]));
-	// Running delegates are work owed: the archived lead stays an ended session that ends again when its core saves a change.
-	const children = [];
-	for (const prompt of ["Implement parser module in the background.", "Write the changelog entry in the background.", "Update the docs in the background.", "Survey the repository layout in the background."]) {
-		const { child } = await spawn(host, id, { prompt, background: true });
-		await host.context(child.id);
-		children.push(child);
-	}
+	await write(host, id, todos(["Implement parser module", "pending"]));
+	const { child: tracked } = await spawn(host, id, { prompt: "Implement parser module in the background.", background: true });
+	await host.context(tracked.id);
+	const { child: untracked } = await spawn(host, id, { prompt: "Survey the repository layout in the background.", background: true });
+	await host.context(untracked.id);
 	session.archived = Date.now();
 	await host.emit("session.archived", { sessionID: id });
-	const fates = () => host.gets.filter(sessionID => sessionID === id).length;
-	// An untracked delegate's interrupted run saves several changes in one settle: one end attempt, one read.
-	let before = fates();
-	await finish(host, children[3], async () => "Nothing done.", "session.execution.interrupted");
-	expect(fates() - before).toBe(1);
-	// OpenCode's answer is unknown while the read fails: nothing ends, and each later change asks again.
-	session.getFails = true;
-	before = fates();
-	await finish(host, children[0], async (_child, system) => { await closeAs(system); return "Done."; });
-	expect(fates()).toBeGreaterThan(before);
-	session.getFails = false;
-	before = fates();
-	await finish(host, children[1], async (_child, system) => { await closeAs(system); return "Done."; });
-	// Shutting down waits for every end attempt. The end's own save asks nothing more.
+	return { host, session, tracked, untracked, fates: () => host.gets.filter(sessionID => sessionID === id).length };
+}
+const interrupted = (host: OpenCodeInstance, child: FakeSession) => finish(host, child, async () => "Nothing done.", "session.execution.interrupted");
+
+test("an archived lead that still owes work asks OpenCode for its fate once when a delegate's run ends, not once per change it saves", async () => {
+	const { host, untracked, fates } = await owingLead();
+	const before = fates();
+	// The untracked run's report and exit are several changes, saved in one settle; the end they lead to saves its own.
+	await interrupted(host, untracked);
 	await host.shutdown();
 	expect(fates() - before).toBe(1);
+});
+
+test("a change saved while an archived lead's fate read is out gets a read of its own when the answer is unknown", async () => {
+	const { host, session, untracked, fates } = await owingLead();
+	const { promise: held, resolve: answer } = Promise.withResolvers<void>();
+	let first = true;
+	session.getHold = () => first ? (first = false, held) : undefined;
+	session.getFails = true;
+	const before = fates();
+	// Every change of the settle is saved while the first read waits; that read then fails, so no end looked at them.
+	await interrupted(host, untracked);
+	expect(fates() - before).toBe(1);
+	answer();
+	expect(await until(() => fates() - before === 2)).toBe(true);
+	await host.shutdown();
+	expect(fates() - before).toBe(2);
+});
+
+test("an instance going away waits for an end attempt whose fate read is still out", async () => {
+	const { host, session, untracked } = await owingLead();
+	const { promise: held, resolve: answer } = Promise.withResolvers<void>();
+	let first = true, asked = 0, answered = 0;
+	session.getHold = () => { asked++; return first ? (first = false, held.then(() => { answered++; })) : void answered++; };
+	await interrupted(host, untracked);
+	expect(asked).toBeGreaterThan(0);
+	let down = false;
+	const shutdown = host.shutdown().then(() => { down = true; });
+	// A real wait: nothing the test can await says the instance would have finished without the attempt.
+	expect(await until(() => down, 300)).toBe(false);
+	answer();
+	await shutdown;
+	expect(answered).toBe(asked);
 });
 
 test("a lead archived with a call still pending and work owed gets its reservations back when it is unarchived", async () => {

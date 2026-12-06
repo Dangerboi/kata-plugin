@@ -39,6 +39,8 @@ export interface FakeSession {
 	archived?: number;
 	/** `session.get` of this session rejects with an error that is not `Session.NotFoundError`, as a failing server would. */
 	getFails?: boolean;
+	/** Called at each `session.get` of this session; the answer waits for the promise it returns, as a slow server's would. */
+	getHold?: () => Promise<void> | undefined;
 }
 
 interface CreateSessionInput {
@@ -255,7 +257,10 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 			},
 			get: async (input: { sessionID: string }) => {
 				gets.push(input.sessionID);
-				if (shared.sessions.get(input.sessionID)?.getFails) throw new Error("fake OpenCode host: session.get failed");
+				const session = shared.sessions.get(input.sessionID);
+				const hold = session?.getHold?.();
+				if (hold) await hold;
+				if (session?.getFails) throw new Error("fake OpenCode host: session.get failed");
 				return encodeSession(requireSession(input.sessionID));
 			},
 			// OpenCode runs the session on a synthetic message unless `resume` is false: a reply meant for the person must not.
