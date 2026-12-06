@@ -4,6 +4,13 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Changed
+
+#### Delegates
+
+- The plugin's saved state keeps a finished child's record in its own session entry instead of in every copy of the state.
+  - An earlier version of the plugin that resumes a session saved this way does not see that record: a later run of the child is tracked as a new one.
+
 ### Fixed
 
 #### Inbox and attention

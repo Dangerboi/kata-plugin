@@ -12,6 +12,24 @@ import { slotKey } from "../core/inbox";
 import { CORE_ENV, debugTo, TRANSCRIPT_ENV, waitAtMost, type Timers } from "../core/platform";
 import { readEnv } from "../plugins/claude-code/hooks/settings";
 import { spawnDetached } from "../core/node-host";
+import { entryLog } from "../core/host-session";
+
+test("an entry log writes the entries one core save appends at once in one save, and an append made while a save runs in the next", async () => {
+  const saves: string[][] = [];
+  let hold: Promise<void> | undefined;
+  const log = entryLog({ save: async entries => { saves.push(entries.map(e => e.customType)); await hold; }, debug: error => { throw error; } });
+  log.append("state", 1); log.append("finished.a", 2); log.append("state", 3);
+  await log.settled();
+  expect(saves).toEqual([["finished.a", "state"]]);
+  const gate = Promise.withResolvers<void>();
+  hold = gate.promise;
+  log.append("finished.b", 4);
+  while (saves.length < 2) await Promise.resolve();
+  log.append("state", 5);
+  gate.resolve();
+  await log.settled();
+  expect(saves.slice(1)).toEqual([["finished.a", "state", "finished.b"], ["finished.a", "finished.b", "state"]]);
+});
 
 test("the pure SHA-256 matches the published vectors", () => {
   expect(sha256Hex("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");

@@ -140,7 +140,7 @@ test("a delegate whose assignment failed on an issue another teammate owns write
   expect(labels(view)).toEqual(labels(before));
   expect(view.comments ?? []).toEqual(before.comments ?? []);
   expect(await requestsFor(ref)).toBe(notified);
-  expect(savedDelegates(a.entries)).toBeUndefined();
+  expect(savedDelegates(a.entries)).toEqual([]);
 });
 
 test("check binds nothing for a spawn naming a blocked item, a plan task or a ticket item, and says where its report goes", async () => {

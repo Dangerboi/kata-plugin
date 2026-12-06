@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
+import { snapshotEntry } from "../core/kata-core";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Untracked delegates and reports: an untracked delegate's report on the plan parent, its follow-ups, and the report posted under its teammate.
-const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, refOf, ticketRef, resume, closeByDelegate, savedDelegates, reportsOf, requestsFor } = delegatesFixture();
+const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, refOf, ticketRef, resume, closeByDelegate, savedDelegates, latestSnapshot, reportsOf, requestsFor } = delegatesFixture();
 
 test("an untracked delegate that exits with a report leaves it as a comment on the plan parent, under its teammate, and makes no issue", async () => {
   const a = lead(); const parent = await a.plan(["Build the rho widget"]);
@@ -273,13 +274,13 @@ test("a report whose post failed is retried on the parent it was first sent to, 
 test("a saved record an earlier version kept with a mission is taken as recorded: its report is not posted again", async () => {
   const a = lead(); const parent = await a.plan(["Build the sigma-two widget"]);
   await a.scout("legacy-scout", "Already recorded.");
-  const saved = (a.entries.filter(e => e.type === "custom").at(-1)?.data) as any;
-  const record = saved.delegates.find((d: any) => d.id === "legacy-scout");
+  const saved = latestSnapshot(a.entries);
+  const record = savedDelegates(a.entries).find((d: any) => d.id === "legacy-scout");
   const { reportedOn, ...rest } = record;
   const old = structuredClone(saved);
   old.delegates = [{ ...rest, state: "untracked", exited: "completed", report: "Not posted a second time.", mission: reportedOn }];
   const before = (await reportsOf(parent)).length;
-  const b = lead({ entries: [{ type: "custom", customType: a.entries.filter(e => e.type === "custom").at(-1)!.customType, data: old }], id: a.id });
+  const b = lead({ entries: [{ type: "custom", customType: snapshotEntry("omp"), data: old }], id: a.id });
   await b.view();
   await b.core.session.stop(b.ctx, []);
   expect((await reportsOf(parent)).length).toBe(before);
@@ -453,13 +454,17 @@ test("a ticket item a live delegate holds is not named as the item an untracked 
   expectGeneric(lines[0]);
 });
 
-test("an untracked delegate that exited with no report is still told as untracked after a reload", async () => {
+test("an untracked delegate that exited with no report is still told as untracked after a reload, and is no longer saved once told", async () => {
   const a = lead(); await a.plan(["Build the sigma widget", "Lead step"]);
   await runs(a, "silent", "Please build a sigma widget with extra layout");
   expect(savedDelegates(a.entries)?.find((d: any) => d.id === "silent")?.unnamed).toBeDefined();
   const b = await resume(a);
   expect(await untrackedLines(b, "Lead step")).toEqual([expect.stringContaining("subagent silent ran untracked")]);
+  // Told, it has nothing left to resume: a later resume does not take its older saved record back.
+  await b.view();
+  expect(savedDelegates(b.entries).map((d: any) => d.id)).not.toContain("silent");
   const c = await resume(b);
+  expect(c.store.get("silent")).toBeUndefined();
   expect(await untrackedLines(c, "Lead step")).toEqual([]);
 });
 
