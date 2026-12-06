@@ -4029,8 +4029,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// ------------------------------------------------------------ verdicts
 
-	// A told verdict's key as versions before the comment-uid key wrote it: `verdict:<event id>`.
-	const LEGACY_VERDICT_KEY = /^verdict:\d+$/;
+	// A verdict key as versions before the comment-uid key wrote it: `verdict:<event id>`.
+	const LEGACY_VERDICT_KEY = /^verdict:(\d+)$/;
+	const legacyPast = (head: number) => (key: string) => { const m = LEGACY_VERDICT_KEY.exec(key); return !!m && Number(m[1]) > head; };
+
 	// The seconds between inbox reads (`KATA_INBOX_POLL_SECONDS`), as milliseconds.
 	const inboxIntervalMs = () => {
 		const raw = setting("KATA_INBOX_POLL_SECONDS");
@@ -4047,8 +4049,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// Read fresh each time, not remembered: a head kept for the process would start a different Kata store past its events.
 		head: () => projectHead(args => kata.run(NO_JOB, [...args, "--all"], workingDir(), { workspace: false })),
 		cursor: { get: () => state.verdictCursor, set: id => { state.verdictCursor = id; } },
-		// Keys an earlier version told by event id name other events past a restored daemon's head.
-		rewound: () => state.lead.retire(key => LEGACY_VERDICT_KEY.test(key)),
+		// Keys an earlier version wrote by event id, past the head a read found, name events no read has seen yet (a restored daemon gives those ids again).
+		freshHead: head => state.lead.retire(legacyPast(head)),
 		events: (after, limit) => kata.run(NO_JOB, ["events", "--all", "--json", "--after", String(after), "--limit", String(limit)], workingDir(), { workspace: false }),
 		show: ref => kata.run(NO_JOB, ["show", ref, "--json"], workingDir()),
 		actor: () => actor(NO_JOB, workingDir()),
@@ -4061,8 +4063,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			// Queued on the session the read began in, whichever session is current when it ends, and kept while the plan is local: the cursor has moved past the event.
 			const session = state, key = `verdict:${uid}`, queue = () => tellLead(key, text, undefined, session, true);
 			// A verdict delivered live is told under its key too, and a told key is not delivered again: a resume that reads it again (the cursor was held before an unreadable reply) does not tell it twice, live or queued.
-			// The key is the reply's comment uid, which a restored daemon never gives again; a session an earlier version saved holds event-id keys, kept until a rewind retires them.
-			if (session.lead.has(key) || session.lead.has(`verdict:${id}`)) return;
+			// The key is the reply's comment uid, which a restored daemon never gives again. A session an earlier version saved holds event-id keys, told or
+			// still queued: they stand for the verdict until a head below them retires them.
+			const legacy = `verdict:${id}`;
+			if (session.lead.has(key) || session.lead.has(legacy) || session.lead.queued(legacy)) return;
 			if (live && follower && host.liveInbox) { try { deliverLive(host.liveInbox, text, committed => committed ? session.lead.told(key) : queue()); } catch (error) { debug(error); queue(); } }
 			else queue();
 		},

@@ -32,6 +32,8 @@ export function createLeadNotices() {
 		},
 		// Whether the key is told already (taken by a result, marked by `told`, or restored from a snapshot).
 		has(key: string): boolean { return told.has(key); },
+		// Whether a line is queued under the key.
+		queued(key: string): boolean { return queue.some(n => n.key === key); },
 		// Marks a key told without queueing a line: its news was delivered another way, so a queued or restored copy is dropped too.
 		told(key: string): void {
 			queue = queue.filter(n => n.key !== key);

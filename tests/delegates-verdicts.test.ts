@@ -329,32 +329,43 @@ function withSnapshot(entries: any[], change: (data: any) => void): any[] {
 	return copy;
 }
 
-test("a session an earlier version saved, which told a verdict under its event id, does not tell it again when a resume reads it again", async () => {
-	const { a, handle } = await started("builder-nine", "Build the legacy widget");
-	await text(await step(a, "Lead step"));
+// A lead that read one refute, and its saved state rewritten as an earlier version wrote it: the verdict's key is its event id, and the
+// cursor is held back before it, as when an unreadable reply held it. `as` edits the snapshot's notices further.
+async function legacyLead(name: string, title: string, as: (data: any, key: string) => void) {
+	const { a, handle } = await started(name, title);
+	await step(a, "Lead step");
 	const before = await storeHead();
 	const { reply } = await answer("refute", handle, "mate-verifier");
 	fault.skew = LIMITS.inboxPollMs * 2;
-	expect(text(await step(a, "Lead step"))).toContain("refuted builder-nine's comment");
-	const id = await eventOf(reply.uid, before);
-	// As an earlier version saved it: the verdict told under its event id, and a cursor held back before it.
+	expect(text(await step(a, "Lead step"))).toContain(`refuted ${name}'s comment`);
+	const key = `verdict:${await eventOf(reply.uid, before)}`;
 	const entries = withSnapshot(a.entries, data => {
 		expect(data.lead.told).toContain(`verdict:${reply.uid}`);
-		data.lead.told = data.lead.told.map((key: string) => key === `verdict:${reply.uid}` ? `verdict:${id}` : key);
+		data.lead.told = data.lead.told.filter((k: string) => k !== `verdict:${reply.uid}`);
 		data.verdicts = before;
+		as(data, key);
 	});
-	const b = lead({ entries, id: a.id });
-	await b.core.session.start(b.ctx);
-	expect(text(await step(b, "Lead step"))).not.toContain("refuted");
+	const resume = async (saved = entries) => { const b = lead({ entries: saved, id: a.id }); await b.core.session.start(b.ctx); return text(await step(b, "Lead step")); };
+	return { entries, key, resume };
+}
+
+test("a session an earlier version saved, which told a verdict under its event id, does not tell it again when a resume reads it again", async () => {
+	const { entries, key, resume } = await legacyLead("builder-nine", "Build the legacy widget", (data, k) => { data.lead.told.push(k); });
+	expect(await resume()).not.toContain("refuted");
 	// The same resume with no told key at all reads the verdict again: the told key is what held it back.
-	const c = lead({ entries: withSnapshot(entries, data => { data.lead.told = data.lead.told.filter((key: string) => key !== `verdict:${id}`); }), id: a.id });
-	await c.core.session.start(c.ctx);
-	expect(text(await step(c, "Lead step"))).toContain("refuted builder-nine's comment");
+	expect(await resume(withSnapshot(entries, data => { data.lead.told = data.lead.told.filter((k: string) => k !== key); }))).toContain("refuted builder-nine's comment");
+});
+
+test("a session an earlier version saved with a verdict line still queued under its event id tells it once when a resume reads the verdict again", async () => {
+	const { resume } = await legacyLead("builder-eleven", "Build the queued widget", (data, k) => { data.lead.notices = [{ key: k, line: "Kata: the queued verdict line." }]; });
+	const result = await resume();
+	expect(result).toContain("the queued verdict line.");
+	expect(result).not.toContain("refuted builder-eleven's comment");
 });
 
 test("a lead resumed past the head of a daemon restored from an older database tells a reply written after it, though an earlier version told other verdicts under the event ids it gets", async () => {
 	const { a, handle } = await started("builder-ten", "Build the restore widget");
-	await text(await step(a, "Lead step"));
+	await step(a, "Lead step");
 	const restored = await storeHead(), past = restored + 100_000;
 	const entries = withSnapshot(a.entries, data => {
 		data.verdicts = past;
@@ -365,7 +376,7 @@ test("a lead resumed past the head of a daemon restored from an older database t
 		? { ...out, stdout: JSON.stringify({ events: [], reset_required: true, next_after_id: restored }) } : out;
 	const b = lead({ entries, id: a.id });
 	await b.core.session.start(b.ctx);
-	await text(await step(b, "Lead step"));
+	await step(b, "Lead step");
 	const { reply } = await answer("refute", handle, "mate-verifier");
 	expect(await eventOf(reply.uid, restored)).toBeLessThanOrEqual(restored + 50);
 	fault.skew = LIMITS.inboxPollMs * 2;

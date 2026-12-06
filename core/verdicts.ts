@@ -1,7 +1,8 @@
 // Verdicts on a delegate's comments: a reply (confirm, refute, supersede or a plain reply) that someone wrote to a comment one of
 // this lead's delegates left. Kata sends its notice to the delegate's address only, and a verifier usually closes its issue
 // at once, which hides the notice; the event stream keeps the reply whatever its issue's state, so the lead reads that instead.
-// Events are read from a cursor saved with the lead's snapshot, so a verdict is handed over once, by event id.
+// Events are read from a cursor saved with the lead's snapshot, so a verdict is handed over once. What the reader keeps of a reply
+// is keyed by its comment uid, not its event id: a daemon restored from an older database gives the ids past its head again.
 import { verdictText } from "./inbox";
 import { LIMITS } from "./limits";
 import { asRecord, isExitNote, REPORT_HEADING } from "./model";
@@ -20,8 +21,9 @@ export type VerdictDeps = {
 	/** The newest event id of the store (every project): the cursor starts there, so earlier history is never read. */
 	head(): Promise<number>;
 	cursor: { get(): number | undefined; set(id: number): void };
-	/** The cursor moved down to the head of a daemon restored from an older database: event ids past that head will name other events now. */
-	rewound(): void;
+	/** `head` is the store's newest event as a read found it: when the first delegate began, or a reset from a daemon restored from an older database.
+	 *  Ids past it that the lead kept from earlier reads name events no read has seen yet. */
+	freshHead(head: number): void;
 	/** The raw output of `kata events --all --json --after <after> --limit <limit>` (every project); rejects when Kata cannot answer. */
 	events(after: number, limit: number): Promise<string>;
 	/** The raw output of `kata show <ref> --json`. */
@@ -70,11 +72,11 @@ export function isVerdict(reply: Pick<Reply, "kind" | "teammate" | "body">, targ
 const withSuffix = (handle: string | undefined) => handle && handleSuffix(handle) ? handle : undefined;
 
 export function createVerdicts(deps: VerdictDeps) {
-	// Who wrote each comment seen, by uid: one `kata show` of the target's issue fills every comment of it.
-	const authors = new Map<string, Author>(), handles = new Map<string, string>(), failures = new Map<number, number>();
+	// Who wrote each comment seen, by uid: one `kata show` of the target's issue fills every comment of it. `failures`: the failed lookups of each reply, by its uid.
+	const authors = new Map<string, Author>(), handles = new Map<string, string>(), failures = new Map<string, number>();
 	// `running` is the read in flight and the session it is for; `queued` the one forced read waiting behind it (a stream line asked for it, and the running read may have fetched its page before that event).
-	// Verdicts handed over past a reply that is still being retried: the cursor stays before it, so a re-read meets them again.
-	const handed = new Set<number>();
+	// Verdicts handed over past a reply that is still being retried, by uid, with their event ids: the cursor stays before it, so a re-read meets them again.
+	const handed = new Map<string, number>();
 	let timer: unknown, misses = 0, epoch = 0;
 	let polledAt: { at: number; session: string | undefined } | undefined, running: { session: string | undefined; done: Promise<void> } | undefined, queued: { session: string | undefined; live: boolean; done: Promise<void> } | undefined, head: { session: string | undefined; ready: Promise<void> } | undefined;
 
@@ -84,7 +86,7 @@ export function createVerdicts(deps: VerdictDeps) {
 		if (deps.cursor.get() !== undefined || head?.session === session && head) return;
 		const ready: Promise<void> = deps.head().then(id => {
 			// A head that came back for another session is dropped, so arming again (the session came back) asks for it again.
-			if (deps.session() === session) { if (deps.cursor.get() === undefined) deps.cursor.set(id); } else if (head?.ready === ready) head = undefined;
+			if (deps.session() === session) { if (deps.cursor.get() === undefined) { deps.cursor.set(id); deps.freshHead(id); } } else if (head?.ready === ready) head = undefined;
 		}, error => { deps.debug(error); if (head?.ready === ready) head = undefined; });
 		head = { session, ready };
 	}
@@ -134,12 +136,11 @@ export function createVerdicts(deps: VerdictDeps) {
 			if (typeof next !== "number") throw new Error("kata events returned no page");
 			// A cursor older than a purge gets only the marker: the gap is lost, and reading goes on after it.
 			if (page?.reset_required === true) deps.debug(new Error(`kata events reset the verdict cursor to ${next}`));
-			// A cursor past the head of a daemon restored from an older database (Kata after 0.24.0) gets that head: the ids past it will
-			// name new events, so the cursor moves down to it, the records kept by event id go, and reading goes on from there.
+			// A read past the head of a daemon restored from an older database (Kata after 0.24.0) gets that head: the ids past it will name
+			// new events. The cursor moves down to it (a cursor held before an unread reply stays), and reading goes on from the cursor.
 			if (page?.reset_required === true && next < from) {
-				cursor = pos = next; again = false;
-				handed.clear(); failures.clear();
-				if (deps.session() === session) { deps.cursor.set(next); deps.rewound(); }
+				cursor = pos = Math.min(next, cursor!); again = false;
+				if (deps.session() === session) { deps.cursor.set(cursor); deps.freshHead(next); }
 				continue;
 			}
 			for (const raw of events) {
@@ -157,18 +158,18 @@ export function createVerdicts(deps: VerdictDeps) {
 					} catch (error) {
 						deps.debug(error);
 						// A reply whose target cannot be read is retried at the next read, and let go after a few.
-						const tried = (failures.get(reply.id) ?? 0) + 1;
-						failures.set(reply.id, tried);
+						const tried = (failures.get(reply.replyUid) ?? 0) + 1;
+						failures.set(reply.replyUid, tried);
 						if (tried < LIMITS.verdictAttempts) { again = true; continue; }
 						target = null;
 					}
 					if (deps.session() !== session) return false;
 					const delegate = target && target.author === mine ? names.get(target.teammate) : undefined;
-					if (delegate && !handed.has(reply.id) && isVerdict(reply, target!, deps.leadTeammate())) {
+					if (delegate && !handed.has(reply.replyUid) && isVerdict(reply, target!, deps.leadTeammate())) {
 						const targetHandle = commentHandle(shortIdOf(reply.targetIssue), reply.targetUid, withSuffix(handles.get(reply.targetUid))), replyHandle = commentHandle(shortIdOf(reply.replyIssue), reply.replyUid, withSuffix(handles.get(reply.replyUid)));
 						const text = verdictText({ of: delegate, replier: reply.teammate ? `${reply.actor}/${reply.teammate}` : reply.actor, kind: reply.kind,
 							targetHandle, targetIssue: reply.targetIssue, replyHandle, replyIssue: reply.replyIssue }, reply.body);
-						if (again) handed.add(reply.id);
+						if (again) handed.set(reply.replyUid, reply.id);
 						deps.deliver({ id: reply.id, uid: reply.replyUid, text }, live);
 					}
 				}
@@ -178,7 +179,7 @@ export function createVerdicts(deps: VerdictDeps) {
 			pos = next;
 			if (next <= from || events.length < LIMITS.verdictPage && page?.reset_required !== true) break;
 		}
-		for (const id of handed) if (id <= cursor) handed.delete(id);
+		for (const [uid, id] of handed) if (id <= cursor) handed.delete(uid);
 		return again;
 	}
 

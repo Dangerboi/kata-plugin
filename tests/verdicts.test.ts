@@ -6,26 +6,27 @@ import { replyFactsLines, verdictText } from "../core/inbox";
 // The verdict reader against a fake Kata: the cursor, the lookup cap, the throttle and the rules for who counts.
 const LEAD = "lead-mate";
 const uid = (n: number) => `01M8VF5GSHGYQC4AABXF3R${String(n).padStart(4, "0")}`;
-function replyEvent(id: number, target: number, o: { kind?: string; teammate?: string; actor?: string; body?: string; issue?: string } = {}) {
+// `o.uid`: the reply's comment uid, when it is not the one its event id names (a reply that takes an id a restored daemon gives again).
+function replyEvent(id: number, target: number, o: { kind?: string; teammate?: string; actor?: string; body?: string; issue?: string; uid?: string } = {}) {
 	return { event_id: id, type: "issue.commented", project_name: "proj", issue_short_id: "vrfy", related_issue_short_id: o.issue ?? `t${String(target).padStart(3, "0")}x`, actor: o.actor ?? "lead-actor",
-		payload: { reply_to_uid: uid(target), reply_kind: o.kind ?? "refute", comment_uid: uid(id), teammate: o.teammate ?? "verifier", body: o.body ?? "no" } };
+		payload: { reply_to_uid: uid(target), reply_kind: o.kind ?? "refute", comment_uid: o.uid ?? uid(id), teammate: o.teammate ?? "verifier", body: o.body ?? "no" } };
 }
 function harness(o: { session?: () => string | undefined; headGate?: Promise<void>; afterFetch?: (read: number) => Promise<void> | undefined; events?: any[]; authors?: Record<string, string>; handle?: string; delegates?: [string, string][]; head?: number; findings?: Record<string, string>; findingHandles?: Record<string, string>; issues?: string[]; pageFails?: () => boolean; showFails?: () => boolean; purgedBefore?: number; restored?: boolean } = {}) {
 	const delivered: { verdict: Verdict; live: boolean }[] = [], shows: string[] = [], reads: number[] = [], debugged: unknown[] = [];
-	let cursor: number | undefined, clock = 0, rewinds = 0;
+	let cursor: number | undefined, clock = 0;
+	const heads: number[] = [];
 	const timers: { fn: () => void; ms: number }[] = [];
 	const events = o.events ?? [];
 	const deps: VerdictDeps = {
-		now: () => clock, intervalMs: () => LIMITS.inboxPollMs, session: o.session ?? (() => "s1"), head: async () => { await o.headGate; return o.head ?? 0; }, cursor: { get: () => cursor, set: id => { cursor = id; } }, rewound: () => { rewinds++; },
+		now: () => clock, intervalMs: () => LIMITS.inboxPollMs, session: o.session ?? (() => "s1"), head: async () => { await o.headGate; return o.head ?? 0; }, cursor: { get: () => cursor, set: id => { cursor = id; } }, freshHead: head => { heads.push(head); },
 		events: async (after, limit) => {
 			reads.push(after);
 			// The page is fetched when the call starts; `afterFetch` holds the answer back, as a slow Kata does.
-			const page = events.filter(e => e.event_id > after).slice(0, limit), next = page.at(-1)?.event_id ?? Math.max(after, events.at(-1)?.event_id ?? 0);
+			// A daemon restored from an older database, as Kata after 0.24.0 answers a cursor past its head: a reset to that head.
+			const page = events.filter(e => e.event_id > after).slice(0, limit), next = page.at(-1)?.event_id ?? Math.max(after, events.at(-1)?.event_id ?? 0), daemonHead = events.at(-1)?.event_id ?? 0;
 			await o.afterFetch?.(reads.length);
 			if (o.pageFails?.()) throw new Error("kata is down");
 			if (o.purgedBefore !== undefined && after < o.purgedBefore) return JSON.stringify({ events: [], reset_required: true, next_after_id: o.purgedBefore });
-			// A daemon restored from an older database, as Kata after 0.24.0 answers a cursor past its head: a reset to that head.
-			const daemonHead = events.at(-1)?.event_id ?? 0;
 			if (o.restored && after > daemonHead) return JSON.stringify({ events: [], reset_required: true, next_after_id: daemonHead });
 			return JSON.stringify({ events: page, next_after_id: next });
 		},
@@ -41,7 +42,7 @@ function harness(o: { session?: () => string | undefined; headGate?: Promise<voi
 	};
 	// `fire` runs the timer the reader set, as the session's clock would, and waits for the read it starts.
 	const fire = async () => { const timer = timers.shift(); timer?.fn(); await new Promise(resolve => setTimeout(resolve, 0)); await new Promise(resolve => setTimeout(resolve, 0)); return timer; };
-	return { v: createVerdicts(deps), timers, fire, delivered, shows, reads, debugged, cursor: () => cursor, rewinds: () => rewinds, tick: (ms: number) => { clock += ms; } };
+	return { v: createVerdicts(deps), timers, fire, delivered, shows, reads, debugged, cursor: () => cursor, heads, tick: (ms: number) => { clock += ms; } };
 }
 const authors = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(n => [`t${String(n).padStart(3, "0")}`, "builder"]));
 
@@ -235,41 +236,54 @@ test("a cursor older than a purge goes on from the marker; the lost gap is noted
 	expect(String((t.debugged[0] as Error).message)).toContain("reset");
 	expect(t.delivered.map(d => d.verdict.id)).toEqual([30]);
 	expect(t.cursor()).toBe(30);
-	expect(t.rewinds()).toBe(0);
+	expect(t.heads).toEqual([0]);
 });
 
-test("a cursor past the head of a daemon restored from an older database moves down to that head, and a reply written after it is a verdict", async () => {
+test("a cursor past the head of a daemon restored from an older database moves down to that head, and the same read goes on from there", async () => {
 	const events = [replyEvent(5, 1), replyEvent(30, 2)];
-	const t = harness({ events, authors, head: 9000, restored: true });
+	// A reply written while Kata answers the read that finds the restore.
+	const t = harness({ events, authors, head: 9000, restored: true, afterFetch: read => { if (read === 1) events.push(replyEvent(31, 3)); return undefined; } });
 	t.v.arm(); await t.v.poll({ force: true });
-	expect(t.cursor()).toBe(30);
-	expect(t.rewinds()).toBe(1);
-	expect(t.delivered).toEqual([]);
-	events.push(replyEvent(31, 3));
-	await t.v.poll({ force: true });
+	expect(t.reads).toEqual([9000, 30]);
+	expect(t.heads).toEqual([9000, 30]);
 	expect(t.delivered.map(d => d.verdict)).toMatchObject([{ id: 31, uid: uid(31) }]);
 	expect(t.cursor()).toBe(31);
 });
 
-test("a verdict handed over past an unreadable reply does not hide a reply that gets its event id from a restored daemon", async () => {
-	let failing = true;
+test("a verdict handed over past an unreadable reply does not hide a new reply that takes its event id, though the held cursor is not past the restored head", async () => {
 	const events: any[] = [replyEvent(11, 1), replyEvent(12, 2)];
-	const t = harness({ events, authors, head: 10, restored: true, findings: { [uid(2)]: "builder" }, showFails: () => failing });
+	const t = harness({ events, authors, head: 10, restored: true, findings: { [uid(2)]: "builder" }, showFails: () => true });
 	t.v.arm(); await t.v.poll({ force: true });
 	// 11's target cannot be read: the cursor stays before it, and 12 is handed over now.
 	expect(t.delivered.map(d => d.verdict.id)).toEqual([12]);
 	expect(t.cursor()).toBe(10);
-	// The daemon comes back from a database whose head is 5, and its new events take the ids 6 to 12 again.
-	failing = false;
-	events.splice(0, events.length, { event_id: 5, type: "issue.created" });
-	await t.v.poll({ force: true });
-	expect(t.rewinds()).toBe(1);
-	expect(t.cursor()).toBe(5);
-	events.push(...[6, 7, 8, 9, 10, 11].map(id => ({ event_id: id, type: "issue.created" })), replyEvent(12, 2, { body: "a new reply" }));
+	// The daemon comes back from a database whose head is 11: Kata sends no reset to a cursor at 10, and the next reply takes id 12 again.
+	events.splice(1, 1, replyEvent(12, 2, { uid: "01M8VF5GSHGYQC4AABXF3RNEW1", body: "a new reply" }));
 	await t.v.poll({ force: true });
 	expect(t.delivered.map(d => d.verdict.id)).toEqual([12, 12]);
 	expect(t.delivered[1].verdict.text).toContain("a new reply");
-	expect(t.cursor()).toBe(12);
+});
+
+test("a new reply that takes the event id of an unreadable one from a restored daemon gets its own lookups", async () => {
+	const events: any[] = [replyEvent(11, 1)];
+	const t = harness({ events, authors, head: 10, showFails: () => true });
+	t.v.arm();
+	for (let n = 1; n < LIMITS.verdictAttempts; n++) await t.v.poll({ force: true });
+	expect(t.cursor()).toBe(10);
+	// The daemon comes back from a database whose head is 10, and the next reply takes id 11 again: one more failed lookup does not let it go.
+	events.splice(0, 1, replyEvent(11, 1, { uid: "01M8VF5GSHGYQC4AABXF3RNEW2" }));
+	await t.v.poll({ force: true });
+	expect(t.cursor()).toBe(10);
+});
+
+test("a restore between two pages of one read keeps a cursor held before an unreadable reply, which is read again", async () => {
+	const events: any[] = [replyEvent(11, 1), ...Array.from({ length: LIMITS.verdictPage }, (_, i) => ({ event_id: 12 + i, type: "issue.created" }))];
+	// After the first page, the daemon comes back from a database whose head is 300.
+	const t = harness({ events, authors, head: 10, restored: true, showFails: () => true, afterFetch: read => { if (read === 1) events.splice(events.findIndex(e => e.event_id === 300) + 1); return undefined; } });
+	t.v.arm(); await t.v.poll({ force: true });
+	expect(t.heads).toEqual([10, 300]);
+	expect(t.cursor()).toBe(10);
+	expect(t.timers).toHaveLength(1);
 });
 
 test("a reply to a saved finding needs no lookup, and costs none of the lookup cap", async () => {
