@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- Decode encoded task-name refs without changing underscore project names, preserve spawn instructions alongside task names, and report Codex-specific update-plan wording and unknown Bash outcomes accurately.
+
 ## [0.1.0] - 2026-12-04
 
 ### Added

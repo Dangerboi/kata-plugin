@@ -4,7 +4,7 @@ import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { delegateWhere } from "../core/kata-toml";
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
 export { PLUGIN_VERSION } from "../version";
 
 const isSpawnTool = (value: string) => ["spawn_agent", "Agent", "collaboration.spawn_agent", "collaborationspawn_agent"].includes(value);
@@ -52,18 +52,24 @@ const threadSpawnPath = identity(threadSpawn.agent_path || threadSpawn.agentPath
 const transcriptSpawnPath = (sourceEvent: CodexEvent) => {
   const file = sourceEvent.transcript_path || sourceEvent.transcriptPath;
   if (typeof file !== "string") return undefined;
+  let fd: number | undefined;
   try {
-    const first = readFileSync(file, "utf8").split(/\r?\n/, 1)[0];
+    fd = openSync(file, "r");
+    const buffer = Buffer.alloc(64 * 1024);
+    const bytes = readSync(fd, buffer, 0, buffer.length, 0);
+    const first = buffer.subarray(0, bytes).toString("utf8").split(/\r?\n/, 1)[0];
     const row = asObject(JSON.parse(first));
     const source = asObject(row.payload ? asObject(row.payload).source : row.source);
     const subagent = asObject(source.subagent);
     const spawn = asObject(subagent.thread_spawn ?? subagent.threadSpawn);
     return identity(spawn.agent_path || spawn.agentPath);
   } catch { return undefined; }
+  finally { if (fd !== undefined) closeSync(fd); }
 };
 const textFrom = (value: Record<string, any>) => {
-  const text = String(value.task_name || value.taskName || value.prompt || value.description || (typeof value.message === "string" && !/^gAAAA/.test(value.message) ? value.message : "")).trim();
-  return /^[A-Za-z0-9_-]+_[A-Za-z0-9]{4,}$/.test(text) ? text.replace(/^(.*)_([A-Za-z0-9]{4,})$/, "$1#$2").replaceAll("_", "-") : text;
+  const instructions = value.prompt || value.description || (typeof value.message === "string" && !/^gAAAA/.test(value.message) ? value.message : "");
+  const taskName = value.task_name || value.taskName;
+  return [instructions, taskName].filter(value => typeof value === "string" && value.trim()).map(value => String(value).trim()).filter((value, index, all) => all.indexOf(value) === index).join("\n");
 };
 const phasesOf = (plan: CodexPlan): NativePhase[] => plan.map(phase => ({ name: phase.name, tasks: phase.tasks.map(item => ({ content: item.content, status: item.status as NativeStatus })) }));
 const codexPlan = (value: unknown): CodexPlan => {
@@ -83,9 +89,9 @@ async function planUpdate(core: any, ctx: any, state: any, next: CodexPlan): Pro
   const nextPhases = phasesOf(next);
   if (previous.length) {
     const missing = await core.todo.applyRefusal(ctx, { op: "init", previous: previousPhases, next: nextPhases });
-    if (missing) return `${missing}\nCodex update_plan has no cancelled status. Close an omitted issue as wontfix, or send the step back in the list.`;
+    if (missing) return `${codexWording(missing)}\nCodex update_plan has no cancelled status. Close an omitted issue as wontfix, or send the step back in the list.`;
     const completed = await core.todo.applyRefusal(ctx, { op: "done", previous: previousPhases, next: nextPhases });
-    if (completed) return completed;
+    if (completed) return codexWording(completed);
   }
   await core.todo.mirror(ctx, nextPhases);
   await core.todo.apply(ctx, "view", {}, NO_JOB);
@@ -95,14 +101,20 @@ async function planUpdate(core: any, ctx: any, state: any, next: CodexPlan): Pro
   return undefined;
 }
 
+function codexWording(text: string): string {
+  return text
+    .replace("- todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.", "- Remove a step from update_plan only after closing its issue as wontfix with kata close; a ticket item only gets a comment.")
+    .replaceAll(/\/todo\s+takeover\b/gi, "ask the user to take over the issue")
+    .replaceAll(/\/todo\s+workspace\b/gi, "start the next session in")
+    .replaceAll(/\/todo\s+ref\s+<ref>/gi, "kata claim <ref>")
+    .replaceAll(/\btodo\s+(done|drop|append)\b/gi, "update_plan")
+    .replaceAll(/\btodo\s+op=(?:init|view)\b/gi, "update_plan");
+}
+
 async function promptContext(core: any, ctx: any): Promise<string> {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
-  return [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo]
-    .filter(Boolean).join("\n\n")
-    .replaceAll(/\/todo\b/gi, "update_plan")
-    .replaceAll(/\btodo done\b/gi, "update_plan")
-    .replaceAll(/\btodo drop\b/gi, "update_plan")
-    .replaceAll(/\btodo append\b/gi, "update_plan");
+  return codexWording([sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo]
+    .filter(Boolean).join("\n\n"));
 }
 
 async function delegateStart(root: any, core: any, ctx: any, state: any) {
@@ -111,9 +123,18 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   let call: CodexCall | undefined = selectDelegateCall(state.calls, agentId, undefined, id);
   const taskName = identity(event.task_name) || identity(event.taskName) || identity(threadSpawn.task_name || threadSpawn.taskName);
   const nickname = eventAgent(event.nickname);
+  // A rollout path is a stable host identifier. Match it only exactly: a
+  // suffix match lets nested paths (for example `auth/refactor` and
+  // `refactor`) steal one another's reservations.
   const observedPath = threadSpawnPath || transcriptSpawnPath(event);
-  if (!call && observedPath) call = state.calls.find((item: CodexCall) => item.agentPath === observedPath || item.taskName === observedPath || observedPath.endsWith(`/${item.taskName}`));
-  if (!call && taskName) call = selectDelegateCall(state.calls, undefined, taskName);
+  if (!call && observedPath) {
+    const matches = state.calls.filter((item: CodexCall) => item.agentPath === observedPath || item.taskName === observedPath);
+    if (matches.length === 1) call = matches[0];
+  }
+  if (!call && taskName) {
+    const matches = state.calls.filter((item: CodexCall) => !item.started && (item.taskName === taskName || item.nickname === taskName));
+    if (matches.length === 1) call = matches[0];
+  }
   if (!call && nickname) call = selectDelegateCall(state.calls, undefined, nickname);
   const pending = (state.pendingStarts as Array<{ agentType?: string; taskName?: string; nickname?: string }> | undefined) ?? [];
   // A v2 result can arrive before SubagentStart with only task_name/nickname.
@@ -399,7 +420,12 @@ async function run() {
   if (name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch")) {
     await withCore(event, async (core, ctx, state) => {
       const rawContent = event.tool_response ?? event.tool_output;
-      const details = { exitCode: null };
+      const response = outputOf;
+      const isError = event.is_error === true || event.isError === true || event.error !== undefined ||
+        response.is_error === true || response.isError === true || response.error !== undefined;
+      // Codex does not guarantee a numeric exit code in this hook payload.
+      // Preserve explicit error markers while keeping an absent code unknown.
+      const details = { exitCode: null, isError };
       await core.tools.result(ctx, { toolName: tool, input: inputOf, content: rawContent, details });
       // A successful tool result is progress for the persistent Stop reminder cap.
       state.stopAttempts = 0;
