@@ -61,7 +61,10 @@ const transcriptSpawnPath = (sourceEvent: CodexEvent) => {
     return identity(spawn.agent_path || spawn.agentPath);
   } catch { return undefined; }
 };
-const textFrom = (value: Record<string, any>) => String(value.task_name || value.taskName || value.prompt || value.description || (typeof value.message === "string" && !/^gAAAA/.test(value.message) ? value.message : "")).trim();
+const textFrom = (value: Record<string, any>) => {
+  const text = String(value.task_name || value.taskName || value.prompt || value.description || (typeof value.message === "string" && !/^gAAAA/.test(value.message) ? value.message : "")).trim();
+  return /^[A-Za-z0-9_-]+_[A-Za-z0-9]{4,}$/.test(text) ? text.replace(/^(.*)_([A-Za-z0-9]{4,})$/, "$1#$2").replaceAll("_", "-") : text;
+};
 const phasesOf = (plan: CodexPlan): NativePhase[] => plan.map(phase => ({ name: phase.name, tasks: phase.tasks.map(item => ({ content: item.content, status: item.status as NativeStatus })) }));
 const codexPlan = (value: unknown): CodexPlan => {
   const items = Array.isArray(value) ? value : [];
