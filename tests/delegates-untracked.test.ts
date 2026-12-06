@@ -454,13 +454,17 @@ test("a ticket item a live delegate holds is not named as the item an untracked 
   expectGeneric(lines[0]);
 });
 
-test("an untracked delegate that exited with no report is still told as untracked after a reload", async () => {
+test("an untracked delegate that exited with no report is still told as untracked after a reload, and is no longer saved once told", async () => {
   const a = lead(); await a.plan(["Build the sigma widget", "Lead step"]);
   await runs(a, "silent", "Please build a sigma widget with extra layout");
   expect(savedDelegates(a.entries)?.find((d: any) => d.id === "silent")?.unnamed).toBeDefined();
   const b = await resume(a);
   expect(await untrackedLines(b, "Lead step")).toEqual([expect.stringContaining("subagent silent ran untracked")]);
+  // Told, it has nothing left to resume: a later resume does not take its older saved record back.
+  await b.view();
+  expect(savedDelegates(b.entries).map((d: any) => d.id)).not.toContain("silent");
   const c = await resume(b);
+  expect(c.store.get("silent")).toBeUndefined();
   expect(await untrackedLines(c, "Lead step")).toEqual([]);
 });
 
