@@ -33,12 +33,29 @@ export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string
 
 /** Parse the fields Codex may return for a Bash hook result. */
 export function codexBashDetails(response: Record<string, any>, event: Record<string, any> = {}): { exitCode: number | null; isError: boolean } {
-  const rawExit = response.exit_code ?? response.exitCode ?? response.status;
+  // `status` can be ordinary JSON in Bash stdout. Only trust the structured
+  // exit fields supplied by the hook protocol.
+  const rawExit = response.exit_code ?? response.exitCode;
   const exitCode = typeof rawExit === "number" ? rawExit : null;
   const isError = event.is_error === true || event.isError === true || event.error !== undefined ||
     response.is_error === true || response.isError === true || response.error !== undefined ||
     (exitCode !== null && exitCode !== 0);
   return { exitCode, isError };
+}
+
+/** Decode Codex's task_name spelling without changing shared target matching. */
+export function decodeCodexTaskName(text: string, projects: ReadonlySet<string>): string {
+  const lines = text.split(/\r?\n/);
+  const last = lines.at(-1) ?? "";
+  if (!/^[A-Za-z0-9_.-]+_[0-9a-hjkmnp-tv-z]{4,26}$/i.test(last.trim())) return text;
+  const decoded = last.replace(/^([A-Za-z0-9_.-]+)_([0-9a-hjkmnp-tv-z]{4,26})$/i, (whole, encodedProject: string, shortId: string) => {
+    if (projects.has(encodedProject)) return `${encodedProject}#${shortId}`;
+    const normalized = encodedProject.replaceAll("-", "_");
+    const candidates = [...projects].filter(project => project.replaceAll("-", "_") === normalized);
+    return candidates.length === 1 ? `${candidates[0]}#${shortId}` : whole;
+  });
+  lines[lines.length - 1] = decoded;
+  return lines.join("\n");
 }
 
 export const assistantMessage = (text: string): { role: "assistant"; content: string }[] => text.trim() ? [{ role: "assistant", content: text }] : [];
@@ -166,7 +183,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
         bind: ref => `the bare kata claim ${ref}`,
         planIn: folder => `start the next session in ${folder}`,
       },
-      delegateHost: { status: "codex.status", parentAgent: "codex.parent_agent" },
+      delegateHost: { status: "codex.status", parentAgent: "codex.parent_agent", normalizeSpawnText: decodeCodexTaskName },
     });
     const ctx = hostContext({ cwd, id: eventId, entries: () => log.entries, ...(agent ? { delegate: agent } : {}) });
     const core = agent ? root.delegate(agent) : root;

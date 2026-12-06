@@ -41,18 +41,8 @@ export function namedTasks(tasks: Task[], text: string, parent?: string): Task[]
 // no plan item (the plan parent itself is no work target). Only refs of the
 // registered `projects` are tickets; any other look-alike is text.
 export function namedTargets(tasks: Task[], text: string, projects: ReadonlySet<string>, parent?: string): { tasks: Task[]; tickets: string[] } {
-	// Some hosts cannot put `#` in a task name and encode a qualified ref as
-	// `project_shortid`. Decode only names Kata actually knows. Prefer an exact
-	// project spelling so underscores remain valid project characters, then
-	// accept the dash-to-underscore spelling used by hosts that normalize names.
-	const decoded = text.replace(/(?<![\w.-])([A-Za-z0-9_.-]+)_([0-9a-hjkmnp-tv-z]{4,26})(?![\w-])/gi, (whole, encodedProject: string, shortId: string) => {
-		if (projects.has(encodedProject)) return `${encodedProject}#${shortId}`;
-		const normalized = encodedProject.replaceAll("-", "_");
-		const candidates = [...projects].filter(project => project.replaceAll("-", "_") === normalized);
-		return candidates.length === 1 ? `${candidates[0]}#${shortId}` : whole;
-	});
 	const known = new Set(tasks.map(t => t.ref));
-	return { tasks: namedTasks(tasks, decoded, parent), tickets: qualifiedRefs(decoded, projects).filter(ref => !known.has(ref) && ref !== parent) };
+	return { tasks: namedTasks(tasks, text, parent), tickets: qualifiedRefs(text, projects).filter(ref => !known.has(ref) && ref !== parent) };
 }
 
 // Why a spawn cannot be delegated as it is. `targets`: the tickets and plan items it named, when it named more than one.
@@ -129,7 +119,14 @@ export const resemblanceOpen = (tasks: readonly Task[], match: Resemblance): boo
 // What a host adds to the lifecycle's metadata. `status`: the key its delegates' observed run state is written under (running at
 // assignment, the exit outcome at settle and return). `parentAgent`: the key their parent agent id is written under at assignment.
 // `alsoHeldBy`: other hosts' subagent-id keys that also mark an issue as held, since both can run side by side.
-export type DelegateHost = { status?: string; parentAgent?: string; alsoHeldBy?: readonly string[] };
+export type DelegateHost = {
+	status?: string;
+	parentAgent?: string;
+	alsoHeldBy?: readonly string[];
+	// A host may normalize its own task-name field before shared matching. This
+	// must stay at the adapter boundary; namedTargets is shared by every host.
+	normalizeSpawnText?: (text: string, projects: ReadonlySet<string>) => string;
+};
 
 // A delegate's teammate. The salt (a session id) keeps reused agent names distinct across sessions.
 // A teammate is lowercase letters, digits and `._-`, starting with a letter or digit, at most TEAMMATE_LENGTH characters.
@@ -513,7 +510,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				const reserved: Reservation[] = [];
 				for (const [index, text] of texts.entries()) {
 					const which = `Task ${index + 1}`;
-					const found: Reservation = resolveSpawn(text, plan, held, projects, which, env.wording);
+					const found: Reservation = resolveSpawn(host.normalizeSpawnText?.(text, projects) ?? text, plan, held, projects, which, env.wording);
 					if (found.blocked) found.blocked.workspace = src.workspace;
 					await reserve(job, found, which, src.workspace, scope.leadTeammate);
 					if (found.ref) held.add(found.ref);
@@ -543,7 +540,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// What a text that named no plan item or ticket is told as: undefined when it did name one, or the plan parent (a ref or its quoted title; its report goes there anyway),
 	// or the plan has no items; else the open item it resembles, if any.
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
-		const named = namedTargets(src.tasks, r.text, projects, src.parent);
+		const named = namedTargets(src.tasks, host.normalizeSpawnText?.(r.text, projects) ?? r.text, projects, src.parent);
 		if (!src.tasks.length || named.tasks.length || named.tickets.length) return undefined;
 		if (src.parent && (wholeRef(src.parent).test(r.text) || await namesParentTitle(job, src, r.text))) return undefined;
 		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
@@ -601,7 +598,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			src = await source(job, scope);
 			let found: Resolved;
 			const projects = await env.kata.projectNames(job, src.workspace);
-			try { found = resolveSpawn(r.text, src, taken(r), projects, THE_TASK, env.wording); await reserve(job, found, THE_TASK, src.workspace, r.leadTeammate); }
+			try { found = resolveSpawn(host.normalizeSpawnText?.(r.text, projects) ?? r.text, src, taken(r), projects, THE_TASK, env.wording); await reserve(job, found, THE_TASK, src.workspace, r.leadTeammate); }
 			catch (error) {
 				if (!(error instanceof Refusal)) throw error;
 				env.debug(error);

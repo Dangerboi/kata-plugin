@@ -8,6 +8,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Delegates
 
+- Keep qualified-ref matching in the shared core strict; Codex alone decodes its encoded `task_name` refs at the adapter boundary.
+
 - The plugin's saved state keeps a finished child's record in its own session entry instead of in every copy of the state.
   - An earlier version of the plugin that resumes a session saved this way does not see that record: a later run of the child is tracked as a new one.
 

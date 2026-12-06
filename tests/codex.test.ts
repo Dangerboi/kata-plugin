@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { assistantMessage, codexBashDetails, selectDelegateCall, type CodexCall } from "../plugins/codex/scripts/codex-runtime";
+import { assistantMessage, codexBashDetails, decodeCodexTaskName, selectDelegateCall, type CodexCall } from "../plugins/codex/scripts/codex-runtime";
 import { namedTargets } from "../plugins/codex/core/delegates";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -25,15 +25,18 @@ test("Stop reminders preserve the assistant message role", () => {
 
 test("Codex task-name ref decoding preserves underscore projects", () => {
   const task = { ref: "my_project#abc1", content: "Implement the docs", phase: "Tasks", status: "pending" as const };
-  expect(namedTargets([task], "my_project_abc1", new Set(["my_project"]))).toEqual({ tasks: [task], tickets: [] });
-  expect(namedTargets([], "my_project_abc1", new Set(["my-project"]))).toEqual({ tasks: [], tickets: ["my-project#abc1"] });
-  expect(namedTargets([], "my-project_abc1", new Set(["my_project"]))).toEqual({ tasks: [], tickets: ["my_project#abc1"] });
+  expect(namedTargets([task], "my_project_abc1", new Set(["my_project"]))).toEqual({ tasks: [], tickets: [] });
+  expect(decodeCodexTaskName("my_project_abc1", new Set(["my_project"]))).toBe("my_project#abc1");
+  expect(decodeCodexTaskName("Inspect my_project_abc1", new Set(["my_project"]))).toBe("Inspect my_project_abc1");
+  expect(decodeCodexTaskName("my_project_abc1", new Set(["my-project"]))).toBe("my-project#abc1");
+  expect(decodeCodexTaskName("my-project_abc1", new Set(["my_project"]))).toBe("my_project#abc1");
   expect(namedTargets([], "my_project_iiii", new Set(["my_project"]))).toEqual({ tasks: [], tickets: [] });
 });
 
 test("Codex keeps numeric Bash outcomes and marks text-only outcomes unknown", () => {
   expect(codexBashDetails({ exit_code: 1, stderr: "failed" })).toEqual({ exitCode: 1, isError: true });
   expect(codexBashDetails({ exitCode: 0, output: "ok" })).toEqual({ exitCode: 0, isError: false });
+  expect(codexBashDetails({ status: 1, output: "{\"status\":1}" })).toEqual({ exitCode: null, isError: false });
   expect(codexBashDetails({ output: "Command failed" })).toEqual({ exitCode: null, isError: false });
 });
 
@@ -276,6 +279,25 @@ test("Codex binds transcript paths in either event order and only when unique", 
       expect.objectContaining({ id: "duplicate-a-child", agentPath: "/root/duplicate" }),
       expect.objectContaining({ id: "duplicate-b-child", agentPath: "/root/duplicate" }),
     ]));
+  } finally { fixture.close(); }
+});
+
+test("Codex binds a real agent_path when SubagentStart precedes spawn output", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "agent-path-order-lead", cwd: fixture.root };
+    const pathId = "/root/real-child";
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "SubagentStart", agent_id: "real-child", agent_type: "scout",
+      thread_spawn: { agent_path: pathId },
+    }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "real-call",
+      thread_spawn: { agent_path: pathId }, tool_input: { prompt: "Inspect the docs", agent_type: "scout" },
+    }).status).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "agent-path-order-lead.json"), "utf8"));
+    expect(state.calls).toEqual([expect.objectContaining({ id: "real-call", agentPath: pathId, agentId: "real-child", started: true })]);
+    expect(state.unboundStarts ?? []).toEqual([]);
   } finally { fixture.close(); }
 });
 

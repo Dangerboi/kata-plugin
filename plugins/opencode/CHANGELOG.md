@@ -8,6 +8,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
+- Keep qualified-ref matching in the shared core strict; Codex alone decodes its encoded `task_name` refs at the adapter boundary.
+
 - Each finished subagent is saved in its own entry of the lead's saved state.
   - An earlier version of the plugin that resumes a lead this version saved does not see the lead's finished subagents: a later run of one is tracked as a new spawn.
 

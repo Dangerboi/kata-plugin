@@ -1,4 +1,4 @@
-import { assistantMessage, codexBashDetails, selectDelegateCall, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexReservation, type CodexStart, type CodexUnboundStart } from "./codex-runtime";
+import { assistantMessage, codexBashDetails, decodeCodexTaskName, selectDelegateCall, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexReservation, type CodexStart, type CodexUnboundStart } from "./codex-runtime";
 import { Refusal, spawnText, teammateFor, type DelegateAssignment } from "../core/delegates";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
@@ -122,7 +122,7 @@ async function promptContext(core: any, ctx: any): Promise<string> {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
   const body = [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo]
     .filter(Boolean).join("\n\n");
-  return `${codexWording(body)}\n\nCodex delegate matching: put the exact Kata ref or task title in the readable \`task_name\` field; the encrypted \`message\` is not used for matching.`;
+  return `${codexWording(body)}\n\nCodex delegate matching: put the exact Kata ref or task title in the readable \`task_name\` field (encode `<project>#<short_id>` as `project_shortid` when `#` is unavailable); the encrypted \`message\` is not used for matching.`;
 }
 
 async function delegateStart(root: any, core: any, ctx: any, state: any) {
@@ -221,8 +221,23 @@ async function run() {
       if (refusal) return deny(refusal);
       state.calls = state.calls.filter((call: CodexCall) => call.id !== callId);
       const taskName = identity(inputOf.task_name) || identity(inputOf.taskName);
-      const agentPath = transcriptSpawnPath(event);
+      const agentPath = threadSpawnPath || transcriptSpawnPath(event);
       state.calls.push({ id: callId, text, name: inputOf.description, agent: inputOf.agent_type, ...(taskName ? { taskName } : {}), ...(agentPath ? { agentPath } : {}), ...(reserved ? { reserved } : {}) });
+      // A child may emit SubagentStart before this spawn result. Its real
+      // rollout path is the stable identity that lets this later call bind it.
+      if (agentPath) {
+        const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
+        const matches = unbound.filter(start => start.agentPath === agentPath);
+        if (matches.length === 1) {
+          const start = matches[0];
+          const call = state.calls[state.calls.length - 1];
+          call.agentId = start.id;
+          call.started = true;
+          unbound.splice(unbound.indexOf(start), 1);
+          state.unboundStarts = unbound;
+          await root.delegates.start({ id: start.id, sessionId: start.id, leadSessionId: rootId, text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
+        }
+      }
       await save();
     });
     return;
