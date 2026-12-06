@@ -550,8 +550,8 @@ export function createInboxFollower(deps: InboxFollowerDeps): InboxFollower {
 		if (event.type === "reread") { void readInbox(true); return; }
 		if (event.type === "reset") {
 			// A reset below the cursor is a daemon restored from an older database: its new events get ids below the stored ones, so those
-			// ids must not drop them. A forward reset (past a purge) keeps them. A line already queued with an old id may still apply after this.
-			if (event.after < cursor) for (const state of states.values()) state.eventId = undefined;
+			// ids must not drop them. A forward reset (past a purge) keeps them. The clear runs in the line queue, after a line already queued with an old id has applied, and the re-read waits for it.
+			if (event.after < cursor) pending = pending.then(() => { for (const state of states.values()) state.eventId = undefined; }).catch(deps.debug);
 			cursor = event.after; void readInbox(); return;
 		}
 		const { to, eventId, ref } = event, gen = generation;
