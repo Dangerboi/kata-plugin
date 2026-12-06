@@ -156,7 +156,7 @@ function ambiguousEditTarget(current: string, args: Record<string, any>): boolea
     for (const entry of entries) {
       if (entry && typeof entry === "object") {
         const value = argString(entry, "Target", "target", "TargetContent", "oldText", "old_string");
-        if (value) targets.push({ value, scoped: editHasLineScope(entry) || editHasLineScope(args), multiple: entry.AllowMultiple === true || args.AllowMultiple === true });
+        if (value) targets.push({ value, scoped: editHasLineScope(entry) || editHasLineScope(args), multiple: (entry.AllowMultiple ?? args.AllowMultiple) === true });
       }
     }
   } else if (Array.isArray(args.TargetContent) && Array.isArray(args.ReplacementContent)) {
