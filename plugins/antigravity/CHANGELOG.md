@@ -11,7 +11,7 @@
 
 #### Delegates
 
-- Bind each Antigravity subagent entry independently and settle children when the parent call returns.
+- Bind each Antigravity subagent entry independently and release stale assignments when the lead turn stops fully idle.
 - Release stale assigned delegates on an idle stop so open plans can continue.
 
 #### Development
