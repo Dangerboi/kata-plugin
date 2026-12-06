@@ -1,6 +1,6 @@
 // omp loads the scenario file, and so this module, inside its own process: nothing here may read argv or install a handler at load.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -110,6 +110,11 @@ export function kataProject(env: NodeJS.ProcessEnv, cwd: string, name: string) {
 	};
 	return {
 		kata,
+		/** Starts this run's daemon under a HOME of its own. A daemon follows the search-by-meaning choice recorded in the HOME it starts in (~/.kenn/embeddings) and then embeds every issue, so one started under the developer's real HOME costs seconds per scenario. Later `kata` calls under any HOME attach to it by KATA_HOME. */
+		startDaemon(home: string) {
+			mkdirSync(home, { recursive: true });
+			kata(["daemon", "start"], { HOME: home });
+		},
 		init() {
 			spawnSync("git", ["init", "-q", "."], { cwd });
 			kata(["init", "--project", name]);

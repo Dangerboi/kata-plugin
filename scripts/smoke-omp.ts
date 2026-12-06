@@ -126,6 +126,8 @@ async function run(scenario: Scenario) {
 	const project = kataProject(env, work, PROJECT);
 	const store: Store = { requests: () => linesIn<Request>(records), prompts: () => linesIn<Prompt>(prompts), tools: () => linesIn<ToolUse>(tools), live, issues: project.issues };
 	try {
+		// omp keeps the real HOME (its config and logins), so the daemon starts first under a HOME without the search-by-meaning choice; isolated scenarios already have one.
+		if (!scenario.isolated) project.startDaemon(path.join(dir, "kata-user-home"));
 		project.init();
 		const vars = scenario.setup?.(project.create) ?? {};
 		env[SMOKE_ENV.vars] = JSON.stringify(vars);
