@@ -1,4 +1,4 @@
-import { assistantMessage, codexBashDetails, decodeCodexTaskName, selectDelegateCall, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexReservation, type CodexStart, type CodexUnboundStart } from "./codex-runtime";
+import { assistantMessage, codexBashDetails, decodeCodexTaskName, selectDelegateCall, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexReservation, type CodexUnboundStart } from "./codex-runtime";
 import { Refusal, spawnText, teammateFor, type DelegateAssignment } from "../core/delegates";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
@@ -21,9 +21,7 @@ const tool = String(event.tool_name || event.tool || "");
 const rootId = String(event.session_id || event.thread_id || "unknown");
 const asObject = (value: unknown): Record<string, any> => value && typeof value === "object" ? value as Record<string, any> : {};
 const eventAgent = (value: unknown) => typeof value === "string" && value ? value : undefined;
-const observedEvent = name === "SubagentStop" ? asObject(event.observed ?? event.observation ?? event.subagent_stop ?? event.subagent ?? event.result) : {};
-const agentId = typeof event.agent_id === "string" ? event.agent_id : typeof event.agentId === "string" ? event.agentId :
-  eventAgent(observedEvent.agent_id) || eventAgent(observedEvent.agentId);
+const agentId = typeof event.agent_id === "string" ? event.agent_id : typeof event.agentId === "string" ? event.agentId : undefined;
 
 const specific = (hookEventName: string, fields: Record<string, unknown> = {}) => ({ hookSpecificOutput: { hookEventName, ...fields } });
 const deny = (reason: string) => process.stdout.write(JSON.stringify(specific("PreToolUse", { permissionDecision: "deny", permissionDecisionReason: reason })));
@@ -47,7 +45,7 @@ const identity = (value: unknown): string | undefined => {
   }
   return undefined;
 };
-const agentType = eventAgent(event.agent_type) || eventAgent(event.agentType) || eventAgent(observedEvent.agent_type) || eventAgent(observedEvent.agentType);
+const agentType = eventAgent(event.agent_type) || eventAgent(event.agentType);
 const agentFromOutput = eventAgent(outputOf.agent_id) || eventAgent(outputOf.agentId) || eventAgent(outputOf.agent?.id);
 const threadSpawn = asObject(event.thread_spawn ?? event.threadSpawn);
 const threadSpawnPath = identity(threadSpawn.agent_path || threadSpawn.agentPath || event.agent_path || event.agentPath);
@@ -122,7 +120,7 @@ async function promptContext(core: any, ctx: any): Promise<string> {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
   const body = [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo]
     .filter(Boolean).join("\n\n");
-  return `${codexWording(body)}\n\nCodex delegate matching: put the exact Kata ref or task title in the readable \`task_name\` field (encode `<project>#<short_id>` as `project_shortid` when `#` is unavailable); the encrypted \`message\` is not used for matching.`;
+  return `${codexWording(body)}\n\nCodex delegate matching: put the exact Kata ref or task title in the readable \`task_name\` field (encode \`<project>#<short_id>\` as \`project_shortid\` when \`#\` is unavailable); the encrypted \`message\` is not used for matching.`;
 }
 
 async function delegateStart(root: any, core: any, ctx: any, state: any) {
@@ -130,7 +128,6 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   if (!id) return;
   let call: CodexCall | undefined = selectDelegateCall(state.calls, agentId, undefined, id);
   const taskName = identity(event.task_name) || identity(event.taskName) || identity(threadSpawn.task_name || threadSpawn.taskName);
-  const nickname = eventAgent(event.nickname);
   // A rollout path is a stable host identifier. Match it only exactly: a
   // suffix match lets nested paths (for example `auth/refactor` and
   // `refactor`) steal one another's reservations.
@@ -140,38 +137,15 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
     if (matches.length === 1) call = matches[0];
   }
   if (!call && taskName) {
-    const matches = state.calls.filter((item: CodexCall) => !item.started && (item.taskName === taskName || item.nickname === taskName));
+    const matches = state.calls.filter((item: CodexCall) => !item.started && item.taskName === taskName);
     if (matches.length === 1) call = matches[0];
   }
-  if (!call && nickname) {
-    const matches = state.calls.filter((item: CodexCall) => !item.started && item.nickname === nickname);
-    if (matches.length === 1) call = matches[0];
-  }
-  const pending = (state.pendingStarts as CodexStart[] | undefined) ?? [];
-  // An unrecorded result is only usable when the later start repeats its
-  // readable task name or nickname and no call remains that could own it.
-  // Agent type alone is never an identity: consuming a tombstone by type would
-  // misbind a parallel child to another call's reservation.
-  const pendingMatches = pending.filter(start =>
-    (!agentType || !start.agentType || start.agentType === agentType) &&
-    (!taskName || !start.taskName || start.taskName === taskName) &&
-    (!nickname || !start.nickname || start.nickname === nickname));
-  const pendingIndex = pendingMatches.length === 1 ? pending.indexOf(pendingMatches[0]) : -1;
-  const compatibleCalls = state.calls.filter((item: CodexCall) => !item.started && (!agentType || item.agent === agentType));
-  if (!call && (taskName || nickname) && pendingIndex >= 0 && compatibleCalls.length === 0) {
-    pending.splice(pendingIndex, 1);
-    state.pendingStarts = pending;
-    await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: "", name: nickname, agent: agentType, index: 0, untracked: true }, NO_JOB);
-    const prompt = await promptContext(core, ctx);
-    context("SubagentStart", prompt || assignmentText(root.delegates.assignment(ctx)));
-    return;
-  }
-  if (!call && !taskName && !nickname) {
+  if (!call && !taskName) {
     // A real SubagentStart may race every spawn PostToolUse. Keep the child id
     // until the result can tie it to a call, otherwise v1 would be permanently
     // untracked even though its result later supplies the stable id.
     const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
-    if (!unbound.some(start => start.id === id)) unbound.push({ id, agentType, taskName, nickname, ...(observedPath ? { agentPath: observedPath } : {}) });
+    if (!unbound.some(start => start.id === id)) unbound.push({ id, agentType, taskName, ...(observedPath ? { agentPath: observedPath } : {}) });
     state.unboundStarts = unbound;
     const prompt = await promptContext(core, ctx);
     context("SubagentStart", prompt || assignmentText(root.delegates.assignment(ctx)));
@@ -188,7 +162,7 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
     sessionId: id,
     leadSessionId: rootId,
     text,
-    name: call?.name || eventAgent(event.nickname),
+    name: call?.name,
     agent: call?.agent || agentType,
     call: call?.id,
     index: 0,
@@ -245,9 +219,7 @@ async function run() {
 
   if (name === "PostToolUse" && isSpawnTool(tool)) {
     await withCore(event, async (_core, ctx, state, save, root) => {
-      const outputAgentType = eventAgent(outputOf.agent_type) || eventAgent(outputOf.agentType);
       const outputTask = identity(outputOf.task_name) || identity(outputOf.taskName) || identity(outputOf.ref) || identity(outputOf.task_ref);
-      const outputNickname = eventAgent(outputOf.nickname);
       const outputChild = eventAgent(outputOf.thread_id) || eventAgent(outputOf.threadId) || eventAgent(outputOf.conversation_id) || eventAgent(outputOf.conversationId);
       const outputSpawn = asObject(outputOf.thread_spawn ?? outputOf.threadSpawn);
       const outputPath = identity(outputSpawn.agent_path || outputSpawn.agentPath || outputOf.agent_path || outputOf.agentPath);
@@ -256,7 +228,6 @@ async function run() {
       const call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.id === callId);
       if (call && outputTask) call.taskName = outputTask;
       if (call && (outputPath || eventPath)) call.agentPath = outputPath || eventPath;
-      if (call && outputNickname) call.nickname = outputNickname;
       if (call && outputChild) call.childId = outputChild;
       // v2 returns task metadata without a child id. If that child started
       // before this result, attach the result to the already-recorded run.
@@ -274,11 +245,6 @@ async function run() {
         }
       }
       const occupied = id && state.calls.some((item: CodexCall) => item !== call && (item.agentId === id || item.childId === id));
-      if (!call && !id && outputAgentType && !outputTask && !outputNickname) {
-        const pending = (state.pendingStarts as CodexStart[] | undefined) ?? [];
-        pending.push({ agentType: outputAgentType, taskName: outputTask, nickname: outputNickname });
-        state.pendingStarts = pending;
-      }
       if (id && call && !occupied) {
         state.unboundStarts = (state.unboundStarts ?? []).filter((start: CodexUnboundStart) => start.id !== id);
         call.agentId = id;
@@ -286,20 +252,16 @@ async function run() {
         if (!existing?.exited) await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: call.text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
         call.started = true;
       }
-      if (call && !call.started && !call.agentId && !id && !outputTask && !outputNickname) {
+      if (call && !call.started && !call.agentId && !id && !outputTask && !outputPath && !eventPath) {
         root.delegates.release(call.id);
         state.calls = state.calls.filter((item: CodexCall) => item !== call);
       }
-      // A v2 result with only task_name/nickname cannot identify a child. Do
+      // A v2 result with only task_name cannot identify a child. Do
       // not fabricate an id or leave a reservation that can never be settled.
       // The child remains an untracked run unless SubagentStart raced this
       // event and already attached its real agent_id.
       if (call && !id && !outputChild && !call.agentId && outputTask) {
         call.taskName = outputTask;
-      } else if (call && !id && !outputChild && !call.agentId && outputNickname) {
-        // A nickname is useful for a later exact task-name match, but cannot
-        // identify an already-started child by type or position.
-        call.nickname = outputNickname;
       } else if (call && id && occupied) {
         // A duplicate agent id cannot safely identify this call. Retaining it
         // would let a later task-name start consume the wrong reservation.
@@ -326,7 +288,7 @@ async function run() {
       if (!known) {
         await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: "", agent: agentType, index: 0, untracked: true }, NO_JOB);
       }
-      const report = String(event.last_assistant_message || event.lastAssistantMessage || event.report || observedEvent.report || observedEvent.last_assistant_message || observedEvent.lastAssistantMessage || observedEvent.message || "").trim();
+      const report = String(event.last_assistant_message || event.lastAssistantMessage || event.report || event.message || "").trim();
       if (report) await root.delegates.apply({ type: "reported", id: agentId, text: report }, NO_JOB);
       await root.delegates.apply({ type: "exited", id: agentId, outcome: "ended" }, NO_JOB);
       state.calls = state.calls.filter((call: CodexCall) => call.agentId !== agentId);
@@ -415,10 +377,10 @@ async function run() {
         await root.delegates.start({ id: start.id, sessionId: start.id, leadSessionId: rootId, text: "", agent: start.agentType, index: 0, untracked: true }, NO_JOB);
       }
       // A child that never emitted SubagentStart cannot be bound after the
-      // lead stops. Drop its tombstones and reservations before saving.
+      // A child that never emitted SubagentStart cannot be bound after the
+      // lead stops. Drop its reservations before saving.
       for (const call of state.calls.filter((item: CodexCall) => !item.started)) root.delegates.release(call.id);
       state.calls = state.calls.filter((item: CodexCall) => item.started);
-      state.pendingStarts = [];
       state.unboundStarts = [];
       const last = String(event.last_assistant_message ?? event.lastAssistantMessage ?? "");
       if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); await save(); return; }
@@ -435,7 +397,6 @@ async function run() {
   if (name === "SessionEnd") {
     await withCore(event, async (core, ctx, state, save) => {
       state.calls = [];
-      state.pendingStarts = [];
       state.unboundStarts = [];
       await save();
       await core.session.end(ctx, { resumable: true });

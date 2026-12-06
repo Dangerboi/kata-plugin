@@ -10,22 +10,18 @@ import { NATIVE_WORDING } from "../core/wording";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
 export type CodexReservation = { ref?: string; ticket?: boolean; title?: string; blocked?: { ref: string; workspace?: string } };
-export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; agentPath?: string; nickname?: string; agentId?: string; childId?: string; started?: boolean; reserved?: CodexReservation[] };
-// A v2 spawn result can identify a task but not the child that will emit
-// SubagentStart. Keep a tombstone for that unbindable start so it cannot make
-// a later same-type spawn consume another call's reservation.
-export type CodexStart = { agentType?: string; taskName?: string; nickname?: string; agentPath?: string };
-export type CodexUnboundStart = { id: string; agentType?: string; taskName?: string; nickname?: string; agentPath?: string };
-export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; pendingStarts?: CodexStart[]; unboundStarts?: CodexUnboundStart[]; stopAttempts?: number; stopProgressed?: boolean };
+export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; agentPath?: string; agentId?: string; childId?: string; started?: boolean; reserved?: CodexReservation[] };
+export type CodexUnboundStart = { id: string; agentType?: string; taskName?: string; agentPath?: string };
+export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; unboundStarts?: CodexUnboundStart[]; stopAttempts?: number; stopProgressed?: boolean };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_output?: any };
 
 export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string, taskName?: string, childId?: string): CodexCall | undefined {
   if (agentId || childId) {
-    const matches = calls.filter(call => (agentId && (call.agentId === agentId || call.nickname === agentId)) || (childId && call.childId === childId));
+    const matches = calls.filter(call => (agentId && call.agentId === agentId) || (childId && call.childId === childId));
     return matches.length === 1 ? matches[0] : undefined;
   }
   if (taskName) {
-    const matches = calls.filter(call => !call.started && (call.taskName === taskName || call.nickname === taskName));
+    const matches = calls.filter(call => !call.started && call.taskName === taskName);
     return matches.length === 1 ? matches[0] : undefined;
   }
   return undefined;
