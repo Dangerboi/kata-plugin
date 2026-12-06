@@ -112,8 +112,10 @@ function codexWording(text: string): string {
     .replaceAll(/\/todo\b/gi, "update_plan")
     .replaceAll(/`todo\s+[^`\n]+`/gi, "update_plan")
     .replaceAll(/\btodo\s+(done|drop|append|init|view|start|block|unblock|op=\w+)\b/gi, "update_plan")
+    .replaceAll(/\btodo\s+(?=[A-Za-z])/gi, "update_plan ")
     .replaceAll(/`omp\s+[^`\n]+`/gi, "the host command")
-    .replaceAll(/\bomp's\b/gi, "the host's");
+    .replaceAll(/\bomp's\b/gi, "the host's")
+    .replaceAll(/\bomp\s+(?=[A-Za-z])/gi, "the host ");
 }
 
 async function promptContext(core: any, ctx: any): Promise<string> {
