@@ -5,7 +5,7 @@ import { EVIDENCE, expectRejection, finishes, holdKata, MESSAGE } from "./kata-f
 import { delegatesFixture } from "./delegates-fixture";
 
 // Delegate settle: handing back, rolling back, failed assignments, closed issues, and forks that share a delegate name.
-const { kata, show, deleteIssue, labels, fault, lead, LEAD, taskOf, refOf, closeByDelegate, expectRolledBack, savedDelegates, withSnapshot, resume } = delegatesFixture();
+const { run, cwd, kata, show, deleteIssue, labels, fault, lead, LEAD, taskOf, refOf, closeByDelegate, expectRolledBack, savedDelegates, withSnapshot, resume } = delegatesFixture();
 
 for (const outcome of ["completed", "aborted"] as const) test(`a delegate that ran a tool and exits ${outcome} with its issue open hands it back: comment, needs-human, needs-review, task back to the lead`, async () => {
   const a = lead(); const parent = await a.plan(["Build the gamma widget", "Lead step"]);
@@ -20,6 +20,42 @@ for (const outcome of ["completed", "aborted"] as const) test(`a delegate that r
   expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
   expect(JSON.stringify(view)).toContain(`${outcome} without closing its Kata issue`);
   expect(await a.delegated("Build the gamma widget")).toBe(false);
+});
+
+// Kata after 0.24.0 has `kata notify --no-replace`; 0.24.0 refuses the flag.
+let noReplace: Promise<boolean> | undefined;
+const kataHasNoReplace = () => noReplace ??= run(["notify", "--help"], cwd).then(out => `${out.stdout}${out.stderr}`.includes("--no-replace"));
+async function handBackOverHeldRequest(name: string) {
+  const a = lead(); const parent = await a.plan([`Build the ${name} widget`, "Lead step"]);
+  const ref = await refOf(parent, `Build the ${name} widget`);
+  await a.delegates.apply(a.started(name, `Build the ${name} widget`), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+  await kata(["notify", ref, "--to", `lead-actor/${LEAD}`, "--message", `held-request-${name}`, "--json"]);
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+  const view = await show(ref);
+  return { ref, view, messages: Object.values(view.issue.metadata).filter(v => String(v).includes("held-request-") || String(v).includes("without closing")).map(String) };
+}
+
+test("a hand back leaves a request someone else left the lead on that issue where Kata can refuse to replace it, and replaces it where it cannot", async () => {
+  const { view, messages } = await handBackOverHeldRequest("hbheld");
+  expect(labels(view)).toContain("needs-review");
+  expect(view.issue.metadata["work.attention"]).toBe("needs-human");
+  const kept = await kataHasNoReplace();
+  expect(messages.some(m => m.includes("held-request-hbheld"))).toBe(kept);
+  expect(messages.some(m => m.includes("Subagent hbheld completed without closing"))).toBe(!kept);
+});
+
+for (const [refusal, answer] of [["an old CLI", { code: 2, stdout: "", stderr: "Error: unknown flag: --no-replace" }], ["an old daemon", { code: 6, stdout: JSON.stringify({ error: { code: "daemon_api_too_old", message: "notify --no-replace needs a newer daemon" } }), stderr: "" }]] as const) test(`a Kata whose ${refusal} refuses --no-replace still gets the plain notify, which carries the hand back`, async () => {
+  const sent: string[][] = [];
+  fault.rewrite = (args, out) => { if (args[0] !== "notify") return out; sent.push(args); return args.includes("--no-replace") ? { ...out, ...answer } : out; };
+  const name = refusal === "an old CLI" ? "hbcli" : "hbdaemon", text = `Build the ${name} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await refOf(parent, text);
+  await a.delegates.apply(a.started(name, text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+  expect(sent.map(args => args.includes("--no-replace"))).toEqual([true, false]);
+  expect(JSON.stringify((await show(ref)).issue.metadata)).toContain(`Subagent ${name} completed without closing`);
 });
 
 test("a follow-up on a handed-back issue clears the flag, its message, the label and the notify when the label write moves the revision", async () => {

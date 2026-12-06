@@ -13,6 +13,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ### Fixed
 
+#### Delegates
+
+- A hand back no longer replaces a request someone else left the lead on that issue, on Kata releases that have `kata notify --no-replace` (after 0.24.0); the issue still gets `needs-review` and the attention flag.
+
 #### Inbox and attention
 
 - The live inbox starts on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page. Before, it could fail to start once Kata held 1000 or more events.
