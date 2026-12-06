@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
 import { findingHandle } from "../core/delegates";
+import { slotAddress, toSlot } from "../core/inbox";
 import { EVIDENCE, expectRejection, finishes, holdKata, MESSAGE } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
@@ -33,19 +34,20 @@ async function handBackOverHeldRequest(name: string) {
   await kata(["notify", ref, "--to", `lead-actor/${LEAD}`, "--message", `held-request-${name}`, "--json"]);
   await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
   const view = await show(ref);
-  return { ref, view, messages: Object.values(view.issue.metadata).filter(v => String(v).includes("held-request-") || String(v).includes("without closing")).map(String) };
+  // The lead's request slot on the issue: the message it holds now.
+  const [, held] = Object.entries(view.issue.metadata).find(([key]) => slotAddress(key) === `lead-actor/${LEAD}`) ?? [];
+  return { ref, view, slot: toSlot(typeof held === "string" ? JSON.parse(held) : held)?.message ?? "" };
 }
 
 test("a hand back leaves a request someone else left the lead on that issue where Kata can refuse to replace it, and replaces it where it cannot", async () => {
-  const { view, messages } = await handBackOverHeldRequest("hbheld");
+  const { view, slot } = await handBackOverHeldRequest("hbheld");
   expect(labels(view)).toContain("needs-review");
   expect(view.issue.metadata["work.attention"]).toBe("needs-human");
   const kept = await kataHasNoReplace();
-  expect(messages.some(m => m.includes("held-request-hbheld"))).toBe(kept);
-  expect(messages.some(m => m.includes("Subagent hbheld completed without closing"))).toBe(!kept);
+  expect(slot).toEqual(kept ? "held-request-hbheld" : expect.stringContaining("Subagent hbheld completed without closing"));
 });
 
-for (const [refusal, answer] of [["an old CLI", { code: 2, stdout: "", stderr: "Error: unknown flag: --no-replace" }], ["an old daemon", { code: 6, stdout: JSON.stringify({ error: { code: "daemon_api_too_old", message: "notify --no-replace needs a newer daemon" } }), stderr: "" }]] as const) test(`a Kata whose ${refusal} refuses --no-replace still gets the plain notify, which carries the hand back`, async () => {
+for (const [refusal, answer] of [["an old CLI", { code: 2, stdout: "", stderr: "Error: unknown flag: --no-replace" }], ["an old daemon", { code: 6, stdout: JSON.stringify({ error: { code: "daemon_api_too_old", message: "notify --no-replace needs a newer daemon" } }), stderr: "" }]] as const) test(`a hand back still sends the plain notify when ${refusal} refuses --no-replace`, async () => {
   const sent: string[][] = [];
   fault.rewrite = (args, out) => { if (args[0] !== "notify") return out; sent.push(args); return args.includes("--no-replace") ? { ...out, ...answer } : out; };
   const name = refusal === "an old CLI" ? "hbcli" : "hbdaemon", text = `Build the ${name} widget`;
