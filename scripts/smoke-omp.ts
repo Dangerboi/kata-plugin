@@ -2,22 +2,25 @@
 // real Kata daemon, and check what lands in a throwaway Kata store. omp's native
 // todo runs with the plugin's `kata` todo backend selected (a --config overlay).
 //
-//   bun run smoke:omp [--scenario <name>] [--verbose]
-//   bun run smoke:omp --live --model <provider/model> [--scenario <name>]
+//   bun run smoke:omp [--scenario <name>] [--verbose]    (SMOKE_JOBS=<n> sets how many scenarios run at once)
+//   bun run smoke:omp --live --model <provider/model> [--scenario <name>]    (one at a time unless SMOKE_JOBS says otherwise)
 //
 // Default runs use a scripted model provider (scripts/smoke-omp-provider.ts), so
 // no credentials or network are needed: omp runs with a throwaway PI_CODING_AGENT_DIR.
 // --live uses a real model instead, through your own omp agent directory and its
 // logins (prefer a subscription), so omp may update it as in any run. KATA_HOME is
 // a throwaway store either way; your live Kata store is never written.
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync, type Dirent } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { PROJECT, SCENARIOS, type Prompt, type Request, type ToolUse, type Scenario, type Session, type Store } from "./smoke-omp-scenarios";
-import { buffered, cleanEnv, FOREIGN_AGENT_ENV, flag, kataProject, lastLines, option, out, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check } from "./smoke-lib";
+import { buffered, cleanEnv, FOREIGN_AGENT_ENV, flag, kataProject, lastLines, onInterrupt, option, out, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check } from "./smoke-lib";
 import { MODEL, PROVIDER } from "./smoke-provider";
 import { linesIn, SMOKE_ENV } from "./smoke-records";
+
+const execFileAsync = promisify(execFile);
 
 const root = path.resolve(import.meta.dirname, "..");
 const live = flag("--live");
@@ -134,12 +137,15 @@ async function run(scenario: Scenario) {
 		env[SMOKE_ENV.vars] = JSON.stringify(vars);
 		// Scripted runs need no login, so omp gets a throwaway agent directory; live runs use yours (inherited PI_CODING_AGENT_DIR, else omp's default).
 		if (!live) env.PI_CODING_AGENT_DIR = agentDir;
-		const omp = (...args: string[]) => {
-			const result = spawnSync("omp", args, { cwd: work, env, encoding: "utf8", timeout: 60_000 });
-			if (result.status !== 0) throw new Error(`omp ${args.join(" ")}: ${result.stdout} ${result.stderr} ${result.error ?? ""}`);
-			return result.stdout;
+		// Async, so a slow `omp plugin` step does not freeze the timers of the scenarios running beside this one.
+		const omp = async (...args: string[]) => {
+			try { return (await execFileAsync("omp", args, { cwd: work, env, encoding: "utf8", timeout: 60_000 })).stdout; }
+			catch (error) {
+				const failed = error as Error & { stdout?: string; stderr?: string };
+				throw new Error(`omp ${args.join(" ")}: ${failed.stdout ?? ""} ${failed.stderr ?? ""} ${failed.message}`);
+			}
 		};
-		const installed = scenario.install?.({ omp, root, work, dir, env });
+		const installed = await scenario.install?.({ omp, root, work, dir, env });
 		const extension = installed?.extension ?? path.join(root, "plugins/oh-my-pi/kata.ts");
 		// The plugin mirrors and guards omp's native todo only while the `kata` backend is selected, so every run selects it; the scenario's own settings follow.
 		writeFileSync(ompConfig, `todo:\n  backend: kata\n${scenario.ompConfig ?? ""}`);
@@ -160,19 +166,32 @@ async function run(scenario: Scenario) {
 	}
 }
 
-// Scenarios share nothing but the scratch root: each has its own directory, KATA_HOME and daemon, omp process and records, so they run side by side.
-// A scenario's output is held until every one before it has printed, which keeps the log in scenario order. SMOKE_JOBS sets the pool size.
+// Scenarios share the checkout, and in a non-isolated run the real HOME that omp reads its config and logins from; each has its own directory,
+// KATA_HOME and daemon, omp process and records, so they run side by side. A scenario's output is held until every one before it has printed,
+// which keeps the log in scenario order. SMOKE_JOBS sets the pool size; --live runs one at a time, because they share the real agent directory and login.
 const LONGEST_FIRST = ["workers-slow-kata", "inbox", "workers"];
-const jobs = Math.max(1, Math.min(scenarios.length, Number(process.env.SMOKE_JOBS) || Math.min(os.availableParallelism(), 8)));
+for (const name of LONGEST_FIRST) if (!SCENARIOS.some(s => s.name === name)) throw new Error(`LONGEST_FIRST names an unknown scenario: ${name}`);
+const jobs = Math.max(1, Math.min(scenarios.length, Number(process.env.SMOKE_JOBS) || (live ? 1 : Math.min(os.availableParallelism(), 8))));
 const rank = (s: Scenario) => { const at = LONGEST_FIRST.indexOf(s.name); return at < 0 ? LONGEST_FIRST.length : at; };
 const queue = [...scenarios].sort((a, b) => rank(a) - rank(b) || scenarios.indexOf(a) - scenarios.indexOf(b));
 const finished = new Map<Scenario, string[]>();
 let printed = 0;
 const flush = () => { for (let lines = finished.get(scenarios[printed]); lines; lines = finished.get(scenarios[printed])) { for (const line of lines) console.log(line); printed++; } };
+// An interrupt prints what finished scenarios still hold, in scenario order, so a long run's results are not lost with it.
+onInterrupt(() => {
+	const held = scenarios.slice(printed).filter(s => finished.has(s));
+	if (!held.length) return;
+	console.log("\ninterrupted: output of finished scenarios follows");
+	for (const s of held) for (const line of finished.get(s)!) console.log(line);
+});
 const worker = async () => {
 	for (let scenario = queue.shift(); scenario; scenario = queue.shift()) {
 		const current = scenario;
-		finished.set(current, await buffered(() => run(current)));
+		// A scenario that throws is one failed check; the others run on.
+		finished.set(current, await buffered(async () => {
+			try { await run(current); }
+			catch (error) { report("scenario setup", false, String(error)); }
+		}));
 		flush();
 	}
 };

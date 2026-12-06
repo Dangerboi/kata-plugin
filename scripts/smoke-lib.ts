@@ -78,11 +78,14 @@ export function defer(undo: () => void): () => void {
 		undo();
 	};
 }
+const interrupts: (() => void)[] = [];
+/** Registers `hook` to run when the run is interrupted (SIGINT or SIGTERM), before the teardown: output a run holds back goes here. */
+export const onInterrupt = (hook: () => void) => void interrupts.push(hook);
 /** Makes the run's throwaway root. The teardown removes it last, and from here on an interrupt tears the run down before it exits. */
 export function scratchRoot(prefix: string): string {
 	const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
 	defer(() => rmSync(root, { recursive: true, force: true }));
-	for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => { teardown(); process.exit(130); });
+	for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => { for (const hook of interrupts) { try { hook(); } catch (error) { console.error(`interrupt: ${String(error)}`); } } teardown(); process.exit(130); });
 	return root;
 }
 
