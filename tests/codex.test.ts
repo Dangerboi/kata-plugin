@@ -311,6 +311,18 @@ test("Codex records a SubagentStop observed payload", () => {
   } finally { fixture.close(); }
 });
 
+test("Codex reads the nested observed SubagentStop identity and report", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "nested-stop-lead", cwd: fixture.root };
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "SubagentStop", observed: { agent_id: "nested-child", agent_type: "scout", outcome: "ended", report: "Nested report" },
+    }).status).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "nested-stop-lead.json"), "utf8"));
+    expect(state.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "nested-child", exited: "ended", report: "Nested report" })]));
+  } finally { fixture.close(); }
+});
+
 test("Codex records v2 children that start before both spawn results", { timeout: 10000 }, () => {
   const fixture = lifecycleFixture();
   try {

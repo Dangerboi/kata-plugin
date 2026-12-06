@@ -19,13 +19,16 @@ const event = JSON.parse(input || "{}") as CodexEvent;
 const name = String(event.hook_event_name || event.event || "");
 const tool = String(event.tool_name || event.tool || "");
 const rootId = String(event.session_id || event.thread_id || "unknown");
-const agentId = typeof event.agent_id === "string" ? event.agent_id : typeof event.agentId === "string" ? event.agentId : undefined;
+const asObject = (value: unknown): Record<string, any> => value && typeof value === "object" ? value as Record<string, any> : {};
+const eventAgent = (value: unknown) => typeof value === "string" && value ? value : undefined;
+const observedEvent = asObject(event.observed ?? event.observation ?? event.subagent_stop ?? event.result);
+const agentId = typeof event.agent_id === "string" ? event.agent_id : typeof event.agentId === "string" ? event.agentId :
+  eventAgent(observedEvent.agent_id) || eventAgent(observedEvent.agentId);
 
 const specific = (hookEventName: string, fields: Record<string, unknown> = {}) => ({ hookSpecificOutput: { hookEventName, ...fields } });
 const deny = (reason: string) => process.stdout.write(JSON.stringify(specific("PreToolUse", { permissionDecision: "deny", permissionDecisionReason: reason })));
 const allow = (updatedInput: Record<string, unknown>) => process.stdout.write(JSON.stringify(specific("PreToolUse", { permissionDecision: "allow", updatedInput })));
 const context = (hookEventName: string, text: string) => { if (text.trim()) process.stdout.write(JSON.stringify(specific(hookEventName, { additionalContext: text }))); };
-const asObject = (value: unknown): Record<string, any> => value && typeof value === "object" ? value as Record<string, any> : {};
 const inputOf = asObject(event.tool_input);
 const outputOf = (() => {
   const raw = event.tool_response ?? event.tool_output ?? event.tool_result;
@@ -33,7 +36,6 @@ const outputOf = (() => {
   try { return asObject(JSON.parse(raw)); } catch { return {}; }
 })();
 const callId = String(event.tool_use_id || event.tool_call_id || event.call_id || event.id || `${name}:${Date.now()}`);
-const eventAgent = (value: unknown) => typeof value === "string" && value ? value : undefined;
 const identity = (value: unknown): string | undefined => {
   const direct = eventAgent(value);
   if (direct) return direct;
@@ -45,7 +47,7 @@ const identity = (value: unknown): string | undefined => {
   }
   return undefined;
 };
-const agentType = eventAgent(event.agent_type) || eventAgent(event.agentType);
+const agentType = eventAgent(event.agent_type) || eventAgent(event.agentType) || eventAgent(observedEvent.agent_type) || eventAgent(observedEvent.agentType);
 const agentFromOutput = eventAgent(outputOf.agent_id) || eventAgent(outputOf.agentId) || eventAgent(outputOf.agent?.id);
 const threadSpawn = asObject(event.thread_spawn ?? event.threadSpawn);
 const threadSpawnPath = identity(threadSpawn.agent_path || threadSpawn.agentPath || event.agent_path || event.agentPath);
@@ -307,8 +309,7 @@ async function run() {
       if (!known) {
         await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: "", agent: agentType, index: 0, untracked: true }, NO_JOB);
       }
-      const observed = asObject(event.observed ?? event.observation ?? event.subagent_stop ?? event.result);
-      const report = String(event.last_assistant_message || event.lastAssistantMessage || observed.report || observed.last_assistant_message || observed.lastAssistantMessage || observed.message || "").trim();
+      const report = String(event.last_assistant_message || event.lastAssistantMessage || observedEvent.report || observedEvent.last_assistant_message || observedEvent.lastAssistantMessage || observedEvent.message || "").trim();
       if (report) await root.delegates.apply({ type: "reported", id: agentId, text: report }, NO_JOB);
       await root.delegates.apply({ type: "exited", id: agentId, outcome: "ended" }, NO_JOB);
       state.calls = state.calls.filter((call: CodexCall) => call.agentId !== agentId);
