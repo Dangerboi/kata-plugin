@@ -386,10 +386,10 @@ export interface Delegates {
 	// The ids of those delegates: a turn end that waits for them stops once a pass leaves the same ones.
 	pendingIds(): string[];
 	owes(): boolean;
-	// The records the lead saves: the unfinished ones with something written to Kata (in its snapshot), and the ended ones a later
+	// The records the lead saves: the unfinished ones with something written to Kata (in its snapshot), and the finished ones a later
 	// run can resume (each in its own entry; see resumable).
 	saved(): SavedDelegate[];
-	// Takes back the records a past run of this lead saved, those not already in memory. An ended one is back at once, for a
+	// Takes back the records a past run of this lead saved, those not already in memory. A finished one is back at once, for a
 	// later run to resume. An unfinished one comes back as exited and settles in the background, on the lead's queue, so the
 	// caller does not wait for Kata.
 	restore(records: SavedDelegate[], within: Job): void;

@@ -104,13 +104,13 @@ export function createLead(deps: LeadDeps): Lead {
 	// A `kind` check the compiler does not narrow on, for code that awaits between checks.
 	const is = (kind: State["kind"]) => state.kind === kind;
 	const log = entryLog({ entries: deps.entries, save: entries => storage.saveEntries(id, entries), debug });
-	let again: Promise<unknown> = Promise.resolve(), kicking = false;
+	let again: Promise<unknown> = Promise.resolve(), kickedFor: Promise<unknown> | undefined;
 	function appendEntry(customType: string, data: unknown) {
-		log.append(customType, data);
+		const save = log.append(customType, data);
 		if (state.kind !== "owing") return;
 		state.changed = true;
-		// One end attempt for the several entries of one core save.
-		if (!kicking) { kicking = true; queueMicrotask(() => { kicking = false; kick(); }); }
+		// One end attempt per log save: the entries of one core save share it.
+		if (save !== kickedFor) { kickedFor = save; kick(); }
 	}
 	function kick() { again = endAgain().catch(debug); }
 

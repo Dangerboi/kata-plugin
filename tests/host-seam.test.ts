@@ -18,14 +18,15 @@ test("an entry log writes the entries one core save appends at once in one save,
   const saves: string[][] = [];
   let hold: Promise<void> | undefined;
   const log = entryLog({ save: async entries => { saves.push(entries.map(e => e.customType)); await hold; }, debug: error => { throw error; } });
-  log.append("state", 1); log.append("finished.a", 2); log.append("state", 3);
+  const burst = [log.append("state", 1), log.append("finished.a", 2), log.append("state", 3)];
+  expect(new Set(burst).size).toBe(1);
   await log.settled();
   expect(saves).toEqual([["finished.a", "state"]]);
   const gate = Promise.withResolvers<void>();
   hold = gate.promise;
-  log.append("finished.b", 4);
+  const running = log.append("finished.b", 4);
   while (saves.length < 2) await Promise.resolve();
-  log.append("state", 5);
+  expect(log.append("state", 5)).not.toBe(running);
   gate.resolve();
   await log.settled();
   expect(saves.slice(1)).toEqual([["finished.a", "state", "finished.b"], ["finished.a", "finished.b", "state"]]);

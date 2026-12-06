@@ -8,8 +8,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
-- A lead's saved state keeps each finished subagent in its own entry instead of in every copy of the state, and a change the core saves in several entries is written to storage once.
-  - An earlier version of the plugin that resumes a lead saved this way does not see its finished subagents: a later run of one is tracked as a new spawn.
+- An earlier version of the plugin that resumes a lead this version saved does not see the lead's finished subagents: a later run of one is tracked as a new spawn. Each finished subagent is now saved in its own entry of the lead's saved state.
 
 ### Fixed
 
