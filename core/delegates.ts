@@ -227,12 +227,12 @@ export interface DelegateRecord {
 	unnamed?: { match?: Resemblance; told?: boolean };
 }
 
-// A record as the lead's snapshot keeps it. A prompt is only read to decide an assignment, which a restored record never
-// does, so it is left out; an ended record also leaves out what its next run starts without.
+// A record as the lead saves it (in its snapshot while unfinished, in its own finished entry once finished). A prompt is only read to
+// decide an assignment, which a restored record never does, so it is left out; a finished record also leaves out what its next run starts without.
 export type SavedDelegate = Omit<DelegateRecord, "text">;
 
-// What a later run of an ended delegate goes on with: the issue it was assigned, or the issue its report went on (the plan parent, or the blocked item it named). An
-// ended record without either has nothing in Kata to resume, so it is not saved and a later run starts a new record.
+// What a later run of a finished delegate goes on with: the issue it was assigned, or the issue its report went on (the plan parent, or the blocked item it named). A
+// finished record without either has nothing in Kata to resume, so it is not saved and a later run starts a new record.
 const resumable = (r: SavedDelegate): boolean => !!((r.ref && r.binding) || r.reportedOn || r.blockedOn);
 
 // Who found the issue closed: the lead (with its teammate and the sessions it counts as its own), or a delegate, as when it closes its ticket.
