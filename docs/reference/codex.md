@@ -23,7 +23,7 @@ The plugin observes the whole `update_plan` list on every call. It mirrors new a
 
 ## Delegates
 
-`spawn_agent`, `Agent` and `collaborationspawn_agent` calls are matched against the plan using the readable `task_name`. Put the Kata ref or task name in `task_name`, not the encrypted `message`. If a host disallows `#`, encode a ref as `project_shortid` and the hook decodes it before matching. A matching delegate receives its issue, teammate, and assignment instructions at `SubagentStart`; the child rollout's `agent_path` identifies the call. Delegate shell calls run Kata under that teammate. `SubagentStop` records the final assistant message and ended state, and unfinished work is settled by the shared core on the lead's next stop or session end. A child without a readable rollout path remains untracked.
+`spawn_agent`, `Agent` and `collaborationspawn_agent` calls are matched against the plan using the readable `task_name`. Put the Kata ref or task name in `task_name`, not the encrypted `message`. If a host disallows `#`, encode a ref as `project_shortid`; matching decodes it only for a registered project, preserving underscores in project names and accepting the dash-normalized spelling used by hosts that rewrite them. A matching delegate receives its issue, teammate, and assignment instructions at `SubagentStart`; the child rollout's `agent_path` identifies the call. Delegate shell calls run Kata under that teammate. `SubagentStop` records the final assistant message and ended state, and unfinished work is settled by the shared core on the lead's next stop or session end. A child without a readable rollout path remains untracked.
 
 ## Shell and ref guard
 
