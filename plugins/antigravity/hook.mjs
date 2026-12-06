@@ -1988,16 +1988,18 @@ function writeContent(event) {
 var isWriteTool = (name) => name === "write_file" || name === "write_to_file";
 var isEditTool = (name) => name === "edit_file" || name === "replace_file_content" || name === "multi_replace_file_content";
 function postWriteSucceeded(event) {
-  if (event.error !== undefined && event.error !== null && event.error !== false)
+  if (event.error)
     return false;
   const result = event.result;
+  if (result === false)
+    return false;
   if (!result || typeof result !== "object")
     return true;
   if (result.success === false || result.ok === false || result.isError === true || result.failed === true)
     return false;
   if (typeof result.status === "string" && /^(?:error|failed|failure|denied)$/i.test(result.status))
     return false;
-  return result.error === undefined || result.error === null || result.error === false;
+  return !result.error;
 }
 function gitMessageGuard(command, refs) {
   for (const segment of commandSegments(command)) {
