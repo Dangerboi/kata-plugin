@@ -2,7 +2,7 @@
 
 import { closeSync, openSync, readSync } from "node:fs";
 import { createAsides } from "./asides";
-import { createKataCore, isEndedEntry, NATIVE_TODO_COMMANDS, snapshotEntry } from "./kata-core";
+import { createKataCore, isFinishedEntry, NATIVE_TODO_COMMANDS, snapshotEntry } from "./kata-core";
 import { itemRow } from "./wording";
 import { mcpCarriesTeammate, mcpDelegateInput } from "./mcp";
 import { delegateWhere } from "./kata-toml";
@@ -89,11 +89,11 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			return env ? runtime.execKata(file, args, { ...options, env }) : pi.exec(file, args, options);
 		},
 		appendEntry: (type, data) => {
-			// A snapshot or ended-delegate entry the core writes for a session that is no longer omp's live main session would land in
+			// A snapshot or finished-delegate entry the core writes for a session that is no longer omp's live main session would land in
 			// the live session's file. Skip it: the core re-derives its state from the branch on resume.
 			const session = (data as { sessionId?: string } | undefined)?.sessionId;
 			const live = leadSession();
-			if ((type === snapshotEntry(NAMESPACE) || isEndedEntry(NAMESPACE, type)) && live && session !== live) { debug(`skipped ${type} for ${session}: live session is ${live}`); return; }
+			if ((type === snapshotEntry(NAMESPACE) || isFinishedEntry(NAMESPACE, type)) && live && session !== live) { debug(`skipped ${type} for ${session}: live session is ${live}`); return; }
 			pi.appendEntry(type, data);
 		},
 		getSessionName: () => pi.getSessionName?.(),

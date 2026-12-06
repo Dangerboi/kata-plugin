@@ -4,6 +4,13 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Changed
+
+#### Delegates
+
+- A lead's saved record keeps each finished `Agent` subagent in its own entry instead of in every copy of the state, and a change the core saves in several entries is written to the plugin store once.
+  - An earlier version of the plugin that resumes a lead saved this way does not see its finished subagents: a later run of one is tracked as a new spawn.
+
 ### Fixed
 
 #### Inbox and attention

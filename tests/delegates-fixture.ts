@@ -1,5 +1,5 @@
 import { beforeEach, expect } from "bun:test";
-import { createKataCore, endedEntry, isEndedEntry, savedDelegates as savedOf, snapshotEntry } from "../core/kata-core";
+import { createKataCore, finishedEntry, isFinishedEntry, savedDelegates as savedOf, snapshotEntry } from "../core/kata-core";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { FINAL, type DelegateEvent } from "../core/delegates";
@@ -96,19 +96,19 @@ export function delegatesFixture() {
   };
 
   const latestSnapshot = (entries: any[]) => entries.filter(e => e.customType === snapshotEntry("omp")).at(-1)?.data;
-  // The records the lead saved, as its resume reads them: the latest snapshot's unfinished ones and the ended ones in their own entries.
+  // The records the lead saved, as its resume reads them: the latest snapshot's unfinished ones and the finished ones in their own entries.
   const savedDelegates = (entries: any[]): any[] => {
-    const snapshot = latestSnapshot(entries), session = snapshot?.sessionId ?? entries.find(e => isEndedEntry("omp", e.customType ?? ""))?.data.sessionId;
+    const snapshot = latestSnapshot(entries), session = snapshot?.sessionId ?? entries.find(e => isFinishedEntry("omp", e.customType ?? ""))?.data.sessionId;
     return session ? savedOf(entries, "omp", session, snapshot) : [];
   };
   const requestsFor = async (ref: string) => (await kata(["inbox", "--for", `lead-actor/${LEAD}`, "--json"])).requests.filter((r: any) => r.ref.endsWith(ref.split("#").pop()!)).length;
   // The saved entries with `change` applied to the first saved delegate, as a process that died at that point would have left them:
-  // a snapshot holding it when it is unfinished, its ended entry when it ended.
+  // a snapshot holding it when it is unfinished, its finished entry when it finished.
   const withSnapshot = (entries: any[], change: (record: any) => void) => {
     const snapshot = latestSnapshot(entries), record = structuredClone(savedDelegates(entries)[0]);
     change(record);
     const saved = FINAL.has(record.state)
-      ? { type: "custom", customType: endedEntry("omp", record.id), data: { version: 1, sessionId: snapshot.sessionId, id: record.id, record } }
+      ? { type: "custom", customType: finishedEntry("omp", record.id), data: { version: 1, sessionId: snapshot.sessionId, id: record.id, record } }
       : { type: "custom", customType: snapshotEntry("omp"), data: { ...structuredClone(snapshot), delegates: [record, ...(snapshot.delegates ?? []).filter((d: any) => d.id !== record.id)] } };
     return [...structuredClone(entries), saved];
   };

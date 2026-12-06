@@ -387,8 +387,8 @@ export interface Delegates {
 	// The ids of those delegates: a turn end that waits for them stops once a pass leaves the same ones.
 	pendingIds(): string[];
 	owes(): boolean;
-	// The records the lead's snapshot keeps: the unfinished ones with something written to Kata, and the ended ones a later
-	// run can resume (see resumable).
+	// The records the lead saves: the unfinished ones with something written to Kata (in its snapshot), and the ended ones a later
+	// run can resume (each in its own entry; see resumable).
 	saved(): SavedDelegate[];
 	// Takes back the records a past run of this lead saved, those not already in memory. An ended one is back at once, for a
 	// later run to resume. An unfinished one comes back as exited and settles in the background, on the lead's queue, so the
@@ -1309,7 +1309,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				return mission ? { ...rest, reportedOn: rest.reportedOn ?? mission, state: "recorded" } : r;
 			};
 			const lost = records.map(legacy).filter(r => !env.store.get(r.id));
-			// Not saved again: the snapshot they come from holds them.
+			// Put back without a save of their own: the lead's next save writes what its entries do not already hold.
 			for (const r of lost) if (FINAL.has(r.state)) env.store.put(back(r));
 			const unsettled = lost.filter(r => !FINAL.has(r.state));
 			if (unsettled.length) void env.serial(async job => {

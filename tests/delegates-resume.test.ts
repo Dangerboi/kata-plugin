@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
-import { isEndedEntry, snapshotEntry } from "../core/kata-core";
+import { isFinishedEntry, snapshotEntry } from "../core/kata-core";
 import { holdKata, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
@@ -92,7 +92,7 @@ test("a fork does not settle the source's delegates", async () => {
   expect(savedDelegates(f.entries.slice(a.entries.length))).toEqual([]);
 });
 
-test("each ended delegate is saved once per change of its own, not again with every later change of the lead", async () => {
+test("each finished delegate is saved once per change of its own, not again with every later change of the lead", async () => {
   const a = lead(); await a.plan(["Lead step"]);
   await a.scout("g1-scout", "First.");
   const mentions = (id: string) => a.entries.filter(e => JSON.stringify(e.data).includes(`"${id}"`)).length;
@@ -103,12 +103,12 @@ test("each ended delegate is saved once per change of its own, not again with ev
   expect(b.store.records().map(r => r.id).sort()).toEqual(["g1-scout", "g2-scout", "g3-scout", "g4-scout"]);
 });
 
-test("a session saved by an earlier version, with ended delegates in its snapshot, restores them and keeps them past the next resume", async () => {
+test("a session saved by an earlier version, with finished delegates in its snapshot, restores them and keeps them past the next resume", async () => {
   const a = lead(); await a.plan(["Lead step", "Lead step two"]);
   await a.scout("lg-scout", "Legacy.");
-  // An earlier version kept every saved record in the snapshot and wrote no ended entries.
+  // An earlier version kept every saved record in the snapshot and wrote no finished entries.
   const records = savedDelegates(a.entries), snapshot = latestSnapshot(a.entries);
-  const legacy = [...structuredClone(a.entries.filter(e => !isEndedEntry("omp", e.customType))), { type: "custom", customType: snapshotEntry("omp"), data: { ...structuredClone(snapshot), delegates: records } }];
+  const legacy = [...structuredClone(a.entries.filter(e => !isFinishedEntry("omp", e.customType))), { type: "custom", customType: snapshotEntry("omp"), data: { ...structuredClone(snapshot), delegates: records } }];
   const b = await resume(a, { entries: legacy });
   expect(b.store.get("lg-scout")).toMatchObject({ reportedOn: {} });
   expect((await b.core.todo.apply(b.ctx, "start", { task: "Lead step" }, NO_JOB)).isError).toBeFalsy();
@@ -116,7 +116,7 @@ test("a session saved by an earlier version, with ended delegates in its snapsho
   expect(c.store.get("lg-scout")).toMatchObject({ reportedOn: {} });
 });
 
-test("a delegate that ended and runs again is restored from the snapshot that holds its new run, not from its older ended entry", async () => {
+test("a delegate that finished and runs again is restored from the snapshot that holds its new run, not from its older finished entry", async () => {
   const a = lead(); await a.plan(["Lead step"]);
   await a.scout("again-scout", "First.");
   // The process dies while the second run is still going.
@@ -127,7 +127,7 @@ test("a delegate that ended and runs again is restored from the snapshot that ho
   expect(b.store.get("again-scout")).toMatchObject({ followUp: true, exited: "aborted" });
 });
 
-test("a /tree to before a delegate ended saves its ended record again on the new branch at the lead's next change", async () => {
+test("a /tree to before a delegate finished saves its finished record again on the new branch at the lead's next change", async () => {
   const a = lead(); await a.plan(["Lead step"]);
   const older = a.entries.length;
   await a.scout("tr-scout", "Done.");
@@ -136,6 +136,14 @@ test("a /tree to before a delegate ended saves its ended record again on the new
   expect((await a.core.todo.apply(a.ctx, "start", { task: "Lead step" }, NO_JOB)).isError).toBeFalsy();
   const b = await resume(a);
   expect(b.store.get("tr-scout")).toMatchObject({ reportedOn: {} });
+});
+
+test("a fork takes back none of its source's finished delegates from the entries it copied", async () => {
+  const a = lead(); await a.plan(["Lead step"]);
+  await a.scout("fk-scout", "Done.");
+  expect(savedDelegates(a.entries).map(d => d.id)).toEqual(["fk-scout"]);
+  const f = await resume(a, { fork: true });
+  expect(f.store.get("fk-scout")).toBeUndefined();
 });
 
 test("a /tree back to an older snapshot does not settle an already settled delegate again", async () => {
