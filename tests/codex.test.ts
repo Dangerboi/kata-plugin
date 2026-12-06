@@ -182,6 +182,22 @@ test("Codex matches collaboration.spawn_agent and exact thread_spawn agent paths
   } finally { fixture.close(); }
 });
 
+test("Codex matches the collaborationspawn_agent tool alias", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const lead = { session_id: "collaboration-alias-lead", cwd: fixture.root };
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_use_id: "alias-call",
+      tool_input: { message: "Inspect the docs", task_name: "/root/docs", agent_type: "scout" },
+    }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...lead, hook_event_name: "SubagentStart", agent_id: "alias-child", agent_type: "scout", thread_spawn: { agent_path: "/root/docs" },
+    }).status).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "collaboration-alias-lead.json"), "utf8"));
+    expect(state.calls).toEqual([expect.objectContaining({ id: "alias-call", agentId: "alias-child", started: true })]);
+  } finally { fixture.close(); }
+});
+
 test("Codex binds a child from the real transcript_path rollout shape", () => {
   const fixture = lifecycleFixture();
   try {
