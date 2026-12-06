@@ -6,10 +6,11 @@ import type { HostContext, SavedEntry } from "./host-types";
 // saved for a session, and the context the core reads a session through.
 
 interface EntryLog {
-	// The core's latest entry of each type (its snapshot and its parent binding), oldest first.
+	// The core's latest entry of each type (its snapshot, its parent binding, one per finished delegate), oldest first.
 	readonly entries: SavedEntry[];
 	// Replaces the latest entry of `customType` and saves them all. A failed save goes to `debug`; the next save writes the
-	// entries again, whole, so what it missed is not lost while the session goes on.
+	// entries again, whole, so what it missed is not lost while the session goes on. Appends made before a queued save starts
+	// (the several entries of one core save) share it.
 	append(customType: string, data: unknown): void;
 	flush(): Promise<unknown>;
 	settled(): Promise<unknown>;
@@ -17,9 +18,10 @@ interface EntryLog {
 	freeze(): void;
 }
 
-// `save` gets a copy of the entries at the time it runs, one save at a time and in order.
+// `save` gets a copy of the entries at the time it runs, one save at a time and in order. Appends made before a queued save starts
+// (the several entries of one core save) share it.
 export function entryLog(init: { entries?: readonly SavedEntry[]; save(entries: SavedEntry[]): Promise<unknown>; debug(error: unknown): void }): EntryLog {
-	let writes: Promise<unknown> = Promise.resolve(), frozen = false;
+	let writes: Promise<unknown> = Promise.resolve(), queued: Promise<unknown> | undefined, frozen = false;
 	const log: EntryLog = {
 		entries: structuredClone([...init.entries ?? []]),
 		append(customType, data) {
@@ -27,8 +29,10 @@ export function entryLog(init: { entries?: readonly SavedEntry[]; save(entries: 
 			void log.flush();
 		},
 		flush() {
-			writes = writes.then(() => frozen ? undefined : init.save(structuredClone(log.entries))).catch(init.debug);
-			return writes;
+			if (queued) return queued;
+			const run = () => { queued = undefined; return frozen ? undefined : init.save(structuredClone(log.entries)); };
+			queued = writes = writes.then(run, run).catch(init.debug);
+			return queued;
 		},
 		settled: () => writes,
 		freeze() { frozen = true; },

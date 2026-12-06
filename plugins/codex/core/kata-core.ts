@@ -129,7 +129,6 @@ function writeSnapshot({ sessionId, ownSessions, plan, named, deletedParent, pla
 function readSnapshot(snapshot: Snapshot | undefined) {
 	return {
 		lineage: Array.isArray(snapshot?.ownSessions) ? snapshot.ownSessions.filter((o: unknown): o is string => typeof o === "string" && !!o) : [],
-		delegates: Array.isArray(snapshot?.delegates) ? snapshot.delegates : [],
 		named: structuredClone(snapshot?.named ?? []),
 		deletedParent: typeof snapshot?.deletedParent === "string" ? snapshot.deletedParent : undefined,
 		planned: snapshot?.planned === true,
@@ -146,6 +145,34 @@ export function owes(snapshot: Partial<Snapshot> | undefined): boolean {
 }
 export const withEntry = (entries: readonly SavedEntry[], customType: string, data: unknown): SavedEntry[] =>
 	[...entries.filter(entry => entry.customType !== customType), { type: "custom", customType, data: structuredClone(data) }];
+// The entry a lead saves a finished delegate's record in (one handed back, settled or recorded), one type per delegate: written when
+// that record changes, so the snapshot does not repeat every finished record at each change. The id in the type keeps one entry per
+// delegate in a host's log that keeps the latest entry of each type. `record` is absent once the record is no longer saved.
+export const finishedEntry = (namespace: string, id: string) => `${entryName(namespace, "finished")}.${id}`;
+export const isFinishedEntry = (namespace: string, type: string) => type.startsWith(`${entryName(namespace, "finished")}.`);
+export type FinishedData = { version: number; sessionId: string; id: string; record?: SavedDelegate };
+const FINISHED_VERSION = 1;
+// The latest finished entry `session` saved for each delegate among `entries`, and where it is.
+function finishedEntries(entries: readonly unknown[], namespace: string, session: string): Map<string, { at: number; record?: SavedDelegate }> {
+	const found = new Map<string, { at: number; record?: SavedDelegate }>();
+	entries.forEach((entry, at) => {
+		const { type, customType, data } = (entry ?? {}) as { type?: string; customType?: string; data?: FinishedData };
+		if (type !== "custom" || typeof customType !== "string" || !isFinishedEntry(namespace, customType)) return;
+		if (data?.version === FINISHED_VERSION && data.sessionId === session && typeof data.id === "string") found.set(data.id, { at, record: isRecord(data.record) ? data.record : undefined });
+	});
+	return found;
+}
+// The delegates a lead saved: `snapshot`'s (its latest snapshot among `entries`), each replaced by the delegate's finished entry when that
+// is newer, and the finished records the snapshot does not hold. A snapshot an earlier version wrote holds the finished records too.
+export function savedDelegates(entries: readonly unknown[], namespace: string, session: string, snapshot: Snapshot | undefined): SavedDelegate[] {
+	const finished = finishedEntries(entries, namespace, session), at = snapshot ? entries.findIndex(entry => (entry as { data?: unknown } | undefined)?.data === snapshot) : -1;
+	const kept = (Array.isArray(snapshot?.delegates) ? snapshot.delegates : []).filter(r => !((finished.get(r.id)?.at ?? -1) > at));
+	const held = new Set(kept.map(r => r.id));
+	return [...kept, ...[...finished].flatMap(([id, e]) => e.record && !held.has(id) ? [e.record] : [])];
+}
+// What the lead's finished entries among `entries` hold, by delegate: the encoding the next save compares a record with.
+const finishedWritten = (entries: readonly unknown[], namespace: string, session: string | undefined): Map<string, string> =>
+	new Map(session ? [...finishedEntries(entries, namespace, session)].flatMap(([id, e]) => e.record ? [[id, JSON.stringify(e.record)] as const] : []) : []);
 // The latest snapshot of `namespace` among `entries` that the core can read: version 1, written by `session` when one is named,
 // and accepted by `accept`. Hosts that keep one session's entries name no session.
 export function savedSnapshot(entries: readonly unknown[] | undefined, namespace: string, session?: string, accept: (data: Snapshot) => boolean = () => true): Snapshot | undefined {
@@ -464,6 +491,8 @@ type SessionState = {
 	refusal?: Record<string, unknown>;
 	outage: string;
 	lastSnapshot?: string;
+	// The record each of the lead's finished entries on the branch holds, by delegate (see `persist`). Read from the branch at each bind.
+	finished: Map<string, string>;
 	notices: Set<string>;
 	// Refs this session claimed in its shell or named with `/todo ref`: its work, though the plan may never hold them. Listed by `/kata status`; read by `tools.refGuard`.
 	claimed: Set<string>;
@@ -502,7 +531,7 @@ type SessionState = {
 const newSessionState = (workspace: string): SessionState => ({
 	bound: false, planRead: false, plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), scope: "unknown", outage: "", notices: new Set(),
 	claimed: new Set(), learned: new Set(), learnedProjects: new Set(), ownSessions: [], tidied: new Set(), native: nativeMemory(undefined),
-	todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), planned: false, lead: createLeadNotices(), seen: createSeen(),
+	todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), planned: false, lead: createLeadNotices(), seen: createSeen(), finished: new Map(),
 });
 
 // `newSession` runs after the host's `switched`, when a bind makes a different session the core's.
@@ -613,14 +642,33 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		clock: now,
 		httpTimeout: () => platform.env.get("KATA_HTTP_TIMEOUT"),
 	});
-	const snapshotNow = (): Snapshot => writeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.plan, named: state.named, deletedParent: state.deletedParent, planned: state.planned,
-		settlement: settlement.snapshot(), delegates: delegates.saved(), lead: state.lead.saved(), verdicts: state.verdictCursor, native: savedNative(state.native) });
+	// The snapshot holds the unfinished delegates; a finished one is saved in its own entry (see `finishedEntry`).
+	const snapshotNow = (records = delegates.saved()): Snapshot => writeSnapshot({ sessionId: currentId ?? "", ownSessions: state.ownSessions, plan: state.plan, named: state.named, deletedParent: state.deletedParent, planned: state.planned,
+		settlement: settlement.snapshot(), delegates: records.filter(r => !FINAL.has(r.state)), lead: state.lead.saved(), verdicts: state.verdictCursor, native: savedNative(state.native) });
 	function persist(job: Job): boolean {
 		state.planned ||= state.plan.tasks.length > 0;
 		// A task gained ends the stretch the parent's "stays open" line was said for, whoever gained it (a /todo command included).
 		if (planOpen()) state.namedParentTold = false;
 		if (!currentId || !isLeadCall(job)) return false;
-		const data = snapshotNow();
+		const records = delegates.saved();
+		// A finished record that changed goes in its own entry ahead of the snapshot, so the snapshot stays the last entry a mirror pass lands.
+		// A record that runs again keeps its entry while it is saved: the snapshot after it holds the newer record.
+		const kept = new Set<string>();
+		for (const r of records) {
+			kept.add(r.id);
+			if (!FINAL.has(r.state)) continue;
+			const encoded = JSON.stringify(r);
+			if (state.finished.get(r.id) === encoded) continue;
+			host.appendEntry(finishedEntry(namespace, r.id), { version: FINISHED_VERSION, sessionId: currentId, id: r.id, record: structuredClone(r) } satisfies FinishedData);
+			state.finished.set(r.id, encoded);
+		}
+		// A record no longer saved: its entry says so, or a resume would take the older one back.
+		for (const id of state.finished.keys()) {
+			if (kept.has(id)) continue;
+			host.appendEntry(finishedEntry(namespace, id), { version: FINISHED_VERSION, sessionId: currentId, id } satisfies FinishedData);
+			state.finished.delete(id);
+		}
+		const data = snapshotNow(records);
 		const encoded = JSON.stringify(data);
 		if (encoded === state.lastSnapshot) return false;
 		// `leaf` is the entry whose branch the mirror memory describes; a reload takes only snapshots whose leaf is on its branch. It moves
@@ -1124,6 +1172,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		else { state.notices = prior.notices; state.endedParent = prior.endedParent; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.toldUnresolved = prior.toldUnresolved; state.autoParentTold = prior.autoParentTold; state.ownerChecked = prior.ownerChecked; state.namedParentTold = prior.namedParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; state.planned = prior.planned; state.lead = prior.lead; state.verdictCursor = prior.verdictCursor; }
 		currentCtx = ctx;
 		const branch: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
+		state.finished = finishedWritten(branch, namespace, id);
 		// A fork gets a new session id and copies the source's entries. It shares the source's work:
 		// adopt its parent and ticket items, but not its retries (the source still owns those closes)
 		// nor its local plan (replaying that would make a second automatic parent).
@@ -1142,8 +1191,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// A delegate has none: its own issue is held through the delegate keys, and the lead's tasks are not its to judge.
 		state.ownSessions = id && main(ctx) ? [...new Set([id, ...(source ? [source] : []), ...saved.lineage])] : [];
 		settlement.restore(snapshot && !source ? snapshot : undefined);
-		// Delegate records are in memory only: a resumed lead takes back the ones its snapshot kept. A fork leaves them to the source.
-		if (isNew && !source && main(ctx)) { delegates.restore(saved.delegates, job); if (saved.delegates.length) verdicts.arm(); }
+		// Delegate records are in memory only: a resumed lead takes back the ones it saved (its snapshot and its finished entries). A fork leaves them to the source.
+		if (isNew && !source && id && main(ctx)) { const restored = savedDelegates(branch, namespace, id, snapshot); delegates.restore(restored, job); if (restored.length) verdicts.arm(); }
 		if (!source && saved.localPlan && !requested) state.plan = { ...saved.localPlan, workspace: state.plan.workspace };
 		state.named = saved.named;
 		state.stamp = Math.max(0, ...state.named.map(t => t.at || 0));
@@ -3243,6 +3292,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		if (at >= 0 && !branch.slice(at + 1).some(entry => seenIds.has(entry?.id))) return;
 		// Every entry of the session as it is now was read: a later `/tree` forward to one of them reloads.
 		const saved = loadNative(ctx, branchSnapshot(ctx, branch, sid(ctx), onBranch(branch)).snapshot, branch);
+		// The finished entries the next save compares with are this branch's.
+		state.finished = finishedWritten(branch, namespace, sid(ctx));
 		// The branch moved: the next snapshot is written even when it equals the last one this core wrote on the other branch.
 		if (JSON.stringify(savedNative(saved)) !== JSON.stringify(savedNative(state.native))) state.lastSnapshot = undefined;
 		state.native = saved;
@@ -3978,6 +4029,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// ------------------------------------------------------------ verdicts
 
+	// A verdict key as versions before the comment-uid key wrote it: `verdict:<event id>`.
+	const LEGACY_VERDICT_KEY = /^verdict:(\d+)$/;
+	const legacyPast = (head: number) => (key: string) => { const m = LEGACY_VERDICT_KEY.exec(key); return !!m && Number(m[1]) > head; };
+
 	// The seconds between inbox reads (`KATA_INBOX_POLL_SECONDS`), as milliseconds.
 	const inboxIntervalMs = () => {
 		const raw = setting("KATA_INBOX_POLL_SECONDS");
@@ -3994,6 +4049,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// Read fresh each time, not remembered: a head kept for the process would start a different Kata store past its events.
 		head: () => projectHead(args => kata.run(NO_JOB, [...args, "--all"], workingDir(), { workspace: false })),
 		cursor: { get: () => state.verdictCursor, set: id => { state.verdictCursor = id; } },
+		// Keys an earlier version wrote by event id, past the head a read found, name events no read has seen yet (a restored daemon gives those ids again).
+		freshHead: head => state.lead.retire(legacyPast(head)),
 		events: (after, limit) => kata.run(NO_JOB, ["events", "--all", "--json", "--after", String(after), "--limit", String(limit)], workingDir(), { workspace: false }),
 		show: ref => kata.run(NO_JOB, ["show", ref, "--json"], workingDir()),
 		actor: () => actor(NO_JOB, workingDir()),
@@ -4001,13 +4058,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		issues: () => currentId ? host.delegateStore.records(currentId).filter(r => r.leadSessionId === currentId).flatMap(r => [r.ref, r.planRef, r.finding?.ref, r.reportedOn?.ref].filter((ref): ref is string => !!ref)) : [],
 		finding: uid => { const r = currentId ? host.delegateStore.records(currentId).find(r => r.leadSessionId === currentId && r.finding?.uid === uid) : undefined; return r ? { teammate: r.teammate, handle: r.finding?.handle } : undefined; },
 		leadTeammate: ownTeammate,
-		deliver: ({ id, text }, live) => {
+		deliver: ({ id, uid, text }, live) => {
 			// A live delivery that fails leaves the verdict queued for the next todo result: its cursor has moved on, so nothing else would tell the lead.
 			// Queued on the session the read began in, whichever session is current when it ends, and kept while the plan is local: the cursor has moved past the event.
-			const session = state, queue = () => tellLead(`verdict:${id}`, text, undefined, session, true);
+			const session = state, key = `verdict:${uid}`, queue = () => tellLead(key, text, undefined, session, true);
 			// A verdict delivered live is told under its key too, and a told key is not delivered again: a resume that reads it again (the cursor was held before an unreadable reply) does not tell it twice, live or queued.
-			if (session.lead.has(`verdict:${id}`)) return;
-			if (live && follower && host.liveInbox) { try { deliverLive(host.liveInbox, text, committed => committed ? session.lead.told(`verdict:${id}`) : queue()); } catch (error) { debug(error); queue(); } }
+			// The key is the reply's comment uid, which a restored daemon never gives again. A session an earlier version saved holds event-id keys, told or
+			// still queued: they stand for the verdict until a head below them retires them.
+			const legacy = `verdict:${id}`;
+			if (session.lead.has(key) || session.lead.has(legacy) || session.lead.queued(legacy)) return;
+			if (live && follower && host.liveInbox) { try { deliverLive(host.liveInbox, text, committed => committed ? session.lead.told(key) : queue()); } catch (error) { debug(error); queue(); } }
 			else queue();
 		},
 		setTimer: (fn, ms) => platform.setTimer(fn, ms),
