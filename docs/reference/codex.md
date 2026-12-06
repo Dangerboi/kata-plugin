@@ -23,7 +23,7 @@ The plugin observes the whole `update_plan` list on every call. It mirrors new a
 
 ## Delegates
 
-`spawn_agent`, `Agent` and `collaborationspawn_agent` calls are matched against the plan using the readable `task_name`. Put the Kata ref or task name in `task_name`, not the encrypted `message`. A matching delegate receives its issue, teammate, and assignment instructions at `SubagentStart`. Delegate shell calls run Kata under that teammate. `SubagentStop` records the final assistant message and ended state, and unfinished work is settled by the shared core on the lead's next stop or session end. Codex v2 results that expose only a task name or nickname have no stable child identifier, so the plugin leaves the child run untracked rather than inventing an identity.
+`spawn_agent`, `Agent` and `collaborationspawn_agent` calls are matched against the plan using the readable `task_name`. Put the Kata ref or task name in `task_name`, not the encrypted `message`. If a host disallows `#`, encode a ref as `project_shortid` and the hook decodes it before matching. A matching delegate receives its issue, teammate, and assignment instructions at `SubagentStart`; the child rollout's `agent_path` identifies the call. Delegate shell calls run Kata under that teammate. `SubagentStop` records the final assistant message and ended state, and unfinished work is settled by the shared core on the lead's next stop or session end. A child without a readable rollout path remains untracked.
 
 ## Shell and ref guard
 

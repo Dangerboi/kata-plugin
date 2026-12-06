@@ -395,7 +395,6 @@ async function run() {
 
   if (name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch")) {
     await withCore(event, async (core, ctx, state) => {
-      const response = outputOf;
       const rawContent = event.tool_response ?? event.tool_output;
       const details = { exitCode: null };
       await core.tools.result(ctx, { toolName: tool, input: inputOf, content: rawContent, details });
