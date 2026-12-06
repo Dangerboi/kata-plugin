@@ -1945,25 +1945,53 @@ function mirror(state, proposed, cwd, conversationId, create = true) {
   const refs = Object.fromEntries(next.flatMap((item) => item.ref ? [[nextIds.get(item), item.ref]] : []));
   return { next: { tasks: next, refs, settle, reopen, adopted: adoptedRefs, created: createdRefs } };
 }
-function createPendingTasks(plan, cwd, conversationId) {
+function createPendingTasks(plan, cwd, conversationId, settled) {
   for (const [index, item] of plan.tasks.entries()) {
     if (item.ref || item.status === "done")
       continue;
     const identity = taskIdentity(item, index, plan.tasks);
-    const created = createIssue(item, cwd, conversationId, identity);
+    let created = createIssue(item, cwd, conversationId, identity);
     if (created.error || !created.ref)
       return created.error || `Kata create returned no issue ref for '${item.content}'.`;
-    let final = created;
-    if (created.replayed && created.status === "closed") {
-      const fresh = createIssue(item, cwd, conversationId, identity, created.ref);
-      if (fresh.error || !fresh.ref)
-        return fresh.error || `Kata create returned no issue ref for '${item.content}'.`;
-      final = fresh;
+    if (created.replayed && !settled?.[created.ref]) {
+      let replayStatus = created.status;
+      if (!replayStatus) {
+        const checked = ensureOpenRef(created.ref, cwd, false);
+        if (checked.error)
+          return `Kata could not read replayed ref ${created.ref} for '${item.content}': ${checked.error}`;
+        replayStatus = checked.status;
+      }
+      if (replayStatus === "closed") {
+        let latestRef = created.ref;
+        let acceptedReplay = false;
+        for (let attempt = 0;attempt < 4; attempt += 1) {
+          const fresh = createIssue(item, cwd, conversationId, identity, latestRef);
+          if (fresh.error || !fresh.ref)
+            return fresh.error || `Kata create returned no issue ref for '${item.content}'.`;
+          created = fresh;
+          if (!fresh.replayed)
+            break;
+          latestRef = fresh.ref;
+          let freshStatus = fresh.status;
+          if (!freshStatus) {
+            const checked = ensureOpenRef(fresh.ref, cwd, false);
+            if (checked.error)
+              return `Kata could not read replayed ref ${fresh.ref} for '${item.content}': ${checked.error}`;
+            freshStatus = checked.status;
+          }
+          if (freshStatus !== "closed") {
+            acceptedReplay = true;
+            break;
+          }
+        }
+        if (created.replayed && !acceptedReplay)
+          return `Kata replayed closed ref ${latestRef} and could not create a fresh issue for '${item.content}'.`;
+      }
     }
-    const ref = final.ref;
+    const ref = created.ref;
     item.ref = ref;
     plan.refs[identity] = ref;
-    if (!final.replayed)
+    if (!created.replayed)
       plan.created.push(ref);
   }
   return;
@@ -2093,7 +2121,7 @@ function handle(event) {
     const refs = [...new Set([...Object.values(state.refs), ...sharedRefs()])];
     const shell = kataShell({ basename: (file) => path.basename(file), executable: process.env.KATA_EXECUTABLE || "kata", vars: [] });
     const transcriptOverride = [...command.matchAll(/\b(KATA_TRANSCRIPT_AGENT|KATA_TRANSCRIPT_SESSION_ID)=([^\s;&|]+)/gi)].some((match) => match[1].toUpperCase() === "KATA_TRANSCRIPT_AGENT" ? match[2].replace(/^['\"]|['\"]$/g, "") !== "antigravity" : match[2].replace(/^['\"]|['\"]$/g, "") !== id);
-    const identityOverride = /\bkata\b/i.test(command) && (Boolean(shell.identityAssignment?.(command)) || transcriptOverride || /\bKATA_(?:AUTHOR|TEAMMATE|ACTOR|USER|INBOX_USER|SESSION_ID)=/i.test(command) || /\bkata\b[\s\S]*--(?:as|teammate)(?:=|\s)/i.test(command));
+    const identityOverride = /\bkata\b/i.test(command) && (transcriptOverride || /\bKATA_(?:AUTHOR|TEAMMATE|ACTOR|USER|INBOX_USER|SESSION_ID)=/i.test(command) || /\bkata\b[\s\S]*--(?:as|teammate)(?:=|\s)/i.test(command));
     if (identityOverride)
       return { decision: "deny", reason: "Kata identity and transcript overrides are controlled by the Antigravity hook." };
     const guard = gitMessageGuard(command, refs);
@@ -2120,11 +2148,11 @@ function handle(event) {
   }
   if (file && (isWriteTool(name) || isEditTool(name))) {
     if (event.hookEventName === "PostToolUse") {
-      const writeSucceeded = !event.error && !(typeof event.result === "string" && /\b(?:failed|failure|error|denied)\b/i.test(event.result));
+      const writeSucceeded = !event.error;
       if (writeSucceeded && (state.pending || state.retry)) {
         const pending = state.pending;
         if (pending) {
-          const createError = createPendingTasks(pending, cwd, id);
+          const createError = createPendingTasks(pending, cwd, id, state.settled);
           if (createError) {
             save(id, state);
             return { decision: "deny", reason: createError };

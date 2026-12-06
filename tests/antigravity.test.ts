@@ -137,6 +137,7 @@ test("allows Kata closes while guarding repository commit messages", () => isola
   const commit = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "git commit -m 'fix demo#ab3d'" } } });
   expect(commit).toMatchObject({ decision: "deny" });
   expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "KATA_AUTHOR=mallory kata close demo#ab3d --done" } } })).toMatchObject({ decision: "deny" });
+  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "KATA_INBOX_USER=other/lead kata inbox" } } })).toMatchObject({ decision: "deny" });
   expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "env KATA_TRANSCRIPT_SESSION_ID=other kata close demo#ab3d --done" } } })).toMatchObject({ decision: "deny" });
   expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "KATA_TRANSCRIPT_AGENT=antigravity KATA_TRANSCRIPT_SESSION_ID=conversation kata close demo#ab3d --done" } } })).toMatchObject({ decision: "ask" });
   expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "export KATA_AUTHOR=mallory && kata close demo#ab3d --done" } } })).toMatchObject({ decision: "deny" });
@@ -174,6 +175,26 @@ test("commits task mirrors only after a successful PostToolUse", () => isolatedD
   expect(handle(event)).toMatchObject({ decision: "ask" });
   handle({ ...event, hookEventName: "PostToolUse" });
   expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).tasks).toEqual([{ phase: "Plan", content: "finished", status: "done", ref: "demo#ab3d" }]);
+  } finally {
+    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
+    else process.env.KATA_EXECUTABLE = previousKata;
+    rmSync(artifact, { recursive: true, force: true });
+  }
+}));
+
+test("uses the explicit PostToolUse error field instead of result text", () => isolatedData(root => {
+  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
+  const fakeKata = path.join(root, "fake-kata");
+  writeFileSync(fakeKata, "#!/bin/sh\nprintf '{\"issue\":{\"status\":\"closed\"}}'\n");
+  chmodSync(fakeKata, 0o755);
+  const previousKata = process.env.KATA_EXECUTABLE;
+  process.env.KATA_EXECUTABLE = fakeKata;
+  try {
+    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "finished", status: "open", ref: "demo#ab3d" }], refs: { finished: "demo#ab3d" }, children: {} }));
+    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { TargetFile: "task.md", Content: "- [x] finished" } } };
+    expect(handle(event)).toMatchObject({ decision: "ask" });
+    expect(handle({ ...event, hookEventName: "PostToolUse", result: "The file contains the word error." })).toMatchObject({ decision: "ask" });
+    expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).tasks[0].status).toBe("done");
   } finally {
     if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
     else process.env.KATA_EXECUTABLE = previousKata;
@@ -428,7 +449,7 @@ test("does not reopen a closed replayed create", () => isolatedData(root => {
   try {
     const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] replayed" } } };
     expect(handle(event)).toMatchObject({ decision: "ask" });
-    expect(handle({ ...event, hookEventName: "PostToolUse" })).toMatchObject({ decision: "ask" });
+    expect(handle({ ...event, hookEventName: "PostToolUse" })).toMatchObject({ decision: "deny", reason: expect.stringContaining("replayed closed ref") });
     expect(readFileSync(log, "utf8")).not.toContain("reopen demo#repl1");
   } finally {
     if (previousKata === undefined) delete process.env.KATA_EXECUTABLE; else process.env.KATA_EXECUTABLE = previousKata;
