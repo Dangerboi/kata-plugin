@@ -38,3 +38,10 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become
 
 - `PreInvocation` injects, as `injectSteps: [{systemMessage: {systemMessage: …}}]`, the plan rules, the plan with its refs, the inbox, and a child's assignment, when they changed since the conversation's last injection.
 - The lead's `Stop` hands back finished subagents. When the turn ended fully idle (`fullyIdle` not `false`, not cancelled, no continuation) and open items remain, it answers `{"decision": "continue", "reason": …}`, at most three times until the lead runs another tool.
+
+## Limits
+
+- Only what the tests feed is known of agy: the answers above, plus `{}` to every event other than `PreToolUse`, which the agy 1.5.23 capture answered with no effect on the run. `injectSteps` and the `Stop` `continue` answer follow agy's hook docs and are untested.
+- A `task.md` changed by `run_command` (`sed -i`, say) is neither gated nor mirrored until the next `write_file` or `edit_file` of it.
+- An event that waits more than 8 seconds for another event of the same conversation is let through untracked: a `PreToolUse` answers `ask`, and a `PostToolUse` mirrors or binds nothing.
+- A child's `Stop` is recorded as a normal end; the capture shows no failed child.
