@@ -594,3 +594,15 @@ test("a Kata task line whose title matches an open item the text did not name bi
   expect((await show(parent)).children.filter((c: any) => c.title === "Lead step")).toHaveLength(1);
   expect(await a.delegate("dup").assignment()).toContain(ref);
 });
+
+test("a Kata task line whose title matches a blocked item leaves it blocked and the delegate untracked", async () => {
+  const a = lead(); const parent = await a.plan(["Gate work", "Other step"]);
+  const ref = await refOf(parent, "Gate work");
+  expect((await a.core.todo.apply(a.ctx, "block", { task: "Gate work", message: "Waiting on review of the gate." }, NO_JOB)).isError).toBeUndefined();
+  await a.delegates.apply(a.started("blk", "Kata task: Gate work"), NO_JOB);
+  const r = a.store.get("blk");
+  expect(r?.state).toBe("untracked");
+  expect(r?.blockedOn?.ref).toBe(ref);
+  expect((await show(parent)).children.filter((c: any) => c.title === "Gate work")).toHaveLength(1);
+  expect((await show(ref)).issue.metadata["todo.status"]).toBe("blocked");
+});

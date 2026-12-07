@@ -704,9 +704,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		}
 		const cap = LIMITS.spawnItemsPerRun;
 		if (r.run && env.store.records(lead).filter(o => o.run === r.run && o.madeItem).length >= cap) { env.tell(`marker-cap:${r.run}`, markerCapLine(r.run, cap), lead); return undefined; }
-		// An open plan item of that title the text did not name (a short title is not matched unquoted) is the item: no second one is made.
+		// An open plan item of that title the text did not name (a short title is not matched unquoted) is the item, if it is free to take: no second one is made. A blocked one stays blocked (the report goes on it), a delegated or held one is context.
 		const open = src.tasks.find(t => OPEN.has(t.status) && !t.ticket && itemTitle(t).trim().toLowerCase() === wanted);
 		const phase = r.itemPhase;
+		if (open?.status === "blocked") { r.blockedOn = { ref: open.ref, workspace: src.workspace }; return undefined; }
+		if (open && (open.delegated || open.holder)) { r.contextRefs = [open.ref]; return undefined; }
 		const { ref, fresh } = open ? { ref: open.ref, fresh: false } : await env.append(job, { title, phase, key: r.run ?? r.id });
 		if (taken(r).has(ref)) { r.contextRefs = [ref]; return undefined; }
 		if (fresh) r.madeItem = { title, phase: phase ?? "", told: false };
@@ -750,7 +752,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				planRef = title === undefined ? undefined : await makeItem(job, r, title, src);
 				if (planRef === undefined) {
 					r.state = "untracked";
-					r.unnamed ??= await unnamedBy(job, r, src, projects);
+					if (!r.blockedOn) r.unnamed ??= await unnamedBy(job, r, src, projects);
 					return;
 				}
 				found = { ...found, ticket: false };

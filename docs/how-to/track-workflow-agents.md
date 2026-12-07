@@ -45,7 +45,7 @@ When the work has no item yet, a line of the agent's prompt that reads `Kata tas
 await agent(`Kata task: Port module alpha\nPort the alpha module to the new API.`, { label: 'alpha', phase: 'Build' })
 ```
 
-- One item per run and title: the same title spawned again in the run reuses the item and makes no second one. An item that is open and named by its quoted title is used as it is, and the marker makes nothing.
+- One item per run and title: the same title spawned again in the run reuses the item and makes no second one. A title equal to an open item's title (ignoring case) binds that item and makes none. A blocked item stays blocked and the agent runs untracked, reporting on it; an item already delegated or held by another session is context only.
 - A title that matches an item already closed makes nothing: the agent runs untracked with that item as context, and the lead is told once to reopen it (`kata reopen <ref>`) if the work is to be done again.
 - A run makes at most 250 items this way; its later agents run untracked, and the lead is told once.
 - With no plan parent yet, nothing is made and the agent runs untracked; run `todo init` first.
