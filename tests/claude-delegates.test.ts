@@ -2065,3 +2065,29 @@ test("a cited ref with no Kata issue is context: the spawn runs untracked, the l
 	const workflow = await h.spawn({ tool_use_id: "toolu_wf_missing", workflow: { runId: "wf_m", agentIndex: 1 }, prompt: `Review {"pr":"${missing}"}`, description: "" }, "wf-missing");
 	expect(workflow.deny).toBeUndefined();
 });
+
+test("a Workflow agent's issue shows its name and run, and two agents with one label get different teammates", async () => {
+	const h = await started();
+	const call = "toolu_wf_ident";
+	const first = await h.spawn({ tool_use_id: call, workflow: { runId: "wf_1", agentIndex: 1 }, prompt: "Implement parser module", description: "Parser Scan" }, "wf-ident-1");
+	const second = await h.spawn({ tool_use_id: call, workflow: { runId: "wf_1", agentIndex: 2 }, prompt: "Document the parser output", description: "Parser Scan" }, "wf-ident-2");
+	const one = assignmentOf(tagged(first.prompt)), two = assignmentOf(tagged(second.prompt));
+	expect(one.teammate).toMatch(/^parser-scan-[0-9a-f]{6}$/);
+	expect(one.teammate).not.toBe(two.teammate);
+	expect((await show(one.ref)).issue.metadata).toMatchObject({ "claude.subagent_name": "Parser Scan", "claude.workflow_run": "wf_1", "claude.workflow_agent": "1" });
+	expect((await show(two.ref)).issue.metadata["claude.workflow_agent"]).toBe("2");
+});
+
+test("a spawn with no name has the id-based teammate and no identity keys, and a rollback unsets the keys", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser Scan" }, "agent-named");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	expect((await show(ref)).issue.metadata["claude.subagent_name"]).toBe("Parser Scan");
+	expect((await show(ref)).issue.metadata["claude.workflow_run"]).toBeUndefined();
+	await h.agentTurn("agent-named", "Nothing ran.");
+	await eventually(async () => (await show(ref)).issue.metadata["claude.subagent_name"], undefined);
+	const bare = await h.spawn({ prompt: "Document the parser output" }, "agent-bare");
+	const { ref: bareRef, teammate } = assignmentOf(tagged(bare.prompt));
+	expect(teammate).toMatch(/^[a-z0-9][a-z0-9._-]*-[0-9a-f]{6}$/);
+	expect((await show(bareRef)).issue.metadata["claude.subagent_name"]).toBeUndefined();
+});

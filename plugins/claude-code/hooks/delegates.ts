@@ -205,6 +205,8 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		parentAgentId: e.parentAgentId,
 		isTeammate: e.isTeammate,
 		call: id,
+		run: e.workflow ? (e.workflow.runId || e.tool_use_id) : undefined,
+		runAgent: e.workflow?.agentIndex,
 		dir: e.cwd,
 		untracked
 	};
