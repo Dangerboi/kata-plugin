@@ -2153,3 +2153,37 @@ test("init that replaces a plan checks the tasks it touches from the parent's ow
 	expect(added.result).toContain("Reread delta");
 	expect(shows(before, [parent.short_id])).toBe(1);
 });
+
+test("an appended item citing a ticket gets its own issue, a related link and one lead line; ticket items, the plan's parent and unknown projects give none", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Cite base"] });
+	const parent = await parentOf(h.state.session);
+	const t = await issue("Cited ticket");
+	const cited = `${PROJECT}#${t}`;
+	const result = await h.todo({ op: "append", items: [`Review the gaps (${cited})`] });
+	expect(String(result.result)).toContain(`cites ${cited}`);
+	const item = (await childrenOf(parent)).find(c => c.title === `Review the gaps (${cited})`);
+	expect(JSON.stringify((await show(item.short_id)).links ?? [])).toContain(t);
+	for (const entry of [`${cited}: review`, `Review the parent (${PROJECT}#${parent.short_id})`, "Mention nope#abcd"]) {
+		const other = await h.todo({ op: "append", items: [entry] });
+		expect(String(other.result)).not.toContain(" cites ");
+	}
+});
+
+test("a claim of the plan parent leaves no stale note, and an init with a ref clears notes of earlier claims", async () => {
+	const h = host();
+	await h.start();
+	const a = await issue("Claimed plan parent");
+	const b = await issue("Second plan parent");
+	await h.todo({ op: "init", ref: a, items: ["Under A"] });
+	const piped = `kata claim ${a} --if-unowned | tail -1`;
+	const first = await bash(h, piped, () => ({ result: "ok", text: "ok" }));
+	expect(first.context).toBeUndefined();
+	const stray = await issue("Stray claim");
+	const claim = `kata claim ${stray} --if-unowned | tail -1`;
+	await bash(h, claim, () => ({ result: "ok", text: "ok" }));
+	await h.todo({ op: "init", ref: b, items: ["Under B"], replace: true });
+	const after = await bash(h, "true", () => ({ result: "ok", text: "ok" }));
+	expect(String(after.context ?? "")).not.toContain("not the plan parent");
+});
