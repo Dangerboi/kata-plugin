@@ -56,6 +56,7 @@ Set with `/plugin configure kata-cc@kata-plugin` or `--config KEY=VALUE` at inst
 | Option | Variable | Default | Meaning |
 | --- | --- | --- | --- |
 | `liveInbox` | `KATA_CLAUDE_LIVE_INBOX` | on | Deliver inbox requests as they arrive. Either one set off turns it off. |
+| `sessionInbox` | `KATA_CLAUDE_SESSION_INBOX` | on | Give the session its own inbox address when `KATA_INBOX_USER` is unset. Either one set off turns it off. |
 | `refLinks` | `KATA_CLAUDE_REF_LINKS` | on | Link each task's ref in the todo card to its Kata issue's web page, where Kata gives one (it prints a `web_url` only while its web UI is served). Terminal only. Either one set off turns it off. |
 | `refGuard` | `KATA_REF_GUARD` | on | Refuse writes and Git messages that name a Kata ref. Either one set off turns it off. |
 | `contract` | | off | Add the Kata contract to each prompt (the inbox is always added). Leave off when `kata agent setup claude` is set up. |

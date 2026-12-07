@@ -215,3 +215,11 @@ test("a delegate whose comment is refuted reads who refuted which comment in its
   expect(seen).toContain(`--thread c:${suffix}`);
   await kata(["notify", target, "--to", address, "--clear", "--json"]);
 });
+
+test("with KATA_OMP_SESSION_INBOX unset and no KATA_INBOX_USER a delegate still gets an inbox address", async () => {
+  delete process.env.KATA_OMP_SESSION_INBOX;
+  delete process.env.KATA_INBOX_USER;
+  const { lead, workers: [worker] } = await team(["derived-a"]);
+  await lead.contractReady;
+  expect(addressOf(await prompt(worker))).toMatch(/^v2-builder\/.+/);
+});

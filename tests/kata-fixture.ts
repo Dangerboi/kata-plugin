@@ -129,6 +129,8 @@ export function realKata(options: RealKataOptions) {
     const saved = SCRUBBED_ENV.map(key => [key, process.env[key]] as const);
     const unadopt = options.adopt ? adoptIsolatedKata(store.binary, store.home) : undefined;
     for (const key of SCRUBBED_ENV) delete process.env[key];
+    // A session's derived inbox address changes what most tests see; only the tests of that feature turn it on.
+    for (const key of ["KATA_CLAUDE_SESSION_INBOX", "KATA_OMP_SESSION_INBOX", "KATA_PI_SESSION_INBOX"]) process.env[key] = "0";
     Object.assign(process.env, { KATA_AUTHOR: options.author, KATA_AGENTSVIEW_LABELS: "off", ...options.process });
     restore = () => {
       unadopt?.();

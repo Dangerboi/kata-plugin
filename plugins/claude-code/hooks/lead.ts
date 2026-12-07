@@ -70,7 +70,8 @@ async function create($: EngineInterface): Promise<Runtime> {
 					() => (rt.bound ?? rt.latest!.held).records,
 					ctx => (ctx?.agent?.id ? (rt.bound ?? rt.latest!.held).records.get(ctx.agent.id) : undefined)
 				),
-				liveInbox: settings.liveInbox ? liveInboxOf($, () => rt.busy) : undefined
+				liveInbox: settings.liveInbox ? liveInboxOf($, () => rt.busy) : undefined,
+				sessionInbox: () => (settings.sessionInbox ? "cc" : undefined)
 			},
 			{ env: settings.env, namespace: NAMESPACE, executable: settings.executable, executableVars: EXECUTABLE_VARS, debugFile: settings.debugFile, widget: (_line, view) => view }
 		)

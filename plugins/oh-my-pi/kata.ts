@@ -99,6 +99,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		getSessionName: () => pi.getSessionName?.(),
 		isMain: main,
 		delegateStore: store,
+		sessionInbox: () => resolved.sessionInbox ? "omp" : undefined,
 		get liveInbox() {
 			if (!resolved.liveInbox || typeof pi.sendUserMessage !== "function") return undefined;
 			// omp gives no answer when it takes an aside (it keeps a queued one through Esc, but drops one it cannot queue, which rejects the send): a request counts as delivered once the aside is on the session branch (see `before_agent_start`).

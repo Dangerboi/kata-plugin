@@ -24,7 +24,7 @@ const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
 const SELF = fileURLToPath(import.meta.url);
 
 // pi also reads omp's names for the executable and the debug file; KATA_PI_LIVE_INBOX has no omp fallback.
-const ENV = { executable: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], debug: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], liveInbox: "KATA_PI_LIVE_INBOX" } as const;
+const ENV = { executable: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], debug: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], liveInbox: "KATA_PI_LIVE_INBOX", sessionInbox: "KATA_PI_SESSION_INBOX" } as const;
 const firstSet = (names: readonly string[]) => names.map(name => process.env[name]).find(Boolean);
 
 // Match the native adapter's capability/scope selection, including a project
@@ -154,6 +154,7 @@ export default async function piKata(pi: ExtensionAPI) {
 	let childLoading: { dispose(): void } | undefined;
 	const core = createKataCore({
 		platform,
+		sessionInbox: () => role.kind === "main" && !shared && switchValue(process.env[ENV.sessionInbox]) !== false ? "pi" : undefined,
 		get liveInbox() {
 			const cwd = liveCwd;
 			if (cwd === undefined || switchValue(process.env[ENV.liveInbox]) === false) return undefined;
@@ -191,7 +192,7 @@ export default async function piKata(pi: ExtensionAPI) {
 			workspace: child ? current?.binding?.workspace || child.workspace : lead.workspace || path.resolve(ctx.cwd),
 			label: child ? current?.binding?.label || child.label : lead.label,
 			teammate: instanceEnv.get("KATA_TEAMMATE") || "",
-			inbox: isSessionAddress(instanceEnv.get("KATA_INBOX_USER") || "") ? instanceEnv.get("KATA_INBOX_USER") : undefined,
+			inbox: isSessionAddress(instanceEnv.get("KATA_INBOX_USER") || "") ? instanceEnv.get("KATA_INBOX_USER") : core.session.address(),
 			...(ctx.model ? { provider: ctx.model.provider, model: ctx.model.id, thinking: pi.getThinkingLevel?.() } : {}) };
 	}
 	function exportParent(ctx: ExtensionContext) {
