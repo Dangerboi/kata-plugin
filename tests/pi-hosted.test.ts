@@ -196,3 +196,17 @@ test("a KATA_REF parent whose TTL drop fails is still adopted, loads the plan's 
   expect(view.details.kata.phases.flatMap((phase: any) => phase.tasks.map((task: any) => task.content))).toContain("Planned task of the parent");
   expect(await expiry(parent)).not.toBeNull();
 });
+
+test("the plan widget follows a delegate closing its item, without a todo call by the lead", async () => {
+  const app = await host();
+  const parent = await app.init(["Left to a delegate", "Lead work"]);
+  const held = (await show(parent)).children.find((c: any) => c.title === "Left to a delegate");
+  await kata(["meta", "set", held.short_id, "omp.subagent_id", `omp-${held.short_id}`, "--json"]);
+  await kata(["meta", "set", held.short_id, "teammate", `omp-worker-${held.short_id}`, "--json"]);
+  await app.call({ op: "view" });
+  expect(app.widgets.at(-1)[1]?.join(" ")).toContain("0/2 done");
+  // The delegate closes its own item; the lead's next prompt rereads the plan, and the widget must show it.
+  await kata(["close", held.short_id, "--done", "--message", message, "--test", "external verifier", "--teammate", `omp-worker-${held.short_id}`, "--json"]);
+  await app.event("before_agent_start", { prompt: "go", systemPromptOptions: { sections: {} } });
+  expect(app.widgets.at(-1)[1]?.join(" ")).toContain("1/2 done");
+});

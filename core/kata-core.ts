@@ -981,7 +981,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const windowKey = (task: Task) => task.ticket ? `${task.ticket}\n${task.content}` : task.ref || task.content;
 	const noteAppeared = () => state.seen.appear(state.plan.tasks.map(windowKey));
 	const markPlanRead = () => { if (state.bound) state.planRead = true; };
+	// Every read of the plan also redraws the plan widget, so a change made outside the lead's own todo call (a delegate
+	// closing its item, a person in Kata) shows at once, not at the lead's next todo call. Only the main session draws.
 	async function load(job: Job, cwd: string): Promise<KataIssue[]> {
+		try { return await readPlan(job, cwd); }
+		finally { if (currentCtx && main(currentCtx)) refresh(currentCtx); }
+	}
+	async function readPlan(job: Job, cwd: string): Promise<KataIssue[]> {
 		if (state.plan.local) { delete state.plan.error; state.plan.tasks = withNamed(state.plan.tasks); noteAppeared(); return []; }
 		if (!state.plan.parent) { if (state.named.length) { if (await followTickets(job, cwd)) { delete state.plan.error; markPlanRead(); } } state.plan.tasks = withNamed([]); noteAppeared(); return []; }
 		const ref = state.plan.parent;
@@ -1002,7 +1008,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		} catch (error) {
 			state.plan.error = messageOf(error);
 			orForgotten(error, ref);
-			return load(job, cwd);
+			return readPlan(job, cwd);
 		}
 	}
 

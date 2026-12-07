@@ -4,6 +4,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Fixed
+
+- The plan widget updates when the plan changes outside the lead's own `todo` call. A delegate that closes its item, or a person who changes the plan in Kata, now shows in the widget at the lead's next prompt. Before, the widget kept the old count ("4 of 5") until the lead's next `todo` call.
+
 ## [3.5.0] - 2026-12-07
 
 ### Changed
