@@ -362,7 +362,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	return {
 		close,
 		pendTaskClose(task, to, change, cwd, parent) {
-			retries.set(task.ref, { task: { ...task }, to, change: { ...change }, cwd, at: throttled.get(task.ref)?.until ?? clock() + LIMITS.retryMs, ...(parent ? { parent } : {}) });
+			retries.set(task.ref, { task: (({ url: _url, ...rest }) => rest)(task), to, change: { ...change }, cwd, at: throttled.get(task.ref)?.until ?? clock() + LIMITS.retryMs, ...(parent ? { parent } : {}) });
 			failures.delete(taskKey(task.ref));
 			schedule();
 			return `Closing "${task.content}" is deferred under Kata's sibling throttle. It remains open, and the plugin retries until the throttle window clears.`;

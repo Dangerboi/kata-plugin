@@ -11,7 +11,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - The plugin's saved state keeps a finished child's record in its own session entry instead of in every copy of the state.
   - An earlier version of the plugin that resumes a session saved this way does not see that record: a later run of the child is tracked as a new one.
 - A child's prompt may cite other issues once it marks the one plan item or ticket it works; the other refs are then context only. Before, a prompt that named more than one ticket or plan item made the child untracked. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
-  - To mark it, quote the item's exact title, or write its qualified ref after `task`, `ref` or `plan item` with a `:` or `=` between (`task: <project>#<id>`).
+  - To mark it, quote the item's exact title, or write its qualified ref after `task` or `plan item` with a `:` or `=` between (`task: <project>#<id>`), with bold, italics or backticks around the marker or the ref if you like. A ticket item's action, as the todo list shows it, counts as its title. A ref after `ref:` marks nothing, so it can cite a prior issue.
   - Another item the prompt names by its title or short id still counts as a second one.
   - A pi-subagents `subagent` call refused for naming more than one says how to mark the one to work.
 

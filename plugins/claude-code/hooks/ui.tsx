@@ -72,7 +72,11 @@ export const onTodoCard: Render<"ToolResult"> = async ($, e, next) => {
 	const linked = e.surface === "terminal" && runtime()?.settings.refLinks !== false;
 	// A ticket item's text starts with its ref (`<project>#<id>: action`): the ref is drawn once, in its place.
 	const named = (task: Task) => task.content.startsWith(`${task.ref}: `);
-	const refOf = (task: Task) => (linked && task.url ? <Link href={task.url}>{task.ref}</Link> : <Text dimColor>{task.ref}</Text>);
+	// The saved card holds no address (the daemon's changes between runs): the live plan supplies the current one, and a ref it has none for stays plain.
+	const refOf = (task: Task) => {
+		const url = linked ? runtime()?.core.todo.urlOf(task.ref) : undefined;
+		return url ? <Link href={url}>{task.ref}</Link> : <Text dimColor>{task.ref}</Text>;
+	};
 	const phases = view.phases.filter(phase => phase.tasks.length > 0);
 	const tasks = phases.flatMap(phase => phase.tasks);
 	return (

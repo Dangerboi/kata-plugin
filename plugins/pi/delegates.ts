@@ -1,7 +1,7 @@
 // Generated from core/delegates.ts; edit there.
 import { namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { todoNoticeLine, type ToolWording } from "./wording";
-import { escapeRegExp, hasRef, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
+import { escapeRegExp, FULL_ID_REF, hasRef, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
 import { kataWait, LIMITS } from "./limits";
@@ -14,11 +14,15 @@ import { messageOf } from "./platform";
 
 // ------------------------------------------------------------------ what a spawn works
 
+// The plan item's own words: a ticket item's action without its ticket prefix, else its text.
+const itemTitle = (t: Pick<Task, "content">): string => itemTicket(t.content)?.action ?? t.content;
 // Whether the text quotes the title whole.
 const quotesTitle = (text: string, title: string): boolean =>
 	new RegExp(`["'\`\u201c\u2018]\\s*${escapeRegExp(title.trim())}\\s*["'\`\u201d\u2019]`, "i").test(text);
-// Whether the text names the ref as the work: right after `task`, `ref` or `plan item` with a required `:` or `=`.
-const marksRef = (text: string, ref: string): boolean => new RegExp(`\\b(?:task|ref|plan item)\\b\\s*[:=]\\s*${wholeRef(ref).source}`, "i").test(text);
+// Whether the text names the ref as the work: right after `task` or `plan item` with a required `:` or `=`; markdown emphasis or code marks may wrap the marker and the ref.
+const marksRef = (text: string, ref: string): boolean => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${wholeRef(ref).source}`, "i").test(text);
+// Whether `ref` is `key` written with the issue's full 26-character id: a short id is the tail of it.
+const namesIssue = (ref: string, key: string): boolean => projectOf(ref) === projectOf(key) && FULL_ID_REF.test(ref) && shortIdOf(ref).toLowerCase().endsWith(shortIdOf(key).toLowerCase());
 // Whether the text names the task by its short id after a marker (or `#`).
 const namesShortId = (text: string, t: Task): boolean =>
 	new RegExp(`(?:\\b(?:issue|kata|ref|task)\\b\\s*[:=]?\\s*|(?<![\\w.-])#)${escapeRegExp(shortIdOf(t.ref))}(?![\\w-])`, "i").test(text);
@@ -77,7 +81,7 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	let { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent);
 	// An explicit target is an item quoted by its title or a ref marked as the work. With exactly one, a ref that is only cited is context.
 	const explicit = new Set([
-		...named.filter(t => quotesTitle(text, t.content) || marksRef(text, t.ref) || (!!t.ticket && marksRef(text, t.ticket))).map(t => t.ticket ?? t.ref),
+		...named.filter(t => quotesTitle(text, t.content) || quotesTitle(text, itemTitle(t)) || marksRef(text, t.ref) || (!!t.ticket && marksRef(text, t.ticket))).map(t => t.ticket ?? t.ref),
 		...others.filter(ref => marksRef(text, ref)),
 	]);
 	if (explicit.size === 1) {
@@ -88,7 +92,7 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	const targets = [...new Set([...named.map(t => t.ticket ?? t.ref), ...others])];
 	if (targets.length > 1) throw new Refusal(`${spawn} names more than one ticket or plan item (${targets.join(", ")}). Name one ticket per task and split the work across tasks. To work one and cite the others for reading, quote the one item's exact title or write "task: <ref>"; the other refs are then context only.`, targets);
 	const contextOf = (key: string, item?: Task): { context?: string[] } => {
-		const context = qualifiedRefs(text, projects).filter(ref => ref !== key && ref !== item?.ref);
+		const context = qualifiedRefs(text, projects).filter(ref => ref !== key && ref !== item?.ref && !namesIssue(ref, key));
 		return context.length ? { context } : {};
 	};
 	const ticket = others[0] ?? named[0]?.ticket;
@@ -112,8 +116,6 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	return { ref: ticket, ticket: true, title: item && (itemTicket(item.content)?.action ?? item.content), ...contextOf(ticket, item) };
 }
 
-// The plan item's own words: a ticket item's action without its ticket prefix, else its text.
-const itemTitle = (t: Pick<Task, "content">): string => itemTicket(t.content)?.action ?? t.content;
 const wordsOf = (text: string): Set<string> => new Set(text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
 
 // The plan item a spawn's text most resembles, for the lead's advice when the text named none: each eligible open item scores the words (lowercase letters and digits,
@@ -353,7 +355,7 @@ interface DelegatesEnv {
 	// Arms the settlement timer: a settle Kata throttled runs again on the next drain, turn end or not.
 	retryLater(): void;
 	// A tracked delegate with an issue runs in `dir`, a folder that is not the lead's: the lead core says whether it is in another project than the issue's.
-	inFolder(delegate: { name: string; ref: string; dir: string; parent?: string }): Promise<void>;
+	inFolder(delegate: { name: string; ref: string; dir: string; parent?: string; leadSessionId: string }): Promise<void>;
 	debug(error: unknown): void;
 	// Asks that AgentsView session `archiveId` be labelled with issue `ref`, in the background (see core/agentsview.ts).
 	label(archiveId: string, ref: string): void;
@@ -675,7 +677,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	async function tellFolder(r: DelegateRecord) {
 		if (!r.dir || !r.ref || r.state !== "assigned") return;
-		try { await env.inFolder({ name: nameOf(r), ref: r.ref, dir: r.dir, parent: r.parent }); } catch (error) { env.debug(error); }
+		try { await env.inFolder({ name: nameOf(r), ref: r.ref, dir: r.dir, parent: r.parent, leadSessionId: r.leadSessionId }); } catch (error) { env.debug(error); }
 	}
 	async function assign(job: Job, r: DelegateRecord) {
 		r.error = undefined;

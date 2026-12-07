@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
 import { isFinishedEntry, snapshotEntry } from "../core/kata-core";
-import { holdKata, planParent } from "./kata-fixture";
+import { EVIDENCE, holdKata, MESSAGE, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A lead resumed after a delegate's settle was cut short: saved records, restore points, forks and /tree.
@@ -562,26 +562,34 @@ test("a resumed delegate is told again which tickets are context only", async ()
   expect(await b.delegate("phi").assignment()).toContain(`Context only: ${outside}.`);
 });
 
-test("a task's web URL reaches the plan view but is never saved: the daemon's address changes between runs", async () => {
-  // A daemon with its web UI served prints `web_url` on every issue it shows, children included.
+test("a task's web URL reaches the core's lookup but is never saved or put in the plan view: the daemon's address changes between runs", async () => {
+  // A daemon with its web UI served prints `web_url` on the shown issue (at the top, not inside `issue`) and on each child.
   fault.rewrite = (args, out) => {
     if (args[0] !== "show" || out.code !== 0) return out;
     const shown = JSON.parse(out.stdout);
-    const link = (issue: any) => { if (issue) issue.web_url = `http://127.0.0.1:7777/issues/${issue.short_id}`; };
-    link(shown.issue);
-    for (const child of shown.children ?? []) link(child);
+    shown.web_url = `http://127.0.0.1:7777/issues/${shown.issue.short_id}`;
+    for (const child of shown.children ?? []) child.web_url = `http://127.0.0.1:7777/issues/${child.short_id}`;
     return { ...out, stdout: JSON.stringify(shown) };
   };
   const a = lead(); const ticket = await ticketRef("Linked ticket");
   await a.plan(["Plain task", `${ticket}: follow the ticket`]);
   const planned = ((await a.view()).details.kata as any).phases.flatMap((p: any) => p.tasks) as { ref: string; url?: string }[];
-  expect(planned.map(t => t.url)).toEqual([expect.stringMatching(/^http:\/\/127\.0\.0\.1:7777\/issues\/\w+$/), `http://127.0.0.1:7777/issues/${ticket.split("#")[1]}`]);
-  expect(planned[1].ref).toBe(ticket);
-  // A later change saves the snapshot again, with the URLs held.
+  expect(JSON.stringify(planned)).not.toContain("7777");
+  expect(a.core.todo.urlOf(planned[0].ref)).toMatch(/^http:\/\/127\.0\.0\.1:7777\/issues\/\w+$/);
+  expect(a.core.todo.urlOf(ticket)).toBe(`http://127.0.0.1:7777/issues/${ticket.split("#")[1]}`);
+  expect(a.core.todo.urlOf("nobody#none")).toBeUndefined();
+  // A later change saves the snapshot again.
   expect((await a.core.todo.apply(a.ctx, "start", { task: "Plain task" }, NO_JOB)).isError).toBeFalsy();
+  expect(JSON.stringify(latestSnapshot(a.entries))).not.toContain("7777");
+  // A close the throttle defers is retried from a saved copy of its task: it holds no address either.
+  fault.throttled = args => args[0] === "close";
+  await a.core.todo.apply(a.ctx, "done", { task: "Plain task", message: MESSAGE, evidence: EVIDENCE }, NO_JOB);
+  fault.throttled = undefined;
+  expect(a.core.session.owes()).toBe(true);
   expect(JSON.stringify(latestSnapshot(a.entries))).not.toContain("7777");
   // A resumed session carries none of the old address: it reads the daemon's current one.
   fault.rewrite = undefined;
   const b = await resume(a);
   expect(JSON.stringify((await b.view()).details.kata)).not.toContain("7777");
+  expect(b.core.todo.urlOf(ticket) ?? "").not.toContain("7777");
 });

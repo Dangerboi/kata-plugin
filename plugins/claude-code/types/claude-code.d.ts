@@ -213,7 +213,7 @@ declare module "claude-code" {
 			// The engine's version, as `claude --version` prints it.
 			version(): Promise<{ version: string; base?: string; builtAt?: string }>;
 			// The newest `last` rows of the main conversation; a tool result row carries its `toolResults`.
-			messages(args: { last: number }): Promise<{ uuid?: string; toolUses: { tool_use_id: string; tool: string; text?: string; isError?: boolean }[]; toolResults?: { tool_use_id: string; text: string; isError?: boolean }[] }[] | { deny: string }>;
+			messages(args: { last: number } | { after: string }): Promise<{ uuid?: string; toolUses: { tool_use_id: string; tool: string; text?: string; isError?: boolean }[]; toolResults?: { tool_use_id: string; text: string; isError?: boolean }[] }[] | { deny: string }>;
 			append(input: { message: { type: "user"; content: { type: "text"; text: string }[] } }): Promise<{ deny?: string }>;
 		};
 		prompt: { submit(input: { text: string }): Promise<{ text: string } | { drop: string }> };

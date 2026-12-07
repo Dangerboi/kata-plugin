@@ -74,6 +74,16 @@ test("check refuses to delegate a ticket that other open plan items name, and al
   expect(await a.delegates.check([`Work ${ref}`], undefined, undefined, NO_JOB)).toEqual([{ ref, ticket: true, title: "test the omicron parser" }]);
 });
 
+test("a ticket item's quoted visible title or a backticked task: mark works it and leaves a cited ticket as context", async () => {
+  const a = lead();
+  const [ref, other] = [await ticketRef("Parser ticket"), await ticketRef("Prior audit ticket")];
+  const init = await a.core.todo.apply(a.ctx, "init", { items: [`${ref}: write the pi parser`] }, NO_JOB);
+  expect(init.isError).toBeUndefined();
+  const expected = [{ ref, ticket: true, title: "write the pi parser", context: [other] }];
+  expect(await a.delegates.check([`${ref}: do "write the pi parser" (ref: ${other})`], undefined, undefined, NO_JOB)).toEqual(expected);
+  expect(await a.delegates.check([`**Task:** \`${ref}\`. Background: ${other}`], undefined, undefined, NO_JOB)).toEqual(expected);
+});
+
 test("parallel spawns naming nothing are not refused next to open ticket items, and bind none of them", async () => {
   const a = lead();
   const epic = await ticketRef("Suite epic");

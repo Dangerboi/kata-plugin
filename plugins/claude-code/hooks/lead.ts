@@ -6,7 +6,7 @@ import { recordStore } from "../core/delegates";
 import type { SavedEntry } from "../core/host-types";
 import type { AttentionDecision } from "../core/attention";
 import { canonicalPath, createKataCore } from "../core/kata-core";
-import { contextOf, waitFor, type Entered, type Runtime } from "./context";
+import { contextOf, resetTodoGone, waitFor, type Entered, type Runtime } from "./context";
 import { backgroundOf, execOf, platformOf, type RunContext, type Session } from "./host";
 import { originOf, rememberOrigin } from "./origin";
 import { cardQueue } from "./plan";
@@ -122,6 +122,7 @@ async function attach($: EngineInterface): Promise<Entered> {
 		const ctx = (rt.latest = contextOf($, rt, before));
 		return { rt, ctx };
 	}
+	resetTodoGone($, rt);
 	const own = await loadSession($, id);
 	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot
 	// through the header). In a running process the source is the session the process held. A new process (`--fork-session`)

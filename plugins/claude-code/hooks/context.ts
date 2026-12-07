@@ -34,7 +34,7 @@ export interface Runtime {
 	todoGone: boolean;
 	// The model has not yet been told of `todoGone`: the next prompt carries the line.
 	todoGoneUntold: boolean;
-	// The newest message row whose refusal was already handled, so a refusal still within the last rows is not found twice.
+	// The newest message row a turn end scanned for the refusal: the next scan reads what follows it, so a refusal is found once however many rows its turn wrote.
 	todoGoneRow?: string;
 	rewrites: Map<string, string>;
 	cards: CardQueue;
@@ -71,21 +71,23 @@ export const TODO_GONE_HINT = "The todo tool is unavailable in this session (Cla
 // Claude Code's refusal of a tool its list still names; the group is the tool's name.
 const REFUSED = /No such tool available: ([\w-]+)\. \1 is still listed/;
 
-// Whether the last messages hold Claude Code's refusal of `todo` that was not handled yet and no `todo` call has worked since; `row` is its message's id.
-export async function findTodoRefusal($: EngineInterface, seen: string | undefined): Promise<{ row?: string } | undefined> {
-	const rows = await $.session.messages({ last: 6 });
-	if (!Array.isArray(rows)) return undefined;
+// What a turn end finds of `todo` refusals in the rows written since the last scan (the newest 200 when there is no scan yet, or its row is gone):
+// whether Claude Code's refusal of `todo` is among them with no `todo` call that worked after it, and the newest row, where the next scan resumes.
+export async function findTodoRefusal($: EngineInterface, seen: string | undefined): Promise<{ newest?: string; refused: boolean }> {
+	let rows = await $.session.messages(seen === undefined ? { last: 200 } : { after: seen });
+	if (!Array.isArray(rows) && seen !== undefined) rows = await $.session.messages({ last: 200 });
+	if (!Array.isArray(rows)) return { newest: seen, refused: false };
+	const newest = rows.findLast(row => row.uuid !== undefined)?.uuid ?? seen;
 	const todoCalls = new Set(rows.flatMap(row => row.toolUses.filter(use => use.tool === TODO_TOOL_NAME).map(use => use.tool_use_id)));
 	for (const row of rows.toReversed()) {
-		if (row.uuid !== undefined && row.uuid === seen) return undefined;
 		// A `todo` call that worked after the refusal: the tool is there, so older refusals are stale.
-		if (row.toolUses.some(use => use.tool === TODO_TOOL_NAME && use.text !== undefined && use.isError !== true)) return undefined;
+		if (row.toolUses.some(use => use.tool === TODO_TOOL_NAME && use.text !== undefined && use.isError !== true)) return { newest, refused: false };
 		for (const result of row.toolResults ?? []) {
-			if (todoCalls.has(result.tool_use_id) && result.isError !== true) return undefined;
-			if (REFUSED.exec(result.text ?? "")?.[1] === TODO_TOOL_NAME) return { row: row.uuid };
+			if (todoCalls.has(result.tool_use_id) && result.isError !== true) return { newest, refused: false };
+			if (REFUSED.exec(result.text ?? "")?.[1] === TODO_TOOL_NAME) return { newest, refused: true };
 		}
 	}
-	return undefined;
+	return { newest, refused: false };
 }
 
 // The band is drawn from `rt.todoGone`, which no `$.state` write announces: ask for a redraw.
@@ -97,8 +99,7 @@ function redraw($: EngineInterface, rt: Runtime) {
 	}
 }
 
-export function markTodoGone($: EngineInterface, rt: Runtime, row: string | undefined) {
-	rt.todoGoneRow = row;
+export function markTodoGone($: EngineInterface, rt: Runtime) {
 	if (rt.todoGone) return;
 	rt.todoGone = true;
 	rt.todoGoneUntold = true;
@@ -116,4 +117,10 @@ export function clearTodoGone($: EngineInterface, rt: Runtime) {
 	rt.todoGone = false;
 	rt.todoGoneUntold = false;
 	redraw($, rt);
+}
+
+// A session of another transcript (/clear, /resume, /branch) starts with `todo` provided and its own rows unscanned.
+export function resetTodoGone($: EngineInterface, rt: Runtime) {
+	rt.todoGoneRow = undefined;
+	clearTodoGone($, rt);
 }

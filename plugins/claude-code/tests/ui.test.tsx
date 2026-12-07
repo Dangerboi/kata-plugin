@@ -170,22 +170,15 @@ test("a Kata that never answers holds the first fill for the core's wait at most
 	expect((await pending).suggestions).toEqual([]);
 });
 
-// The card links a task's ref where the issue has a web page: the engine draws the hyperlink on the terminal; the desktop gets plain refs.
+// The card holds no address (the daemon's changes between runs): the lead's live plan supplies it (tests/claude-ui.test.ts), so a card drawn with no live plan, an old one with a saved address included, shows plain refs.
 for (const surface of SURFACES) {
-	test(`the todo card links a ref that has a web url on the terminal only, and a blocked item too, on ${surface}`, async ($, on) => {
+	test(`the todo card draws plain refs, and links none from a saved address, on ${surface}`, async ($, on) => {
 		const view = copy(VIEW);
 		view.phases[0].tasks[1].url = "http://127.0.0.1:7777/kata?issue=bb22";
-		view.phases[0].tasks[2].url = "http://127.0.0.1:7777/kata?issue=cc33";
 		standing(on, [["cards#tu5", { text: "the plan", view }]]);
 		const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: "ToolResult", requestId: "tu5", props: { tool_use_id: "tu5", tool: "todo", output: "x", isErrored: false } } as any);
-		const links = await ui.findAll({ type: "Link" });
-		if (surface === "terminal") {
-			expect(links).toHaveLength(2);
-			expect(await ui.find({ type: "Link", text: "proj#bb22" })).toBeDefined();
-			expect(await ui.find({ type: "Link", text: "proj#cc33" })).toBeDefined();
-			expect(await ui.find({ type: "Link", text: /waiting for a release/ })).toBeUndefined();
-		} else expect(links).toEqual([]);
-		for (const ref of surface === "terminal" ? ["proj#aa11"] : ["proj#aa11", "proj#bb22", "proj#cc33"]) expect(await ui.find({ type: "Text", text: ref })).toBeDefined();
+		expect(await ui.findAll({ type: "Link" })).toEqual([]);
+		for (const ref of ["proj#aa11", "proj#bb22", "proj#cc33"]) expect(await ui.find({ type: "Text", text: ref })).toBeDefined();
 		await ui.unmount();
 	});
 }

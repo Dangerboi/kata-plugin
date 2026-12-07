@@ -45,7 +45,7 @@ function engineUi(h: ClaudeHost) {
 			commands.push(spec);
 		}
 	};
-	return { toasts, commands, engine };
+	return { toasts, commands, engine, held };
 }
 
 const ENGINE_ROW = { engineRow: true };
@@ -403,6 +403,26 @@ test("the todo card links every task's ref, a blocked one too, to its issue's we
 	expect(new Set(links.map(link => link.text)).size).toBe(2);
 	expect(shown(tree)).toMatch(/⏸ Test the parser[\s\S]*waiting for a fixture/);
 	expect(links.some(link => shown(link.text).includes("waiting"))).toBe(false);
+});
+
+test("a saved card holds no address: an old card with a dead one links the live plan's, and a ref the live plan lacks stays plain", async () => {
+	const h = host();
+	const { held } = engineUi(h);
+	await h.start();
+	await h.todo({ op: "init", items: ["Write the parser"] }, undefined, "tu-old");
+	const key = "cards#tu-old";
+	expect(JSON.stringify(held.get(key))).not.toContain("http");
+	// A card saved before this change, with the address of a daemon that is gone, and one more task the live plan does not have.
+	const old: any = structuredClone(held.get(key));
+	const [task] = old.view.phases[0].tasks;
+	task.url = "http://127.0.0.1:1/dead";
+	old.view.phases[0].tasks.push({ content: "Gone task", status: "pending", ref: `${PROJECT}#gone`, url: "http://127.0.0.1:1/gone" });
+	held.set(key, old);
+	const links = linksOf(await card(h, "tu-old"));
+	expect(links).toHaveLength(1);
+	expect(links[0].text).toBe(task.ref);
+	expect(links[0].href).toMatch(WEB);
+	expect(links[0].href).not.toContain(":1/");
 });
 
 test("the todo card draws plain refs off the terminal surface and when the refLinks option or KATA_CLAUDE_REF_LINKS is off", async () => {

@@ -1506,6 +1506,17 @@ test("a worktree folder that arrives with the second started event tells the lea
 	} finally { rmSync(tree, { recursive: true, force: true }); }
 });
 
+test("a delegate's relative folder is read from the lead's folder, not from the process's", async () => {
+	const other = repoOf("elsewhere");
+	try {
+		const h = await started();
+		await h.spawn({ prompt: "Implement parser module", description: "Parser", cwd: path.relative(h.state.cwd, other) }, "agent-relative-away");
+		const lines = folderLines((await h.todo({ op: "view" })).result);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain(`works in ${other},`);
+	} finally { rmSync(other, { recursive: true, force: true }); }
+});
+
 test("a delegate's folder in the issue's own project, or in none, tells the lead nothing", async () => {
 	const none = repoOf();
 	try {

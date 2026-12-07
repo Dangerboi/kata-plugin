@@ -9,7 +9,7 @@ import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, fakeAg
 import { quote } from "../core/shell-lex";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
-const { host, show, text, closesOf, cwd, issue, binary, sessionParents, sh, expiry, env } = claudeKata("claude-todo");
+const { host, kata, show, text, closesOf, cwd, issue, binary, sessionParents, sh, expiry, env } = claudeKata("claude-todo");
 
 const bash = (h: ClaudeHost, command: string, engine: (e: any) => any = e => e) => h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command }, engine);
 const parentOf = async (id: string) => (await sessionParents("claude", id, true))[0];
@@ -1845,6 +1845,59 @@ test("a refused todo call followed by one that worked in the same turn does not 
 	expect(((await h.prompt()).context ?? []).join("\n")).not.toContain("kata CLI instead");
 });
 
+const bashRows = (n: number) => Array.from({ length: n }, (_, i) => [
+	{ role: "assistant", text: "", uuid: `a-bash-${i}`, toolUses: [{ tool_use_id: `toolu_b${i}`, tool: "Bash", input: {}, text: "ok" }] },
+	{ role: "user", text: "", toolUses: [], uuid: `u-bash-${i}`, toolResults: [{ tool_use_id: `toolu_b${i}`, text: "ok" }] }
+]).flat();
+
+test("a refused todo call followed by many other rows in the same turn is still marked, once", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	h.thread.push(...bashRows(5));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	expect(h.toasts).toHaveLength(1);
+	h.thread.push(...bashRows(5));
+	await h.turnComplete();
+	expect(h.toasts).toHaveLength(1);
+});
+
+test("a todo call the core answered with an error still clears the unavailable mark", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	const out = await h.todo({ op: "done", task: "No such task anywhere" });
+	expect(out.isError).toBe(true);
+	expect(runtime()!.todoGone).toBe(false);
+});
+
+test("a new session (/clear, /resume) starts with todo available and its model is not hinted", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	h.state.session = crypto.randomUUID();
+	await h.todo({ op: "init", items: ["Fresh session plan"] });
+	expect(runtime()!.todoGone).toBe(false);
+	expect(((await h.prompt()).context ?? []).join("\n")).not.toContain("kata CLI instead");
+});
+
+test("a refusal found in the first turn after a session swap stays marked when the next hook runs", async () => {
+	const h = host();
+	await h.start();
+	h.state.session = crypto.randomUUID();
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	const first = await h.prompt();
+	expect(runtime()!.todoGone).toBe(true);
+	expect((first.context ?? []).join("\n")).toContain("Finish the plan with the kata CLI");
+});
+
 test("a subagent's turn end never marks todo unavailable", async () => {
 	const h = host();
 	await h.start();
@@ -1876,4 +1929,69 @@ test("block, unblock, start, done and rm of an open plan task read no task beyon
 	const gamma = (await show(refs.get("Read once gamma")!)).issue;
 	expect(gamma.status).toBe("closed");
 	expect(gamma.metadata["todo.removed"]).toBe(true);
+});
+
+// A host's `before` that lets the load's parent read through and writes to `ref` ahead of the next Kata call: the plan's row for it is stale from then on.
+const staleAfterLoad = (ref: () => string, then?: (argv: string[], init: any) => Promise<unknown> | undefined) => {
+	let armed = false, seen = 0;
+	return {
+		arm: () => { armed = true; seen = 0; },
+		before: async (argv: string[], init: any) => {
+			if (armed && ++seen === 2) { armed = false; await kata(["meta", "set", ref(), "zz.note", "changed by another writer", "--json"]); }
+			return then?.(argv, init);
+		}
+	};
+};
+
+test("a start that sends another task back stops on a task another writer changed since the plan was read, and the other task stays in progress", async () => {
+	let beta = "";
+	const stale = staleAfterLoad(() => beta);
+	const h = host({ before: stale.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Stale alpha", "Stale beta"] });
+	const kids = await childrenOf(await parentOf(h.state.session));
+	beta = kids.find(c => c.title === "Stale beta").qualified_id;
+	await h.todo({ op: "start", task: "Stale alpha" });
+	stale.arm();
+	const out = await h.todo({ op: "start", task: "Stale beta" });
+	expect(out.isError).toBe(true);
+	expect(out.result).toContain("changed since the task was selected");
+	const meta = async (title: string) => (await show(kids.find(c => c.title === title).qualified_id)).issue.metadata;
+	expect((await meta("Stale alpha"))["todo.status"]).toBe("in_progress");
+	expect((await meta("Stale beta"))["todo.status"]).toBe("pending");
+});
+
+test("a done that links Docbank files stops on a task another writer changed since the plan was read, before it links anything", async () => {
+	let ref = "";
+	const link = docbankLink({ kata: async args => JSON.parse(await text(args)) });
+	const stale = staleAfterLoad(() => ref, link.before);
+	const h = host({ before: stale.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Stale report"] });
+	ref = (await childrenOf(await parentOf(h.state.session)))[0].qualified_id;
+	await h.todo({ op: "start", task: "Stale report" });
+	stale.arm();
+	const out = await h.todo({ op: "done", task: "Stale report", message: MESSAGE, evidence: ["docbank:/reports/stale.pdf"] });
+	expect(out.isError).toBe(true);
+	expect(out.result).toContain("changed since the task was selected");
+	expect(link.links).toHaveLength(0);
+});
+
+test("init that replaces a plan checks the tasks it touches from the parent's own read, and append adds its new tasks without reading the parent again", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Reread alpha", "Reread beta"] });
+	const parent = await parentOf(h.state.session);
+	const kids = await childrenOf(parent);
+	const refs = kids.map(c => c.short_id as string);
+	const shows = (since: number, of: string[]) => h.calls.slice(since).filter(c => c.argv.includes("show") && c.argv.some(a => of.some(r => a === r || a.endsWith(`#${r}`)))).length;
+	let before = h.calls.length;
+	const replaced = await h.todo({ op: "init", items: ["Reread alpha", "Reread gamma"], replace: true });
+	expect(replaced.isError, replaced.result).toBeUndefined();
+	expect(shows(before, refs)).toBe(0);
+	before = h.calls.length;
+	const added = await h.todo({ op: "append", items: ["Reread delta"] });
+	expect(added.isError, added.result).toBeUndefined();
+	expect(added.result).toContain("Reread delta");
+	expect(shows(before, [parent.short_id])).toBe(1);
 });

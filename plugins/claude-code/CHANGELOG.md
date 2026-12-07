@@ -16,7 +16,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - Each task's ref in the todo card links to its Kata issue's web page, where Kata gives one. Thanks to @salmonumbrella ([#293](https://github.com/Dangerboi/kata-plugin/issues/293)).
   - Kata prints a `web_url` only while its web UI is served. Only the terminal UI links: Claude Code draws a terminal hyperlink, or the ref followed by the URL where the terminal has none.
   - The `refLinks` option, or `KATA_CLAUDE_REF_LINKS` set to `off`, `0`, `false` or `no`, turns it off.
-- When Claude Code refuses `todo` as `No such tool available: todo`, the band says `Kata: todo is unavailable in this session; use the kata CLI` until a `todo` call works again. Thanks to @salmonumbrella ([#294](https://github.com/Dangerboi/kata-plugin/issues/294)).
+- When Claude Code refuses `todo` as `No such tool available: todo`, the band says `Kata: todo is unavailable in this session; use the kata CLI` until a `todo` call works again or the session changes (`/clear`, `/resume`). A refusal is found however many rows the turn wrote after it. Thanks to @salmonumbrella ([#294](https://github.com/Dangerboi/kata-plugin/issues/294)).
   - A notice says the same once, and the next prompt tells the model to finish the plan with the `kata` CLI.
 
 ### Changed
@@ -26,7 +26,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - Each finished `Agent` subagent is saved in its own entry of the lead's saved record.
   - An earlier version of the plugin that resumes a lead this version saved does not see the lead's finished subagents: a later run of one is tracked as a new spawn.
 - An `Agent` prompt may cite other issues once it marks the one plan item or ticket it works; the other refs are then context only. Before, a prompt that named more than one ticket or plan item was refused. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
-  - To mark it, quote the item's exact title, or write its qualified ref after `task`, `ref` or `plan item` with a `:` or `=` between (`task: <project>#<id>`).
+  - To mark it, quote the item's exact title, or write its qualified ref after `task` or `plan item` with a `:` or `=` between (`task: <project>#<id>`), with bold, italics or backticks around the marker or the ref if you like. A ticket item's action, as the todo list shows it, counts as its title. A ref after `ref:` marks nothing, so it can cite a prior issue.
   - Another item the prompt names by its title or short id still refuses the spawn.
   - The refusal for naming more than one says how to mark the one to work.
 
@@ -39,7 +39,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Contract
 
-- A subagent's assignment lists the refs its prompt cites only as context, `Context only: <refs>. Read them; do not claim, edit or close them.`, and a resumed agent is told them again. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
+- A subagent's assignment lists the refs its prompt cites only as context, `Context only: <refs>. Read them; do not claim, edit or close them.`. A resumed agent's prompt cannot be rewritten, so it is not told them again. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
 
 #### Display
 

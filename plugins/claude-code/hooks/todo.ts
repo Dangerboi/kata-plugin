@@ -59,8 +59,9 @@ export async function onTodoCall($: EngineInterface, e: Record<string, unknown> 
 		// call was interrupted (it never saw the result) or a compaction cleared what it held meanwhile (the write then misses).
 		const section = rt.core.todo.section();
 		if (section && out.details.kata && "phases" in out.details.kata && !next.signal.aborted) await remember($, held, { todo: section }).catch(rt.debug);
-		if (isError) return failure(text);
+		// A call that reached the core, even one it answered with an error, proves the tool is provided.
 		clearTodoGone($, rt);
+		if (isError) return failure(text);
 		await rememberCard($, rt.cards, String(callId), text, out.details.kata).catch(rt.debug);
 		return { result: text };
 	} catch (error) {
