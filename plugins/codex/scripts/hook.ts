@@ -4,7 +4,6 @@ import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { delegateWhere } from "../core/kata-toml";
-import { closeSync, openSync, readSync } from "node:fs";
 export { PLUGIN_VERSION } from "../version";
 
 const isSpawnTool = (value: string) => ["spawn_agent", "Agent", "collaboration.spawn_agent", "collaborationspawn_agent"].includes(value);
@@ -48,23 +47,7 @@ const identity = (value: unknown): string | undefined => {
 const agentType = eventAgent(event.agent_type) || eventAgent(event.agentType);
 const threadSpawn = asObject(event.thread_spawn ?? event.threadSpawn);
 const threadSpawnPath = identity(threadSpawn.agent_path || threadSpawn.agentPath || event.agent_path || event.agentPath);
-const transcriptSpawnPath = (sourceEvent: CodexEvent) => {
-  const file = sourceEvent.transcript_path || sourceEvent.transcriptPath;
-  if (typeof file !== "string") return undefined;
-  let fd: number | undefined;
-  try {
-    fd = openSync(file, "r");
-    const buffer = Buffer.alloc(64 * 1024);
-    const bytes = readSync(fd, buffer, 0, buffer.length, 0);
-    const first = buffer.subarray(0, bytes).toString("utf8").split(/\r?\n/, 1)[0];
-    const row = asObject(JSON.parse(first));
-    const source = asObject(row.payload ? asObject(row.payload).source : row.source);
-    const subagent = asObject(source.subagent);
-    const spawn = asObject(subagent.thread_spawn ?? subagent.threadSpawn);
-    return identity(spawn.agent_path || spawn.agentPath);
-  } catch { return undefined; }
-  finally { if (fd !== undefined) closeSync(fd); }
-};
+const callerPath = identity(event.caller_path || event.callerPath || threadSpawn.caller_path || threadSpawn.callerPath);
 const textFrom = (value: Record<string, any>) => {
   const instructions = value.prompt || value.description || (typeof value.message === "string" && !/^gAAAA/.test(value.message) ? value.message : "");
   const taskName = value.task_name || value.taskName;
@@ -118,8 +101,9 @@ function codexWording(text: string): string {
 async function promptContext(core: any, ctx: any): Promise<string> {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
   const body = [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo]
+    .map((section, index) => index === 2 || index === 4 ? section : codexWording(section || ""))
     .filter(Boolean).join("\n\n");
-  return `${codexWording(body)}\n\nCodex delegate matching: put the exact Kata ref or task title in the readable \`task_name\` field (encode \`<project>#<short_id>\` as \`project_shortid\` when \`#\` is unavailable); the encrypted \`message\` is not used for matching.`;
+  return `${body}\n\nCodex delegate matching: put the exact Kata ref or task title in the readable \`task_name\` field (encode \`<project>#<short_id>\` as \`project_shortid\` when \`#\` is unavailable); the encrypted \`message\` is not used for matching.`;
 }
 
 async function delegateStart(root: any, core: any, ctx: any, state: any) {
@@ -130,10 +114,9 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   // A rollout path is a stable host identifier. Match it only exactly: a
   // suffix match lets nested paths (for example `auth/refactor` and
   // `refactor`) steal one another's reservations.
-  const observedPath = threadSpawnPath || transcriptSpawnPath(event);
+  const observedPath = callerPath;
   if (!call && observedPath) {
-    const childPath = taskName ? `${observedPath}/${taskName}` : undefined;
-    const matches = state.calls.filter((item: CodexCall) => !item.started && (item.agentPath === observedPath || item.agentPath === childPath || item.taskName === observedPath));
+    const matches = state.calls.filter((item: CodexCall) => !item.started && item.agentPath === `${observedPath}/${taskName ?? ""}`);
     if (matches.length === 1) call = matches[0];
   }
   if (!call && taskName) {
@@ -145,7 +128,7 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
     // until the result can tie it to a call, otherwise v1 would be permanently
     // untracked even though its result later supplies the stable id.
     const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
-    if (!unbound.some(start => start.id === id)) unbound.push({ id, agentType, taskName, ...(observedPath ? { agentPath: observedPath } : {}) });
+    if (!unbound.some(start => start.id === id)) unbound.push({ id, agentType, taskName, ...(observedPath && taskName ? { agentPath: `${observedPath}/${taskName}` } : {}) });
     state.unboundStarts = unbound;
     const prompt = await promptContext(core, ctx);
     context("SubagentStart", prompt || assignmentText(root.delegates.assignment(ctx)));
@@ -199,7 +182,7 @@ async function run() {
       }
       if (refusal) return deny(refusal);
       state.calls = state.calls.filter((call: CodexCall) => call.id !== callId);
-      const agentPath = threadSpawnPath || transcriptSpawnPath(event);
+      const agentPath = callerPath && taskName ? `${callerPath}/${taskName}` : threadSpawnPath;
       state.calls.push({ id: callId, text, name: inputOf.description, agent: inputOf.agent_type, ...(taskName ? { taskName } : {}), ...(agentPath ? { agentPath } : {}), ...(reserved ? { reserved } : {}) });
       // A child may emit SubagentStart before this spawn result. Its real
       // rollout path is the stable identity that lets this later call bind it.
@@ -226,16 +209,15 @@ async function run() {
       const outputTask = identity(outputOf.task_name) || identity(outputOf.taskName) || identity(outputOf.ref) || identity(outputOf.task_ref);
       const outputSpawn = asObject(outputOf.thread_spawn ?? outputOf.threadSpawn);
       const outputPath = identity(outputSpawn.agent_path || outputSpawn.agentPath || outputOf.agent_path || outputOf.agentPath);
-      const eventPath = transcriptSpawnPath(event);
       let id: string | undefined;
       const call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.id === callId);
       if (call && outputTask) call.taskName = outputTask;
-      if (call && (outputPath || eventPath)) call.agentPath = outputPath || eventPath;
+      if (call && outputPath) call.agentPath = outputPath;
       // v2 returns task metadata without a child id. If that child started
       // before this result, attach the result to the already-recorded run.
       if (call && !id && !call.agentId) {
         const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
-        const observed = outputPath || eventPath || outputTask;
+        const observed = outputPath || outputTask;
         const matching = observed ? unbound.filter(start => start.agentPath === observed || start.taskName === observed) : [];
         // Attach a raced start only through an exact stable identifier. Type,
         // order and a lone remaining reservation are not identities.
@@ -254,7 +236,7 @@ async function run() {
         if (!existing?.exited) await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: call.text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
         call.started = true;
       }
-      if (call && !call.started && !call.agentId && !id && !outputTask && !outputPath && !eventPath) {
+      if (call && !call.started && !call.agentId && !id && !outputTask && !outputPath) {
         root.delegates.release(call.id);
         state.calls = state.calls.filter((item: CodexCall) => item !== call);
       }
@@ -388,7 +370,7 @@ async function run() {
       if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); await save(); return; }
       if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await core.session.settle(ctx); await save(); return; }
       const reminder = await core.session.stop(ctx, assistantMessage(last));
-      if (reminder) process.stdout.write(JSON.stringify({ decision: "block", reason: reminder }));
+      if (reminder) process.stdout.write(JSON.stringify({ decision: "block", reason: codexWording(reminder) }));
       if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; state.stopProgressed = false; }
       else { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); }
       await save();

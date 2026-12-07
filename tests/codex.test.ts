@@ -61,7 +61,7 @@ test("Codex binds agent_path carried by spawn output before SubagentStart", () =
     const lead = { session_id: "agent-path-output-lead", cwd: fixture.root };
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "path-call", tool_input: { prompt: "Inspect docs", agent_type: "scout" } }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "path-call", tool_response: { thread_spawn: { agent_path: "/root/output-child" } } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "output-child", thread_spawn: { agent_path: "/root/output-child" } }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "output-child", caller_path: "/root", task_name: "output-child" }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "agent-path-output-lead.json"), "utf8"));
     expect(state.calls).toEqual([expect.objectContaining({ id: "path-call", agentPath: "/root/output-child", agentId: "output-child", started: true })]);
   } finally { fixture.close(); }
@@ -236,76 +236,14 @@ test("Codex matches the collaborationspawn_agent tool alias", () => {
   } finally { fixture.close(); }
 });
 
-test("Codex binds a child from the real transcript_path rollout shape", () => {
+test("Codex binds SubagentStart by caller path and task name", () => {
   const fixture = lifecycleFixture();
   try {
-    const lead = { session_id: "transcript-path-lead", cwd: fixture.root };
-    const transcript = path.join(fixture.root, "rollout.jsonl");
-    writeFileSync(transcript, `${JSON.stringify({ payload: { source: { subagent: { thread_spawn: { agent_path: "/root/docs" } } } } })}\n`);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "transcript-call",
-      tool_input: { prompt: "Inspect the docs", task_name: "docs-task", agent_type: "scout" },
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "transcript-call",
-      tool_response: { task_name: "docs-task" }, transcript_path: transcript,
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "transcript-child", agent_type: "scout", transcript_path: transcript,
-    }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "transcript-path-lead.json"), "utf8"));
-    expect(state.calls).toEqual([expect.objectContaining({ id: "transcript-call", agentId: "transcript-child", started: true })]);
-  } finally { fixture.close(); }
-});
-
-test("Codex binds transcript paths in either event order and only when unique", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "transcript-order-lead", cwd: fixture.root };
-    const transcript = path.join(fixture.root, "rollout-order.jsonl");
-    writeFileSync(transcript, `${JSON.stringify({ payload: { source: { subagent: { thread_spawn: { agent_path: "/root/order" } } } } })}\n`);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "early-child", agent_type: "scout", transcript_path: transcript,
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "early-call",
-      transcript_path: transcript, tool_input: { prompt: "Early task", agent_type: "scout" },
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "early-call",
-      transcript_path: transcript, tool_response: { task_name: "early-task" },
-    }).status).toBe(0);
-    const bound = JSON.parse(readFileSync(path.join(fixture.root, "session", "transcript-order-lead.json"), "utf8"));
-    expect(bound.calls).toEqual([expect.objectContaining({ id: "early-call", agentId: "early-child", started: true })]);
-
-    const duplicate = path.join(fixture.root, "rollout-duplicate.jsonl");
-    writeFileSync(duplicate, `${JSON.stringify({ payload: { source: { subagent: { thread_spawn: { agent_path: "/root/duplicate" } } } } })}\n`);
-    for (const call of ["duplicate-a", "duplicate-b"]) {
-      expect(hook(fixture.root, fixture.env, {
-        ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: call,
-        transcript_path: duplicate, tool_input: { prompt: call, agent_type: "scout" },
-      }).status).toBe(0);
-    }
-    for (const child of ["duplicate-a-child", "duplicate-b-child"]) {
-      expect(hook(fixture.root, fixture.env, {
-        ...lead, hook_event_name: "SubagentStart", agent_id: child, agent_type: "scout", transcript_path: duplicate,
-      }).status).toBe(0);
-    }
-    for (const call of ["duplicate-a", "duplicate-b"]) {
-      expect(hook(fixture.root, fixture.env, {
-        ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: call,
-        transcript_path: duplicate, tool_response: { task_name: call },
-      }).status).toBe(0);
-    }
-    const ambiguous = JSON.parse(readFileSync(path.join(fixture.root, "session", "transcript-order-lead.json"), "utf8"));
-    expect(ambiguous.calls).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "duplicate-a" }),
-      expect.objectContaining({ id: "duplicate-b" }),
-    ]));
-    expect(ambiguous.unboundStarts).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "duplicate-a-child", agentPath: "/root/duplicate" }),
-      expect.objectContaining({ id: "duplicate-b-child", agentPath: "/root/duplicate" }),
-    ]));
+    const lead = { session_id: "caller-path-lead", cwd: fixture.root };
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "caller-call", caller_path: "/root", tool_input: { prompt: "Inspect docs", task_name: "docs-task", agent_type: "scout" } }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "caller-child", caller_path: "/root", task_name: "docs-task" }).status).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "caller-path-lead.json"), "utf8"));
+    expect(state.calls).toEqual([expect.objectContaining({ id: "caller-call", agentPath: "/root/docs-task", agentId: "caller-child", started: true })]);
   } finally { fixture.close(); }
 });
 
