@@ -563,7 +563,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			} catch (error) {
 				if (!(error instanceof Refusal)) throw error;
 				const before = ignore.size;
-				if (error.missing !== undefined && !taskPosition(text, error.missing)) ignore.add(error.missing);
+				// A plan item's own ticket that Kata lost is not a cited ref: its refusal stands.
+				if (error.missing !== undefined && !taskPosition(text, error.missing) && !src.tasks.some(task => task.ticket === error.missing)) ignore.add(error.missing);
 				else if (error.targets) {
 					for (const t of error.targets) {
 						if (present.has(t) || src.tasks.some(task => task.ref === t || task.ticket === t) || taskPosition(text, t)) continue;

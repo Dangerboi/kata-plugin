@@ -564,6 +564,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	let currentId: string | undefined;
 	// Plan items made since the last result whose text cites a ticket: the next result tells them in one line (see `leadLines`).
 	const citedNow = new Map<string, { item: string; cited: string; ref: string }>();
+	// The tickets the current init or append plans as ticket items, whatever their order in it: an item citing one is no cite (see `create`).
+	let callTickets: string[] = [];
 	// The one way a feature queues a one-time line for the lead's next todo result (see `./lead-notices`): for the current session's lead only, and none while its plan is local.
 	// `ctx`: the call it comes from, when there is one; a delegate's or another session's tells nothing. `keep`: the line is queued whatever the plan is, for an event whose cursor
 	// has moved on (a verdict), so nothing else would tell the lead. `session`: the session the line is queued on.
@@ -1467,7 +1469,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const body = given ?? (loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`);
 		const blockers = blockersFor(phase, pool);
 		// An item that cites a ticket (not the plan's own parent, nor another item of the plan) gets a related link to it, and the lead a line saying it got its own issue.
-		const planned = (ref: string) => namesPlanParent(parent, state.aliases, ref) || [...pool, ...state.named].some(t => sameRef(t.ref, ref) || (!!t.ticket && sameRef(t.ticket, ref)));
+		const planned = (ref: string) => namesPlanParent(parent, state.aliases, ref) || callTickets.some(t => sameRef(t, ref)) || [...pool, ...state.named].some(t => sameRef(t.ref, ref) || (!!t.ticket && sameRef(t.ticket, ref)));
 		const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter(ref => !planned(ref)) : [];
 		const key = `${namespace}-kata:${digest(parent!, phase, content)}`;
 		const args = (related?: string) => [
@@ -2402,6 +2404,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			if (desired.some(d => !d.content.trim() || !d.phase.trim())) throw new Error("Task and phase names must not be blank.");
 			const wanted = new Set(desired.map(itemKey));
 			const resolved = await resolveNamed(job, desired, state.plan.workspace, d => !state.named.some(t => itemKey(t) === itemKey(d)));
+			callTickets = [...resolved.values()];
 			if (state.plan.parent && state.plan.auto) await load(job, state.plan.workspace);
 			// `workspace` naming another project's folder: a new automatic parent is made there, and the plan's open tasks are closed as replaced where they are.
 			const moving = params.workspace !== undefined ? await planFolder(params, ctx) : undefined;
@@ -2478,6 +2481,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				if (items.some(content => !content.trim()) || (params.phase !== undefined && !params.phase.trim())) throw new Error("Task and phase names must not be blank.");
 				const phase = params.phase || state.plan.tasks[state.plan.tasks.length - 1]?.phase || "Tasks";
 				const resolved = await resolveNamed(job, items.map(content => ({ phase, content })), cwd, d => !state.named.some(t => itemKey(t) === itemKey(d) && OPEN.has(t.status)));
+				callTickets = [...resolved.values()];
 				const creates = needsParent(items);
 				if (creates && !state.plan.parent && !state.plan.local) {
 					await ensureParent(job, { list: [{ phase }], message: params.message }, ctx);

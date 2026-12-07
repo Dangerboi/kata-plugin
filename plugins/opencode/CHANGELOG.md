@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Delegates
 
-- A `subagent` call's prompt may cite a ref Kata has no issue for, such as a GitHub issue in a project of the same name: unless the text marks it as the task (`task: <ref>`, or as the first line's ticket prefix), it is read as text and, while Kata answers, the call is no longer refused for it, and the lead's next `todowrite` result says so once per ref. A missing ref beside the work the text names stays in the context it is given to read. Thanks to @salmonumbrella ([#304](https://github.com/Dangerboi/kata-plugin/issues/304)).
+- A `subagent` call's prompt may cite a ref Kata has no issue for, such as a GitHub issue in a project of the same name: unless the text marks it as the task (`task: <ref>`, or as the first line's ticket prefix), it is read as text and, while Kata answers, the call is no longer refused for it, and the lead's next `todowrite` result says so once per ref. A missing ref beside the work the text quotes or marks stays in the context it is given to read. Thanks to @salmonumbrella ([#304](https://github.com/Dangerboi/kata-plugin/issues/304)).
   - A ref marked as the task that Kata has no issue for is still refused, and the refusal says to fix the ref or drop the mark.
 
 #### Plans
