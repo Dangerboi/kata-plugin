@@ -34,6 +34,16 @@ describe("selectAffected", () => {
       .toEqual({ selected: ["tests/late.test.ts"] });
   });
 
+  test("a module a test names by a relative path string, not an import, selects it through that module's imports", () => {
+    const tree: Record<string, string> = {
+      "core/b.ts": "export const b = 1;",
+      "core/a.ts": 'import { b } from "./b";\nexport const a = b;',
+      "tests/bundle.test.ts": 'await Bun.build({ entrypoints: [path.join(import.meta.dir, "../core/a.ts")] });',
+      "tests/other.test.ts": 'import "bun:test";',
+    };
+    expect(selectAffected(["core/b.ts"], ["tests/bundle.test.ts", "tests/other.test.ts"], file => tree[file])).toEqual({ selected: ["tests/bundle.test.ts"] });
+  });
+
   test("a changed test file selects itself", () => {
     expect(selectAffected(["tests/plain.test.ts"], candidates, read)).toEqual({ selected: ["tests/plain.test.ts"] });
   });

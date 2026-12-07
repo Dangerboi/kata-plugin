@@ -14,13 +14,17 @@ const importsOf = (file: string, text: string): string[] => {
   transpilers[loader] ??= new Bun.Transpiler({ loader });
   try { return transpilers[loader].scanImports(text).map(entry => entry.path); } catch { return []; }
 };
+// Relative code paths written as string literals (`"../core/node-host.ts"`), which tests hand to Bun.build or spawn.
+const PATH_STRING = /["'`](\.{1,2}\/[^"'`\s]+?)["'`]/g;
+const pathStringsOf = (text: string): string[] => [...text.matchAll(PATH_STRING)].map(match => match[1]!).filter(p => /\.(?:ts|tsx|js|mjs)$/.test(p) || !/\.[a-z]+$/i.test(p));
 
 export type Selection = { all: string } | { selected: string[] };
 
 // Which of `candidates` a change can affect. `read` returns a repo file's text, or undefined when it does not exist.
-// A candidate is affected when a changed file is in its import closure, or when any file of that closure names a
+// A candidate is affected when a changed file is in its closure, or when any file of that closure names a
 // changed file by repo path or file name (tests spawn plugins and read Markdown, JSON and changelogs by path, which
-// imports miss). A deleted file has no import to follow, so it matches by path text, or for code by its import
+// imports miss). The closure follows imports and also relative code-path string literals, which a test passes to
+// Bun.build or a spawn without importing the module. A deleted file has no import to follow, so it matches by path text, or for code by its import
 // specifier (`/name"`). Over-selecting is fine; selecting too little is the bug. Returns `all` with the reason when a
 // changed file is one the selection cannot reason about. A candidate whose own source lists a folder (`readdirSync`,
 // `readdir(`, `Glob`, `Bun.Glob`) reads every file in it without importing them, so it is always selected: those tests
@@ -44,10 +48,11 @@ export function selectAffected(changed: string[], candidates: string[], read: (f
       if (!CODE.test(file)) continue;
       const source = text(file);
       if (source === undefined) continue;
-      for (const specifier of importsOf(file, source)) {
+      const dir = path.posix.dirname(file);
+      for (const specifier of [...importsOf(file, source), ...pathStringsOf(source)]) {
         if (!specifier.startsWith(".")) continue;
-        const base = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
-        const found = SUFFIXES.map(suffix => base + suffix).find(candidate => text(candidate) !== undefined);
+        const base = path.posix.normalize(path.posix.join(dir, specifier));
+        const found = SUFFIXES.map(suffix => base + suffix).find(candidate => CODE.test(candidate) && text(candidate) !== undefined);
         if (found && !seen.has(found)) { seen.add(found); queue.push(found); }
       }
     }
