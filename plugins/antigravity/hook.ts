@@ -226,6 +226,16 @@ function withStateLock<T>(run: () => T): T {
 }
 
 function saveUnlocked(id: string, state: State): void {
+  // A child Stop can release a parent while the parent's PostToolUse handler
+  // still holds an older snapshot. Preserve that release if the stale writer
+  // arrives after it; explicit deletions (failed launches) remain deletions.
+  try {
+    const current = JSON.parse(readFileSync(statePath(id), "utf8")) as Partial<State>;
+    for (const [key, child] of Object.entries(current.children ?? {})) {
+      const next = state.children[key];
+      if (child.status === "done" && next?.status === "assigned" && child.conversationId === next.conversationId) state.children[key] = child;
+    }
+  } catch { /* first write or a concurrent replacement */ }
   const target = statePath(id);
   const temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   writeFileSync(temporary, JSON.stringify(state, null, 2));

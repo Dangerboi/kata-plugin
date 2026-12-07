@@ -1708,6 +1708,14 @@ function withStateLock(run) {
   }
 }
 function saveUnlocked(id, state) {
+  try {
+    const current = JSON.parse(readFileSync(statePath(id), "utf8"));
+    for (const [key, child] of Object.entries(current.children ?? {})) {
+      const next = state.children[key];
+      if (child.status === "done" && next?.status === "assigned" && child.conversationId === next.conversationId)
+        state.children[key] = child;
+    }
+  } catch {}
   const target = statePath(id);
   const temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   writeFileSync(temporary, JSON.stringify(state, null, 2));
