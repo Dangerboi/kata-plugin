@@ -1545,6 +1545,36 @@ test("a delegate of a ticket from another project that runs in the lead's own fo
 	} finally { rmSync(other, { recursive: true, force: true }); }
 });
 
+test("a worktree of the lead's repo delegated a ticket from another project tells the lead nothing", async () => {
+	const other = repoOf(), project = `tm${Date.now().toString(36)}`;
+	try {
+		await kata(["init", "--project", project, "--json"], other);
+		const ticket = `${project}#${(await kata(["create", "Ticket elsewhere", "--force-new", "--project", project, "--json"])).issue.short_id}`;
+		const h = await started();
+		const [parent] = await sessionParents("claude", h.state.session, true);
+		const tree = repoOf(parent.qualified_id.split("#")[0]);
+		try {
+			await h.todo({ op: "append", items: [`${ticket}: Work the ticket`] });
+			await h.spawn({ prompt: `Work the ticket ${ticket}`, description: "Ticket", cwd: tree }, "agent-lead-tree");
+			expect(folderLines((await h.todo({ op: "view" })).result)).toHaveLength(0);
+		} finally { rmSync(tree, { recursive: true, force: true }); }
+	} finally { rmSync(other, { recursive: true, force: true }); }
+});
+
+test("a ticket from one project worked in a folder of a third project still tells the lead once", async () => {
+	const home = repoOf(), third = repoOf("thirdproj"), project = `tn${Date.now().toString(36)}`;
+	try {
+		await kata(["init", "--project", project, "--json"], home);
+		const ticket = `${project}#${(await kata(["create", "Ticket elsewhere", "--force-new", "--project", project, "--json"])).issue.short_id}`;
+		const h = await started();
+		await h.todo({ op: "append", items: [`${ticket}: Work the ticket`] });
+		await h.spawn({ prompt: `Work the ticket ${ticket}`, description: "Ticket", cwd: third }, "agent-third");
+		const lines = folderLines((await h.todo({ op: "view" })).result);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("kata create --project thirdproj");
+	} finally { rmSync(home, { recursive: true, force: true }); rmSync(third, { recursive: true, force: true }); }
+});
+
 test("a subagent whose turn ends while the engine holds it for background work is idle: its report is posted and it keeps its issue", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-waits");

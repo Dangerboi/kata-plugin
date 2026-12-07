@@ -8,7 +8,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Delegates
 
-- When a tracked subagent's folder (the `cwd` its spawn set, or its worktree) is in another Kata project than its issue, the lead's next `todo` result says so once per plan parent and project ([#277](https://github.com/Dangerboi/kata-plugin/issues/277)).
+- When a tracked subagent's folder (the `cwd` its spawn set, or its worktree) is in another Kata project than its issue and than the plan parent, the lead's next `todo` result says so once per plan parent and project ([#277](https://github.com/Dangerboi/kata-plugin/issues/277)).
   - The line gives the `kata create` command for an issue in that project under the plan parent, and the ticket item to delegate it as. The plugin moves nothing.
 
 #### Display

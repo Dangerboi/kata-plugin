@@ -3639,14 +3639,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		if (!found?.project) { workFolders.delete(origin); return undefined; }
 		return { folder: found.folder, project: found.project };
 	}
-	// A tracked delegate whose folder is in another project than its issue's: the lead is told, once per plan parent and project, how to get an issue there.
+	// A tracked delegate whose folder is in another project than both its issue's and the plan parent's: the lead is told, once per plan parent and project, how to get an issue there.
 	async function noteDelegateFolder(delegate: { name: string; ref: string; dir: string; parent?: string }): Promise<void> {
 		const parent = delegate.parent ?? state.plan.parent;
 		if (!parent || state.plan.local) return;
 		// The lead's own folder is where the lead already works: a delegate there is no delegate in another project.
 		if (path.resolve(platform.cwd(), delegate.dir) === path.resolve(platform.cwd())) return;
 		const found = await projectAt(path.resolve(delegate.dir));
-		if (!found || found.project === projectOf(delegate.ref)) return;
+		// A folder in the plan parent's own project (a worktree of the lead's repo) is where the plan already lives: a cross-project ticket worked there needs no new issue.
+		if (!found || found.project === projectOf(delegate.ref) || found.project === projectOf(parent)) return;
 		tellLead(`delegate-folder:${parent}:${found.project}`, delegateFolderLine(delegate.name, found.folder, found.project, delegate.ref, parent));
 	}
 	// A tool call of the lead's, or of a delegate this session runs, that writes in a folder whose `.kata.toml` names another project than the plan's:
