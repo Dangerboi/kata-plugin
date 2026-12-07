@@ -27,7 +27,7 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become
 
 - `PreToolUse` of the lead's `invoke_subagent` matches `Prompt` against the plan. A prompt that quotes an item's exact title or names its ref works that item; a call the core refuses (an item another session holds) is denied with the reason; any other subagent runs untracked.
 - `PostToolUse` reads the child's `conversationId` from `result` (`Created the following subagent:` followed by JSON) and binds that conversation to the item. A `result` that does not parse leaves the child untracked.
-- A child's events carry its own `conversationId` and the lead's as `rootConversationId`. Its prompt gets its assignment, its `kata` commands run under its own teammate, its `send_message` to the lead is its report, and its `Stop` ends it. A child that runs again after its `Stop` (the lead answered a question it sent) resumes its item, and the report it sends then replaces the question. The lead's next stop hands its work back.
+- A child's events carry its own `conversationId` and the lead's as `rootConversationId`. Its prompt gets its assignment, its `kata` commands run under its own teammate, its `send_message` to the lead is its report (a question it sends for guidance counts too, until the child runs again), and its `Stop` ends it. A child that runs again after its `Stop` (the lead answered its question) resumes its item, and the report it sends then replaces the question. The lead's next stop hands its work back.
 
 ## Shell and repository writes
 

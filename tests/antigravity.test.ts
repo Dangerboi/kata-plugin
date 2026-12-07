@@ -248,7 +248,8 @@ test("a subagent is bound by the conversation id its spawn result names, and its
   expect((await show(ref)).comments.map((comment: any) => comment.body).join("\n")).toContain("3 entries");
 });
 
-test("a subagent that asks the lead, stops and is answered resumes its item, and only its final report hands it back", async () => {
+// Its next turn (PreInvocation) and its next tool call (PreToolUse) each resume it on their own.
+for (const wake of ["turn", "tool"] as const) test(`a subagent that asks the lead, stops and is answered resumes its item on its next ${wake}, and only its final report hands it back`, async () => {
   const lead = conversation();
   await lead.event("SessionStart");
   const content = "- [ ] Count files\n";
@@ -265,8 +266,8 @@ test("a subagent that asks the lead, stops and is answered resumes its item, and
   await child.event("Stop", stop());
   await lead.event("Stop", stop(false));
   // The lead's answer wakes the child: its next turn and tool call resume the item.
-  await child.event("PreInvocation", { initialNumSteps: 4, invocationNum: 1 });
-  expect(await child.tool("run_command", { CommandLine: "ls", WaitMsBeforeAsync: 5000, toolSummary: "ls" }).pre()).toEqual({ decision: "ask" });
+  if (wake === "turn") await child.event("PreInvocation", { initialNumSteps: 4, invocationNum: 1 });
+  else expect(await child.tool("run_command", { CommandLine: "ls", WaitMsBeforeAsync: 5000, toolSummary: "ls" }).pre()).toEqual({ decision: "ask" });
   // Core resumes the record on its item, as for a woken teammate on any host: the question is no longer its report.
   expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "started", ref, followUp: true });
   await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
