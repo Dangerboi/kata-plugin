@@ -10907,7 +10907,7 @@ async function save(id, state) {
   await rename(temporary, target);
 }
 async function locked(id, run) {
-  await mkdir(dataRoot(), { recursive: true });
+  await mkdir(dataRoot(), { recursive: true, mode: 448 });
   const lock = `${fileOf(id)}.lock`, owner = path2.join(lock, "owner"), token = `${process.pid}:${Math.random().toString(36).slice(2)}`;
   const deadline = Date.now() + 8000;
   for (;; ) {
@@ -10991,13 +10991,8 @@ async function preToolUse({ core, root, ctx, child }, event) {
     if (child || typeof args.Prompt !== "string")
       return ASK;
     await root.tools.call(ctx, { startsChild: true });
-    try {
-      await root.delegates.check([args.Prompt], event.toolCall?.id, undefined, NO_JOB);
-    } catch (error) {
-      if (error instanceof Refusal)
-        return deny(agyText(error.message));
-    }
-    return ASK;
+    const refused = await root.delegates.reserve([args.Prompt], event.toolCall?.id, NO_JOB);
+    return refused ? deny(agyText(refused)) : ASK;
   }
   const file = taskFile(event);
   if (file) {
@@ -11046,7 +11041,7 @@ async function postToolUse({ core, root, ctx, state, rootId, child }, event) {
   if (name === "invoke_subagent" && !child) {
     const id = childConversation(event.result);
     if (id)
-      await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: String(args.Prompt ?? ""), name: args.Role, agent: args.TypeName, call: event.toolCall?.id, index: 0 }, NO_JOB);
+      await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: String(args.Prompt ?? ""), name: args.Role, agent: args.TypeName }, NO_JOB);
     return;
   }
   if (name === "send_message" && child && args.Recipient === rootId && typeof args.Message === "string") {

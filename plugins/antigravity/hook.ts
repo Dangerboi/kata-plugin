@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createKataCore, type KataCore } from "./core/kata-core";
-import { recordStore, Refusal, teammateFor, type DelegateRecord } from "./core/delegates";
+import { recordStore, teammateFor, type DelegateRecord } from "./core/delegates";
 import { entryLog, hostContext } from "./core/host-session";
 import type { HostContext, SavedEntry } from "./core/host-types";
 import { NO_JOB } from "./core/kata-cli";
@@ -153,7 +153,7 @@ async function save(id: string, state: State): Promise<void> {
 // A lead and its children run hooks at once, in separate processes: one event of a root conversation at a time. A lock
 // whose owner died is taken over; a wait past the hook's budget throws, which the entry point answers with `ask`.
 async function locked<T>(id: string, run: () => Promise<T>): Promise<T> {
-	await mkdir(dataRoot(), { recursive: true });
+	await mkdir(dataRoot(), { recursive: true, mode: 0o700 });
 	const lock = `${fileOf(id)}.lock`, owner = path.join(lock, "owner"), token = `${process.pid}:${Math.random().toString(36).slice(2)}`;
 	const deadline = Date.now() + 8_000;
 	for (;;) {
@@ -220,9 +220,8 @@ async function preToolUse({ core, root, ctx, child }: Run, event: HookEvent): Pr
 		// A child's own subagents run untracked; a lead's spawn is refused only for what core refuses (a task another session holds).
 		if (child || typeof args.Prompt !== "string") return ASK;
 		await root.tools.call(ctx, { startsChild: true });
-		try { await root.delegates.check([args.Prompt], event.toolCall?.id, undefined, NO_JOB); }
-		catch (error) { if (error instanceof Refusal) return deny(agyText(error.message)); }
-		return ASK;
+		const refused = await root.delegates.reserve([args.Prompt], event.toolCall?.id, NO_JOB);
+		return refused ? deny(agyText(refused)) : ASK;
 	}
 	const file = taskFile(event);
 	if (file) {
@@ -261,7 +260,8 @@ async function postToolUse({ core, root, ctx, state, rootId, child }: Run, event
 	if (event.error) return;
 	if (name === "invoke_subagent" && !child) {
 		const id = childConversation(event.result);
-		if (id) await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: String(args.Prompt ?? ""), name: args.Role, agent: args.TypeName, call: event.toolCall?.id, index: 0 }, NO_JOB);
+		// What PreToolUse reserved ended with its process: the start matches the prompt again.
+		if (id) await root.delegates.start({ id, sessionId: id, leadSessionId: rootId, text: String(args.Prompt ?? ""), name: args.Role, agent: args.TypeName }, NO_JOB);
 		return;
 	}
 	// A child's message to its lead is its hand-back.
