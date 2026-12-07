@@ -31,9 +31,12 @@ function leaveChild() { for (const key of ["KATA_TEAMMATE", "KATA_INBOX_USER", "
 
 for (const nativeOrder of ["native-first", "plugin-first"] as const) test(`a pi child's prompt carries no Kata contract or lead inbox from Kata's own adapter with ${nativeOrder}`, async () => {
   const leadAddress = process.env.KATA_INBOX_USER = `pi-builder/lead-${unique()}`;
+  // The lead follows its session inbox live: shut it down, or its follower outlives the test file.
+  let shutdown: (() => Promise<unknown>) | undefined;
   try {
     globalRegistry[nativeKey] = { adapters: new Map(), active: new Map() };
     const parent = await host({ nativeOrder, cwd: realpathSync(cwd) }); await parent.event("session_start", { reason: "startup" });
+    shutdown = () => parent.event("session_shutdown", { reason: "quit" });
     await parent.init(["Delegated native work", "Remaining lead work"]);
     await kata(["notify", await issue("lead inbox request"), "--to", leadAddress, "--message", "lead-only-request", "--json"]);
     asChild();
@@ -53,7 +56,7 @@ for (const nativeOrder of ["native-first", "plugin-first"] as const) test(`a pi 
       // Kata's adapter runs after the plugin's handler and writes what it writes: the documented limit.
       expect(sections.kata_contract).toBeDefined();
     }
-  } finally { leaveChild(); }
+  } finally { leaveChild(); await shutdown?.(); }
 });
 
 test("pi child named binding owns its issue and closes with its teammate", async () => {
@@ -383,8 +386,10 @@ test("a child that worked but left its plan task open hands it back for review",
 
 test("a child's hand-back notice goes to the lead's session inbox, which its marker carries, and the lead's plan marks the task", async () => {
   process.env.KATA_INBOX_USER = "pi-builder/lead";
+  let shutdown: (() => Promise<unknown>) | undefined;
   try {
     const parent = await host(); await parent.event("session_start", { reason: "startup" });
+    shutdown = () => parent.event("session_shutdown", { reason: "quit" });
     const ref = await parent.init(["Implement inbox handback", "Write inbox handback tests"]);
     expect(JSON.parse(process.env.KATA_PI_PARENT!).inbox).toBe("pi-builder/lead");
     const child = await childOf();
@@ -398,7 +403,7 @@ test("a child's hand-back notice goes to the lead's session inbox, which its mar
     expect((await kata(["inbox", "--for", "pi-builder", "--json"])).requests.some((r: any) => r.ref.endsWith(task.short_id))).toBe(false);
     const view = await parent.call({ op: "view" });
     expect(JSON.stringify(view)).toMatch(/Write inbox handback tests.*handed back by [^:]+: review its report/);
-  } finally { delete process.env.KATA_INBOX_USER; }
+  } finally { delete process.env.KATA_INBOX_USER; await shutdown?.(); }
 });
 
 test("a child that closed its plan task leaves it closed and returned to the lead, with no child marker", async () => {

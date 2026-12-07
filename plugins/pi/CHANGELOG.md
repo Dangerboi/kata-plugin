@@ -42,6 +42,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 - On Kata releases after 0.24.0, a request sent after the Kata daemon is restored from an older database reaches the lead even when the lead's stream saw an earlier request on that issue before the restore. Before, the live inbox dropped it. Thanks to @salmonumbrella ([#268](https://github.com/Dangerboi/kata-plugin/issues/268)).
 - In Kata's token identity mode, a session with no plan yet trusts inbox requests from the actor `kata whoami` names (Kata releases after 0.24.0), and `/kata status` shows that actor as confirmed. Before, it trusted `KATA_AUTHOR` or `USER`, which the daemon ignores in that mode. Thanks to @salmonumbrella ([#289](https://github.com/Dangerboi/kata-plugin/issues/289)).
   - `kata whoami` waits 1.5 s, longer when `KATA_HTTP_TIMEOUT` is longer, up to 10 s.
+- The live inbox's `kata events --tail` process stops when pi exits without ending the session first. Before, it kept running.
 
 #### Repository content
 

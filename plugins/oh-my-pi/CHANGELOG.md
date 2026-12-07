@@ -50,6 +50,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - In Kata's token identity mode, a session with no plan yet trusts inbox requests from the actor `kata whoami` names (Kata releases after 0.24.0), and `/kata status` shows that actor as confirmed. Before, it trusted `KATA_AUTHOR` or `USER`, which the daemon ignores in that mode. Thanks to @salmonumbrella ([#289](https://github.com/Dangerboi/kata-plugin/issues/289)).
   - A delegate started before the plan has a parent runs its `kata` commands as that actor and reads its inbox under it.
   - `kata whoami` waits 1.5 s, longer when `KATA_HTTP_TIMEOUT` is longer, up to 10 s.
+- The live inbox's `kata events --tail` process stops when omp exits without ending the session first. Before, it kept running.
 
 #### Repository content
 

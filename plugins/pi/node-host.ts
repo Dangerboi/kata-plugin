@@ -1,5 +1,5 @@
 // Generated from core/node-host.ts; edit there.
-import { execFile, spawn, type SpawnOptions } from "node:child_process";
+import { execFile, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { InboxStream } from "./inbox";
 import { appendFileSync, realpathSync } from "node:fs";
@@ -105,10 +105,15 @@ export function spawnDetached(file: string, args: string[], options: { cwd: stri
 	} catch (error) { report(error); }
 }
 
-// The follower never holds the host process open; its owner stops it on shutdown.
+// The follower never holds the host process open; its owner stops it on shutdown. A follower writes only when an event
+// comes, so it would not notice a host that exited without that stop: it is killed when the host process exits.
+const followers = new Set<ChildProcess>();
+let reaping = false;
 export function spawnEvents([file, ...args]: string[], cwd: string): InboxStream {
 	const proc = spawn(file, args, { cwd, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
-	const exited = new Promise<void>(resolve => { proc.on("error", () => resolve()); proc.on("close", () => resolve()); });
+	followers.add(proc);
+	if (!reaping) { reaping = true; process.once("exit", () => { for (const child of followers) child.kill("SIGKILL"); }); }
+	const exited = new Promise<void>(resolve => { proc.on("error", () => resolve()); proc.on("close", () => resolve()); }).finally(() => followers.delete(proc));
 	proc.unref();
 	if ("unref" in proc.stdout! && typeof proc.stdout.unref === "function") proc.stdout.unref();
 	return { lines: createInterface({ input: proc.stdout! }), exited, kill: () => { proc.kill("SIGKILL"); } };

@@ -175,6 +175,14 @@ try {
   // A timed-out hook can outlive a fixture's afterAll and restart its daemon.
   // Once the test process exits, stop any remaining daemon in this runner's root.
   await stopDaemons(root);
+  // A process a test started that outlived its file (such as an events follower whose host never stopped it) names a path
+  // under the root: stop it, and fail the run.
+  const leftovers = Bun.which("ps") ? Bun.spawnSync(["ps", "-Ao", "pid=,args="]).stdout.toString().split("\n").filter(line => line.includes(root)) : [];
+  for (const line of leftovers) { try { process.kill(Number(line.trim().split(/\s+/)[0]), "SIGKILL"); } catch { /* already gone */ } }
+  if (leftovers.length) {
+    console.error(`${leftovers.length} process(es) outlived their test file; stopped now:\n${leftovers.join("\n")}`);
+    process.exitCode ||= 1;
+  }
   if (signalled) process.exitCode = signalled;
   // The canary reads the runner's own home; a `kata` that lost KATA_HOME wrote to the tests' one instead.
   if (existsSync(path.join(env.HOME, ".kata"))) {
