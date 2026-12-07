@@ -118,7 +118,7 @@ const WORDING: ToolWording = {
 	bind: ref => `the bare \`kata claim ${ref}\``,
 	planIn: folder => `start the next session in ${folder}`,
 };
-const REPLACEMENTS: [RegExp, string][] = [
+export const REPLACEMENTS: [RegExp, string][] = [
 	[/Your todo list is mirrored/g, "Your task.md checklist is mirrored"],
 	[/then call todo done \(refused while the task is open in Kata\)/g, "then mark its task.md item [x] (refused while the task is open in Kata)"],
 	[/Then call todo done again\./g, "Then mark the task.md item [x] again."],
@@ -134,7 +134,8 @@ export const agyText = (text: string) => REPLACEMENTS.reduce((out, [from, to]) =
 // conversation was last given, and how many stop reminders the lead got since its last tool call.
 type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number };
 
-const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.TMPDIR || "/tmp", "kata-antigravity");
+// agy gives hooks no data folder: PLUGIN_DATA, when the user sets it, else the user's own state folder.
+const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || ".", ".local", "state"), "kata-antigravity");
 const fileOf = (id: string) => path.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`);
 
 async function load(id: string): Promise<State> {

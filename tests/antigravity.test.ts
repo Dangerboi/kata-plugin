@@ -2,8 +2,9 @@ import { beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { applyEdit, childConversation, exitCode, handle, parseTask, type HookEvent } from "../plugins/antigravity/hook";
+import { agyText, applyEdit, childConversation, exitCode, handle, parseTask, REPLACEMENTS, type HookEvent } from "../plugins/antigravity/hook";
 import { EVIDENCE, MESSAGE, realKata } from "./kata-fixture";
+import { nativeTodoRules } from "../core/wording";
 
 // The Antigravity hook against a real Kata, fed the payloads agy 1.5.23 sent in the maintainer's capture
 // (https://gist.github.com/Dangerboi/d3cd52cb662e45110595970792c35147): field names, tool names and `result` texts as captured.
@@ -79,6 +80,12 @@ test("invoke_subagent's result text gives the child's conversation id; anything 
   expect(childConversation("Created the following subagent:\nnot json")).toBeUndefined();
   expect(childConversation("Created the following subagent:\n{\"logAbsoluteUri\": \"file:///x\"}")).toBeUndefined();
   expect(childConversation({ conversationId: "object" })).toBeUndefined();
+});
+
+test("every task.md rewrite of core's todo wording still finds its text in core", () => {
+  const corpus = [nativeTodoRules(true), nativeTodoRules(false), readFileSync(path.join(import.meta.dir, "../core/kata-core.ts"), "utf8")].join("\n");
+  for (const [pattern] of REPLACEMENTS) expect(new RegExp(pattern.source).test(corpus), pattern.source).toBe(true);
+  for (const lead of [true, false]) expect(agyText(nativeTodoRules(lead))).not.toMatch(/\btodo (?:done|drop|rm|append|init|start)\b|\/todo\b/);
 });
 
 test("the packaged hook runs under plain Node, and a failing hook lets the tool run", () => {
@@ -251,11 +258,16 @@ test("a subagent that names no plan item runs untracked, and one whose result do
   expect(await spawn.pre()).toEqual({ decision: "ask" });
   await spawn.post(`Created the following subagent:\n{\n  "conversationId":  "${child.id}"\n}\nThe subagent will send you a message when it has completed its task or requires guidance.`);
   expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)?.planRef).toBeUndefined();
+  // The capture's own prompt names the item without quotes: core does not bind it either.
+  const loose = conversation(lead.id), unquoted = lead.tool("invoke_subagent", { Prompt: "Plan item Count files: run ls and report how many entries there are.", Role: "File Counter", TypeName: "self" });
+  expect(await unquoted.pre()).toEqual({ decision: "ask" });
+  await unquoted.post(`Created the following subagent:\n{\n  "conversationId":  "${loose.id}"\n}\nThe subagent will send you a message when it has completed its task or requires guidance.`);
+  expect(savedOf(lead.id).delegates.find((r: any) => r.id === loose.id)).toMatchObject({ state: "untracked" });
 
   const other = lead.tool("invoke_subagent", { Prompt: "Plan item Count files", Role: "Counter", TypeName: "self" });
   expect(await other.pre()).toEqual({ decision: "ask" });
   await other.post("Created the following subagent: something agy never sent");
-  expect(savedOf(lead.id).delegates.map((r: any) => r.id)).toEqual([child.id]);
+  expect(savedOf(lead.id).delegates.map((r: any) => r.id).sort()).toEqual([child.id, loose.id].sort());
 });
 
 test("PreInvocation injects the plan once, as agy's injectSteps array", async () => {

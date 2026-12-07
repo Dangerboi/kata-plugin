@@ -10891,7 +10891,7 @@ var REPLACEMENTS = [
   [/before the first init/g, "before the first task.md"]
 ];
 var agyText = (text) => REPLACEMENTS.reduce((out, [from, to]) => out.replace(from, to), text);
-var dataRoot = () => process.env.PLUGIN_DATA || path2.join(process.env.TMPDIR || "/tmp", "kata-antigravity");
+var dataRoot = () => process.env.PLUGIN_DATA || path2.join(process.env.XDG_STATE_HOME || path2.join(process.env.HOME || ".", ".local", "state"), "kata-antigravity");
 var fileOf = (id) => path2.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`);
 async function load(id) {
   try {
@@ -11128,6 +11128,7 @@ if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(pro
 }
 export {
   PLUGIN_VERSION,
+  REPLACEMENTS,
   agyText,
   applyEdit,
   childConversation,
