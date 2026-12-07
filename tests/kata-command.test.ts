@@ -281,11 +281,19 @@ test("omp /kata status names the project of a bound folder before any plan exist
 	expect((await statusRows(app)).workspace).toMatch(/ \(project omp-v2-kcmd\)$/);
 });
 
-test("omp /kata status keeps the actor unconfirmed until a Kata call has returned it, makes no call to confirm it, and drops the note once a plan has", async () => {
+test("omp /kata status keeps the local actor unconfirmed when whoami names no daemon actor, asks Kata for it, and drops the note once a plan has confirmed it", async () => {
 	const app = omp();
 	await app.event("session_start");
 	expect((await statusRows(app)).actor).toBe("v2-builder (not confirmed by Kata yet)");
-	expect(app.calls.some(a => a[0] === "whoami")).toBe(false);
+	expect(app.calls.some(a => a[0] === "whoami")).toBe(true);
 	await app.init(["Confirm the actor"]);
 	expect((await statusRows(app)).actor).toBe("v2-builder");
+});
+
+test("omp /kata status makes no whoami call while the daemon is down", async () => {
+	const app = omp();
+	app.outage.down = true;
+	await app.event("session_start");
+	await app.command("status");
+	expect(app.calls.some(a => a[0] === "whoami")).toBe(false);
 });

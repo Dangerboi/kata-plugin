@@ -416,3 +416,25 @@ test("start of a second item names the item it sent back to pending; delegated i
   expect(await status(sigma)).toBe("in_progress");
   expect(await status(tau)).toBe("in_progress");
 });
+
+test("a spawn working one plan item and citing an outside ticket works the item, tells its delegate to only read the ticket, and leaves the ticket alone", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step"]);
+  const item = await refOf(parent, "Build the sigma widget");
+  const outside = await ticketRef("Background ticket");
+  const text = `Work "Build the sigma widget". Background: see ${outside} for the history.`;
+  const [reserved] = await a.delegates.check([text], "sigma-call", undefined, NO_JOB);
+  expect(reserved).toMatchObject({ ref: item, context: [outside] });
+  await a.delegates.apply(a.started("sigma", text, { call: "sigma-call" }), NO_JOB);
+  expect(await a.delegate("sigma").assignment()).toContain(`Context only: ${outside}. Read them; do not claim, edit or close them.`);
+  expect((await show(item)).issue.metadata["omp.subagent_id"]).toBe("sigma");
+  const background = (await show(outside)).issue;
+  expect(background.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(background.owner ?? "").not.toBe(LEAD);
+});
+
+test("a spawn citing two outside tickets with none marked is still refused, and marking one works it", async () => {
+  const a = lead(); await a.plan(["Build the tau widget"]);
+  const [x, y] = [await ticketRef("Ticket X"), await ticketRef("Ticket Y")];
+  await expectRejection(a.delegates.check([`Look at ${x} and ${y}`], undefined, undefined, NO_JOB), /one ticket per task[\s\S]*"task: <ref>"/);
+  expect(await a.delegates.check([`task: ${x}; ${y} is background`], undefined, undefined, NO_JOB)).toEqual([{ ref: x, ticket: true, title: "Ticket X", context: [y] }]);
+});

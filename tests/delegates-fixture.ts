@@ -19,7 +19,7 @@ export function delegatesFixture() {
   const agentsview = fakeAgentsview();
   const labels = (view: any) => (view.labels ?? []).map((l: any) => l.label);
   // Faults a test sets for its own duration: `failing`, `throttled` and `unreachable` pick the Kata calls to refuse, `holding` pauses one, `rewrite` changes the answer of a call that went through, and `skew` moves the core's clock ahead (Kata keeps the real one).
-  const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown>, rewrite?: (args: string[], out: any) => any, skew?: number } = {};
+  const fault: { failing?: (args: string[]) => boolean, throttled?: (args: string[]) => boolean, unreachable?: (args: string[]) => boolean, holding?: (args: string[], opts: any) => Promise<unknown>, refuse?: (args: string[]) => { code: number, stdout: string, stderr: string } | undefined, rewrite?: (args: string[], out: any) => any, skew?: number } = {};
 
   // A lead session and its delegates: each is an agent with its own core, as in omp, sharing the one delegate store.
   // `from` resumes a past session (same id and entries, no records in memory) or, with `fork`, forks it (new id, parentSession in the header).
@@ -31,7 +31,7 @@ export function delegatesFixture() {
       platform: nodePlatform,
       contextTimers: ctx => ctx.setTimeout ? { setTimer: ctx.setTimeout, clearTimer: ctx.clearTimer } : undefined,
       appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-      exec: async (file, args, opts) => { if (agentsview.claims(file)) return agentsview.run(args, opts); await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : fault.rewrite ? (fault.rewrite(args, await run(args, opts.cwd)) ) : run(args, opts.cwd); },
+      exec: async (file, args, opts) => { if (agentsview.claims(file)) return agentsview.run(args, opts); await fault.holding?.(args, opts); if (fault.throttled?.(args)) return siblingThrottle(); const refused = fault.refuse?.(args); if (refused) return refused; if (fault.unreachable?.(args)) return daemonUnavailable(); return fault.failing?.(args) ? { code: 1, stdout: "", stderr: "delegation service permission denied" } : fault.rewrite ? (fault.rewrite(args, await run(args, opts.cwd)) ) : run(args, opts.cwd); },
       isMain: ctx => ctx.agent?.kind === "main",
       delegateStore: store,
     }, { namespace: "omp", executable: binary, executableVars: ["KATA_OMP_EXECUTABLE"], wording, delegateHost: { parentAgent: "omp.parent_agent_id", status: "omp.status" }, clock: () => Date.now() + (fault.skew ?? 0) });
@@ -70,7 +70,7 @@ export function delegatesFixture() {
     return { core, ctx, id, entries, store, plan, view, delegate, started, delegated, scout, timers, delegates: core.delegates };
   }
 
-  beforeEach(() => { agentsview.runs.length = 0; agentsview.behavior = "ok"; fault.failing = fault.throttled = fault.unreachable = fault.holding = fault.rewrite = fault.skew = undefined; });
+  beforeEach(() => { agentsview.runs.length = 0; agentsview.behavior = "ok"; fault.failing = fault.throttled = fault.unreachable = fault.holding = fault.refuse = fault.rewrite = fault.skew = undefined; });
 
   const taskOf = async (parent: string, title: string) => (await show(parent)).children.find((c: any) => c.title === title);
   const qref = (issue: { short_id: string }) => `${PROJECT}#${issue.short_id}`;

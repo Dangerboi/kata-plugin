@@ -1,6 +1,6 @@
 import type { Hook } from "claude-code";
 import { delegateTurn, delegateWoken } from "./delegates";
-import { contextOf } from "./context";
+import { contextOf, findTodoRefusal, markTodoGone } from "./context";
 import { runtime } from "./lead";
 
 // Whether the main loop is working (`Runtime.busy`): `turn.start` and `turn.complete` are the only signal there is, Claude Code
@@ -28,6 +28,14 @@ export const onTurnComplete: Hook<"turn.complete"> = async ($, e, next) => {
 	if (e.agentId !== undefined) {
 		await delegateTurn($, e);
 		return done;
+	}
+	if (rt) {
+		try {
+			const found = await findTodoRefusal($, rt.todoGoneRow);
+			if (found) markTodoGone($, rt, found.row);
+		} catch (error) {
+			rt.debug(error);
+		}
 	}
 	const latest = rt?.latest;
 	if (rt?.bound && latest) {

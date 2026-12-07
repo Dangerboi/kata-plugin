@@ -1238,6 +1238,15 @@ test("a subagent's Kata MCP create and comment carry its teammate, overwriting a
 	expect(said.isError, JSON.stringify(said)).toBeFalsy();
 	expect((await lastCommentOf(ref)).teammate).toBe(teammate);
 
+	const notify = { ref, to: "boss", message: "from mcp", re: "c:1" };
+	const notified = await h.agentCall("agent-mcp", "mcp__kata__kata_notify", { ...notify, teammate: "somebody-else" });
+	expect(notified).toEqual({ ...notified, ...notify, teammate });
+	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_notify", { ref, broadcast: true, message: "all" })).teammate).toBe(teammate);
+	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_notify", { ref, to: "boss", clear: true })).teammate).toBeUndefined();
+	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_notify", { ref, message: "nobody" })).teammate).toBeUndefined();
+	const sent = await mcp.call("notify", { ref, to: "boss", message: "from mcp", teammate: notified.teammate });
+	expect(sent.isError, JSON.stringify(sent)).toBeFalsy();
+
 	const again = await h.agentCall("agent-mcp", "mcp__kata__kata_comment", { ...comment, teammate });
 	expect(again.teammate).toBe(teammate);
 	for (const tool of ["mcp__kata__kata_claim", "mcp__kata__kata_close"]) {
@@ -1263,7 +1272,7 @@ test("a look-alike MCP server's create or comment gets a subagent's teammate unt
 	const emptyNext = { content: [], structuredContent: {} };
 	const answered = (result: unknown) => (e: any) => ({ ...e, result });
 	const call = (tool: string, input: Record<string, unknown>, result: unknown) => h.agentCall("agent-mcp-learn", tool, input, answered(result));
-	const carries = async (tool: string, result: unknown, input = tool.endsWith("comment") ? comment : create) => (await call(tool, input, result)).teammate === teammate;
+	const carries = async (tool: string, result: unknown, input: Record<string, unknown> = tool.endsWith("comment") ? comment : create) => (await call(tool, input, result)).teammate === teammate;
 	const foreign = { ok: true };
 	// Kata's own server answers an empty `kata_next` and `kata_list`: they say nothing of its shape.
 	await call("mcp__kata__kata_next", {}, emptyNext);
@@ -1277,6 +1286,9 @@ test("a look-alike MCP server's create or comment gets a subagent's teammate unt
 	expect(await carries("mcp__lookalike__kata_create", foreign)).toBe(true);
 	expect(await carries("mcp__lookalike__kata_create", foreign)).toBe(false);
 	expect(await carries("mcp__lookalike__kata_comment", foreign)).toBe(false);
+	const notify = { ref, to: "boss", message: "m" };
+	expect(await carries("mcp__lookalike__kata_notify", foreign, notify)).toBe(false);
+	expect(await carries("mcp__kata__kata_notify", foreign, notify)).toBe(true);
 	// A second Kata server keeps the teammate after the look-alike was seen.
 	expect(await carries("mcp__second__kata_create", created)).toBe(true);
 	expect(await carries("mcp__second__kata_comment", commented)).toBe(true);
@@ -1321,7 +1333,7 @@ test("under auto mode a subagent's Kata MCP create is refused with the exact cal
 	const { teammate } = assignmentOf(tagged(spawned.prompt));
 	const create = { title: "Auto found", idempotency_key: `mcp-auto-${Date.now()}` };
 	const refused = await h.agentCall("agent-mcp-auto", "mcp__kata__kata_create", create, () => { throw new Error("the engine ran a changed call"); });
-	expect(refused.deny).toContain("create and comment");
+	expect(refused.deny).toContain("create, comment and notify");
 	expect(refused.deny).not.toContain("close");
 	const exact = JSON.parse(refused.deny.split("exactly like this: ")[1]);
 	expect(exact).toEqual({ ...create, teammate });
@@ -1456,6 +1468,67 @@ test("a worktree agent's own folder, as the engine lists it, is where its kata c
 		await h.spawn({ prompt: "Implement parser module", description: "Tree" }, "agent-tree");
 		const away = await h.agentCall("agent-tree", "Bash", { command: "kata list --agent" });
 		expect(away.command).not.toContain("--project");
+	} finally { rmSync(other, { recursive: true, force: true }); }
+});
+
+// A folder that holds its own `.kata.toml`, naming `project`.
+const repoOf = (project?: string) => {
+	const folder = mkdtempSync(path.join(tmpdir(), "claude-delegate-repo-"));
+	if (project) writeFileSync(path.join(folder, ".kata.toml"), `version = 1\n[project]\nname = "${project}"\n`);
+	return folder;
+};
+const folderLines = (result: string) => result.split("\n").filter(line => line.includes("kata create --project"));
+
+test("a tracked delegate whose folder is in another project tells the lead once how to get an issue there", async () => {
+	const other = repoOf("elsewhere");
+	try {
+		const h = await started();
+		await h.spawn({ prompt: "Implement parser module", description: "Parser", cwd: other }, "agent-away-1");
+		await h.spawn({ prompt: "Document the parser output", description: "Docs", cwd: other }, "agent-away-2");
+		const [parent] = await sessionParents("claude", h.state.session, true);
+		const lines = folderLines((await h.todo({ op: "view" })).result);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain(`Kata: Parser works in ${other}, in project elsewhere, and its issue `);
+		expect(lines[0]).toContain(`kata create --project elsewhere --parent ${parent.qualified_id}`);
+		expect(lines[0]).toContain("409 federated_read_only");
+		expect(lines[0]).toContain("elsewhere#<id>: <action>");
+		expect(folderLines((await h.todo({ op: "view" })).result)).toHaveLength(0);
+	} finally { rmSync(other, { recursive: true, force: true }); }
+});
+
+test("a worktree folder that arrives with the second started event tells the lead too", async () => {
+	const tree = repoOf("elsewhere");
+	try {
+		const h = await started();
+		h.agents.push({ id: "agent-tree-away", status: "running", cwd: tree });
+		await h.spawn({ prompt: "Implement parser module", description: "Tree" }, "agent-tree-away");
+		expect(folderLines((await h.todo({ op: "view" })).result)).toHaveLength(1);
+	} finally { rmSync(tree, { recursive: true, force: true }); }
+});
+
+test("a delegate's folder in the issue's own project, or in none, tells the lead nothing", async () => {
+	const none = repoOf();
+	try {
+		const h = await started();
+		const [parent] = await sessionParents("claude", h.state.session, true);
+		const same = repoOf(parent.qualified_id.split("#")[0]);
+		try {
+			await h.spawn({ prompt: "Implement parser module", description: "Same", cwd: same }, "agent-same");
+			await h.spawn({ prompt: "Document the parser output", description: "None", cwd: none }, "agent-none");
+			expect(folderLines((await h.todo({ op: "view" })).result)).toHaveLength(0);
+		} finally { rmSync(same, { recursive: true, force: true }); }
+	} finally { rmSync(none, { recursive: true, force: true }); }
+});
+
+test("a delegate bound to a ticket in the folder's project tells the lead nothing", async () => {
+	const other = repoOf(), project = `tk${Date.now().toString(36)}`;
+	try {
+		await kata(["init", "--project", project, "--json"], other);
+		const ticket = `${project}#${(await kata(["create", "Ticket elsewhere", "--force-new", "--project", project, "--json"])).issue.short_id}`;
+		const h = await started();
+		await h.todo({ op: "append", items: [`${ticket}: Work the ticket`] });
+		await h.spawn({ prompt: `Work the ticket ${ticket}`, description: "Ticket", cwd: other }, "agent-ticket");
+		expect(folderLines((await h.todo({ op: "view" })).result)).toHaveLength(0);
 	} finally { rmSync(other, { recursive: true, force: true }); }
 });
 

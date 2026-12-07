@@ -8,7 +8,7 @@ declare module "claude-code" {
 		local?: true;
 		phases: {
 			name: string;
-			tasks: { content: string; status: "pending" | "in_progress" | "blocked" | "completed" | "abandoned"; ref: string; blocker?: string }[];
+			tasks: { content: string; status: "pending" | "in_progress" | "blocked" | "completed" | "abandoned"; ref: string; url?: string; blocker?: string }[];
 		}[];
 	}
 	interface KataTodoCard {

@@ -23,6 +23,10 @@ _Avoid_: subagent, child, worker
 The issue a delegate works and the teammate it works it as.
 _Avoid_: binding, worker binding (`Binding` is the stored plan parent and workspace pair, not the assignment)
 
+**Context ref**:
+A qualified ref a delegate's task text cites without working it, because the text marks another item or ticket as the work (its title quoted, or its ref after `task`, `ref` or `plan item`). The delegate's assignment lists it under "Context only": read it, do not claim, edit or close it.
+_Avoid_: secondary target, related issue
+
 **Untracked delegate**:
 A delegate with no assignment, because its task named no plan task it could take and no ticket, or (a pi child) the plugin refused its assignment; the lead tracks its work. When it exits with a report, the plugin posts the report as a comment on the plan parent, with no issue and no close of its own (when its task named a blocked item, which it is not assigned, the report goes on that item's issue instead, the ticket for a ticket item); a refused pi child's report is not posted there, and goes on the tickets or plan items it named only when it named several. When its task text named nothing (naming the plan parent counts as naming something), the lead is told so, on Claude Code in the spawn's own result and elsewhere in its next todo result after the exit, and the line names the open plan item the text most resembles when the match is strong, as advice only.
 

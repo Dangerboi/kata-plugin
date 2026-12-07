@@ -1,5 +1,6 @@
 import type { Hook } from "claude-code";
 import { PROMPT_SECTIONS, tagged, type PromptSections } from "../core/kata-core";
+import { TODO_GONE_HINT } from "./context";
 import { enter, runtime } from "./lead";
 import { digest, forget, remember, sentOf, type Held } from "./sent";
 
@@ -26,7 +27,11 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 		runtime()?.debug(error);
 	}
 	const context = carried.map(([name, text]) => tagged(name, text));
+	const rt = runtime();
+	const hinted = rt?.todoGone === true && rt.todoGoneUntold;
+	if (hinted) context.push(TODO_GONE_HINT);
 	const done = await next(context.length ? { ...e, context: [...(e.context ?? []), ...context] } : e);
+	if (hinted && rt && !("drop" in done && done.drop)) rt.todoGoneUntold = false;
 	// On a version miss this prompt's own sections go unrecorded and are sent again with the next prompt, which costs tokens only.
 	if (held && carried.length && !("drop" in done && done.drop)) await remember($, held, Object.fromEntries(carried)).catch(runtime()?.debug);
 	return done;

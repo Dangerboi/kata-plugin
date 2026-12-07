@@ -147,7 +147,7 @@ declare module "claude-code" {
 		ToolResult: { tool_use_id: string; tool: string; output: unknown; isErrored: boolean };
 	}
 	export type RenderSurface = "terminal" | "desktop" | "vscode" | "mobile";
-	export type RenderEvent<C extends keyof RenderPropsOf> = { component: C; requestId: string; props: RenderPropsOf[C] };
+	export type RenderEvent<C extends keyof RenderPropsOf> = { surface: RenderSurface; component: C; requestId: string; props: RenderPropsOf[C] };
 	export type RenderHook<C extends keyof RenderPropsOf> = (
 		$: EngineInterface,
 		e: RenderEvent<C>,
@@ -158,6 +158,8 @@ declare module "claude-code" {
 	type Elements = {
 		Box: (props: { flexDirection?: "row" | "column"; key?: string; children?: unknown }) => RenderElement;
 		Text: (props: Colored & { key?: string; children?: unknown }) => RenderElement;
+		// An inline hyperlink (the engine's LinkProps): an OSC 8 span on the terminal, an anchor on desktop.
+		Link: (props: { href: string; label?: string; children?: unknown }) => RenderElement;
 		Progress: (props: { label?: string; value: number; max: number; valueText?: string }) => RenderElement;
 	};
 
@@ -210,11 +212,15 @@ declare module "claude-code" {
 			cwd(): Promise<string>;
 			// The engine's version, as `claude --version` prints it.
 			version(): Promise<{ version: string; base?: string; builtAt?: string }>;
+			// The newest `last` rows of the main conversation; a tool result row carries its `toolResults`.
+			messages(args: { last: number }): Promise<{ uuid?: string; toolResults?: { tool_use_id: string; text: string; isError?: boolean }[] }[] | { deny: string }>;
 			append(input: { message: { type: "user"; content: { type: "text"; text: string }[] } }): Promise<{ deny?: string }>;
 		};
 		prompt: { submit(input: { text: string }): Promise<{ text: string } | { drop: string }> };
 		ui: {
 			toast(message: string): void;
+			// Asks the engine to ask the plugin's hooks again for `event`: `tool.list` re-lists the tools, `ui.render` redraws.
+			invalidate(event: "tool.list" | "ui.render"): void;
 			// The element table of the surface `e` is drawn on.
 			resolve(e: RenderEvent<keyof RenderPropsOf>): Elements;
 		};

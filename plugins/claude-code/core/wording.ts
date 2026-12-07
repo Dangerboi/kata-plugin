@@ -1,6 +1,7 @@
 // Generated from core/wording.ts; edit there.
 import { EVIDENCE, itemTicket, LEAVE_OPEN, PROOF_MIN, WONTFIX_MIN } from "./model";
 import { escapeMarkup } from "./inbox";
+import { projectOf } from "./refs";
 
 // What the model is told of Kata's evidence: the `<kind>:<value>` forms of the types it supplies, and the close flags that take them,
 // the test form first, the rest as alternatives, the limited ones last.
@@ -224,6 +225,10 @@ export const REFS_PENDING = "Kata: refs not assigned yet; they come with the nex
 // The lead's line when it, or one of its delegates, writes in a folder whose `.kata.toml` names another project than the plan's: once per project and plan.
 export const workFolderLine = (project: string, folder: string, planProject: string, w: ToolWording) =>
 	`Kata: this work is in ${project} (${folder}); the plan is in ${planProject}. To plan there, ${w.planIn(folder)}.`;
+
+// The lead's line when a tracked delegate works in a folder of another project than its issue's: once per plan parent and project. The plugin changes nothing.
+export const delegateFolderLine = (name: string, folder: string, project: string, ref: string, parent: string) =>
+	`Kata: ${name} works in ${folder}, in project ${project}, and its issue ${ref} is in ${projectOf(ref)}. To track it in ${project}, run \`kata create --project ${project} --parent ${parent} --body "Part of plan ${parent}: <what it is for>" "<title>"\` (without --parent if Kata refuses the link with 409 federated_read_only, naming the plan in the body), plan it as a ticket item \`${project}#<id>: <action>\` and delegate that.`;
 
 export function todoNoticeLine(n: TodoNotice): string {
 	switch (n.kind) {

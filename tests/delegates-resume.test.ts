@@ -5,7 +5,7 @@ import { holdKata, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A lead resumed after a delegate's settle was cut short: saved records, restore points, forks and /tree.
-const { kata, show, reopenings, sessionParents, deleteIssue, labels, fault, lead, LEAD, refOf, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, latestSnapshot, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
+const { kata, show, reopenings, sessionParents, deleteIssue, labels, fault, lead, LEAD, refOf, ticketRef, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, latestSnapshot, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
 
 test("a lead resumed with a delegate's hand back unfinished finishes it: needs-review, needs-human, a request to the lead", async () => {
   const a = lead(); const parent = await a.plan(["Build the xi widget", "Lead step"]);
@@ -548,4 +548,40 @@ test("a fork of the lead gets no finding line, and the source keeps owing its ow
   const f = await resume(a, { fork: true });
   expect(await todoLines(f, "Lead step")).toEqual([]);
   expect(await todoLines(a, "Lead step two")).toHaveLength(1);
+});
+
+test("a resumed delegate is told again which tickets are context only", async () => {
+  const a = lead(); const parent = await a.plan(["Build the phi widget", "Lead step"]);
+  const item = await refOf(parent, "Build the phi widget");
+  const outside = await ticketRef("Background");
+  const text = `Work "Build the phi widget"; see ${outside}`;
+  await a.delegates.apply(a.started("phi", text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "phi" }, NO_JOB);
+  expect(savedDelegates(a.entries)).toMatchObject([{ id: "phi", planRef: item, contextRefs: [outside] }]);
+  const b = await resume(a);
+  expect(await b.delegate("phi").assignment()).toContain(`Context only: ${outside}.`);
+});
+
+test("a task's web URL reaches the plan view but is never saved: the daemon's address changes between runs", async () => {
+  // A daemon with its web UI served prints `web_url` on every issue it shows, children included.
+  fault.rewrite = (args, out) => {
+    if (args[0] !== "show" || out.code !== 0) return out;
+    const shown = JSON.parse(out.stdout);
+    const link = (issue: any) => { if (issue) issue.web_url = `http://127.0.0.1:7777/issues/${issue.short_id}`; };
+    link(shown.issue);
+    for (const child of shown.children ?? []) link(child);
+    return { ...out, stdout: JSON.stringify(shown) };
+  };
+  const a = lead(); const ticket = await ticketRef("Linked ticket");
+  await a.plan(["Plain task", `${ticket}: follow the ticket`]);
+  const planned = ((await a.view()).details.kata as any).phases.flatMap((p: any) => p.tasks) as { ref: string; url?: string }[];
+  expect(planned.map(t => t.url)).toEqual([expect.stringMatching(/^http:\/\/127\.0\.0\.1:7777\/issues\/\w+$/), `http://127.0.0.1:7777/issues/${ticket.split("#")[1]}`]);
+  expect(planned[1].ref).toBe(ticket);
+  // A later change saves the snapshot again, with the URLs held.
+  expect((await a.core.todo.apply(a.ctx, "start", { task: "Plain task" }, NO_JOB)).isError).toBeFalsy();
+  expect(JSON.stringify(latestSnapshot(a.entries))).not.toContain("7777");
+  // A resumed session carries none of the old address: it reads the daemon's current one.
+  fault.rewrite = undefined;
+  const b = await resume(a);
+  expect(JSON.stringify((await b.view()).details.kata)).not.toContain("7777");
 });

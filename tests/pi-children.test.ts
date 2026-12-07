@@ -756,6 +756,12 @@ test("a pi child's Kata MCP create and comment run under its teammate, also nest
   const nested: any = { ref, body: "progress", idempotency_key: "k2", reply_to: "c:1", kind: "note" };
   await child.event("tool_call", { toolName: "mcp__kata__kata_comment", parentToolCallId: "outer", input: nested });
   expect(nested).toEqual({ ref, body: "progress", idempotency_key: "k2", reply_to: "c:1", kind: "note", teammate });
+  const notify: any = { ref, to: "boss", message: "done", teammate: "somebody-else" };
+  await child.event("tool_call", { toolName: "mcp__kata__kata_notify", parentToolCallId: "outer", input: notify });
+  expect(notify).toEqual({ ref, to: "boss", message: "done", teammate });
+  const clear: any = { ref, to: "boss", clear: true };
+  await child.event("tool_call", { toolName: "mcp__kata__kata_notify", input: clear });
+  expect(clear).toEqual({ ref, to: "boss", clear: true });
   for (const toolName of ["mcp__kata__kata_claim", "mcp__kata__kata_close"]) {
     const input: any = { ref, idempotency_key: "k3" };
     await child.event("tool_call", { toolName, input });
@@ -770,6 +776,8 @@ test("a pi child's create or comment is left as written when the tool pi lists f
   await parent.init(["Delegated schema work"]);
   const child = await childOf({ tools: [
     { name: "mcp__kata__kata_create", parameters: schema(["title", "idempotency_key"], ["teammate"]) },
+    { name: "mcp__kata__kata_notify", parameters: schema(["ref"], ["to", "message", "teammate"]) },
+    { name: "mcp__other__kata_notify", parameters: schema(["ref"], ["to", "message"]) },
     { name: "mcp__other__kata_create", parameters: schema(["title", "idempotency_key"], []) },
   ] });
   await child.event("before_agent_start", { prompt: "Complete Delegated schema work", systemPromptOptions: { sections: {} } });
@@ -780,6 +788,11 @@ test("a pi child's create or comment is left as written when the tool pi lists f
   const widget: any = { title: "Widget", idempotency_key: "k2" };
   await child.event("tool_call", { toolName: "mcp__other__kata_create", input: widget });
   expect(widget).toEqual({ title: "Widget", idempotency_key: "k2" });
+  const sent: any = { ref: "ab12", to: "boss", message: "m" }, otherSent: any = { ...sent };
+  await child.event("tool_call", { toolName: "mcp__kata__kata_notify", input: sent });
+  expect(sent).toEqual({ ref: "ab12", to: "boss", message: "m", teammate });
+  await child.event("tool_call", { toolName: "mcp__other__kata_notify", input: otherSent });
+  expect(otherSent).toEqual({ ref: "ab12", to: "boss", message: "m" });
   const unlisted: any = { title: "Widget", idempotency_key: "k3" };
   await child.event("tool_call", { toolName: "mcp__unlisted__kata_create", input: unlisted });
   expect(unlisted).toEqual({ title: "Widget", idempotency_key: "k3", teammate });
@@ -811,6 +824,11 @@ test("a pi child with no delegate record yet is blocked from a Kata MCP create, 
   expect(out.block).toBe(true);
   expect(out.reason).toContain("Kata child binding is unavailable");
   expect(input).toEqual({ title: "Too early", idempotency_key: "k1" });
+  const notify = { ref: "ab12", to: "boss", message: "m" };
+  const sent = await child.event("tool_call", { toolName: "mcp__kata__kata_notify", input: notify });
+  expect(sent.block).toBe(true);
+  expect(sent.reason).toContain("Kata child binding is unavailable");
+  expect(notify).toEqual({ ref: "ab12", to: "boss", message: "m" });
   leaveChild();
 });
 

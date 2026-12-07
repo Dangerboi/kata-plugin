@@ -403,7 +403,7 @@ async function delegateCall($: EngineInterface, e: Parameters<Hook<"tool.call">>
 		if (e.teammate === teammate) return next(e);
 		// Only `teammate` is added: `tool`, `tool_use_id` and `agentId` are the engine's, and a rewrite of any is refused.
 		const { tool, tool_use_id, agentId, ...input } = { ...e, teammate };
-		const exact = `Kata subagents create and comment under their own teammate. Call ${tool} again exactly like this: ${JSON.stringify(input)}`;
+		const exact = `Kata subagents create, comment and notify under their own teammate. Call ${tool} again exactly like this: ${JSON.stringify(input)}`;
 		return runChanged(next, { ...e, teammate }, exact, record !== undefined && session.autoMode.has(record.id));
 	}
 	const indirect = rt.core.shell.variableCommand(e.command);

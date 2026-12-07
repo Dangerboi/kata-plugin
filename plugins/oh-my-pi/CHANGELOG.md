@@ -4,6 +4,26 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+#### Delegates
+
+- A `task` subagent's text may cite other issues once it marks the one plan item or ticket it works; the other refs are then context only. Before, a text that named more than one ticket or plan item was refused. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
+  - To mark it, quote the item's exact title, or write its qualified ref after `task`, `ref` or `plan item` (`task: <project>#<id>`).
+  - Another item the text names by its title or short id still refuses the call.
+  - The refusal for naming more than one says how to mark the one to work.
+
+#### Plans
+
+- A todo change reads Kata fewer times. Thanks to @salmonumbrella ([#292](https://github.com/Dangerboi/kata-plugin/issues/292)).
+  - The owner check of an open plan task uses the plan's own read of it, and the tickets of ticket items are read together.
+  - An `rm` no longer reads the plan again afterwards: a change another writer made meanwhile shows at the next read.
+  - The automatic parent is checked for its close only after a change that closes a task or ticket. A last task closed elsewhere is found at the next such change, the next settle or the session's end.
+
+#### Contract
+
+- A delegate's assignment lists the refs its text cites only as context, `Context only: <refs>. Read them; do not claim, edit or close them.`, and a follow-up run is told them again. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
+
 ### Fixed
 
 #### Delegates
@@ -14,6 +34,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - Each finished subagent is now saved once in its own entry, and again only when its own record changes or after a `/tree` back to before that entry.
   - Sessions saved by earlier versions resume as before.
   - An earlier version of the plugin that resumes a session saved this way does not see its finished subagents: a later run of one is tracked as a new spawn.
+- Clearing a hand back's request to the lead (once the issue is closed, or the delegate takes it back) leaves a request another actor has put there since, on Kata releases after 0.24.0 (`kata notify --clear --if-from`). Before, the clear removed it. Thanks to @salmonumbrella ([#290](https://github.com/Dangerboi/kata-plugin/issues/290)).
+  - A request the lead or another of its delegates put there is still cleared: Kata compares the sender's actor only.
+  - A Kata CLI without `--if-from` clears the request whoever sent it, as before.
+- A delegate's `mcp__kata_notify` that sends a request goes out under its teammate, as `mcp__kata_create` and `mcp__kata_comment` do. Thanks to @salmonumbrella ([#291](https://github.com/Dangerboi/kata-plugin/issues/291)).
+  - The direct tool's input gets `teammate`, overwriting another (an empty one included), and the bash form gets `--teammate <name>`.
+  - A direct clear is left alone; a bash-form clear gets the flag, which it ignores.
 
 #### Inbox and attention
 
@@ -21,6 +47,9 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A lead's verdict lines go on after its Kata daemon is restored from an older database, on Kata releases after 0.24.0. Before, they stopped until Kata had recorded as many events again as the restore took away.
   - An earlier version of the plugin that resumes a lead this version saved can tell a verdict line it told before once more.
 - On Kata releases after 0.24.0, a request sent after the Kata daemon is restored from an older database reaches the lead even when the lead's stream saw an earlier request on that issue before the restore. Before, the live inbox dropped it. Thanks to @salmonumbrella ([#268](https://github.com/Dangerboi/kata-plugin/issues/268)).
+- In Kata's token identity mode, a session with no plan yet trusts inbox requests from the actor `kata whoami` names (Kata releases after 0.24.0), and `/kata status` shows that actor as confirmed. Before, it trusted `KATA_AUTHOR` or `USER`, which the daemon ignores in that mode. Thanks to @salmonumbrella ([#289](https://github.com/Dangerboi/kata-plugin/issues/289)).
+  - A delegate started before the plan has a parent runs its `kata` commands as that actor and reads its inbox under it.
+  - `kata whoami` waits 1.5 s, longer when `KATA_HTTP_TIMEOUT` is longer, up to 10 s.
 
 #### Repository content
 

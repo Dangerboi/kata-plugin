@@ -5,7 +5,7 @@ import path from "node:path";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { runtime } from "../plugins/claude-code/hooks/lead";
-import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE } from "./kata-fixture";
+import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE, unique } from "./kata-fixture";
 import { quote } from "../core/shell-lex";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
@@ -1787,4 +1787,81 @@ test("the sent-plan record lasts with the transcript, so a rewind restores the r
 	expect(sentWrites(h).length).toBeGreaterThan(1);
 	expect(sentWrites(h).every(w => w.lasts === "transcript")).toBe(true);
 	expect(h.kept().has("sent")).toBe(true);
+});
+
+// Claude Code drops a hook-added tool mid-session and answers its calls with this text (the engine's form for any tool name).
+const refusal = (tool: string, uuid = `row-${unique()}`) => ({
+	role: "user",
+	text: "",
+	toolUses: [],
+	uuid,
+	toolResults: [{ tool_use_id: "toolu_1", isError: true, text: `<tool_use_error>Error: No such tool available: ${tool}. ${tool} is still listed for this conversation, but nothing in this session provides it right now.</tool_use_error>` }]
+});
+
+test("a refused todo call at turn end is told once: a toast, one tool re-list, and a line on the next prompt only", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(h.toasts).toEqual(["Kata: todo is unavailable in this session; use the kata CLI"]);
+	expect(h.invalidated.filter(e => e === "tool.list")).toHaveLength(1);
+	await h.turnComplete();
+	expect(h.toasts).toHaveLength(1);
+	expect(h.invalidated.filter(e => e === "tool.list")).toHaveLength(1);
+	const first = await h.prompt();
+	expect(first.context.join("\n")).toContain("Finish the plan with the kata CLI");
+	expect(((await h.prompt()).context ?? []).join("\n")).not.toContain("kata CLI instead");
+});
+
+test("a todo call that works again clears the unavailable mark, and a refusal of another tool is ignored", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("WebFetch"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	expect((await h.todo({ op: "init", items: ["Back again"] })).isError).toBeUndefined();
+	expect(runtime()!.todoGone).toBe(false);
+	// The refusal still in the last rows is the old one: it does not mark again.
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+});
+
+test("a subagent's turn end never marks todo unavailable", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	await h.turnComplete("agent-1");
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+});
+
+// A todo op reads the plan parent once and checks a task from the row that read returned: no `kata show` of the task itself.
+test("block, unblock, start, done and rm of an open plan task read no task beyond the claim's own re-read", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Read once alpha", "Read once beta", "Read once gamma"] });
+	const parent = await parentOf(h.state.session);
+	const refs = new Map((await childrenOf(parent)).map((c: any) => [c.title, c.short_id as string]));
+	const taskShows = async (run: () => Promise<any>, title: string) => {
+		const before = h.calls.length;
+		const out = await run();
+		expect(out.isError, out.result).toBeUndefined();
+		return h.calls.slice(before).filter(c => c.argv.includes("show") && c.argv.some(a => a === refs.get(title) || a.endsWith(`#${refs.get(title)}`))).length;
+	};
+	expect(await taskShows(() => h.todo({ op: "block", task: "Read once alpha", reason: "Waiting on a review of the first part." }), "Read once alpha")).toBe(0);
+	expect(await taskShows(() => h.todo({ op: "unblock", task: "Read once alpha" }), "Read once alpha")).toBe(0);
+	// The claim of an unowned task is read back once (it has no revision guard); the ownership check before it reads nothing.
+	expect(await taskShows(() => h.todo({ op: "start", task: "Read once beta" }), "Read once beta")).toBe(1);
+	expect(await taskShows(() => h.todo({ op: "done", task: "Read once beta", message: MESSAGE, evidence: EVIDENCE }), "Read once beta")).toBe(0);
+	expect(await taskShows(() => h.todo({ op: "rm", task: "Read once gamma" }), "Read once gamma")).toBe(0);
+	const gamma = (await show(refs.get("Read once gamma")!)).issue;
+	expect(gamma.status).toBe("closed");
+	expect(gamma.metadata["todo.removed"]).toBe(true);
 });

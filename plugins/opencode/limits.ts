@@ -45,6 +45,8 @@ export const LIMITS = {
 	attentionStartHookMs: 3000,
 	attentionEndHookMs: 1500,
 	daemonLocateMs: 1500,
+	// What `kata whoami` is given per call when no plan names the session's actor yet; `KATA_HTTP_TIMEOUT` raises it like the others.
+	whoamiMs: 1500,
 	httpWaitCapMs: 10_000,
 	// An expiry closer than this is not dropped. `assign` has no owner guard, so a claim that lapses and is taken by another actor before
 	// it lands would be overwritten. The margin is checked right before the `assign`, so it covers only how fast that call lands, provided

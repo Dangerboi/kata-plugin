@@ -104,6 +104,15 @@ test("a task prompt naming several tickets or plan items is blocked", async () =
   expect(await app.event("tool_call", { toolName: "task", toolCallId: "one-ticket", input: { task: `Do v2test#${a} only` } })).toBeUndefined();
 });
 
+test("a task prompt working one quoted plan item and citing a ticket is allowed; unmarked refs stay blocked with advice", async () => {
+  const app = host(); await app.event("session_start");
+  await app.init(["Implement widget", "Write gadget docs"]);
+  const [a, b] = [await issue("Ticket A"), await issue("Ticket B")];
+  expect(await app.event("tool_call", { toolName: "task", toolCallId: "one-plus-context", input: { task: `Do "Implement widget". Background only: v2test#${a}.` } })).toBeUndefined();
+  expect(await app.event("tool_call", { toolName: "task", toolCallId: "marked", input: { task: `task: v2test#${a}; see v2test#${b}` } })).toBeUndefined();
+  expect(await app.event("tool_call", { toolName: "task", toolCallId: "unmarked", input: { task: `Do v2test#${a} and v2test#${b}` } })).toMatchObject({ block: true, reason: expect.stringMatching(/"task: <ref>"/) });
+});
+
 test("a task prompt naming an unusable ticket is blocked", async () => {
   const app = host(); await app.event("session_start"); await app.init(["Implement widget"]);
   const blocked = async (text: string, id: string) => expect(await app.event("tool_call", { toolName: "task", toolCallId: id, input: { task: text } })).toMatchObject({ block: true });

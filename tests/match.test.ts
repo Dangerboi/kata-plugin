@@ -130,3 +130,61 @@ test("a task another session started is never matched to a delegate", () => {
   expect(pick(tasks, "Write the parser tests")).toBeUndefined();
   expect(pick(tasks, "Write the parser docs")).toBe("s#free");
 });
+
+// A brief that works one item and cites other tickets for background.
+const P: ReadonlySet<string> = new Set(["p"]);
+const spawn = (tasks: Task[], text: string, parent?: string, local?: boolean) => resolveSpawn(text, { tasks, parent, local }, NONE, P, "The task", TODO_WORDING);
+const refusal = (run: () => unknown): Refusal => { try { run(); } catch (error) { if (error instanceof Refusal) return error; throw error; } throw new Error("not refused"); };
+
+test("a plan item named by its quoted title keeps other cited refs as context, not targets", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs")];
+  expect(spawn(tasks, 'Work "Triage the inbox" (p#aaaa). Background: see p#bbbb and p#cccc.')).toEqual({ ref: "p#aaaa", title: "Triage the inbox", context: ["p#bbbb", "p#cccc"] });
+});
+
+test("a ref right after task, ref or plan item marks the target; the rest are context", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs")];
+  for (const marker of ["task: p#aaaa", "ref=p#aaaa", "plan item p#aaaa", "Task p#aaaa"])
+    expect(spawn(tasks, `${marker}. Context: p#cccc p#bbbb`)).toMatchObject({ ref: "p#aaaa", context: ["p#cccc", "p#bbbb"] });
+});
+
+test("a ticket item's ticket cited by ref is context beside an explicit target", () => {
+  const tasks = [task("item:x", "p#aaaa: write the parser", "pending", { ticket: "p#aaaa" }), task("item:y", "p#bbbb: review it", "pending", { ticket: "p#bbbb" })];
+  expect(spawn(tasks, 'Do "p#aaaa: write the parser". See also p#bbbb.')).toMatchObject({ ref: "p#aaaa", ticket: true, context: ["p#bbbb"] });
+});
+
+test("a marked outside ticket is the target, other refs are context", () => {
+  expect(spawn([task("p#aaaa", "Triage")], "task: p#cccc, see p#bbbb")).toEqual({ ref: "p#cccc", ticket: true, context: ["p#bbbb"] });
+});
+
+test("a plan parent cited next to the target is context", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  expect(spawn(tasks, 'Work "Triage the inbox". Parent p#par1.', "p#par1")).toMatchObject({ ref: "p#aaaa", context: ["p#par1"] });
+});
+
+test("the target written twice, or by title and ref, is not its own context", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  expect(spawn(tasks, 'Work "Triage the inbox" p#aaaa, task: p#aaaa').context).toBeUndefined();
+});
+
+test("two explicit targets, or several refs with none marked, are refused and the advice says how to mark one", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs")];
+  for (const text of ['"Triage the inbox" and "Review the docs"', "task: p#aaaa task: p#cccc", '"Triage the inbox" and task: p#cccc', "p#aaaa and p#cccc", "p#aaaa and p#bbbb"]) {
+    const refused = refusal(() => spawn(tasks, text));
+    expect(refused.message).toContain("names more than one ticket or plan item");
+    expect(refused.message).toContain("one ticket per task");
+    expect(refused.message).toContain('"task: <ref>"');
+  }
+});
+
+test("an item named by unquoted title beside an explicit target is still a second target", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs again")];
+  expect(refusal(() => spawn(tasks, 'Work "Triage the inbox", then Review the docs again')).targets).toEqual(["p#aaaa", "p#cccc"]);
+});
+
+test("a lookalike ref of an unregistered project is neither target nor context", () => {
+  expect(spawn([task("p#aaaa", "Triage the inbox")], 'Work "Triage the inbox"; notes in README.md#tasks and zz#abcd')).toEqual({ ref: "p#aaaa", title: "Triage the inbox" });
+});
+
+test("a local plan task named beside a mentioned outside ticket waits instead of reserving the mention", () => {
+  expect(spawn([task("local:1", "Triage the inbox")], 'Work "Triage the inbox"; see p#bbbb', undefined, true)).toEqual({ wait: true, context: ["p#bbbb"] });
+});

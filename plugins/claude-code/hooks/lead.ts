@@ -45,6 +45,8 @@ async function create($: EngineInterface): Promise<Runtime> {
 		backgrounded: new Map(),
 		failures: new Map(),
 		busy: false,
+		todoGone: false,
+		todoGoneUntold: false,
 		rewrites: new Map(),
 		cards: cardQueue(),
 		core: createKataCore(

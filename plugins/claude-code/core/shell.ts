@@ -321,13 +321,13 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return found;
 	}
 
-	// A delegate's omp bash-form `mcp__kata_create` / `mcp__kata_comment` under its teammate: exactly one `--teammate` (the builtin takes the field
+	// A delegate's omp bash-form `mcp__kata_create` / `mcp__kata_comment` / `mcp__kata_notify` under its teammate: exactly one `--teammate` (the builtin takes the field
 	// as a flag). Claim and close take none, and the other verbs write nothing. The builtin is found behind the prefixes `mcpCommands` names.
 	function mcpDelegate(command: string, teammate: string): string {
 		const edits: Edit[] = [];
 		for (const { words, context } of provenSegments(command)) {
 			const word = words[context.index], verb = builtinVerb(words, context.index);
-			if (verb !== "create" && verb !== "comment") continue;
+			if (verb !== "create" && verb !== "comment" && verb !== "notify") continue;
 			const pin = teammateEdits(command, shellOptions(words.slice(context.index + 1)), teammate);
 			edits.push(...pin.edits);
 			if (pin.flag) edits.push({ start: word.end, end: word.end, value: pin.flag });

@@ -4,7 +4,7 @@ import { DESCRIPTION } from "../core/wording";
 import { NO_JOB } from "../core/kata-cli";
 import { mcpLearn } from "../core/mcp";
 import { delegateOffered, delegateTodo } from "./delegates";
-import { contextOf, todoAnswer, todoFailed, TODO_TOOL_NAME } from "./context";
+import { clearTodoGone, contextOf, todoAnswer, todoFailed, TODO_TOOL_NAME } from "./context";
 import { enter, runtime } from "./lead";
 import { rememberCard } from "./plan";
 import { remember, sentOf } from "./sent";
@@ -60,6 +60,7 @@ export async function onTodoCall($: EngineInterface, e: Record<string, unknown> 
 		const section = rt.core.todo.section();
 		if (section && out.details.kata && "phases" in out.details.kata && !next.signal.aborted) await remember($, held, { todo: section }).catch(rt.debug);
 		if (isError) return failure(text);
+		clearTodoGone($, rt);
 		await rememberCard($, rt.cards, String(callId), text, out.details.kata).catch(rt.debug);
 		return { result: text };
 	} catch (error) {

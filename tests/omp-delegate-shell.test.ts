@@ -36,6 +36,18 @@ test("a delegate's Kata calls run as the lead's actor whatever USER its command 
   expect(((await show(ref)).comments ?? []).map((c: any) => [c.body, c.author])).toEqual([["first", "actor-a"], ["second", "actor-a"]]);
 });
 
+test("a delegate's Kata call that names no ref is pinned to the daemon's actor when whoami names one, the local author otherwise", async () => {
+  const pinned = async (reply: unknown) => {
+    const app = ompHost({ run: args => run(args), cwd, sid: `omp-shell-whoami-${Math.random()}`,
+      before: (args: string[]) => args[0] === "whoami" ? { code: 0, stdout: JSON.stringify(reply), stderr: "" } : undefined });
+    await app.event("session_start");
+    const sub = { ...app.ctx, agent: { kind: "sub", id: "scout-whoami" } };
+    return (await app.event("tool_call", { toolName: "bash", input: { command: "kata list" } }, sub)).input.command as string;
+  };
+  expect(await pinned({ actor: "token-actor", source: "daemon", client_actor: "actor-a", client_source: "env" })).toContain("KATA_AUTHOR='token-actor'");
+  expect(await pinned({ actor: "actor-a", source: "env" })).toContain("KATA_AUTHOR='actor-a'");
+});
+
 // A delegate's Kata MCP create and comment run under its teammate, direct or in omp's bash form; the lead's calls and a delegate's claim and close are left alone.
 async function mcpCalls(sid: string) {
   const app = ompHost({ run: args => run(args), cwd, sid });
@@ -47,6 +59,7 @@ async function mcpCalls(sid: string) {
 }
 const create = { title: "Found a bug", idempotency_key: "k1" };
 const comment = { ref: "ab12", body: "progress", idempotency_key: "k2", reply_to: "c:1", kind: "note" };
+const notify = { ref: "ab12", to: "boss", message: "done", re: "c:1" };
 
 test("a delegate's direct mcp__kata_create and mcp__kata_comment carry its teammate, overwriting another one; claim and close are untouched", async () => {
   const { teammate, direct } = await mcpCalls("omp-mcp-direct");
@@ -54,6 +67,9 @@ test("a delegate's direct mcp__kata_create and mcp__kata_comment carry its teamm
   expect((await direct("mcp__kata_comment", comment)).input).toEqual({ ...comment, teammate });
   expect((await direct("mcp__kata_create", { ...create, teammate: "somebody-else", project: "omptest" })).input).toEqual({ ...create, teammate, project: "omptest" });
   expect(await direct("mcp__kata_create", { ...create, teammate })).toBeUndefined();
+  expect((await direct("mcp__kata_notify", notify)).input).toEqual({ ...notify, teammate });
+  expect((await direct("mcp__kata_notify", { ref: "ab12", broadcast: true, message: "m", teammates: true })).input).toEqual({ ref: "ab12", broadcast: true, message: "m", teammates: true, teammate });
+  expect(await direct("mcp__kata_notify", { ref: "ab12", to: "boss", clear: true })).toBeUndefined();
   expect(await direct("mcp__kata_claim", { ref: "ab12" })).toBeUndefined();
   expect(await direct("mcp__kata_close", { ref: "ab12", ...create })).toBeUndefined();
   expect(await direct("x_kata_create", { name: "widget" })).toBeUndefined();
@@ -64,6 +80,8 @@ test("a delegate's direct create or comment gets its teammate unless omp lists t
   const app = ompHost({ run: args => run(args), cwd, sid: "omp-mcp-schema", tools: [
     { name: "mcp__kata_create", parameters: schema(["title", "idempotency_key"], ["teammate"]) },
     { name: "mcp__kata_comment", parameters: schema(["ref", "body", "idempotency_key"], ["teammate"]) },
+    { name: "mcp__kata_notify", parameters: schema(["ref"], ["to", "message", "teammate"]) },
+    { name: "mcp__other_kata_notify", parameters: schema(["ref"], ["to", "message"]) },
     { name: "mcp__other_kata_create", parameters: schema(["title", "idempotency_key"], []) },
   ] });
   await app.event("session_start");
@@ -71,6 +89,8 @@ test("a delegate's direct create or comment gets its teammate unless omp lists t
   const direct = (toolName: string, input: object) => app.event("tool_call", { toolName, input }, sub);
   expect((await direct("mcp__kata_create", create)).input.teammate).toBeTruthy();
   expect((await direct("mcp__kata_comment", comment)).input.teammate).toBeTruthy();
+  expect((await direct("mcp__kata_notify", notify)).input.teammate).toBeTruthy();
+  expect(await direct("mcp__other_kata_notify", notify)).toBeUndefined();
   expect(await direct("mcp__other_kata_create", create)).toBeUndefined();
   expect((await direct("mcp__unlisted_kata_create", create)).input.teammate).toBeTruthy();
 });
@@ -96,6 +116,7 @@ test("a delegate's mcp__kata_comment in bash gains --teammate once, replacing an
   expect(await bash("mcp__kata_comment ab12 --teammate somebody-else --body hi")).not.toContain("somebody-else");
   expect(await bash("mcp__kata_create -j '{\"title\":\"T\"}'")).toBe(`mcp__kata_create --teammate '${teammate}' -j '{"title":"T"}'`);
   // Checked live on omp 19.4.1: the builtin merges `--teammate` with `-j` and `@file` input, and the issue or comment carries it.
+  expect(await bash("mcp__kata_notify ab12 --to boss --message hi --teammate somebody-else")).toBe(`mcp__kata_notify --teammate '${teammate}' ab12 --to boss --message hi `);
   expect(await bash("mcp__kata_comment @body.json")).toBe(`mcp__kata_comment --teammate '${teammate}' @body.json`);
   expect(await bash("mcp__kata_create @c.json --teammate somebody-else")).toBe(`mcp__kata_create --teammate '${teammate}' @c.json `);
   for (const command of ["mcp__kata_claim ab12", "mcp__kata_close ab12 --reason done", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "nohup mcp__kata_comment ab12 --body hi"]) expect(await bash(command)).toBe(command);
@@ -114,6 +135,7 @@ test("a delegate's MCP pin is local: it still applies when every Kata call fails
   const sub = { ...app.ctx, agent: { kind: "sub", id: "scout-down" } };
   const out = await app.event("tool_call", { toolName: "mcp__kata_create", input: create }, sub);
   expect(out?.input?.teammate).toMatch(/^[a-z0-9._-]+$/);
+  expect((await app.event("tool_call", { toolName: "mcp__kata_notify", input: notify }, sub))?.input?.teammate).toMatch(/^[a-z0-9._-]+$/);
 });
 
 test("a delegate's shell `kata create` carries its teammate, as its MCP create does", async () => {
@@ -124,5 +146,7 @@ test("a delegate's shell `kata create` carries its teammate, as its MCP create d
 test("the lead's mcp__kata_create and mcp__kata_comment are untouched", async () => {
   const { app, direct, bash } = await mcpCalls("omp-mcp-lead");
   expect(await direct("mcp__kata_create", create, app.ctx)).toBeUndefined();
+  expect(await direct("mcp__kata_notify", notify, app.ctx)).toBeUndefined();
+  expect(await bash("mcp__kata_notify ab12 --to boss --message hi", app.ctx)).toBe("mcp__kata_notify ab12 --to boss --message hi");
   expect(await bash("mcp__kata_comment ab12 --body hi", app.ctx)).toBe("mcp__kata_comment ab12 --body hi");
 });
