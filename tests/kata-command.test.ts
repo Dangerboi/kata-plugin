@@ -331,4 +331,6 @@ test("/kata status marks a derived address as the session's own and says where r
 	const text = statusText(view({ teammate: "", inbox: { address: "alice/cc-repo-ab12cd", derived: true, delivery: "per prompt" } }));
 	expect(text).toContain("inbox      alice/cc-repo-ab12cd · per prompt · this session's own address · replies to this session's own comments go to alice, not here\n");
 	expect(text).not.toContain("set KATA_TEAMMATE");
+	const named = statusText(view({ teammate: "fixed-mate", inbox: { address: "alice/fixed-mate", derived: true, delivery: "live" } }));
+	expect(named).toContain("inbox      alice/fixed-mate · live · this session's own address\n");
 });

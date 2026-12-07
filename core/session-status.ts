@@ -43,9 +43,10 @@ export function parseKataCommand(args: string): KataSubcommand | undefined {
 const firstLine = (text: string) => text.split("\n")[0]!.trim();
 const noInbox = (none: "unset" | "personal" | undefined) =>
 	none === "personal" ? "KATA_INBOX_USER names a personal inbox; set it to <user>/<name>" : "KATA_INBOX_USER is unset";
-/** The inbox line's note for a derived address: the session's teammate is not the address's name, so Kata sends replies to its own comments to `<actor>/<teammate>`. */
+/** The inbox line's note for a derived address whose name is not the session's teammate: Kata sends replies to its own comments to `<actor>/<teammate>`. */
 function derivedHint(address: string, teammate: string): string {
-	const actor = address.slice(0, address.indexOf("/") >= 0 ? address.indexOf("/") : undefined);
+	const slash = address.indexOf("/"), actor = slash >= 0 ? address.slice(0, slash) : address;
+	if (slash >= 0 && teammate.trim() === address.slice(slash + 1).trim()) return "";
 	return ` · replies to this session's own comments go to ${teammate.trim() ? `${actor}/${teammate.trim()}` : actor}, not here`;
 }
 /** The inbox line's note when the address is `<actor>/<name>` and the teammate setting is not `<name>`: Kata sends replies to a comment's `actor/teammate`. */
