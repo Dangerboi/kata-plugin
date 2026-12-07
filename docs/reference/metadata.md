@@ -11,10 +11,10 @@ These keys describe observed execution and plan state. `work.*` belongs to the c
 
 | Keys | Purpose |
 | --- | --- |
-| `omp.auto_parent`, `pi.auto_parent`, `opencode.auto_parent`, `claude.auto_parent` | Typed boolean granting automatic-parent authority. Naming an explicit parent revokes that authority locally. |
+| `omp.auto_parent`, `pi.auto_parent`, `opencode.auto_parent`, `claude.auto_parent`, `codex.auto_parent` | Typed boolean granting automatic-parent authority. Naming an explicit parent revokes that authority locally. |
 | `omp.session_id`, `pi.session_id`, `opencode.session_id`, `claude.session_id`, `codex.session_id` | Session identity for recovery and idempotency. On a delegated issue it holds the lead session, not the delegate's. |
 | `omp.delegate_session_id`, `pi.delegate_session_id`, `opencode.delegate_session_id`, `claude.delegate_session_id` | On a delegated issue, the id AgentsView lists the delegate's own session under: `omp:<id>` (the id in the delegate's session file header), `pi:<id>`, `opencode:<id>`, or `agent-<agentId>` for a Claude Code subagent. Written once the id is known, left on the issue after the delegate hands back or closes it, and removed only when an assignment is rolled back. Claude Code teammates and delegates that hold no issue get none. `kata list --meta omp.delegate_session_id=<id>` finds the issue a delegate worked. |
-| `omp.workspace`, `pi.workspace`, `opencode.workspace`, `claude.workspace` | Pinned original workspace. |
+| `omp.workspace`, `pi.workspace`, `opencode.workspace`, `claude.workspace`, `codex.workspace` | Pinned original workspace. |
 | `omp.moved_to`, `pi.moved_to`, `opencode.moved_to`, `claude.moved_to`, `codex.moved_to` | On an automatic parent a plan left for another repo's project ([Work in another repo](oh-my-pi.md#work-in-another-repo)): the new parent's ref. Once every child is closed and none closed with work, the audit closes it as wontfix naming that parent instead of flagging it for review. |
 | `pi.subagent_id`, `opencode.subagent_id`, `claude.subagent_id`, `codex.subagent_id` | Child session identity and task reservation. |
 | `codex.parent_agent`, `codex.status` | A Codex delegate's parent agent and its observed run state: `running` at assignment, then its exit outcome. |

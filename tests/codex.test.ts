@@ -146,6 +146,9 @@ function planFixture(session: string) {
   // The teammate an assignment writes is what `show` of that item then reports.
   const item = (id: string, title: string) => `  "show demo#${id}"*) printf '{"issue":{"short_id":"${id}","qualified_id":"demo#${id}","uid":"u-${id}","title":"${title}","status":"open","owner":"codex-test","metadata":{"todo.phase":"Tasks","teammate":"%s"},"labels":[],"revision":2},"children":[],"labels":[]}\\n' "$(cat "${root}/teammate-${id}" 2>/dev/null)" ;;`;
   writeFileSync(fake, `#!/bin/sh
+echo "$@" >> "${root}/log"
+# demo#zz99 does not exist.
+[ "$1 $2" = "show demo#zz99" ] && { echo 'error: issue demo#zz99 not found' >&2; exit 4; }
 [ "$1 $2 $4" = "meta set teammate" ] && printf '%s' "$5" > "${root}/teammate-\${3#demo#}"
 case "$1 $2" in
 ${item("ab12", "Count the files")}
@@ -245,5 +248,33 @@ test("Codex lets a spawn Codex rejected be retried, and refuses an item a starte
     // A delegate's own spawn is not tracked.
     f.run({ hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", agent_id: "child-b", agent_type: "default", tool_use_id: "call-d", tool_input: { task_name: "demo_cd34", message: "gAAAAA…" } });
     expect(f.state().calls).toEqual([]);
+  } finally { f.close(); }
+});
+
+test("Codex's Stop blocks once on open plan items and not again after a turn with no progress", { timeout: 20000 }, () => {
+  const f = planFixture("stop-lead");
+  try {
+    const stop = () => f.run({ hook_event_name: "Stop", transcript_path: "/tmp/lead.jsonl", stop_hook_active: false, last_assistant_message: "Done for now." });
+    const first = JSON.parse(stop().stdout);
+    expect(first).toEqual({ decision: "block", reason: expect.stringContaining("Count the files (demo#ab12)") });
+    expect(first.hookSpecificOutput).toBeUndefined();
+    expect(stop().stdout).toBe("");
+  } finally { f.close(); }
+});
+
+test("Codex does not take a failed lead `kata claim` with a text-only Bash result as a claim", { timeout: 20000 }, () => {
+  const f = planFixture("claim-seeded");
+  try {
+    const lead = { session_id: "claim-lead", cwd: f.root };
+    const run = (event: Record<string, unknown>) => hook(f.root, f.env, { ...lead, ...event });
+    run({ hook_event_name: "SessionStart", source: "startup" });
+    const call = { tool_name: "Bash", tool_use_id: "exec-1", tool_input: { command: "kata claim demo#zz99" } };
+    run({ hook_event_name: "PreToolUse", ...call });
+    // Codex's result is the output text alone (the capture's failed `ls`), with no exit code.
+    expect(run({ hook_event_name: "PostToolUse", ...call, tool_response: "error: issue demo#zz99 not found\n" }).status).toBe(0);
+    const state = JSON.parse(readFileSync(path.join(f.root, "session", "claim-lead.json"), "utf8"));
+    const saved = state.entries.find((entry: any) => entry.customType === "io.kata.codex.state").data;
+    expect(saved.plan.parent).toBeUndefined();
+    expect(readFileSync(path.join(f.root, "log"), "utf8").split("\n").filter(line => line.includes("zz99") && !line.startsWith("show "))).toEqual([]);
   } finally { f.close(); }
 });
