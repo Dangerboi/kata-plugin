@@ -255,6 +255,17 @@ test("with KATA_INBOX_USER unset, a session derives its own address, tells the l
 	expect(spawned.prompt).toMatch(new RegExp(`Your Kata inbox is ${author}/\\S+;`));
 });
 
+test("a whoami that is not daemon-confirmed is asked again by no later prompt or tool result, not on every prompt and tool result", async () => {
+	let asked = 0;
+	const h = derivedHost({ before: async argv => argv.includes("whoami") ? (asked++, { exitCode: 0, stdout: JSON.stringify({ kata_api_version: 1, actor: author, source: "env" }), stderr: "", isStdoutTruncated: false, isStderrTruncated: false }) : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Unconfirmed actor item"] });
+	const afterPlan = asked;
+	for (let i = 0; i < 4; i++) { await h.prompt("go"); await h.todo({ op: "view" }); }
+	expect(asked).toBe(afterPlan);
+	expect(addressIn(((await h.todo({ op: "view" })).result as string))).toBeUndefined();
+});
+
 test("the same session id after a restart derives the same address, and two session ids derive different ones", async () => {
 	const session = `sess-${unique()}`;
 	const run = async (id: string) => {

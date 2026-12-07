@@ -4043,6 +4043,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	type InboxMode = { kind: "unset" } | { kind: "personal"; user: string } | { kind: "session"; user: string; derived?: true };
 	// The address the plugin derived for the current main session when KATA_INBOX_USER is unset (see `deriveInbox`).
 	let derived: { sid: string; address: string } | undefined;
+	// The session id the last derive was started for: `warm` asks once per session, `session.start` and `branch` may ask again.
+	let deriveTried: string | undefined;
 	const inboxMode = (): InboxMode => {
 		const user = setting("KATA_INBOX_USER");
 		if (!user) return derived && derived.sid === currentId ? { kind: "session", user: derived.address, derived: true } : { kind: "unset" };
@@ -4061,7 +4063,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		derived = { sid: id, address };
 		tellLead(`session-inbox:${id}`, `Kata: this session's Kata inbox is ${address}; a request sent there (\`kata notify <ref> --to ${address}\`) reaches it.`, ctx, state, true);
 	}
-	const deriveThenReconcile = (ctx: HostContext) => { void serial(job => deriveInbox(job, ctx)).then(() => { if (derived?.sid === currentId) reconcileFollower(ctx); }).catch(debug); };
+	const deriveThenReconcile = (ctx: HostContext) => { deriveTried = sid(ctx); void serial(job => deriveInbox(job, ctx)).then(() => { if (derived?.sid === currentId) reconcileFollower(ctx); }).catch(debug); };
 
 	type Reads = { cwd: string; entry: PromptReads; record: DelegateRecord | undefined };
 	// Which reads this context gets: the lead's, a delegate's own, or (a non-main context with no record, such as omp's
@@ -4119,7 +4121,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				if (!record) warnContract(currentCtx, entry);
 			}).finally(() => { entry.pending = undefined; });
 		}
-		if (main(ctx) && options.sessionInbox?.() && derived?.sid !== currentId && !setting("KATA_INBOX_USER")) deriveThenReconcile(ctx);
+		if (main(ctx) && options.sessionInbox?.() && derived?.sid !== currentId && deriveTried !== currentId && !setting("KATA_INBOX_USER")) deriveThenReconcile(ctx);
 		// A delegate's core has no derived address of its own: the lead's, kept on the record when the delegate started, stands in for it.
 		const leadAddress = record?.leadInbox;
 		const lead = inboxMode();

@@ -69,7 +69,7 @@ export function statusText(view: SessionView): string {
 		: `${view.workspace}${view.project ? ` (project ${view.project})` : ""}`;
 	const supplied = view.hook && view.hookHarness ? hookText(view.hook, view.hookHarness) : undefined;
 	const delivery = view.inbox.delivery === "kata" && supplied ? supplied : DELIVERY[view.inbox.delivery ?? "per prompt"];
-	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}${view.inbox.derived ? " · this session's own address" : teammateHint(view.inbox.address, view.teammate)}` : `none — ${noInbox(view.inbox.none)}`;
+	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}${view.inbox.derived ? " · this session's own address" : ""}${teammateHint(view.inbox.address, view.teammate)}` : `none — ${noInbox(view.inbox.none)}`;
 	const counts = view.counts;
 	const requests = !view.inbox.address ? "none"
 		: view.inbox.delivery === "kata" ? supplies(view.hook) || !supplied ? "Kata supplies the inbox, without this plugin's actor filter" : supplied

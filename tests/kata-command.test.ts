@@ -304,8 +304,7 @@ test("omp /kata status makes no whoami call while the daemon is down", async () 
 	expect(app.calls.some(a => a[0] === "whoami")).toBe(false);
 });
 
-test("/kata status marks a derived address as the session's own and gives no teammate hint", () => {
+test("/kata status marks a derived address as the session's own and keeps the teammate hint", () => {
 	const text = statusText(view({ teammate: "", inbox: { address: "alice/cc-repo-ab12cd", derived: true, delivery: "per prompt" } }));
-	expect(text).toContain("inbox      alice/cc-repo-ab12cd · per prompt · this session's own address\n");
-	expect(text).not.toContain("KATA_TEAMMATE");
+	expect(text).toContain("inbox      alice/cc-repo-ab12cd · per prompt · this session's own address · set KATA_TEAMMATE=cc-repo-ab12cd to receive replies to your comments\n");
 });
