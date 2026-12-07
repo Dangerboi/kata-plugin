@@ -727,13 +727,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const actors = new Map<string, Promise<string>>();
 	// The actor Kata itself reported for each session (`kata status <ref>`, `kata whoami`): an actor shown that is not this one is unconfirmed.
 	const actorConfirmed = new Map<string | undefined, string>();
-	async function daemonActor(job: Job, cwd: string): Promise<string | undefined> {
-		if (state.scope === "down") return undefined;
+	// `answered` is false when Kata gave no usable reply (down, timeout, unparsable): a later read may still name the actor.
+	async function whoami(job: Job, cwd: string): Promise<{ answered: boolean; actor?: string }> {
+		if (state.scope === "down") return { answered: false };
 		try {
 			const who = JSON.parse(await kata.run(job, ["whoami", "--json"], cwd, { timeout: kataWait(LIMITS.whoamiMs, platform.env.get("KATA_HTTP_TIMEOUT")) }));
-			return who?.source === "daemon" && typeof who.actor === "string" && who.actor.trim() ? who.actor : undefined;
-		} catch (error) { debug(error); return undefined; }
+			return { answered: true, actor: who?.source === "daemon" && typeof who.actor === "string" && who.actor.trim() ? who.actor : undefined };
+		} catch (error) { debug(error); return { answered: false }; }
 	}
+	const daemonActor = async (job: Job, cwd: string): Promise<string | undefined> => (await whoami(job, cwd)).actor;
 	async function actor(job: Job, cwd: string, ref = state.plan.parent): Promise<string> {
 		const key = [currentId, path.resolve(cwd), ref ? projectOf(ref) : "", setting("KATA_AUTHOR")].join("\0");
 		let known = actors.get(key);
@@ -4043,8 +4045,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	type InboxMode = { kind: "unset" } | { kind: "personal"; user: string } | { kind: "session"; user: string; derived?: true };
 	// The address the plugin derived for the current main session when KATA_INBOX_USER is unset (see `deriveInbox`).
 	let derived: { sid: string; address: string } | undefined;
-	// The session id the last derive was started for: `warm` asks once per session, `session.start` and `branch` may ask again.
-	let deriveTried: string | undefined;
+	// The session id Kata answered a derive's `whoami` for (and whether one is in flight): `warm` asks until Kata answers, once at a time; `session.start` and `branch` may ask again.
+	let deriveTried: string | undefined, deriveBusy = false;
 	const inboxMode = (): InboxMode => {
 		const user = setting("KATA_INBOX_USER");
 		if (!user) return derived && derived.sid === currentId ? { kind: "session", user: derived.address, derived: true } : { kind: "unset" };
@@ -4056,14 +4058,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	async function deriveInbox(job: Job, ctx: HostContext): Promise<void> {
 		const prefix = options.sessionInbox?.(), id = sid(ctx);
 		if (!main(ctx) || !prefix || !id || setting("KATA_INBOX_USER") || derived?.sid === id) return;
-		const who = await daemonActor(job, ctx.cwd);
+		const { answered, actor: who } = await whoami(job, ctx.cwd);
+		if (answered) deriveTried = id;
 		if (!who) return;
 		const name = setting("KATA_TEAMMATE") || `${prefix}-${addressSlug(path.basename(path.resolve(ctx.cwd)))}-${id.replace(/[^a-z0-9]/gi, "").slice(0, 6).toLowerCase()}`;
 		const address = `${who}/${name}`;
 		derived = { sid: id, address };
 		tellLead(`session-inbox:${id}`, `Kata: this session's Kata inbox is ${address}; a request sent there (\`kata notify <ref> --to ${address}\`) reaches it.`, ctx, state, true);
 	}
-	const deriveThenReconcile = (ctx: HostContext) => { deriveTried = sid(ctx); void serial(job => deriveInbox(job, ctx)).then(() => { if (derived?.sid === currentId) reconcileFollower(ctx); }).catch(debug); };
+	const deriveThenReconcile = (ctx: HostContext) => { deriveBusy = true; void serial(job => deriveInbox(job, ctx)).finally(() => { deriveBusy = false; }).then(() => { if (derived?.sid === currentId) reconcileFollower(ctx); }).catch(debug); };
 
 	type Reads = { cwd: string; entry: PromptReads; record: DelegateRecord | undefined };
 	// Which reads this context gets: the lead's, a delegate's own, or (a non-main context with no record, such as omp's
@@ -4121,7 +4124,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				if (!record) warnContract(currentCtx, entry);
 			}).finally(() => { entry.pending = undefined; });
 		}
-		if (main(ctx) && options.sessionInbox?.() && derived?.sid !== currentId && deriveTried !== currentId && !setting("KATA_INBOX_USER")) deriveThenReconcile(ctx);
+		if (main(ctx) && options.sessionInbox?.() && derived?.sid !== currentId && deriveTried !== currentId && !deriveBusy && !setting("KATA_INBOX_USER")) deriveThenReconcile(ctx);
 		// A delegate's core has no derived address of its own: the lead's, kept on the record when the delegate started, stands in for it.
 		const leadAddress = record?.leadInbox;
 		const lead = inboxMode();

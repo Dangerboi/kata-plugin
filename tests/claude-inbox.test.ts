@@ -266,6 +266,25 @@ test("a whoami that is not daemon-confirmed is asked again by no later prompt or
 	expect(addressIn(((await h.todo({ op: "view" })).result as string))).toBeUndefined();
 });
 
+test("a whoami that failed is asked again by a later prompt, and then derives the address", async () => {
+	let asked = 0;
+	const h = derivedHost({ before: async argv => {
+		if (!argv.includes("whoami")) return undefined;
+		if (asked++ < 2) throw new Error("kata whoami timed out");
+		return { exitCode: 0, stdout: daemonWhoami(author), stderr: "", isStdoutTruncated: false, isStderrTruncated: false };
+	} });
+	await h.start();
+	await h.todo({ op: "init", items: ["Retried actor item"] });
+	let seen: string | undefined;
+	for (let i = 0; i < 6 && !seen; i++) {
+		await h.prompt("go");
+		await new Promise(resolve => setTimeout(resolve, 100));
+		seen = addressIn(((await h.prompt("again")).context ?? []).join("\n") + ((await h.todo({ op: "view" })).result as string));
+	}
+	expect(asked).toBeGreaterThan(2);
+	expect(seen).toBe(`${author}/cc-${folderOf(h)}-${h.state.session.replace(/[^a-z0-9]/gi, "").slice(0, 6).toLowerCase()}`);
+});
+
 test("the same session id after a restart derives the same address, and two session ids derive different ones", async () => {
 	const session = `sess-${unique()}`;
 	const run = async (id: string) => {
