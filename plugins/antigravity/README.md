@@ -1,5 +1,5 @@
 # kata-antigravity
 
-A native Antigravity CLI plugin. It mirrors the `task.md` artifact into Kata issues, injects the current plan at model invocations, tracks `invoke_subagent` children, protects Kata refs in repository writes, and refuses `[x]` until the issue is closed with evidence. Wontfix, duplicate and superseded closes do not satisfy that requirement.
+A command-hook plugin for the Antigravity CLI (`agy`), built on the shared Kata core. It mirrors the lead's `task.md` checklist into Kata issues once a write of it succeeds, refuses `[x]` until the item's issue is closed with evidence, binds `invoke_subagent` children to the plan items their prompts name, injects the plan, its rules and the inbox at each model invocation, and refuses Kata refs in commits and repository writes.
 
-The hook requires Antigravity 1.5.23 or newer and Node 22.6 or newer. Install with `agy plugin install plugins/antigravity`, then run `kata agent-hook install antigravity` for the contract and attention hook. The plugin stores per-conversation state in `PLUGIN_DATA`. Child assignments release on a child `Stop` or a `send_message` addressed to the lead/root; an invoke result without a child conversation id is treated as untracked so the lead can retry immediately.
+Needs Node 22.6 or newer. Install with `agy plugin install plugins/antigravity`, and run `kata agent-hook install antigravity` for Kata's contract and session attention. The plugin keeps its state per root conversation in `PLUGIN_DATA`. See [the reference](../../docs/reference/antigravity.md).

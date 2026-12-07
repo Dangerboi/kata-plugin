@@ -6,17 +6,13 @@
 
 #### Plans
 
-- Mirror task plans into verified Kata issues and surface create failures.
-- Defer removed-task settlement and reopening until the task file write succeeds, while keeping duplicate task text in distinct phase identities.
+- Mirror the lead's `task.md` checklist into Kata issues under one parent, once agy reports the write. `[x]` is refused until the item's issue is closed with evidence, and an item that starts with `<project>#<short_id>:` works that ticket.
 
 #### Delegates
 
-- Bind each Antigravity subagent entry independently and release stale assignments when the lead turn stops fully idle.
-- Release stale assigned delegates on an idle stop so open plans can continue.
-- Refuse `KATA_INBOX_USER` identity overrides in Kata commands, alongside the other hook-controlled identity variables.
+- Bind an `invoke_subagent` child to the plan item its prompt names, by the conversation id its spawn result gives. Its report and its stop hand the work back; any other subagent runs untracked.
 
-#### Development
+#### Prompts and guards
 
-- Align documentation and tests with the supported Antigravity payload shape.
-- Parse Kata create responses, avoid duplicate post-write mirroring, and make the entry-point check symlink-safe.
-- Preserve literal edit replacement text across supported payload aliases and keep the shipped hook bundle in parity with the TypeScript source.
+- Inject the plan rules, the plan, the inbox and a subagent's assignment at model invocations, and remind the lead of open items when it stops idle.
+- Refuse Kata refs in Git messages and repository writes, record the conversation on `kata close`, and read a shell command's exit code from its result.

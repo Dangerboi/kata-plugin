@@ -8,7 +8,7 @@ Kata work tracking for oh-my-pi, pi, OpenCode, Claude Code and Antigravity. Plan
 | [pi](docs/reference/pi.md) | Plans and delegate Pi processes |
 | [OpenCode](docs/reference/opencode.md) | Plans, as one whole-list `todowrite` tool checked against Kata, and the `subagent` delegates that work them |
 | [Claude Code](docs/reference/claude-code.md) | Plans, as one `todo` tool in place of the task tools, and the agents that work them: `Agent` subagents, Workflow agents and teammates |
-| [Antigravity](docs/reference/antigravity.md) | `task.md` plans, `invoke_subagent` children and repository ref protection |
+| [Antigravity](docs/reference/antigravity.md) | Plans, as the lead's `task.md` checklist, and the `invoke_subagent` children that work them |
 
 ## Quick start
 

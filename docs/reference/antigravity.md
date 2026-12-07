@@ -1,16 +1,40 @@
 ---
 type: Reference
 title: Antigravity CLI Kata plugin
-description: The Antigravity command-hook adapter's task mirroring, delegate binding, guards and lifecycle.
-generated: { by: codex/gpt-6.2-sol, at: "2026-12-04T00:00:00Z" }
+description: The Antigravity command-hook adapter's task.md mirroring, delegate binding, shell and ref guards, prompt injection and stop reminders.
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T00:00:00Z" }
 ---
 
 # Antigravity CLI
 
-`kata-antigravity` is a native command-hook plugin for Antigravity CLI. It requires Node 22.6 or newer for its bundled hook. Install it with `agy plugin install plugins/antigravity`, and install Kata's contract separately with `kata agent-hook install antigravity`.
+`kata-antigravity` is a command-hook plugin for the Antigravity CLI (`agy`). Its hook, `hook.mjs`, is bundled from `hook.ts` and the shared core, and needs Node 22.6 or newer. Install it with `agy plugin install plugins/antigravity`. Kata's own hook (`kata agent-hook install antigravity`) supplies the Kata contract and starts session attention; the plugin injects neither.
 
-The plugin mirrors checklist lines in the conversation artifact `task.md` into Kata issues. `[ ]` creates or keeps an open issue, `[/]` records work in progress, `[!]` blocks continuation, `[~]` holds for later, and `[x]` requires the issue to be closed with evidence. Wontfix, duplicate and superseded closes do not satisfy that requirement. A leading `<project>#<short_id>:` adopts an existing issue after verification. `PreInvocation` injects the current refs and `Stop` continues while open or working tasks remain. `invoke_subagent` calls that explicitly name an open plan item receive its assignment, while unmatched calls run untracked.
+agy runs the hook once per event, as its own process. Each run loads what the core saved for the root conversation (`rootConversationId`) from `PLUGIN_DATA` (default `${TMPDIR:-/tmp}/kata-antigravity`), runs the core for the event, and saves it again. A lead and its subagents share one saved state; their events take turns on a lock. The core owns the plan, its parent issue, delegate binding and settlement, the inbox and the ref guard, as on the other hosts; the hook reads agy's payloads and shapes its answers. The payload fields and tool names it reads are those agy 1.5.23 sends.
 
-Hook state is stored per conversation below `PLUGIN_DATA`. The hook adds transcript identity to closes and refuses known refs in git commit, merge, tag, notes, and repository file-write commands. It leaves the Kata contract, inbox, and attention lifecycle to `kata agent-hook install antigravity`. The plugin manifest passes the static `agy plugin validate --strict` check. The install guide lists the minimum host and Kata versions.
+## Answers
 
-The command hook returns Antigravity's `ask` pass-through decision for operations it does not need to rewrite. Task edits accept native `Edits` payloads and apply every chunk against the original file before committing the mirror. New Kata issues are created only after the corresponding task write reports success. Delegate assignments remain active until the child conversation reports a `send_message` addressed to the lead/root or the child emits `Stop`. The `invoke_subagent` result is expected to include its child `conversationId` (including the native `Created the following subagent: …` text); launches that do not return an id are treated as untracked immediately so the lead can retry before becoming idle.
+agy denies a tool when a `PreToolUse` answer has no `decision`. The hook answers `{"decision": "ask"}` to every call it lets through, `{"decision": "ask", "overwrite": {…}}` to one it rewrites, and `{"decision": "deny", "reason": "…"}` to one it refuses. A hook that fails answers `ask`, so the call runs untracked.
+
+## The plan
+
+The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become plan items: `[ ]` pending, `[/]` in progress, `[x]` done; a heading names the phase of the lines below it. An item that starts with `<project>#<short_id>:` works that existing ticket.
+
+- `PreToolUse` of `write_file` or `edit_file` on `task.md` works out the file the call leaves (`Content`, `Target`/`Replacement`, or `Edits: [{Target, Replacement}]`) and refuses `[x]` on an item whose issue is still open, or a list that leaves out an item still open in Kata. It creates nothing.
+- `PostToolUse` of that call, without an `error`, mirrors the file as it now is: new items become issues under the plan's parent, removed or changed ones follow. A write that some other hook or the user denies never reaches `PostToolUse`, so it leaves Kata alone.
+- A subagent's own `task.md` is not mirrored.
+
+## Subagents
+
+- `PreToolUse` of the lead's `invoke_subagent` matches `Prompt` against the plan. A prompt that quotes an item's exact title or names its ref works that item; a call the core refuses (an item another session holds) is denied with the reason; any other subagent runs untracked.
+- `PostToolUse` reads the child's `conversationId` from `result` (`Created the following subagent:` followed by JSON) and binds that conversation to the item. A `result` that does not parse leaves the child untracked.
+- A child's events carry its own `conversationId` and the lead's as `rootConversationId`. Its prompt gets its assignment, its `kata` commands run under its own teammate, its `send_message` to the lead is its report, and its `Stop` ends it. The lead's next stop hands its work back.
+
+## Shell and repository writes
+
+- `run_command`: a `kata close` gets the conversation's transcript pair (`KATA_TRANSCRIPT_AGENT=antigravity`); a child's Kata commands are pinned to its teammate. `PostToolUse` reads the exit code from the `Command exited with code N.` line of `result` (agy leaves `error` empty when a command fails); without that line the result proves nothing.
+- A Git commit, merge, tag or notes message, or a `write_file`/`edit_file` into the workspace, that names a Kata ref the session knows is refused.
+
+## Prompts and stops
+
+- `PreInvocation` injects, as `injectSteps: [{systemMessage: {systemMessage: …}}]`, the plan rules, the plan with its refs, the inbox, and a child's assignment, when they changed since the conversation's last injection.
+- The lead's `Stop` hands back finished subagents. When the turn ended fully idle (`fullyIdle` not `false`, not cancelled, no continuation) and open items remain, it answers `{"decision": "continue", "reason": …}`, at most three times until the lead runs another tool.

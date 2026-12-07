@@ -17,7 +17,7 @@ Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi
 | pi | 1.2.0 (the declared peer range; not checked at run time) | 1.8.0 | 0.24.0 | 0.24.0 | Optional: pi-subagents 0.90.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
 | OpenCode | 2.2.7 | 2.4.2 | 0.24.0 | 0.24.0 | |
 | Claude Code | 2.1.334 | 2.1.336 | 0.24.0 | 0.24.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
-| Antigravity | 1.5.23 | 1.5.23 | 0.24.0 | 0.24.0 | Requires Node 22.6 or newer. |
+| Antigravity | 1.5.23 | none yet | 0.24.0 | 0.24.0 | Requires Node 22.6 or newer. The tests feed the hook payloads captured from agy 1.5.23; no release has been run against a live agy yet. |
 
 To check another host release, see the smoke tests in [development](../development.md).
 
@@ -195,4 +195,4 @@ agy plugin install /path/to/kata-plugin/plugins/antigravity
 kata agent-hook install antigravity
 ```
 
-The plugin mirrors the `task.md` artifact, guards repository writes that contain Kata refs, and binds `invoke_subagent` calls to plan tasks. It stores state under `PLUGIN_DATA` (a temporary directory is used when it is unset). Reinstall from the updated checkout after upgrading the plugin.
+Kata's hook supplies the contract and starts session attention; the plugin supplies the plan, the inbox and delegate binding (see the [reference](../reference/antigravity.md)). It stores state under `PLUGIN_DATA` (`${TMPDIR:-/tmp}/kata-antigravity` when it is unset). Reinstall from the updated checkout after upgrading the plugin.
