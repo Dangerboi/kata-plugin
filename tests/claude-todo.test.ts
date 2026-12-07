@@ -2171,8 +2171,10 @@ test("an appended item citing a ticket gets its own issue, a related link and on
 		expect(String(other.result)).not.toContain(" cites ");
 	}
 	expect((await childrenOf(parent)).some(c => c.title === github)).toBe(true);
-	const second = await h.todo({ op: "append", items: [`Port ${PROJECT}#2041 into ${cited}`] });
-	expect(String(second.result)).toContain(`cites ${cited}`);
+	// The first cited ref Kata lacks is skipped; a ref that is already a plan item is no cite.
+	const later = `${PROJECT}#${await issue("Later cited ticket")}`;
+	const second = await h.todo({ op: "append", items: [`Port ${PROJECT}#2041 and ${cited} into ${later}`] });
+	expect(String(second.result)).toContain(`cites ${later}`);
 });
 
 test("items that cite tickets in one call are told in one line", async () => {

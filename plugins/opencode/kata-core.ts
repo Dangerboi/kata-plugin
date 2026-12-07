@@ -563,7 +563,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	let warnedFor: string | undefined;
 	let currentId: string | undefined;
 	// Plan items made since the last result whose text cites a ticket: the next result tells them in one line (see `leadLines`).
-	const citedNow: { item: string; cited: string; ref: string }[] = [];
+	const citedNow = new Map<string, { item: string; cited: string; ref: string }>();
 	// The one way a feature queues a one-time line for the lead's next todo result (see `./lead-notices`): for the current session's lead only, and none while its plan is local.
 	// `ctx`: the call it comes from, when there is one; a delegate's or another session's tells nothing. `keep`: the line is queued whatever the plan is, for an event whose cursor
 	// has moved on (a verdict), so nothing else would tell the lead. `session`: the session the line is queued on.
@@ -1205,7 +1205,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// Only a bind that starts a session this core did not already hold restores delegates: /tree and a branch switch keep the same one.
 		const isNew = currentId !== id, previous = currentId;
 		currentId = id;
-		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); citedNow.length = 0; }
+		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); citedNow.clear(); }
 		else { state.notices = prior.notices; state.endedParent = prior.endedParent; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.toldUnresolved = prior.toldUnresolved; state.autoParentTold = prior.autoParentTold; state.ownerChecked = prior.ownerChecked; state.namedParentTold = prior.namedParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; state.planned = prior.planned; state.lead = prior.lead; state.verdictCursor = prior.verdictCursor; }
 		currentCtx = ctx;
 		const branch: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
@@ -1466,8 +1466,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const parent = state.plan.parent;
 		const body = given ?? (loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`);
 		const blockers = blockersFor(phase, pool);
-		// An item that cites a ticket (not the plan's own parent) gets a related link to it, and the lead one line saying it got its own issue.
-		const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter(ref => !namesPlanParent(parent, state.aliases, ref)) : [];
+		// An item that cites a ticket (not the plan's own parent, nor another item of the plan) gets a related link to it, and the lead a line saying it got its own issue.
+		const planned = (ref: string) => namesPlanParent(parent, state.aliases, ref) || pool.some(t => sameRef(t.ref, ref) || (!!t.ticket && sameRef(t.ticket, ref)));
+		const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter(ref => !planned(ref)) : [];
 		const key = `${namespace}-kata:${digest(parent!, phase, content)}`;
 		const args = (related?: string) => [
 			"--parent", parent!, "--project", projectOf(parent!), "--body", body,
@@ -1490,7 +1491,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
-		if (cited) citedNow.push({ item: content, cited, ref });
+		if (cited) citedNow.set(ref, { item: content, cited, ref });
 		pool.push({ ref, content, phase, status });
 		// A replay writes no links; a new task's `--blocked-by` bumps each blocker once.
 		if (!created.adopted && !created.replayed) for (const blocker of blockers) await rebaseClose(job, blocker, cwd, 1);
@@ -2644,7 +2645,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// A line taken is told: the snapshot is saved again, so a reload does not bring it back.
 	const leadLines = (ctx: HostContext): string[] => {
 		if (!main(ctx) || sid(ctx) !== currentId) return [];
-		if (citedNow.length) { const items = citedNow.splice(0); tellLead(`cited:${items.map(i => i.ref).join(",")}`, citedLine(items)); }
+		// One line for the items made since the last result; an item told before (a retried call replays it) is not told again.
+		const cited = [...citedNow.values()].filter(i => !state.lead.has(`cited:${i.ref}`));
+		citedNow.clear();
+		if (cited.length && !state.plan.local) {
+			tellLead(`cited-items:${cited.map(i => i.ref).join(",")}`, citedLine(cited));
+			for (const i of cited) state.lead.told(`cited:${i.ref}`);
+		}
 		const lines = state.lead.take();
 		if (lines.length) void serial(async job => { persist(job); }).catch(debug);
 		return lines;
