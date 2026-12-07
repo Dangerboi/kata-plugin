@@ -75,11 +75,7 @@ async function releaseFile(id: string, token: string): Promise<void> {
 async function load(id: string): Promise<CodexState> {
   try {
     const value = JSON.parse(await readFile(fileOf(id), "utf8"));
-    const oldPlans = Array.isArray(value.plans) ? value.plans : [];
-    const plans = oldPlans.length && typeof oldPlans[0] === "string"
-      ? [{ name: "Tasks", tasks: oldPlans.map((content: string) => ({ content, status: "pending" as const })) }]
-      : oldPlans;
-    return { entries: [], delegates: [], ...value, plans, calls: Array.isArray(value.calls) ? value.calls : [] };
+    return { entries: [], plans: [], delegates: [], ...value, calls: Array.isArray(value.calls) ? value.calls : [] };
   } catch { return { entries: [], plans: [], delegates: [], calls: [] }; }
 }
 

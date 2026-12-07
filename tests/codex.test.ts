@@ -166,7 +166,6 @@ esac
   const lead = { session_id: session, cwd: root };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...lead, ...event });
   const spawn = (id: string, taskName: string) => run({ hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_use_id: id, tool_input: { task_name: taskName, message: "gAAAAA…" } });
-  const result = (id: string, taskName: string, response: string) => run({ hook_event_name: "PostToolUse", tool_name: "collaborationspawn_agent", tool_use_id: id, tool_input: { task_name: taskName, message: "gAAAAA…" }, tool_response: response });
   // The child's rollout, first line as Codex writes it, and its SubagentStart.
   const start = (agentId: string, agentPath?: string) => {
     const transcript = path.join(root, `rollout-${agentId}.jsonl`);
@@ -175,25 +174,23 @@ esac
   };
   const state = () => JSON.parse(readFileSync(path.join(root, "session", `${session}.json`), "utf8"));
   const record = (agentId: string) => state().delegates.find((r: any) => r.id === agentId);
-  return { root, env, run, spawn, result, start, state, record, close: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, env, run, spawn, start, state, record, close: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-test("Codex binds two same-type children to their plan items by rollout agent_path, in either order with the spawn result", { timeout: 20000 }, () => {
+test("Codex binds two same-type children to their plan items by rollout agent_path", { timeout: 20000 }, () => {
   const f = planFixture("bind-lead");
   try {
-    // Result first, then the child (the order of every run in the capture).
+    // The lead is told how to name an item in task_name.
+    expect(JSON.parse(f.run({ hook_event_name: "SessionStart", source: "startup" }).stdout).hookSpecificOutput.additionalContext).toContain("`kata_plugin_ab12`");
     expect(f.spawn("call-a", "demo_ab12").stdout).toBe("");
     expect(f.state().calls).toEqual([{ id: "call-a", agentPath: "/root/demo_ab12", text: "demo_ab12 #ab12", ref: "demo#ab12" }]);
-    expect(f.result("call-a", "demo_ab12", "{\"task_name\":\"/root/demo_ab12\"}").status).toBe(0);
     const startA = f.start("child-a", "/root/demo_ab12");
     // A subagent hears its assignment only, not the lead's plan or update_plan rules.
     const contextA = JSON.parse(startA.stdout).hookSpecificOutput.additionalContext;
     expect(contextA).toContain("demo#ab12");
     expect(contextA).not.toContain("update_plan");
-    // The child first, before the spawn's result.
     expect(f.spawn("call-b", "demo_cd34").stdout).toBe("");
     expect(f.start("child-b", "/root/demo_cd34").status).toBe(0);
-    expect(f.result("call-b", "demo_cd34", "{\"task_name\":\"/root/demo_cd34\"}").status).toBe(0);
     expect(f.record("child-a")).toMatchObject({ planRef: "demo#ab12", leadSessionId: "bind-lead", agent: "default" });
     expect(f.record("child-a").state).toBe("assigned");
     expect(f.record("child-b").state).toBe("assigned");
@@ -233,19 +230,20 @@ test("Codex leaves a child untracked when its rollout can't be read or its task_
   } finally { f.close(); }
 });
 
-test("Codex refuses a second spawn of a waiting item and frees an item whose spawn returned no child", { timeout: 20000 }, () => {
+test("Codex lets a spawn Codex rejected be retried, and refuses an item a started child holds", { timeout: 20000 }, () => {
   const f = planFixture("retry-lead");
   try {
-    f.spawn("call-a", "demo_ab12");
-    const again = f.spawn("call-b", "again_ab12");
+    // Codex rejects `Demo_ab12` (not lowercase) after PreToolUse and sends no result hook; its call waits with no child.
+    f.spawn("call-a", "Demo_ab12");
+    expect(f.spawn("call-b", "demo_ab12").stdout).toBe("");
+    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-b", ref: "demo#ab12" })]);
+    f.start("child-b", "/root/demo_ab12");
+    expect(f.record("child-b")).toMatchObject({ planRef: "demo#ab12" });
+    const again = f.spawn("call-c", "again_ab12");
     expect(JSON.parse(again.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("demo#ab12") });
-    // A failed spawn returns text, not a task_name.
-    expect(f.result("call-a", "demo_ab12", "agent limit reached").status).toBe(0);
     expect(f.state().calls).toEqual([]);
-    expect(f.spawn("call-c", "again_ab12").stdout).toBe("");
-    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-c", ref: "demo#ab12" })]);
     // A delegate's own spawn is not tracked.
-    f.run({ hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", agent_id: "child-x", agent_type: "default", tool_use_id: "call-d", tool_input: { task_name: "demo_cd34", message: "gAAAAA…" } });
-    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-c" })]);
+    f.run({ hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", agent_id: "child-b", agent_type: "default", tool_use_id: "call-d", tool_input: { task_name: "demo_cd34", message: "gAAAAA…" } });
+    expect(f.state().calls).toEqual([]);
   } finally { f.close(); }
 });

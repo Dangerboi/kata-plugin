@@ -4,7 +4,8 @@ import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { delegateWhere } from "../core/kata-toml";
-import { readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { createInterface } from "node:readline";
 export { PLUGIN_VERSION } from "../version";
 
 // Codex 0.174.0's spawn tool, with default features and with multi_agent_v2.
@@ -28,16 +29,20 @@ const deny = (reason: string) => process.stdout.write(JSON.stringify(specific("P
 const allow = (updatedInput: Record<string, unknown>) => process.stdout.write(JSON.stringify(specific("PreToolUse", { permissionDecision: "allow", updatedInput })));
 const context = (hookEventName: string, text: string) => { if (text.trim()) process.stdout.write(JSON.stringify(specific(hookEventName, { additionalContext: text }))); };
 const inputOf = asObject(event.tool_input);
-const callId = String(event.tool_use_id || `${name}:${Date.now()}`);
-// A lead spawn's child is `/root/<task_name>` (Codex's AgentPath::ROOT); the spawn result returns that path as its `task_name`.
+const callId = String(event.tool_use_id || "");
+// A lead spawn's child is `/root/<task_name>` (Codex's AgentPath::ROOT).
 const leadSpawnPath = (taskName: string) => `/root/${taskName}`;
 // The child's own rollout exists when SubagentStart runs; its first line names the spawn that made it. Unreadable: no path, and the child is untracked.
 async function rolloutAgentPath(file: unknown): Promise<string | undefined> {
   if (typeof file !== "string" || !file) return undefined;
+  const lines = createInterface({ input: createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
   try {
-    const path = JSON.parse((await readFile(file, "utf8")).split("\n", 1)[0])?.payload?.source?.subagent?.thread_spawn?.agent_path;
-    return typeof path === "string" && path ? path : undefined;
-  } catch { return undefined; }
+    for await (const line of lines) {
+      const path = JSON.parse(line)?.payload?.source?.subagent?.thread_spawn?.agent_path;
+      return typeof path === "string" && path ? path : undefined;
+    }
+  } catch { /* unreadable */ } finally { lines.close(); }
+  return undefined;
 }
 const phasesOf = (plan: CodexPlan): NativePhase[] => plan.map(phase => ({ name: phase.name, tasks: phase.tasks.map(item => ({ content: item.content, status: item.status as NativeStatus })) }));
 const codexPlan = (value: unknown): CodexPlan => {
@@ -111,27 +116,14 @@ async function run() {
         if (error instanceof Refusal) return deny(error.message);
         /* Kata outage: the child decides on first use. */
       }
-      // Each hook is its own process, so a reservation lives only in the calls kept here until the child starts.
-      if (ref && state.calls.some((call: CodexCall) => call.ref === ref && call.agentPath !== agentPath)) return deny(`Task ${ref} is already delegated.`);
-      state.calls = [...state.calls.filter((call: CodexCall) => call.agentPath !== agentPath), { id: callId, agentPath, text, ...(ref ? { ref } : {}) }];
+      // Codex starts a spawned child at once, and a spawn it rejects gets no result hook, so a call still waiting for the same
+      // path or item is a failed spawn: this one replaces it. A child already started holds its item, and check() refused that above.
+      state.calls = [...state.calls.filter((call: CodexCall) => call.agentPath !== agentPath && !(ref && call.ref === ref)), { id: callId, agentPath, text, ...(ref ? { ref } : {}) }];
     });
     return;
   }
 
-  // The result's task_name is the child's full path. A result without one started no child, so its call is dropped and the item can be delegated again.
-  if (name === "PostToolUse" && tool === SPAWN && !agentId) {
-    let spawned: unknown;
-    try { spawned = JSON.parse(String(event.tool_response)).task_name; } catch { /* no child */ }
-    await withCore(event, async (_core, _ctx, state) => {
-      const call = state.calls.find((item: CodexCall) => item.id === callId);
-      if (!call) return;
-      if (typeof spawned === "string" && spawned) call.agentPath = spawned;
-      else state.calls = state.calls.filter((item: CodexCall) => item !== call);
-    });
-    return;
-  }
-
-  // The child's rollout names its path, which is the one key to the call that spawned it, in either order with the spawn result.
+  // The child's rollout names its path, which is the one key to the call that spawned it.
   if (name === "SubagentStart") {
     if (!agentId) return;
     const agentPath = await rolloutAgentPath(event.transcript_path);
@@ -171,7 +163,6 @@ async function run() {
 
   if (name === "PostToolUse" && tool === "update_plan") {
     await withCore(event, async (core, ctx, _state, _save, root) => {
-      if (agentId) await root.delegates.used(agentId, NO_JOB);
       context("PostToolUse", `Current Kata plan:\n${viewPlan(await core.todo.apply(ctx, "view", {}, NO_JOB))}`);
     });
     return;
