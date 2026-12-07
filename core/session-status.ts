@@ -43,12 +43,12 @@ export function parseKataCommand(args: string): KataSubcommand | undefined {
 const firstLine = (text: string) => text.split("\n")[0]!.trim();
 const noInbox = (none: "unset" | "personal" | undefined) =>
 	none === "personal" ? "KATA_INBOX_USER names a personal inbox; set it to <user>/<name>" : "KATA_INBOX_USER is unset";
-/** The inbox line's note when the address is `<actor>/<name>` and the teammate setting is not `<name>`: Kata sends replies to a comment's `actor/teammate`. */
 /** The inbox line's note for a derived address: the session's teammate is not the address's name, so Kata sends replies to its own comments to `<actor>/<teammate>`. */
 function derivedHint(address: string, teammate: string): string {
 	const actor = address.slice(0, address.indexOf("/") >= 0 ? address.indexOf("/") : undefined);
 	return ` · replies to this session's own comments go to ${teammate.trim() ? `${actor}/${teammate.trim()}` : actor}, not here`;
 }
+/** The inbox line's note when the address is `<actor>/<name>` and the teammate setting is not `<name>`: Kata sends replies to a comment's `actor/teammate`. */
 function teammateHint(address: string | undefined, teammate: string): string {
 	const name = address?.includes("/") ? address.slice(address.indexOf("/") + 1).trim() : "";
 	if (!name || teammate.trim() === name) return "";
@@ -73,7 +73,7 @@ export function statusText(view: SessionView): string {
 		: `${view.workspace}${view.project ? ` (project ${view.project})` : ""}`;
 	const supplied = view.hook && view.hookHarness ? hookText(view.hook, view.hookHarness) : undefined;
 	const delivery = view.inbox.delivery === "kata" && supplied ? supplied : DELIVERY[view.inbox.delivery ?? "per prompt"];
-	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}${view.inbox.derived ? ` · this session's own address${derivedHint(view.inbox.address, view.teammate)}` : teammateHint(view.inbox.address, view.teammate)}` : `none — ${view.inbox.unconfirmed ? `no session address: Kata names the actor from ${view.inbox.unconfirmed}, not its daemon` : noInbox(view.inbox.none)}`;
+	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}${view.inbox.derived ? ` · this session's own address${derivedHint(view.inbox.address, view.teammate)}` : teammateHint(view.inbox.address, view.teammate)}` : `none — ${view.inbox.unconfirmed !== undefined ? `no session address: ${view.inbox.unconfirmed ? `Kata names the actor from ${view.inbox.unconfirmed}, not its daemon` : "Kata did not say where the actor comes from"}` : noInbox(view.inbox.none)}`;
 	const counts = view.counts;
 	const requests = !view.inbox.address ? "none"
 		: view.inbox.delivery === "kata" ? supplies(view.hook) || !supplied ? "Kata supplies the inbox, without this plugin's actor filter" : supplied

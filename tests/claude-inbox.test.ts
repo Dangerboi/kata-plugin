@@ -328,6 +328,31 @@ test("a derived session that switches to another session follows the new address
 	await clear(ref, second!);
 });
 
+test("a session started over a derived one does not follow the old address while its own is not derived yet", async () => {
+	let failing = false, release!: () => void;
+	const slow = new Promise<void>(resolve => { release = resolve; });
+	const h = derivedHost({ options: { kataExecutable: binary, liveInbox: true }, before: async argv => {
+		if (!argv.includes("whoami")) return undefined;
+		if (failing) { await slow; throw new Error("kata whoami timed out"); }
+		return whoamiReply(daemonWhoami(author));
+	} });
+	await h.start();
+	const first = addressIn((await h.todo({ op: "init", items: ["Old address item"] })).result as string)!;
+	await until(() => h.spawned.length === 1);
+	failing = true;
+	const next = crypto.randomUUID();
+	h.state.session = next;
+	await h.start();
+	const ref = await newIssue();
+	// No follower was started for the new session on the old address while its own is still being derived.
+	expect(h.spawned).toHaveLength(1);
+	await notify(ref, first, "for-the-old-session-9201");
+	await new Promise(resolve => setTimeout(resolve, 600));
+	expect(h.submitted).toHaveLength(0);
+	release();
+	await clear(ref, first);
+});
+
 test("a lead's bare kata inbox command carries the derived address, and one that names its own is left alone", async () => {
 	const h = derivedHost();
 	await h.start();
@@ -336,6 +361,14 @@ test("a lead's bare kata inbox command carries the derived address, and one that
 	expect(await run("kata inbox")).toBe(`env KATA_INBOX_USER='${address}' kata inbox`);
 	expect(await run(`KATA_INBOX_USER=${author}/other kata inbox`)).not.toContain(address);
 	expect(await run("kata list")).not.toContain("KATA_INBOX_USER");
+	expect(await run(`export KATA_INBOX_USER=${author}/mine; kata inbox`)).toBe(`export KATA_INBOX_USER=${author}/mine; kata inbox`);
+});
+
+test("a lead with an explicit KATA_INBOX_USER has its bare kata inbox left as written", async () => {
+	const h = derivedHost({ env: { KATA_INBOX_USER: `${author}/explicit-shell` } });
+	await h.start();
+	await h.todo({ op: "init", items: ["Explicit shell item"] });
+	expect(((await h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${unique()}`, command: "kata inbox" }, (e: any) => e)) as any).command).toBe("kata inbox");
 });
 
 test("KATA_TEAMMATE names the derived address, a bare-actor KATA_INBOX_USER stays personal, and the variable switch off derives none", async () => {

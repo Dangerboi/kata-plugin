@@ -305,6 +305,20 @@ test("omp /kata status says why no session address was derived when Kata names t
 	} finally { process.env.KATA_OMP_SESSION_INBOX = "0"; }
 });
 
+test("omp /kata status drops a derived address once the session-inbox setting is turned off and the session branches", async () => {
+	delete process.env.KATA_OMP_SESSION_INBOX;
+	const daemon = { kata_api_version: 1, actor: "v2-builder", source: "daemon" };
+	try {
+		setPluginSettings(() => ({}));
+		const app = omp({ whoami: daemon });
+		await app.event("session_start");
+		await eventually(async () => (await statusRows(app)).inbox?.startsWith("v2-builder/omp-") ?? false, true);
+		setPluginSettings(() => ({ sessionInbox: false }));
+		await app.event("session_branch");
+		expect((await statusRows(app)).inbox).toMatch(/^none/);
+	} finally { process.env.KATA_OMP_SESSION_INBOX = "0"; setPluginSettings(() => ({})); }
+});
+
 test("omp /kata status makes no whoami call while the daemon is down", async () => {
 	const app = omp();
 	app.outage.down = true;
