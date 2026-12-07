@@ -1,6 +1,6 @@
 {
   "name": "@dangerboi/kata-omp",
-  "version": "5.4.0",
+  "version": "5.5.0",
   "type": "module",
   "description": "Kata plans and subagent tracking for oh-my-pi",
   "license": "MIT",
