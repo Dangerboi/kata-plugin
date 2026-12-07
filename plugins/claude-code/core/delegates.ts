@@ -576,7 +576,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
 		const named = namedTargets(src.tasks, r.text, projects, src.parent);
 		if (!src.tasks.length || named.tasks.length || named.tickets.length) return undefined;
-		if (src.parent && (qualifiedRefs(r.text).some(ref => isParent(ref, src.parent)) || await namesParentTitle(job, src, r.text))) return undefined;
+		if (src.parent && (wholeRef(src.parent).test(r.text) || qualifiedRefs(r.text).some(ref => isParent(ref, src.parent)) || await namesParentTitle(job, src, r.text))) return undefined;
 		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => isParent(t.ticket, src.parent) || held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
 		return match ? { match } : {};
 	}

@@ -350,6 +350,18 @@ test("a delegate whose text names the plan parent, by its ref or its quoted titl
   expect((await reportsOf(parent)).map(c => c.body)).toEqual(["Report from subagent by-ref-2:\n\nNothing odd."]);
 });
 
+test("a delegate naming a plan parent whose project name the ref grammar cannot read is not told it named nothing", async () => {
+  const other = `é${Date.now()}`;
+  await kata(["projects", "create", other, "--json"]);
+  const parent = `${other}#${(await kata(["create", "Odd project epic", "--project", other, "--json"])).issue.short_id}`;
+  process.env.KATA_REF = parent;
+  try {
+    const a = lead(); await a.plan(["Build the sigma widget", "Lead step"]);
+    await runs(a, "odd-parent", `Research the layout for ${parent} and report back`);
+    expect(await untrackedLines(a, "Lead step")).toEqual([]);
+  } finally { delete process.env.KATA_REF; }
+});
+
 test("a failing project lookup does not make a prompt naming the plan parent by its ref look unnamed", async () => {
   const first = lead(); const parent = await first.plan(["Build the sigma widget", "Lead step"]);
   const a = await resume(first);
