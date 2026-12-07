@@ -18,8 +18,10 @@ permissions:
   contents: read
   id-token: write
 
+# One group per tag: a second run for the same tag (a re-run by hand) waits for the first. GitHub keeps only one pending run
+# per group and cancels the older one, so a group shared by all tags lost a tag pushed together with two others.
 concurrency:
-  group: publish-pi
+  group: publish-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
