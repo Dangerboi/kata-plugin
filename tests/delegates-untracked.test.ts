@@ -362,6 +362,19 @@ test("a delegate naming a plan parent whose project name the ref grammar cannot 
   } finally { delete process.env.KATA_REF; }
 });
 
+test("a delegate naming a plan parent in an unreadable project by its full id is not told it named nothing", async () => {
+  const other = `é${Date.now()}`;
+  await kata(["projects", "create", other, "--json"]);
+  const created = (await kata(["create", "Odd project epic", "--project", other, "--json"])).issue;
+  const parent = `${other}#${created.short_id}`;
+  process.env.KATA_REF = parent;
+  try {
+    const a = lead(); await a.plan(["Build the sigma widget", "Lead step"]);
+    await runs(a, "odd-parent-full", `Research the layout for ${other}#${String(created.uid).toLowerCase()} and report back`);
+    expect(await untrackedLines(a, "Lead step")).toEqual([]);
+  } finally { delete process.env.KATA_REF; }
+});
+
 test("a failing project lookup does not make a prompt naming the plan parent by its ref look unnamed", async () => {
   const first = lead(); const parent = await first.plan(["Build the sigma widget", "Lead step"]);
   const a = await resume(first);

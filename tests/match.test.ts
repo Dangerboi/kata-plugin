@@ -238,7 +238,7 @@ test("a local plan task named beside a mentioned outside ticket waits instead of
 });
 
 test("a quoted exact action of a ticket item names it, and the ticket ref beside it is context", () => {
-  expect(spawn([task("p#aaaa", "p#aaaa: write the parser", "pending", { ticket: "p#aaaa" })], 'Do "write the parser". See p#bbbb')).toEqual({ ref: "p#aaaa", ticket: true, title: "write the parser", context: ["p#bbbb"] });
+  expect(spawn([task("item:a", "p#aaaa: write the parser", "pending", { ticket: "p#aaaa" })], 'Do "write the parser". See p#bbbb')).toEqual({ ref: "p#aaaa", ticket: true, title: "write the parser", context: ["p#bbbb"] });
 });
 
 test("a ticket written with its full id beside its short ref lists neither as context", () => {
@@ -247,7 +247,7 @@ test("a ticket written with its full id beside its short ref lists neither as co
 });
 
 test("quoting the action or the whole text of a ticket item whose ticket is the plan parent does not delegate the parent", () => {
-  const tasks = [task("p#pppp", "p#pppp: verify the release", "pending", { ticket: "p#pppp" })];
+  const tasks = [task("item:p", "p#pppp: verify the release", "pending", { ticket: "p#pppp" })];
   expect(spawn(tasks, 'Do "verify the release"', "p#pppp").ref).toBeUndefined();
   expect(spawn(tasks, 'Do "p#pppp: verify the release"', "p#pppp").ref).toBeUndefined();
 });
@@ -273,7 +273,7 @@ test("the plan parent written with its full id is no target", () => {
 });
 test("citing the ticket of an abandoned or completed item still names that ticket", () => {
   for (const status of ["abandoned", "completed"] as const) {
-    const tasks = [task("p#iiii", "p#tttt: ship it", status, { ticket: "p#tttt" })];
+    const tasks = [task("item:i", "p#tttt: ship it", status, { ticket: "p#tttt" })];
     expect(spawn(tasks, "Fix the regression in p#tttt")).toEqual({ ref: "p#tttt", ticket: true });
   }
 });

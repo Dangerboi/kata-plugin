@@ -1,6 +1,6 @@
 import { namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { todoNoticeLine, type ToolWording } from "./wording";
-import { escapeRegExp, FULL_ID_REF, hasRef, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
+import { escapeRegExp, FULL_ID_REF, citesIssue, hasRef, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
 import { kataWait, LIMITS } from "./limits";
@@ -52,10 +52,8 @@ export function namesTitle(text: string, title: string): boolean {
 // names yields to the longer one; a task named only by a ref shadows nothing.
 export function namedTasks(tasks: Task[], text: string, parent?: string): Task[] {
 	const titled = (title: string) => namesTitle(text, title);
-	const cited = (ref: string) => wholeRef(ref).test(text);
-	const fullIds = qualifiedRefs(text).filter(ref => FULL_ID_REF.test(ref));
-	const citedFull = (ref: string) => fullIds.some(full => namesIssue(full, ref));
-	const named = tasks.filter(t => OPEN.has(t.status) && !isParent(t.ticket, parent) && (titled(t.content) || (!!t.ticket && quotesTitle(text, itemTitle(t))) || cited(t.ref) || citedFull(t.ref) || (!!t.ticket && (cited(t.ticket) || citedFull(t.ticket))) ||
+	const cited = (ref: string) => citesIssue(text, ref);
+	const named = tasks.filter(t => OPEN.has(t.status) && !isParent(t.ticket, parent) && (titled(t.content) || (!!t.ticket && quotesTitle(text, itemTitle(t))) || cited(t.ref) || (!!t.ticket && cited(t.ticket)) ||
 		namesShortId(text, t)));
 	const byTitle = named.filter(t => titled(t.content));
 	return named.filter(t => !byTitle.some(other => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));
@@ -575,7 +573,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
 		const named = namedTargets(src.tasks, r.text, projects, src.parent);
 		if (!src.tasks.length || named.tasks.length || named.tickets.length) return undefined;
-		if (src.parent && (wholeRef(src.parent).test(r.text) || qualifiedRefs(r.text).some(ref => isParent(ref, src.parent)) || await namesParentTitle(job, src, r.text))) return undefined;
+		if (src.parent && (citesIssue(r.text, src.parent) || await namesParentTitle(job, src, r.text))) return undefined;
 		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => isParent(t.ticket, src.parent) || held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
 		return match ? { match } : {};
 	}
