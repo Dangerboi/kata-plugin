@@ -29,6 +29,8 @@ const namesIssue = (ref: string, key: string): boolean => {
 	const [full, short] = FULL_ID_REF.test(ref) ? [ref, key] : [key, ref];
 	return FULL_ID_REF.test(full) && shortIdOf(full).toLowerCase().endsWith(shortIdOf(short).toLowerCase());
 };
+// Whether `ref` is `key` itself or the same issue written with its full id.
+const isIssue = (ref: string, key: string): boolean => ref === key || namesIssue(ref, key);
 // Whether the text names the task by its short id after a marker (or `#`).
 const namesShortId = (text: string, t: Task): boolean =>
 	new RegExp(`(?:\\b(?:issue|kata|ref|task)\\b\\s*[:=]?\\s*|(?<![\\w.-])#)${escapeRegExp(shortIdOf(t.ref))}(?![\\w-])`, "i").test(text);
@@ -63,7 +65,7 @@ export function namedTasks(tasks: Task[], text: string, parent?: string): Task[]
 // registered `projects` are tickets; any other look-alike is text.
 export function namedTargets(tasks: Task[], text: string, projects: ReadonlySet<string>, parent?: string): { tasks: Task[]; tickets: string[] } {
 	const known = new Set(tasks.map(t => t.ref));
-	return { tasks: namedTasks(tasks, text, parent), tickets: qualifiedRefs(text, projects).filter(ref => !known.has(ref) && ref !== parent && !tasks.some(t => namesIssue(ref, t.ref))) };
+	return { tasks: namedTasks(tasks, text, parent), tickets: qualifiedRefs(text, projects).filter(ref => !known.has(ref) && !(parent && isIssue(ref, parent)) && !tasks.some(t => isIssue(ref, t.ref) || (!!t.ticket && isIssue(ref, t.ticket)))) };
 }
 
 // Why a spawn cannot be delegated as it is. `targets`: the tickets and plan items it named, when it named more than one.
@@ -573,8 +575,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
 		const named = namedTargets(src.tasks, r.text, projects, src.parent);
 		if (!src.tasks.length || named.tasks.length || named.tickets.length) return undefined;
-		if (src.parent && (wholeRef(src.parent).test(r.text) || await namesParentTitle(job, src, r.text))) return undefined;
-		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
+		if (src.parent && ((wholeRef(src.parent).test(r.text) || qualifiedRefs(r.text).some(ref => namesIssue(ref, src.parent!))) || await namesParentTitle(job, src, r.text))) return undefined;
+		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => t.ticket === src.parent || held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
 		return match ? { match } : {};
 	}
 	// Whether the text quotes the plan parent's title. Only read when the text names nothing else, so Kata is asked rarely; an unreadable parent is not named.

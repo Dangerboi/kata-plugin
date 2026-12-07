@@ -258,3 +258,16 @@ test("a plan task cited by its full id is that task, not an outside ticket", () 
   expect(namedTargets(tasks, `task: ${full}; see p#bbbb`, P)).toMatchObject({ tasks: [{ ref: "p#aaaa" }], tickets: ["p#bbbb"] });
   expect(spawn(tasks, `task: ${full}; see p#bbbb`)).toMatchObject({ ref: "p#aaaa", context: ["p#bbbb"] });
 });
+
+test("a ticket item's ticket written with its full id is that one target, not also an outside ticket", () => {
+  const tasks = [task("p#iiii", "p#tttt: ship it", "pending", { ticket: "p#tttt" })];
+  const text = `task: p#${"0".repeat(22)}tttt`;
+  expect(namedTargets(tasks, text, P)).toMatchObject({ tasks: [{ ref: "p#iiii" }], tickets: [] });
+  expect(spawn(tasks, text)).toMatchObject({ ref: "p#tttt", ticket: true });
+});
+test("the plan parent written with its full id is no target", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  const full = `p#${"0".repeat(22)}pppp`;
+  expect(namedTargets(tasks, `task: ${full}`, P, "p#pppp")).toEqual({ tasks: [], tickets: [] });
+  expect(namedTargets(tasks, `task: p#pppp`, P, "p#pppp")).toEqual({ tasks: [], tickets: [] });
+});

@@ -1963,20 +1963,42 @@ test("a refusal written after a compaction removed the cursor row is found", asy
 	expect(runtime()!.todoGone).toBe(true);
 });
 
-test("a todo call that clears the mark while the turn end reads does not let the older refusal mark again", async () => {
+test("a todo call that works while the turn end reads does not let the older refusal mark again", async () => {
 	const h = host();
 	await h.start();
 	h.thread.push(...bashRows(1));
 	await h.turnComplete();
 	h.thread.push(refusal("todo"));
 	const messages = h.$.session.messages;
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => (release = resolve));
+	let reading!: () => void;
+	const started = new Promise<void>(resolve => (reading = resolve));
 	h.$.session.messages = async (args: any) => {
 		const rows = await messages(args);
-		runtime()!.todoGoneRow = "row-moved";
+		reading();
+		await gate;
 		return rows;
 	};
+	const ended = h.turnComplete();
+	await started;
+	expect((await h.todo({ op: "init", items: ["During the scan"] })).isError).toBeUndefined();
+	release();
+	await ended;
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+});
+
+test("a compaction that drops the cursor row after a resume does not bring back an old refusal", async () => {
+	const h = host();
+	const old = refusal("todo", "row-old-process");
+	h.thread.push(old, ...bashRows(1));
+	await h.start();
+	await h.prompt();
+	h.thread.splice(0, h.thread.length, old);
 	await h.turnComplete();
 	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
 });
 
 test("a refusal an earlier process wrote is not found after a resume attaches the session", async () => {

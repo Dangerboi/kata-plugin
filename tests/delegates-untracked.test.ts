@@ -523,3 +523,13 @@ test("a blocked-item delegate whose first run left no report reports its revived
   expect((await reportsOf(ref)).map(c => c.body)).toEqual(["Report from subagent blk-quiet:\n\nRevived, and still waiting."]);
   expect(await reportsOf(parent)).toEqual([]);
 });
+
+test("an item whose ticket is the plan parent is never offered as the item an untracked delegate resembles", async () => {
+  const a = lead(); const parent = await a.plan(["Lead step"]);
+  const added = await a.core.todo.apply(a.ctx, "append", { items: [`${parent}: Verify the release`] }, NO_JOB);
+  expect(added.isError).toBeFalsy();
+  await runs(a, "pv", "Do verify the release");
+  const lines = await untrackedLines(a, "Lead step");
+  expect(lines).toHaveLength(1);
+  expectGeneric(lines[0]);
+});
