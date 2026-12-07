@@ -50,9 +50,9 @@ export const onWorkflowCall: Hook<"tool.call"> = async ($, e, next) => {
 		const label = out?.workflowName ?? name ?? out?.runId ?? "run";
 		if (!name && out?.workflowName) workflowNames.set(e.tool_use_id, out.workflowName);
 		const { rt, ctx } = entered;
-		// A named workflow's prompts may come from its arguments: they are scanned with the script.
-		const args = stringsOf(e.args).join("\n");
-		const line = rt.core.todo.workflowAdvice(ctx, script === undefined ? undefined : `${script}\n${args}`);
+		// A named workflow's prompts may come from its arguments: each string is read as a prompt of its own, as an agent would get it.
+		const advice = rt.core.todo.workflowAdvice(ctx, script);
+		const line = advice && script !== undefined && stringsOf(e.args).some(text => rt.core.todo.workflowAdvice(ctx, text) === undefined) ? undefined : advice;
 		// A run that failed to launch, or runs remotely, never ends in this session's task list.
 		if (!out?.error && out?.status !== "remote_launched") rt.core.todo.waitOn(ctx, { call: e.tool_use_id, task: out?.taskId, label });
 		if (line) return { ...done, context: [...(done.context ?? []), line] };

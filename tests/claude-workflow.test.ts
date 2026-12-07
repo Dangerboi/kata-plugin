@@ -84,4 +84,8 @@ test("a quoted title inside a workflow's args is read as written", async () => {
 	const h = await started();
 	const done = await h.fire("tool.call", { tool: "Workflow", tool_use_id: "toolu_nested", script: "x", args: { stages: [{ prompt: 'Work on "Implement parser module"' }] } }, () => ({ result: { status: "async_launched", taskId: "n" } }));
 	expect(done.context).toBeUndefined();
+	// A short title is named only as a whole prompt, so each argument string is read on its own.
+	const short = await started(["Fix lexer", "Tidy docs"]);
+	const whole = await short.fire("tool.call", { tool: "Workflow", tool_use_id: "toolu_short", script: "agent({ prompt: args.prompt });", args: { prompt: "Fix lexer" } }, () => ({ result: { status: "async_launched", taskId: "s" } }));
+	expect(whole.context).toBeUndefined();
 });

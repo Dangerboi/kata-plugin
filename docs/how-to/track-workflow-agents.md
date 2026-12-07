@@ -25,13 +25,13 @@ await parallel([
   () => agent(`Work on "Implement parser module". Leave the Kata issue open: the fix stage finishes it.\n${CONTEXT}`, { label: 'build', phase: 'Build' }),
   () => agent(`task: example#ef56\nDocument the parser output.\n${CONTEXT}`, { label: 'docs', phase: 'Build' }),
 ])
-await agent(`Work on "Review the parser module": review the parser change and list what to fix. Change nothing.`, { label: 'review', phase: 'Review' })
-await agent(`Work on "Implement parser module": fix what the review found.\n${CONTEXT}`, { label: 'fix', phase: 'Fix' })
+await agent(`Work on "Review the parser module": review the parser change and write what to fix to review.md. Change nothing else.`, { label: 'review', phase: 'Review' })
+await agent(`Work on "Implement parser module": fix what review.md lists.\n${CONTEXT}`, { label: 'fix', phase: 'Fix' })
 ```
 
 - A tracked agent closes its issue when it finishes. Write `leave the Kata issue open` in the prompt of a stage that a later stage finishes, as the build stage does here.
 - The shared `CONTEXT` block cites two refs. Each tracked prompt marks its one task (a quoted title, or `task: example#ef56`), so the other refs are context only.
-- The reviewer has a plan item of its own, quoted in its prompt, so it is tracked and no two agents work one item. Its prompt leaves out `CONTEXT`: a prompt that cites two refs and marks neither is refused (below).
+- The reviewer has a plan item of its own, quoted in its prompt, so it is tracked and no two agents work one item.
 - Pass one agent's result to the next without naming items: an embedded report that names an item's title or ref makes the spawn name two targets, and it is refused. Have the agent write its report to a file and tell the next agent the path.
 - A reviewer that has no item of its own must name nothing of the plan: no item title and no plan ref. A prompt that names exactly one unmarked ref, or one item's title, binds to it as its task.
 - When the plan has an open item and the lead launches a Workflow whose script names none, the launch result says the agents run untracked. A script the plugin cannot read gets a line saying so.
