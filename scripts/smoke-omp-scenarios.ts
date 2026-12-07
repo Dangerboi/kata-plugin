@@ -281,9 +281,11 @@ export const SCENARIOS: Scenario[] = [{
 
 		// A working agent: the request waits for the step boundary, behind the tool result.
 		const running = session.prompt("slow-work please");
-		// The model has answered the prompt with the slow bash step once its request is recorded; the notify must land while that step runs.
+		// Awaited below; the catch keeps a failure during the wait from being an unhandled rejection.
+		running.catch(() => {});
+		// The provider records the request before it returns the scripted `sleep 4` bash call, so the notify goes out once the model has the prompt, while omp runs that step.
 		const started = await waitFor(() => carrying("slow-work please").length > 0, 20_000);
-		checks.push({ name: "the slow tool step started before the notify", ok: started, detail: "no request carried the slow-work prompt within 20 s" });
+		checks.push({ name: "the model got the slow-work prompt before the notify", ok: started, detail: "no request carried the slow-work prompt within 20 s" });
 		notify("smoke-working-marker");
 		await running;
 		const working = carrying("smoke-working-marker");

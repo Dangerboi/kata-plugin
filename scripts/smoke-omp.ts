@@ -14,13 +14,10 @@ import { execFile } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync, type Dirent } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { PROJECT, SCENARIOS, type Prompt, type Request, type ToolUse, type Scenario, type Session, type Store } from "./smoke-omp-scenarios";
-import { buffered, cleanEnv, FOREIGN_AGENT_ENV, flag, kataProject, lastLines, onInterrupt, option, out, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check } from "./smoke-lib";
+import { buffered, cleanEnv, defer, FOREIGN_AGENT_ENV, flag, kataProject, lastLines, onInterrupt, option, out, pickScenarios, report, reportChecks, runToEnd, scratchRoot, startChild, syntheticHome, teardown, verdict, waitFor, type Check } from "./smoke-lib";
 import { MODEL, PROVIDER } from "./smoke-provider";
 import { linesIn, SMOKE_ENV } from "./smoke-records";
-
-const execFileAsync = promisify(execFile);
 
 const root = path.resolve(import.meta.dirname, "..");
 const live = flag("--live");
@@ -29,6 +26,8 @@ if (live && !liveModel) { console.error("--live needs --model <provider/model> f
 const scenarios = pickScenarios(SCENARIOS);
 
 const TIMEOUT_MS = live ? 600_000 : 120_000;
+const LONGEST_FIRST = ["workers-slow-kata", "inbox", "workers"];
+for (const name of LONGEST_FIRST) if (!SCENARIOS.some(s => s.name === name)) throw new Error(`LONGEST_FIRST names an unknown scenario: ${name}`);
 const tmp = scratchRoot("omp-kata-smoke-");
 const base = cleanEnv(), isolatedBase = cleanEnv(FOREIGN_AGENT_ENV);
 
@@ -139,7 +138,17 @@ async function run(scenario: Scenario) {
 		if (!live) env.PI_CODING_AGENT_DIR = agentDir;
 		// Async, so a slow `omp plugin` step does not freeze the timers of the scenarios running beside this one.
 		const omp = async (...args: string[]) => {
-			try { return (await execFileAsync("omp", args, { cwd: work, env, encoding: "utf8", timeout: 60_000 })).stdout; }
+			try {
+				return await new Promise<string>((resolve, reject) => {
+					const child = execFile("omp", args, { cwd: work, env, encoding: "utf8", timeout: 60_000 }, (error, stdout, stderr) => {
+						release();
+						if (error) reject(Object.assign(error, { stdout, stderr })); else resolve(stdout);
+					});
+					// Killed if the run is interrupted mid-install; EOF on stdin so a prompt does not wait out the timeout.
+					const release = defer(() => void child.kill());
+					child.stdin?.end();
+				});
+			}
 			catch (error) {
 				const failed = error as Error & { stdout?: string; stderr?: string };
 				throw new Error(`omp ${args.join(" ")}: ${failed.stdout ?? ""} ${failed.stderr ?? ""} ${failed.message}`);
@@ -169,8 +178,6 @@ async function run(scenario: Scenario) {
 // Scenarios share the checkout, and in a non-isolated run the real HOME that omp reads its config and logins from; each has its own directory,
 // KATA_HOME and daemon, omp process and records, so they run side by side. A scenario's output is held until every one before it has printed,
 // which keeps the log in scenario order. SMOKE_JOBS sets the pool size; --live runs one at a time, because they share the real agent directory and login.
-const LONGEST_FIRST = ["workers-slow-kata", "inbox", "workers"];
-for (const name of LONGEST_FIRST) if (!SCENARIOS.some(s => s.name === name)) throw new Error(`LONGEST_FIRST names an unknown scenario: ${name}`);
 const jobs = Math.max(1, Math.min(scenarios.length, Number(process.env.SMOKE_JOBS) || (live ? 1 : Math.min(os.availableParallelism(), 8))));
 const rank = (s: Scenario) => { const at = LONGEST_FIRST.indexOf(s.name); return at < 0 ? LONGEST_FIRST.length : at; };
 const queue = [...scenarios].sort((a, b) => rank(a) - rank(b) || scenarios.indexOf(a) - scenarios.indexOf(b));
