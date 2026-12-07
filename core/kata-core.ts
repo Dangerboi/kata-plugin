@@ -649,11 +649,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			// A child of that title that is closed or was removed is never brought back: the caller runs its agent untracked with it as context.
 			const wanted = item.title.trim().toLowerCase();
 			const gone = loaded.find(c => typeof c.metadata?.[META.phase] === "string" && c.title.trim().toLowerCase() === wanted && (c.status === "closed" || c.metadata?.[META.removed] === true));
-			if (gone) return { ref: qualifiedRef(gone, state.plan.parent!), fresh: false, gone: true };
-			let out: { ref: string; fresh: boolean; gone: boolean } | undefined;
+			if (gone) return { ref: qualifiedRef(gone, state.plan.parent!), fresh: false, gone: gone.metadata?.[META.removed] === true ? "removed" : "closed" };
+			let out: { ref: string; fresh: boolean; gone?: "closed" | "removed" } | undefined;
 			// No blockers: the agent works the item now, not after an earlier phase.
-			await create(job, phase, item.title, cwd, [], "pending", undefined, `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, (ref, fresh, issue) => { out = { ref, fresh, gone: issue.status === "closed" || issue.metadata?.[META.removed] === true }; });
-			await load(job, cwd);
+			// A step after the create that fails (a lookalike read, the plan reload) must not lose the item the create made: its ref is returned,
+			// so the spawn counts it as made, and the next plan read shows it.
+			try {
+				await create(job, phase, item.title, cwd, [], "pending", undefined, `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, (ref, fresh, issue) => { out = { ref, fresh, gone: issue.metadata?.[META.removed] === true ? "removed" : issue.status === "closed" ? "closed" : undefined }; });
+				await load(job, cwd);
+			} catch (error) {
+				if (!out) throw error;
+				debug(error);
+			}
 			return out!;
 		},
 		async recordParent(job) {

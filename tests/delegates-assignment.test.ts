@@ -612,3 +612,10 @@ test("taskMarker reads a line-start marker and trims a carriage return", () => {
   expect(taskMarker("Do it.\r\nKata task: Port module alpha\r\nThen report.")).toBe("Port module alpha");
   expect(taskMarker("see Kata task: Port module alpha")).toBeUndefined();
 });
+
+test("a Kata task line does not hide the refusal of another ticket the text marks as its task", async () => {
+  const a = lead(); await a.plan(["Existing job", "Other step"]);
+  const foreign = await ticketRef("Foreign ticket");
+  await heldByAnotherDelegate(foreign, "other");
+  await expectRejection(a.delegates.check([`task: ${foreign}\nKata task: Existing job`], undefined, undefined, NO_JOB), /cannot be delegated|already delegated|held/);
+});

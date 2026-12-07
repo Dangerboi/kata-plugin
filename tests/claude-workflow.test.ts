@@ -154,7 +154,7 @@ test("a marker item the lead removed is not brought back by a later spawn with t
 	expect(tagged(again.prompt)).not.toContain("Your Kata issue is");
 	const kids = (await itemsOf(h)).filter(c => c.title === "Port module beta");
 	expect(kids.every(c => c.metadata["todo.removed"] === true)).toBe(true);
-	expect(await view(h)).toContain("which is closed or was removed");
+	expect(await view(h)).toContain("which was removed from the plan");
 });
 
 test("a lead's append with no phase skips the phase a Workflow's items went under", async () => {

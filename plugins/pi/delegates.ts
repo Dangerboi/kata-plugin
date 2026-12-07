@@ -1,6 +1,6 @@
 // Generated from core/delegates.ts; edit there.
 import { taskMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
-import { markerCapLine, markerClosedLine, markerLocalLine, markerNoPlanLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
+import { markerCapLine, markerClosedLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
 import { escapeRegExp, FULL_ID_REF, citesIssue, hasRef, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
@@ -380,7 +380,7 @@ interface DelegatesEnv {
 	// The address the plugin derived for the lead's session, once it has one: a delegate started before it landed hands back to it.
 	derivedInbox(): string | undefined;
 	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again (`fresh` false); `gone`: the item is closed or was removed, and is not brought back, so a retry or a second spawn of one run makes no second child.
-	append(job: Job, item: { title: string; phase?: string; key: string }): Promise<{ ref: string; fresh: boolean; gone: boolean }>;
+	append(job: Job, item: { title: string; phase?: string; key: string }): Promise<{ ref: string; fresh: boolean; gone?: "closed" | "removed" }>;
 	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
 	// plan waits for its replay.
@@ -581,7 +581,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (!(error instanceof Refusal)) throw error;
 				// The item a `Kata task:` line names, already delegated or held: not a refusal, the agent runs untracked with it as context (see makeItem).
 				const marked = taskMarker(text);
-				if (marked !== undefined && error.missing === undefined && !error.targets && src.tasks.some(t => !t.ticket && itemTitle(t).trim().toLowerCase() === marked.trim().toLowerCase())) return {};
+				// Only a refusal that names that item's own ref: any other (a ticket the text marks, a ref in `ignore`) stands.
+				const own = marked === undefined ? undefined : src.tasks.find(t => !t.ticket && itemTitle(t).trim().toLowerCase() === marked.trim().toLowerCase());
+				if (own && error.missing === undefined && !error.targets && error.message.includes(own.ref)) return {};
 				const before = ignore.size;
 				// An open plan item's own ticket that Kata lost is not a cited ref: its refusal stands. A closed item's is only text now.
 				if (error.missing !== undefined && !taskPosition(text, error.missing) && !src.tasks.some(task => OPEN.has(task.status) && !!task.ticket && isIssue(error.missing!, task.ticket))) ignore.add(error.missing);
@@ -720,7 +722,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const cap = LIMITS.spawnItemsPerRun;
 		if (!open && r.run && env.store.records(lead).filter(o => o.run === r.run && o.madeItem).length >= cap) { env.tell(`marker-cap:${r.run}`, markerCapLine(r.run, cap), lead); return undefined; }
 		const phase = r.itemPhase;
-		const made = open ? { ref: open.ref, fresh: false, gone: false } : await env.append(job, { title, phase, key: r.run ?? r.id });
+		const made: { ref: string; fresh: boolean; gone?: "closed" | "removed" } = open ? { ref: open.ref, fresh: false } : await env.append(job, { title, phase, key: r.run ?? r.id });
+		if (made.gone === "removed") { r.contextRefs = [made.ref]; env.tell(`marker-removed:${made.ref}`, markerRemovedLine(name, title, made.ref), lead); return undefined; }
 		if (made.gone) return closedOf(made.ref);
 		if (taken(r).has(made.ref)) return takenOf(made.ref);
 		// An item this run made counts once: a retry after a failure past the create replays the key (not fresh), and no record of the run holds it yet.
