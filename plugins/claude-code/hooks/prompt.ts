@@ -18,7 +18,7 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 	let carried: Section[] = [];
 	let held: Held | undefined;
 	// Lines about Workflow runs: a wait that ended (its notification names the call or the task), then the run lines owed.
-	const runLines: string[] = [];
+	const runLines: { key: string; line: string }[] = [];
 	let entered: Awaited<ReturnType<typeof enter>> | undefined;
 	try {
 		const { rt, ctx } = entered = await enter($);
@@ -31,20 +31,21 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 			for (const tag of ["tool-use-id", "task-id"]) {
 				const id = new RegExp(`<${tag}>([^<\\s]+)</${tag}>`).exec(e.text)?.[1];
 				const ended = id ? rt.core.todo.waitEnded(ctx, id, status) : undefined;
-				if (ended) { runLines.push(ended); break; }
+				if (ended) { runLines.push({ key: `wait-ended:${id}`, line: ended }); break; }
 			}
 		}
-		runLines.push(...rt.core.todo.workflowLines(ctx));
+		const stamp = await $.clock.now();
+		runLines.push(...rt.core.todo.workflowLines(ctx).map((line, i) => ({ key: `run-line:${stamp}:${i}`, line })));
 	} catch (error) {
 		runtime()?.debug(error);
 	}
-	const context = [...carried.map(([name, text]) => tagged(name, text)), ...runLines];
+	const context = [...carried.map(([name, text]) => tagged(name, text)), ...runLines.map(r => r.line)];
 	const rt = runtime();
 	const hinted = rt?.todoGone === true && rt.todoGoneUntold;
 	if (hinted) context.push(TODO_GONE_HINT);
 	const done = await next(context.length ? { ...e, context: [...(e.context ?? []), ...context] } : e);
 	// A dropped prompt never reached the model: the lines it was to carry wait in the lead's queue for the next result.
-	if (entered && runLines.length && "drop" in done && done.drop) for (const line of runLines) entered.rt.core.todo.tell(entered.ctx, `prompt-line:${line}`, line);
+	if (entered && runLines.length && "drop" in done && done.drop) for (const r of runLines) entered.rt.core.todo.tell(entered.ctx, r.key, r.line);
 	if (hinted && rt && !("drop" in done && done.drop)) rt.todoGoneUntold = false;
 	// On a version miss this prompt's own sections go unrecorded and are sent again with the next prompt, which costs tokens only.
 	if (held && carried.length && !("drop" in done && done.drop)) await remember($, held, Object.fromEntries(carried)).catch(runtime()?.debug);

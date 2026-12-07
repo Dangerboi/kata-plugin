@@ -72,7 +72,16 @@ test("a named workflow whose prompts come from its args is not told to relaunch,
 	const h = await started();
 	const viaArgs = await h.fire("tool.call", { tool: "Workflow", tool_use_id: "toolu_args", script: "agent({ prompt: args.prompt });", args: { prompt: 'Work on "Implement parser module"' } }, () => ({ result: { status: "async_launched", taskId: "t" } }));
 	expect(viaArgs.context).toBeUndefined();
-	const other = await started();
-	await other.fire("tool.call", { tool: "Workflow", tool_use_id: "toolu_remote", script: "x" }, () => ({ result: { status: "remote_launched", taskId: "r" } }));
-	expect(await view(other)).not.toContain("waiting on Workflow");
+	for (const [id, result, marked] of [["toolu_remote", { status: "remote_launched", taskId: "r" }, false], ["toolu_failed", { status: "async_launched", error: "no such script" }, false], ["toolu_ok", { status: "async_launched", taskId: "k" }, true]] as const) {
+		const other = await started();
+		await other.todo({ op: "start", task: "Implement parser module" });
+		await other.fire("tool.call", { tool: "Workflow", tool_use_id: id, script: "x" }, () => ({ result }));
+		expect((await view(other)).includes("waiting on Workflow"), id).toBe(marked);
+	}
+});
+
+test("a quoted title inside a workflow's args is read as written", async () => {
+	const h = await started();
+	const done = await h.fire("tool.call", { tool: "Workflow", tool_use_id: "toolu_nested", script: "x", args: { stages: [{ prompt: 'Work on "Implement parser module"' }] } }, () => ({ result: { status: "async_launched", taskId: "n" } }));
+	expect(done.context).toBeUndefined();
 });

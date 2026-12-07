@@ -2285,3 +2285,15 @@ test("a task-notification prompt that is dropped leaves its wait-ended line for 
 	await h.fire("prompt.submit", { text: "<tool-use-id>toolu_drop</tool-use-id><status>failed</status>", wait: true, origin: { kind: "task-notification" } }, () => ({ drop: "busy" }));
 	expect(((await h.todo({ op: "view" })).result as string)).toContain("Workflow research ended (failed)");
 });
+
+test("a Stop that ends two waits over one task names the task once", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Reviewed task"] });
+	await h.todo({ op: "start", task: "Reviewed task" });
+	await launchWorkflow(h, "toolu_once_a", "first");
+	await launchWorkflow(h, "toolu_once_b", "second");
+	await stopWith(h, []);
+	const result = (await h.todo({ op: "view" })).result as string;
+	expect(result.split("\n").filter(line => line.includes("waited on it"))).toHaveLength(1);
+});

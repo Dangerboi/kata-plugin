@@ -19,6 +19,14 @@ async function scriptAt($: EngineInterface, path: string | undefined): Promise<s
 	}
 }
 
+// Every string value in the arguments, so a quoted title is read as written and not as JSON escapes it.
+function stringsOf(value: unknown): string[] {
+	if (typeof value === "string") return [value];
+	if (Array.isArray(value)) return value.flatMap(stringsOf);
+	if (value && typeof value === "object") return Object.values(value).flatMap(stringsOf);
+	return [];
+}
+
 // The lead's Workflow call. The script's agents are tracked only when their prompts name plan items, so the lead is told when
 // none does; while the run is in flight the tasks the lead had in progress are waited on rather than reminded of.
 export const onWorkflowCall: Hook<"tool.call"> = async ($, e, next) => {
@@ -43,7 +51,7 @@ export const onWorkflowCall: Hook<"tool.call"> = async ($, e, next) => {
 		if (!name && out?.workflowName) workflowNames.set(e.tool_use_id, out.workflowName);
 		const { rt, ctx } = entered;
 		// A named workflow's prompts may come from its arguments: they are scanned with the script.
-		const args = e.args === undefined ? "" : typeof e.args === "string" ? e.args : JSON.stringify(e.args);
+		const args = stringsOf(e.args).join("\n");
 		const line = rt.core.todo.workflowAdvice(ctx, script === undefined ? undefined : `${script}\n${args}`);
 		// A run that failed to launch, or runs remotely, never ends in this session's task list.
 		if (!out?.error && out?.status !== "remote_launched") rt.core.todo.waitOn(ctx, { call: e.tool_use_id, task: out?.taskId, label });

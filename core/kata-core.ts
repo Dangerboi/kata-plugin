@@ -4676,9 +4676,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			// No Workflow is running any more: every wait ends, and its line waits for the lead's next result.
 			waitsEnded(ctx: HostContext): void {
 				if (!main(ctx) || sid(ctx) !== currentId) return;
+				// Each task is named once, by the first ended wait that held it.
+				const named = new Set<string>();
 				for (const w of state.waits.splice(0)) {
-					const line = endedWait(w);
-					if (line) tellLead(`wait-ended:${w.call}`, line, ctx);
+					const refs = w.refs.filter(ref => !named.has(ref) && state.plan.tasks.some(t => t.ref === ref && OPEN.has(t.status) && leads(t)));
+					refs.forEach(ref => named.add(ref));
+					if (refs.length) tellLead(`wait-ended:${w.call}`, waitEndedLine({ label: w.label, refs }), ctx);
 				}
 			},
 			section: todoSection,

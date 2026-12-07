@@ -21,18 +21,19 @@ export const meta = {
 }
 // The plan: todo init with "Implement parser module", "Review the parser module" and the ticket item "example#ef56: document the parser output".
 const CONTEXT = 'Background: example#ab12 (the parser design) and example#cd34 (the old lexer).'
-const [built] = await parallel([
+await parallel([
   () => agent(`Work on "Implement parser module". Leave the Kata issue open: the fix stage finishes it.\n${CONTEXT}`, { label: 'build', phase: 'Build' }),
   () => agent(`task: example#ef56\nDocument the parser output.\n${CONTEXT}`, { label: 'docs', phase: 'Build' }),
 ])
-const review = await agent(`Work on "Review the parser module": review the change below and list what to fix. Change nothing.\n${built}`, { label: 'review', phase: 'Review' })
-await agent(`Work on "Implement parser module": fix what the review found.\n${CONTEXT}\n${review}`, { label: 'fix', phase: 'Fix' })
+await agent(`Work on "Review the parser module": review the parser change and list what to fix. Change nothing.`, { label: 'review', phase: 'Review' })
+await agent(`Work on "Implement parser module": fix what the review found.\n${CONTEXT}`, { label: 'fix', phase: 'Fix' })
 ```
 
 - A tracked agent closes its issue when it finishes. Write `leave the Kata issue open` in the prompt of a stage that a later stage finishes, as the build stage does here.
 - The shared `CONTEXT` block cites two refs. Each tracked prompt marks its one task (a quoted title, or `task: example#ef56`), so the other refs are context only.
 - The reviewer has a plan item of its own, quoted in its prompt, so it is tracked and no two agents work one item. Its prompt leaves out `CONTEXT`: a prompt that cites two refs and marks neither is refused (below).
-- A reviewer that has no item of its own must name nothing of the plan: no item title and no plan ref. A prompt that names exactly one unmarked ref, or one item's title, binds to it as its task. Do not embed an earlier agent's output that may name an item or its ref.
+- Pass one agent's result to the next without naming items: an embedded report that names an item's title or ref makes the spawn name two targets, and it is refused. Have the agent write its report to a file and tell the next agent the path.
+- A reviewer that has no item of its own must name nothing of the plan: no item title and no plan ref. A prompt that names exactly one unmarked ref, or one item's title, binds to it as its task.
 - When the plan has an open item and the lead launches a Workflow whose script names none, the launch result says the agents run untracked. A script the plugin cannot read gets a line saying so.
 - After the run, the untracked agents of one run are told together (`3 agents of Workflow run wf_x ran untracked (...)`), one line per run for those that ended since the last result, where each agent would otherwise have told its own.
 
