@@ -69,8 +69,8 @@ function leftoverProcesses(): string[] {
     const mark = `KATA_TEST_ROOT=${root}`;
     return readdirSync("/proc").filter(pid => /^\d+$/.test(pid) && Number(pid) !== process.pid).flatMap(pid => {
       try {
-        if (!readFileSync(`/proc/${pid}/environ`, "latin1").split("\0").includes(mark)) return [];
-        return [`${pid} ${readFileSync(`/proc/${pid}/cmdline`, "latin1").replaceAll("\0", " ").trim()}`];
+        if (!readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(mark)) return [];
+        return [`${pid} ${readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim()}`];
       } catch { return []; }
     });
   }
@@ -195,8 +195,8 @@ try {
   // (macOS) only a process whose arguments name a path under the root is found.
   let leftovers = leftoverProcesses();
   // `kata daemon stop` returns once the daemon removed its runtime record, before its teardown ends: a stopped daemon
-  // gets 5 s to exit before it counts as left over.
-  for (const until = Date.now() + 5000; leftovers.length && Date.now() < until; leftovers = leftoverProcesses()) await Bun.sleep(100);
+  // gets 5 s to exit before it counts as left over. An interrupted run stops what is left at once.
+  for (const until = Date.now() + 5000; leftovers.length && !signalled && Date.now() < until; leftovers = leftoverProcesses()) await Bun.sleep(100);
   for (const line of leftovers) { try { process.kill(Number(line.split(" ")[0]), "SIGKILL"); } catch { /* already gone */ } }
   if (leftovers.length) {
     console.error(`${leftovers.length} process(es) outlived their test file; stopped now:\n${leftovers.join("\n")}`);
