@@ -193,7 +193,10 @@ try {
   // A process a test started that outlived its file (an events follower whose host never stopped it, a daemon the stop
   // missed) inherited KATA_TEST_ROOT: stop it, and fail the run. A daemon names the root nowhere else; without /proc
   // (macOS) only a process whose arguments name a path under the root is found.
-  const leftovers = leftoverProcesses();
+  let leftovers = leftoverProcesses();
+  // `kata daemon stop` returns once the daemon removed its runtime record, before its teardown ends: a stopped daemon
+  // gets 5 s to exit before it counts as left over.
+  for (const until = Date.now() + 5000; leftovers.length && Date.now() < until; leftovers = leftoverProcesses()) await Bun.sleep(100);
   for (const line of leftovers) { try { process.kill(Number(line.split(" ")[0]), "SIGKILL"); } catch { /* already gone */ } }
   if (leftovers.length) {
     console.error(`${leftovers.length} process(es) outlived their test file; stopped now:\n${leftovers.join("\n")}`);
