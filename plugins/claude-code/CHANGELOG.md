@@ -8,9 +8,9 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Workflow
 
-- A `Workflow` launch tells the lead when none of its script's agent prompts names an open plan item, so its agents will run untracked; a script the plugin cannot read gets a line saying so. The agents of one run that ran untracked are told as one line per run, not one each. See [Track Workflow agents](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/track-workflow-agents.md) Thanks to @salmonumbrella ([#299](https://github.com/Dangerboi/kata-plugin/issues/299)).
-- A Workflow agent Kata refuses is denied with a message that says it did not run, and the lead's next result or prompt tells it once per run and reason Thanks to @salmonumbrella ([#300](https://github.com/Dangerboi/kata-plugin/issues/300)).
-- Tasks the lead has in progress when it launches a Workflow wait on it: `todo view` shows `waiting on Workflow <name>`, and the Stop reminder leaves them out. A Stop does not remind while a Workflow, a subagent or a shell is in flight. The wait ends with the run's notification or a Stop that lists no Workflow, and the lead is told to review the result Thanks to @salmonumbrella ([#305](https://github.com/Dangerboi/kata-plugin/issues/305)).
+- A `Workflow` launch tells the lead when none of its script's agent prompts names an open plan item, so its agents will run untracked; a script the plugin cannot read gets a line saying so. The agents of one run that ran untracked are told as one line per run, not one each. See [Track Workflow agents](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/track-workflow-agents.md). Thanks to @salmonumbrella ([#299](https://github.com/Dangerboi/kata-plugin/issues/299)).
+- A Workflow agent Kata refuses is denied with a message that says it did not run, and the lead's next result or prompt tells it once per run and reason. Thanks to @salmonumbrella ([#300](https://github.com/Dangerboi/kata-plugin/issues/300)).
+- Tasks the lead has in progress when it launches a Workflow wait on it: `todo view` shows `waiting on Workflow <name>`, and the Stop reminder leaves them out. A Stop does not remind while a Workflow or a subagent is in flight; a background shell or a monitor does not hold the reminder back. The wait ends with the run's notification or a Stop that lists no Workflow, and the lead is told to review the result. Thanks to @salmonumbrella ([#305](https://github.com/Dangerboi/kata-plugin/issues/305)).
 
 ### Changed
 

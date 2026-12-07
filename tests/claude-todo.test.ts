@@ -2217,15 +2217,18 @@ const launchWorkflow = (h: ClaudeHost, call: string, name = "research") =>
 const stopWith = (h: ClaudeHost, background_tasks?: unknown[]) => h.fire("classic.Stop", { stop_hook_active: false, last_assistant_message: "Done for now.", ...(background_tasks ? { background_tasks } : {}) });
 const running = (type: string) => ({ id: "bg1", type, status: "running", description: "work" });
 
-test("a Stop with a Workflow, a subagent or a shell in flight does not remind or count; a monitor alone does not silence it", async () => {
+test("a Stop with a Workflow or a subagent in flight does not remind or count; a background shell or a monitor alone does not silence it", async () => {
 	const h = host();
 	await h.start();
 	await h.todo({ op: "init", items: ["Reminded task"] });
 	await h.todo({ op: "start", task: "Reminded task" });
 	await h.prompt("go");
-	for (const type of ["workflow", "subagent", "shell"]) expect((await stopWith(h, [running(type)])).block, type).toBeUndefined();
+	for (const type of ["workflow", "subagent"]) expect((await stopWith(h, [running(type)])).block, type).toBeUndefined();
+	const progress = () => h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command: "true" }, () => ({ result: "ok", text: "ok" }));
+	expect((await stopWith(h, [running("shell")])).block).toContain("Reminded task");
+	await progress();
 	expect((await stopWith(h, [running("monitor")])).block).toContain("Reminded task");
-	await h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command: "true" }, () => ({ result: "ok", text: "ok" }));
+	await progress();
 	expect((await stopWith(h, [])).block).toContain("Reminded task");
 });
 

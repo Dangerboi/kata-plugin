@@ -3098,19 +3098,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	}
 	// The agents of one Workflow run that ran untracked and exited, told once as one line per run (a script's agents otherwise tell one line each).
 	function untrackedRunNotices(ctx: HostContext): TodoNotice[] {
-		if (!main(ctx) || sid(ctx) !== currentId) return [];
-		const runs = new Map<string, DelegateRecord[]>();
-		for (const r of host.delegateStore.records()) {
-			if (r.leadSessionId !== currentId || !r.run || !r.exited || !isUntracked(r) || !r.unnamed || r.unnamed.told) continue;
-			runs.set(r.run, [...runs.get(r.run) ?? [], r]);
+		const runs = new Map<string, string[]>();
+		for (const n of tellOnce(ctx, r => r.exited && isUntracked(r) && r.run ? r.unnamed : undefined, (r): TodoNotice => ({ kind: "untracked-run", run: r.run!, names: [nameOf(r)] }))) {
+			if (n.kind === "untracked-run") runs.set(n.run, [...runs.get(n.run) ?? [], ...n.names]);
 		}
-		const out: TodoNotice[] = [];
-		for (const [run, records] of runs) {
-			for (const r of records) { r.unnamed!.told = true; host.delegateStore.put(r); }
-			out.push({ kind: "untracked-run", run, names: records.map(nameOf) });
-		}
-		if (out.length) void serial(async job => { persist(job); }).catch(debug);
-		return out;
+		return [...runs].map(([run, names]): TodoNotice => ({ kind: "untracked-run", run, names }));
 	}
 
 	// The Workflow agents Kata refused since the last result, one line per run and reason.

@@ -69,10 +69,11 @@ export const onStop: Hook<"classic.Stop"> = async ($, e, next) => {
 		try {
 			const { rt, ctx } = await enter($);
 			const tasks = Array.isArray(e.background_tasks) ? e.background_tasks : undefined;
-			// No Workflow in flight any more: the tasks waiting on one are the lead's again. A monitor is no work that is still running, and a
-			// session may keep one for good, so it does not silence the reminder.
+			// No Workflow in flight any more: the tasks waiting on one are the lead's again.
 			if (tasks && !tasks.some(t => t.type === "workflow")) rt.core.todo.waitsEnded(ctx);
-			const busy = (tasks ?? []).some(t => t.type === "workflow" || t.type === "subagent" || t.type === "shell");
+			// Only work that ends on its own and wakes the lead holds the reminder back: a Workflow or a subagent. A background shell (a dev
+			// server, a watcher) or a monitor may run for the rest of the session, so it does not.
+			const busy = (tasks ?? []).some(t => (t.type === "workflow" || t.type === "subagent") && (t.status === "running" || t.status === "pending"));
 			const reminder = await rt.core.session.stop(ctx, [{ role: "assistant", content: e.last_assistant_message ?? "" }], next.signal, true, busy);
 			if (reminder) return { block: reminder };
 		} catch (error) {

@@ -54,6 +54,6 @@ Change the refused agent's prompt and run it again.
 
 ## The lead waits on its run
 
-When the lead launches a Workflow while it has tasks in progress, those tasks wait on the run. `todo view` marks each `— waiting on Workflow <name>`, and the Stop reminder leaves them out. A Stop does not remind at all while a Workflow, a subagent or a shell is still in flight.
+When the lead launches a Workflow while it has tasks in progress, those tasks wait on the run. `todo view` marks each `— waiting on Workflow <name>`, and the Stop reminder leaves them out. A Stop does not remind at all while a Workflow or a subagent is still in flight. A background shell (a dev server, a watcher) or a monitor can run for the rest of the session, so it does not hold the reminder back.
 
 The wait ends when the run's completion notification arrives, or at a Stop that lists no Workflow in flight. The lead is then told to review the result and mark each waiting task done with evidence, block it or drop it. Kata's state is not touched: the plugin never marks a waited task done or blocked for the lead.
