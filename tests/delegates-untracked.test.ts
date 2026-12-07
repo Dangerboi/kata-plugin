@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
 import { snapshotEntry } from "../core/kata-core";
 import { delegatesFixture } from "./delegates-fixture";
+import { notInitialized } from "./kata-errors";
 
 // Untracked delegates and reports: an untracked delegate's report on the plan parent, its follow-ups, and the report posted under its teammate.
 const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, refOf, ticketRef, resume, closeByDelegate, savedDelegates, latestSnapshot, reportsOf, requestsFor } = delegatesFixture();
@@ -347,6 +348,23 @@ test("a delegate whose text names the plan parent, by its ref or its quoted titl
   await a.delegates.apply({ type: "reported", id: "by-ref-2", text: "Nothing odd." }, NO_JOB);
   await a.delegates.apply({ type: "exited", id: "by-ref-2", outcome: "completed" }, NO_JOB);
   expect((await reportsOf(parent)).map(c => c.body)).toEqual(["Report from subagent by-ref-2:\n\nNothing odd."]);
+});
+
+test("a failing project lookup does not make a prompt naming the plan parent by its ref look unnamed", async () => {
+  const first = lead(); const parent = await first.plan(["Build the sigma widget", "Lead step"]);
+  const a = await resume(first);
+  // One refused read drops the cached project list, so the next lookup asks Kata again and fails.
+  fault.refuse = args => args[0] === "show" ? notInitialized() : undefined;
+  await a.view();
+  fault.refuse = undefined;
+  fault.failing = args => args[0] === "projects";
+  const lines: string[] = [];
+  await a.view();
+  await a.delegates.apply(a.started("by-ref-fault", `Research the sigma widget layout for ${parent} and report back`), NO_JOB);
+  lines.push(...await untrackedLines(a, "Lead step"));
+  await a.delegates.apply({ type: "exited", id: "by-ref-fault", outcome: "completed" }, NO_JOB);
+  lines.push(...await untrackedLines(a, "Lead step", "view"));
+  expect(lines).toEqual([]);
 });
 
 test("a tie, or one shared word, gets the generic line", async () => {

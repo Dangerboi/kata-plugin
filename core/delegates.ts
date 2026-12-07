@@ -101,8 +101,8 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	}
 	const targets = [...new Set([...named.map(t => t.ticket ?? t.ref), ...others])];
 	if (targets.length > 1) throw new Refusal(`${spawn} names more than one ticket or plan item (${targets.join(", ")}). Name one ticket per task and split the work across tasks. To work one and cite the others for reading, quote the one item's exact title or write "task: <ref>"; the other refs are then context only.`, targets);
-	const contextOf = (key: string, item?: Task): { context?: string[] } => {
-		const context = qualifiedRefs(text, projects).filter(ref => !isIssue(ref, key) && !(item && isIssue(ref, item.ref)));
+	const contextOf = (key: string): { context?: string[] } => {
+		const context = qualifiedRefs(text, projects).filter(ref => !isIssue(ref, key));
 		return context.length ? { context } : {};
 	};
 	const ticket = others[0] ?? named[0]?.ticket;
@@ -113,7 +113,7 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 		if (taken.has(task.ref) || task.delegated) throw new Refusal(`Plan task ${task.ref} is already delegated.`);
 		if (task.holder) throw new Refusal(`${heldMessage(task.ref, task.holder)}; take it over first (${wording.takeOverFirst}).`);
 		if (task.status === "blocked") return plan.local ? {} : { blocked: { ref: task.ref } };
-		return plan.local ? { wait: true, ...contextOf(task.ref, task) } : { ref: task.ref, title: task.content, ...contextOf(task.ref, task) };
+		return plan.local ? { wait: true, ...contextOf(task.ref) } : { ref: task.ref, title: task.content, ...contextOf(task.ref) };
 	}
 	if (taken.has(ticket)) throw new Refusal(`Ticket ${ticket} is already delegated.`);
 	// Items naming one ticket share its ref, so the delegated one is the item whose text the prompt quotes,
@@ -123,7 +123,7 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	const siblings = plan.tasks.filter(t => t !== item && t.ticket === ticket && OPEN.has(t.status));
 	if (siblings.length) throw new Refusal(`${spawn} would delegate ${ticket}, but other open plan items name it (${siblings.map(t => `"${t.content}"`).join(", ")}). A delegate closes its whole ticket. Delegate the ticket only when no other open item names it, or plan the work as child issues (${wording.planUnder(ticket)}) and delegate one of those.`);
 	if (item?.status === "blocked") return { blocked: { ref: ticket } };
-	return { ref: ticket, ticket: true, title: item && (itemTicket(item.content)?.action ?? item.content), ...contextOf(ticket, item) };
+	return { ref: ticket, ticket: true, title: item && (itemTicket(item.content)?.action ?? item.content), ...contextOf(ticket) };
 }
 
 const wordsOf = (text: string): Set<string> => new Set(text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
@@ -575,7 +575,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
 		const named = namedTargets(src.tasks, r.text, projects, src.parent);
 		if (!src.tasks.length || named.tasks.length || named.tickets.length) return undefined;
-		if (src.parent && (qualifiedRefs(r.text, projects).some(ref => isParent(ref, src.parent)) || await namesParentTitle(job, src, r.text))) return undefined;
+		if (src.parent && (qualifiedRefs(r.text).some(ref => isParent(ref, src.parent)) || await namesParentTitle(job, src, r.text))) return undefined;
 		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => isParent(t.ticket, src.parent) || held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
 		return match ? { match } : {};
 	}
