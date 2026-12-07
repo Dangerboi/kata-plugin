@@ -11013,7 +11013,7 @@ async function withCore(event, fn) {
 async function preToolUse({ core, root, ctx, child }, event) {
   const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
   if (child)
-    await root.delegates.used(child, NO_JOB);
+    await root.delegates.retryAssignment(child, NO_JOB);
   if (name === "invoke_subagent") {
     if (child || typeof args.Prompt !== "string")
       return ASK;
@@ -11084,7 +11084,9 @@ async function postToolUse({ core, root, ctx, state, rootId, child }, event) {
   if (call)
     await core.tools.result(ctx, { toolName: call.tool, input: call.input, content: event.result, ...call.tool === "bash" ? { details: { exitCode: exitCode(event.result) } } : {} });
 }
-async function preInvocation({ core, ctx, state, child }, event) {
+async function preInvocation({ core, root, ctx, state, child }, event) {
+  if (child)
+    await root.delegates.woken(child, NO_JOB);
   const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
   const notice = child ? "" : await core.todo.view(ctx);
   const text = [sections.assignment, sections.inbox, sections.todoRules && agyText(sections.todoRules), sections.plan, notice && agyText(notice)].filter(Boolean).join(`

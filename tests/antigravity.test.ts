@@ -248,6 +248,36 @@ test("a subagent is bound by the conversation id its spawn result names, and its
   expect((await show(ref)).comments.map((comment: any) => comment.body).join("\n")).toContain("3 entries");
 });
 
+test("a subagent that asks the lead, stops and is answered resumes its item, and only its final report hands it back", async () => {
+  const lead = conversation();
+  await lead.event("SessionStart");
+  const content = "- [ ] Count files\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  const ref = refOf((await childrenOf(lead.id))[0]);
+  const child = conversation(lead.id);
+  const spawn = lead.tool("invoke_subagent", { Prompt: "Plan item \"Count files\": run ls and report how many entries there are.", Role: "File Counter", TypeName: "self" });
+  expect(await spawn.pre()).toEqual({ decision: "ask" });
+  await spawn.post(`Created the following subagent:\n{\n  "conversationId":  "${child.id}"\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.`);
+  await child.event("SessionStart");
+  await child.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 });
+  // The child asks for guidance and goes idle; the lead's turn ends before it answers.
+  await child.tool("send_message", { Message: "Which folder should I count?", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+  await child.event("Stop", stop());
+  await lead.event("Stop", stop(false));
+  // The lead's answer wakes the child: its next turn and tool call resume the item.
+  await child.event("PreInvocation", { initialNumSteps: 4, invocationNum: 1 });
+  expect(await child.tool("run_command", { CommandLine: "ls", WaitMsBeforeAsync: 5000, toolSummary: "ls" }).pre()).toEqual({ decision: "ask" });
+  // Core resumes the record on its item, as for a woken teammate on any host: the question is no longer its report.
+  expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "started", ref, followUp: true });
+  await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+  await child.event("Stop", stop());
+  await lead.event("Stop", stop());
+  expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "settled", report: "3 entries" });
+  const comments = (await show(ref)).comments.map((comment: any) => comment.body).join("\n");
+  expect(comments).toContain("3 entries");
+  expect(comments).not.toContain("Which folder");
+});
+
 test("two subagents started in parallel each bind to their own item", async () => {
   const lead = conversation();
   await lead.event("SessionStart");

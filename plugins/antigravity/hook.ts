@@ -216,7 +216,8 @@ async function withCore<T>(event: HookEvent, fn: (run: Run) => Promise<T>): Prom
 
 async function preToolUse({ core, root, ctx, child }: Run, event: HookEvent): Promise<HookResult> {
 	const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
-	if (child) await root.delegates.used(child, NO_JOB);
+	// A child that runs again after its Stop (answered after a question, say) takes back that exit, or resumes a record already handed back.
+	if (child) await root.delegates.retryAssignment(child, NO_JOB);
 	if (name === "invoke_subagent") {
 		// A child's own subagents run untracked; a lead's spawn is refused only for what core refuses (a task another session holds).
 		if (child || typeof args.Prompt !== "string") return ASK;
@@ -281,7 +282,9 @@ async function postToolUse({ core, root, ctx, state, rootId, child }: Run, event
 }
 
 // What a model invocation is given: the plan rules, the plan, the inbox and a child's assignment, when it changed.
-async function preInvocation({ core, ctx, state, child }: Run, event: HookEvent): Promise<HookResult> {
+async function preInvocation({ core, root, ctx, state, child }: Run, event: HookEvent): Promise<HookResult> {
+	// A child's turn after its Stop (woken by the lead's answer) resumes its record before its assignment is shown again.
+	if (child) await root.delegates.woken(child, NO_JOB);
 	const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
 	const notice = child ? "" : await core.todo.view(ctx);
 	const text = [sections.assignment, sections.inbox, sections.todoRules && agyText(sections.todoRules), sections.plan, notice && agyText(notice)].filter(Boolean).join("\n\n");
