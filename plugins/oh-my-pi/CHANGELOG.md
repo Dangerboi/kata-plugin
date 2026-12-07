@@ -8,8 +8,6 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
-- Keep qualified-ref matching in the shared core strict; Codex alone decodes its encoded `task_name` refs at the adapter boundary.
-
 - A lead that runs many `task` subagents no longer makes its session file and omp's memory grow with the square of their number.
   - Before, each saved state the plugin appended held every finished subagent the lead could still continue: with 93 subagents it was 54 KB, and the file kept every copy.
   - Each finished subagent is now saved once in its own entry, and again only when its own record changes or after a `/tree` back to before that entry.

@@ -10,14 +10,14 @@ import { NATIVE_WORDING } from "../core/wording";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
 export type CodexReservation = { ref?: string; ticket?: boolean; title?: string; blocked?: { ref: string; workspace?: string } };
-export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; agentPath?: string; agentId?: string; childId?: string; started?: boolean; reserved?: CodexReservation[] };
+export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; agentPath?: string; agentId?: string; started?: boolean; reserved?: CodexReservation[] };
 export type CodexUnboundStart = { id: string; agentType?: string; taskName?: string; agentPath?: string };
 export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; unboundStarts?: CodexUnboundStart[]; stopAttempts?: number; stopProgressed?: boolean };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_output?: any };
 
-export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string, taskName?: string, childId?: string): CodexCall | undefined {
-  if (agentId || childId) {
-    const matches = calls.filter(call => (agentId && call.agentId === agentId) || (childId && call.childId === childId));
+export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string, taskName?: string): CodexCall | undefined {
+  if (agentId) {
+    const matches = calls.filter(call => call.agentId === agentId);
     return matches.length === 1 ? matches[0] : undefined;
   }
   if (taskName) {
@@ -28,15 +28,12 @@ export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string
 }
 
 /** Parse the fields Codex may return for a Bash hook result. */
-export function codexBashDetails(response: Record<string, any>, event: Record<string, any> = {}): { exitCode: number | null; isError: boolean } {
+export function codexBashDetails(response: Record<string, any>): { exitCode: number | null } {
   // `status` can be ordinary JSON in Bash stdout. Only trust the structured
   // exit fields supplied by the hook protocol.
   const rawExit = response.exit_code ?? response.exitCode;
   const exitCode = typeof rawExit === "number" ? rawExit : null;
-  const isError = event.is_error === true || event.isError === true || event.error !== undefined ||
-    response.is_error === true || response.isError === true || response.error !== undefined ||
-    (exitCode !== null && exitCode !== 0);
-  return { exitCode, isError };
+  return { exitCode };
 }
 
 /** Decode Codex's task_name spelling without changing shared target matching. */

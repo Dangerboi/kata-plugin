@@ -8,8 +8,6 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Delegates
 
-- Keep qualified-ref matching in the shared core strict; Codex alone decodes its encoded `task_name` refs at the adapter boundary.
-
 - Each finished `Agent` subagent is saved in its own entry of the lead's saved record.
   - An earlier version of the plugin that resumes a lead this version saved does not see the lead's finished subagents: a later run of one is tracked as a new spawn.
 

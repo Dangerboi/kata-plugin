@@ -46,7 +46,6 @@ const identity = (value: unknown): string | undefined => {
   return undefined;
 };
 const agentType = eventAgent(event.agent_type) || eventAgent(event.agentType);
-const agentFromOutput = eventAgent(outputOf.agent_id) || eventAgent(outputOf.agentId) || eventAgent(outputOf.agent?.id);
 const threadSpawn = asObject(event.thread_spawn ?? event.threadSpawn);
 const threadSpawnPath = identity(threadSpawn.agent_path || threadSpawn.agentPath || event.agent_path || event.agentPath);
 const transcriptSpawnPath = (sourceEvent: CodexEvent) => {
@@ -126,14 +125,15 @@ async function promptContext(core: any, ctx: any): Promise<string> {
 async function delegateStart(root: any, core: any, ctx: any, state: any) {
   const id = agentId || (typeof event.thread_id === "string" ? event.thread_id : rootId);
   if (!id) return;
-  let call: CodexCall | undefined = selectDelegateCall(state.calls, agentId, undefined, id);
+  let call: CodexCall | undefined = selectDelegateCall(state.calls, agentId);
   const taskName = identity(event.task_name) || identity(event.taskName) || identity(threadSpawn.task_name || threadSpawn.taskName);
   // A rollout path is a stable host identifier. Match it only exactly: a
   // suffix match lets nested paths (for example `auth/refactor` and
   // `refactor`) steal one another's reservations.
   const observedPath = threadSpawnPath || transcriptSpawnPath(event);
   if (!call && observedPath) {
-    const matches = state.calls.filter((item: CodexCall) => !item.started && (item.agentPath === observedPath || item.taskName === observedPath));
+    const childPath = taskName ? `${observedPath}/${taskName}` : undefined;
+    const matches = state.calls.filter((item: CodexCall) => !item.started && (item.agentPath === observedPath || item.agentPath === childPath || item.taskName === observedPath));
     if (matches.length === 1) call = matches[0];
   }
   if (!call && taskName) {
@@ -176,7 +176,12 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
 async function run() {
   if (name === "PreToolUse" && isSpawnTool(tool)) {
     await withCore(event, async (_core, ctx, state, save, root) => {
-      const text = spawnText({ prompt: textFrom(inputOf), description: inputOf.description, name: inputOf.agent_type });
+      // Keep task_name as the final, independently matched field. If it is
+      // folded into the prompt first, spawnText's description/agent type can
+      // hide the encoded project_shortid from the Codex adapter normalizer.
+      const taskName = identity(inputOf.task_name) || identity(inputOf.taskName);
+      const prompt = textFrom({ ...inputOf, task_name: undefined, taskName: undefined });
+      const text = [spawnText({ prompt, description: inputOf.description, name: inputOf.agent_type }), taskName].filter(Boolean).join("\n");
       await root.tools.call(ctx, { startsChild: true });
       let refusal: string | undefined;
       let reserved: CodexReservation[] | undefined;
@@ -194,7 +199,6 @@ async function run() {
       }
       if (refusal) return deny(refusal);
       state.calls = state.calls.filter((call: CodexCall) => call.id !== callId);
-      const taskName = identity(inputOf.task_name) || identity(inputOf.taskName);
       const agentPath = threadSpawnPath || transcriptSpawnPath(event);
       state.calls.push({ id: callId, text, name: inputOf.description, agent: inputOf.agent_type, ...(taskName ? { taskName } : {}), ...(agentPath ? { agentPath } : {}), ...(reserved ? { reserved } : {}) });
       // A child may emit SubagentStart before this spawn result. Its real
@@ -220,15 +224,13 @@ async function run() {
   if (name === "PostToolUse" && isSpawnTool(tool)) {
     await withCore(event, async (_core, ctx, state, save, root) => {
       const outputTask = identity(outputOf.task_name) || identity(outputOf.taskName) || identity(outputOf.ref) || identity(outputOf.task_ref);
-      const outputChild = eventAgent(outputOf.thread_id) || eventAgent(outputOf.threadId) || eventAgent(outputOf.conversation_id) || eventAgent(outputOf.conversationId);
       const outputSpawn = asObject(outputOf.thread_spawn ?? outputOf.threadSpawn);
       const outputPath = identity(outputSpawn.agent_path || outputSpawn.agentPath || outputOf.agent_path || outputOf.agentPath);
       const eventPath = transcriptSpawnPath(event);
-      let id = agentFromOutput || outputChild;
+      let id: string | undefined;
       const call: CodexCall | undefined = state.calls.find((item: CodexCall) => item.id === callId);
       if (call && outputTask) call.taskName = outputTask;
       if (call && (outputPath || eventPath)) call.agentPath = outputPath || eventPath;
-      if (call && outputChild) call.childId = outputChild;
       // v2 returns task metadata without a child id. If that child started
       // before this result, attach the result to the already-recorded run.
       if (call && !id && !call.agentId) {
@@ -244,7 +246,7 @@ async function run() {
           state.unboundStarts = unbound;
         }
       }
-      const occupied = id && state.calls.some((item: CodexCall) => item !== call && (item.agentId === id || item.childId === id));
+      const occupied = id && state.calls.some((item: CodexCall) => item !== call && item.agentId === id);
       if (id && call && !occupied) {
         state.unboundStarts = (state.unboundStarts ?? []).filter((start: CodexUnboundStart) => start.id !== id);
         call.agentId = id;
@@ -260,7 +262,7 @@ async function run() {
       // not fabricate an id or leave a reservation that can never be settled.
       // The child remains an untracked run unless SubagentStart raced this
       // event and already attached its real agent_id.
-      if (call && !id && !outputChild && !call.agentId && outputTask) {
+      if (call && !id && !call.agentId && outputTask) {
         call.taskName = outputTask;
       } else if (call && id && occupied) {
         // A duplicate agent id cannot safely identify this call. Retaining it
@@ -348,7 +350,7 @@ async function run() {
     await withCore(event, async (core, ctx, state) => {
       const rawContent = event.tool_response ?? event.tool_output;
       const response = outputOf;
-      const details = codexBashDetails(response, event);
+      const details = codexBashDetails(response);
       await core.tools.result(ctx, { toolName: tool, input: inputOf, content: rawContent, details });
       // A successful tool result is progress for the persistent Stop reminder cap.
       state.stopAttempts = 0;
