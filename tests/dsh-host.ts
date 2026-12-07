@@ -1,0 +1,192 @@
+// A fake dsh 0.2.3-alpha.4 host for the Cordis plugin in plugins/dsh. Shapes follow the published packages and a capture of
+// what dsh hands a plugin in five `dsh headless` runs (todo_write, a failing bash, write and edit, one subagent, two at once):
+//   @deepseek-ai/dsh-tools         `tools/pre-execute` and `tools/post-execute` waterfalls, `PreToolDecision`, `PostToolDecision`
+//   @deepseek-ai/dsh-agent         `agent/created` (awaited), `agent/pre-step` waterfall (`enter`/`reject`), `agent/turn-stopping`, `agent/disposed`
+//   @deepseek-ai/dsh-subagent      `subagent/start` and `subagent/end` (`SubagentRunInfo`: no call id), the `subagent/catalog` session event
+//   @deepseek-ai/dsh-subprocess    `spawn({argv, cwd, stdio, graceMs, signal, env})`, `handle.done`, collected output
+//   @deepseek-ai/dsh-storage-domain `open(spec)`: every stored record is parsed with its table's schema; a closed domain refuses use
+//   @deepseek-ai/dsh-system-prompt `section({name, order, text})`, text resolved per session at assembly
+//   @deepseek-ai/dsh-commands      `register({name, description, input: {hint}, handler})`; a missing hint throws
+// A spawned subagent's events come in the order the capture shows: `pre-execute` of the lead's `subagent` call, the child's
+// `agent/created`, `subagent/start`, the catalog event on the lead's session, then `post-execute` of the call.
+import { spawn } from "node:child_process";
+
+type Listener = (...args: any[]) => any;
+type Agent = { id: string; options: Record<string, unknown>; session: { id: string; header: { cwd: string; parentSession?: string } } };
+
+export interface ToolRun {
+	denied?: string;
+	// The model-visible text of the result after `tools/post-execute`.
+	text: string;
+	executed: boolean;
+}
+
+// What a tool returns in the fake: its value and text, or a failure.
+type ToolOutcome = { value: unknown; text: string } | { error: string };
+export type ToolBody = (args: any) => ToolOutcome | Promise<ToolOutcome>;
+
+const SENSITIVE = /KEY|PASSWORD|SECRET|TOKEN/i;
+let calls = 0;
+
+export function dshHost(options: { config?: Record<string, unknown>; cwd: string; storage?: Map<string, Map<string, unknown>> }) {
+	const listeners = new Map<string, Listener[]>();
+	const disposers: (() => unknown)[] = [];
+	const sections: { name: string; order: number; text: (context: { session?: { id: string } }) => string }[] = [];
+	const commands = new Map<string, any>();
+	const storage = options.storage ?? new Map<string, Map<string, unknown>>();
+	const agents = new Map<string, Agent>();
+	const sessionEvents: { session: string; type: string; data: unknown }[] = [];
+	// What the native todo tool recorded per agent: the `todo/write` events.
+	const todoWrites = new Map<string, unknown[]>();
+	const errors: unknown[] = [];
+
+	const on = (name: string, listener: Listener) => { listeners.set(name, [...listeners.get(name) ?? [], listener]); };
+	const emit = async (name: string, ...args: unknown[]) => { for (const listener of listeners.get(name) ?? []) await listener(...args); };
+	// A waterfall: the first listener runs first and calls `next` for the rest; the last `next` gives the base value.
+	const waterfall = <T>(name: string, args: unknown[], base: () => Promise<T>): Promise<T> => {
+		const chain = listeners.get(name) ?? [];
+		const run = (index: number): Promise<T> => index < chain.length ? Promise.resolve(chain[index](...args, () => run(index + 1))) : base();
+		return run(0);
+	};
+
+	const subprocess = {
+		spawn(spec: any) {
+			if (!Array.isArray(spec.argv) || typeof spec.cwd !== "string" || !(spec.graceMs > 0) || !spec.stdio) throw new Error("subprocess: the spawn spec must be fully specified");
+			const env: Record<string, string> = {};
+			for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !SENSITIVE.test(key) && !key.startsWith("DSH_")) env[key] = value;
+			for (const [key, value] of Object.entries(spec.env ?? {})) if (value === undefined) delete env[key]; else env[key] = value as string;
+			const out: Buffer[] = [], err: Buffer[] = [];
+			const child = spawn(spec.argv[0], spec.argv.slice(1), { cwd: spec.cwd, env, stdio: ["ignore", "pipe", "pipe"], signal: spec.signal });
+			child.stdout.on("data", chunk => out.push(chunk));
+			child.stderr.on("data", chunk => err.push(chunk));
+			const done = new Promise<{ exitCode: number | null; signal: string | null }>((resolve, reject) => {
+				child.on("error", error => (error as NodeJS.ErrnoException).name === "AbortError" ? resolve({ exitCode: null, signal: "SIGTERM" }) : reject(error));
+				child.on("close", (exitCode, signal) => resolve({ exitCode, signal }));
+			});
+			const reader = (chunks: Buffer[]) => ({ readFrom: (from: number) => ({ text: Buffer.concat(chunks).toString("utf8").slice(from), nextOffset: 0, lossy: false }) });
+			return { done, collected: { stdout: reader(out), stderr: reader(err) } };
+		},
+	};
+
+	const storageDomain = {
+		async open(spec: any) {
+			if (!/^[a-z][a-z0-9_]*$/.test(spec.name) || !Number.isInteger(spec.version)) throw new Error("invalid domain spec");
+			const tables = new Map<string, Map<string, unknown>>();
+			for (const [table, tableSpec] of Object.entries<any>(spec.tables)) {
+				const key = `${spec.name}/${table}`;
+				const stored = storage.get(key) ?? new Map<string, unknown>();
+				storage.set(key, stored);
+				for (const [id, raw] of stored) tableSpec.valueSchema.parse(structuredClone(raw));
+				tables.set(table, stored);
+			}
+			let closed = false;
+			const check = () => { if (closed) throw new Error(`domain '${spec.name}' is closed`); };
+			return {
+				table(name: string) {
+					const stored = tables.get(name)!;
+					return {
+						get: (id: string) => { check(); const value = stored.get(id); return value === undefined ? undefined : structuredClone(value); },
+						keys: () => { check(); return stored.keys(); },
+						put: async (id: string, value: unknown) => { check(); stored.set(id, structuredClone(value)); },
+						delete: async (id: string) => { check(); return stored.delete(id); },
+					};
+				},
+				async close() { closed = true; },
+			};
+		},
+	};
+
+	const ctx = {
+		on,
+		effect(fn: () => () => unknown) { disposers.push(fn()); },
+		subprocess,
+		storageDomain,
+		systemPrompt: { section(section: any) { sections.push(section); return () => {}; } },
+		commands: {
+			register(definition: any) {
+				if (typeof definition?.input?.hint !== "string") throw new Error(`command "${definition?.name}" needs input.hint`);
+				commands.set(definition.name, definition);
+				return () => commands.delete(definition.name);
+			},
+		},
+		tools: {},
+	};
+
+	function agent(id: string, parent?: string): Agent {
+		const made: Agent = { id, options: parent ? { subagentDepth: 1 } : {}, session: { id, header: { cwd: options.cwd, ...(parent ? { parentSession: parent } : {}) } } };
+		agents.set(id, made);
+		return made;
+	}
+	const agentOf = (id: string) => { const found = agents.get(id); if (!found) throw new Error(`no agent ${id}`); return found; };
+
+	async function callTool(agentId: string, name: string, args: unknown, body?: ToolBody): Promise<ToolRun> {
+		const exec = { callId: `call_${++calls}`, rootCallId: `call_${calls}`, name, arguments: Object.freeze(structuredClone(args)), agent: agentOf(agentId) };
+		const decision: any = await waterfall("tools/pre-execute", [exec], async () => ({ kind: "allow" }));
+		if (decision.kind === "deny") return { denied: decision.reason, text: decision.reason, executed: false };
+		const ran = await (body ?? defaultBody(agentId, name))(args);
+		const result = "error" in ran
+			? { isError: true, error: { message: ran.error }, content: [{ type: "text", text: ran.error }] }
+			: { isError: false, value: ran.value, content: [{ type: "text", text: ran.text }] };
+		const post: any = await waterfall("tools/post-execute", [exec, result], async () => ({ kind: "accept" }));
+		const content = post.kind === "accept" && post.content ? post.content : result.content;
+		return { text: content.map((block: any) => block.text).join("\n"), executed: true };
+	}
+
+	// dsh's own tools as the capture shows their results.
+	function defaultBody(agentId: string, name: string): ToolBody {
+		if (name === "todo_write") return args => {
+			const todos = args.todos.map((item: any) => ({ content: item.content.trim(), status: item.status }));
+			todoWrites.set(agentId, [...todoWrites.get(agentId) ?? [], todos]);
+			return { value: { todos }, text: `Updated todo list: ${todos.length} items.` };
+		};
+		if (name === "bash") return () => ({ value: { kind: "foreground", exitCode: 0, signal: null, timedOut: false, aborted: false, stdout: { text: "" }, stderr: { text: "" } }, text: "(no output)" });
+		if (name === "send_message") return () => ({ value: { messageId: "m" }, text: "message delivered to agent lead" });
+		return () => ({ value: {}, text: "ok" });
+	}
+
+	const host = {
+		ctx, sections, commands, storage, sessionEvents, todoWrites, errors,
+		async start(plugin: { apply(ctx: any, config: unknown): unknown }) { await plugin.apply(ctx, options.config ?? {}); },
+		/** A lead session starts (`agent/created`, awaited before its first turn). */
+		async createLead(id: string, source: "startup" | "resume" = "startup") { await emit("agent/created", { agent: agent(id), source }); },
+		/** The system-prompt text dsh assembles for a session from the registered sections. */
+		system: (sessionId: string) => [...sections].sort((a, b) => a.order - b.order).map(section => section.text({ session: { id: sessionId } })).filter(Boolean).join("\n\n"),
+		/** One proposed step; returns the messages that enter it. */
+		async step(agentId: string, step = 1, turn = 1): Promise<string[]> {
+			const decision: any = await waterfall("agent/pre-step", [{ agent: agentOf(agentId), messages: [], turn, step, signal: new AbortController().signal }], async () => ({ kind: "enter", messages: [] }));
+			return decision.kind === "enter" ? decision.messages.map((message: any) => message.content.map((block: any) => block.text).join("")) : [];
+		},
+		callTool,
+		/** The lead's `subagent` call, in the capture's order. Returns the child's id, or the refusal. */
+		async spawnSubagent(leadId: string, args: { prompt: string; description: string; name?: string }, childId = `child-${++calls}`): Promise<{ childId?: string; denied?: string }> {
+			const childName = args.name ?? "agent-1";
+			const run = await callTool(leadId, "subagent", args, async () => {
+				await host.childStarts(leadId, childId, childName);
+				return { value: { kind: "activation", name: args.name ?? "agent-1" }, text: `started subagent ${args.name ?? "agent-1"}` };
+			});
+			return run.denied ? { denied: run.denied } : { childId };
+		},
+		/** What dsh emits between a `subagent` call's pre-execute and its post-execute; call it from a tool body. */
+		async childStarts(leadId: string, childId: string, childName: string) {
+			await emit("agent/created", { agent: agent(childId, leadId), source: "startup" });
+			await emit("subagent/start", { runId: `run-${childId}`, provider: "spawn", parentSessionId: leadId, id: childId, local: true });
+			const event = { type: "subagent/catalog", seq: sessionEvents.length, time: Date.now(), data: { version: 3, childId, childCreatedAt: Date.now(), mode: "continuable", label: childName, name: childName } };
+			sessionEvents.push({ session: leadId, type: event.type, data: event.data });
+			await emit("session/event", { id: leadId }, event);
+		},
+		async endSubagent(leadId: string, childId: string, stopReason: string, text?: string) {
+			await emit("subagent/end", { runId: `run-${childId}`, provider: "spawn", parentSessionId: leadId, id: childId, local: true, stopReason, ...(text ? { lastAssistantMessage: [{ type: "reasoning", text: "" }, { type: "text", text }] } : {}) });
+		},
+		async turnStopping(agentId: string) { await emit("agent/turn-stopping", { agent: agentOf(agentId), turn: 1, signal: new AbortController().signal }); },
+		/** `agent/disposed` is not awaited by dsh; the plugin's own teardown is. */
+		dispose(agentId: string) { void emit("agent/disposed", { agent: agentOf(agentId) }).catch(error => errors.push(error)); },
+		async runCommand(agentId: string, name: string, rawInput: string) {
+			const command = commands.get(name);
+			return command.handler({ commandId: "c", agent: agentOf(agentId), rawInput, attachments: [], signal: new AbortController().signal });
+		},
+		async shutdown() { for (const dispose of disposers.splice(0).reverse()) await dispose(); },
+	};
+	return host;
+}
+
+export type DshHost = ReturnType<typeof dshHost>;
