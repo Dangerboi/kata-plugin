@@ -2171,6 +2171,8 @@ test("an appended item citing a ticket gets its own issue, a related link and on
 		expect(String(other.result)).not.toContain(" cites ");
 	}
 	expect((await childrenOf(parent)).some(c => c.title === github)).toBe(true);
+	const second = await h.todo({ op: "append", items: [`Port ${PROJECT}#2041 into ${cited}`] });
+	expect(String(second.result)).toContain(`cites ${cited}`);
 });
 
 test("a claim of the plan parent leaves no stale note, and an init with a ref clears notes of earlier claims", async () => {

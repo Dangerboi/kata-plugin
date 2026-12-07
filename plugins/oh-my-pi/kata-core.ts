@@ -1473,14 +1473,20 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []),
 			...blockers.flatMap(ref => ["--blocked-by", ref]), ...(related ? ["--related", related] : []), "--", content,
 		];
-		// A cited ref Kata has no issue for (a GitHub ref, say) is only text: no link, and no line. A federated project refuses the link; the line stays.
-		let cited: string | undefined = cites[0];
-		const created = await keyedCreate(job, key, args(cited), cwd, true).catch(error => {
-			if (!cited) throw error;
-			if (isKataCode(error, "issue_not_found")) cited = undefined;
-			else if (!isKataCode(error, "federated_read_only")) throw error;
-			return keyedCreate(job, key, args(), cwd, true);
-		});
+		// A cited ref Kata has no issue for (a GitHub ref, say) is only text: the next cited ref is tried, and none left gives no link and no line.
+		// A federated project refuses the link; the line stays.
+		const linkable = [...cites];
+		let cited: string | undefined, created: Created | { deleted: string; error: unknown } | undefined;
+		while (!created) {
+			cited = linkable[0];
+			try { created = await keyedCreate(job, key, args(cited), cwd, true); }
+			catch (error) {
+				if (!cited) throw error;
+				if (isKataCode(error, "issue_not_found")) { linkable.shift(); continue; }
+				if (!isKataCode(error, "federated_read_only")) throw error;
+				created = await keyedCreate(job, key, args(), cwd, true);
+			}
+		}
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
 		if (cited) tellLead(`cited:${ref}`, citedLine(content, cited, ref));

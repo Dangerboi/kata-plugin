@@ -545,8 +545,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		found.title ??= ticket.title;
 	}
 
-	// resolveSpawn and reserve together: a ref Kata has no issue for, that the text does not mark as its task, is read as text and left out, and the lead is told once.
-	async function resolveChecked(job: Job, text: string, src: Source, held: ReadonlySet<string>, projects: ReadonlySet<string>, which: string, leadTeammate: string | undefined): Promise<Resolved> {
+	// resolveSpawn and reserve together: a ref Kata has no issue for, that the text does not mark as its task, is read as text and left out, and added to
+	// `unresolved` for the caller to tell the lead once the spawn is accepted.
+	async function resolveChecked(job: Job, text: string, src: Source, held: ReadonlySet<string>, projects: ReadonlySet<string>, which: string, leadTeammate: string | undefined, unresolved: Set<string>): Promise<Resolved> {
 		const ignore = new Set<string>();
 		for (;;) {
 			let found: Resolved;
@@ -567,10 +568,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (ignore.size > before) continue;
 				throw error;
 			}
-			for (const ref of ignore) env.tell(`unresolved-ref:${ref}`, unresolvedRefLine(ref));
+			for (const ref of ignore) unresolved.add(ref);
 			return found;
 		}
 	}
+	const tellUnresolved = (refs: Iterable<string>) => { for (const ref of refs) env.tell(`unresolved-ref:${ref}`, unresolvedRefLine(ref)); };
 
 	async function check(texts: string[], call: string | undefined, scope: Scope = {}, within: Job): Promise<Reservation[]> {
 		const token = Symbol(call);
@@ -581,15 +583,18 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				const held = taken(undefined, call);
 				const projects = await env.kata.projectNames(job, src.workspace);
 				const reserved: Reservation[] = [];
+				const unresolved = new Set<string>();
 				for (const [index, text] of texts.entries()) {
 					const which = `Task ${index + 1}`;
 					// A local plan's own tasks have no issue to reserve: a spawn naming one is decided when its delegate starts.
-					const { wait, ...found }: Resolved = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate);
+					const { wait, ...found }: Resolved = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, unresolved);
 					if (wait) { reserved.push({}); continue; }
 					if (found.blocked) found.blocked.workspace = src.workspace;
 					if (found.ref) held.add(found.ref);
 					reserved.push(found);
 				}
+				// Told only once every text passed: a refused call ran nothing to tell about.
+				tellUnresolved(unresolved);
 				if (call !== undefined && checks.get(call) === token) reservations.set(call, [...reserved]);
 				return reserved;
 			}, within);
@@ -672,7 +677,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			src = await source(job, scope);
 			let found: Resolved;
 			const projects = await env.kata.projectNames(job, src.workspace);
-			try { found = await resolveChecked(job, r.text, src, taken(r), projects, THE_TASK, r.leadTeammate); }
+			const unresolved = new Set<string>();
+			try { found = await resolveChecked(job, r.text, src, taken(r), projects, THE_TASK, r.leadTeammate, unresolved); }
 			catch (error) {
 				if (!(error instanceof Refusal)) throw error;
 				env.debug(error);
@@ -681,6 +687,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (r.parent) r.refused = { targets: error.targets };
 				return;
 			}
+			tellUnresolved(unresolved);
 			// A local plan cannot bind yet: stay undecided so a later use binds the replayed item.
 			if (found.wait) return;
 			if (found.blocked) { r.blockedOn = { ref: found.blocked.ref, workspace: src.workspace }; r.state = "untracked"; return; }
