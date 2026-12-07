@@ -346,8 +346,9 @@ interface DelegatesEnv {
 	host: DelegateHost;
 	clock(): number;
 	wording: ToolWording;
-	// Queues a one-time line for the lead's next todo result.
-	tell(key: string, line: string): void;
+	// Queues a one-time line for the lead's next todo result. `lead`: the spawn's lead session, when known; a core that is not that session's (a pi
+	// child's own) tells nothing, since its lead never reads the line.
+	tell(key: string, line: string, lead?: string): void;
 	store: DelegateStore;
 	// Saves the lead's snapshot: called after every change to a record, so a cleanup the process never finished survives it.
 	persist(job: Job): void;
@@ -573,7 +574,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			return found;
 		}
 	}
-	const tellUnresolved = (refs: Iterable<string>) => { for (const ref of refs) env.tell(`unresolved-ref:${ref}`, unresolvedRefLine(ref)); };
+	const tellUnresolved = (refs: Iterable<string>, lead: string | undefined) => { for (const ref of refs) env.tell(`unresolved-ref:${ref}`, unresolvedRefLine(ref), lead); };
 
 	async function check(texts: string[], call: string | undefined, scope: Scope = {}, within: Job): Promise<Reservation[]> {
 		const token = Symbol(call);
@@ -595,7 +596,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 					reserved.push(found);
 				}
 				// Told only once every text passed: a refused call ran nothing to tell about.
-				tellUnresolved(unresolved);
+				tellUnresolved(unresolved, scope.leadSession);
 				if (call !== undefined && checks.get(call) === token) reservations.set(call, [...reserved]);
 				return reserved;
 			}, within);
@@ -688,7 +689,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (r.parent) r.refused = { targets: error.targets };
 				return;
 			}
-			tellUnresolved(unresolved);
+			tellUnresolved(unresolved, r.leadSessionId);
 			// A local plan cannot bind yet: stay undecided so a later use binds the replayed item.
 			if (found.wait) return;
 			if (found.blocked) { r.blockedOn = { ref: found.blocked.ref, workspace: src.workspace }; r.state = "untracked"; return; }
