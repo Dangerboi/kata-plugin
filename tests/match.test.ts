@@ -259,6 +259,12 @@ test("a plan task cited by its full id is that task, not an outside ticket", () 
   expect(spawn(tasks, `task: ${full}; see p#bbbb`)).toMatchObject({ ref: "p#aaaa", context: ["p#bbbb"] });
 });
 
+test("a full id marked as the work names its item in a project the ref grammar cannot read", () => {
+  const full = `\u00e91#${"0".repeat(22)}aaaa`;
+  const tasks = [task("\u00e91#aaaa", "Triage the inbox"), task("\u00e91#bbbb", "Review the docs")];
+  expect(spawn(tasks, `task: ${full}. Read \u00e91#bbbb for background.`)).toMatchObject({ ref: "\u00e91#aaaa" });
+});
+
 test("a ticket item's ticket written with its full id is that one target, not also an outside ticket", () => {
   const tasks = [task("item:x", "p#tttt: ship it", "pending", { ticket: "p#tttt" })];
   const text = `task: p#${"0".repeat(22)}tttt`;

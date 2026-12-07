@@ -1,7 +1,7 @@
 // Generated from core/delegates.ts; edit there.
 import { namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { todoNoticeLine, type ToolWording } from "./wording";
-import { escapeRegExp, FULL_ID_REF, citesIssue, hasRef, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
+import { escapeRegExp, FULL_ID_REF, citesIssue, hasRef, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
 import { kataWait, LIMITS } from "./limits";
@@ -19,10 +19,12 @@ const itemTitle = (t: Pick<Task, "content">): string => itemTicket(t.content)?.a
 // Whether the text quotes the title whole.
 const quotesTitle = (text: string, title: string): boolean =>
 	new RegExp(`["'\`\u201c\u2018]\\s*${escapeRegExp(title.trim())}\\s*["'\`\u201d\u2019]`, "i").test(text);
-// Whether the text names the ref as the work: right after `task` or `plan item` with a required `:` or `=`; markdown emphasis or code marks may wrap the marker and the ref.
-const marksRef = (text: string, ref: string): boolean => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${wholeRef(ref).source}`, "i").test(text);
+// Whether the text marks what `pattern` matches as the work: right after `task` or `plan item` with a required `:` or `=`; markdown emphasis or code marks may wrap the marker and the ref.
+const marks = (text: string, pattern: string): boolean => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${pattern}`, "i").test(text);
+// Whether the text marks exactly this ref as the work.
+const marksRef = (text: string, ref: string): boolean => marks(text, wholeRef(ref).source);
 // Whether the text marks the ref as the work, written as itself or as the full id of the same issue.
-const marksIssue = (text: string, ref: string): boolean => marksRef(text, ref) || qualifiedRefs(text).some(full => FULL_ID_REF.test(full) && namesIssue(full, ref) && marksRef(text, full));
+const marksIssue = (text: string, ref: string): boolean => marks(text, issuePattern(ref));
 // Whether `ref` and `key` are one issue written two ways: one with the full 26-character id, the other with its short id, the tail of it.
 const namesIssue = (ref: string, key: string): boolean => {
 	if (projectOf(ref) !== projectOf(key)) return false;
