@@ -2,12 +2,16 @@ name: Kata compatibility
 
 on:
   pull_request:
+  # A push to main runs every test file (no pull request base, so no selection): it catches what a pull request's
+  # affected-test selection missed.
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: compatibility-${{ github.event.pull_request.number }}
+  group: compatibility-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
