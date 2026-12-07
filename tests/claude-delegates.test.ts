@@ -1,7 +1,7 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { assignmentOf, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE } from "./kata-fixture";
+import { assignmentOf, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE, notifyHas } from "./kata-fixture";
 import { expectRules } from "./rules";
 import { backgroundOf } from "../plugins/claude-code/hooks/host";
 import { runtime } from "../plugins/claude-code/hooks/lead";
@@ -1257,6 +1257,8 @@ test("a subagent's Kata MCP create and comment carry its teammate, overwriting a
 	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_notify", { ref, to: "boss", clear: true })).teammate).toBeUndefined();
 	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_notify", { ref, message: "nobody" })).teammate).toBeUndefined();
 	// Kata 0.24.0 has no notify tool; the hook above still tags the call, and the round trip runs where Kata has the tool.
+	// The CLI's `--if-from` marks the releases after 0.24.0, so a 0.25 Kata whose notify tool failed to load fails here.
+	expect(await mcp.has("notify")).toBe(await notifyHas(fixture, "--if-from"));
 	if (await mcp.has("notify")) {
 		const sent = await mcp.call("notify", { ref, to: "boss", message: "from mcp", teammate: notified.teammate });
 		expect(sent.isError, JSON.stringify(sent)).toBeFalsy();

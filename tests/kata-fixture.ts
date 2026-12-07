@@ -29,6 +29,12 @@ export function isolatedKata(binary: string, env: NodeJS.ProcessEnv, cwd: string
   };
 }
 
+/** Whether this Kata's `notify --help` names `flag`; `--if-from` and `--no-replace` arrived after 0.24.0, as did the MCP `kata_notify` tool. */
+export async function notifyHas(store: { run: ReturnType<typeof isolatedKata>; cwd: string }, flag: string): Promise<boolean> {
+  const out = await store.run(["notify", "--help"], store.cwd);
+  return `${out.stdout}${out.stderr}`.includes(flag);
+}
+
 /**
  * A real Kata with a store of its own: a scratch directory under the test root holding a workspace and the Kata home,
  * and Kata's environment for `author` with every scrubbed variable removed, then `extra` set. `kata` returns a call's

@@ -3,7 +3,7 @@ import { NO_JOB } from "../core/kata-cli";
 import { findingHandle } from "../core/delegates";
 import { handBackNotice } from "../core/model";
 import { slotAddress, slotKey, toSlot } from "../core/inbox";
-import { EVIDENCE, expectRejection, finishes, holdKata, MESSAGE } from "./kata-fixture";
+import { EVIDENCE, expectRejection, finishes, holdKata, MESSAGE, notifyHas } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Delegate settle: handing back, rolling back, failed assignments, closed issues, and forks that share a delegate name.
@@ -26,7 +26,7 @@ for (const outcome of ["completed", "aborted"] as const) test(`a delegate that r
 
 // Kata after 0.24.0 has `kata notify --no-replace`; 0.24.0 refuses the flag.
 let noReplace: Promise<boolean> | undefined;
-const kataHasNoReplace = () => noReplace ??= run(["notify", "--help"], cwd).then(out => `${out.stdout}${out.stderr}`.includes("--no-replace"));
+const kataHasNoReplace = () => noReplace ??= notifyHas({ run, cwd }, "--no-replace");
 async function handBackOverHeldRequest(name: string) {
   const a = lead(); const parent = await a.plan([`Build the ${name} widget`, "Lead step"]);
   const ref = await refOf(parent, `Build the ${name} widget`);
@@ -996,7 +996,7 @@ const slotText = (view: Awaited<ReturnType<typeof show>>, to: string): string =>
 };
 // Kata 0.24.0 has no `kata notify --if-from`: the plugin falls back to the plain clear there, which empties any slot.
 let ifFrom: Promise<boolean> | undefined;
-const kataHasIfFrom = () => ifFrom ??= run(["notify", "--help"], cwd).then(out => `${out.stdout}${out.stderr}`.includes("--if-from"));
+const kataHasIfFrom = () => ifFrom ??= notifyHas({ run, cwd }, "--if-from");
 // What a lead slot another sender filled before the clear holds afterwards.
 const survivor = async (text: string) => (await kataHasIfFrom()) ? text : "";
 // The clears one tidy sends: with --if-from, then on a Kata without the flag the plain clear after the refusal.

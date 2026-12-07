@@ -37,7 +37,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - Clearing a hand back's request to the lead (once the issue is closed, or the delegate takes it back) leaves a request another actor has put there since, on Kata releases after 0.24.0 (`kata notify --clear --if-from`). Before, the clear removed it. Thanks to @salmonumbrella ([#290](https://github.com/Dangerboi/kata-plugin/issues/290)).
   - A request the lead or another of its delegates put there is still cleared: Kata compares the sender's actor only.
   - A Kata CLI without `--if-from` clears the request whoever sent it, as before.
-- A delegate's `mcp__kata_notify` that sends a request goes out under its teammate, as `mcp__kata_create` and `mcp__kata_comment` do. Thanks to @salmonumbrella ([#291](https://github.com/Dangerboi/kata-plugin/issues/291)).
+- On Kata releases after 0.24.0 (the MCP `kata_notify` tool), a delegate's `mcp__kata_notify` that sends a request goes out under its teammate, as `mcp__kata_create` and `mcp__kata_comment` do. Thanks to @salmonumbrella ([#291](https://github.com/Dangerboi/kata-plugin/issues/291)).
   - The direct tool's input gets `teammate`, overwriting another (an empty one included), and the bash form gets `--teammate <name>`.
   - A direct clear is left alone; a bash-form clear gets the flag, which it ignores.
 
