@@ -1938,6 +1938,11 @@ function createInboxFollower(deps) {
       return;
     }
     if (event.type === "reset") {
+      if (event.after < cursor)
+        pending = pending.then(() => {
+          for (const state of states.values())
+            state.eventId = undefined;
+        }).catch(deps.debug);
       cursor = event.after;
       readInbox();
       return;
@@ -2986,6 +2991,9 @@ function createDelegates(env) {
     await setTeammate(job, ref, cwd, to, read.revision);
     return read.revision + 1;
   }
+  const cliLacksNoReplace = (error) => error instanceof KataError && error.code === undefined && error.info.exit === 2;
+  const daemonLacksNoReplace = (error) => isKataCode(error, "daemon_api_too_old");
+  let noReplace = true;
   async function handBack(job, r, ref, cwd, quiet) {
     const lead = r.leadTeammate;
     const issue = (await env.kata.show(job, ref, cwd)).issue;
@@ -2997,7 +3005,26 @@ function createDelegates(env) {
     await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
     if (!quiet) {
       await env.kata.run(job, reviewLabelArgs(ref), cwd);
-      await env.kata.run(job, ["notify", ref, "--to", r.leadInbox ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`, "--message", handBackNotice(nameOf(r), r.exited, ref)], cwd);
+      const to = r.leadInbox ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
+      const notify = ["notify", ref, "--to", to, "--message", handBackNotice(nameOf(r), r.exited, ref)];
+      if (!noReplace)
+        await env.kata.run(job, notify, cwd);
+      else {
+        try {
+          await env.kata.run(job, [...notify, "--no-replace"], cwd);
+        } catch (error) {
+          if (cliLacksNoReplace(error)) {
+            await env.kata.run(job, notify, cwd);
+            noReplace = false;
+          } else if (daemonLacksNoReplace(error))
+            await env.kata.run(job, notify, cwd);
+          else if (isKataCode(error, "notification_held")) {
+            if (isHandBackNotice(error.info.data?.message))
+              await env.kata.run(job, notify, cwd);
+          } else
+            throw error;
+        }
+      }
     }
     if (holding(r, issue))
       await env.kata.run(job, ["meta", "unset", ref, keySubagent], cwd);
