@@ -341,16 +341,19 @@ test("a session started over a derived one does not follow the old address while
 	await until(() => h.spawned.length === 1);
 	failing = true;
 	const next = crypto.randomUUID();
-	h.state.session = next;
-	await h.start();
-	const ref = await newIssue();
-	// No follower was started for the new session on the old address while its own is still being derived.
-	expect(h.spawned).toHaveLength(1);
-	await notify(ref, first, "for-the-old-session-9201");
-	await new Promise(resolve => setTimeout(resolve, 600));
-	expect(h.submitted).toHaveLength(0);
-	release();
-	await clear(ref, first);
+	const before = h.calls.length;
+	try {
+		h.state.session = next;
+		await h.start();
+		const ref = await newIssue();
+		// No follower was started for the new session on the old address while its own is still being derived, and nothing read it.
+		expect(h.spawned).toHaveLength(1);
+		expect(h.calls.slice(before).some(call => call.argv.includes(first))).toBe(false);
+		await notify(ref, first, "for-the-old-session-9201");
+		await new Promise(resolve => setTimeout(resolve, 600));
+		expect(h.submitted).toHaveLength(0);
+		await clear(ref, first);
+	} finally { release(); }
 });
 
 test("a lead's bare kata inbox command carries the derived address, and one that names its own is left alone", async () => {

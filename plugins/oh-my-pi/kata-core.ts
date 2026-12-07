@@ -643,7 +643,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
 		load, drain, cwd: workingDir, teammate: ownTeammate,
 		inbox: sessionAddress,
-		derivedInbox: () => derived && derived.sid === currentId ? derived.address : undefined,
+		derivedInbox: () => derived && derived.sid === currentId && options.sessionInbox?.() ? derived.address : undefined,
 		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
@@ -4068,7 +4068,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		else if (!deriveBackoff) { deriveBackoff = true; platform.setTimer(() => { deriveBackoff = false; }, LIMITS.deriveRetryMs); }
 		// The session moved on while Kata answered: this id's address is no one's now.
 		if (id !== currentId) return;
-		if (!who) { if (answered) deriveWhy = { sid: id, source: source ?? "" }; return; }
+		// A daemon that named no actor is no source to blame: it reads as "did not say".
+		if (!who) { if (answered) deriveWhy = { sid: id, source: source === "daemon" ? "" : source ?? "" }; return; }
 		// A hash of the whole id: a UUIDv7's first digits are a timestamp, so concurrent sessions in one folder would share them.
 		const name = setting("KATA_TEAMMATE") || `${prefix}-${addressSlug(path.basename(path.resolve(ctx.cwd)))}-${digest(id).slice(0, 6)}`;
 		const address = `${who}/${name}`;
@@ -4145,7 +4146,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		if (main(ctx) && options.sessionInbox?.() && derived?.sid !== currentId && deriveTried !== currentId && !deriveBusy && !deriveBackoff && !setting("KATA_INBOX_USER")) deriveThenReconcile(ctx);
 		// A delegate's core has no derived address of its own: the lead's current one (or the one its record kept when it started) stands in for it.
-		const leadAddress = record ? signals.derived ?? record.leadInbox : undefined;
+		const leadAddress = record ? (options.sessionInbox?.() ? signals.derived : undefined) ?? record.leadInbox : undefined;
 		const lead = inboxMode();
 		const mode: InboxMode = lead.kind === "unset" && leadAddress && isSessionAddress(leadAddress) ? { kind: "session", user: leadAddress, derived: true } : lead;
 		let inboxRead: Promise<void> | undefined;
@@ -4532,6 +4533,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				}
 				see(ctx);
 				const explicit = configuredRef(), id = sid(ctx);
+				// The previous session's address must not be read while the new one binds (the prefetch below, a delegate's core, a hand-back).
+				if (derived && derived.sid !== id) { derived = undefined; signals.derived = undefined; }
 				stopFollower();
 				for (const other of [...leadReads.keys()]) if (other !== leadKey(id)) leadReads.delete(other);
 				const address = liveAddress(id);
