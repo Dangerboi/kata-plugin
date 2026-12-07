@@ -1,13 +1,13 @@
 ---
 type: Guide
 title: Install the Kata plugin for your host
-description: How to install the Kata plugin for oh-my-pi, pi, OpenCode and Claude Code, with the Kata and host versions each release was tested against.
+description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code and dsh, with the Kata and host versions each release was tested against.
 generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
 ---
 
 # Install
 
-Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode and Claude Code need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
+Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi, OpenCode, Claude Code and dsh need no Kata project in the folder: a folder without a Kata project uses `KATA_DEFAULT_PROJECT` or its inferred project (see the [oh-my-pi reference](../reference/oh-my-pi.md)). These plugins use `agent-contract-hook`, revision guards, typed evidence, `audit closes`, and `events`.
 
 ## Compatibility
 
@@ -17,6 +17,7 @@ Install Kata 0.24.0 or later (see [Compatibility](#compatibility)). Oh-my-pi, pi
 | pi | 1.2.0 (the declared peer range; not checked at run time) | 1.8.0 | 0.24.0 | 0.25.0 | Optional: pi-subagents 0.90.0 (tested); its children bind themselves to Kata ([Pi reference](../reference/pi.md#pi-subagents)). |
 | OpenCode | 2.2.7 | 2.4.5 | 0.24.0 | 0.25.0 | |
 | Claude Code | 2.1.334 | 2.1.337 | 0.24.0 | 0.25.0 | The mod API is early access: a later Claude Code release can need a plugin update. An older Claude Code may lack `session.load`, which the plugin hooks: 2.1.332 refuses to load it. |
+| dsh | 0.2.3-alpha.3 (the declared `engines.dsh` range; not checked at run time) | 0.2.3-alpha.4 | 0.24.0 | 0.25.0 | The DeepSeek Harness. Its plugin API is alpha: a later dsh release can need a plugin update. |
 
 To check another host release, see the smoke tests in [development](../development.md).
 
@@ -135,6 +136,32 @@ Check it with `/kata status`. See [Use with Kata agent hooks](use-with-kata-agen
 To check another release, run `bun run smoke:opencode` from a checkout (see [development](../development.md#smoke-test-against-a-real-opencode)).
 
 The TUI sidebar shows the plan with no extra setting. Set `experimental.todo: true` in `opencode.json` only if you want the plan in the desktop composer pill too.
+
+## dsh
+
+Needs the dsh version in [Compatibility](#compatibility). Add the package to a profile, which installs it and its bundle layer:
+
+```sh
+dsh plugin --profile <profile> add @dangerboi/kata-dsh
+```
+
+To load a checkout instead, build the plugin first (dsh loads `lib/kata.js`, not the TypeScript source), then add the folder:
+
+```sh
+cd plugins/dsh && bun run build
+dsh plugin --profile <profile> add /path/to/kata-plugin/plugins/dsh
+```
+
+Plugin options (all optional) go in the plugin row's `config`, in the profile's own `cordis.patch.yml`: `executable`, `ref`, `defaultProject`, `author`, `teammate`, `refGuard`, `contract`, `debugFile`. Each except `contract` falls back to a variable in the environment dsh starts with (see the [reference](../reference/dsh.md#settings)):
+
+```yaml
+- id: kata
+  config:
+    defaultProject: vault
+    teammate: lead
+```
+
+No Kata hook step: the plugin supplies the contract, the inbox and session attention itself. Kata has no dsh harness, so the plugin writes attention under the `pi` harness name. Check the install with `/kata status`. dsh's `todo_write` items carry no evidence: close an item's issue in the shell with `kata close`, then send it `completed` (see the [reference](../reference/dsh.md#the-todo_write-tool)).
 
 ## Claude Code
 

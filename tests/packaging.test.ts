@@ -71,12 +71,12 @@ test("omp settings schema and reference match the resolver", async () => {
 });
 
 test("each plugin's newest changelog release is the version its manifest ships", () => {
-  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json" };
+  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json", dsh: "package.json" };
   for (const [plugin, manifest] of Object.entries(manifests)) {
     // pi's package changelog parser: a "## " heading that starts with a version, else the section is skipped.
     const versions = readFileSync(path.join(root, "plugins", plugin, "CHANGELOG.md"), "utf8").split("\n")
       .filter(line => line.startsWith("## ")).map(line => line.match(/##\s+\[?(\d+\.\d+\.\d+)\]?/)?.[1]).filter(Boolean);
-    // Claude Code has no release yet.
+    // A plugin with no release yet (dsh) has only an Unreleased section.
     if (versions.length) expect({ plugin, version: versions[0] }).toEqual({ plugin, version: json(`plugins/${plugin}/${manifest}`).version });
   }
   // `pi install git:…` installs the root manifest, so it carries pi's version.
@@ -84,7 +84,7 @@ test("each plugin's newest changelog release is the version its manifest ships",
 });
 
 test("the version `/kata status` reports is the version each plugin's manifest ships", () => {
-  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"] };
+  const sources = { pi: ["kata.ts", "package.json"], "oh-my-pi": ["kata.ts", "package.json"], opencode: ["kata.ts", "package.json"], "claude-code": ["hooks/settings.ts", ".claude-plugin/plugin.json"], dsh: ["kata.ts", "package.json"] };
   for (const [plugin, [source, manifest]] of Object.entries(sources)) {
     const reported = readFileSync(path.join(root, "plugins", plugin, source), "utf8").match(/^(?:export )?const PLUGIN_VERSION = "([^"]+)";$/m)?.[1];
     expect({ plugin, reported }).toEqual({ plugin, reported: json(`plugins/${plugin}/${manifest}`).version });
@@ -107,8 +107,28 @@ for (const plugin of ["pi", "oh-my-pi", "opencode"]) {
   });
 }
 
+test("the dsh package loads its built entry and ships it with its bundle layer, and leaves the folder clean", () => {
+  const dir = path.join(root, "plugins", "dsh");
+  const manifest = json("plugins/dsh/package.json");
+  expect(manifest.name).toBe("@dangerboi/kata-dsh");
+  expect(manifest.type).toBe("module");
+  // dsh imports a plugin under Node, which cannot load the TypeScript source from node_modules: the entry is the built file.
+  expect(manifest.main).toBe("./lib/kata.js");
+  expect(manifest.exports["."]).toBe("./lib/kata.js");
+  expect(manifest.dsh.bundle.patch).toBe("./cordis.patch.yml");
+  expect(manifest.publishConfig.access).toBe("public");
+  expect(manifest.dependencies).toBeUndefined();
+  const run = Bun.spawnSync(["npm", "pack", "--dry-run", "--json"], { cwd: dir, stderr: "pipe" });
+  expect(run.exitCode).toBe(0);
+  const out = run.stdout.toString();
+  const packed = JSON.parse(out.slice(out.search(/^[[{]/m)));
+  const files = (Array.isArray(packed) ? packed[0] : Object.values<{ files: { path: string }[] }>(packed)[0]).files.map((f: { path: string }) => f.path);
+  expect(files.sort()).toEqual(["CHANGELOG.md", "LICENSE", "README.md", "cordis.patch.yml", "lib/kata.js", "package.json"]);
+  expect(existsSync(path.join(dir, "LICENSE"))).toBe(false);
+});
+
 test("each distributable keeps its complete local import graph inside its folder", () => {
-  for (const plugin of ["oh-my-pi", "pi", "opencode"]) {
+  for (const plugin of ["oh-my-pi", "pi", "opencode", "dsh"]) {
     const dir = path.join(root, "plugins", plugin);
     const visited = new Set<string>();
     const visit = (file: string) => {

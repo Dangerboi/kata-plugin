@@ -1,0 +1,28 @@
+# kata-dsh
+
+[Kata](https://github.com/kenn-io/kata) work tracking for the DeepSeek Harness (dsh). dsh's `todo_write` plans, and the subagents that name their items or a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close. The automatic parent of a session's plan closes when the session ends and its children are closed.
+
+Add it to a dsh profile:
+
+```sh
+dsh plugin --profile <profile> add @dangerboi/kata-dsh
+```
+
+Requires dsh 0.2.3-alpha.3 or later within 0.2, and Kata 0.24.0 or later (Kata starts its daemon on first use). Tested with dsh 0.2.3-alpha.4 and Kata 0.25.0. No Kata hook step: the plugin supplies Kata's contract, inbox and session attention. Check it with `/kata status`.
+
+- `todo_write` plans into Kata. A list that disagrees with the Kata plan is refused, nothing changes, and the refusal names the Kata command to run instead. dsh items carry no evidence, so close an item's issue in the shell with `kata close <ref> --done --message … --evidence …`, then send it `completed`.
+- An item named `<project>#<short_id>: <action>` works and logs on that existing ticket.
+- A subagent the lead starts gets its own Kata issue and teammate when its prompt names a plan item or a ticket. If it ends with the issue open, the issue goes back to the lead for review.
+- A subagent's `kata` commands must run as its teammate: one that does not is refused with the exact command to run. `--as` and assigning `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` are refused.
+- A write, edit or Git message that would add a Kata ref the session works is refused. `refGuard: false` turns this off.
+- Settings go in the plugin row's `config` in the profile's `cordis.patch.yml` (`executable`, `ref`, `defaultProject`, `author`, `teammate`, `refGuard`, `contract`, `debugFile`), each but `contract` falling back to a `KATA_*` variable:
+
+```yaml
+- id: kata
+  config:
+    defaultProject: vault
+```
+
+Documentation: [dsh reference](https://github.com/Dangerboi/kata-plugin/blob/main/docs/reference/dsh.md), [installation](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/install.md#dsh), [completion rules](https://github.com/Dangerboi/kata-plugin/blob/main/docs/reference/closing-rules.md), [limits](https://github.com/Dangerboi/kata-plugin/blob/main/docs/explanation/limits.md). Installing from a checkout: run `bun run build` in `plugins/dsh`, then `dsh plugin --profile <profile> add <path to plugins/dsh>`.
+
+MIT licensed. Source: [Dangerboi/kata-plugin](https://github.com/Dangerboi/kata-plugin).
