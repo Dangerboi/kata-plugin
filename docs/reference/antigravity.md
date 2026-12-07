@@ -9,7 +9,7 @@ generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T00:00:00Z" }
 
 `kata-antigravity` is a command-hook plugin for the Antigravity CLI (`agy`). Its hook, `hook.mjs`, is bundled from `hook.ts` and the shared core, and needs Node 22.6 or newer. Install it with `agy plugin install plugins/antigravity`. Kata's own hook (`kata agent-hook install antigravity`) supplies the Kata contract and starts session attention; the plugin injects neither.
 
-agy runs the hook once per event, as its own process. Each run loads what the core saved for the root conversation (`rootConversationId`) from `PLUGIN_DATA` (default `${TMPDIR:-/tmp}/kata-antigravity`), runs the core for the event, and saves it again. A lead and its subagents share one saved state; their events take turns on a lock. The core owns the plan, its parent issue, delegate binding and settlement, the inbox and the ref guard, as on the other hosts; the hook reads agy's payloads and shapes its answers. The payload fields and tool names it reads are those agy 1.5.23 sends.
+agy runs the hook once per event, as its own process. Each run loads what the core saved for the root conversation (`rootConversationId`) from `PLUGIN_DATA` when you set it, else `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity` (agy gives hooks no data folder), runs the core for the event, and saves it again. A lead and its subagents share one saved state; their events take turns on a lock. The core owns the plan, its parent issue, delegate binding and settlement, the inbox and the ref guard, as on the other hosts; the hook reads agy's payloads and shapes its answers. The payload fields and tool names it reads are those agy 1.5.23 sends.
 
 ## Answers
 
@@ -27,7 +27,7 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become
 
 - `PreToolUse` of the lead's `invoke_subagent` matches `Prompt` against the plan. A prompt that quotes an item's exact title or names its ref works that item; a call the core refuses (an item another session holds) is denied with the reason; any other subagent runs untracked.
 - `PostToolUse` reads the child's `conversationId` from `result` (`Created the following subagent:` followed by JSON) and binds that conversation to the item. A `result` that does not parse leaves the child untracked.
-- A child's events carry its own `conversationId` and the lead's as `rootConversationId`. Its prompt gets its assignment, its `kata` commands run under its own teammate, its `send_message` to the lead is its report (a question it sends for guidance counts too), and its `Stop` ends it unless it still waits on subagents of its own (`fullyIdle: false`). The lead's next stop hands its work back.
+- A child's events carry its own `conversationId` and the lead's as `rootConversationId`. Its prompt gets its assignment, its `kata` commands run under its own teammate, its `send_message` to the lead is its report (a question it sends for guidance counts too), and its `Stop` ends it. The lead's next stop hands its work back.
 
 ## Shell and repository writes
 
@@ -37,11 +37,12 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become
 ## Prompts and stops
 
 - `PreInvocation` injects, as `injectSteps: [{systemMessage: {systemMessage: …}}]`, the plan rules, the plan with its refs, the inbox, and a child's assignment, when they changed since the conversation's last injection.
-- The lead's `Stop` hands back finished subagents. When the turn ended fully idle (`fullyIdle` not `false`, not cancelled, no continuation) and open items remain, it answers `{"decision": "continue", "reason": …}`, at most three times until the lead runs another tool.
+- The lead's `Stop` hands back finished subagents. When the turn ended fully idle (`fullyIdle` not `false`, not cancelled, no continuation) and open items remain, it answers `{"decision": "continue", "reason": …}`, at most three times until the lead runs another tool the plugin hooks (`write_file`, `edit_file`, `run_command`, `invoke_subagent`).
 
 ## Limits
 
-- Only what the tests feed is known of agy: the answers above, plus `{}` to every event other than `PreToolUse`, which the agy 1.5.23 capture answered with no effect on the run. `injectSteps` and the `Stop` `continue` answer follow agy's hook docs and are untested.
+- Only what the tests feed is known of agy: the answers above, plus `{}` to every event other than `PreToolUse`, which the agy 1.5.23 capture answered with no effect on the run. `injectSteps` and the `Stop` answer `{"decision": "continue", "reason": …}` are the shapes [agy's hook docs](https://antigravity.google/docs/hooks/) give, not yet seen in a run.
+- The capture has no subagent of a subagent and no child `Stop` with `fullyIdle: false`. The hook runs a child's own subagents untracked and does not end a child that stops with `fullyIdle: false`; neither is observed.
 - A `task.md` changed by `run_command` (`sed -i`, say) is neither gated nor mirrored until the next `write_file` or `edit_file` of it.
 - An event that waits more than 8 seconds for another event of the same conversation is let through untracked: a `PreToolUse` answers `ask`, and a `PostToolUse` mirrors or binds nothing.
 - A child's `Stop` is recorded as a normal end; the capture shows no failed child.

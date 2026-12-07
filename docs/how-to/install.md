@@ -195,4 +195,4 @@ agy plugin install /path/to/kata-plugin/plugins/antigravity
 kata agent-hook install antigravity
 ```
 
-Kata's hook supplies the contract and starts session attention; the plugin supplies the plan, the inbox and delegate binding (see the [reference](../reference/antigravity.md)). It stores state under `PLUGIN_DATA` (`${TMPDIR:-/tmp}/kata-antigravity` when it is unset). Reinstall from the updated checkout after upgrading the plugin.
+Kata's hook supplies the contract and starts session attention; the plugin supplies the plan, the inbox and delegate binding (see the [reference](../reference/antigravity.md)). It stores state under `PLUGIN_DATA` when you set it, else `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity`. Reinstall from the updated checkout after upgrading the plugin.
