@@ -151,7 +151,7 @@ async function run(scenario: Scenario) {
 			}
 			catch (error) {
 				const failed = error as Error & { stdout?: string; stderr?: string };
-				throw new Error(`omp ${args.join(" ")}: ${failed.stdout ?? ""} ${failed.stderr ?? ""} ${failed.message}`);
+				throw new Error(`omp ${args.join(" ")}: ${failed.stdout ?? ""} ${failed.stderr ?? ""} ${failed.message}`, { cause: error });
 			}
 		};
 		const installed = await scenario.install?.({ omp, root, work, dir, env });
