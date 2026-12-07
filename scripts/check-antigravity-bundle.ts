@@ -14,7 +14,8 @@ try {
   if (result.status !== 0) throw new Error(result.stderr || "bun build failed");
   const committed = readFileSync(path.join(root, "plugins/antigravity/hook.mjs"), "utf8");
   const generated = readFileSync(output, "utf8");
-  if (committed !== generated) throw new Error("plugins/antigravity/hook.mjs is stale; run bun run build:antigravity.");
+  // The bundle's bytes follow Bun's bundler: CI builds with Bun 1.4.4 (.github/actions/setup-kata).
+  if (committed !== generated) throw new Error(`plugins/antigravity/hook.mjs is stale; run bun run build:antigravity. CI builds it with Bun 1.4.4; this is Bun ${Bun.version}, and another version can bundle differently.`);
   console.log("Antigravity bundle matches hook.ts.");
 } finally {
   rmSync(temp, { recursive: true, force: true });

@@ -185,6 +185,26 @@ test("a shell call gets the transcript pair on a close, and its exit code comes 
   expect(await failed.post("Command exited with code 2.\n\nCommand output:\nls: cannot access '/nonexistent-dir': No such file or directory\r\n")).toEqual({});
 });
 
+test("a kata claim counts only when its result says it exited 0", async () => {
+  // agy leaves `error` empty when a command fails: only the exit line tells a refused claim from one that landed.
+  const claimThenPlan = async (code: number) => {
+    const issue = (await kata(["create", `Claimed with exit ${code}`, "--force-new", "--json"])).issue, ticket = refOf(issue);
+    // Both tickets are this actor's in Kata: only the exit line says which claim the session made.
+    await kata(["claim", ticket, "--json"]);
+    const c = conversation();
+    await c.event("SessionStart");
+    await c.tool("run_command", { CommandLine: `kata claim ${ticket}`, WaitMsBeforeAsync: 5000, toolSummary: "claim" })
+      .post(`Command exited with code ${code}.\n\nCommand output:\n${code ? "kata: claim refused" : `OK claim ${ticket}`}\n`);
+    const content = `- [ ] Work after exit ${code}\n`;
+    await written(c, writeTask(c, content), content, "Created file.");
+    return ((await show(issue.short_id)).children ?? []).map((child: any) => child.title);
+  };
+  // A refused claim (exit 4) adopts nothing: the plan gets a parent of its own.
+  expect(await claimThenPlan(4)).toEqual([]);
+  // A claim that exited 0 makes its ticket the plan's parent.
+  expect(await claimThenPlan(0)).toEqual(["Work after exit 0"]);
+});
+
 test("a commit message or repository file that names a plan ref is refused with a reason", async () => {
   const c = conversation();
   await c.event("SessionStart");
