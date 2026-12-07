@@ -17,16 +17,27 @@ function unsent(sent: Held["value"], sections: PromptSections): Section[] {
 export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 	let carried: Section[] = [];
 	let held: Held | undefined;
+	// Lines about Workflow runs: a wait that ended (its notification names the call or the task), then the run lines owed.
+	const runLines: string[] = [];
 	try {
 		const { rt, ctx } = await enter($);
 		if (e.origin.kind === "composer" && !e.isMeta) rt.core.session.input();
 		const { sections } = await rt.core.session.beforePrompt(ctx, { contract: rt.settings.context });
 		held = await sentOf($);
 		carried = unsent(held.value, sections);
+		if (e.origin.kind === "task-notification") {
+			const status = /<status>([^<]+)<\/status>/.exec(e.text)?.[1].trim();
+			for (const tag of ["tool-use-id", "task-id"]) {
+				const id = new RegExp(`<${tag}>([^<\\s]+)</${tag}>`).exec(e.text)?.[1];
+				const ended = id ? rt.core.todo.waitEnded(ctx, id, status) : undefined;
+				if (ended) { runLines.push(ended); break; }
+			}
+		}
+		runLines.push(...rt.core.todo.workflowLines(ctx));
 	} catch (error) {
 		runtime()?.debug(error);
 	}
-	const context = carried.map(([name, text]) => tagged(name, text));
+	const context = [...carried.map(([name, text]) => tagged(name, text)), ...runLines];
 	const rt = runtime();
 	const hinted = rt?.todoGone === true && rt.todoGoneUntold;
 	if (hinted) context.push(TODO_GONE_HINT);
@@ -57,7 +68,12 @@ export const onStop: Hook<"classic.Stop"> = async ($, e, next) => {
 	if (e.agent_id === undefined) {
 		try {
 			const { rt, ctx } = await enter($);
-			const reminder = await rt.core.session.stop(ctx, [{ role: "assistant", content: e.last_assistant_message ?? "" }], next.signal, true);
+			const tasks = Array.isArray(e.background_tasks) ? e.background_tasks : undefined;
+			// No Workflow in flight any more: the tasks waiting on one are the lead's again. A monitor is no work that is still running, and a
+			// session may keep one for good, so it does not silence the reminder.
+			if (tasks && !tasks.some(t => t.type === "workflow")) rt.core.todo.waitsEnded(ctx);
+			const busy = (tasks ?? []).some(t => t.type === "workflow" || t.type === "subagent" || t.type === "shell");
+			const reminder = await rt.core.session.stop(ctx, [{ role: "assistant", content: e.last_assistant_message ?? "" }], next.signal, true, busy);
 			if (reminder) return { block: reminder };
 		} catch (error) {
 			runtime()?.debug(error);

@@ -2210,3 +2210,50 @@ test("a claim of the plan parent leaves no stale note, and an init that binds an
 	const again = await bash(h, "true", ok);
 	expect(String(again.context ?? "")).not.toContain("not the plan parent");
 });
+
+// A Workflow the lead launched: the tasks it has in progress wait on it, and a Stop or a notification ends the wait.
+const launchWorkflow = (h: ClaudeHost, call: string, name = "research") =>
+	h.fire("tool.call", { tool: "Workflow", tool_use_id: call, script: `export const meta = { name: "${name}" };\nagent({ prompt: "Scan" });` }, () => ({ result: { status: "async_launched", taskId: `task_${call}`, runId: "wf_w" }, text: "launched" }));
+const stopWith = (h: ClaudeHost, background_tasks?: unknown[]) => h.fire("classic.Stop", { stop_hook_active: false, last_assistant_message: "Done for now.", ...(background_tasks ? { background_tasks } : {}) });
+const running = (type: string) => ({ id: "bg1", type, status: "running", description: "work" });
+
+test("a Stop with a Workflow, a subagent or a shell in flight does not remind or count; a monitor alone does not silence it", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Reminded task"] });
+	await h.todo({ op: "start", task: "Reminded task" });
+	await h.prompt("go");
+	for (const type of ["workflow", "subagent", "shell"]) expect((await stopWith(h, [running(type)])).block, type).toBeUndefined();
+	expect((await stopWith(h, [running("monitor")])).block).toContain("Reminded task");
+	await h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command: "true" }, () => ({ result: "ok", text: "ok" }));
+	expect((await stopWith(h, [])).block).toContain("Reminded task");
+});
+
+test("a task in progress waits on a launched Workflow, shows it, and is the lead's again when its notification arrives", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Reviewed task", "Pending task"] });
+	await h.todo({ op: "start", task: "Reviewed task" });
+	await launchWorkflow(h, "toolu_wait_1");
+	expect(((await h.todo({ op: "view" })).result as string)).toContain("Reviewed task (");
+	expect(((await h.todo({ op: "view" })).result as string)).toContain("waiting on Workflow research");
+	await h.prompt("go");
+	const reminded = (await stopWith(h)).block as string;
+	expect(reminded).toContain("Pending task");
+	expect(reminded).not.toContain("Reviewed task");
+	const ended = await h.prompt("<task-notification>\n<task-id>task_toolu_wait_1</task-id>\n<tool-use-id>toolu_wait_1</tool-use-id>\n<status>failed</status>\n</task-notification>", "task-notification");
+	expect(ended.context.join("\n")).toContain("ended (failed)");
+	expect(((await h.todo({ op: "view" })).result as string)).not.toContain("waiting on Workflow");
+});
+
+test("a Stop that lists no Workflow ends the waits, and the next result tells the lead to review", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Reviewed task"] });
+	await h.todo({ op: "start", task: "Reviewed task" });
+	await launchWorkflow(h, "toolu_wait_2");
+	await stopWith(h, [running("workflow")]);
+	expect(((await h.todo({ op: "view" })).result as string)).toContain("waiting on Workflow research");
+	await stopWith(h, []);
+	expect(((await h.todo({ op: "view" })).result as string)).toContain("Workflow research ended");
+});
