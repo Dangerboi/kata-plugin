@@ -4,6 +4,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+## [5.5.0] - 2026-12-07
+
 ### Changed
 
 #### Delegates
@@ -1268,7 +1270,8 @@ Every change in this release is by @salmonumbrella ([#4](https://github.com/Dang
 
 - The plugin skips its Kata contract when the system prompt already carries it.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.4.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.5.0...HEAD
+[5.5.0]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.4.0...omp-v5.5.0
 [5.4.0]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.3.0...omp-v5.4.0
 [5.3.0]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.2.0...omp-v5.3.0
 [5.2.0]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.1.0...omp-v5.2.0

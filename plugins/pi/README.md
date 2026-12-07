@@ -6,7 +6,7 @@
 pi install npm:@dangerboi/kata-pi
 ```
 
-Requires pi 1.2.0 or later, Kata 0.24.0 or later (Kata starts its daemon on first use). Kata's hook is optional: `kata agent-hook install pi`. Tested with pi 1.8.0 and Kata 0.24.0. Remove any other todo extension first. Check the install with `/kata status`.
+Requires pi 1.2.0 or later, Kata 0.24.0 or later (Kata starts its daemon on first use). Kata's hook is optional: `kata agent-hook install pi`. Tested with pi 1.8.0 and Kata 0.25.0. Remove any other todo extension first. Check the install with `/kata status`.
 
 - `/todo` and the `todo` tool plan into Kata. A repo with no Kata project plans in the project named by `KATA_DEFAULT_PROJECT` (labeled with the repo), or else in its inferred project.
 - An item named `<project>#<short_id>: <action>` works and logs on that existing ticket.
