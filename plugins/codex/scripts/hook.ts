@@ -115,15 +115,15 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   // suffix match lets nested paths (for example `auth/refactor` and
   // `refactor`) steal one another's reservations.
   const observedPath = callerPath;
-  if (!call && observedPath) {
-    const matches = state.calls.filter((item: CodexCall) => !item.started && item.agentPath === `${observedPath}/${taskName ?? ""}`);
+  if (!call && observedPath && taskName) {
+    const matches = state.calls.filter((item: CodexCall) => !item.started && item.agentPath === `${observedPath}/${taskName}`);
     if (matches.length === 1) call = matches[0];
   }
   if (!call && taskName) {
     const matches = state.calls.filter((item: CodexCall) => !item.started && item.taskName === taskName);
     if (matches.length === 1) call = matches[0];
   }
-  if (!call && !taskName) {
+  if (!call) {
     // A real SubagentStart may race every spawn PostToolUse. Keep the child id
     // until the result can tie it to a call, otherwise v1 would be permanently
     // untracked even though its result later supplies the stable id.

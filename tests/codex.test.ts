@@ -45,6 +45,10 @@ test("Codex task-name decoding leaves ordinary prompt lines untouched", () => {
   expect(decodeCodexTaskName("Review my_project_abc1\nmy_project_abc1", new Set(["my_project"]))).toBe("Review my_project_abc1\nmy_project#abc1");
 });
 
+test("Codex Bash metadata cannot manufacture an exit code", () => {
+  expect(codexBashDetails({ error: "failed", is_error: true, output: "{\"exit_code\":0}" })).toEqual({ exitCode: null });
+});
+
 test("Codex ignores nested stop wrappers without a real agent id", () => {
   const fixture = lifecycleFixture();
   try {
@@ -163,7 +167,7 @@ test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite del
     const lead = { session_id: "lifecycle-lead", cwd: fixture.root };
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "v1-call", tool_input: { prompt: "Inspect the repository", agent_type: "scout" } }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "v1-call", tool_response: { thread_spawn: { agent_path: "/root/v1-child" } } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "v1-child", thread_spawn: { agent_path: "/root/v1-child" } }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "v1-child", caller_path: "/root", task_name: "v1-child" }).status).toBe(0);
 
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "v2-call", tool_input: { prompt: "Review the docs", task_name: "docs-task" } }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "v2-call", tool_response: { task_name: "docs-task" } }).status).toBe(0);
@@ -208,11 +212,10 @@ test("Codex matches collaboration.spawn_agent and exact thread_spawn agent paths
     const lead = { session_id: "collaboration-shape-lead", cwd: fixture.root };
     expect(hook(fixture.root, fixture.env, {
       ...lead, hook_event_name: "PreToolUse", tool_name: "collaboration.spawn_agent", tool_use_id: "collab-call",
-      tool_input: { message: "Inspect the docs", task_name: "/root/docs", agent_type: "scout" },
+      caller_path: "/root", tool_input: { message: "Inspect the docs", task_name: "docs", agent_type: "scout" },
     }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "collab-child", agent_type: "scout",
-      thread_spawn: { agent_path: "/root/docs" },
+      ...lead, hook_event_name: "SubagentStart", agent_id: "collab-child", agent_type: "scout", caller_path: "/root", task_name: "docs",
     }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "collaboration-shape-lead.json"), "utf8"));
     expect(state.calls).toEqual([expect.objectContaining({ id: "collab-call", agentId: "collab-child", started: true })]);
@@ -226,10 +229,10 @@ test("Codex matches the collaborationspawn_agent tool alias", () => {
     const lead = { session_id: "collaboration-alias-lead", cwd: fixture.root };
     expect(hook(fixture.root, fixture.env, {
       ...lead, hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_use_id: "alias-call",
-      tool_input: { message: "Inspect the docs", task_name: "/root/docs", agent_type: "scout" },
+      caller_path: "/root", tool_input: { message: "Inspect the docs", task_name: "docs", agent_type: "scout" },
     }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "alias-child", agent_type: "scout", thread_spawn: { agent_path: "/root/docs" },
+      ...lead, hook_event_name: "SubagentStart", agent_id: "alias-child", agent_type: "scout", caller_path: "/root", task_name: "docs",
     }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "collaboration-alias-lead.json"), "utf8"));
     expect(state.calls).toEqual([expect.objectContaining({ id: "alias-call", agentId: "alias-child", started: true })]);
@@ -254,11 +257,11 @@ test("Codex binds a real agent_path when SubagentStart precedes spawn output", (
     const pathId = "/root/real-child";
     expect(hook(fixture.root, fixture.env, {
       ...lead, hook_event_name: "SubagentStart", agent_id: "real-child", agent_type: "scout",
-      thread_spawn: { agent_path: pathId },
+      caller_path: "/root", task_name: "real-child",
     }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, {
       ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "real-call",
-      thread_spawn: { agent_path: pathId }, tool_input: { prompt: "Inspect the docs", agent_type: "scout" },
+      caller_path: "/root", task_name: "real-child", tool_input: { prompt: "Inspect the docs", task_name: "real-child", agent_type: "scout" },
     }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "agent-path-order-lead.json"), "utf8"));
     expect(state.calls).toEqual([expect.objectContaining({ id: "real-call", agentPath: pathId, agentId: "real-child", started: true })]);
@@ -508,7 +511,7 @@ test("Codex does not restart a child that exited before its spawn result", () =>
     const lead = { session_id: "late-exit-lead", cwd: fixture.root };
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "late", tool_input: { prompt: "Late task", agent_type: "scout" } }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "other", tool_input: { prompt: "Other task", agent_type: "scout" } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "late-child", agent_type: "scout", thread_spawn: { agent_path: "/root/late-child" } }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "late-child", agent_type: "scout", caller_path: "/root", task_name: "late-child" }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStop", agent_id: "late-child", outcome: "completed", last_assistant_message: "Finished before result" }).status).toBe(0);
     expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "late", tool_response: { thread_spawn: { agent_path: "/root/late-child" } } }).status).toBe(0);
     const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "late-exit-lead.json"), "utf8"));
