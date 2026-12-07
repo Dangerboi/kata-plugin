@@ -1,7 +1,8 @@
 ---
 type: Guide
-title: Track Workflow agents in a plan
+title: Track Claude Code Workflow agents
 description: How to write a Claude Code Workflow script so each agent works one plan item, what the plugin tells the lead about untracked and refused agents, and how the lead's own tasks wait while a run is in flight.
+generated: { by: omp/claude-opus-5-5, at: "2026-12-07T20:44:55Z" }
 ---
 
 # Track Workflow agents in a plan
@@ -13,19 +14,24 @@ On Claude Code a `Workflow` script starts agents of its own. Each agent is track
 Plan the work first with `todo init`, one item per agent, then quote each item's exact title in the prompt of the agent that works it. A prompt can also name its item with `task: <ref>`.
 
 ```js
-export const meta = { name: "parser-work" };
-
-// todo init: "Implement parser module", "Document the parser output", "Review the parser module"
-export default async function run({ parallel, agent }) {
-  const [built, documented] = await parallel([
-    () => agent({ prompt: 'Work on "Implement parser module". Leave the Kata issue open: the review stage finishes it.' }),
-    () => agent({ prompt: 'Work on "Document the parser output".' }),
-  ]);
-  await agent({ prompt: `Work on "Review the parser module". Context: ${built}` });
+export const meta = {
+  name: 'parser-work',
+  description: 'Build and document the parser, review it, then fix what the review found',
+  phases: [{ title: 'Build' }, { title: 'Review' }, { title: 'Fix' }],
 }
+// The plan: todo init with "Implement parser module" and the ticket item "example#ef56: document the parser output".
+const CONTEXT = 'Background: example#ab12 (the parser design) and example#cd34 (the old lexer).'
+const [built] = await parallel([
+  () => agent(`Work on "Implement parser module". Leave the Kata issue open: the fix stage finishes it.\n${CONTEXT}`, { label: 'build', phase: 'Build' }),
+  () => agent(`task: example#ef56\nDocument the parser output.\n${CONTEXT}`, { label: 'docs', phase: 'Build' }),
+])
+const review = await agent(`Review the parser change below and list what to fix. Change nothing.\n${built}`, { label: 'review', phase: 'Review' })
+await agent(`Work on "Implement parser module": fix what the review found.\n${CONTEXT}\n${review}`, { label: 'fix', phase: 'Fix' })
 ```
 
-- A tracked agent closes its issue when it finishes. Write `leave the Kata issue open` in the prompt of a stage that a later stage finishes.
+- A tracked agent closes its issue when it finishes. Write `leave the Kata issue open` in the prompt of a stage that a later stage finishes, as the build stage does here.
+- The shared `CONTEXT` block cites two refs. Each tracked prompt marks its one task (a quoted title, or `task: example#ef56`), so the other refs are context only.
+- The reviewer quotes no title and marks no task, so it runs untracked: an item has one worker at a time. Its prompt leaves out `CONTEXT`, since a prompt that cites two refs and marks neither is refused (below).
 - When the lead has a task in progress and launches a Workflow whose script names no open item, the launch result says the agents run untracked. A script the plugin cannot read gets a line saying so.
 - After the run, one line per run lists its untracked agents (`3 agents of Workflow run wf_x ran untracked (...)`), where each agent would otherwise have told its own.
 
