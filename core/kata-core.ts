@@ -2459,6 +2459,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				else await create(job, d.phase, d.content, state.plan.workspace, pool);
 				have.add(itemKey(d));
 			}
+			callTickets = [];
 			await load(job, cwd);
 			await advance(job, cwd);
 			return render(state.plan, wording, delegation);
@@ -2519,6 +2520,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 						for (const task of state.plan.tasks.filter(t => itemKey(t) === key)) settlement.cancelRemoval(task.ref);
 					}
 				}
+				callTickets = [];
 				if (reread || !made.length) await load(job, cwd);
 				else { loaded = [...loaded, ...made]; state.plan.tasks = withNamed(planTasks(loaded, state.plan.parent!)); noteAppeared(); }
 				break;

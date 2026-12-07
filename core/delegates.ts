@@ -566,7 +566,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (error.missing !== undefined && !taskPosition(text, error.missing) && !src.tasks.some(task => OPEN.has(task.status) && !!task.ticket && isIssue(error.missing!, task.ticket))) ignore.add(error.missing);
 				else if (error.targets) {
 					for (const t of error.targets) {
-						if (present.has(t) || src.tasks.some(task => task.ref === t || task.ticket === t) || taskPosition(text, t)) continue;
+						if (present.has(t) || src.tasks.some(task => task.ref === t || (OPEN.has(task.status) && !!task.ticket && isIssue(t, task.ticket))) || taskPosition(text, t)) continue;
 						try { await env.kata.show(job, t, src.workspace); present.add(t); }
 						catch (shown) {
 							if (isKataCode(shown, "issue_not_found")) ignore.add(t);
