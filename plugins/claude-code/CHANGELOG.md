@@ -8,13 +8,13 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Delegates
 
-- A subagent's prompt (an `Agent` call or a Workflow agent) may cite a ref Kata has no issue for, such as a GitHub issue in a project of the same name: unless the text marks it as the task (`task: <ref>`, or as the first line's ticket prefix), it is read as text and, while Kata answers, the spawn is no longer refused (a Workflow agent no longer fails to start), and the lead's next `todo` result says so once per ref. Thanks to @salmonumbrella ([#304](https://github.com/Dangerboi/kata-plugin/issues/304)).
+- A subagent's prompt (an `Agent` call or a Workflow agent) may cite a ref Kata has no issue for, such as a GitHub issue in a project of the same name: unless the text marks it as the task (`task: <ref>`, or as the first line's ticket prefix), it is read as text and, while Kata answers, the spawn is no longer refused for it (a Workflow agent no longer fails to start), and the lead's next `todo` result says so once per ref. A missing ref beside the work the text names stays in the context it is given to read. Thanks to @salmonumbrella ([#304](https://github.com/Dangerboi/kata-plugin/issues/304)).
   - A ref marked as the task that Kata has no issue for is still refused, and the refusal says to fix the ref or drop the mark.
 
 #### Plans
 
 - A plan item whose text cites a Kata ticket (not the plan's parent nor another plan item) is created with a related link to it, and the next `todo` result says, in one line for the call, that each such item got its own issue and how to work the ticket itself as a ticket item. A cited ref Kata has no issue for gets neither. Thanks to @salmonumbrella ([#303](https://github.com/Dangerboi/kata-plugin/issues/303)).
-- A claim of the plan's own parent no longer leaves a note saying the claimed issue is not the plan parent, and a `todo init` that binds a different parent drops the notes of claims seen before it. Thanks to @salmonumbrella ([#306](https://github.com/Dangerboi/kata-plugin/issues/306)).
+- A claim of the plan's own parent no longer leaves a note saying the claimed issue is not the plan parent, and a `todo init` with a `ref` that binds a different parent drops the notes of claims seen before it. Thanks to @salmonumbrella ([#306](https://github.com/Dangerboi/kata-plugin/issues/306)).
 
 ## [3.4.0] - 2026-12-07
 

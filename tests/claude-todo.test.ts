@@ -2186,6 +2186,10 @@ test("items that cite tickets in one call are told in one line", async () => {
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toContain(`${PROJECT}#${t1}`);
 	expect(lines[0]).toContain(`${PROJECT}#${t2}`);
+	// A ticket the same call plans as its own item is no cite.
+	const t3 = `${PROJECT}#${await issue("Planned in the same call")}`;
+	const same = await h.todo({ op: "append", items: [`${t3}: fix the parser`, `Write tests for ${t3}`] });
+	expect(String(same.result)).not.toContain(" cites ");
 });
 
 test("a claim of the plan parent leaves no stale note, and an init that binds another parent clears notes of earlier claims", async () => {

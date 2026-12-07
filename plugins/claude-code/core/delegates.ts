@@ -553,7 +553,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// targets, and added to `unresolved` for the caller to tell the lead once the spawn is accepted. Context refs are not read: a delegate told to
 	// read one Kata lacks hears so from Kata, and reading each would cost every spawn a Kata call per ref.
 	async function resolveChecked(job: Job, text: string, src: Source, held: ReadonlySet<string>, projects: ReadonlySet<string>, which: string, leadTeammate: string | undefined, unresolved: Set<string>): Promise<Resolved> {
-		const ignore = new Set<string>();
+		// `present`: refs Kata showed in an earlier pass, so a later pass does not ask again.
+		const ignore = new Set<string>(), present = new Set<string>();
 		for (;;) {
 			let found: Resolved;
 			try {
@@ -565,8 +566,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (error.missing !== undefined && !taskPosition(text, error.missing)) ignore.add(error.missing);
 				else if (error.targets) {
 					for (const t of error.targets) {
-						if (src.tasks.some(task => task.ref === t || task.ticket === t) || taskPosition(text, t)) continue;
-						try { await env.kata.show(job, t, src.workspace); }
+						if (present.has(t) || src.tasks.some(task => task.ref === t || task.ticket === t) || taskPosition(text, t)) continue;
+						try { await env.kata.show(job, t, src.workspace); present.add(t); }
 						catch (shown) {
 							if (isKataCode(shown, "issue_not_found")) ignore.add(t);
 							// An unusable Kata cannot tell a missing ref from a real one: the refusal stands as it was.
@@ -629,7 +630,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// or the plan has no items; else the open item it resembles, if any.
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
 		const named = namedTargets(src.tasks, r.text, projects, src.parent);
-		// A ref Kata has no issue for names nothing (see `absent`).
+		// A ref Kata has no issue for names nothing (see `missing`).
 		if (!src.tasks.length || named.tasks.length || named.tickets.some(ref => !missing.has(ref))) return undefined;
 		if (src.parent && (citesIssue(r.text, src.parent) || await namesParentTitle(job, src, r.text))) return undefined;
 		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => isParent(t.ticket, src.parent) || held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });

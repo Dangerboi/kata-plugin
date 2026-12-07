@@ -1467,7 +1467,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const body = given ?? (loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`);
 		const blockers = blockersFor(phase, pool);
 		// An item that cites a ticket (not the plan's own parent, nor another item of the plan) gets a related link to it, and the lead a line saying it got its own issue.
-		const planned = (ref: string) => namesPlanParent(parent, state.aliases, ref) || pool.some(t => sameRef(t.ref, ref) || (!!t.ticket && sameRef(t.ticket, ref)));
+		const planned = (ref: string) => namesPlanParent(parent, state.aliases, ref) || [...pool, ...state.named].some(t => sameRef(t.ref, ref) || (!!t.ticket && sameRef(t.ticket, ref)));
 		const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter(ref => !planned(ref)) : [];
 		const key = `${namespace}-kata:${digest(parent!, phase, content)}`;
 		const args = (related?: string) => [
