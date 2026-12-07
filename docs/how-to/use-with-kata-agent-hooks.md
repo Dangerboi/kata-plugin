@@ -2,12 +2,12 @@
 type: Guide
 title: Use the plugins with Kata agent hooks
 description: Which hosts need Kata's agent hooks alongside the plugin, the command for each, and how inbox delivery is shared between the hook and the plugin.
-generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T00:00:00Z" }
 ---
 
 # Use with Kata agent hooks
 
-Kata's hooks add the contract, the inbox and session attention, except on Claude Code, where the plugin supplies the inbox. This plugin adds the plan and delegate tracking (versions: see [compatibility](install.md#compatibility)). Which hosts need the hook:
+Kata's hooks add the contract, the inbox and session attention, except on Claude Code and Antigravity, where the plugin supplies the inbox. This plugin adds the plan and delegate tracking (versions: see [compatibility](install.md#compatibility)). Which hosts need the hook:
 
 | Host | Hook | Command |
 | --- | --- | --- |
@@ -15,6 +15,7 @@ Kata's hooks add the contract, the inbox and session attention, except on Claude
 | oh-my-pi | None; the plugin supplies the contract and writes attention itself | |
 | OpenCode | Required | `kata agent-hook install opencode` |
 | Claude Code | Required unless the plugin's `contract` option is on, which replaces the contract and has the plugin write session attention itself unless Kata's attention hooks are installed; the inbox is always the plugin's | `kata agent setup claude` |
+| Antigravity | Required for the contract and session attention; the inbox is the plugin's | `kata agent-hook install antigravity` |
 
 Run `/kata status` after the install to check it worked. Where the plugin leaves the contract to Kata, its contract line carries the hook: `kata hook (user)` or `kata hook (project)` when the hook is installed, `none — run <command>` when it is not, `unknown — <reason>` when Kata could not say. OpenCode always shows it, oh-my-pi never does, and pi and Claude Code show it only while they leave the contract to Kata ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#display)).
 
@@ -26,7 +27,7 @@ Where Kata's hook supplies the inbox and where the plugin does, the rules differ
 
 | | Kata's hook | This plugin |
 | --- | --- | --- |
-| Who writes the inbox section | OpenCode; pi under the native adapter | oh-my-pi; pi without the native adapter; Claude Code, with its `contract` option on or off (its live inbox, when on, keeps the section current) |
+| Who writes the inbox section | OpenCode; pi under the native adapter | oh-my-pi; pi without the native adapter; Claude Code, with its `contract` option on or off (its live inbox, when on, keeps the section current); Antigravity |
 | Addresses read | Any: whatever `KATA_INBOX_USER` names, a bare `<actor>` included | Only `<actor>/<name>`; a bare `<actor>` is a personal inbox and the session reads none |
 | Senders shown | Every request, whoever wrote it | Only requests whose `from` is the session's own actor |
 
@@ -61,3 +62,11 @@ kata agent setup claude
 ```
 
 Required unless you turn on the plugin's `contract` option: without the hook the model gets no Kata contract. Run it once for the contract and session attention; the inbox comes from the plugin. It installs three hooks at user scope (the contract on session start, attention on start and end) and prints a readiness line; it does nothing when the hooks are already ready, and its only option is `--check`, which reports readiness without installing. `kata agent-hook install claude` installs the same hooks and takes `--local` for the project folder and `--contract-only` for the contract alone. `kata doctor` is separate: it prints `[ok]` and `[warn]` checks across Kata's config, daemon and agents. The Claude Code plugin (`kata-cc`) stands down when Kata's hook is installed: it gives neither the lead nor its delegates a contract of its own, and sends the plan and the inbox sections, so nothing needs configuring on the plugin side. Turn `contract` on only when you do not install Kata's hook, and the plugin then supplies the contract itself. The plugin's live inbox follower is separate from the hook; `KATA_CLAUDE_LIVE_INBOX=0` turns it off and the plugin then puts the inbox in each prompt ([reference](../reference/claude-code.md#live-inbox)).
+
+## Antigravity
+
+```sh
+kata agent-hook install antigravity
+```
+
+Required: the plugin injects no contract. Kata's hook supplies the contract and starts session attention; the plugin injects the plan, the inbox and a subagent's assignment through `PreInvocation`, and binds subagents to plan items, so nothing needs configuring on the plugin side. See the [Antigravity reference](../reference/antigravity.md) and the [install steps](install.md#antigravity).
