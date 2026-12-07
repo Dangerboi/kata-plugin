@@ -195,10 +195,11 @@ try {
   // (macOS) only a process whose arguments name a path under the root is found.
   let leftovers = leftoverProcesses();
   // `kata daemon stop` returns once the daemon removed its runtime record, before its teardown ends: a stopped daemon
-  // gets 5 s to exit before it counts as left over. An interrupted run stops what is left at once.
+  // gets 5 s to exit before it counts as left over. An interrupted run stops what is left at once, and reports nothing:
+  // the tests it cut short could not stop their processes.
   for (const until = Date.now() + 5000; leftovers.length && !signalled && Date.now() < until; leftovers = leftoverProcesses()) await Bun.sleep(100);
   for (const line of leftovers) { try { process.kill(Number(line.split(" ")[0]), "SIGKILL"); } catch { /* already gone */ } }
-  if (leftovers.length) {
+  if (leftovers.length && !signalled) {
     console.error(`${leftovers.length} process(es) outlived their test file; stopped now:\n${leftovers.join("\n")}`);
     process.exitCode ||= 1;
   }
