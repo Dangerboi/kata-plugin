@@ -99,14 +99,14 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		getSessionName: () => pi.getSessionName?.(),
 		isMain: main,
 		delegateStore: store,
-		sessionInbox: () => resolved.sessionInbox ? "omp" : undefined,
 		get liveInbox() {
 			if (!resolved.liveInbox || typeof pi.sendUserMessage !== "function") return undefined;
 			// omp gives no answer when it takes an aside (it keeps a queued one through Esc, but drops one it cannot queue, which rejects the send): a request counts as delivered once the aside is on the session branch (see `before_agent_start`).
 			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => asides.deliver(() => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }), text, seen?.sessionManager?.getBranch?.()?.length ?? 0, working(), done) };
 		},
 	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: process.env.KATA_OMP_DEBUG, attentionHarness: "pi", prefetch: true,
-		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status } });
+		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status },
+		sessionInbox: () => resolved.sessionInbox ? "omp" : undefined });
 	const taskCalls = new Map<string, TaskCall>();
 	let callsLead: string | undefined;
 	const over = (call: string) => { taskCalls.delete(call); core.delegates.release(call); };

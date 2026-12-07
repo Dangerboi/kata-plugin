@@ -6,6 +6,12 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Added
 
+#### Inbox
+
+- With `KATA_INBOX_USER` unset, a main session derives its own inbox address, `<actor>/cc-<folder>-<session id prefix>` (`<actor>/<KATA_TEAMMATE>` when that is set), once Kata's daemon has named the actor. Its delegates reach it through their hand-backs and requests. Thanks to @salmonumbrella ([#307](https://github.com/Dangerboi/kata-plugin/issues/307)).
+  - `/kata status` shows the address, and the session's first plan result says it once. An explicit `KATA_INBOX_USER` is used as it is.
+  - `KATA_CLAUDE_SESSION_INBOX` or the `sessionInbox` plugin option set off turns it off.
+
 #### Workflow
 
 - A `Workflow` launch tells the lead when none of its script's agent prompts names an open plan item, so its agents will run untracked; a script the plugin cannot read gets a line saying so. The untracked agents of one run are told together, one line per run for those that ended since the last result, not one line each. See [Track Workflow agents](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/track-workflow-agents.md). Thanks to @salmonumbrella ([#299](https://github.com/Dangerboi/kata-plugin/issues/299)).

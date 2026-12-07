@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { eventually } from "./kata-fixture";
+import { daemonWhoami, eventually } from "./kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 
 // An omp delegate runs in the lead's process but reads its own session inbox, <actor>/<teammate>, never the lead's.
 const { scratch, kata, issue, host } = v2Fixture();
 
-async function team(ids: string[]) {
-  const lead = host(); await lead.event("session_start"); await lead.init(["Implement widget"]);
+async function team(ids: string[], options: Parameters<typeof host>[0] = {}) {
+  const lead = host(options); await lead.event("session_start"); await lead.init(["Implement widget"]);
   const workers = ids.map(id => {
     const sessionFile = `${scratch}/${id}.jsonl`;
     lead.emit("task:subagent:lifecycle", { id, agent: "scout", status: "started", sessionFile, description: `Survey ${id}` });
@@ -219,7 +219,7 @@ test("a delegate whose comment is refuted reads who refuted which comment in its
 test("with KATA_OMP_SESSION_INBOX unset and no KATA_INBOX_USER a delegate still gets an inbox address", async () => {
   delete process.env.KATA_OMP_SESSION_INBOX;
   delete process.env.KATA_INBOX_USER;
-  const { lead, workers: [worker] } = await team(["derived-a"]);
+  const { lead, workers: [worker] } = await team(["derived-a"], { before: (args: string[]) => args[0] === "whoami" ? { code: 0, stdout: daemonWhoami("v2-builder"), stderr: "" } : undefined });
   await lead.contractReady;
   expect(addressOf(await prompt(worker))).toMatch(/^v2-builder\/.+/);
 });

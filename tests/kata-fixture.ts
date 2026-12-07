@@ -431,3 +431,6 @@ export function docbankLink(store: { kata(args: string[]): Promise<any> }, optio
     },
   };
 }
+
+/** What `kata whoami --json` answers when the daemon names the actor (token identity): the one source a derived session inbox address trusts. A real Kata in a test names its actor from KATA_AUTHOR, which is `source: "env"` and so unconfirmed. */
+export const daemonWhoami = (actor: string) => JSON.stringify({ kata_api_version: 1, actor, source: "daemon" });

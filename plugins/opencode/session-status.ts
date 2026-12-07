@@ -9,7 +9,7 @@ import { messageOf } from "./platform";
 export type SessionView = {
 	workspace: string; scope: string; outage: string; project?: string;
 	actor?: string; actorError?: string; actorLocal?: boolean; teammate: string;
-	inbox: { address?: string; none?: "unset" | "personal"; delivery?: "live" | "per prompt" | "failed" | "kata"; /** Kata's error code of the failed read. */ code?: string };
+	inbox: { address?: string; /** The plugin derived the address for this session. */ derived?: true; none?: "unset" | "personal"; delivery?: "live" | "per prompt" | "failed" | "kata"; /** Kata's error code of the failed read. */ code?: string };
 	refs: string[]; contract: "off" | "not-fetched" | number; contractError?: string; contractSource?: string; counts?: InboxCounts;
 	settings: { executable: string; refGuard: boolean; liveInbox: boolean; debug: boolean; contractSource?: string };
 	// What Kata's own hook reports, read only when the plugin leaves the contract (or the inbox) to it; `hookHarness` names the harness asked.
@@ -69,7 +69,7 @@ export function statusText(view: SessionView): string {
 		: `${view.workspace}${view.project ? ` (project ${view.project})` : ""}`;
 	const supplied = view.hook && view.hookHarness ? hookText(view.hook, view.hookHarness) : undefined;
 	const delivery = view.inbox.delivery === "kata" && supplied ? supplied : DELIVERY[view.inbox.delivery ?? "per prompt"];
-	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}${teammateHint(view.inbox.address, view.teammate)}` : `none — ${noInbox(view.inbox.none)}`;
+	const inbox = view.inbox.address ? `${view.inbox.address} · ${delivery}${view.inbox.derived ? " · this session's own address" : teammateHint(view.inbox.address, view.teammate)}` : `none — ${noInbox(view.inbox.none)}`;
 	const counts = view.counts;
 	const requests = !view.inbox.address ? "none"
 		: view.inbox.delivery === "kata" ? supplies(view.hook) || !supplied ? "Kata supplies the inbox, without this plugin's actor filter" : supplied

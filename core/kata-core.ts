@@ -4119,7 +4119,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			}).finally(() => { entry.pending = undefined; });
 		}
 		if (main(ctx) && options.sessionInbox?.() && derived?.sid !== currentId && !setting("KATA_INBOX_USER")) deriveThenReconcile(ctx);
-		const mode = inboxMode();
+		// A delegate's core has no derived address of its own: the lead's, kept on the record when the delegate started, stands in for it.
+		const leadAddress = record?.leadInbox;
+		const lead = inboxMode();
+		const mode: InboxMode = lead.kind === "unset" && leadAddress && isSessionAddress(leadAddress) ? { kind: "session", user: leadAddress, derived: true } : lead;
 		let inboxRead: Promise<void> | undefined;
 		if (!main(ctx)) {
 			// A delegate reads its own session inbox, <actor>/<teammate>, and only when the lead opted in with one; with no record

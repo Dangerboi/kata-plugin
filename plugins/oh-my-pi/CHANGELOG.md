@@ -4,6 +4,14 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Inbox
+
+- With `KATA_INBOX_USER` unset, a main session derives its own inbox address, `<actor>/omp-<folder>-<session id prefix>` (`<actor>/<KATA_TEAMMATE>` when that is set), once Kata's daemon has named the actor. Its delegates reach it through their hand-backs and requests. Thanks to @salmonumbrella ([#307](https://github.com/Dangerboi/kata-plugin/issues/307)).
+  - `/kata status` shows the address, and the session's first plan result says it once. An explicit `KATA_INBOX_USER` is used as it is.
+  - `KATA_OMP_SESSION_INBOX` or the `sessionInbox` setting set off turns it off.
+
 ### Fixed
 
 #### Delegates

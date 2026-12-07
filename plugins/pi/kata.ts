@@ -154,7 +154,6 @@ export default async function piKata(pi: ExtensionAPI) {
 	let childLoading: { dispose(): void } | undefined;
 	const core = createKataCore({
 		platform,
-		sessionInbox: () => role.kind === "main" && !shared && switchValue(process.env[ENV.sessionInbox]) !== false ? "pi" : undefined,
 		get liveInbox() {
 			const cwd = liveCwd;
 			if (cwd === undefined || switchValue(process.env[ENV.liveInbox]) === false) return undefined;
@@ -173,7 +172,8 @@ export default async function piKata(pi: ExtensionAPI) {
 		allowUI: ctx => ctx.hasUI === true,
 		isMain: () => role.kind !== "child",
 		delegateStore: store,
-	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, explicitRef: () => childParent() ? undefined : explicit, debugFile: firstSet(ENV.debug), delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent] } });
+	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, explicitRef: () => childParent() ? undefined : explicit, debugFile: firstSet(ENV.debug), delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent] },
+		sessionInbox: () => role.kind === "main" && !shared && switchValue(process.env[ENV.sessionInbox]) !== false ? "pi" : undefined });
 
 	let lead: Lead = { workspace: path.resolve(process.cwd()) };
 	// pi diffs the `kata_todo` section against the last one the conversation holds and appends a changed one. `placed`: the text

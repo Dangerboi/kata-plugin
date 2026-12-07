@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { eventually, fakeAgentsview, later } from "./kata-fixture";
+import { daemonWhoami, eventually, fakeAgentsview, later } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
 import { LIMITS } from "../core/limits";
 import { launchesPi } from "../plugins/pi/kata";
@@ -1086,7 +1086,7 @@ test("a pi lead with no KATA_INBOX_USER hands its children its derived session a
   delete process.env.KATA_PI_SESSION_INBOX;
   let shutdown: (() => Promise<unknown>) | undefined;
   try {
-    const parent = await host(); await parent.event("session_start", { reason: "startup" });
+    const parent = await host({ before: (args: string[]) => args[0] === "whoami" ? { code: 0, stdout: daemonWhoami("pi-builder"), stderr: "" } : undefined }); await parent.event("session_start", { reason: "startup" });
     shutdown = () => parent.event("session_shutdown", { reason: "quit" });
     await parent.init(["Implement derived inbox"]);
     await eventually(async () => /^[^/]+\/pi-[a-z0-9._-]+-[a-z0-9]{1,6}$/.test(JSON.parse(process.env.KATA_PI_PARENT!).inbox ?? ""), true);

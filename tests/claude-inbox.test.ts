@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { claudeKata, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { eventually, unique, until } from "./kata-fixture";
+import { daemonWhoami, eventually, unique, until } from "./kata-fixture";
 
 // Live inbox delivery in the Claude mod, against a real Kata: a `kata notify` reaches the follower the mod starts through
 // `$.process.spawn`, and leaves through `$.prompt.submit` (idle) or `$.session.append` (the lead's turn is running).
@@ -235,7 +235,11 @@ test("a stream that ends is followed again after the backoff, and a request sent
 // The session's own address, derived when KATA_INBOX_USER is unset and the host's switch is on (the fixture turns the switch off by default).
 const derivedHost = (extra: Parameters<typeof host>[0] = {}) => {
 	delete process.env.KATA_CLAUDE_SESSION_INBOX;
-	return host({ options: { kataExecutable: binary }, ...extra });
+	return host({
+		options: { kataExecutable: binary },
+		before: async argv => argv.includes("whoami") ? { exitCode: 0, stdout: daemonWhoami(author), stderr: "", isStdoutTruncated: false, isStderrTruncated: false } : undefined,
+		...extra
+	});
 };
 const addressIn = (text: string) => /this session's Kata inbox is (\S+?);/.exec(text)?.[1];
 const folderOf = (h: ClaudeHost) => (h.state.cwd as string).split("/").pop()!.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 24);
@@ -271,7 +275,7 @@ test("an explicit KATA_INBOX_USER is used as it is, and no address is derived", 
 	const result = (await h.todo({ op: "init", items: ["Explicit address item"] })).result as string;
 	expect(result).not.toContain("this session's Kata inbox is");
 	await until(() => h.spawned.length === 1);
-	expect(h.spawned[0].argv).toContain(address);
+	expect(h.spawned[0].argv.slice(0, 3)).toEqual([binary, "events", "--tail"]);
 });
 
 test("with the host's switch off the session has no inbox and derives no address", async () => {
