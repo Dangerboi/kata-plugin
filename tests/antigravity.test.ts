@@ -78,7 +78,7 @@ test("accepts Antigravity native file tool names and payloads", () => {
   ] })).toBe("a\nx\nB\n");
   const hooks = JSON.parse(readFileSync(path.join(import.meta.dir, "../plugins/antigravity/hooks.json"), "utf8"));
   expect(hooks.PreToolUse.PreToolUse[0].matcher).toContain("write_file");
-  expect(hooks.PreToolUse.PreToolUse[0].matcher).toBe("write_file|edit_file|run_command|invoke_subagent");
+  expect(hooks.PreToolUse.PreToolUse[0].matcher).toBe("write_file|edit_file|run_command|invoke_subagent|send_message");
 });
 
 test("denies an unscoped edit when a task target is duplicated", () => isolatedData(() => {
@@ -806,7 +806,7 @@ test("tracks a child conversation and releases its assignment on child messages 
   expect(handle(spawn)).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
   handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" }, result: { conversationId: "child-1" } });
   expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"]).toMatchObject({ status: "assigned", conversationId: "child-1" });
-  handle({ conversationId: "child-1", hookEventName: "PreToolUse", toolCall: { name: "send_message", args: { message: "done" } } });
+  handle({ conversationId: "child-1", hookEventName: "PreToolUse", toolCall: { name: "send_message", args: { Recipient: "conversation", message: "done" } } });
   expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"].status).toBe("done");
   expect(handle({ ...spawn, toolCall: { ...spawn.toolCall, id: "spawn-2" } })).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
 }));
@@ -821,6 +821,35 @@ test("releases an untracked child assignment after invoke_subagent so the lead c
   handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" }, result: {} });
   expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"].status).toBe("done");
   expect(handle({ ...spawn, toolCall: { ...spawn.toolCall, id: "spawn-2" } })).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
+}));
+
+test("parses the native textual subagent result and verifies send_message routing", () => isolatedData(root => {
+  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
+    tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
+    refs: { "wire hook": "demo#ab3d" }, children: {},
+  }));
+  const spawn = { conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Prompt: "wire hook" } } };
+  handle(spawn);
+  handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" }, result: "Created the following subagent: child-text" });
+  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"]).toMatchObject({ status: "assigned", conversationId: "child-text" });
+  handle({ conversationId: "child-text", hookEventName: "PreToolUse", toolCall: { name: "send_message", args: { Recipient: "other-lead", message: "done" } } });
+  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"].status).toBe("assigned");
+  handle({ conversationId: "child-text", hookEventName: "PreToolUse", toolCall: { name: "send_message", args: { RootConversationId: "conversation", message: "done" } } });
+  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"].status).toBe("done");
+}));
+
+test("pairs parallel child ids by the encoded subagent entry index", () => isolatedData(root => {
+  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
+    tasks: [
+      { phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" },
+      { phase: "Plan", content: "write docs", status: "open", ref: "demo#docs1" },
+    ], refs: { "wire hook": "demo#ab3d", "write docs": "demo#docs1" }, children: {},
+  }));
+  const spawn = { conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Subagents: [{ Prompt: "unmatched" }, { Prompt: "write docs" }] } } };
+  handle(spawn);
+  handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" }, result: [{ conversationId: "child-zero" }, { conversationId: "child-one" }] });
+  const children = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children;
+  expect(children["spawn-1:1"]).toMatchObject({ status: "assigned", conversationId: "child-one" });
 }));
 
 test("adopts verified plan refs and binds each subagent entry", () => isolatedData(root => {

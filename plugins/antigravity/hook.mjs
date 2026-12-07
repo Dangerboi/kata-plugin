@@ -1,5 +1,5 @@
 // hook.ts
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -1683,14 +1683,47 @@ function load(id) {
     return emptyState();
   }
 }
-function save(id, state) {
+function withStateLock(run) {
+  const lock = path.join(dataRoot(), ".state.lock");
+  mkdirSync(dataRoot(), { recursive: true });
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0;; attempt += 1) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch {
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > 5000)
+          rmSync(lock, { recursive: true, force: true });
+      } catch {}
+      if (attempt >= 100)
+        break;
+      Atomics.wait(wait, 0, 0, 2);
+    }
+  }
+  try {
+    return run();
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
+}
+function saveUnlocked(id, state) {
   const target = statePath(id);
   const temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   writeFileSync(temporary, JSON.stringify(state, null, 2));
   renameSync(temporary, target);
   rememberRefs([...Object.values(state.refs), ...Object.values(state.pending?.refs ?? {})]);
 }
+function save(id, state) {
+  withStateLock(() => saveUnlocked(id, state));
+}
 function conversationIds(value, out = []) {
+  if (typeof value === "string") {
+    const created = /Created the following subagent:\s*[`'\"]?([^\s`'\",;]+)/i.exec(value);
+    if (created?.[1])
+      out.push(created[1]);
+    return [...new Set(out)];
+  }
   if (!value || typeof value !== "object")
     return out;
   if (Array.isArray(value)) {
@@ -1706,28 +1739,35 @@ function conversationIds(value, out = []) {
   }
   return [...new Set(out)];
 }
-function releaseChildConversation(conversationId) {
-  let released = false;
-  let files = [];
-  try {
-    files = readdirSync(dataRoot()).filter((file) => file.endsWith(".json") && file !== "antigravity-refs.json");
-  } catch {
-    return false;
-  }
-  for (const file of files) {
-    const parentId = file.slice(0, -".json".length);
-    const state = load(parentId);
-    let changed = false;
-    for (const child of Object.values(state.children)) {
-      if (child.status === "assigned" && child.conversationId === conversationId) {
-        child.status = "done";
-        changed = released = true;
-      }
+function releaseChildConversation(conversationId, event) {
+  const args = event?.toolCall?.args ?? {};
+  const recipient = argString(args, "Recipient", "recipient", "To", "to");
+  const root = argString(event ?? {}, "rootConversationId", "root_conversation_id", "parentConversationId", "parent_conversation_id") ?? argString(args, "RootConversationId", "rootConversationId", "RootConversation", "root");
+  return withStateLock(() => {
+    let released = false;
+    let files = [];
+    try {
+      files = readdirSync(dataRoot()).filter((file) => file.endsWith(".json") && file !== "antigravity-refs.json");
+    } catch {
+      return false;
     }
-    if (changed)
-      save(parentId, state);
-  }
-  return released;
+    for (const file of files) {
+      const parentId = file.slice(0, -".json".length);
+      if (event?.toolCall?.name === "send_message" && recipient !== parentId && root !== parentId)
+        continue;
+      const state = load(parentId);
+      let changed = false;
+      for (const child of Object.values(state.children)) {
+        if (child.status === "assigned" && child.conversationId === conversationId) {
+          child.status = "done";
+          changed = released = true;
+        }
+      }
+      if (changed)
+        saveUnlocked(parentId, state);
+    }
+    return released;
+  });
 }
 function kata(args, cwd) {
   const result = spawnSync(process.env.KATA_EXECUTABLE || "kata", args, {
@@ -2098,7 +2138,7 @@ function handle(event) {
   const cwd = typeof event.cwd === "string" ? event.cwd : Array.isArray(event.workspacePaths) && typeof event.workspacePaths[0] === "string" ? event.workspacePaths[0] : process.cwd();
   const name = String(event.toolCall?.name ?? "");
   if (name === "send_message")
-    releaseChildConversation(id);
+    releaseChildConversation(id, event);
   if (event.hookEventName === "PreToolUse" && name === "run_command") {
     const command = commandText(event);
     const refs = [...new Set([...Object.values(state.refs), ...sharedRefs()])];
@@ -2248,9 +2288,12 @@ ${plan}` } }] };
         for (const key of keys)
           state.children[key].status = "done";
       else
-        keys.forEach((key, index) => {
-          if (ids[index])
-            state.children[key].conversationId = ids[index];
+        keys.forEach((key) => {
+          const entry = key.startsWith(`${callId}:`) ? Number(key.slice(`${callId}:`.length)) : 0;
+          if (Number.isInteger(entry) && ids[entry])
+            state.children[key].conversationId = ids[entry];
+          else
+            state.children[key].status = "done";
         });
     }
     save(id, state);

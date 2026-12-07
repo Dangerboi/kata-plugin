@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -208,7 +208,24 @@ function load(id: string): State {
   } catch { return emptyState(); }
 }
 
-function save(id: string, state: State): void {
+function withStateLock<T>(run: () => T): T {
+  const lock = path.join(dataRoot(), ".state.lock");
+  mkdirSync(dataRoot(), { recursive: true });
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; ; attempt += 1) {
+    try { mkdirSync(lock); break; }
+    catch {
+      try { if (Date.now() - statSync(lock).mtimeMs > 5_000) rmSync(lock, { recursive: true, force: true }); }
+      catch { /* the owner may have just released it */ }
+      if (attempt >= 100) break;
+      Atomics.wait(wait, 0, 0, 2);
+    }
+  }
+  try { return run(); }
+  finally { rmSync(lock, { recursive: true, force: true }); }
+}
+
+function saveUnlocked(id: string, state: State): void {
   const target = statePath(id);
   const temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   writeFileSync(temporary, JSON.stringify(state, null, 2));
@@ -216,7 +233,14 @@ function save(id: string, state: State): void {
   rememberRefs([...Object.values(state.refs), ...Object.values(state.pending?.refs ?? {})]);
 }
 
+function save(id: string, state: State): void { withStateLock(() => saveUnlocked(id, state)); }
+
 function conversationIds(value: unknown, out: string[] = []): string[] {
+  if (typeof value === "string") {
+    const created = /Created the following subagent:\s*[`'\"]?([^\s`'\",;]+)/i.exec(value);
+    if (created?.[1]) out.push(created[1]);
+    return [...new Set(out)];
+  }
   if (!value || typeof value !== "object") return out;
   if (Array.isArray(value)) { for (const item of value) conversationIds(item, out); return out; }
   for (const [key, child] of Object.entries(value)) {
@@ -229,23 +253,32 @@ function conversationIds(value: unknown, out: string[] = []): string[] {
 /** Release a tracked child as soon as its own message or stop arrives.
  * Antigravity does not send a parent callback for these events, so the small
  * plugin data directory is the durable index for the lead state. */
-function releaseChildConversation(conversationId: string): boolean {
-  let released = false;
-  let files: string[] = [];
-  try { files = readdirSync(dataRoot()).filter(file => file.endsWith(".json") && file !== "antigravity-refs.json"); } catch { return false; }
-  for (const file of files) {
-    const parentId = file.slice(0, -".json".length);
-    const state = load(parentId);
-    let changed = false;
-    for (const child of Object.values(state.children)) {
-      if (child.status === "assigned" && child.conversationId === conversationId) {
-        child.status = "done";
-        changed = released = true;
+function releaseChildConversation(conversationId: string, event?: HookEvent): boolean {
+  const args = event?.toolCall?.args ?? {};
+  const recipient = argString(args, "Recipient", "recipient", "To", "to");
+  const root = argString(event ?? {}, "rootConversationId", "root_conversation_id", "parentConversationId", "parent_conversation_id")
+    ?? argString(args, "RootConversationId", "rootConversationId", "RootConversation", "root");
+  return withStateLock(() => {
+    let released = false;
+    let files: string[] = [];
+    try { files = readdirSync(dataRoot()).filter(file => file.endsWith(".json") && file !== "antigravity-refs.json"); } catch { return false; }
+    for (const file of files) {
+      const parentId = file.slice(0, -".json".length);
+      // send_message must identify this lead as its recipient or root. Stop
+      // has no recipient and is already scoped by the child conversation id.
+      if (event?.toolCall?.name === "send_message" && recipient !== parentId && root !== parentId) continue;
+      const state = load(parentId);
+      let changed = false;
+      for (const child of Object.values(state.children)) {
+        if (child.status === "assigned" && child.conversationId === conversationId) {
+          child.status = "done";
+          changed = released = true;
+        }
       }
+      if (changed) saveUnlocked(parentId, state);
     }
-    if (changed) save(parentId, state);
-  }
-  return released;
+    return released;
+  });
 }
 
 function kata(args: string[], cwd: string): { code: number; stdout: string; stderr: string } {
@@ -597,7 +630,7 @@ export function handle(event: HookEvent): HookResult {
   const state = load(id);
   const cwd = typeof event.cwd === "string" ? event.cwd : Array.isArray(event.workspacePaths) && typeof event.workspacePaths[0] === "string" ? event.workspacePaths[0] : process.cwd();
   const name = String(event.toolCall?.name ?? "");
-  if (name === "send_message") releaseChildConversation(id);
+  if (name === "send_message") releaseChildConversation(id, event);
   if (event.hookEventName === "PreToolUse" && name === "run_command") {
     const command = commandText(event);
     const refs = [...new Set([...Object.values(state.refs), ...sharedRefs()])];
@@ -748,7 +781,11 @@ export function handle(event: HookEvent): HookResult {
       // not hold its task until the lead eventually becomes idle: a retry in
       // the same turn must be allowed immediately.
       if (!ids.length) for (const key of keys) state.children[key].status = "done";
-      else keys.forEach((key, index) => { if (ids[index]) state.children[key].conversationId = ids[index]; });
+      else keys.forEach(key => {
+        const entry = key.startsWith(`${callId}:`) ? Number(key.slice(`${callId}:`.length)) : 0;
+        if (Number.isInteger(entry) && ids[entry]) state.children[key].conversationId = ids[entry];
+        else state.children[key].status = "done";
+      });
     }
     save(id, state);
     return ask();
