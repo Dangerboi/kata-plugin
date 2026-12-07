@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 #### Delegates
 
-- A line `Kata task: <title>` in a `task` subagent's text makes a plan item with that title under the lead's plan and binds the delegate to it, so work with no item yet is tracked without a `todo` call first. A title matching a closed item runs untracked with it as context, and the lead is told once what was added Thanks to @salmonumbrella ([#301](https://github.com/Dangerboi/kata-plugin/issues/301)).
+- A line `Kata task: <title>` in a `task` subagent's text makes a plan item with that title under the lead's plan and binds the delegate to it, so work with no item yet is tracked without a `todo` call first. A title matching a closed item runs untracked with it as context, and the lead is told once what was added. Thanks to @salmonumbrella ([#301](https://github.com/Dangerboi/kata-plugin/issues/301)).
 
 #### Inbox
 
