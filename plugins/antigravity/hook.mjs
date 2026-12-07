@@ -1685,26 +1685,53 @@ function load(id) {
 }
 function withStateLock(run) {
   const lock = path.join(dataRoot(), ".state.lock");
+  const owner = `${process.pid}.${Math.random().toString(36).slice(2)}`;
+  const ownerFile = path.join(lock, "owner");
   mkdirSync(dataRoot(), { recursive: true });
   const wait = new Int32Array(new SharedArrayBuffer(4));
-  for (let attempt = 0;; attempt += 1) {
+  let acquired = false;
+  for (let attempt = 0;attempt < 100; attempt += 1) {
     try {
       mkdirSync(lock);
+      writeFileSync(ownerFile, owner, { flag: "wx" });
+      acquired = true;
       break;
     } catch {
       try {
-        if (Date.now() - statSync(lock).mtimeMs > 5000)
+        if (readFileSync(ownerFile, "utf8") === owner)
           rmSync(lock, { recursive: true, force: true });
       } catch {}
-      if (attempt >= 100)
-        break;
+      try {
+        const stale = Date.now() - statSync(lock).mtimeMs > 5000;
+        let ownerAlive = false;
+        try {
+          const lockOwner = readFileSync(ownerFile, "utf8").trim().split(".", 1)[0];
+          const pid = Number(lockOwner);
+          if (Number.isInteger(pid) && pid > 0) {
+            process.kill(pid, 0);
+            ownerAlive = true;
+          }
+        } catch {}
+        if (stale && !ownerAlive) {
+          const stale = `${lock}.${owner}.stale`;
+          try {
+            renameSync(lock, stale);
+            rmSync(stale, { recursive: true, force: true });
+          } catch {}
+        }
+      } catch {}
       Atomics.wait(wait, 0, 0, 2);
     }
   }
+  if (!acquired)
+    throw new Error("Timed out waiting for the Antigravity state lock.");
   try {
     return run();
   } finally {
-    rmSync(lock, { recursive: true, force: true });
+    try {
+      if (readFileSync(ownerFile, "utf8") === owner)
+        rmSync(lock, { recursive: true, force: true });
+    } catch {}
   }
 }
 function saveUnlocked(id, state) {
@@ -1727,9 +1754,23 @@ function save(id, state) {
 }
 function conversationIds(value, out = []) {
   if (typeof value === "string") {
-    const created = /Created the following subagent:\s*[`'\"]?([^\s`'\",;]+)/i.exec(value);
-    if (created?.[1])
-      out.push(created[1]);
+    const created = /Created the following subagent:\s*(.*)$/is.exec(value);
+    if (created) {
+      const payload = created[1].trim();
+      if (payload.startsWith("{") || payload.startsWith("[")) {
+        try {
+          conversationIds(JSON.parse(payload), out);
+        } catch {}
+      }
+      const jsonId = /["']conversation[_-]?id["']\s*:\s*["']([^"']+)["']/i.exec(payload);
+      if (jsonId?.[1])
+        out.push(jsonId[1]);
+      else {
+        const plain = /^[`'\"]?([A-Za-z0-9][^\s`'\",;}]*)/.exec(payload);
+        if (plain?.[1])
+          out.push(plain[1]);
+      }
+    }
     return [...new Set(out)];
   }
   if (!value || typeof value !== "object")

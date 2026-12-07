@@ -838,6 +838,17 @@ test("parses the native textual subagent result and verifies send_message routin
   expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"].status).toBe("done");
 }));
 
+test("parses a JSON conversation id embedded in the native textual result", () => isolatedData(root => {
+  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
+    tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
+    refs: { "wire hook": "demo#ab3d" }, children: {},
+  }));
+  const spawn = { conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-json", name: "invoke_subagent", args: { Prompt: "wire hook" } } };
+  handle(spawn);
+  handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-json", name: "invoke_subagent" }, result: 'Created the following subagent: {"conversationId":"child-json"}' });
+  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-json"]).toMatchObject({ status: "assigned", conversationId: "child-json" });
+}));
+
 test("pairs parallel child ids by the encoded subagent entry index", () => isolatedData(root => {
   writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
     tasks: [

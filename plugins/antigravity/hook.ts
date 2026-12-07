@@ -210,19 +210,48 @@ function load(id: string): State {
 
 function withStateLock<T>(run: () => T): T {
   const lock = path.join(dataRoot(), ".state.lock");
+  const owner = `${process.pid}.${Math.random().toString(36).slice(2)}`;
+  const ownerFile = path.join(lock, "owner");
   mkdirSync(dataRoot(), { recursive: true });
   const wait = new Int32Array(new SharedArrayBuffer(4));
-  for (let attempt = 0; ; attempt += 1) {
-    try { mkdirSync(lock); break; }
+  let acquired = false;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try {
+      mkdirSync(lock);
+      writeFileSync(ownerFile, owner, { flag: "wx" });
+      acquired = true;
+      break;
+    }
     catch {
-      try { if (Date.now() - statSync(lock).mtimeMs > 5_000) rmSync(lock, { recursive: true, force: true }); }
+      try {
+        if (readFileSync(ownerFile, "utf8") === owner) rmSync(lock, { recursive: true, force: true });
+      } catch { /* another process owns the lock or it disappeared */ }
+      try {
+        const stale = Date.now() - statSync(lock).mtimeMs > 5_000;
+        let ownerAlive = false;
+        try {
+          const lockOwner = readFileSync(ownerFile, "utf8").trim().split(".", 1)[0];
+          const pid = Number(lockOwner);
+          if (Number.isInteger(pid) && pid > 0) { process.kill(pid, 0); ownerAlive = true; }
+        } catch { /* no owner metadata or its process has exited */ }
+        if (stale && !ownerAlive) {
+          // Rename is atomic: only the process that wins this move may remove
+          // the stale directory, so a live owner's lock cannot be deleted.
+          const stale = `${lock}.${owner}.stale`;
+          try { renameSync(lock, stale); rmSync(stale, { recursive: true, force: true }); } catch { /* raced with the owner */ }
+        }
+      }
       catch { /* the owner may have just released it */ }
-      if (attempt >= 100) break;
       Atomics.wait(wait, 0, 0, 2);
     }
   }
+  if (!acquired) throw new Error("Timed out waiting for the Antigravity state lock.");
   try { return run(); }
-  finally { rmSync(lock, { recursive: true, force: true }); }
+  finally {
+    try {
+      if (readFileSync(ownerFile, "utf8") === owner) rmSync(lock, { recursive: true, force: true });
+    } catch { /* the lock was already reclaimed or replaced */ }
+  }
 }
 
 function saveUnlocked(id: string, state: State): void {
@@ -247,8 +276,22 @@ function save(id: string, state: State): void { withStateLock(() => saveUnlocked
 
 function conversationIds(value: unknown, out: string[] = []): string[] {
   if (typeof value === "string") {
-    const created = /Created the following subagent:\s*[`'\"]?([^\s`'\",;]+)/i.exec(value);
-    if (created?.[1]) out.push(created[1]);
+    const created = /Created the following subagent:\s*(.*)$/is.exec(value);
+    if (created) {
+      const payload = created[1].trim();
+      // Native Antigravity may stringify the result as text containing a JSON
+      // object. Parse that object before falling back to plain-text ids; the
+      // old token regex returned the opening `{` as the conversation id.
+      if (payload.startsWith("{") || payload.startsWith("[")) {
+        try { conversationIds(JSON.parse(payload), out); } catch { /* plain text below */ }
+      }
+      const jsonId = /["']conversation[_-]?id["']\s*:\s*["']([^"']+)["']/i.exec(payload);
+      if (jsonId?.[1]) out.push(jsonId[1]);
+      else {
+        const plain = /^[`'\"]?([A-Za-z0-9][^\s`'\",;}]*)/.exec(payload);
+        if (plain?.[1]) out.push(plain[1]);
+      }
+    }
     return [...new Set(out)];
   }
   if (!value || typeof value !== "object") return out;
