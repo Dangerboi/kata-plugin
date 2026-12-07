@@ -2165,10 +2165,12 @@ test("an appended item citing a ticket gets its own issue, a related link and on
 	expect(String(result.result)).toContain(`cites ${cited}`);
 	const item = (await childrenOf(parent)).find(c => c.title === `Review the gaps (${cited})`);
 	expect(JSON.stringify((await show(item.short_id)).links ?? [])).toContain(t);
-	for (const entry of [`${cited}: review`, `Review the parent (${PROJECT}#${parent.short_id})`, "Mention nope#abcd"]) {
+	const github = `Read the GitHub thread ${PROJECT}#2041`;
+	for (const entry of [`${cited}: review`, `Review the parent (${PROJECT}#${parent.short_id})`, "Mention nope#abcd", github]) {
 		const other = await h.todo({ op: "append", items: [entry] });
 		expect(String(other.result)).not.toContain(" cites ");
 	}
+	expect((await childrenOf(parent)).some(c => c.title === github)).toBe(true);
 });
 
 test("a claim of the plan parent leaves no stale note, and an init with a ref clears notes of earlier claims", async () => {

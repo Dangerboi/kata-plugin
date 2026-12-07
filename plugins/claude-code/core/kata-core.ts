@@ -1475,16 +1475,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			"--label", PLAN_LABEL, ...(state.plan.label ? ["--label", state.plan.label] : []),
 			...blockers.flatMap(ref => ["--blocked-by", ref]), ...(related ? ["--related", related] : []), "--", content,
 		];
-		let linked = cites[0];
-		let created: Awaited<ReturnType<typeof keyedCreate>>;
-		try { created = await keyedCreate(job, key, args(linked), cwd, true); }
-		catch (error) {
-			if (!linked || !isKataCode(error, "federated_read_only")) throw error;
-			created = await keyedCreate(job, key, args(), cwd, true);
-		}
+		// A cited ref Kata has no issue for (a GitHub ref, say) is only text: no link, and no line. A federated project refuses the link; the line stays.
+		let cited: string | undefined = cites[0];
+		const created = await keyedCreate(job, key, args(cited), cwd, true).catch(error => {
+			if (!cited) throw error;
+			if (isKataCode(error, "issue_not_found")) cited = undefined;
+			else if (!isKataCode(error, "federated_read_only")) throw error;
+			return keyedCreate(job, key, args(), cwd, true);
+		});
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
-		if (cites[0]) citedItems.push({ item: content, cited: cites[0], ref });
+		if (cited) citedItems.push({ item: content, cited, ref });
 		pool.push({ ref, content, phase, status });
 		// A replay writes no links; a new task's `--blocked-by` bumps each blocker once.
 		if (!created.adopted && !created.replayed) for (const blocker of blockers) await rebaseClose(job, blocker, cwd, 1);
