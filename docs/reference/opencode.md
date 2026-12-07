@@ -78,11 +78,11 @@ OpenCode's TUI sidebar renders every completed `todowrite` call from the list th
 
 ## Delegates
 
-
-A line `Kata task: <title>` (at the start of its own line) in a `subagent` call's prompt makes a plan item of that title in the last phase that is not a Workflow phase and binds the delegate to it, when the prompt names no plan item or ticket; a title equal to an open item's title (ignoring case) binds that item and makes none, and a closed, removed, blocked, delegated or held one runs the delegate untracked (see [Track Workflow agents](../how-to/track-workflow-agents.md)).
 A guide for a lead working `kata ready` under the plugin: [Work a ready queue](../how-to/work-a-ready-queue.md).
 
 A delegate is a session the lead's `subagent` tool call creates. The plugin matches it to a plan item or a named ticket with the rules of the [oh-my-pi reference](oh-my-pi.md): the same naming rules, the same refusals, the same hand back. What differs is how OpenCode lets the plugin see each step.
+
+A line `Kata task: <title>` (at the start of its own line) in a `subagent` call's prompt makes a plan item of that title in the last phase that is not a Workflow phase and binds the delegate to it, when the prompt names no plan item or ticket; a title equal to an open item's title (ignoring case) binds that item and makes none, and a closed, removed, blocked, delegated or held one runs the delegate untracked (see [Track Workflow agents](../how-to/track-workflow-agents.md)).
 
 | Step | What the plugin does |
 | --- | --- |

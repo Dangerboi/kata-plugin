@@ -705,7 +705,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Whatever the line gets, the exit does not advise the line again.
 		r.markerTold = true;
 		if (src.local || !src.parent) {
-			env.tell(`marker-noplan:${r.id}`, src.parent ? markerLocalLine(name, title) : markerNoPlanLine(name, title, env.wording.planFirst), lead);
+			env.tell(`marker-noplan:${r.run ?? r.id}`, src.parent ? markerLocalLine(name, title) : markerNoPlanLine(name, title, env.wording.planFirst), lead);
 			return undefined;
 		}
 		const wanted = title.trim().toLowerCase();
