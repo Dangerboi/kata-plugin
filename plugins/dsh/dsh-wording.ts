@@ -1,0 +1,31 @@
+import { closeCommand, RULES, wontfixCommand, type ToolWording } from "./wording";
+
+// dsh's own `todo_write`: the whole list, items `{content, status}` with pending, in_progress and completed, and no other
+// parameter. So the core's advice names Kata commands for what the tool cannot carry: a ref, a takeover, a drop.
+export const WORDING: ToolWording = {
+	tool: "todo_write",
+	refresh: "Send the list with todo_write to refresh.",
+	plan: "Send the list with todo_write.",
+	planFirst: "Send the list with todo_write first.",
+	leftOut: "Send the list again with these items in it; to drop one, close its issue as wontfix in your shell first.",
+	retryTakeover: "ask the user to free the task's claim in Kata, then send the list again",
+	takeOverFirst: "ask the user to free the task's claim in Kata",
+	// The lead's `kata claim` in its shell is not read as the plan parent here: KATA_REF names it.
+	feedsClaims: false,
+	planUnder: ticket => `start a dsh session with KATA_REF=${ticket}`,
+	planIn: folder => `start the next dsh session in ${folder}`,
+};
+
+// What todo_write does in Kata, which dsh's own description of the tool cannot say: the rules nothing refuses, and the commands the
+// tool cannot carry. It goes into the system prompt with the Kata contract. A subagent's list plans under the issue it was assigned.
+export const todoRules = (lead: boolean) => [
+	`Your todo_write list is mirrored into Kata: each item is a Kata issue under ${lead ? "one parent issue: the session's own, or the issue in KATA_REF when dsh was started with it" : "the issue you were assigned"}.`,
+	`- Close before completed: run ${closeCommand("<ref>")}, then send the item completed (refused while its issue is open).${lead ? " A subagent closes the item you delegated to it." : ""}`,
+	`- To drop an item, run ${wontfixCommand("<ref>")}, then send the list without it.`,
+	`- ${RULES.openPr("keep the item in_progress and its issue open")}`,
+	`- ${RULES.contract("an item of your list", "The plugin creates and claims the issues of your list", "`kata create` or `kata claim`", false)}`,
+	"- Ticket item: always start it with `<project>#<short_id>: <action>`; a bare id is plain text. It is completed once its ticket is closed.",
+	...(lead ? [`- ${RULES.delegate({ list: "list", where: "the subagent's prompt", title: "text", agent: "subagent" })}`] : []),
+	"- To record a wait, run `kata comment <ref> --body-stdin <<'EOF'`, then what you wait for, then a line holding only `EOF`; leave the item as it is.",
+	RULES.refusal,
+].join("\n");

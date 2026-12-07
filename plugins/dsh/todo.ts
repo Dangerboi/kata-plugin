@@ -1,0 +1,117 @@
+import { diffTodoList, planTail, type ListItem, type ListOp } from "./list-diff";
+import { representative, groupsOf, type PlanItem } from "./plan-copies";
+import { closeCommand, wontfixCommand } from "./wording";
+import { OPEN } from "./model";
+import type { Planner, TodoResult } from "./lead";
+import { WORDING } from "./dsh-wording";
+
+// dsh's `todo_write` checked against the Kata plan before the native tool runs (`tools/pre-execute`): an allowed call has
+// made its changes in Kata, and the native tool then records the list, its `todo/write` event and the `todos` projection.
+// dsh items carry no evidence, so an item is completed in Kata first (`kata close` in the shell, with its evidence) and only then sent completed.
+
+const STATUSES = new Set(["pending", "in_progress", "completed"]);
+type Item = { content: string; status: "pending" | "in_progress" | "completed" };
+
+// The list as dsh's tool will store it (content trimmed), or undefined when the tool will reject the call itself: nothing is
+// written to Kata for a list dsh refuses (a malformed item, blank or repeated content).
+export function listOfCall(args: unknown): Item[] | undefined {
+	const todos = (args as { todos?: unknown } | null)?.todos;
+	if (!Array.isArray(todos)) return undefined;
+	const items: Item[] = [], seen = new Set<string>();
+	for (const raw of todos) {
+		const { content, status } = (raw ?? {}) as { content?: unknown; status?: unknown };
+		if (typeof content !== "string" || typeof status !== "string" || !STATUSES.has(status)) return undefined;
+		const trimmed = content.trim();
+		if (!trimmed || seen.has(trimmed)) return undefined;
+		seen.add(trimmed);
+		items.push({ content: trimmed, status: status as Item["status"] });
+	}
+	return items;
+}
+
+const planOf = (result: TodoResult): PlanItem[] => (result.kata.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr }) => ({ content, status, blocker, ref, pr })));
+const heldOf = (result: TodoResult): Map<string, { ref: string; delegate: string }> => new Map((result.kata.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).map(t => [t.content, { ref: t.ref, delegate: t.held! }] as const)));
+
+function coreOp(op: ListOp, init: boolean): [string, Record<string, unknown>] {
+	switch (op.op) {
+		case "append": return [init ? "init" : "append", { items: op.items }];
+		case "start": return ["start", { task: op.task }];
+		case "unblock": return ["unblock", { task: op.task }];
+		// dsh's list carries no evidence, reason or blocker: the diff below never asks for a close, drop or block.
+		default: throw new Error(`todo_write cannot ${op.op} "${op.task}"`);
+	}
+}
+
+// What a dsh list asks of the plan that the shared diff cannot read: a completed item still open in Kata, a new one sent
+// completed, and an open task left out. Each is a refusal line naming the Kata command that does it instead.
+// A session-local plan (Kata unreachable) has no issue to close: its items wait for Kata to come back before they can be completed.
+function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, items: readonly Item[], local: boolean): string[] {
+	const problems: string[] = [];
+	const groups = groupsOf(plan), listed = new Set(items.map(item => item.content));
+	for (const item of items) {
+		const group = groups.get(item.content);
+		if (!group) {
+			if (item.status === "completed" && local) problems.push(`"${item.content}" cannot be sent completed while Kata is unreachable: send it pending or in_progress`);
+			else if (item.status === "completed") problems.push(`"${item.content}" is not in the Kata plan: send it pending first, then close its issue with evidence and send it completed`);
+			continue;
+		}
+		const task = representative(group);
+		if (item.status === "completed" && OPEN.has(task.status) && local) problems.push(`"${item.content}" cannot be completed while Kata is unreachable: keep it in_progress, and once Kata is back close its issue and send it completed`);
+		else if (item.status === "completed" && OPEN.has(task.status)) problems.push(`"${item.content}" is open in Kata${task.ref ? ` as ${task.ref}` : ""}. Close it first, in your shell: ${closeCommand(task.ref ?? "<ref>")}`);
+	}
+	const told = new Set<string>();
+	for (const task of plan) {
+		if (listed.has(task.content) || told.has(task.content) || !OPEN.has(task.status)) continue;
+		told.add(task.content);
+		problems.push(accepted.has(task.content)
+			? `"${task.content}" is missing from the list: keep it, or drop it in your shell first: ${wontfixCommand(task.ref ?? "<ref>")}`
+			: `"${task.content}" was added to the Kata plan outside this session and is requested work: send it back unchanged`);
+	}
+	return problems;
+}
+
+// The shared diff's items: dsh's completed item is cancelled when Kata dropped its task (dsh has no cancelled status), so it changes nothing.
+function asListItems(plan: readonly PlanItem[], items: readonly Item[]): ListItem[] {
+	const groups = groupsOf(plan);
+	return items.map(item => {
+		const group = groups.get(item.content);
+		return item.status === "completed" && group && representative(group).status === "abandoned" ? { content: item.content, status: "cancelled" } : item;
+	});
+}
+
+export type GateResult = { refusal: string } | { text: string };
+
+// Checks one `todo_write` list and makes its changes in Kata. A refusal changed nothing, or says what it did change before Kata refused.
+export function gate(planner: Planner, items: Item[]): Promise<GateResult> {
+	return planner.batch(async job => {
+		let result = await planner.todo("view", {}, job, true);
+		if (result.isError) return { refusal: `Kata could not read the plan, so todo_write changed nothing. ${result.text}` };
+		const plan = planOf(result);
+		const hasPlan = !!result.kata.parent || plan.length > 0;
+		const accepted = new Set(planner.accepted());
+		const problems = dshProblems(plan, accepted, items, !!result.kata.local);
+		if (problems.length) return { refusal: ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...problems.map(p => `- ${p}`), planTail(plan)].join("\n") };
+		const diff = diffTodoList(plan, accepted, asListItems(plan, items), WORDING);
+		if ("refusal" in diff) return { refusal: diff.refusal };
+
+		let init = !hasPlan, ran = false;
+		const stayed: string[] = [];
+		for (const op of diff.ops) {
+			const held = op.op === "start" ? heldOf(result).get(op.task) : undefined;
+			if (op.op === "start" && held) { stayed.push(`"${op.task}" stays pending in Kata: its ticket ${held.ref} is held by your subagent ${held.delegate}. Send it pending until the subagent lets go.`); continue; }
+			const [name, params] = coreOp(op, init);
+			init = false;
+			result = await planner.todo(name, params, job);
+			ran = true;
+			if (result.isError) {
+				if (op.op === "append") for (const item of op.items) accepted.add(item);
+				await planner.accept([...accepted]);
+				return { refusal: [result.kata.notice || result.text, ...stayed, `Earlier changes of this call may have been applied. ${planTail(planOf(result))}`].join("\n") };
+			}
+		}
+		await planner.accept(items.map(item => item.content));
+		if (!ran) result = await planner.todo("view", {}, job);
+		return { text: [result.text, ...stayed].filter(Boolean).join("\n") };
+	});
+}
+
