@@ -541,7 +541,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 					? `${which} marks ${found.ref} as its task, but Kata has no such issue (${messageOf(error)}). Fix the ref, or drop the "task:" mark if ${found.ref} is only cited (a GitHub ref, say).`
 					: `${which} names ${found.ref}, which cannot be delegated: ${messageOf(error)}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`, undefined, found.ref);
 			}
-			throw new Refusal(`${which} names ${found.ref}, which cannot be delegated: ${messageOf(error)} If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`); }
+			throw new Refusal(`${which} names ${found.ref}, which cannot be delegated: ${messageOf(error)}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`); }
 		found.title ??= ticket.title;
 	}
 

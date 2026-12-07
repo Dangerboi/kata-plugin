@@ -561,8 +561,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	let queue: Promise<unknown> = Promise.resolve();
 	let warnedFor: string | undefined;
 	let currentId: string | undefined;
-	// Plan items made this call whose text cites a ticket; the next todo result says so once.
-	const citedItems: { item: string; cited: string; ref: string }[] = [];
 	// The one way a feature queues a one-time line for the lead's next todo result (see `./lead-notices`): for the current session's lead only, and none while its plan is local.
 	// `ctx`: the call it comes from, when there is one; a delegate's or another session's tells nothing. `keep`: the line is queued whatever the plan is, for an event whose cursor
 	// has moved on (a verdict), so nothing else would tell the lead. `session`: the session the line is queued on.
@@ -1484,7 +1482,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		});
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
-		if (cited) citedItems.push({ item: content, cited, ref });
+		if (cited) tellLead(`cited:${ref}`, citedLine(content, cited, ref));
 		pool.push({ ref, content, phase, status });
 		// A replay writes no links; a new task's `--blocked-by` bumps each blocker once.
 		if (!created.adopted && !created.replayed) for (const blocker of blockers) await rebaseClose(job, blocker, cwd, 1);
@@ -2662,7 +2660,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				// Taken last, with nothing after it that can fail: a call that fails leaves the queue for the next result.
 				if (!quiet && main(ctx)) await bounded(verdicts.poll());
 				const owed = quiet ? [] : [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine);
-				if (!quiet && citedItems.length) owed.push(citedLine(citedItems.splice(0)));
 				const queued = quiet ? [] : leadLines(ctx);
 				const option = !quiet && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
 				return withNotice(deletionNotice(params.op === "init"), [planText, ...option, ...owed, ...notices.map(todoNoticeLine), ...queued].join("\n"));
@@ -3162,7 +3159,6 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		notices.push(...leadLines(ctx).map((line): TodoNotice => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
 		// A delegate's finding and untracked line lead the result, as in the todo call.
 		notices.unshift(...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx));
-		if (citedItems.length) notices.push({ kind: "lead", line: citedLine(citedItems.splice(0)) });
 		// What the call's own drop or removal did comes before every other line.
 		notices.sort((a, b) => +!OWN_LINES.has(a.kind) - +!OWN_LINES.has(b.kind));
 		const lines = [...new Set(notices.map(todoNoticeLine))];
