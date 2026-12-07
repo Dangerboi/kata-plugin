@@ -994,6 +994,13 @@ const slotText = (view: Awaited<ReturnType<typeof show>>, to: string): string =>
   const [, held] = Object.entries(view.issue.metadata).find(([key]) => slotAddress(key) === to) ?? [];
   return held === undefined ? "" : toSlot(typeof held === "string" ? JSON.parse(held) : held)?.message ?? "";
 };
+// Kata 0.24.0 has no `kata notify --if-from`: the plugin falls back to the plain clear there, which empties any slot.
+let ifFrom: Promise<boolean> | undefined;
+const kataHasIfFrom = () => ifFrom ??= run(["notify", "--help"], cwd).then(out => `${out.stdout}${out.stderr}`.includes("--if-from"));
+// What a lead slot another sender filled before the clear holds afterwards.
+const survivor = async (text: string) => (await kataHasIfFrom()) ? text : "";
+// The clears one tidy sends: with --if-from, then on a Kata without the flag the plain clear after the refusal.
+const clearFlags = async () => (await kataHasIfFrom()) ? [true] : [true, false];
 const isClear = (args: string[]) => args[0] === "notify" && args.includes("--clear");
 // Replaces the slot a clear is about to empty with another sender's request, once.
 // A closed issue takes no notify, so there the other sender's slot is written as metadata.
@@ -1024,7 +1031,7 @@ test("a follow-up's take-back leaves a lead slot another sender filled meanwhile
   await a.delegates.apply(a.started("ifa", text), NO_JOB);
   await a.delegates.apply({ type: "ranTool", id: "ifa" }, NO_JOB);
   expect(cleared).toEqual([`lead-actor/${LEAD}`]);
-  expect(slotText(await show(ref), `lead-actor/${LEAD}`)).toBe("x");
+  expect(slotText(await show(ref), `lead-actor/${LEAD}`)).toBe(await survivor("x"));
 });
 
 test("the close tidy leaves a lead slot another sender filled meanwhile", async () => {
@@ -1033,7 +1040,7 @@ test("the close tidy leaves a lead slot another sender filled meanwhile", async 
   await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
   await a.view();
   expect(cleared).toEqual([`lead-actor/${LEAD}`]);
-  expect(slotText(await show(ref), `lead-actor/${LEAD}`)).toBe("x");
+  expect(slotText(await show(ref), `lead-actor/${LEAD}`)).toBe(await survivor("x"));
 });
 
 test("the exit note's reply slot clear leaves a slot another sender filled meanwhile", async () => {
@@ -1042,7 +1049,7 @@ test("the exit note's reply slot clear leaves a slot another sender filled meanw
   const cleared = replaceBeforeClear(ref);
   await runs(a, "ifc", "Build the ifc widget", { report: "Built ifc." });
   expect(cleared).toHaveLength(1);
-  expect(slotText(await show(ref), cleared[0]!)).toBe("x");
+  expect(slotText(await show(ref), cleared[0]!)).toBe(await survivor("x"));
 });
 
 test("the close tidy clears each hand-back notice with the sender its own slot holds", async () => {
@@ -1052,9 +1059,14 @@ test("the close tidy clears each hand-back notice with the sender its own slot h
   fault.holding = async args => { if (isClear(args)) sent.push(args); };
   await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
   await a.view();
-  const fromOf = (to: string) => { const args = sent.find(s => s[s.indexOf("--to") + 1] === to)!; return args[args.indexOf("--if-from") + 1]; };
-  expect(fromOf(`lead-actor/${LEAD}`)).toBe("lead-actor");
-  expect(fromOf("bob/mate")).toBe("mallory");
+  const fromOf = (to: string) => { const args = sent.find(s => s[s.indexOf("--to") + 1] === to && s.includes("--if-from"))!; return args[args.indexOf("--if-from") + 1]; };
+  if (await kataHasIfFrom()) {
+    expect(fromOf(`lead-actor/${LEAD}`)).toBe("lead-actor");
+    expect(fromOf("bob/mate")).toBe("mallory");
+  } else {
+    // After the first refusal the core sends only the plain clear, one per slot.
+    expect(sent.filter(args => !args.includes("--if-from")).map(args => args[args.indexOf("--to") + 1]).sort()).toEqual([`lead-actor/${LEAD}`, "bob/mate"].sort());
+  }
   expect(Object.keys((await show(ref)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
 });
 
@@ -1102,7 +1114,7 @@ test("a daemon outage on a clear is no flag refusal: no plain clear, nothing lat
   fault.unreachable = undefined; sent.length = 0;
   fault.holding = async args => { if (isClear(args)) sent.push(args); };
   await a.view();
-  expect(sent.map(args => args.includes("--if-from"))).toEqual([true]);
+  expect(sent.map(args => args.includes("--if-from"))).toEqual(await clearFlags());
   expect(Object.keys((await show(ref)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
 });
 
@@ -1166,7 +1178,7 @@ test("a delegate's own core tidying a closed task of its plan clears the hand-ba
   const sent: string[][] = [];
   fault.holding = async args => { if (isClear(args)) sent.push(args); };
   await own.todo("view", {});
-  expect(sent).toHaveLength(1);
+  expect(sent.map(args => args.includes("--if-from"))).toEqual(await clearFlags());
   expect(sent[0]![sent[0]!.indexOf("--if-from") + 1]).toBe("lead-actor");
   expect(Object.keys((await show(sub)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
 });

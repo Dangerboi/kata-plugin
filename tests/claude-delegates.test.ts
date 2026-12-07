@@ -1256,8 +1256,13 @@ test("a subagent's Kata MCP create and comment carry its teammate, overwriting a
 	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_notify", { ref, broadcast: true, message: "all" })).teammate).toBe(teammate);
 	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_notify", { ref, to: "boss", clear: true })).teammate).toBeUndefined();
 	expect((await h.agentCall("agent-mcp", "mcp__kata__kata_notify", { ref, message: "nobody" })).teammate).toBeUndefined();
-	const sent = await mcp.call("notify", { ref, to: "boss", message: "from mcp", teammate: notified.teammate });
-	expect(sent.isError, JSON.stringify(sent)).toBeFalsy();
+	// Kata 0.24.0 has no notify tool; the hook above still tags the call, and the round trip runs where Kata has the tool.
+	if (await mcp.has("notify")) {
+		const sent = await mcp.call("notify", { ref, to: "boss", message: "from mcp", teammate: notified.teammate });
+		expect(sent.isError, JSON.stringify(sent)).toBeFalsy();
+	} else {
+		await expect(mcp.call("notify", { ref, to: "boss", message: "from mcp" })).rejects.toThrow("unknown tool");
+	}
 
 	const again = await h.agentCall("agent-mcp", "mcp__kata__kata_comment", { ...comment, teammate });
 	expect(again.teammate).toBe(teammate);

@@ -31,23 +31,27 @@ export function kataMcp(store: Pick<ReturnType<typeof kataStore>, "binary" | "cw
     send({ jsonrpc: "2.0", method: "notifications/initialized" });
   }
   /**
-   * Calls a Kata tool by its verb (`claim`, `show`, ...), loading the section that holds it first, as an agent must. Kata 0.24 names its tools
-   * `kata.<verb>`; later versions `kata_<verb>`, the separator its loaders show.
+   * The name of the Kata tool for a verb (`claim`, `show`, ...), loading the section that holds it first, as an agent must; undefined when this
+   * Kata has no such tool. Kata 0.24 names its tools `kata.<verb>`; later versions `kata_<verb>`, the separator its loaders show.
    */
-  async function call(verb: string, args: object): Promise<McpResult> {
+  async function find(verb: string): Promise<string | undefined> {
     await start();
-    const tools = (await rpc("tools/list", {})).result.tools.map((tool: any) => tool.name as string);
-    const sep = tools.some((name: string) => name.startsWith("kata_")) ? "_" : ".", name = `kata${sep}${verb}`;
-    if (!tools.includes(name)) {
-      for (const loader of tools.filter((tool: string) => tool.startsWith(`kata${sep}load_`) && !loaded.has(tool))) {
-        loaded.add(loader);
-        await rpc("tools/call", { name: loader, arguments: {} });
-        if ((await rpc("tools/list", {})).result.tools.some((tool: any) => tool.name === name)) break;
-      }
+    const listed = async (): Promise<string[]> => (await rpc("tools/list", {})).result.tools.map((tool: any) => tool.name as string);
+    const tools = await listed();
+    const sep = tools.some(name => name.startsWith("kata_")) ? "_" : ".", name = `kata${sep}${verb}`;
+    if (tools.includes(name)) return name;
+    for (const loader of tools.filter(tool => tool.startsWith(`kata${sep}load_`) && !loaded.has(tool))) {
+      loaded.add(loader);
+      await rpc("tools/call", { name: loader, arguments: {} });
+      if ((await listed()).includes(name)) return name;
     }
+    return undefined;
+  }
+  async function call(verb: string, args: object): Promise<McpResult> {
+    const name = await find(verb) ?? `kata.${verb}`;
     const answer = await rpc("tools/call", { name, arguments: args });
     if (answer.error) throw new Error(`${name}: ${JSON.stringify(answer.error)}`);
     return answer.result;
   }
-  return { call, stop: () => { child?.kill(); child = undefined; } };
+  return { call, has: async (verb: string) => (await find(verb)) !== undefined, stop: () => { child?.kill(); child = undefined; } };
 }
