@@ -10923,7 +10923,7 @@ var fileOf = (id) => path2.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_
 async function load(id) {
   try {
     const saved = JSON.parse(await readFile2(fileOf(id), "utf8"));
-    return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0 };
+    return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored };
   } catch {
     return { entries: [], delegates: [], told: {}, reminders: 0 };
   }
@@ -10933,6 +10933,14 @@ async function save(id, state) {
   await writeFile(temporary, JSON.stringify(state));
   await rename(temporary, target);
 }
+var running = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+};
 async function locked(id, run) {
   await mkdir(dataRoot(), { recursive: true, mode: 448 });
   const lock = `${fileOf(id)}.lock`, owner = path2.join(lock, "owner"), token = `${process.pid}:${Math.random().toString(36).slice(2)}`;
@@ -10942,20 +10950,20 @@ async function locked(id, run) {
       await mkdir(lock);
       await writeFile(owner, token);
       break;
-    } catch {
+    } catch (error) {
+      if (error.code !== "EEXIST")
+        throw error;
       const held = await readFile2(owner, "utf8").catch(() => "");
+      const seen = await stat2(lock).catch(() => {
+        return;
+      });
+      if (!seen)
+        continue;
       const pid = Number(held.split(":", 1)[0]);
-      const young = await stat2(lock).then((info) => Date.now() - info.mtimeMs < 1000, () => false);
-      let alive = young && !held;
-      if (pid > 0) {
-        try {
-          process.kill(pid, 0);
-          alive = true;
-        } catch (error) {
-          alive = error.code === "EPERM";
-        }
-      }
-      if (!alive && await readFile2(owner, "utf8").catch(() => "") === held)
+      const stale = held ? pid > 0 && !running(pid) : Date.now() - seen.mtimeMs >= 1000;
+      if (stale && await readFile2(owner, "utf8").catch(() => "") === held && (await stat2(lock).catch(() => {
+        return;
+      }))?.ino === seen.ino)
         await rm(lock, { recursive: true, force: true });
       if (Date.now() > deadline)
         throw new Error("Timed out waiting for the Antigravity state lock.");
@@ -11010,7 +11018,7 @@ async function withCore(event, fn) {
     }
   });
 }
-async function preToolUse({ core, root, ctx, child }, event) {
+async function preToolUse({ core, root, ctx, state, child }, event) {
   const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
   if (child)
     await root.delegates.retryAssignment(child, NO_JOB);
@@ -11027,7 +11035,7 @@ async function preToolUse({ core, root, ctx, child }, event) {
     const proposed = applyEdit(current, args);
     if (proposed === undefined)
       return ASK;
-    const previous = parseTask(current), next = parseTask(proposed);
+    const previous = state.mirrored ?? parseTask(current), next = parseTask(proposed);
     for (const op of previous.length ? ["init", "done"] : ["done"]) {
       const refusal = await core.todo.applyRefusal(ctx, { op, previous, next });
       if (refusal)
@@ -11077,7 +11085,9 @@ async function postToolUse({ core, root, ctx, state, rootId, child }, event) {
   }
   const file = taskFile(event);
   if (file) {
-    await core.todo.mirror(ctx, parseTask(await readFile2(file, "utf8").catch(() => "")));
+    const list = parseTask(await readFile2(file, "utf8").catch(() => ""));
+    await core.todo.mirror(ctx, list);
+    state.mirrored = list;
     return;
   }
   const call = coreCall(event);

@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { agyText, applyEdit, childConversation, exitCode, handle, parseTask, REPLACEMENTS, type HookEvent } from "../plugins/antigravity/hook";
 import { EVIDENCE, MESSAGE, realKata } from "./kata-fixture";
@@ -149,6 +149,22 @@ test("a task.md that leaves out an item still open in Kata is refused", async ()
   expect(refused.decision).toBe("deny");
   expect(refused.reason).toContain("Drop me");
   expect(refused.reason).toContain("kata close <ref> --wontfix");
+});
+
+test("a task.md the shell shortened or deleted is gated against the list last mirrored", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "- [ ] Keep me\n- [ ] Drop me\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  const dropped = (await childrenOf(c.id)).find(child => child.title === "Drop me");
+  // run_command (`sed -i`, `rm`) changes the file with no task.md hook; the next write is still gated.
+  for (const shell of ["- [ ] Keep me\n", undefined]) {
+    if (shell === undefined) rmSync(c.task); else writeFileSync(c.task, shell);
+    const refused = await writeTask(c, "- [ ] Keep me\n- [ ] Another\n").pre() as { decision: string; reason: string };
+    expect(refused.decision).toBe("deny");
+    expect(refused.reason).toContain("Drop me");
+    expect((await show(dropped.short_id)).issue.status).toBe("open");
+  }
 });
 
 test("several edits in one edit_file call are read as agy sends them", async () => {

@@ -132,7 +132,8 @@ export const agyText = (text: string) => REPLACEMENTS.reduce((out, [from, to]) =
 
 // What the hook keeps per root conversation: the core's saved entries, its delegate records, the prompt text each
 // conversation was last given, and how many stop reminders the lead got since its last tool call.
-type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number };
+// `mirrored`: the lead's task.md list as the plugin last mirrored it, which a write's gate compares with (the file on disk may have changed through the shell).
+type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number; mirrored?: NativePhase[] };
 
 // agy gives hooks no data folder: PLUGIN_DATA, when the user sets it, else the user's own state folder.
 const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || ".", ".local", "state"), "kata-antigravity");
@@ -141,7 +142,7 @@ const fileOf = (id: string) => path.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_
 async function load(id: string): Promise<State> {
 	try {
 		const saved = JSON.parse(await readFile(fileOf(id), "utf8"));
-		return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0 };
+		return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored };
 	} catch { return { entries: [], delegates: [], told: {}, reminders: 0 }; }
 }
 
@@ -151,6 +152,8 @@ async function save(id: string, state: State): Promise<void> {
 	await rename(temporary, target);
 }
 
+const running = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; } };
+
 // A lead and its children run hooks at once, in separate processes: one event of a root conversation at a time. A lock
 // whose owner died is taken over; a wait past the hook's budget throws, which the entry point answers with `ask`.
 async function locked<T>(id: string, run: () => Promise<T>): Promise<T> {
@@ -159,13 +162,16 @@ async function locked<T>(id: string, run: () => Promise<T>): Promise<T> {
 	const deadline = Date.now() + 8_000;
 	for (;;) {
 		try { await mkdir(lock); await writeFile(owner, token); break; }
-		catch {
+		catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 			const held = await readFile(owner, "utf8").catch(() => "");
+			const seen = await stat(lock).catch(() => undefined);
+			// Released since the mkdir: try again at once.
+			if (!seen) continue;
+			// Stale: its owner's process is gone, or no owner was ever written and the lock is old. The same lock (inode and owner) is removed, never a newer one.
 			const pid = Number(held.split(":", 1)[0]);
-			const young = await stat(lock).then(info => Date.now() - info.mtimeMs < 1_000, () => false);
-			let alive = young && !held;
-			if (pid > 0) { try { process.kill(pid, 0); alive = true; } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; } }
-			if (!alive && await readFile(owner, "utf8").catch(() => "") === held) await rm(lock, { recursive: true, force: true });
+			const stale = held ? pid > 0 && !running(pid) : Date.now() - seen.mtimeMs >= 1_000;
+			if (stale && await readFile(owner, "utf8").catch(() => "") === held && (await stat(lock).catch(() => undefined))?.ino === seen.ino) await rm(lock, { recursive: true, force: true });
 			if (Date.now() > deadline) throw new Error("Timed out waiting for the Antigravity state lock.");
 			await new Promise(resolve => setTimeout(resolve, 20));
 		}
@@ -214,7 +220,7 @@ async function withCore<T>(event: HookEvent, fn: (run: Run) => Promise<T>): Prom
 	});
 }
 
-async function preToolUse({ core, root, ctx, child }: Run, event: HookEvent): Promise<HookResult> {
+async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEvent): Promise<HookResult> {
 	const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
 	// A child that runs again after its Stop (answered after a question, say) takes back that exit, or resumes a record already handed back.
 	if (child) await root.delegates.retryAssignment(child, NO_JOB);
@@ -230,7 +236,7 @@ async function preToolUse({ core, root, ctx, child }: Run, event: HookEvent): Pr
 		const current = await readFile(file, "utf8").catch(() => "");
 		const proposed = applyEdit(current, args);
 		if (proposed === undefined) return ASK;
-		const previous = parseTask(current), next = parseTask(proposed);
+		const previous = state.mirrored ?? parseTask(current), next = parseTask(proposed);
 		for (const op of previous.length ? ["init", "done"] : ["done"]) {
 			const refusal = await core.todo.applyRefusal(ctx, { op, previous, next });
 			if (refusal) return deny(agyText(refusal));
@@ -274,7 +280,9 @@ async function postToolUse({ core, root, ctx, state, rootId, child }: Run, event
 	const file = taskFile(event);
 	if (file) {
 		// The write happened: the plan follows the file as it now is.
-		await core.todo.mirror(ctx, parseTask(await readFile(file, "utf8").catch(() => "")));
+		const list = parseTask(await readFile(file, "utf8").catch(() => ""));
+		await core.todo.mirror(ctx, list);
+		state.mirrored = list;
 		return;
 	}
 	const call = coreCall(event);
