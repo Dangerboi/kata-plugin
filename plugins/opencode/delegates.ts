@@ -21,6 +21,8 @@ const quotesTitle = (text: string, title: string): boolean =>
 	new RegExp(`["'\`\u201c\u2018]\\s*${escapeRegExp(title.trim())}\\s*["'\`\u201d\u2019]`, "i").test(text);
 // Whether the text names the ref as the work: right after `task` or `plan item` with a required `:` or `=`; markdown emphasis or code marks may wrap the marker and the ref.
 const marksRef = (text: string, ref: string): boolean => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${wholeRef(ref).source}`, "i").test(text);
+// Whether the text marks the ref as the work, written as itself or as the full id of the same issue.
+const marksIssue = (text: string, ref: string): boolean => marksRef(text, ref) || qualifiedRefs(text).some(full => FULL_ID_REF.test(full) && namesIssue(full, ref) && marksRef(text, full));
 // Whether `ref` and `key` are one issue written two ways: one with the full 26-character id, the other with its short id, the tail of it.
 const namesIssue = (ref: string, key: string): boolean => {
 	if (projectOf(ref) !== projectOf(key)) return false;
@@ -48,7 +50,9 @@ export function namesTitle(text: string, title: string): boolean {
 export function namedTasks(tasks: Task[], text: string, parent?: string): Task[] {
 	const titled = (title: string) => namesTitle(text, title);
 	const cited = (ref: string) => wholeRef(ref).test(text);
-	const named = tasks.filter(t => OPEN.has(t.status) && (titled(t.content) || (!!t.ticket && quotesTitle(text, itemTitle(t))) || cited(t.ref) || (!!t.ticket && t.ticket !== parent && cited(t.ticket)) ||
+	const fullIds = qualifiedRefs(text).filter(ref => FULL_ID_REF.test(ref));
+	const citedFull = (ref: string) => fullIds.some(full => namesIssue(full, ref));
+	const named = tasks.filter(t => OPEN.has(t.status) && !(t.ticket && t.ticket === parent) && (titled(t.content) || (!!t.ticket && quotesTitle(text, itemTitle(t))) || cited(t.ref) || citedFull(t.ref) || (!!t.ticket && (cited(t.ticket) || citedFull(t.ticket))) ||
 		namesShortId(text, t)));
 	const byTitle = named.filter(t => titled(t.content));
 	return named.filter(t => !byTitle.some(other => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));
@@ -59,7 +63,7 @@ export function namedTasks(tasks: Task[], text: string, parent?: string): Task[]
 // registered `projects` are tickets; any other look-alike is text.
 export function namedTargets(tasks: Task[], text: string, projects: ReadonlySet<string>, parent?: string): { tasks: Task[]; tickets: string[] } {
 	const known = new Set(tasks.map(t => t.ref));
-	return { tasks: namedTasks(tasks, text, parent), tickets: qualifiedRefs(text, projects).filter(ref => !known.has(ref) && ref !== parent) };
+	return { tasks: namedTasks(tasks, text, parent), tickets: qualifiedRefs(text, projects).filter(ref => !known.has(ref) && ref !== parent && !tasks.some(t => namesIssue(ref, t.ref))) };
 }
 
 // Why a spawn cannot be delegated as it is. `targets`: the tickets and plan items it named, when it named more than one.
@@ -85,7 +89,7 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	let { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent);
 	// An explicit target is an item quoted by its title or a ref marked as the work. With exactly one, a ref that is only cited is context.
 	const explicit = new Set([
-		...named.filter(t => quotesTitle(text, t.content) || quotesTitle(text, itemTitle(t)) || marksRef(text, t.ref) || (!!t.ticket && marksRef(text, t.ticket))).map(t => t.ticket ?? t.ref),
+		...named.filter(t => quotesTitle(text, t.content) || quotesTitle(text, itemTitle(t)) || marksIssue(text, t.ref) || (!!t.ticket && marksIssue(text, t.ticket))).map(t => t.ticket ?? t.ref),
 		...others.filter(ref => marksRef(text, ref)),
 	]);
 	if (explicit.size === 1) {

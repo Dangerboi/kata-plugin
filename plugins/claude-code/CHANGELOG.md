@@ -16,7 +16,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - Each task's ref in the todo card links to its Kata issue's web page, where Kata gives one. Thanks to @salmonumbrella ([#293](https://github.com/Dangerboi/kata-plugin/issues/293)).
   - Kata prints a `web_url` only while its web UI is served. Only the terminal UI links: Claude Code draws a terminal hyperlink, or the ref followed by the URL where the terminal has none.
   - The `refLinks` option, or `KATA_CLAUDE_REF_LINKS` set to `off`, `0`, `false` or `no`, turns it off.
-- When Claude Code refuses `todo` as `No such tool available: todo`, the band says `Kata: todo is unavailable in this session; use the kata CLI` until a `todo` call works again or the session changes (`/clear`, `/resume`). A refusal is found however many rows the turn wrote after it. Thanks to @salmonumbrella ([#294](https://github.com/Dangerboi/kata-plugin/issues/294)).
+- When Claude Code refuses `todo` as `No such tool available: todo`, the band says `Kata: todo is unavailable in this session; use the kata CLI` until a `todo` call reaches the plugin again or the session changes (`/clear`, `/resume`). A refusal is found however many rows the turn wrote after it. Thanks to @salmonumbrella ([#294](https://github.com/Dangerboi/kata-plugin/issues/294)).
   - A notice says the same once, and the next prompt tells the model to finish the plan with the `kata` CLI.
 
 ### Changed

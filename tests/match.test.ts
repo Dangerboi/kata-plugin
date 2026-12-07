@@ -245,3 +245,16 @@ test("a ticket written with its full id beside its short ref lists neither as co
   const full = "p#01arz3ndektsv4rrffq69g5fax", short = "p#rrffq69g5fax";
   expect(spawn([task("p#aaaa", "Triage the inbox")], `task: ${full}; also ${short}`)).toEqual({ ref: full, ticket: true });
 });
+
+test("quoting the action or the whole text of a ticket item whose ticket is the plan parent does not delegate the parent", () => {
+  const tasks = [task("p#pppp", "p#pppp: verify the release", "pending", { ticket: "p#pppp" })];
+  expect(spawn(tasks, 'Do "verify the release"', "p#pppp").ref).toBeUndefined();
+  expect(spawn(tasks, 'Do "p#pppp: verify the release"', "p#pppp").ref).toBeUndefined();
+});
+
+test("a plan task cited by its full id is that task, not an outside ticket", () => {
+  const full = `p#${"0".repeat(22)}aaaa`;
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  expect(namedTargets(tasks, `task: ${full}; see p#bbbb`, P)).toMatchObject({ tasks: [{ ref: "p#aaaa" }], tickets: ["p#bbbb"] });
+  expect(spawn(tasks, `task: ${full}; see p#bbbb`)).toMatchObject({ ref: "p#aaaa", context: ["p#bbbb"] });
+});

@@ -80,9 +80,11 @@ export async function newestRow($: EngineInterface): Promise<string | undefined>
 // What a turn end finds of `todo` refusals in the rows written since the last scan (a session's scan starts at its newest row when it attaches;
 // without a cursor the newest 200): whether Claude Code's refusal of `todo` is among them with no `todo` call that reached the tool after it, and
 // the newest row, where the next scan resumes. Any `todo` result that is not the refusal, an error included, shows the tool is there.
-// A cursor row that is gone (a compaction) is a read that finds nothing: rows before it may hold a refusal an earlier call already cleared.
+// A cursor row that is gone (a compaction) is read as the newest 200 rows: every clear leaves a `todo` result row after the refusal it clears, so the
+// reverse walk meets that row first and an old refusal is not brought back.
 export async function findTodoRefusal($: EngineInterface, seen: string | undefined): Promise<{ newest?: string; refused: boolean }> {
-	const rows = await $.session.messages(seen === undefined ? { last: 200 } : { after: seen });
+	let rows = await $.session.messages(seen === undefined ? { last: 200 } : { after: seen });
+	if (!Array.isArray(rows) && seen !== undefined) rows = await $.session.messages({ last: 200 });
 	if (!Array.isArray(rows)) return { newest: seen === undefined ? undefined : await newestRow($).catch(() => undefined), refused: false };
 	const newest = rows.findLast(row => row.uuid !== undefined)?.uuid ?? seen;
 	const refusal = (text: string | undefined) => REFUSED.exec(text ?? "")?.[1] === TODO_TOOL_NAME;

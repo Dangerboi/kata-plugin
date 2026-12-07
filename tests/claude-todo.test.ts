@@ -1940,13 +1940,43 @@ test("a cursor row compaction removed does not bring back a refusal a todo call 
 	expect(runtime()!.todoGone).toBe(true);
 	await h.todo({ op: "init", items: ["Cleared after the refusal"] });
 	expect(runtime()!.todoGone).toBe(false);
-	// Compaction rewrote the transcript: the cursor row is gone, the old refusal is still among the newest rows.
-	h.thread.splice(0, h.thread.length, refusal("todo", "row-old-2"), ...bashRows(1));
+	// Compaction rewrote the transcript: the cursor row is gone, the refusal stays with the clearing call's result row after it.
+	h.thread.splice(0, h.thread.length,
+		refusal("todo", "row-old-2"),
+		{ role: "assistant", text: "", uuid: "a-clear", toolUses: [{ tool_use_id: "toolu_c", tool: "todo", input: {}, text: "ok" }] },
+		{ role: "user", text: "", toolUses: [], uuid: "u-clear", toolResults: [{ tool_use_id: "toolu_c", text: "ok" }] },
+		...bashRows(1));
 	await h.turnComplete();
 	expect(runtime()!.todoGone).toBe(false);
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
 	expect(runtime()!.todoGone).toBe(true);
+});
+
+test("a refusal written after a compaction removed the cursor row is found", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("WebFetch", "row-before"));
+	await h.turnComplete();
+	h.thread.splice(0, h.thread.length, ...bashRows(3), refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+});
+
+test("a todo call that clears the mark while the turn end reads does not let the older refusal mark again", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(...bashRows(1));
+	await h.turnComplete();
+	h.thread.push(refusal("todo"));
+	const messages = h.$.session.messages;
+	h.$.session.messages = async (args: any) => {
+		const rows = await messages(args);
+		runtime()!.todoGoneRow = "row-moved";
+		return rows;
+	};
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
 });
 
 test("a refusal an earlier process wrote is not found after a resume attaches the session", async () => {
