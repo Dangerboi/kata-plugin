@@ -16,7 +16,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Delegates
 
-- A delegate's issue now records `claude.subagent_name` and, for a Workflow agent, `claude.workflow_run` and `claude.workflow_agent`, and a named delegate's teammate reads `<name>-<6 hex>` instead of an id-derived one Thanks to @salmonumbrella ([#302](https://github.com/Dangerboi/kata-plugin/issues/302)).
+- A delegate's issue now records `claude.subagent_name` and, for a Workflow agent, `claude.workflow_run` and `claude.workflow_agent`, and a named delegate's teammate reads `<name>-<6 hex>` instead of an id-derived one. Thanks to @salmonumbrella ([#302](https://github.com/Dangerboi/kata-plugin/issues/302)).
 
 ### Fixed
 
