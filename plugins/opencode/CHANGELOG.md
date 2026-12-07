@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Changed
+
+#### Delegates
+
+- A subagent's issue now records `opencode.subagent_name`, the `subagent` call's description, and its teammate reads `<description>-<6 hex>` instead of one made from its session id. A resumed subagent keeps the teammate it had. Thanks to @salmonumbrella ([#302](https://github.com/Dangerboi/kata-plugin/issues/302)).
+
 ### Fixed
 
 #### Delegates

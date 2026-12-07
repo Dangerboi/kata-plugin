@@ -32,7 +32,7 @@ await agent(`Work on "Implement parser module": fix what the review found.\n${CO
 - A tracked agent closes its issue when it finishes. Write `leave the Kata issue open` in the prompt of a stage that a later stage finishes, as the build stage does here.
 - The shared `CONTEXT` block cites two refs. Each tracked prompt marks its one task (a quoted title, or `task: example#ef56`), so the other refs are context only.
 - The reviewer quotes no title and marks no task, so it runs untracked: an item has one worker at a time. Its prompt leaves out `CONTEXT`, since a prompt that cites two refs and marks neither is refused (below).
-- When the lead has a task in progress and launches a Workflow whose script names no open item, the launch result says the agents run untracked. A script the plugin cannot read gets a line saying so.
+- When the plan has an open item and the lead launches a Workflow whose script names none, the launch result says the agents run untracked. A script the plugin cannot read gets a line saying so.
 - After the run, one line per run lists its untracked agents (`3 agents of Workflow run wf_x ran untracked (...)`), where each agent would otherwise have told its own.
 
 ## Refs that are only context

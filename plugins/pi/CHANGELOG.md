@@ -4,6 +4,12 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Changed
+
+#### Delegates
+
+- A child's issue now records `pi.subagent_name`, the name the child runs under. Thanks to @salmonumbrella ([#302](https://github.com/Dangerboi/kata-plugin/issues/302)).
+
 ### Fixed
 
 #### Delegates
