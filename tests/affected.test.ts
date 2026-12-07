@@ -1,0 +1,46 @@
+import { describe, expect, test } from "bun:test";
+import { selectAffected } from "./affected";
+
+const files: Record<string, string> = {
+  "core/model.ts": "export const x = 1;",
+  "core/engine.ts": 'import { x } from "./model";\nexport const y = x;',
+  "plugins/host/index.ts": 'import { y } from "../../core/engine";\nexport default y;',
+  "tests/fixture.ts": 'import host from "../plugins/host";\nexport default host;',
+  "tests/host.test.ts": 'import fixture from "./fixture";\nfixture;',
+  "tests/docs.test.ts": 'import { readFileSync } from "node:fs";\nreadFileSync("docs/how-to/install.md");',
+  "tests/plain.test.ts": 'import { expect } from "bun:test";\nexpect(1).toBe(1);',
+  "docs/how-to/install.md": "# Install",
+  "docs/other.md": "# Other",
+};
+const read = (file: string) => files[file];
+const candidates = Object.keys(files).filter(file => file.endsWith(".test.ts"));
+
+describe("selectAffected", () => {
+  test("a core file selects the tests that import it through other modules", () => {
+    expect(selectAffected(["core/model.ts"], candidates, read)).toEqual({ selected: ["tests/host.test.ts"] });
+  });
+
+  test("a Markdown file a test names by path selects that test only", () => {
+    expect(selectAffected(["docs/how-to/install.md"], candidates, read)).toEqual({ selected: ["tests/docs.test.ts"] });
+    expect(selectAffected(["docs/other.md"], candidates, read)).toEqual({ selected: [] });
+  });
+
+  test("a non-code file a test names only by its file name still selects it", () => {
+    expect(selectAffected(["somewhere/else/install.md"], candidates, read)).toEqual({ selected: ["tests/docs.test.ts"] });
+  });
+
+  test("a deleted module selects the tests that import it by specifier", () => {
+    expect(selectAffected(["core/gone.ts"], [...candidates, "tests/late.test.ts"], file => file === "tests/late.test.ts" ? 'import "../core/gone";' : files[file]))
+      .toEqual({ selected: ["tests/late.test.ts"] });
+  });
+
+  test("a changed test file selects itself", () => {
+    expect(selectAffected(["tests/plain.test.ts"], candidates, read)).toEqual({ selected: ["tests/plain.test.ts"] });
+  });
+
+  test("files the runner and CI depend on run everything", () => {
+    for (const file of ["tests/run.ts", "tests/isolation.ts", "package.json", "bun.lock", "tsconfig.json", ".github/workflows/compatibility.yml", "scripts/vendor-core.ts", "core/kata-cli.ts"]) {
+      expect(selectAffected([file, "docs/other.md"], candidates, read)).toEqual({ all: `${file} changed` });
+    }
+  });
+});

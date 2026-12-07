@@ -5,7 +5,8 @@ import path from "node:path";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { runtime } from "../plugins/claude-code/hooks/lead";
-import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE, unique } from "./kata-fixture";
+import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE, shortened, unique } from "./kata-fixture";
+import { LIMITS } from "../plugins/claude-code/core/limits";
 import { quote } from "../core/shell-lex";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
@@ -913,10 +914,14 @@ test("a switch ends the session it leaves with that session's own debts, also wh
 	gate.arm();
 	const writing = h.todo({ op: "view" });
 	await gate.entered;
-	h.state.session = b;
-	const { result: toB } = await entering(() => h.todo({ op: "view" }));
-	h.state.session = c;
-	const { result: toC } = await entering(() => h.todo({ op: "view" }));
+	// The switch to c queues behind the one to b, which waits out the bind bound on the held queue; shortened, the wait ends sooner and the events keep their order.
+	let toB!: Promise<unknown>, toC!: Promise<unknown>;
+	await shortened(LIMITS, "sessionReadyMs", 2000, async () => {
+		h.state.session = b;
+		toB = (await entering(() => h.todo({ op: "view" }))).result;
+		h.state.session = c;
+		toC = (await entering(() => h.todo({ op: "view" }))).result;
+	})();
 	gate.release();
 	await Promise.all([writing, toB, toC]);
 	await eventually(async () => store.has(`session/${b}`), false);

@@ -502,5 +502,6 @@ test("a deeply nested command checks in linear time", async () => {
     ["parens", n => "(".repeat(n) + ")".repeat(n), 25_000],
     ["groups", n => "(git commit -m x; ".repeat(n) + ")".repeat(n), 5_000],
   ];
-  expect(await nonLinear(shapes.map(([name, make, size]): [string, () => Promise<number>] => [name, () => growth(n => check("bash", { command: make(n) }), size)]))).toEqual([]);
+  // A fifth of the sizes: growth() already times 8 calls at n against one at 8n, and quadratic rescans still read about 2 there.
+  expect(await nonLinear(shapes.map(([name, make, size]): [string, () => Promise<number>] => [name, () => growth(n => check("bash", { command: make(n) }), Math.round(size / 5))]))).toEqual([]);
 }, 60_000);

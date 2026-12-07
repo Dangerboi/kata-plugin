@@ -287,6 +287,18 @@ export async function withBound<T>(limits: { readonly boundMs: number }, ms: num
 	try { return await fn(); } finally { writable.boundMs = saved; }
 }
 
+/**
+ * Wraps a test body so it runs with `limits[key]` shortened to `ms` and restored after. For waits a test must run out (a held replace, an
+ * unanswering Kata): the shipped bound is seconds long. `limits` is the LIMITS of the host under test, as for `withBound`.
+ */
+export function shortened<L extends object>(limits: L, key: keyof L & string, ms: number, body: () => Promise<void>): () => Promise<void> {
+	return async () => {
+		const writable = limits as Record<string, number>, saved = writable[key]!;
+		writable[key] = ms;
+		try { await body(); } finally { writable[key] = saved; }
+	};
+}
+
 // Reads until `done` accepts the value or `ms` pass; returns the last value read. The deadline uses `performance.now()`
 // because tests that pin the clock with `setSystemTime` freeze `Date.now()`.
 export async function poll<T>(read: () => T | Promise<T>, done: (value: T) => boolean, ms: number): Promise<T> {

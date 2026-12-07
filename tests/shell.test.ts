@@ -595,9 +595,13 @@ test("an adversarial command lexes in linear time", async () => {
     ["|| {", n => "cd a || { ".repeat(n) + "exit 1; }".repeat(n), 5_000],
     ["[ -d", n => "[ -d a ] && cd a; ".repeat(n), 3_000],
   ];
+  // growth() times 8 calls at n against one at 8n, so the 8n input is 40,000 levels for the widest shapes. A fifth of the sizes still
+  // leaves quadratic rescans well above the per-character cost: with extra work of n^2/50 steps injected, readings rose to 1.2 to 1.5
+  // (linear reads 1.0 to 1.2), and the heavier rescans a real regression adds read about 2.
+  const SHRINK = 5;
   const cases = shapes.flatMap(([name, make, size]): [string, () => Promise<number>][] => [
-    [`${name} segments`, () => growth(n => commandSegments(make(n)), size)],
-    [`${name} commands`, () => growth(n => shell.commands(`${make(n)}\nkata claim x`), size)],
+    [`${name} segments`, () => growth(n => commandSegments(make(n)), Math.round(size / SHRINK))],
+    [`${name} commands`, () => growth(n => shell.commands(`${make(n)}\nkata claim x`), Math.round(size / SHRINK))],
   ]);
   expect(await nonLinear(cases)).toEqual([]);
 }, 60_000);
@@ -631,7 +635,12 @@ test("a variable set from nested forms is read in linear time", async () => {
     ["A=$(x) ×", n => "A=$(x) ".repeat(n) + "; $A y", 8_000],
     ["K=$(which git) ×", n => "K=$(which git); ".repeat(n) + "$K x", 8_000],
   ];
-  const measured = (shape: (typeof shapes)[number]): [string, () => Promise<number>] => [shape[0], () => growth(n => shell.variableCommand(shape[1](n)), shape[2])];
+  // The shapes whose cost per level is the highest run a quarter of their size: their growth sample alone took 1.3 to 3.8 s at full
+  // size, and the full size still runs once in the wall-clock check below. The nested shapes stay at full size: they are cheap, and
+  // fewer than 500 levels let timer noise move their reading.
+  const repeated = ["| head", "|| echo", "A=$(x) ×", "K=$(which git) ×"];
+  const measured = (shape: (typeof shapes)[number]): [string, () => Promise<number>] =>
+    [shape[0], () => growth(n => shell.variableCommand(shape[1](n)), repeated.includes(shape[0]) ? shape[2] / 4 : shape[2])];
   // These read 1.3 to 1.4 under heavy load though their CPU time is linear: `$(echo ` reads 1.30 to 1.32 on CI runners and 1.15 idle, and its cost
   // per nesting level stays flat up to 64,000 levels. Quadratic work reads about 2.
   const loose = ["K=$(K=$(", "$(echo "];
