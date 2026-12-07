@@ -65,6 +65,9 @@ export async function onTodoCall($: EngineInterface, e: Record<string, unknown> 
 		await rememberCard($, rt.cards, String(callId), text, out.details.kata).catch(rt.debug);
 		return { result: text };
 	} catch (error) {
+		// The call reached this hook, so the tool is provided.
+		const rt = runtime();
+		if (rt) clearTodoGone($, rt);
 		return failure(todoFailed(error));
 	}
 }

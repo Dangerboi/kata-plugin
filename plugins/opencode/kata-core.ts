@@ -3664,6 +3664,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// The lead's own folder is where the lead already works: a delegate there is no delegate in another project.
 		if (path.resolve(platform.cwd(), delegate.dir) === path.resolve(platform.cwd())) return;
 		const found = await projectAt(path.resolve(platform.cwd(), delegate.dir));
+		// The lead session may have changed while the folder was read: the line is for the session that spawned the delegate.
+		if (delegate.leadSessionId !== currentId) return;
 		// A folder in the plan parent's own project (a worktree of the lead's repo) is where the plan already lives: a cross-project ticket worked there needs no new issue.
 		if (!found || found.project === projectOf(delegate.ref) || found.project === projectOf(parent)) return;
 		tellLead(`delegate-folder:${parent}:${found.project}`, delegateFolderLine(delegate.name, found.folder, found.project, delegate.ref, parent));

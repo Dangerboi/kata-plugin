@@ -1890,12 +1890,91 @@ test("a refusal found in the first turn after a session swap stays marked when t
 	const h = host();
 	await h.start();
 	h.state.session = crypto.randomUUID();
+	await h.prompt();
 	h.thread.push(refusal("todo"));
 	await h.turnComplete();
 	expect(runtime()!.todoGone).toBe(true);
 	const first = await h.prompt();
 	expect(runtime()!.todoGone).toBe(true);
 	expect((first.context ?? []).join("\n")).toContain("Finish the plan with the kata CLI");
+});
+
+const erroredTodo = (id: string) => [
+	{ role: "assistant", text: "", uuid: `a-${id}`, toolUses: [{ tool_use_id: id, tool: "todo", input: {}, text: "No such task", isError: true }] },
+	{ role: "user", text: "", toolUses: [], uuid: `u-${id}`, toolResults: [{ tool_use_id: id, isError: true, text: "No such task" }] }
+];
+
+test("a refused todo call followed by a todo call that errored in the core in the same turn does not mark", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"), ...erroredTodo("toolu_e1"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+});
+
+test("a todo call that threw in the hook clears the unavailable mark", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	const rt = runtime()!;
+	const apply = rt.core.todo.apply;
+	rt.core.todo.apply = async () => {
+		throw new Error("boom");
+	};
+	try {
+		expect((await h.todo({ op: "init", items: ["Throws"] })).isError).toBe(true);
+	} finally {
+		rt.core.todo.apply = apply;
+	}
+	expect(rt.todoGone).toBe(false);
+});
+
+test("a cursor row compaction removed does not bring back a refusal a todo call already cleared", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo", "row-old"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	await h.todo({ op: "init", items: ["Cleared after the refusal"] });
+	expect(runtime()!.todoGone).toBe(false);
+	// Compaction rewrote the transcript: the cursor row is gone, the old refusal is still among the newest rows.
+	h.thread.splice(0, h.thread.length, refusal("todo", "row-old-2"), ...bashRows(1));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+});
+
+test("a refusal an earlier process wrote is not found after a resume attaches the session", async () => {
+	const h = host();
+	h.thread.push(refusal("todo"));
+	await h.start();
+	await h.prompt();
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+});
+
+test("a /clear while a turn end reads the rows does not mark the new session", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	const messages = h.$.session.messages;
+	h.$.session.messages = async (args: any) => {
+		const rows = await messages(args);
+		h.state.session = crypto.randomUUID();
+		return rows;
+	};
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
 });
 
 test("a subagent's turn end never marks todo unavailable", async () => {

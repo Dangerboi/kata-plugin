@@ -21,8 +21,12 @@ const quotesTitle = (text: string, title: string): boolean =>
 	new RegExp(`["'\`\u201c\u2018]\\s*${escapeRegExp(title.trim())}\\s*["'\`\u201d\u2019]`, "i").test(text);
 // Whether the text names the ref as the work: right after `task` or `plan item` with a required `:` or `=`; markdown emphasis or code marks may wrap the marker and the ref.
 const marksRef = (text: string, ref: string): boolean => new RegExp(`(?<![a-z0-9])(?:task|plan item)(?![a-z0-9])[*_\`]*\\s*[:=][*_\`\\s]*${wholeRef(ref).source}`, "i").test(text);
-// Whether `ref` is `key` written with the issue's full 26-character id: a short id is the tail of it.
-const namesIssue = (ref: string, key: string): boolean => projectOf(ref) === projectOf(key) && FULL_ID_REF.test(ref) && shortIdOf(ref).toLowerCase().endsWith(shortIdOf(key).toLowerCase());
+// Whether `ref` and `key` are one issue written two ways: one with the full 26-character id, the other with its short id, the tail of it.
+const namesIssue = (ref: string, key: string): boolean => {
+	if (projectOf(ref) !== projectOf(key)) return false;
+	const [full, short] = FULL_ID_REF.test(ref) ? [ref, key] : [key, ref];
+	return FULL_ID_REF.test(full) && shortIdOf(full).toLowerCase().endsWith(shortIdOf(short).toLowerCase());
+};
 // Whether the text names the task by its short id after a marker (or `#`).
 const namesShortId = (text: string, t: Task): boolean =>
 	new RegExp(`(?:\\b(?:issue|kata|ref|task)\\b\\s*[:=]?\\s*|(?<![\\w.-])#)${escapeRegExp(shortIdOf(t.ref))}(?![\\w-])`, "i").test(text);
@@ -44,7 +48,7 @@ export function namesTitle(text: string, title: string): boolean {
 export function namedTasks(tasks: Task[], text: string, parent?: string): Task[] {
 	const titled = (title: string) => namesTitle(text, title);
 	const cited = (ref: string) => wholeRef(ref).test(text);
-	const named = tasks.filter(t => OPEN.has(t.status) && (titled(t.content) || cited(t.ref) || (!!t.ticket && t.ticket !== parent && cited(t.ticket)) ||
+	const named = tasks.filter(t => OPEN.has(t.status) && (titled(t.content) || (!!t.ticket && quotesTitle(text, itemTitle(t))) || cited(t.ref) || (!!t.ticket && t.ticket !== parent && cited(t.ticket)) ||
 		namesShortId(text, t)));
 	const byTitle = named.filter(t => titled(t.content));
 	return named.filter(t => !byTitle.some(other => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));

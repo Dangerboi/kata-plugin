@@ -487,3 +487,15 @@ test("a deferred last-task close that lands in a later op's sweep closes the aut
   await a.core.todo.apply(a.ctx, "append", { items: ["Only task"] }, NO_JOB);
   expect((await show(parent)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
 });
+
+test("a spawn quoting a task of a session-local plan beside an outside ticket does not reserve the ticket", async () => {
+  const outside = await ticketRef("Outside reading ticket");
+  const a = lead();
+  // Kata is down when the plan starts, so the plan is local.
+  fault.unreachable = () => true;
+  expect(JSON.stringify(await a.core.todo.apply(a.ctx, "init", { items: ["Build the sigma widget"] }, NO_JOB))).toContain("Session-local plan");
+  fault.unreachable = undefined;
+  const [reserved] = await a.delegates.check([`Work "Build the sigma widget"; see ${outside}`], "sigma-call", undefined, NO_JOB);
+  expect(reserved.ref).toBeUndefined();
+  expect(reserved.ticket).toBeUndefined();
+});

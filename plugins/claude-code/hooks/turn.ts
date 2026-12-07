@@ -32,10 +32,14 @@ export const onTurnComplete: Hook<"turn.complete"> = async ($, e, next) => {
 	if (rt) {
 		try {
 			// A turn in a session this runtime has not seen yet (after /clear or /resume) switches the core first, which resets the mark.
-			await enter($);
+			const { ctx } = await enter($);
+			const id = ctx.held.id;
 			const found = await findTodoRefusal($, rt.todoGoneRow);
-			rt.todoGoneRow = found.newest;
-			if (found.refused) markTodoGone($, rt);
+			// A /clear or /resume during the reads: the rows are another session's, and the new one has not attached yet.
+			if ((await $.session.id()) === id) {
+				rt.todoGoneRow = found.newest;
+				if (found.refused) markTodoGone($, rt);
+			}
 		} catch (error) {
 			rt.debug(error);
 		}

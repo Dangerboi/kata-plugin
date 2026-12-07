@@ -236,3 +236,12 @@ test("a lookalike ref of an unregistered project is neither target nor context",
 test("a local plan task named beside a mentioned outside ticket waits instead of reserving the mention", () => {
   expect(spawn([task("local:1", "Triage the inbox")], 'Work "Triage the inbox"; see p#bbbb', undefined, true)).toEqual({ wait: true, context: ["p#bbbb"] });
 });
+
+test("a quoted exact action of a ticket item names it, and the ticket ref beside it is context", () => {
+  expect(spawn([task("p#aaaa", "p#aaaa: write the parser", "pending", { ticket: "p#aaaa" })], 'Do "write the parser". See p#bbbb')).toEqual({ ref: "p#aaaa", ticket: true, title: "write the parser", context: ["p#bbbb"] });
+});
+
+test("a ticket written with its full id beside its short ref lists neither as context", () => {
+  const full = "p#01arz3ndektsv4rrffq69g5fax", short = "p#rrffq69g5fax";
+  expect(spawn([task("p#aaaa", "Triage the inbox")], `task: ${full}; also ${short}`)).toEqual({ ref: full, ticket: true });
+});

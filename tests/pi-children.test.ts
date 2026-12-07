@@ -461,6 +461,18 @@ test("a child keeps a teammate the lead chose for it", async () => {
   leaveChild();
 });
 
+test("pi child: KATA_INBOX_USER becomes <token-actor>/<teammate> when the daemon names another actor than the local one", async () => {
+  // Token identity mode: the daemon ignores the client's actor, and `kata status <ref>` reports the token's actor.
+  const status = (args: string[]) => args[0] === "status" ? { code: 0, stdout: JSON.stringify({ actor: "token-actor" }), stderr: "" } : undefined;
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Token actor fixture"]);
+  process.env.KATA_TEAMMATE = "tokenmate";
+  const child = await childOf({ before: status });
+  await child.event("before_agent_start", { prompt: "Token actor fixture", systemPromptOptions: { sections: {} } });
+  expect(process.env.KATA_INBOX_USER).toBe("token-actor/tokenmate");
+  leaveChild();
+});
+
 test("only commands that run pi count as child launches", () => {
   for (const command of ["pi -p x", "nohup env KATA_TEAMMATE=testwriter pi -p --no-session 'w' &", "./pi -p x", "/opt/homebrew/bin/pi -p", "cd w && pi -p y"]) expect(launchesPi(command)).toBe(true);
   for (const command of ["bash -c \"pi -p x\"", "sh -c 'pi -p y'", "zsh -lc 'pi -p z'"]) expect(launchesPi(command)).toBe(true);

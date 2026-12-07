@@ -71,20 +71,30 @@ export const TODO_GONE_HINT = "The todo tool is unavailable in this session (Cla
 // Claude Code's refusal of a tool its list still names; the group is the tool's name.
 const REFUSED = /No such tool available: ([\w-]+)\. \1 is still listed/;
 
-// What a turn end finds of `todo` refusals in the rows written since the last scan (the newest 200 when there is no scan yet, or its row is gone):
-// whether Claude Code's refusal of `todo` is among them with no `todo` call that worked after it, and the newest row, where the next scan resumes.
+// The uuid of the newest message row, or undefined when there is none or the read fails.
+export async function newestRow($: EngineInterface): Promise<string | undefined> {
+	const rows = await $.session.messages({ last: 1 });
+	return Array.isArray(rows) ? rows.findLast(row => row.uuid !== undefined)?.uuid : undefined;
+}
+
+// What a turn end finds of `todo` refusals in the rows written since the last scan (a session's scan starts at its newest row when it attaches;
+// without a cursor the newest 200): whether Claude Code's refusal of `todo` is among them with no `todo` call that reached the tool after it, and
+// the newest row, where the next scan resumes. Any `todo` result that is not the refusal, an error included, shows the tool is there.
+// A cursor row that is gone (a compaction) is a read that finds nothing: rows before it may hold a refusal an earlier call already cleared.
 export async function findTodoRefusal($: EngineInterface, seen: string | undefined): Promise<{ newest?: string; refused: boolean }> {
-	let rows = await $.session.messages(seen === undefined ? { last: 200 } : { after: seen });
-	if (!Array.isArray(rows) && seen !== undefined) rows = await $.session.messages({ last: 200 });
-	if (!Array.isArray(rows)) return { newest: seen, refused: false };
+	const rows = await $.session.messages(seen === undefined ? { last: 200 } : { after: seen });
+	if (!Array.isArray(rows)) return { newest: seen === undefined ? undefined : await newestRow($).catch(() => undefined), refused: false };
 	const newest = rows.findLast(row => row.uuid !== undefined)?.uuid ?? seen;
+	const refusal = (text: string | undefined) => REFUSED.exec(text ?? "")?.[1] === TODO_TOOL_NAME;
 	const todoCalls = new Set(rows.flatMap(row => row.toolUses.filter(use => use.tool === TODO_TOOL_NAME).map(use => use.tool_use_id)));
 	for (const row of rows.toReversed()) {
-		// A `todo` call that worked after the refusal: the tool is there, so older refusals are stale.
-		if (row.toolUses.some(use => use.tool === TODO_TOOL_NAME && use.text !== undefined && use.isError !== true)) return { newest, refused: false };
-		for (const result of row.toolResults ?? []) {
-			if (todoCalls.has(result.tool_use_id) && result.isError !== true) return { newest, refused: false };
-			if (REFUSED.exec(result.text ?? "")?.[1] === TODO_TOOL_NAME) return { newest, refused: true };
+		for (const result of (row.toolResults ?? []).toReversed()) {
+			if (refusal(result.text)) return { newest, refused: true };
+			if (todoCalls.has(result.tool_use_id)) return { newest, refused: false };
+		}
+		for (const use of row.toolUses.toReversed()) {
+			if (use.tool !== TODO_TOOL_NAME || use.text === undefined) continue;
+			return { newest, refused: refusal(use.text) };
 		}
 	}
 	return { newest, refused: false };
