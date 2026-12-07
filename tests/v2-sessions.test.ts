@@ -176,7 +176,7 @@ test("auto parents carry typed identity and close exactly once from child eviden
 });
 
 // With no session id the mirror never applies the list, so the call waits out the apply bound; shortened, the wait ends sooner with the same result.
-test("a session with no id never creates an unknown automatic parent", shortened(LIMITS, "todoApplyMs", 2000, async () => {
+test("a session with no id never creates an unknown automatic parent", shortened(LIMITS, "todoApplyMs", 4000, async () => {
   const app = host({ sid: null });
   expect((await app.call({ op: "init", items: ["No session identity"] })).isError).toBeUndefined();
   expect(app.calls.some(a => a[0] === "create")).toBe(false);

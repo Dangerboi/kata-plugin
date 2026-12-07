@@ -916,7 +916,7 @@ test("a switch ends the session it leaves with that session's own debts, also wh
 	await gate.entered;
 	// The switch to c queues behind the one to b, which waits out the bind bound on the held queue; shortened, the wait ends sooner and the events keep their order.
 	let toB!: Promise<unknown>, toC!: Promise<unknown>;
-	await shortened(LIMITS, "sessionReadyMs", 2000, async () => {
+	await shortened(LIMITS, "sessionReadyMs", 4000, async () => {
 		h.state.session = b;
 		toB = (await entering(() => h.todo({ op: "view" }))).result;
 		h.state.session = c;

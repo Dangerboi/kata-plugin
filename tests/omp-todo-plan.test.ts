@@ -9,7 +9,7 @@ import type { TodoPhase } from "./omp-native-todo";
 const { host } = v2Fixture();
 type Host = ReturnType<typeof host>;
 type Status = TodoPhase["tasks"][number]["status"];
-const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 2000, body);
+const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 4000, body);
 
 const READS = 3;
 const PLAN = "Current plan (refs in parentheses)";

@@ -586,7 +586,7 @@ test("an adversarial command lexes in linear time", async () => {
   const shapes: [string, (n: number) => string, number][] = [
     ["((", n => "((".repeat(n), 25_000],
     ["$((", n => "$((".repeat(n), 16_000],
-    ["$( )", n => "$(".repeat(n) + "x" + ")".repeat(n), 12_000],
+    ["$( )", n => "$(".repeat(n) + "x" + ")".repeat(n), 24_000],
     ["(( ))", n => "((".repeat(n) + "))", 12_000],
     ["!", n => "! ".repeat(n), 25_000],
     ["if", n => "if ".repeat(n), 16_666],
@@ -595,9 +595,11 @@ test("an adversarial command lexes in linear time", async () => {
     ["|| {", n => "cd a || { ".repeat(n) + "exit 1; }".repeat(n), 5_000],
     ["[ -d", n => "[ -d a ] && cd a; ".repeat(n), 3_000],
   ];
-  // growth() times 8 calls at n against one at 8n, so the 8n input is 40,000 levels for the widest shapes. A fifth of the sizes still
-  // leaves quadratic rescans well above the per-character cost: with extra work of n^2/50 steps injected, readings rose to 1.2 to 1.5
-  // (linear reads 1.0 to 1.2), and the heavier rescans a real regression adds read about 2.
+  // growth() times 8 calls at n against one at 8n, so the 8n input is 40,000 levels for the widest shapes. A fifth of the sizes
+  // keeps the test fast, and `$( )` has a table size twice the others so its fifth is 4,800 levels. Injecting n^2/50 extra steps
+  // (a 1 ns loop, n the input's length in characters) read 1.45 to 1.87 on every shape here, the lowest being `(( )) commands`
+  // and `$(( commands`, and 1.52 to 1.53 on `$( )` (linear reads 0.95 to 1.26, best of 3 medians, on a machine at load 25). The shapes
+  // costing the most per character (`|| {`, `[ -d`) read 1.7 to 1.9. The heavier rescans a real regression adds read about 2.
   const SHRINK = 5;
   const cases = shapes.flatMap(([name, make, size]): [string, () => Promise<number>][] => [
     [`${name} segments`, () => growth(n => commandSegments(make(n)), Math.round(size / SHRINK))],
@@ -635,12 +637,16 @@ test("a variable set from nested forms is read in linear time", async () => {
     ["A=$(x) ×", n => "A=$(x) ".repeat(n) + "; $A y", 8_000],
     ["K=$(which git) ×", n => "K=$(which git); ".repeat(n) + "$K x", 8_000],
   ];
-  // The shapes whose cost per level is the highest run a quarter of their size: their growth sample alone took 1.3 to 3.8 s at full
-  // size, and the full size still runs once in the wall-clock check below. The nested shapes stay at full size: they are cheap, and
-  // fewer than 500 levels let timer noise move their reading.
-  const repeated = ["| head", "|| echo", "A=$(x) ×", "K=$(which git) ×"];
+  // Each shape is measured at the size below, not at its full size in the table, which the wall-clock check still builds once. Injecting
+  // n^2/50 extra steps (a 1 ns loop, n the input's length in characters) read 1.53 to 1.92 at these sizes, 1.55 for `K=$(K=$(`, whose
+  // cost per character is the highest; at 1,500 levels it read 1.46 and at 1,000 only 1.2. Linear reads 0.8 to 1.2, and `K=$(K=$(` 1.37 to
+  // 1.40 on a machine at load 25.
+  const grown: Record<string, number> = {
+    "K=$(K=$(": 2_000, "$(echo ": 3_000, "$(realpath ": 2_000, "${K:-": 2_000, "${K:-$(": 2_000,
+    "| head": 1_500, "|| echo": 1_500, "A=$(x) ×": 2_000, "K=$(which git) ×": 1_500,
+  };
   const measured = (shape: (typeof shapes)[number]): [string, () => Promise<number>] =>
-    [shape[0], () => growth(n => shell.variableCommand(shape[1](n)), repeated.includes(shape[0]) ? shape[2] / 4 : shape[2])];
+    [shape[0], () => growth(n => shell.variableCommand(shape[1](n)), grown[shape[0]])];
   // These read 1.3 to 1.4 under heavy load though their CPU time is linear: `$(echo ` reads 1.30 to 1.32 on CI runners and 1.15 idle, and its cost
   // per nesting level stays flat up to 64,000 levels. Quadratic work reads about 2.
   const loose = ["K=$(K=$(", "$(echo "];

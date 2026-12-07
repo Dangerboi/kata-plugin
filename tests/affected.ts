@@ -2,8 +2,9 @@ import path from "node:path";
 
 // Repo-relative paths (posix, no "./") whose change can alter what any test does without a test importing them: the
 // runner itself, what CI installs and how it runs, and the Kata version CI tests against (MINIMUM in core/kata-cli.ts).
-const FORCE_ALL = new Set(["tests/run.ts", "tests/isolation.ts", "package.json", "bun.lock", "scripts/vendor-core.ts", "scripts/scrubbed-env.ts", "core/kata-cli.ts"]);
+const FORCE_ALL = new Set(["tests/run.ts", "tests/affected.ts", "tests/isolation.ts", "package.json", "bun.lock", "scripts/vendor-core.ts", "scripts/scrubbed-env.ts", "core/kata-cli.ts"]);
 const forcesAll = (file: string) => FORCE_ALL.has(file) || file.startsWith(".github/") || /^tsconfig[^/]*\.json$/.test(path.posix.basename(file));
+const SCANS_FOLDER = /\breaddirSync\b|\breaddir\(|\bGlob\b/;
 
 const CODE = /\.(?:ts|tsx|js|mjs|cjs)$/;
 const SUFFIXES = ["", ".ts", ".tsx", ".js", "/index.ts", "/index.js"];
@@ -21,7 +22,9 @@ export type Selection = { all: string } | { selected: string[] };
 // changed file by repo path or file name (tests spawn plugins and read Markdown, JSON and changelogs by path, which
 // imports miss). A deleted file has no import to follow, so it matches by path text, or for code by its import
 // specifier (`/name"`). Over-selecting is fine; selecting too little is the bug. Returns `all` with the reason when a
-// changed file is one the selection cannot reason about.
+// changed file is one the selection cannot reason about. A candidate whose own source lists a folder (`readdirSync`,
+// `readdir(`, `Glob`, `Bun.Glob`) reads every file in it without importing them, so it is always selected: those tests
+// run in under 2 s on CI, and a future folder-scanning test is covered without being named here.
 export function selectAffected(changed: string[], candidates: string[], read: (file: string) => string | undefined): Selection {
   const trigger = changed.find(forcesAll);
   if (trigger) return { all: `${trigger} changed` };
@@ -51,6 +54,7 @@ export function selectAffected(changed: string[], candidates: string[], read: (f
     return seen;
   };
   const selected = candidates.filter(candidate => {
+    if (SCANS_FOLDER.test(text(candidate) ?? "")) return true;
     const closure = [...closureOf(candidate)];
     return closure.some(file => changedSet.has(file) || needles.some(needle => text(file)?.includes(needle)));
   });

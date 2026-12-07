@@ -23,7 +23,7 @@ const begin = async () => { const app = host(); await app.event("session_start")
 const adopt = (app: { event: (name: string, data?: unknown) => Promise<unknown> }, ref: string) => app.event("input", { text: `/todo ref ${ref}`, source: "interactive" });
 const todoStatusOf = async (ref: string) => (await show(ref)).issue.metadata?.["todo.status"];
 const resultText = (result: any) => result.content.map((part: any) => part.text).join("\n") as string;
-const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 2000, body);
+const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 4000, body);
 const kataWrites = (calls: string[][]) => calls.filter(args => !isRead(args));
 
 test("a plan whose items name tickets creates no issue and no automatic parent", async () => {
@@ -863,7 +863,7 @@ test("a delegate's done on a ticket it was not assigned tells the delegate to le
 
 test("the lead's line about a delegate's done waits for a slow closed-ticket read twice and is sent unchecked on the third result", async () => {
   let slow = "";
-  const app = host({ before: async (args: string[]) => { if (slow && args[0] === "show" && args.some(arg => arg.includes(slow))) await Bun.sleep(3000); } });
+  const app = host({ before: async (args: string[]) => { if (slow && args[0] === "show" && args.some(arg => arg.includes(slow))) await Bun.sleep(LIMITS.todoApplyMs + 1000); } });
   await app.event("session_start");
   const [a, b] = [await issue("Ticket A"), await issue("Ticket B")];
   await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });

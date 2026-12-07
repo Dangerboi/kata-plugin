@@ -43,4 +43,14 @@ describe("selectAffected", () => {
       expect(selectAffected([file, "docs/other.md"], candidates, read)).toEqual({ all: `${file} changed` });
     }
   });
+
+  test("a test that lists a folder is selected for any change", () => {
+    const scan = { ...files, "tests/scan.test.ts": 'import { readdirSync } from "node:fs";\nreaddirSync("core");' };
+    expect(selectAffected(["docs/other.md"], Object.keys(scan).filter(file => file.endsWith(".test.ts")), file => scan[file]))
+      .toEqual({ selected: ["tests/scan.test.ts"] });
+  });
+
+  test("a change to the selector itself runs everything", () => {
+    expect(selectAffected(["tests/affected.ts"], candidates, read)).toEqual({ all: "tests/affected.ts changed" });
+  });
 });

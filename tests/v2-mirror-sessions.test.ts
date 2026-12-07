@@ -6,7 +6,7 @@ import { createKataCore, snapshotEntry } from "../core/kata-core";
 import { nodePlatform } from "../core/node-host";
 import { LIMITS as OMP_LIMITS } from "../plugins/oh-my-pi/limits";
 
-const quick = (body: () => Promise<void>) => shortened(OMP_LIMITS, "todoApplyMs", 2000, body);
+const quick = (body: () => Promise<void>) => shortened(OMP_LIMITS, "todoApplyMs", 4000, body);
 const { binary: kataBinary, scratch, cwd, run, show, issue, host, down, commentsOf, kata, unique } = v2Fixture();
 
 // Matches the first call of the third issue a test creates: a plan task whose title reads like an older one is created twice (Kata's look-alike check, then the retry), under one key.

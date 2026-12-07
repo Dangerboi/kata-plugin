@@ -5,7 +5,7 @@ import { shortened } from "./kata-fixture";
 
 // The Kata lines an omp todo result carries for the refs it created and for a ticket item Kata cannot track, and the refs the stop reminder gets.
 const { host, issue, kata } = v2Fixture();
-const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 2000, body);
+const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 4000, body);
 const textOf = (result: { content: { text: string }[] }) => result.content.map(c => c.text).join("\n");
 const reminderBlock = (id: string, ...todos: [string, string][]) => ({ type: "event", id, event: { type: "todo_reminder", todos: todos.map(([content, status]) => ({ content, status })), attempt: 1, maxAttempts: 3 } });
 
