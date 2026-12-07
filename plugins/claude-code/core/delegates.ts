@@ -356,8 +356,8 @@ interface DelegatesEnv {
 	clock(): number;
 	wording: ToolWording;
 	// Queues a one-time line for the lead's next todo result. `lead`: the spawn's lead session, when known; a core that is not that session's (a pi
-	// child's own) tells nothing, since its lead never reads the line.
-	tell(key: string, line: string, lead?: string): void;
+	// child's own) tells nothing, since its lead never reads the line. `keep`: queued even while the plan is local.
+	tell(key: string, line: string, lead?: string, keep?: boolean): void;
 	store: DelegateStore;
 	// Saves the lead's snapshot: called after every change to a record, so a cleanup the process never finished survives it.
 	persist(job: Job): void;
@@ -706,7 +706,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Whatever the line gets, the exit does not advise the line again.
 		r.markerTold = true;
 		if (src.local || !src.parent) {
-			env.tell(`marker-noplan:${r.run ?? r.id}`, src.parent ? markerLocalLine(name, title) : markerNoPlanLine(name, title, env.wording.planFirst), lead);
+			env.tell(`marker-noplan:${r.run ?? r.id}`, src.parent ? markerLocalLine(name, title) : markerNoPlanLine(name, title, env.wording.planFirst), lead, src.local);
 			return undefined;
 		}
 		const wanted = title.trim().toLowerCase();
