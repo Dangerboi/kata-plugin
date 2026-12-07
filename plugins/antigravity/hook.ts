@@ -292,7 +292,8 @@ async function preInvocation({ core, ctx, state, child }: Run, event: HookEvent)
 
 async function onStop({ core, root, ctx, state, child }: Run, event: HookEvent): Promise<HookResult> {
 	if (child) {
-		await root.delegates.apply({ type: "exited", id: child, outcome: "ended" }, NO_JOB);
+		// A child idle with its own subagents still running (`fullyIdle: false`) has not ended.
+		if (event.fullyIdle !== false) await root.delegates.apply({ type: "exited", id: child, outcome: "ended" }, NO_JOB);
 		return {};
 	}
 	// A turn that still has running subagents (`fullyIdle: false`), was cancelled or continues on its own gets no reminder.

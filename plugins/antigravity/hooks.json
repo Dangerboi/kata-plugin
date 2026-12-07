@@ -7,7 +7,7 @@
   },
   "PreToolUse": {
     "PreToolUse": [{
-      "matcher": "write_file|edit_file|run_command|invoke_subagent|send_message",
+      "matcher": "write_file|edit_file|run_command|invoke_subagent",
       "hooks": [{ "type": "command", "command": "node ./hook.mjs" }]
     }]
   },

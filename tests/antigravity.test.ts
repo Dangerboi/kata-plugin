@@ -113,7 +113,7 @@ test("a task.md write creates its issues only once PostToolUse reports it, and [
   const content = "# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n";
   const write = writeTask(c, content);
   expect(await write.pre()).toEqual({ decision: "ask" });
-  // A write some later hook or the user denies never reaches PostToolUse: nothing is created for it.
+  // Nothing is created before agy reports the write.
   expect(await sessionParents("antigravity", c.id)).toEqual([]);
   writeFileSync(c.task, content);
   expect(await write.post("Created file.")).toEqual({});
@@ -131,6 +131,17 @@ test("a task.md write creates its issues only once PostToolUse reports it, and [
   const done = editTask(c, mark);
   await written(c, done, content.replace("- [ ] Count files", "- [x] Count files"), "Made 1 replacement in task.md starting at line 3 (+1/-1 lines).");
   expect((await childrenOf(c.id)).map(child => [child.title, child.status]).sort()).toEqual([["Count files", "closed"], ["Write summary", "open"]]);
+});
+
+test("a task.md that leaves out an item still open in Kata is refused", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "- [ ] Keep me\n- [ ] Drop me\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  const refused = await writeTask(c, "- [ ] Keep me\n").pre() as { decision: string; reason: string };
+  expect(refused.decision).toBe("deny");
+  expect(refused.reason).toContain("Drop me");
+  expect(refused.reason).toContain("kata close <ref> --wontfix");
 });
 
 test("several edits in one edit_file call are read as agy sends them", async () => {
@@ -210,6 +221,26 @@ test("a subagent is bound by the conversation id its spawn result names, and its
   expect((await show(ref)).comments.map((comment: any) => comment.body).join("\n")).toContain("3 entries");
 });
 
+test("two subagents started in parallel each bind to their own item", async () => {
+  const lead = conversation();
+  await lead.event("SessionStart");
+  const content = "- [ ] Alpha\n- [ ] Beta\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  const refs = Object.fromEntries((await childrenOf(lead.id)).map(child => [child.title, refOf(child)]));
+  const alpha = conversation(lead.id), beta = conversation(lead.id);
+  const created = (id: string) => `Created the following subagent:\n{\n  "conversationId":  "${id}",\n  "workspaceUris":  [\n    "file:///tmp/ag/ws"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.`;
+  const first = lead.tool("invoke_subagent", { Prompt: "Run: echo alpha for \"Alpha\"\nReturn the exact output of the command.", Role: "Alpha Runner", TypeName: "self" });
+  expect(await first.pre()).toEqual({ decision: "ask" });
+  await first.post(created(alpha.id));
+  await alpha.event("SessionStart");
+  const second = lead.tool("invoke_subagent", { Prompt: "Run: echo beta for \"Beta\"\nReturn the exact output of the command.", Role: "Beta Runner", TypeName: "self" });
+  expect(await second.pre()).toEqual({ decision: "ask" });
+  await second.post(created(beta.id));
+  const records = savedOf(lead.id).delegates;
+  expect(records.find((r: any) => r.id === alpha.id)?.planRef).toBe(refs.Alpha);
+  expect(records.find((r: any) => r.id === beta.id)?.planRef).toBe(refs.Beta);
+});
+
 test("a subagent that names no plan item runs untracked, and one whose result does not parse is left alone", async () => {
   const lead = conversation();
   await lead.event("SessionStart");
@@ -236,6 +267,8 @@ test("PreInvocation injects the plan once, as agy's injectSteps array", async ()
   expect(Array.isArray(first.injectSteps)).toBe(true);
   expect(first.injectSteps[0].systemMessage.systemMessage).toContain("Count files");
   expect(first.injectSteps[0].systemMessage.systemMessage).toContain("task.md");
+  // agy has no todo tool: no rule may tell the model to call one.
+  expect(first.injectSteps[0].systemMessage.systemMessage).not.toMatch(/\btodo (?:done|drop|rm|append|init|start)\b|\/todo\b/);
   expect(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 })).toEqual({});
 });
 

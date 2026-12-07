@@ -11076,7 +11076,8 @@ async function preInvocation({ core, ctx, state, child }, event) {
 }
 async function onStop({ core, root, ctx, state, child }, event) {
   if (child) {
-    await root.delegates.apply({ type: "exited", id: child, outcome: "ended" }, NO_JOB);
+    if (event.fullyIdle !== false)
+      await root.delegates.apply({ type: "exited", id: child, outcome: "ended" }, NO_JOB);
     return {};
   }
   const ended = event.fullyIdle !== false && !event.continuationActive && String(event.terminationReason ?? "").toUpperCase() !== "USER_CANCELED";
