@@ -72,7 +72,7 @@ export type Scenario = {
 	/** Runs omp with its own HOME and XDG directories, and without the other agents' config variables: the scenario installs a plugin into them. */
 	isolated?: boolean;
 	/** Installs the plugin under test and returns the extension file omp loads, with checks about the installation. It may change `host.env`. */
-	install?(host: { omp(...args: string[]): string; root: string; work: string; dir: string; env: NodeJS.ProcessEnv }): { extension: string; checks?: Check[] };
+	install?(host: { omp(...args: string[]): Promise<string>; root: string; work: string; dir: string; env: NodeJS.ProcessEnv }): Promise<{ extension: string; checks?: Check[] }>;
 	/** Scripted turns keyed by a marker that appears in the agent's first user message. */
 	scripts: Record<string, Turn[]>;
 	/** Creates tickets before omp starts; the returned short ids reach the scripts as KATA_SMOKE_VARS (JSON) and `check`. */
@@ -281,7 +281,11 @@ export const SCENARIOS: Scenario[] = [{
 
 		// A working agent: the request waits for the step boundary, behind the tool result.
 		const running = session.prompt("slow-work please");
-		await sleep(1500);
+		// Awaited below; the catch keeps a failure during the wait from being an unhandled rejection.
+		running.catch(() => {});
+		// The provider records the request before it returns the scripted `sleep 4` bash call, so the notify goes out once the model has the prompt, while omp runs that step.
+		const started = await waitFor(() => carrying("slow-work please").length > 0, 20_000);
+		checks.push({ name: "the model got the slow-work prompt before the notify", ok: started, detail: "no request carried the slow-work prompt within 20 s" });
 		notify("smoke-working-marker");
 		await running;
 		const working = carrying("smoke-working-marker");
@@ -657,42 +661,42 @@ SCENARIOS.push({ ...workers, name: "workers-slow-kata", livePrompt: undefined,
 const MARKETPLACE_ID = "kata@kata-plugin";
 const pluginName = (root: string): string => JSON.parse(readFileSync(path.join(root, "plugins/oh-my-pi/package.json"), "utf8")).name;
 type Host = Parameters<NonNullable<Scenario["install"]>>[0];
-const linked = ({ omp, root, dir }: Host) => {
-	omp("plugin", "link", path.join(root, "plugins/oh-my-pi"));
+const linked = async ({ omp, root, dir }: Host) => {
+	await omp("plugin", "link", path.join(root, "plugins/oh-my-pi"));
 	return path.join(dir, ".omp", "plugins", "node_modules", pluginName(root), "kata.ts");
 };
-const marketplace = ({ omp, root }: Host) => {
-	omp("plugin", "marketplace", "add", root);
-	omp("plugin", "install", MARKETPLACE_ID);
-	const list = JSON.parse(omp("plugin", "list", "--json"));
+const marketplace = async ({ omp, root }: Host) => {
+	await omp("plugin", "marketplace", "add", root);
+	await omp("plugin", "install", MARKETPLACE_ID);
+	const list = JSON.parse(await omp("plugin", "list", "--json"));
 	return path.join(list.marketplace.find((item: any) => item.id === MARKETPLACE_ID).entries[0].installPath, "kata.ts");
 };
-const guardOff = ({ omp, root }: Host) => void omp("plugin", "config", "set", pluginName(root), "refGuard", "off");
-const guardListed = ({ omp, root }: Host): Check[] => {
-	const list = omp("plugin", "config", "list", pluginName(root));
+const guardOff = async ({ omp, root }: Host) => void await omp("plugin", "config", "set", pluginName(root), "refGuard", "off");
+const guardListed = async ({ omp, root }: Host): Promise<Check[]> => {
+	const list = await omp("plugin", "config", "list", pluginName(root));
 	return [{ name: "config list shows refGuard off and its variable", ok: /refGuard:\s*off/.test(list) && list.includes("KATA_REF_GUARD"), detail: list }];
 };
 const SETTINGS: [string, boolean, NonNullable<Scenario["install"]>][] = [
-	["settings-package", false, host => {
-		const extension = linked(host);
-		guardOff(host);
-		return { extension, checks: guardListed(host) };
+	["settings-package", false, async host => {
+		const extension = await linked(host);
+		await guardOff(host);
+		return { extension, checks: await guardListed(host) };
 	}],
-	["settings-marketplace", false, host => {
-		const extension = marketplace(host);
-		guardOff(host);
-		return { extension, checks: guardListed(host) };
+	["settings-marketplace", false, async host => {
+		const extension = await marketplace(host);
+		await guardOff(host);
+		return { extension, checks: await guardListed(host) };
 	}],
-	["settings-project", true, host => {
-		const extension = linked(host);
-		guardOff(host);
+	["settings-project", true, async host => {
+		const extension = await linked(host);
+		await guardOff(host);
 		mkdirSync(path.join(host.work, ".omp"), { recursive: true });
 		writeFileSync(path.join(host.work, ".omp/plugin-overrides.json"), JSON.stringify({ settings: { [pluginName(host.root)]: { refGuard: "block" } } }));
 		return { extension };
 	}],
-	["settings-env", true, host => {
-		const extension = linked(host);
-		guardOff(host);
+	["settings-env", true, async host => {
+		const extension = await linked(host);
+		await guardOff(host);
 		host.env.KATA_REF_GUARD = "block";
 		return { extension };
 	}],
