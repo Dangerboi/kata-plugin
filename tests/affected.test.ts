@@ -44,6 +44,15 @@ describe("selectAffected", () => {
     expect(selectAffected(["core/b.ts"], ["tests/bundle.test.ts", "tests/other.test.ts"], file => tree[file])).toEqual({ selected: ["tests/bundle.test.ts"] });
   });
 
+  test("a relative path string written from the repo root, not the test's folder, is followed", () => {
+    const tree: Record<string, string> = {
+      "core/b.ts": "export const b = 1;",
+      "core/a.ts": 'import { b } from "./b";\nexport const a = b;',
+      "tests/x.test.ts": 'await Bun.build({ entrypoints: ["./core/a.ts"] });',
+    };
+    expect(selectAffected(["core/b.ts"], ["tests/x.test.ts"], file => tree[file])).toEqual({ selected: ["tests/x.test.ts"] });
+  });
+
   test("a changed test file selects itself", () => {
     expect(selectAffected(["tests/plain.test.ts"], candidates, read)).toEqual({ selected: ["tests/plain.test.ts"] });
   });

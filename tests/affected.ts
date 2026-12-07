@@ -23,12 +23,12 @@ export type Selection = { all: string } | { selected: string[] };
 // Which of `candidates` a change can affect. `read` returns a repo file's text, or undefined when it does not exist.
 // A candidate is affected when a changed file is in its closure, or when any file of that closure names a
 // changed file by repo path or file name (tests spawn plugins and read Markdown, JSON and changelogs by path, which
-// imports miss). The closure follows imports and also relative code-path string literals, which a test passes to
+// imports miss). The closure follows imports and also relative code-path string literals (resolved from the naming file's folder and from the repo root), which a test passes to
 // Bun.build or a spawn without importing the module. A deleted file has no import to follow, so it matches by path text, or for code by its import
 // specifier (`/name"`). Over-selecting is fine; selecting too little is the bug. Returns `all` with the reason when a
 // changed file is one the selection cannot reason about. A candidate whose own source lists a folder (`readdirSync`,
 // `readdir(`, `Glob`, `Bun.Glob`) reads every file in it without importing them, so it is always selected: those tests
-// run in under 2 s on CI, and a future folder-scanning test is covered without being named here.
+// run in under 2 s on CI, and a test that scans a folder is covered without being named here, provided the scan is in that test file's own source (a scan inside a helper it imports is not seen).
 export function selectAffected(changed: string[], candidates: string[], read: (file: string) => string | undefined): Selection {
   const trigger = changed.find(forcesAll);
   if (trigger) return { all: `${trigger} changed` };
@@ -51,9 +51,12 @@ export function selectAffected(changed: string[], candidates: string[], read: (f
       const dir = path.posix.dirname(file);
       for (const specifier of [...importsOf(file, source), ...pathStringsOf(source)]) {
         if (!specifier.startsWith(".")) continue;
-        const base = path.posix.normalize(path.posix.join(dir, specifier));
-        const found = SUFFIXES.map(suffix => base + suffix).find(candidate => CODE.test(candidate) && text(candidate) !== undefined);
-        if (found && !seen.has(found)) { seen.add(found); queue.push(found); }
+        // Imports resolve from the file's folder; a path string may also be relative to the repo root, where tests run.
+        const bases = new Set([path.posix.normalize(path.posix.join(dir, specifier)), path.posix.normalize(specifier)]);
+        for (const base of bases) {
+          const found = SUFFIXES.map(suffix => base + suffix).find(candidate => CODE.test(candidate) && text(candidate) !== undefined);
+          if (found && !seen.has(found)) { seen.add(found); queue.push(found); }
+        }
       }
     }
     return seen;
