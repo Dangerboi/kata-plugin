@@ -67,3 +67,12 @@ test("an Agent call's refusal adds no Workflow line", async () => {
 	expect(second.deny).not.toStartWith("Kata refused this Workflow agent");
 	expect(await view(h)).not.toContain("refused and did not run");
 });
+
+test("a named workflow whose prompts come from its args is not told to relaunch, and a remote or failed launch records no wait", async () => {
+	const h = await started();
+	const viaArgs = await h.fire("tool.call", { tool: "Workflow", tool_use_id: "toolu_args", script: "agent({ prompt: args.prompt });", args: { prompt: 'Work on "Implement parser module"' } }, () => ({ result: { status: "async_launched", taskId: "t" } }));
+	expect(viaArgs.context).toBeUndefined();
+	const other = await started();
+	await other.fire("tool.call", { tool: "Workflow", tool_use_id: "toolu_remote", script: "x" }, () => ({ result: { status: "remote_launched", taskId: "r" } }));
+	expect(await view(other)).not.toContain("waiting on Workflow");
+});

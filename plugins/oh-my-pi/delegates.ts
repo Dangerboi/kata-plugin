@@ -744,10 +744,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		save(job, r);
 		if (retake) await env.kata.run(job, ["meta", "set", ref, META.teammate, r.teammate, "--if-match", String(issue.revision)], cwd);
 		if (issue.status !== "open") throw new Error(`Delegated task ${ref} is already closed.`);
-		for (const [key, value] of MARKS) await env.kata.run(job, ["meta", "set", ref, key, value(r)], cwd);
+		for (const [key, value] of MARKS) await env.kata.run(job, ["meta", "set", ref, key, "--", value(r)], cwd);
 		for (const [key, value] of IDENTITY) {
 			const v = value(r);
-			if (v !== undefined) await env.kata.run(job, ["meta", "set", ref, key, v], cwd);
+			if (v !== undefined) await env.kata.run(job, ["meta", "set", ref, key, "--", v], cwd);
 			else if (issue.metadata?.[key] !== undefined) await env.kata.run(job, ["meta", "unset", ref, key], cwd);
 		}
 		issue = await env.owned(job, ref, cwd, { who: { teammate: r.teammate, delegate: true } });
@@ -820,7 +820,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// The delegate's keys are the second to last step: the issue stops showing a delegate that is gone before the lead's claim gets its deadline back.
 	async function rollback(job: Job, r: DelegateRecord, issue: KataIssue, restore: Restore) {
 		const ref = refOf(r)!, cwd = r.binding!.workspace;
-		const set = (key: string) => restore.meta[key] === undefined ? ["meta", "unset", ref, key] : ["meta", "set", ref, key, String(restore.meta[key])];
+		const set = (key: string) => restore.meta[key] === undefined ? ["meta", "unset", ref, key] : ["meta", "set", ref, key, "--", String(restore.meta[key])];
 		const mine = await claimForSettle(job, ref, cwd, issue, r.teammate);
 		let current = mine ?? issue;
 		if (mine) {

@@ -1865,6 +1865,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const leads = (t: Task) => !delegatedTask(t) && !t.holder;
 	// A task the lead leaves to a delegate says so, naming the delegate where this session has one that runs. A task that is completed or abandoned is no longer left to anyone.
 	const liveHolderOf = (t: Task) => OPEN.has(t.status) ? delegates.liveHolder(t.ticket ?? t.ref) : undefined;
+	// The line for an ended wait: only the tasks that are still open, still the lead's and not held by another wait that goes on.
+	const endedWait = (wait: Wait, status?: string): string | undefined => {
+		const held = new Set(state.waits.flatMap(w => w.refs));
+		const refs = wait.refs.filter(ref => !held.has(ref) && state.plan.tasks.some(t => t.ref === ref && OPEN.has(t.status) && leads(t)));
+		return refs.length ? waitEndedLine({ label: wait.label, refs }, status) : undefined;
+	};
 	const delegation = (t: Task) => {
 		if (!OPEN.has(t.status)) return "";
 		if (delegatedTask(t)) return delegatedMark(liveHolderOf(t));
@@ -4006,7 +4012,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	async function remind(messages: any[], ctx: HostContext, signal?: AbortSignal, plain = false, waiting = false): Promise<string | undefined> {
 		if (!await settleTurn(ctx, signal) || state.plan.error) return;
-		// Work is still running elsewhere (a Workflow, a subagent, a shell): a stop now is not an idle one, so it neither reminds nor counts.
+		// A Workflow, a subagent or a shell is still running or pending: a stop now is not an idle one, so it neither reminds nor counts. A monitor alone does not hold it.
 		if (waiting) return;
 		const waited = new Set(state.waits.flatMap(w => w.refs));
 		const open = state.plan.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && leads(t) && !waited.has(t.ref));
@@ -4658,20 +4664,22 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			// The lead launched a Workflow: the tasks it has in progress and leads wait on it until it ends.
 			waitOn(ctx: HostContext, run: { call: string; task?: string; label: string }): void {
 				if (!main(ctx) || sid(ctx) !== currentId) return;
-				const waited = new Set(state.waits.flatMap(w => w.refs));
-				const refs = state.plan.tasks.filter(t => t.status === "in_progress" && leads(t) && !waited.has(t.ref)).map(t => t.ref);
+				const refs = state.plan.tasks.filter(t => t.status === "in_progress" && leads(t)).map(t => t.ref);
 				if (refs.length) state.waits.push({ ...run, refs });
 			},
-			// A Workflow ended, named by its call's or its task's id: the line telling the lead to review, or undefined when no task waited on it.
+			// A Workflow ended, named by its call's or its task's id: the line telling the lead to review, or undefined when no task is left to review.
 			waitEnded(ctx: HostContext, id: string, status?: string): string | undefined {
 				if (!main(ctx) || sid(ctx) !== currentId) return undefined;
 				const at = state.waits.findIndex(w => w.call === id || w.task === id);
-				return at < 0 ? undefined : waitEndedLine(state.waits.splice(at, 1)[0], status);
+				return at < 0 ? undefined : endedWait(state.waits.splice(at, 1)[0], status);
 			},
 			// No Workflow is running any more: every wait ends, and its line waits for the lead's next result.
 			waitsEnded(ctx: HostContext): void {
 				if (!main(ctx) || sid(ctx) !== currentId) return;
-				for (const w of state.waits.splice(0)) tellLead(`wait-ended:${w.call}`, waitEndedLine(w), ctx);
+				for (const w of state.waits.splice(0)) {
+					const line = endedWait(w);
+					if (line) tellLead(`wait-ended:${w.call}`, line, ctx);
+				}
 			},
 			section: todoSection,
 			// The `Kata:` line a refused done for the item named `content` carries, from the plan as last read; undefined when the shell ran nothing it could cite.

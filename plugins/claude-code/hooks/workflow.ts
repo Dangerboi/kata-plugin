@@ -6,7 +6,7 @@ export const workflowNames = new Map<string, string>();
 
 const META_NAME = /export\s+const\s+meta\s*=\s*\{[\s\S]*?\bname\s*:\s*(["'`])([^"'`]+)\1/;
 
-type Launched = { runId?: string; workflowName?: string; scriptPath?: string; taskId?: string };
+type Launched = { status?: string; error?: string; runId?: string; workflowName?: string; scriptPath?: string; taskId?: string };
 
 async function scriptAt($: EngineInterface, path: string | undefined): Promise<string | undefined> {
 	if (!path) return undefined;
@@ -23,19 +23,30 @@ async function scriptAt($: EngineInterface, path: string | undefined): Promise<s
 // none does; while the run is in flight the tasks the lead had in progress are waited on rather than reminded of.
 export const onWorkflowCall: Hook<"tool.call"> = async ($, e, next) => {
 	if (e.agentId !== undefined) return next(e);
-	let script = typeof e.script === "string" ? e.script : await scriptAt($, typeof e.scriptPath === "string" ? e.scriptPath : undefined);
+	// The session the call came from, taken before the run's own wait: a /resume during it must not name another.
+	let entered: Awaited<ReturnType<typeof enter>> | undefined;
+	try {
+		entered = await enter($);
+	} catch (error) {
+		runtime()?.debug(error);
+	}
+	// `scriptPath` takes precedence over an inline `script`.
+	let script = (await scriptAt($, typeof e.scriptPath === "string" ? e.scriptPath : undefined)) ?? (typeof e.script === "string" ? e.script : undefined);
 	const name = script?.match(META_NAME)?.[2];
 	if (name) workflowNames.set(e.tool_use_id, name);
 	const done = await next(e);
-	if (done.deny !== undefined || done.isError) return done;
+	if (done.deny !== undefined || done.isError || !entered) return done;
 	const out = done.result as Launched | undefined;
 	try {
 		script ??= await scriptAt($, out?.scriptPath);
 		const label = out?.workflowName ?? name ?? out?.runId ?? "run";
 		if (!name && out?.workflowName) workflowNames.set(e.tool_use_id, out.workflowName);
-		const { rt, ctx } = await enter($);
-		const line = rt.core.todo.workflowAdvice(ctx, script);
-		rt.core.todo.waitOn(ctx, { call: e.tool_use_id, task: out?.taskId, label });
+		const { rt, ctx } = entered;
+		// A named workflow's prompts may come from its arguments: they are scanned with the script.
+		const args = e.args === undefined ? "" : typeof e.args === "string" ? e.args : JSON.stringify(e.args);
+		const line = rt.core.todo.workflowAdvice(ctx, script === undefined ? undefined : `${script}\n${args}`);
+		// A run that failed to launch, or runs remotely, never ends in this session's task list.
+		if (!out?.error && out?.status !== "remote_launched") rt.core.todo.waitOn(ctx, { call: e.tool_use_id, task: out?.taskId, label });
 		if (line) return { ...done, context: [...(done.context ?? []), line] };
 	} catch (error) {
 		runtime()?.debug(error);

@@ -19,25 +19,26 @@ export const meta = {
   description: 'Build and document the parser, review it, then fix what the review found',
   phases: [{ title: 'Build' }, { title: 'Review' }, { title: 'Fix' }],
 }
-// The plan: todo init with "Implement parser module" and the ticket item "example#ef56: document the parser output".
+// The plan: todo init with "Implement parser module", "Review the parser module" and the ticket item "example#ef56: document the parser output".
 const CONTEXT = 'Background: example#ab12 (the parser design) and example#cd34 (the old lexer).'
 const [built] = await parallel([
   () => agent(`Work on "Implement parser module". Leave the Kata issue open: the fix stage finishes it.\n${CONTEXT}`, { label: 'build', phase: 'Build' }),
   () => agent(`task: example#ef56\nDocument the parser output.\n${CONTEXT}`, { label: 'docs', phase: 'Build' }),
 ])
-const review = await agent(`Review the parser change below and list what to fix. Change nothing.\n${built}`, { label: 'review', phase: 'Review' })
+const review = await agent(`Work on "Review the parser module": review the change below and list what to fix. Change nothing.\n${built}`, { label: 'review', phase: 'Review' })
 await agent(`Work on "Implement parser module": fix what the review found.\n${CONTEXT}\n${review}`, { label: 'fix', phase: 'Fix' })
 ```
 
 - A tracked agent closes its issue when it finishes. Write `leave the Kata issue open` in the prompt of a stage that a later stage finishes, as the build stage does here.
 - The shared `CONTEXT` block cites two refs. Each tracked prompt marks its one task (a quoted title, or `task: example#ef56`), so the other refs are context only.
-- The reviewer quotes no title and marks no task, so it runs untracked: an item has one worker at a time. Its prompt leaves out `CONTEXT`, since a prompt that cites two refs and marks neither is refused (below).
+- The reviewer has a plan item of its own, quoted in its prompt, so it is tracked and no two agents work one item. Its prompt leaves out `CONTEXT`: a prompt that cites two refs and marks neither is refused (below).
+- A reviewer that has no item of its own must name nothing of the plan: no item title and no plan ref. A prompt that names exactly one unmarked ref, or one item's title, binds to it as its task. Do not embed an earlier agent's output that may name an item or its ref.
 - When the plan has an open item and the lead launches a Workflow whose script names none, the launch result says the agents run untracked. A script the plugin cannot read gets a line saying so.
-- After the run, one line per run lists its untracked agents (`3 agents of Workflow run wf_x ran untracked (...)`), where each agent would otherwise have told its own.
+- After the run, the untracked agents of one run are told together (`3 agents of Workflow run wf_x ran untracked (...)`), one line per run for those that ended since the last result, where each agent would otherwise have told its own.
 
 ## Refs that are only context
 
-A script often puts refs in a shared context block. A ref in a prompt that is not marked as the task is context, and the agent does not take its issue. To name the one task an agent works, write `task: <ref>` next to it, or quote the title of a plan item. When a prompt cites several refs and marks none, Kata refuses it as ambiguous.
+A script often puts refs in a shared context block. A ref in a prompt that is not marked as the task is context, and the agent does not take its issue. To name the one task an agent works, write `task: <ref>` next to it, or quote the title of a plan item. When a prompt cites several refs and marks none, Kata refuses it as ambiguous. A prompt that names exactly one unmarked ref binds to it.
 
 Reviewers of one item cite it as context. Only the agent that works the item names it as its task, because an item has one worker at a time.
 
@@ -45,15 +46,12 @@ Reviewers of one item cite it as context. Only the agent that works the item nam
 
 An agent whose prompt names an item that is already delegated to another agent is refused: it does not run, and its `agent.spawn` is denied with the reason. The lead's next `todo` result or prompt carries one line per run and reason (`2 agents of Workflow run wf_x were refused and did not run (...)`).
 
-What the script sees depends on where the refused agent runs:
-
-- Inside `parallel()` and `pipeline()` the refused agent returns `null`, and the rest of the run goes on.
-- Outside them the refusal fails the run.
+Claude Code's types say that a deny is the error the script's `agent()` call throws. What a `parallel()` or `pipeline()` does with that error is not stated there, so catch it in the script if the rest of the run should go on.
 
 Change the refused agent's prompt and run it again.
 
 ## The lead waits on its run
 
-When the lead launches a Workflow while it has tasks in progress, those tasks wait on the run. `todo view` marks each `— waiting on Workflow <name>`, and the Stop reminder leaves them out. A Stop does not remind at all while a Workflow or a subagent is still in flight. A background shell (a dev server, a watcher) or a monitor can run for the rest of the session, so it does not hold the reminder back.
+When the lead launches a Workflow while it has tasks in progress, those tasks wait on the run. `todo view` marks each `— waiting on Workflow <name>`, and the Stop reminder leaves them out. A Stop does not remind at all while a Workflow, a subagent or a shell is running or pending. A monitor alone does not hold the reminder back, since it can outlive every piece of work.
 
 The wait ends when the run's completion notification arrives, or at a Stop that lists no Workflow in flight. The lead is then told to review the result and mark each waiting task done with evidence, block it or drop it. Kata's state is not touched: the plugin never marks a waited task done or blocked for the lead.

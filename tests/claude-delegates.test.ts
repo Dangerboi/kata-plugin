@@ -2067,6 +2067,13 @@ test("a cited ref with no Kata issue is context: the spawn runs untracked, the l
 	expect(workflow.deny).toBeUndefined();
 });
 
+test("a name that starts with a dash is written as a value, not read as a flag", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "-x scan" }, "agent-dash");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	expect((await show(ref)).issue.metadata["claude.subagent_name"]).toBe("-x scan");
+});
+
 test("a Workflow agent's issue shows its name and run, and two agents with one label get different teammates", async () => {
 	const h = await started();
 	const call = "toolu_wf_ident";

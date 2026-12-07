@@ -19,8 +19,9 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 	let held: Held | undefined;
 	// Lines about Workflow runs: a wait that ended (its notification names the call or the task), then the run lines owed.
 	const runLines: string[] = [];
+	let entered: Awaited<ReturnType<typeof enter>> | undefined;
 	try {
-		const { rt, ctx } = await enter($);
+		const { rt, ctx } = entered = await enter($);
 		if (e.origin.kind === "composer" && !e.isMeta) rt.core.session.input();
 		const { sections } = await rt.core.session.beforePrompt(ctx, { contract: rt.settings.context });
 		held = await sentOf($);
@@ -42,6 +43,8 @@ export const onPrompt: Hook<"prompt.submit"> = async ($, e, next) => {
 	const hinted = rt?.todoGone === true && rt.todoGoneUntold;
 	if (hinted) context.push(TODO_GONE_HINT);
 	const done = await next(context.length ? { ...e, context: [...(e.context ?? []), ...context] } : e);
+	// A dropped prompt never reached the model: the lines it was to carry wait in the lead's queue for the next result.
+	if (entered && runLines.length && "drop" in done && done.drop) for (const line of runLines) entered.rt.core.todo.tell(entered.ctx, `prompt-line:${line}`, line);
 	if (hinted && rt && !("drop" in done && done.drop)) rt.todoGoneUntold = false;
 	// On a version miss this prompt's own sections go unrecorded and are sent again with the next prompt, which costs tokens only.
 	if (held && carried.length && !("drop" in done && done.drop)) await remember($, held, Object.fromEntries(carried)).catch(runtime()?.debug);
@@ -71,9 +74,8 @@ export const onStop: Hook<"classic.Stop"> = async ($, e, next) => {
 			const tasks = Array.isArray(e.background_tasks) ? e.background_tasks : undefined;
 			// No Workflow in flight any more: the tasks waiting on one are the lead's again.
 			if (tasks && !tasks.some(t => t.type === "workflow")) rt.core.todo.waitsEnded(ctx);
-			// Only work that ends on its own and wakes the lead holds the reminder back: a Workflow or a subagent. A background shell (a dev
-			// server, a watcher) or a monitor may run for the rest of the session, so it does not.
-			const busy = (tasks ?? []).some(t => (t.type === "workflow" || t.type === "subagent") && (t.status === "running" || t.status === "pending"));
+			// A Workflow, a subagent or a shell that is running or pending holds the reminder back. A monitor can outlive every piece of work, so it alone does not.
+			const busy = (tasks ?? []).some(t => (t.type === "workflow" || t.type === "subagent" || t.type === "shell") && (t.status === "running" || t.status === "pending"));
 			const reminder = await rt.core.session.stop(ctx, [{ role: "assistant", content: e.last_assistant_message ?? "" }], next.signal, true, busy);
 			if (reminder) return { block: reminder };
 		} catch (error) {

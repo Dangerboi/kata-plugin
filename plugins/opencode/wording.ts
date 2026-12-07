@@ -238,7 +238,7 @@ export const citedLine = (items: readonly { item: string; cited: string; ref: st
 	`Kata: ${items.map(i => `"${i.item}" cites ${i.cited} and got its own issue ${i.ref}`).join("; ")}. To work a cited ticket itself, drop its item and append "${items.length === 1 ? items[0].cited : "<ticket>"}: <action>".`;
 
 // The Workflow tool: what the lead is told about the agents of a script, of a run and of a refusal.
-export const workflowUntrackedLine = `Kata: this Workflow's agents run untracked: no agent prompt in its script names an open plan item. To track an agent, put one open item's exact title in quotes or "task: <ref>" in its prompt, one item per agent; stop the run and relaunch it to track these agents.`;
+export const workflowUntrackedLine = `Kata: this Workflow's agents run untracked: no agent prompt in its script names an open plan item that the plugin can see (a prompt computed at run time may name one it misses). To track an agent, put one open item's exact title in quotes or "task: <ref>" in its prompt, one item per agent; stop the run and relaunch it to track these agents.`;
 export const workflowUnreadableLine = `Kata: the plugin could not read this Workflow's script. Its agents are tracked only when each prompt names one open plan item by its exact title in quotes or "task: <ref>".`;
 export const workflowDenial = (reason: string) => `Kata refused this Workflow agent, so it did not run: ${reason} Change this agent's prompt, then run it again.`;
 export const waitEndedLine = (wait: { label: string; refs: readonly string[] }, status?: string) =>
