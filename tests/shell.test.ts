@@ -596,7 +596,7 @@ test("an adversarial command lexes in linear time", async () => {
     ["[ -d", n => "[ -d a ] && cd a; ".repeat(n), 3_000],
   ];
   // growth() times 8 calls at n against one at 8n, so the 8n input is 40,000 levels for the widest shapes. A fifth of the sizes
-  // keeps the test fast, and `$( )` is 24,000, twice its previous size, so its fifth is 4,800 levels (`((`, `!` and `( )` are 25,000, the others 12,000 to 16,666). Injecting n^2/50 extra steps
+  // keeps the test fast: `((`, `!` and `( )` are 25,000, `$( )` 24,000 (a fifth is 4,800 levels), the others 3,000 to 16,666. Injecting n^2/50 extra steps
   // (a 1 ns loop, n the input's length in characters) read 1.45 to 1.9 on every shape here, the lowest being `(( )) commands`
   // and `$(( commands`, and 1.52 to 1.53 on `$( )` (linear reads 0.95 to 1.26, best of 3 medians, on a machine at load 25). The shapes
   // costing the most per character (`|| {`, `[ -d`) read 1.7 to 1.9. The heavier rescans a real regression adds read about 2.
