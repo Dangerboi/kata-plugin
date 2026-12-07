@@ -529,3 +529,60 @@ test("a delegate's name and Workflow place go on its issue, and a rollback puts 
   expect(metadata["omp.subagent_name"]).toBeUndefined();
   expect(metadata["omp.workflow_run"]).toBeUndefined();
 });
+
+test("a spawn's Kata task line makes a plan item under its phase and binds it; the same run and title make no second item", async () => {
+  const a = lead(); const parent = await a.plan(["Lead step"]);
+  const text = "Do the port.\nKata task: Port module alpha\nThen report.";
+  await a.delegates.apply(a.started("m1", text, { run: "wf_m", itemPhase: "Workflow: research" }), NO_JOB);
+  const made = (await show(parent)).children.filter((c: any) => c.title === "Port module alpha");
+  expect(made).toHaveLength(1);
+  expect(made[0].metadata["todo.phase"]).toBe("Workflow: research");
+  const ref = qref(made[0]);
+  expect(await a.delegate("m1").assignment()).toContain(ref);
+  expect((await show(ref)).issue.metadata["omp.subagent_id"]).toBe("m1");
+  const line = (await a.view()).content[0].text as string;
+  expect(line).toContain('Workflow run wf_m added 1 plan item under phase "Workflow: research"');
+  await a.delegates.apply({ type: "exited", id: "m1", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("m2", text, { run: "wf_m", itemPhase: "Workflow: research" }), NO_JOB);
+  expect((await show(parent)).children.filter((c: any) => c.title === "Port module alpha")).toHaveLength(1);
+});
+
+test("a Kata task line next to an item's quoted title binds the existing item and makes none", async () => {
+  const a = lead(); const parent = await a.plan(["Build the mu widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the mu widget");
+  await a.delegates.apply(a.started("mu", 'Work on "Build the mu widget".\nKata task: Something else'), NO_JOB);
+  expect(await a.delegate("mu").assignment()).toContain(ref);
+  expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual(["Build the mu widget", "Lead step"]);
+});
+
+test("a Kata task line naming a closed item runs untracked with that item as context, and the lead is told once", async () => {
+  const a = lead(); const parent = await a.plan(["Build the xi widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the xi widget");
+  expect((await a.core.todo.apply(a.ctx, "done", { task: "Build the xi widget", message: MESSAGE, evidence: EVIDENCE }, NO_JOB)).isError).toBeUndefined();
+  await a.delegates.apply(a.started("xi", "Kata task: Build the xi widget"), NO_JOB);
+  const lines = ((await a.view()).content[0].text as string).split("\n").filter(l => l.includes("names") && l.includes("is closed"));
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(`kata reopen ${ref}`);
+  expect(a.store.get("xi")).toMatchObject({ state: "untracked", contextRefs: [ref] });
+  expect(((await a.view()).content[0].text as string)).not.toContain("is closed, so it ran untracked");
+  expect((await show(parent)).children.filter((c: any) => c.title === "Build the xi widget")).toHaveLength(1);
+});
+
+test("a run that already made the capped number of items by Kata task lines runs the next marker spawn untracked", async () => {
+  const a = lead(); const parent = await a.plan(["Lead step"]);
+  const records = Array.from({ length: 250 }, (_, i) => ({ id: `cap-${i}`, sessionId: `cap-${i}`, leadSessionId: a.id, leadTeammate: LEAD, teammate: `mate-cap-${i}`, state: "settled", run: "wf_cap", madeItem: { title: `T${i}`, phase: "P", told: true }, exited: "completed" }));
+  for (const r of records) a.store.put({ ...r, text: "" } as any);
+  await a.delegates.apply(a.started("late", "Kata task: One more", { run: "wf_cap", itemPhase: "P" }), NO_JOB);
+  expect(a.store.get("late")?.state).toBe("untracked");
+  expect(((await a.view()).content[0].text as string)).toContain('Workflow run wf_cap reached 250 plan items made by "Kata task:" lines');
+  expect((await show(parent)).children.some((c: any) => c.title === "One more")).toBe(false);
+});
+
+test("an agent with no Workflow run makes its Kata task item in the plan's last phase", async () => {
+  const a = lead(); const parent = await a.plan(["Lead step"]);
+  await a.delegates.apply(a.started("solo", "Kata task: Solo job"), NO_JOB);
+  const made = (await show(parent)).children.find((c: any) => c.title === "Solo job");
+  const lead1 = (await show(parent)).children.find((c: any) => c.title === "Lead step");
+  expect(made.metadata["todo.phase"]).toBe(lead1.metadata["todo.phase"]);
+  expect(((await a.view()).content[0].text as string)).toContain(`subagent solo added plan item "Solo job" (${qref(made)})`);
+});

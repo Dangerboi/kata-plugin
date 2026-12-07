@@ -6,6 +6,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Added
 
+#### Delegates
+
+- A line `Kata task: <title>` in a `task` subagent's text makes a plan item with that title under the lead's plan and binds the delegate to it, so work with no item yet is tracked without a `todo` call first. A title matching a closed item runs untracked with it as context, and the lead is told once what was added Thanks to @salmonumbrella ([#301](https://github.com/Dangerboi/kata-plugin/issues/301)).
+
 #### Inbox
 
 - With `KATA_INBOX_USER` unset, a main session derives its own inbox address, `<actor>/omp-<folder>-<six hex digits of a hash of the session id>` (`<actor>/<KATA_TEAMMATE>` when that is set), once Kata's daemon has named the actor. Its delegates reach it through their hand-backs and requests. Thanks to @salmonumbrella ([#307](https://github.com/Dangerboi/kata-plugin/issues/307)).

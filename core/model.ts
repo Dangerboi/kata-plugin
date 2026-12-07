@@ -283,6 +283,11 @@ export function parseAssignment(text: string): { ref: string; teammate: string }
 	return match ? { ref: match[1], teammate: match[2] } : undefined;
 }
 
+// The title a spawn's text asks to be made a plan item and worked: its `Kata task: <title>` line.
+export function taskMarker(text: string): string | undefined {
+	return /^[ \t]*Kata task:[ \t]*(\S[^\n]*?)[ \t]*$/m.exec(text)?.[1];
+}
+
 // Whether `issue` carries the automatic-parent mark of any host: a plan task's look-alike that the plugin made itself is not a duplicate of the work.
 export const hasAutoParentMark = (issue: Pick<KataIssue, "metadata">): boolean => Object.keys(issue.metadata ?? {}).some(key => key.endsWith(".auto_parent"));
 

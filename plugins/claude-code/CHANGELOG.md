@@ -19,6 +19,10 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A Workflow agent Kata refuses is denied with a message that says it did not run, and the lead's next result or prompt tells it once per run and reason. Thanks to @salmonumbrella ([#300](https://github.com/Dangerboi/kata-plugin/issues/300)).
 - Tasks the lead has in progress when it launches a Workflow wait on it: `todo view` shows `waiting on Workflow <name>`, and the Stop reminder leaves them out. A Stop does not remind while a Workflow, a subagent or a shell is running or pending; a monitor alone does not hold the reminder back. The wait ends with the run's notification or a Stop that lists no Workflow, and the lead is told to review the result. Thanks to @salmonumbrella ([#305](https://github.com/Dangerboi/kata-plugin/issues/305)).
 
+#### Agent marker
+
+- A line `Kata task: <title>` in the prompt of an `Agent` call or a Workflow agent makes a plan item with that title and binds the agent to it, so work with no item yet is tracked without a `todo` call first. The item goes under the phase `Workflow: <name>` for a Workflow agent, else in the plan's last phase; the same title in one run makes one item, a title matching a closed item runs untracked with it as context, and a run makes at most 250. The lead is told once what was added. See [Track Workflow agents](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/track-workflow-agents.md) Thanks to @salmonumbrella ([#301](https://github.com/Dangerboi/kata-plugin/issues/301)).
+
 ### Changed
 
 #### Delegates

@@ -643,6 +643,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		load, drain, cwd: workingDir, teammate: ownTeammate,
 		inbox: sessionAddress,
 		derivedInbox: () => derived && derived.sid === currentId && options.sessionInbox?.() ? derived.address : undefined,
+		// A spawn's `Kata task:` line makes its plan item; the key makes a second spawn of the same title in the run reuse it.
+		async append(job, item) {
+			const cwd = state.plan.workspace, phase = item.phase ?? state.plan.tasks.at(-1)?.phase ?? "Tasks";
+			await create(job, phase, item.title, cwd, [...state.plan.tasks], "pending", undefined, `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`);
+			await load(job, cwd);
+			const made = state.plan.tasks.find(t => itemKey(t) === itemKey({ phase, content: item.title }));
+			if (!made) throw new Error(`The plan item "${item.title}" was made but is not in the plan.`);
+			return made.ref;
+		},
 		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
@@ -1473,14 +1482,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// `pool`: the plan's tasks as the caller sees them, whose open ones of the earlier phase block this task; the new task joins it
 	// as `status`, so the next create of the same call (the plan is not reloaded between them) waits on it too.
-	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending", given?: string): Promise<KataIssue | undefined> {
+	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending", given?: string, keyed?: string): Promise<KataIssue | undefined> {
 		const parent = state.plan.parent;
 		const body = given ?? (loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`);
 		const blockers = blockersFor(phase, pool);
 		// An item that cites a ticket (not the plan's own parent, nor another item of the plan) gets a related link to it, and the lead a line saying it got its own issue.
 		const planned = (ref: string) => namesPlanParent(parent, state.aliases, ref) || callTickets.some(t => sameRef(t, ref)) || [...pool, ...state.named].some(t => sameRef(t.ref, ref) || (!!t.ticket && sameRef(t.ticket, ref)));
 		const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter(ref => !planned(ref)) : [];
-		const key = `${namespace}-kata:${digest(parent!, phase, content)}`;
+		const key = keyed ?? `${namespace}-kata:${digest(parent!, phase, content)}`;
 		const args = (related?: string) => [
 			"--parent", parent!, "--project", projectOf(parent!), "--body", body,
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
@@ -3127,7 +3136,27 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		return [...groups.values()].map((g): TodoNotice => ({ kind: "workflow-refused", ...g }));
 	}
-	const runNotices = (ctx: HostContext): TodoNotice[] => [...untrackedRunNotices(ctx), ...refusedNotices(ctx)];
+	// The plan items the `Kata task:` lines of delegates made, told once: a Workflow run's together, a lone agent's one by one.
+	function madeNotices(ctx: HostContext): TodoNotice[] {
+		if (!main(ctx) || sid(ctx) !== currentId) return [];
+		const groups = new Map<string, DelegateRecord[]>();
+		for (const r of host.delegateStore.records()) {
+			if (r.leadSessionId !== currentId || !r.madeItem || r.madeItem.told) continue;
+			const key = r.run ?? r.id;
+			groups.set(key, [...groups.get(key) ?? [], r]);
+		}
+		const out: TodoNotice[] = [];
+		for (const [run, records] of groups) {
+			for (const r of records) { r.madeItem!.told = true; host.delegateStore.put(r); }
+			const [first] = records;
+			out.push(first.run
+				? { kind: "items-made", run, count: records.length, phase: state.plan.tasks.find(t => t.ref === (first.ref ?? first.planRef))?.phase || first.madeItem!.phase }
+				: { kind: "item-made", name: nameOf(first), title: first.madeItem!.title, ref: first.ref ?? first.planRef ?? "" });
+		}
+		if (out.length) void serial(async job => { persist(job); }).catch(debug);
+		return out;
+	}
+	const runNotices = (ctx: HostContext): TodoNotice[] => [...madeNotices(ctx), ...untrackedRunNotices(ctx), ...refusedNotices(ctx)];
 
 	// The notices of the lead's delegate records whose `slot` (the part of the record that tells, if any) is not told yet: each is marked told, saved with the lead's snapshot, and `notice` makes its line.
 	function tellOnce<S extends { told?: boolean }>(ctx: HostContext, slot: (record: DelegateRecord) => S | undefined, notice: (record: DelegateRecord, slot: S) => TodoNotice): TodoNotice[] {
@@ -4710,6 +4739,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			workflowAdvice(ctx: HostContext, script?: string): string | undefined {
 				if (!main(ctx) || sid(ctx) !== currentId || !state.plan.tasks.some(t => OPEN.has(t.status))) return undefined;
 				if (script === undefined) return workflowUnreadableLine;
+				if (/Kata task:/.test(script)) return undefined;
 				if (namedTasks(state.plan.tasks.filter(t => OPEN.has(t.status)), script, state.plan.parent).length > 0) return undefined;
 				return workflowUntrackedLine;
 			},
