@@ -102,7 +102,7 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	const targets = [...new Set([...named.map(t => t.ticket ?? t.ref), ...others])];
 	if (targets.length > 1) throw new Refusal(`${spawn} names more than one ticket or plan item (${targets.join(", ")}). Name one ticket per task and split the work across tasks. To work one and cite the others for reading, quote the one item's exact title or write "task: <ref>"; the other refs are then context only.`, targets);
 	const contextOf = (key: string, item?: Task): { context?: string[] } => {
-		const context = qualifiedRefs(text, projects).filter(ref => ref !== key && ref !== item?.ref && !namesIssue(ref, key));
+		const context = qualifiedRefs(text, projects).filter(ref => !isIssue(ref, key) && !(item && isIssue(ref, item.ref)));
 		return context.length ? { context } : {};
 	};
 	const ticket = others[0] ?? named[0]?.ticket;
@@ -575,7 +575,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
 		const named = namedTargets(src.tasks, r.text, projects, src.parent);
 		if (!src.tasks.length || named.tasks.length || named.tickets.length) return undefined;
-		if (src.parent && ((wholeRef(src.parent).test(r.text) || qualifiedRefs(r.text).some(ref => namesIssue(ref, src.parent!))) || await namesParentTitle(job, src, r.text))) return undefined;
+		if (src.parent && (qualifiedRefs(r.text, projects).some(ref => isParent(ref, src.parent)) || await namesParentTitle(job, src, r.text))) return undefined;
 		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => isParent(t.ticket, src.parent) || held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
 		return match ? { match } : {};
 	}
