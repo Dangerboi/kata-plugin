@@ -63,6 +63,21 @@ async function stopDaemons(dir: string): Promise<number> {
   return stores.size;
 }
 
+// Each as "<pid> <command line>".
+function leftoverProcesses(): string[] {
+  if (existsSync("/proc/self/environ")) {
+    const mark = `KATA_TEST_ROOT=${root}`;
+    return readdirSync("/proc").filter(pid => /^\d+$/.test(pid) && Number(pid) !== process.pid).flatMap(pid => {
+      try {
+        if (!readFileSync(`/proc/${pid}/environ`, "latin1").split("\0").includes(mark)) return [];
+        return [`${pid} ${readFileSync(`/proc/${pid}/cmdline`, "latin1").replaceAll("\0", " ").trim()}`];
+      } catch { return []; }
+    });
+  }
+  if (!Bun.which("ps")) return [];
+  return Bun.spawnSync(["ps", "-Ao", "pid=,args="]).stdout.toString().split("\n").map(line => line.trim()).filter(line => line.includes(root));
+}
+
 // A root whose runner is gone: killed before it could stop its daemons. A marker written before
 // markers carried a pid counts once the root is an hour old, so a run of an older checkout is left alone.
 function abandoned(dir: string): boolean {
@@ -175,10 +190,11 @@ try {
   // A timed-out hook can outlive a fixture's afterAll and restart its daemon.
   // Once the test process exits, stop any remaining daemon in this runner's root.
   await stopDaemons(root);
-  // A process a test started that outlived its file (such as an events follower whose host never stopped it) names a path
-  // under the root: stop it, and fail the run.
-  const leftovers = Bun.which("ps") ? Bun.spawnSync(["ps", "-Ao", "pid=,args="]).stdout.toString().split("\n").filter(line => line.includes(root)) : [];
-  for (const line of leftovers) { try { process.kill(Number(line.trim().split(/\s+/)[0]), "SIGKILL"); } catch { /* already gone */ } }
+  // A process a test started that outlived its file (an events follower whose host never stopped it, a daemon the stop
+  // missed) inherited KATA_TEST_ROOT: stop it, and fail the run. A daemon names the root nowhere else; without /proc
+  // (macOS) only a process whose arguments name a path under the root is found.
+  const leftovers = leftoverProcesses();
+  for (const line of leftovers) { try { process.kill(Number(line.split(" ")[0]), "SIGKILL"); } catch { /* already gone */ } }
   if (leftovers.length) {
     console.error(`${leftovers.length} process(es) outlived their test file; stopped now:\n${leftovers.join("\n")}`);
     process.exitCode ||= 1;
