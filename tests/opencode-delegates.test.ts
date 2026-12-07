@@ -528,7 +528,10 @@ test("a delegate's todowrite while another delegate exits hands the other's issu
 	await turnEnd(host, id);
 	expect(planned.status, planned.text).toBe("completed");
 	// The exit note replies to the delegate's report, and the slot Kata fills for the delegate is cleared; only the hand-back's notify counts.
-	expect(notifiesAbout(a.ref).filter(call => !call.includes("--clear"))).toHaveLength(1);
+	// One hand back tries `--no-replace` once; a Kata without the flag (0.24.0) refuses it and gets the plain notify after it.
+	const sends = notifiesAbout(a.ref).filter(call => !call.includes("--clear"));
+	expect(sends.filter(call => call.includes("--no-replace"))).toHaveLength(1);
+	expect(sends.filter(call => !call.includes("--no-replace")).length).toBeLessThanOrEqual(1);
 	const bTeammate = assignmentOf(b.system).teammate;
 	expect(kataCalls().filter(call => call.includes(bTeammate) && call.includes(a.ref.split("#")[1]))).toEqual([]);
 	const handed = (await show(a.ref)).issue;

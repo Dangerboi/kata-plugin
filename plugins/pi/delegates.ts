@@ -2,7 +2,7 @@
 import { namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { todoNoticeLine, type ToolWording } from "./wording";
 import { escapeRegExp, hasRef, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
-import { isKataCode, isUnusable, type Job, type Kata } from "./kata-cli";
+import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
 import { kataWait, LIMITS } from "./limits";
 import { messageOf } from "./platform";
@@ -772,6 +772,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		return read.revision + 1;
 	}
 
+	// A Kata CLI before `kata notify --no-replace` answers the unknown flag with its usage exit (2) and no code; a newer CLI with an older daemon answers `daemon_api_too_old`.
+	const cliLacksNoReplace = (error: unknown) => error instanceof KataError && error.code === undefined && error.info.exit === 2;
+	const daemonLacksNoReplace = (error: unknown) => isKataCode(error, "daemon_api_too_old");
+	// Whether hand backs still try `--no-replace`. The CLI's refusal is remembered by this Delegates (one per core: on omp, pi and Claude Code it lives with the process, on OpenCode
+	// with the lead session), so a Kata CLI without the flag pays one failing call; a CLI upgraded meanwhile is picked up by the next core.
+	// A daemon's is not remembered: a restarted or other daemon may have the flag, so each hand back asks again.
+	let noReplace = true;
+
 	async function handBack(job: Job, r: DelegateRecord, ref: string, cwd: string, quiet: boolean) {
 		const lead = r.leadTeammate;
 		const issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
@@ -780,7 +788,22 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
 		if (!quiet) {
 			await env.kata.run(job, reviewLabelArgs(ref), cwd);
-			await env.kata.run(job, ["notify", ref, "--to", r.leadInbox ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`, "--message", handBackNotice(nameOf(r), r.exited!, ref)], cwd);
+			const to = r.leadInbox ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
+			const notify = ["notify", ref, "--to", to, "--message", handBackNotice(nameOf(r), r.exited!, ref)];
+			// Kata keeps one request per issue and recipient and a plain notify replaces it. Where Kata has `--no-replace`, a request already on the lead's slot that is not a hand-back notice stays,
+			// and the review label (and the attention flag, where the plugin writes it) carry the hand back. The plugin's own earlier hand-back notice is no one else's request, so the new one replaces it.
+			// The decision is the conflict's own answer, not an earlier read. A Kata or daemon from before `--no-replace` refuses the flag: the plain notify then replaces the held request, as those releases always did.
+			if (!noReplace) await env.kata.run(job, notify, cwd);
+			else {
+				try { await env.kata.run(job, [...notify, "--no-replace"], cwd); }
+				catch (error) {
+					// Latched once the plain notify lands: a usage error that is not the flag fails it the same way and leaves the flag on.
+					if (cliLacksNoReplace(error)) { await env.kata.run(job, notify, cwd); noReplace = false; }
+					else if (daemonLacksNoReplace(error)) await env.kata.run(job, notify, cwd);
+					else if (isKataCode(error, "notification_held")) { if (isHandBackNotice((error as KataError).info.data?.message)) await env.kata.run(job, notify, cwd); }
+					else throw error;
+				}
+			}
 		}
 		if (holding(r, issue)) await env.kata.run(job, ["meta", "unset", ref, keySubagent], cwd);
 	}

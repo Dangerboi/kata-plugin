@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
 import { findingHandle } from "../core/delegates";
+import { handBackNotice } from "../core/model";
+import { slotAddress, toSlot } from "../core/inbox";
 import { EVIDENCE, expectRejection, finishes, holdKata, MESSAGE } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Delegate settle: handing back, rolling back, failed assignments, closed issues, and forks that share a delegate name.
-const { kata, show, deleteIssue, labels, fault, lead, LEAD, taskOf, refOf, closeByDelegate, expectRolledBack, savedDelegates, withSnapshot, resume } = delegatesFixture();
+const { run, cwd, kata, show, deleteIssue, labels, fault, lead, LEAD, taskOf, refOf, closeByDelegate, expectRolledBack, savedDelegates, withSnapshot, resume } = delegatesFixture();
 
 for (const outcome of ["completed", "aborted"] as const) test(`a delegate that ran a tool and exits ${outcome} with its issue open hands it back: comment, needs-human, needs-review, task back to the lead`, async () => {
   const a = lead(); const parent = await a.plan(["Build the gamma widget", "Lead step"]);
@@ -20,6 +22,119 @@ for (const outcome of ["completed", "aborted"] as const) test(`a delegate that r
   expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
   expect(JSON.stringify(view)).toContain(`${outcome} without closing its Kata issue`);
   expect(await a.delegated("Build the gamma widget")).toBe(false);
+});
+
+// Kata after 0.24.0 has `kata notify --no-replace`; 0.24.0 refuses the flag.
+let noReplace: Promise<boolean> | undefined;
+const kataHasNoReplace = () => noReplace ??= run(["notify", "--help"], cwd).then(out => `${out.stdout}${out.stderr}`.includes("--no-replace"));
+async function handBackOverHeldRequest(name: string) {
+  const a = lead(); const parent = await a.plan([`Build the ${name} widget`, "Lead step"]);
+  const ref = await refOf(parent, `Build the ${name} widget`);
+  await a.delegates.apply(a.started(name, `Build the ${name} widget`), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+  await kata(["notify", ref, "--to", `lead-actor/${LEAD}`, "--message", `held-request-${name}`, "--json"]);
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+  const view = await show(ref);
+  return { ref, view, slot: leadSlot(view) };
+}
+// The lead's request slot on the issue: the message it holds now.
+function leadSlot(view: Awaited<ReturnType<typeof show>>): string {
+  const [, held] = Object.entries(view.issue.metadata).find(([key]) => slotAddress(key) === `lead-actor/${LEAD}`) ?? [];
+  return toSlot(typeof held === "string" ? JSON.parse(held) : held)?.message ?? "";
+}
+
+test("a second delegate that exits without closing replaces the plugin's own earlier hand-back notice on the lead's slot", async () => {
+  const text = "Build the hbtwice widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await refOf(parent, text);
+  await a.delegates.apply(a.started("hbtwiceA", text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "hbtwiceA" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "hbtwiceA", outcome: "completed" }, NO_JOB);
+  expect(leadSlot(await show(ref))).toContain("Subagent hbtwiceA completed without closing");
+  await a.delegates.apply(a.started("hbtwiceB", text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "hbtwiceB" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "hbtwiceB", outcome: "completed" }, NO_JOB);
+  expect(leadSlot(await show(ref))).toContain("Subagent hbtwiceB completed without closing");
+});
+
+test("a hand back leaves a request someone else left the lead on that issue where Kata can refuse to replace it, and replaces it where it cannot", async () => {
+  const { view, slot } = await handBackOverHeldRequest("hbheld");
+  expect(labels(view)).toContain("needs-review");
+  expect(view.issue.metadata["work.attention"]).toBe("needs-human");
+  const kept = await kataHasNoReplace();
+  expect(slot).toEqual(kept ? "held-request-hbheld" : expect.stringContaining("Subagent hbheld completed without closing"));
+});
+
+const usageRefusal = { code: 2, stdout: "", stderr: JSON.stringify({ error: { kind: "usage", message: "unknown flag: --no-replace", exit_code: 2 } }) };
+const heldAnswer = (message: string) => ({ code: 5, stdout: "", stderr: JSON.stringify({ error: { kind: "conflict", code: "notification_held", message: "the lead holds a request on this issue", exit_code: 5, data: { from: "someone", message } } }) });
+for (const [refusal, answer] of [["an old CLI", usageRefusal], ["an old daemon", { code: 3, stdout: JSON.stringify({ error: { code: "daemon_api_too_old", message: "notify --no-replace needs a newer daemon" } }), stderr: "" }]] as const) test(`a hand back still sends the plain notify when ${refusal} refuses --no-replace`, async () => {
+  const sent: string[][] = [];
+  fault.rewrite = (args, out) => { if (args[0] !== "notify") return out; sent.push(args); return args.includes("--no-replace") ? { ...out, ...answer } : out; };
+  const name = refusal === "an old CLI" ? "hbcli" : "hbdaemon", text = `Build the ${name} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await refOf(parent, text);
+  await a.delegates.apply(a.started(name, text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+  expect(sent.map(args => args.includes("--no-replace"))).toEqual([true, false]);
+  expect(JSON.stringify((await show(ref)).issue.metadata)).toContain(`Subagent ${name} completed without closing`);
+});
+
+test("a hand back after an old CLI refused --no-replace sends only the plain notify", async () => {
+  const sent: string[][] = [];
+  fault.rewrite = (args, out) => { if (args[0] !== "notify") return out; sent.push(args); return args.includes("--no-replace") ? { ...out, ...usageRefusal } : out; };
+  const a = lead(); const parent = await a.plan(["Build the hbrem1 widget", "Build the hbrem2 widget", "Lead step"]);
+  for (const name of ["hbrem1", "hbrem2"]) {
+    const ref = await refOf(parent, `Build the ${name} widget`);
+    await a.delegates.apply(a.started(name, `Build the ${name} widget`), NO_JOB);
+    await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+    sent.length = 0;
+    await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+    expect(sent.map(args => args.includes("--no-replace"))).toEqual(name === "hbrem1" ? [true, false] : [false]);
+    expect(leadSlot(await show(ref))).toContain(`Subagent ${name} completed without closing`);
+  }
+});
+
+test("a hand back after an old daemon refused --no-replace tries the flag again", async () => {
+  const sent: string[][] = [];
+  const refusal = { code: 3, stdout: JSON.stringify({ error: { code: "daemon_api_too_old", message: "notify --no-replace needs a newer daemon" } }), stderr: "" };
+  fault.rewrite = (args, out) => { if (args[0] !== "notify") return out; sent.push(args); return args.includes("--no-replace") ? { ...out, ...refusal } : out; };
+  const a = lead(); await a.plan(["Build the hbdrem1 widget", "Build the hbdrem2 widget", "Lead step"]);
+  for (const name of ["hbdrem1", "hbdrem2"]) {
+    await a.delegates.apply(a.started(name, `Build the ${name} widget`), NO_JOB);
+    await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+    await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+  }
+  expect(sent.map(args => args.includes("--no-replace"))).toEqual([true, false, true, false]);
+});
+
+test("a hand back whose --no-replace notify is held by someone else's request sends no second notify and still completes", async () => {
+  const sent: string[][] = [];
+  fault.rewrite = (args, out) => { if (args[0] !== "notify") return out; sent.push(args); return heldAnswer("a question"); };
+  const text = "Build the hbconf widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await refOf(parent, text);
+  await a.delegates.apply(a.started("hbconf", text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "hbconf" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "hbconf", outcome: "completed" }, NO_JOB);
+  expect(sent.map(args => args.includes("--no-replace"))).toEqual([true]);
+  const view = await show(ref);
+  expect(labels(view)).toContain("needs-review");
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(view.issue.metadata.teammate).toBe(LEAD);
+});
+
+test("a hand back whose --no-replace notify is held by a hand-back notice sends the plain notify, which replaces it", async () => {
+  const sent: string[][] = [];
+  fault.rewrite = (args, out) => { if (args[0] !== "notify") return out; sent.push(args); return args.includes("--no-replace") ? heldAnswer(handBackNotice("earlier", "completed", "x-1")) : out; };
+  const text = "Build the hbown widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await refOf(parent, text);
+  await a.delegates.apply(a.started("hbown", text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "hbown" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "hbown", outcome: "completed" }, NO_JOB);
+  expect(sent.map(args => args.includes("--no-replace"))).toEqual([true, false]);
+  expect(leadSlot(await show(ref))).toContain("Subagent hbown completed without closing");
 });
 
 test("a follow-up on a handed-back issue clears the flag, its message, the label and the notify when the label write moves the revision", async () => {
