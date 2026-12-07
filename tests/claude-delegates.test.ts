@@ -1,6 +1,6 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { savedSnapshot } from "../core/kata-core";
-import { claudeKata, entering, pausedClock, type ClaudeHost } from "./claude-fixture";
+import { claudeKata, entering, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { assignmentOf, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE } from "./kata-fixture";
 import { expectRules } from "./rules";
 import { backgroundOf } from "../plugins/claude-code/hooks/host";
@@ -305,6 +305,18 @@ test("Workflow agents of one run each bind to their own item and report on it", 
 	expect((await commentsOf(one.ref)).join("\n")).toContain("Parser written and verified.");
 	expect((await commentsOf(one.ref)).join("\n")).not.toContain("Docs written");
 	expect((await commentsOf(two.ref)).join("\n")).toContain("Docs written for the output.");
+});
+
+test("a spawn that marks one plan item and cites another ref binds the item, and its prompt says the ref is context only", async () => {
+	const h = await started();
+	const item = await issueOf(h, "Implement parser module");
+	const background = `${PROJECT}#${await fixture.issue("Background for the parser")}`;
+	const spawned = await h.spawn({ prompt: `plan item: ${PROJECT}#${item.short_id}. Background: see ${background} for the history.`, description: "Parser work" }, "agent-context");
+	const binding = tagged(spawned.prompt);
+	expect(assignmentOf(binding).ref).toBe(`${PROJECT}#${item.short_id}`);
+	expect(binding).toContain(`Context only: ${background}. Read them; do not claim, edit or close them.`);
+	expect((await meta(h, "Implement parser module"))["claude.subagent_id"]).toBeDefined();
+	expect((await show(background)).issue.metadata["claude.subagent_id"]).toBeUndefined();
 });
 
 test("a spawn that names an item another agent holds is refused, and the item frees when that agent is over", async () => {
@@ -1255,6 +1267,19 @@ test("a subagent's Kata MCP create and comment carry its teammate, overwriting a
 	}
 	expect((await h.agentCall("agent-mcp", "mcp__other__x_kata_create", { name: "widget" })).teammate).toBeUndefined();
 	expect((await h.fire("tool.call", { tool: "mcp__kata__kata_create", tool_use_id: "t", ...create })).teammate).toBeUndefined();
+});
+
+test("the lead's own kata_notify call, send, broadcast or clear, is left untouched while a subagent's send carries its teammate", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-mcp-lead-notify");
+	const { ref, teammate } = assignmentOf(tagged(spawned.prompt));
+	const notify = { ref, to: "boss", message: "from the lead" };
+	expect((await h.agentCall("agent-mcp-lead-notify", "mcp__kata__kata_notify", notify)).teammate).toBe(teammate);
+	for (const input of [notify, { ref, broadcast: true, message: "all" }, { ref, to: "boss", clear: true }]) {
+		const out = await h.fire("tool.call", { tool: "mcp__kata__kata_notify", tool_use_id: "t", ...input });
+		expect(out.teammate, JSON.stringify(input)).toBeUndefined();
+		expect(out).toEqual({ ...out, ...input });
+	}
 });
 
 test("a look-alike MCP server's create or comment gets a subagent's teammate until it answers with a result that is not Kata's; Kata's servers, empty answers and failures do not change it", async () => {

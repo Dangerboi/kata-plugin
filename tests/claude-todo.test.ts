@@ -1931,6 +1931,28 @@ test("block, unblock, start, done and rm of an open plan task read no task beyon
 	expect(gamma.metadata["todo.removed"]).toBe(true);
 });
 
+// The parent is read once to load the plan; only an op that closed a task reads it again, for the audit of an automatic parent.
+test("an op reads the plan parent once, and again only when it closed a task; a drop reads no task of its own", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Audit alpha", "Audit beta", "Audit gamma", "Audit delta"] });
+	const parent = await parentOf(h.state.session);
+	const refs = new Map((await childrenOf(parent)).map((c: any) => [c.title, c.short_id as string]));
+	const showsOf = (since: number, r: string) => h.calls.slice(since).filter(c => c.argv.includes("show") && c.argv.some(a => a === r || a.endsWith(`#${r}`))).length;
+	const reads = async (params: Record<string, unknown>, task?: string) => {
+		const before = h.calls.length;
+		const out = await h.todo(params);
+		expect(out.isError, out.result).toBeUndefined();
+		return { parent: showsOf(before, parent.short_id), task: task ? showsOf(before, refs.get(task)!) : 0 };
+	};
+	expect((await reads({ op: "start", task: "Audit alpha" })).parent).toBe(1);
+	expect((await reads({ op: "block", task: "Audit alpha", reason: "Waiting on a review of the first part." })).parent).toBe(1);
+	expect((await reads({ op: "unblock", task: "Audit alpha" })).parent).toBe(1);
+	expect((await reads({ op: "done", task: "Audit alpha", message: MESSAGE, evidence: EVIDENCE })).parent).toBe(2);
+	expect(await reads({ op: "drop", task: "Audit beta" }, "Audit beta")).toEqual({ parent: 2, task: 0 });
+	expect(await reads({ op: "rm", task: "Audit gamma" }, "Audit gamma")).toEqual({ parent: 2, task: 0 });
+});
+
 // A host's `before` that lets the load's parent read through and writes to `ref` ahead of the next Kata call: the plan's row for it is stale from then on.
 const staleAfterLoad = (ref: () => string, then?: (argv: string[], init: any) => Promise<unknown> | undefined) => {
 	let armed = false, seen = 0;

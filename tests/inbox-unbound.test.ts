@@ -10,7 +10,7 @@ const inboxCalls = (app: { calls: string[][] }) => app.calls.filter(a => a[0] ==
 
 const apps: { event(name: string): Promise<unknown> }[] = [];
 let sessions = 0;
-const open = async (address: string, options: { live?: boolean; before?: (args: string[]) => unknown } = {}) => {
+const open = async (address: string, options: { live?: boolean; before?: (args: string[], opts: any) => unknown } = {}) => {
 	process.env.KATA_INBOX_USER = address;
 	if (options.live === false) process.env.KATA_OMP_LIVE_INBOX = "0";
 	const sent: unknown[][] = [];
@@ -137,4 +137,20 @@ test("with no plan, a failing, malformed or blank whoami falls back to the local
 	const confirmed = asked();
 	await app.status();
 	expect(asked()).toBe(confirmed);
+});
+
+test("with no plan, a whoami that hangs past its limit falls back to the local actor, and is asked again rather than remembered", async () => {
+	// A host kills a call at its timeout and reports it killed; a call given no timeout would never end.
+	let hang = true;
+	const address = "v2-builder/plain-hang", app = await open(address, { live: false, before: (args, opts) => args[0] !== "whoami" ? undefined : hang
+		? new Promise(resolve => setTimeout(() => resolve({ code: 1, stdout: "", stderr: "killed", killed: true }), opts.timeout ?? 60_000))
+		: whoamiAs(tokenWhoami)(args) });
+	const asked = () => app.calls.filter(a => a[0] === "whoami").length;
+	expect(await app.status()).toContain("(not confirmed by Kata yet)");
+	const first = asked();
+	expect(first).toBeGreaterThan(0);
+	expect(await app.status()).toContain("(not confirmed by Kata yet)");
+	expect(asked()).toBeGreaterThan(first);
+	hang = false;
+	expect(await app.status()).toMatch(/^actor {6}token-actor$/m);
 });

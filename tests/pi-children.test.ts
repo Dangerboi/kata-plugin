@@ -228,6 +228,20 @@ test("a child prompt naming any open child issue by short id binds it", async ()
   leaveChild();
 });
 
+test("a child whose prompt marks one plan item and cites another ref is bound to the item and told the ref is context only", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  const ref = await parent.init(["Implement context fixture", "Remaining lead work"]);
+  const item = (await show(ref)).children.find((c: any) => c.title === "Implement context fixture");
+  const background = `pitest#${await issue("Background for the context fixture")}`;
+  const child = await childOf();
+  const prompt: any = { prompt: `**Task:** \`pitest#${item.short_id}\`. Background: see ${background} for the history.`, systemPromptOptions: { sections: {} } };
+  await child.event("before_agent_start", prompt);
+  expect(delegateRecord(child).ref).toBe(`pitest#${item.short_id}`);
+  expect(prompt.systemPromptOptions.sections.kata_binding).toContain(`Context only: ${background}. Read them; do not claim, edit or close them.`);
+  expect((await show(background)).issue.metadata["pi.subagent_id"]).toBeUndefined();
+  leaveChild();
+});
+
 test("a child started by a custom-message run joins the plan task its message names", async () => {
   const parent = await host(); await parent.event("session_start", { reason: "startup" });
   const ref = await parent.init(["Delegated custom-run work", "Remaining lead work"]);

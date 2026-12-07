@@ -442,6 +442,32 @@ test("a spawn working one plan item and citing an outside ticket works the item,
   expect(background.owner ?? "").not.toBe(LEAD);
 });
 
+test("a follow-up run of a delegate that cited a ticket is told again to only read it, whatever its new text says", async () => {
+  const a = lead(); const parent = await a.plan(["Build the chi widget", "Lead step"]);
+  const item = await refOf(parent, "Build the chi widget");
+  const outside = await ticketRef("Chi background");
+  await a.delegates.apply(a.started("chi", `task: ${item}. Background: ${outside}`), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "chi" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "chi", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("chi", "Now finish the rest."), NO_JOB);
+  const assignment = await a.delegate("chi").assignment();
+  expect(assignment).toContain(item);
+  expect(assignment).toContain(`Context only: ${outside}. Read them; do not claim, edit or close them.`);
+  expect((await show(outside)).issue.metadata["omp.subagent_id"]).toBeUndefined();
+});
+
+test("two spawns of one batch citing the same ticket as context are both reserved, each told to only read it", async () => {
+  const a = lead(); const parent = await a.plan(["Build the psi widget", "Build the omega widget"]);
+  const [psi, omega] = await Promise.all(["psi", "omega"].map(n => refOf(parent, `Build the ${n} widget`)));
+  const shared = await ticketRef("Shared background");
+  const reserved = await a.delegates.check([`task: ${psi}. Background: ${shared}`, `plan item: ${omega}. Background: ${shared}`], "batch-call", undefined, NO_JOB);
+  expect(reserved).toMatchObject([{ ref: psi, context: [shared] }, { ref: omega, context: [shared] }]);
+  await a.delegates.apply(a.started("psi", `task: ${psi}. Background: ${shared}`, { call: "batch-call", index: 0 }), NO_JOB);
+  await a.delegates.apply(a.started("omega", `plan item: ${omega}. Background: ${shared}`, { call: "batch-call", index: 1 }), NO_JOB);
+  for (const name of ["psi", "omega"]) expect(await a.delegate(name).assignment()).toContain(`Context only: ${shared}.`);
+  expect((await show(shared)).issue.metadata["omp.subagent_id"]).toBeUndefined();
+});
+
 test("a spawn citing two outside tickets with none marked is still refused, and marking one works it", async () => {
   const a = lead(); await a.plan(["Build the tau widget"]);
   const [x, y] = [await ticketRef("Ticket X"), await ticketRef("Ticket Y")];

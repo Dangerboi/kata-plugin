@@ -1118,3 +1118,77 @@ test("a slot with a blank sender is cleared with the plain clear", async () => {
   expect(sent[0]).not.toContain("--if-from");
   expect(Object.keys((await show(ref)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
 });
+
+test("a slot already cleared before the close tidy's clear runs is no error, and the rest of the tidy and other recipients' slots stay as they were", async () => {
+  const { a, ref } = await handedBack("ifj");
+  await kata(["notify", ref, "--to", "carol/other", "--message", "a person's own request", "--json"], undefined, { KATA_AUTHOR: "mallory" });
+  const emptied: string[] = [];
+  fault.holding = async args => {
+    if (!isClear(args) || !args.includes("--if-from") || emptied.length) return;
+    emptied.push(args[args.indexOf("--to") + 1]!);
+    await kata(["notify", ref, "--to", emptied[0]!, "--clear", "--json"]);
+  };
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await a.view();
+  const view = await show(ref);
+  expect(emptied).toEqual([`lead-actor/${LEAD}`]);
+  expect(slotText(view, `lead-actor/${LEAD}`)).toBe("");
+  expect(slotText(view, "carol/other")).toBe("a person's own request");
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(view.issue.metadata["todo.status"]).toBe("completed");
+});
+
+test("a slot another delegate of the same lead filled meanwhile is cleared: --if-from compares the actor alone", async () => {
+  const { a, ref, text } = await handedBack("ifk");
+  const cleared: string[] = [];
+  // Same actor as the lead, another teammate: the sender Kata keeps is the actor.
+  fault.holding = async args => {
+    if (!isClear(args) || cleared.length) return;
+    cleared.push(args[args.indexOf("--to") + 1]!);
+    await kata(["notify", ref, "--to", cleared[0]!, "--message", "x", "--teammate", "mate-sibling", "--json"]);
+  };
+  await a.delegates.apply(a.started("ifk", text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "ifk" }, NO_JOB);
+  expect(cleared).toEqual([`lead-actor/${LEAD}`]);
+  expect(slotText(await show(ref), `lead-actor/${LEAD}`)).toBe("");
+});
+
+test("a delegate's own core tidying a closed task of its plan clears the hand-back slot with --if-from too", async () => {
+  const text = "Build the ifl widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await refOf(parent, text);
+  await a.delegates.apply(a.started("ifl", text), NO_JOB);
+  const own = a.delegate("ifl");
+  expect((await own.todo("init", { items: ["Ifl sub step"] })).isError).toBeUndefined();
+  const sub = await refOf(ref, "Ifl sub step");
+  await kata(["notify", sub, "--to", `lead-actor/${LEAD}`, "--message", handBackNotice("ifl", "completed", sub), "--json"]);
+  await closeByDelegate(sub, "mate-ifl");
+  const sent: string[][] = [];
+  fault.holding = async args => { if (isClear(args)) sent.push(args); };
+  await own.todo("view", {});
+  expect(sent).toHaveLength(1);
+  expect(sent[0]![sent[0]!.indexOf("--if-from") + 1]).toBe("lead-actor");
+  expect(Object.keys((await show(sub)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
+});
+
+test("a resumed lead's new core asks with --if-from again once, after the earlier core fell back to the plain clear", async () => {
+  const sent: string[][] = [];
+  fault.refuse = args => { if (!isClear(args)) return undefined; sent.push(args); return args.includes("--if-from") ? usageRefusal : undefined; };
+  const a = lead(); const parent = await a.plan(["Build the ifm1 widget", "Build the ifm2 widget", "Lead step"]);
+  const refs: string[] = [];
+  for (const name of ["ifm1", "ifm2"]) {
+    const ref = await refOf(parent, `Build the ${name} widget`); refs.push(ref);
+    await a.delegates.apply(a.started(name, `Build the ${name} widget`), NO_JOB);
+    await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+    await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+  }
+  await kata(["close", refs[0]!, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await a.view();
+  expect(sent.map(args => args.includes("--if-from"))).toEqual([true, false]);
+  sent.length = 0;
+  const b = await resume(a);
+  await kata(["close", refs[1]!, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await b.view();
+  expect(sent.map(args => args.includes("--if-from"))).toEqual([true, false]);
+  expect(Object.keys((await show(refs[1]!)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
+});

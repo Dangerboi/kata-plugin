@@ -244,6 +244,24 @@ test("the lead's next todowrite result says a subagent whose prompt named nothin
 	expect(again.text).not.toContain("ran untracked");
 });
 
+test("a spawn that marks one plan item and cites another ref binds the item, and the child is told the ref is context only", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Document the parser output", "pending"]));
+	const itemRef = qref((await itemsOf(id)).find(child => child.title === "Implement parser module"));
+	const background = await ticketRef("Background for the parser", "Read for the history.");
+	const { result } = await spawn(host, id, { prompt: `task: ${itemRef}. Background: see ${background} for the history.`, description: "Parser work" }, async (_child, system) => {
+		expect(assignmentOf(system).ref).toBe(itemRef);
+		expect(system).toContain(`Context only: ${background}. Read them; do not claim, edit or close them.`);
+		await closeAs(system);
+		return "The parser module is implemented.";
+	});
+	expect(result.status, result.text).toBe("completed");
+	expect(statusOf(await item(id, "Implement parser module"))).toBe("closed:done");
+	const untouched = (await show(background)).issue;
+	expect(untouched.metadata["opencode.subagent_id"]).toBeUndefined();
+	expect(untouched.status).toBe("open");
+});
+
 test("two parallel spawns work distinct items", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));

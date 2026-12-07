@@ -189,6 +189,26 @@ test("a plan parent cited next to the target is context", () => {
   expect(spawn(tasks, 'Work "Triage the inbox". Parent p#par1.', "p#par1")).toMatchObject({ ref: "p#aaaa", context: ["p#par1"] });
 });
 
+test("a completed plan item cited by ref is context beside the target, not a target", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#d7n3", "Review the docs", "completed")];
+  expect(spawn(tasks, 'Work "Triage the inbox". Earlier: p#d7n3.')).toEqual({ ref: "p#aaaa", title: "Triage the inbox", context: ["p#d7n3"] });
+  expect(spawn(tasks, "task: p#aaaa. Earlier: p#d7n3.")).toMatchObject({ ref: "p#aaaa", context: ["p#d7n3"] });
+});
+
+test("a plan parent marked with task: or plan item: is no target, only a plan parent the session knows", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  for (const text of ["task: p#par1", "plan item: p#par1", "**Task:** `p#par1`"]) expect(spawn(tasks, text, "p#par1")).toEqual({});
+  expect(spawn(tasks, 'task: p#par1. Work "Triage the inbox".', "p#par1")).toMatchObject({ ref: "p#aaaa", title: "Triage the inbox" });
+  expect(spawn(tasks, "task: p#par1")).toEqual({ ref: "p#par1", ticket: true });
+});
+
+test("an item named by an unquoted short id (after a marker) beside an explicit target is still a second target", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs")];
+  for (const text of ["task: p#aaaa. Also kata issue cccc", 'Work "Triage the inbox"; see issue cccc', "task: p#aaaa and #cccc"])
+    expect(refusal(() => spawn(tasks, text)).targets).toEqual(["p#aaaa", "p#cccc"]);
+  expect(spawn(tasks, "task: p#aaaa. Mind the cccc style.")).toMatchObject({ ref: "p#aaaa" });
+});
+
 test("the target written twice, or by title and ref, is not its own context", () => {
   const tasks = [task("p#aaaa", "Triage the inbox")];
   expect(spawn(tasks, 'Work "Triage the inbox" p#aaaa, task: p#aaaa').context).toBeUndefined();

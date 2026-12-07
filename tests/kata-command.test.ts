@@ -167,10 +167,10 @@ afterEach(async () => {
 	if (inboxUser === undefined) delete process.env.KATA_INBOX_USER; else process.env.KATA_INBOX_USER = inboxUser;
 });
 
-function omp(options: { agent?: object; live?: boolean } = {}) {
+function omp(options: { agent?: object; live?: boolean; whoami?: object } = {}) {
 	const sid = `kcmd-${unique()}`, statuses: [string, string | undefined][] = [];
 	const outage = { down: false };
-	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), before: () => outage.down ? daemonUnavailable() : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent, ...options.live && { sendUserMessage: () => {} },
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), before: (args: string[]) => outage.down ? daemonUnavailable() : options.whoami && args[0] === "whoami" ? { code: 0, stdout: JSON.stringify(options.whoami), stderr: "" } : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent, ...options.live && { sendUserMessage: () => {} },
 		afterEvent: () => { for (const key of TRANSCRIPT_ENV) delete process.env[key]; } });
 	Object.assign(app.ctx, { hasUI: true });
 	app.ctx.ui.setStatus = (key: string, value: string | undefined) => statuses.push([key, value]);
@@ -287,6 +287,12 @@ test("omp /kata status keeps the local actor unconfirmed when whoami names no da
 	expect((await statusRows(app)).actor).toBe("v2-builder (not confirmed by Kata yet)");
 	expect(app.calls.some(a => a[0] === "whoami")).toBe(true);
 	await app.init(["Confirm the actor"]);
+	expect((await statusRows(app)).actor).toBe("v2-builder");
+});
+
+test("omp /kata status shows the actor confirmed, with no note, when the daemon's token actor is the local actor", async () => {
+	const app = omp({ whoami: { kata_api_version: 1, actor: "v2-builder", source: "daemon", client_actor: "v2-builder", client_source: "USER" } });
+	await app.event("session_start");
 	expect((await statusRows(app)).actor).toBe("v2-builder");
 });
 
