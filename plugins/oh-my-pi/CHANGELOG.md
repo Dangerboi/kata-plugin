@@ -6,7 +6,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ### Fixed
 
-- The plan widget updates when the plan changes outside the lead's own `todo` call. A delegate that closes its item, or a person who changes the plan in Kata, now shows in the widget at the lead's next prompt. Before, the widget kept the old count ("4 of 5") until the lead's next `todo` call.
+- The plan widget updates when the plan changes outside the lead's own `todo` call. A delegate that closes its item now shows in the widget at the lead's next prompt, and any other change in Kata at the next read of the plan (a `todo` call or a stop). Before, the widget kept the old count ("4 of 5") until the lead's next `todo` call.
 
 ## [5.5.0] - 2026-12-07
 

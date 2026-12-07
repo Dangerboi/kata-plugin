@@ -210,3 +210,19 @@ test("the plan widget follows a delegate closing its item, without a todo call b
   await app.event("before_agent_start", { prompt: "go", systemPromptOptions: { sections: {} } });
   expect(app.widgets.at(-1)[1]?.join(" ")).toContain("1/2 done");
 });
+
+test("a failed per-prompt plan read leaves the widget on the last good plan", async () => {
+  let unavailable = false;
+  const app = await host({ before: (args: string[]) => unavailable && args[0] === "show"
+    ? { code: 1, stdout: "", stderr: "hosted service unavailable" } : undefined });
+  const parent = await app.init(["Left to a delegate", "Lead work"]);
+  const held = (await show(parent)).children.find((c: any) => c.title === "Left to a delegate");
+  await kata(["meta", "set", held.short_id, "omp.subagent_id", `omp-${held.short_id}`, "--json"]);
+  await kata(["meta", "set", held.short_id, "teammate", `omp-worker-${held.short_id}`, "--json"]);
+  await app.call({ op: "view" });
+  const good = app.widgets.at(-1)[1]?.join(" ");
+  expect(good).toContain("0/2 done");
+  unavailable = true;
+  await app.event("before_agent_start", { prompt: "go", systemPromptOptions: { sections: {} } });
+  expect(app.widgets.at(-1)[1]?.join(" ")).toBe(good);
+});
