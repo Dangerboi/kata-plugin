@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import os from "node:os";
 import path from "node:path";
 import { assertIsolated, assertUnchanged, ROOT_MARKER, ROOT_PREFIX, snapshot } from "./isolation";
+import { selectAffected } from "./affected";
 import { SCRUBBED_ENV } from "../scripts/scrubbed-env";
 
 // The adapter suites load the vendored copies in plugins/*, not core/: refuse to test a stale copy.
@@ -117,16 +118,19 @@ async function runOne(command: string[]): Promise<number> {
   return code;
 }
 
-// Every file that takes over about 15 s, slowest first (measured with 12 workers), so the pool's last jobs are short;
-// the rest follow alphabetically. A slow file left out lands at the end and stretches the run by its own length.
-const SLOW_FIRST = ["reliability", "v2-guard-mirror", "opencode-delegates", "delegates-untracked", "v2-sessions", "v2-delegate-binding", "delegates-resume",
-  "pi-children", "delegates-claims", "opencode", "delegates-settle", "claude-todo", "v2-turn-end", "claude-delegates", "v2-tickets", "omp-attention",
-  "delegates-assignment", "v2-forks-projects", "pi-host", "pi-sessions", "v2-mirror-sessions", "claude-ui", "pi-live-inbox", "opencode-shell", "omp-plan-lines"].map(name => `./tests/${name}.test.ts`);
+// Every file that takes over about 15 s on CI, slowest first (CI times with 4 workers per job), so the pool's last jobs
+// are short; the rest follow alphabetically. A slow file left out lands at the end and stretches the run by its own length.
+const SLOW_FIRST = ["claude-todo", "delegates-settle", "claude-delegates", "v2-guard-mirror", "delegates-untracked", "pi-children", "v2-tickets", "reliability",
+  "opencode-delegates", "v2-sessions", "delegates-claims", "delegates-assignment", "delegates-resume", "omp-todo-plan", "delegates-verdicts", "opencode",
+  "v2-mirror-sessions", "v2-turn-end", "v2-delegate-binding", "pi-host", "shell", "omp-attention", "opencode-shell", "v2-phase-links", "omp-mcp",
+  "v2-forks-projects", "pi-docbank", "agentsview-labels", "pi-sessions", "pi-tickets", "claude-ui", "v2-claims", "omp-plan-lines", "pi-lookalikes",
+  "pi-live-inbox", "pi-session-owner", "verdict-head", "session-owner", "v2-hosted"].map(name => `./tests/${name}.test.ts`);
 const slowFirst = (files: string[]) => [...SLOW_FIRST.filter(file => files.includes(file)), ...files.filter(file => !SLOW_FIRST.includes(file))];
 
 // KATA_TEST_SHARD=<i>/<n> keeps slice i of n of every test file. Files are dealt in pool order, reversing direction each
-// round (1, 2, 2, 1, ... for two slices), so the slowest file and the third-slowest don't land in the same slice.
-// CI runs one slice per job; revision conformance runs with the last slice, which of two slices is the lighter one.
+// round (1, 2, 3, 4, 4, 3, 2, 1, ... for four slices), so the slowest file and the fifth-slowest don't land in the same slice.
+// CI runs one slice per job; revision conformance runs with the last slice. CI's times put the four slices within 3%
+// of each other, so no slice is worth singling out; the revision run is a few seconds.
 const shardSpec = process.env.KATA_TEST_SHARD || undefined;
 const shardMatch = shardSpec?.match(/^(\d+)\/(\d+)$/);
 const [SHARD, SHARDS] = shardMatch ? [Number(shardMatch[1]), Number(shardMatch[2])] : [1, 1];
@@ -169,19 +173,46 @@ try {
   // A slow file that was renamed would otherwise drop out of the order silently and change which CI job runs which file.
   const gone = SLOW_FIRST.filter(file => !allTests.includes(file));
   if (gone.length) throw new Error(`SLOW_FIRST in tests/run.ts names test files that do not exist: ${gone.join(", ")}.`);
+  // KATA_TEST_AFFECTED_SINCE=<ref> makes `all` run only the test files a change since the merge base with <ref> can
+  // affect (see tests/affected.ts); revision conformance runs only when its own inputs are affected. Whenever the
+  // selection cannot be trusted, everything runs.
+  const since = args[0] === "all" ? process.env.KATA_TEST_AFFECTED_SINCE || undefined : undefined;
+  const revisionsFile = "./tests/revision-conformance.ts";
+  let testPool = allTests;
+  let revisionsSelected = true;
+  if (since) {
+    const diff = Bun.spawnSync(["git", "diff", "--name-only", "--no-renames", `${since}...HEAD`], { stdout: "pipe", stderr: "pipe" });
+    if (diff.exitCode !== 0) {
+      console.log(`Running all test files: git diff ${since}...HEAD failed (${diff.stderr.toString().trim() || `exit ${diff.exitCode}`}).`);
+    } else {
+      const changedFiles = diff.stdout.toString().split("\n").filter(Boolean);
+      const repoFile = (file: string) => { try { return readFileSync(file, "utf8"); } catch { return undefined; } };
+      const selection = selectAffected(changedFiles, [...allTests, revisionsFile].map(file => file.slice(2)), repoFile);
+      if ("all" in selection) console.log(`Running all test files: ${selection.all}.`);
+      else {
+        const picked = new Set(selection.selected.map(file => "./" + file));
+        testPool = allTests.filter(file => picked.has(file));
+        revisionsSelected = picked.has(revisionsFile);
+        console.log(`Affected since ${since}: ${testPool.length} of ${allTests.length} test files${revisionsSelected ? ", and revision conformance" : ""}.`);
+      }
+    }
+  }
   const slice = (k: number) => Math.floor(k / SHARDS) % 2 === 0 ? k % SHARDS : SHARDS - 1 - (k % SHARDS);
-  const shardTests = slowFirst(allTests).filter((_, k) => slice(k) === SHARD - 1);
-  if (SHARDS > 1) console.log(`Shard ${SHARD}/${SHARDS}: ${shardTests.length} of ${allTests.length} test files.`);
+  const shardTests = slowFirst(testPool).filter((_, k) => slice(k) === SHARD - 1);
+  if (SHARDS > 1) console.log(`Shard ${SHARD}/${SHARDS}: ${shardTests.length} of ${testPool.length} test files.`);
   const bunTest = [process.execPath, "test", "--timeout", "15000"];
   // `changed [ref]` keeps only the test files whose imports reach a file git sees as changed
   // (staged, unstaged, untracked, or since ref). It misses files read from disk and a changed Kata binary.
   const changed = args[0] === "changed" ? [args[1] ? `--changed=${args[1]}` : "--changed"] : [];
   const revisions = [process.execPath, "tests/revision-conformance.ts"];
   const everything = !args.length || args[0] === "all";
+  // `bun test` with no file names would run every test file under the directory, so an empty slice runs nothing at all.
   const suites: (() => Promise<number>)[] = args[0] === "revisions" ? [() => runOne(revisions)]
+    : everything && !shardTests.length ? []
     : everything && JOBS > 1 ? [() => runPool(shardTests, bunTest)]
     : [() => runOne([...bunTest, ...changed, ...(changed.length ? allTests : everything ? shardTests : args)])];
-  if (args[0] === "all" && SHARD === SHARDS) suites.push(() => runOne(revisions));
+  if (everything && !shardTests.length) console.log("No test files in this slice.");
+  if (args[0] === "all" && SHARD === SHARDS && revisionsSelected) suites.push(() => runOne(revisions));
   for (const suite of suites) {
     const code = await suite();
     if (code !== 0) { process.exitCode = code; break; }

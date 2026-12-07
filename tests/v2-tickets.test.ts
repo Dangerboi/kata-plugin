@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Worker } from "node:worker_threads";
-import { eventually } from "./kata-fixture";
+import { eventually, shortened } from "./kata-fixture";
+import { LIMITS } from "../plugins/oh-my-pi/limits";
 import { v2Fixture } from "./v2-fixture";
 import { kataViews } from "./omp-host";
 import { isRead } from "../core/kata-cli";
@@ -22,6 +23,7 @@ const begin = async () => { const app = host(); await app.event("session_start")
 const adopt = (app: { event: (name: string, data?: unknown) => Promise<unknown> }, ref: string) => app.event("input", { text: `/todo ref ${ref}`, source: "interactive" });
 const todoStatusOf = async (ref: string) => (await show(ref)).issue.metadata?.["todo.status"];
 const resultText = (result: any) => result.content.map((part: any) => part.text).join("\n") as string;
+const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 4000, body);
 const kataWrites = (calls: string[][]) => calls.filter(args => !isRead(args));
 
 test("a plan whose items name tickets creates no issue and no automatic parent", async () => {
@@ -795,7 +797,9 @@ test("a /todo completion gives no line to the model's next call, even when that 
   const phases = app.list();
   phases[0].tasks[0].status = "completed";
   await app.edit(phases);
-  const later = await app.call({ op: "append", items: ["Another step"] });
+  // The call waits for the held pass up to the apply bound; what it shows after that wait is the claim, not how long the wait is.
+  let later: any;
+  await quick(async () => { later = await app.call({ op: "append", items: ["Another step"] }); })();
   expect(stays(resultText(later))).toHaveLength(0);
   release(); await app.settled();
   expect(stays(resultText(await app.call({ op: "view" })))).toHaveLength(0);
@@ -859,7 +863,7 @@ test("a delegate's done on a ticket it was not assigned tells the delegate to le
 
 test("the lead's line about a delegate's done waits for a slow closed-ticket read twice and is sent unchecked on the third result", async () => {
   let slow = "";
-  const app = host({ before: async (args: string[]) => { if (slow && args[0] === "show" && args.some(arg => arg.includes(slow))) await Bun.sleep(10_000); } });
+  const app = host({ before: async (args: string[]) => { if (slow && args[0] === "show" && args.some(arg => arg.includes(slow))) await Bun.sleep(LIMITS.todoApplyMs + 1000); } });
   await app.event("session_start");
   const [a, b] = [await issue("Ticket A"), await issue("Ticket B")];
   await app.call({ op: "init", items: [`v2test#${a}: write the widget parser`] });
@@ -875,7 +879,10 @@ test("the lead's line about a delegate's done waits for a slow closed-ticket rea
   slow = b;
   const line = `subagent Parser marked ticket v2test#${b}`;
   const results: string[] = [];
-  for (let i = 0; i < 3; i++) results.push(resultText(await app.call({ op: "start", task: `v2test#${a}: write the widget parser` })));
+  // The closed-ticket read waits at most the apply bound and the stalled read outlasts it, as the shipped one outlasts the shipped bound.
+  await quick(async () => {
+    for (let i = 0; i < 3; i++) results.push(resultText(await app.call({ op: "start", task: `v2test#${a}: write the widget parser` })));
+  })();
   expect(results.map(text => text.includes(line))).toEqual([false, false, true]);
 }, 60_000);
 

@@ -3,7 +3,8 @@ import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { eventually, finishes, holdKata, later } from "./kata-fixture";
+import { eventually, finishes, holdKata, later, shortened } from "./kata-fixture";
+import { LIMITS } from "../plugins/oh-my-pi/limits";
 import { missingExecutable, siblingThrottle } from "./kata-errors";
 import { v2Fixture } from "./v2-fixture";
 import { nodePlatform } from "../plugins/oh-my-pi/node-host";
@@ -174,11 +175,12 @@ test("auto parents carry typed identity and close exactly once from child eviden
   expect(app.calls.filter(a => !["version", "agent-contract-hook"].includes(a[0])).every(a => a.includes("--workspace"))).toBe(true);
 });
 
-test("a session with no id never creates an unknown automatic parent", async () => {
+// With no session id the mirror never applies the list, so the call waits out the apply bound; shortened, the wait ends sooner with the same result.
+test("a session with no id never creates an unknown automatic parent", shortened(LIMITS, "todoApplyMs", 4000, async () => {
   const app = host({ sid: null });
   expect((await app.call({ op: "init", items: ["No session identity"] })).isError).toBeUndefined();
   expect(app.calls.some(a => a[0] === "create")).toBe(false);
-});
+}));
 
 test("contract is cached verbatim, inbox read every turn, slow hooks bounded and failures quiet", async () => {
   process.env.KATA_INBOX_USER = "v2-builder/lead";

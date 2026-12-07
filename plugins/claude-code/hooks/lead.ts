@@ -17,8 +17,6 @@ import { EXECUTABLE_VARS, NAMESPACE, readEnv, resolveSettings } from "./settings
 // One core serves the process's one lead session. A hot reload starts a fresh module (and a fresh `session.start`), so
 // nothing here has to survive one; what must survive a restart is saved per session id (saved.ts).
 
-const READY_MS = 5000;
-
 let options: Record<string, unknown> | undefined;
 let current: Runtime | undefined;
 let chain: Promise<unknown> = Promise.resolve();
@@ -93,12 +91,12 @@ async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Prom
 	return { harness: attention.kind === "none" ? NAMESPACE : undefined, read: attention };
 }
 
-// Run beside the session start, so a slow Kata holds the first hook for READY_MS in all, not for both waits one after the other.
+// Run beside the session start, so a slow Kata holds the first hook for `LIMITS.sessionReadyMs` in all, not for both waits one after the other.
 // The start's attention waits for the read's answer.
 async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext) {
 	const stood = standDown($, rt, ctx);
 	try {
-		await rt.core.session.start(ctx, { wait: READY_MS, attention: stood });
+		await rt.core.session.start(ctx, { wait: LIMITS.sessionReadyMs, attention: stood });
 	} finally {
 		await stood;
 	}

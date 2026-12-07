@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
-import { eventually, holdKata, holdNext } from "./kata-fixture";
+import { eventually, holdKata, holdNext, shortened } from "./kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 import { kataViews, rawOmpHost } from "./omp-host";
-import { LIMITS } from "../core/limits";
+import { LIMITS as OMP_LIMITS } from "../plugins/oh-my-pi/limits";
 import { closeCommand } from "../core/wording";
 
 // The omp adapter against a real Kata, on omp's native `todo`: the backend's `apply` that refuses calls before they commit and the mirror that follows
 // the list into Kata (the todo backend's `replace`). Edge cases of both, one behaviour per test.
+const quick = (body: () => Promise<void>) => shortened(OMP_LIMITS, "todoApplyMs", 4000, body);
 const { show, issue, host, down, total, commentsOf, sessionParents, closesOf, scratch, kata, message, run, cwd, unique, throttledClose } = v2Fixture();
 
 const { refOf, childRef, issueOf, labelsOf, titles } = kataViews(show);
@@ -612,7 +613,7 @@ test("two different refusals in one mirror pass are each warned once, a later ch
   expect(refusalsOf(app)).toHaveLength(2);
 });
 
-test("a drop that omp committed, then an init without that task while the drop's replace is still queued, is accepted", async () => {
+test("a drop that omp committed, then an init without that task while the drop's replace is still queued, is accepted", quick(async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Write parser", "Write docs"]);
   const docs = await childRef(parent, "Write docs");
@@ -623,9 +624,9 @@ test("a drop that omp committed, then an init without that task while the drop's
   release(); await app.settled();
   expect(app.mirrorFailures()).toEqual([]);
   expect(await issueOf(docs)).toMatchObject({ status: "closed", closed_reason: "wontfix" });
-});
+}));
 
-test("an append omp committed, then done on that task while the append's replace is still queued, is refused naming the task's open issue", async () => {
+test("an append omp committed, then done on that task while the append's replace is still queued, is refused naming the task's open issue", quick(async () => {
   const app = host(); await app.event("session_start");
   const parent = await app.init(["Write parser"]);
   const release = app.holdReplace();
@@ -637,7 +638,7 @@ test("an append omp committed, then done on that task while the append's replace
   release(); await app.settled();
   const docs = await childRef(parent, "Write docs");
   expect((await issueOf(docs)).status).toBe("open");
-});
+}));
 
 test("a done naming a text that sits in two phases checks the first copy, as omp does", async () => {
   const app = host(); await app.event("session_start");
@@ -649,7 +650,7 @@ test("a done naming a text that sits in two phases checks the first copy, as omp
   expect(refused.content[0].text).toContain(`"Write parser" is open in Kata as ${child}`);
 });
 
-test("a refusal Kata gives while apply catches the mirror up with omp's committed list reaches the user once, and the next change retries it", async () => {
+test("a refusal Kata gives while apply catches the mirror up with omp's committed list reaches the user once, and the next change retries it", quick(async () => {
   let refusing = true;
   const app = host({ before: (args: string[]) => refusing && args[0] === "create" && args.some(a => a.includes("Plain one")) ? refuse("create refused by the test") : undefined });
   await app.event("session_start");
@@ -669,7 +670,7 @@ test("a refusal Kata gives while apply catches the mirror up with omp's committe
   expect((await app.call({ op: "start", task: "Plain one" })).isError).toBeUndefined();
   expect(await titles(parent)).toEqual(["Plain one", "Plain start"]);
   expect(refusalsOf(app)).toHaveLength(1);
-});
+}));
 
 const phaseOf = (...tasks: string[]) => [{ name: "Tasks", tasks: tasks.map(content => ({ content, status: "pending" })) }];
 
@@ -693,7 +694,7 @@ test("a newer list that reaches the plugin while apply's catch-up waits in the q
   expect(await titles(parent)).toEqual(["Write docs", "Write notes", "Write parser", "Write release"]);
 });
 
-test("an outage during apply's catch-up is reported once, and the next replace applies the steps that failed", async () => {
+test("an outage during apply's catch-up is reported once, and the next replace applies the steps that failed", quick(async () => {
   let unreachable = false;
   const app = host({ before: (args: string[]) => unreachable && args[0] === "create" ? down() : undefined });
   await app.event("session_start");
@@ -707,9 +708,9 @@ test("an outage during apply's catch-up is reported once, and the next replace a
   unreachable = false;
   release(); await app.settled();
   expect(await titles(parent)).toEqual(["Write docs", "Write parser"]);
-});
+}));
 
-test("when Kata does not answer within apply's bound the call is accepted unchecked, inside omp's limit, and nothing is left uncommitted", async () => {
+test("when Kata does not answer within apply's bound the call is accepted unchecked, inside omp's limit, and nothing is left uncommitted", quick(async () => {
   const hold = holdKata();
   let stalled = false;
   const app = host({ before: (args: string[], opts: any) => stalled ? hold.before(args, opts) : undefined });
@@ -724,11 +725,11 @@ test("when Kata does not answer within apply's bound the call is accepted unchec
   const took = performance.now() - began;
   // The open child would have refused this done; with Kata unanswering it goes through, before omp's 10 s limit.
   expect(done.isError, done.content[0].text).toBeUndefined();
-  expect(took).toBeGreaterThanOrEqual(LIMITS.todoApplyMs - 200);
+  expect(took).toBeGreaterThanOrEqual(OMP_LIMITS.todoApplyMs - 200);
   expect(took).toBeLessThan(10_000);
   expect(app.list()[0]!.tasks[0]!.status).toBe("completed");
   stalled = false; hold.release(); resume(); await app.settled();
-}, 30_000);
+}), 30_000);
 
 test("on an omp older than 19.3.0 the plugin says once per session that it cannot refuse todo calls; on 19.3.0 it says nothing", async () => {
   const old = host({ ompVersion: "19.2.1", sid: `v2-old-${unique()}` });
@@ -1021,7 +1022,7 @@ test("a drop whose close the throttle delays says Kata's limit holds it back", a
   lift();
 });
 
-test("a drop whose close is still running past the wait says so", async () => {
+test("a drop whose close is still running past the wait says so", quick(async () => {
   const hold = holdKata();
   let stalled = false;
   const app = host({ before: (args: string[], opts: any) => stalled && args[0] === "close" ? hold.before(args, opts) : undefined });
@@ -1033,7 +1034,7 @@ test("a drop whose close is still running past the wait says so", async () => {
   const dropped = textOf(await app.call({ op: "drop", task: "Write docs" }));
   expect(dropped).toContain(`Kata: closing ${docs} ("Write docs") as wontfix is still running`);
   stalled = false; hold.release(); resume(); await app.settled();
-}, 30_000);
+}), 30_000);
 
 test("a claim made after the plan has tasks is told as kept, not as a claim to read differently", async () => {
   const claimed = refOf(await issue("Late piped claim"));
