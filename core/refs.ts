@@ -30,6 +30,15 @@ export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g
 // `id` as a whole token: not inside a longer word, path, ref or hashline tag.
 export const wholeRef = (id: string, flags?: string) => new RegExp(`(?<![\\w./#-])${escapeRegExp(id)}(?![\\w-])`, flags);
 
+// The pattern source for the issue `ref` as a whole token: itself, or with its full 26-character id (the short id is its tail). The project text is matched literally, so a project name the ref grammar cannot read still counts. Match it with the `i` flag.
+export const issuePattern = (ref: string): string => {
+	const at = ref.lastIndexOf("#"), short = ref.slice(at + 1);
+	if (at < 0 || short.length > 26) return wholeRef(ref).source;
+	return `(?<![\\w./#-])${escapeRegExp(ref.slice(0, at))}#(?:${ID_CHAR}{${26 - short.length}})?${escapeRegExp(short)}(?![\\w-])`;
+};
+// Whether the text cites the issue `ref` as a whole token, by `issuePattern`. The match is case-insensitive, the project name included, so two projects that differ only in case are not told apart.
+export const citesIssue = (text: string, ref: string): boolean => new RegExp(issuePattern(ref), "i").test(text);
+
 // Distinct qualified refs in order of appearance. Prose holds look-alikes
 // (`README.md#tasks`), so with `projects` only refs of those projects count.
 export function qualifiedRefs(text: string, projects?: ReadonlySet<string>): string[] {

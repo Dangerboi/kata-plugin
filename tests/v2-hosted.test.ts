@@ -224,3 +224,13 @@ test("a delegate's own plan under its assigned issue is labelled and phase-linke
   expect(shell).not.toContain("--idempotency-key");
   expect(backlog).toBeTruthy();
 });
+
+test("with no plan the inbox trusts the daemon's actor from kata whoami over KATA_AUTHOR", async () => {
+  process.env.KATA_INBOX_USER = "v2-builder/whoami";
+  const parent = await issue();
+  const app = host({ before: (a: string[]) => a[0] === "whoami" ? { code: 0, stdout: JSON.stringify({ actor: "daemon-actor", source: "daemon", client_actor: "v2-builder", client_source: "env" }), stderr: "" } : undefined });
+  await app.event("session_start"); await app.contractReady;
+  expect((await run(["notify", parent, "--to", "v2-builder/whoami", "--message", "whoami-actor-5522", "--json"], cwd, 5000, { KATA_AUTHOR: "daemon-actor" })).code).toBe(0);
+  const prompt = promptText(await app.event("before_agent_start", { systemPrompt: ["base"] }));
+  expect(prompt).toContain(`from="daemon-actor" message="whoami-actor-5522"`);
+});

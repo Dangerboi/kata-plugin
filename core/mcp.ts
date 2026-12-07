@@ -5,7 +5,7 @@ import { projectOf, QUALIFIED_REF_ONLY } from "./refs";
 // `mcp__<server>__kata_<verb>`, OpenCode `<server>_kata_<verb>`, omp `mcp__kata_<verb>`), and the result has the shape Kata gives
 // that verb. The name alone is not enough: a tool of another server may end the same way, and only its result tells.
 
-export const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment"] as const;
+export const MCP_VERBS = ["claim", "close", "create", "show", "search", "list", "next", "comment", "notify"] as const;
 export type McpVerb = (typeof MCP_VERBS)[number];
 
 const VERB_NAME = /(?:^|[^a-z0-9])kata_([a-z]+)$/i;
@@ -18,7 +18,7 @@ function kataTool(tool: string): { prefix: string; verb: McpVerb } | undefined {
 export const mcpVerb = (tool: string): McpVerb | undefined => kataTool(tool)?.verb;
 export const mcpPrefix = (tool: string): string | undefined => kataTool(tool)?.prefix;
 
-// What a host has seen of the servers whose tools end in `kata_create` or `kata_comment`, by prefix: `kata` the ones that returned a result of Kata's shape,
+// What a host has seen of the servers whose tools end in `kata_create` or `kata_comment` (a `kata_notify` is judged by them, never teaches), by prefix: `kata` the ones that returned a result of Kata's shape,
 // `foreign` the ones that returned another shape. A prefix is in at most one: a Kata-shaped result makes it Kata's for good, so a second Kata server is never foreign.
 export type McpServers = { kata: Set<string>; foreign: Set<string> };
 export const mcpServers = (): McpServers => ({ kata: new Set(), foreign: new Set() });
@@ -53,20 +53,25 @@ export function mcpLearn(servers: McpServers, tool: string, source: McpSource): 
 // look-alike; so is a tool under a prefix that has answered with another shape.
 export type McpEvidence = { schema?: unknown; servers?: McpServers };
 
-// Whether a call is a `kata_create` or `kata_comment` a delegate's teammate goes on. The call has no result yet, so the name's ending and the
+// Whether a call is a `kata_create`, `kata_comment` or message-carrying `kata_notify` a delegate's teammate goes on. The call has no result yet, so the name's ending and the
 // input's fit stand in for the result shape: create takes `title` and `idempotency_key`, comment `ref`, `body` and `idempotency_key`. Kata's claim
 // and close take no teammate. Evidence only takes a look-alike out: a server nothing is known of keeps the rule, so a miss never takes the teammate off Kata's own create.
 export function mcpCarriesTeammate(tool: string, input: unknown, evidence: McpEvidence = {}): boolean {
-	const verb = mcpVerb(tool), fields = verb === "create" ? ["title", "idempotency_key"] : verb === "comment" ? ["ref", "body", "idempotency_key"] : undefined;
-	if (!fields || !isRecord(input) || !fields.every(field => typeof input[field] === "string")) return false;
+	const verb = mcpVerb(tool);
+	// `fits`: what the input must hold; `required`: what Kata's schema for the verb requires (notify requires only `ref`).
+	const fits = verb === "create" ? ["title", "idempotency_key"] : verb === "comment" ? ["ref", "body", "idempotency_key"] : verb === "notify" ? ["ref", "message"] : undefined;
+	const required = verb === "notify" ? ["ref"] : fits;
+	if (!fits || !required || !isRecord(input) || !fits.every(field => typeof input[field] === "string")) return false;
+	// A notify that carries is a send: to an address or a broadcast, never a clear (Kata's clear reads no `teammate`).
+	if (verb === "notify" && (input.clear === true || !(typeof input.to === "string" || input.broadcast === true))) return false;
 	if (evidence.servers?.foreign.size && evidence.servers.foreign.has(mcpPrefix(tool)!)) return false;
 	const { schema } = evidence;
 	if (schema === undefined) return true;
-	const required = isRecord(schema) && Array.isArray(schema.required) ? schema.required : [], properties = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
-	return "teammate" in properties && fields.every(field => required.includes(field));
+	const requires = isRecord(schema) && Array.isArray(schema.required) ? schema.required : [], properties = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
+	return "teammate" in properties && required.every(field => requires.includes(field));
 }
 
-// A delegate's `kata_create` or `kata_comment` input under its teammate (every other field as the agent set it), or undefined when the call
+// A delegate's `kata_create`, `kata_comment` or `kata_notify` input under its teammate (every other field as the agent set it), or undefined when the call
 // is neither or already carries it.
 export function mcpDelegateInput<T extends object>(tool: string, input: T, teammate: string, evidence?: McpEvidence): (T & { teammate: string }) | undefined {
 	return mcpCarriesTeammate(tool, input, evidence) && (input as { teammate?: unknown }).teammate !== teammate ? { ...input, teammate } : undefined;
@@ -81,7 +86,7 @@ const issueRef = (value: unknown): string | undefined => isRecord(value) && type
 const projectName = (value: unknown): string | undefined => isRecord(value) && typeof value.name === "string" && value.name ? value.name : undefined;
 
 // The result of `verb` if `value` has its shape: create, claim, close and show `{issue, project}`; next `{issue}`; list `{issues[], project}`;
-// search `{results[].issue, project}`; comment `{comment, issue}`.
+// search `{results[].issue, project}`; comment `{comment, issue}`; notify none (it is no evidence of work or of a server).
 export function mcpShape(verb: McpVerb, value: unknown): McpOutcome | undefined {
 	if (!isRecord(value)) return undefined;
 	const issue = issueRef(value.issue), project = projectName(value.project), changed = value.changed !== false;
@@ -92,6 +97,7 @@ export function mcpShape(verb: McpVerb, value: unknown): McpOutcome | undefined 
 			return issue ? { verb, issue, issues: [issue], projects: [projectOf(issue)], changed } : undefined;
 		case "comment":
 			return issue && isRecord(value.comment) ? { verb, issue, issues: [issue], projects: [projectOf(issue)], changed } : undefined;
+		case "notify": return undefined; // a notified issue is not the session's work
 		case "list": case "search": {
 			const rows = verb === "list" ? value.issues : value.results;
 			if (!Array.isArray(rows) || !project) return undefined;

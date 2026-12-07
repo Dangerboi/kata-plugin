@@ -63,6 +63,21 @@ async function stopDaemons(dir: string): Promise<number> {
   return stores.size;
 }
 
+// Each as "<pid> <command line>".
+function leftoverProcesses(): string[] {
+  if (existsSync("/proc/self/environ")) {
+    const mark = `KATA_TEST_ROOT=${root}`;
+    return readdirSync("/proc").filter(pid => /^\d+$/.test(pid) && Number(pid) !== process.pid).flatMap(pid => {
+      try {
+        if (!readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(mark)) return [];
+        return [`${pid} ${readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim()}`];
+      } catch { return []; }
+    });
+  }
+  if (!Bun.which("ps")) return [];
+  return Bun.spawnSync(["ps", "-Ao", "pid=,args="]).stdout.toString().split("\n").map(line => line.trim()).filter(line => line.includes(root));
+}
+
 // A root whose runner is gone: killed before it could stop its daemons. A marker written before
 // markers carried a pid counts once the root is an hour old, so a run of an older checkout is left alone.
 function abandoned(dir: string): boolean {
@@ -175,6 +190,19 @@ try {
   // A timed-out hook can outlive a fixture's afterAll and restart its daemon.
   // Once the test process exits, stop any remaining daemon in this runner's root.
   await stopDaemons(root);
+  // A process a test started that outlived its file (an events follower whose host never stopped it, a daemon the stop
+  // missed) inherited KATA_TEST_ROOT: stop it, and fail the run. A daemon names the root nowhere else; without /proc
+  // (macOS) only a process whose arguments name a path under the root is found.
+  let leftovers = leftoverProcesses();
+  // `kata daemon stop` returns once the daemon removed its runtime record, before its teardown ends: a stopped daemon
+  // gets 5 s to exit before it counts as left over. An interrupted run stops what is left at once, and reports nothing:
+  // the tests it cut short could not stop their processes.
+  for (const until = Date.now() + 5000; leftovers.length && !signalled && Date.now() < until; leftovers = leftoverProcesses()) await Bun.sleep(100);
+  for (const line of leftovers) { try { process.kill(Number(line.split(" ")[0]), "SIGKILL"); } catch { /* already gone */ } }
+  if (leftovers.length && !signalled) {
+    console.error(`${leftovers.length} process(es) outlived their test file; stopped now:\n${leftovers.join("\n")}`);
+    process.exitCode ||= 1;
+  }
   if (signalled) process.exitCode = signalled;
   // The canary reads the runner's own home; a `kata` that lost KATA_HOME wrote to the tests' one instead.
   if (existsSync(path.join(env.HOME, ".kata"))) {

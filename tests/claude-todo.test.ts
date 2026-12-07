@@ -5,11 +5,11 @@ import path from "node:path";
 import { savedSnapshot } from "../core/kata-core";
 import { claudeKata, entering, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { runtime } from "../plugins/claude-code/hooks/lead";
-import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE } from "./kata-fixture";
+import { assignmentOf, attachmentIdOf, docbankLink, EVIDENCE, eventually, fakeAgentsview, holdKata, holdNext, MESSAGE, unique } from "./kata-fixture";
 import { quote } from "../core/shell-lex";
 
 // The Claude mod's todo tool and session handling, against a real Kata: a hand-made `$` stands in for the engine.
-const { host, show, text, closesOf, cwd, issue, binary, sessionParents, sh, expiry, env } = claudeKata("claude-todo");
+const { host, kata, show, text, closesOf, cwd, issue, binary, sessionParents, sh, expiry, env } = claudeKata("claude-todo");
 
 const bash = (h: ClaudeHost, command: string, engine: (e: any) => any = e => e) => h.fire("tool.call", { tool: "Bash", tool_use_id: `b-${crypto.randomUUID()}`, command }, engine);
 const parentOf = async (id: string) => (await sessionParents("claude", id, true))[0];
@@ -1787,4 +1787,364 @@ test("the sent-plan record lasts with the transcript, so a rewind restores the r
 	expect(sentWrites(h).length).toBeGreaterThan(1);
 	expect(sentWrites(h).every(w => w.lasts === "transcript")).toBe(true);
 	expect(h.kept().has("sent")).toBe(true);
+});
+
+// Claude Code drops a hook-added tool mid-session and answers its calls with this text (the engine's form for any tool name).
+const refusal = (tool: string, uuid = `row-${unique()}`) => ({
+	role: "user",
+	text: "",
+	toolUses: [],
+	uuid,
+	toolResults: [{ tool_use_id: "toolu_1", isError: true, text: `<tool_use_error>Error: No such tool available: ${tool}. ${tool} is still listed for this conversation, but nothing in this session provides it right now.</tool_use_error>` }]
+});
+
+test("a refused todo call at turn end is told once: a toast, one tool re-list, and a line on the next prompt only", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(h.toasts).toEqual(["Kata: todo is unavailable in this session; use the kata CLI"]);
+	expect(h.invalidated.filter(e => e === "tool.list")).toHaveLength(1);
+	await h.turnComplete();
+	expect(h.toasts).toHaveLength(1);
+	expect(h.invalidated.filter(e => e === "tool.list")).toHaveLength(1);
+	const first = await h.prompt();
+	expect(first.context.join("\n")).toContain("Finish the plan with the kata CLI");
+	expect(((await h.prompt()).context ?? []).join("\n")).not.toContain("kata CLI instead");
+});
+
+test("a todo call that works again clears the unavailable mark, and a refusal of another tool is ignored", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("WebFetch"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	expect((await h.todo({ op: "init", items: ["Back again"] })).isError).toBeUndefined();
+	expect(runtime()!.todoGone).toBe(false);
+	// The refusal still in the last rows is the old one: it does not mark again.
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+});
+
+test("a refused todo call followed by one that worked in the same turn does not mark todo unavailable", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	h.thread.push({ role: "assistant", text: "", uuid: "a-ok", toolUses: [{ tool_use_id: "toolu_2", tool: "todo", input: {}, text: "ok" }] });
+	h.thread.push({ role: "user", text: "", toolUses: [], uuid: "u-ok", toolResults: [{ tool_use_id: "toolu_2", text: "ok" }] });
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+	expect(((await h.prompt()).context ?? []).join("\n")).not.toContain("kata CLI instead");
+});
+
+const bashRows = (n: number) => Array.from({ length: n }, (_, i) => [
+	{ role: "assistant", text: "", uuid: `a-bash-${i}`, toolUses: [{ tool_use_id: `toolu_b${i}`, tool: "Bash", input: {}, text: "ok" }] },
+	{ role: "user", text: "", toolUses: [], uuid: `u-bash-${i}`, toolResults: [{ tool_use_id: `toolu_b${i}`, text: "ok" }] }
+]).flat();
+
+test("a refused todo call followed by many other rows in the same turn is still marked, once", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	h.thread.push(...bashRows(5));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	expect(h.toasts).toHaveLength(1);
+	h.thread.push(...bashRows(5));
+	await h.turnComplete();
+	expect(h.toasts).toHaveLength(1);
+});
+
+test("a todo call the core answered with an error still clears the unavailable mark", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	const out = await h.todo({ op: "done", task: "No such task anywhere" });
+	expect(out.isError).toBe(true);
+	expect(runtime()!.todoGone).toBe(false);
+});
+
+test("a new session (/clear, /resume) starts with todo available and its model is not hinted", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	h.state.session = crypto.randomUUID();
+	await h.todo({ op: "init", items: ["Fresh session plan"] });
+	expect(runtime()!.todoGone).toBe(false);
+	expect(((await h.prompt()).context ?? []).join("\n")).not.toContain("kata CLI instead");
+});
+
+test("a refusal found in the first turn after a session swap stays marked when the next hook runs", async () => {
+	const h = host();
+	await h.start();
+	h.state.session = crypto.randomUUID();
+	await h.prompt();
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	const first = await h.prompt();
+	expect(runtime()!.todoGone).toBe(true);
+	expect((first.context ?? []).join("\n")).toContain("Finish the plan with the kata CLI");
+});
+
+const erroredTodo = (id: string) => [
+	{ role: "assistant", text: "", uuid: `a-${id}`, toolUses: [{ tool_use_id: id, tool: "todo", input: {}, text: "No such task", isError: true }] },
+	{ role: "user", text: "", toolUses: [], uuid: `u-${id}`, toolResults: [{ tool_use_id: id, isError: true, text: "No such task" }] }
+];
+
+test("a refused todo call followed by a todo call that errored in the core in the same turn does not mark", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"), ...erroredTodo("toolu_e1"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+});
+
+test("a todo call that threw in the hook clears the unavailable mark", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	const rt = runtime()!;
+	const apply = rt.core.todo.apply;
+	rt.core.todo.apply = async () => {
+		throw new Error("boom");
+	};
+	try {
+		expect((await h.todo({ op: "init", items: ["Throws"] })).isError).toBe(true);
+	} finally {
+		rt.core.todo.apply = apply;
+	}
+	expect(rt.todoGone).toBe(false);
+});
+
+test("a cursor row compaction removed does not bring back a refusal a todo call already cleared", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo", "row-old"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+	await h.todo({ op: "init", items: ["Cleared after the refusal"] });
+	expect(runtime()!.todoGone).toBe(false);
+	// Compaction rewrote the transcript: the cursor row is gone, the refusal stays with the clearing call's result row after it.
+	h.thread.splice(0, h.thread.length,
+		refusal("todo", "row-old-2"),
+		{ role: "assistant", text: "", uuid: "a-clear", toolUses: [{ tool_use_id: "toolu_c", tool: "todo", input: {}, text: "ok" }] },
+		{ role: "user", text: "", toolUses: [], uuid: "u-clear", toolResults: [{ tool_use_id: "toolu_c", text: "ok" }] },
+		...bashRows(1));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+});
+
+test("a refusal written after a compaction removed the cursor row is found", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("WebFetch", "row-before"));
+	await h.turnComplete();
+	h.thread.splice(0, h.thread.length, ...bashRows(3), refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+});
+
+test("a todo call that works while the turn end reads does not let the older refusal mark again", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(...bashRows(1));
+	await h.turnComplete();
+	h.thread.push(refusal("todo"));
+	const messages = h.$.session.messages;
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => (release = resolve));
+	let reading!: () => void;
+	const started = new Promise<void>(resolve => (reading = resolve));
+	h.$.session.messages = async (args: any) => {
+		const rows = await messages(args);
+		reading();
+		await gate;
+		return rows;
+	};
+	const ended = h.turnComplete();
+	await started;
+	expect((await h.todo({ op: "init", items: ["During the scan"] })).isError).toBeUndefined();
+	release();
+	await ended;
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+});
+
+test("a compaction that drops the cursor row after a resume does not bring back an old refusal", async () => {
+	const h = host();
+	const old = refusal("todo", "row-old-process");
+	h.thread.push(old, ...bashRows(1));
+	await h.start();
+	await h.prompt();
+	h.thread.splice(0, h.thread.length, old);
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+});
+
+test("a refusal an earlier process wrote is not found after a resume attaches the session", async () => {
+	const h = host();
+	h.thread.push(refusal("todo"));
+	await h.start();
+	await h.prompt();
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+	h.thread.push(refusal("todo"));
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(true);
+});
+
+test("a /clear while a turn end reads the rows does not mark the new session", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	const messages = h.$.session.messages;
+	h.$.session.messages = async (args: any) => {
+		const rows = await messages(args);
+		h.state.session = crypto.randomUUID();
+		return rows;
+	};
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+});
+
+test("a subagent's turn end never marks todo unavailable", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	await h.turnComplete("agent-1");
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+});
+
+// A todo op reads the plan parent once and checks a task from the row that read returned: no `kata show` of the task itself.
+test("block, unblock, start, done and rm of an open plan task read no task beyond the claim's own re-read", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Read once alpha", "Read once beta", "Read once gamma"] });
+	const parent = await parentOf(h.state.session);
+	const refs = new Map((await childrenOf(parent)).map((c: any) => [c.title, c.short_id as string]));
+	const taskShows = async (run: () => Promise<any>, title: string) => {
+		const before = h.calls.length;
+		const out = await run();
+		expect(out.isError, out.result).toBeUndefined();
+		return h.calls.slice(before).filter(c => c.argv.includes("show") && c.argv.some(a => a === refs.get(title) || a.endsWith(`#${refs.get(title)}`))).length;
+	};
+	expect(await taskShows(() => h.todo({ op: "block", task: "Read once alpha", reason: "Waiting on a review of the first part." }), "Read once alpha")).toBe(0);
+	expect(await taskShows(() => h.todo({ op: "unblock", task: "Read once alpha" }), "Read once alpha")).toBe(0);
+	// The claim of an unowned task is read back once (it has no revision guard); the ownership check before it reads nothing.
+	expect(await taskShows(() => h.todo({ op: "start", task: "Read once beta" }), "Read once beta")).toBe(1);
+	expect(await taskShows(() => h.todo({ op: "done", task: "Read once beta", message: MESSAGE, evidence: EVIDENCE }), "Read once beta")).toBe(0);
+	expect(await taskShows(() => h.todo({ op: "rm", task: "Read once gamma" }), "Read once gamma")).toBe(0);
+	const gamma = (await show(refs.get("Read once gamma")!)).issue;
+	expect(gamma.status).toBe("closed");
+	expect(gamma.metadata["todo.removed"]).toBe(true);
+});
+
+// The parent is read once to load the plan; only an op that closed a task reads it again, for the audit of an automatic parent.
+test("an op reads the plan parent once, and again only when it closed a task; a drop reads no task of its own", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Audit alpha", "Audit beta", "Audit gamma", "Audit delta"] });
+	const parent = await parentOf(h.state.session);
+	const refs = new Map((await childrenOf(parent)).map((c: any) => [c.title, c.short_id as string]));
+	const showsOf = (since: number, r: string) => h.calls.slice(since).filter(c => c.argv.includes("show") && c.argv.some(a => a === r || a.endsWith(`#${r}`))).length;
+	const reads = async (params: Record<string, unknown>, task?: string) => {
+		const before = h.calls.length;
+		const out = await h.todo(params);
+		expect(out.isError, out.result).toBeUndefined();
+		return { parent: showsOf(before, parent.short_id), task: task ? showsOf(before, refs.get(task)!) : 0 };
+	};
+	expect((await reads({ op: "start", task: "Audit alpha" })).parent).toBe(1);
+	expect((await reads({ op: "block", task: "Audit alpha", reason: "Waiting on a review of the first part." })).parent).toBe(1);
+	expect((await reads({ op: "unblock", task: "Audit alpha" })).parent).toBe(1);
+	expect((await reads({ op: "done", task: "Audit alpha", message: MESSAGE, evidence: EVIDENCE })).parent).toBe(2);
+	expect(await reads({ op: "drop", task: "Audit beta" }, "Audit beta")).toEqual({ parent: 2, task: 0 });
+	expect(await reads({ op: "rm", task: "Audit gamma" }, "Audit gamma")).toEqual({ parent: 2, task: 0 });
+});
+
+// A host's `before` that lets the load's parent read through and writes to `ref` ahead of the next Kata call: the plan's row for it is stale from then on.
+const staleAfterLoad = (ref: () => string, then?: (argv: string[], init: any) => Promise<unknown> | undefined) => {
+	let armed = false, seen = 0;
+	return {
+		arm: () => { armed = true; seen = 0; },
+		before: async (argv: string[], init: any) => {
+			if (armed && ++seen === 2) { armed = false; await kata(["meta", "set", ref(), "zz.note", "changed by another writer", "--json"]); }
+			return then?.(argv, init);
+		}
+	};
+};
+
+test("a start that sends another task back stops on a task another writer changed since the plan was read, and the other task stays in progress", async () => {
+	let beta = "";
+	const stale = staleAfterLoad(() => beta);
+	const h = host({ before: stale.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Stale alpha", "Stale beta"] });
+	const kids = await childrenOf(await parentOf(h.state.session));
+	beta = kids.find(c => c.title === "Stale beta").qualified_id;
+	await h.todo({ op: "start", task: "Stale alpha" });
+	stale.arm();
+	const out = await h.todo({ op: "start", task: "Stale beta" });
+	expect(out.isError).toBe(true);
+	expect(out.result).toContain("changed since the task was selected");
+	const meta = async (title: string) => (await show(kids.find(c => c.title === title).qualified_id)).issue.metadata;
+	expect((await meta("Stale alpha"))["todo.status"]).toBe("in_progress");
+	expect((await meta("Stale beta"))["todo.status"]).toBe("pending");
+});
+
+test("a done that links Docbank files stops on a task another writer changed since the plan was read, before it links anything", async () => {
+	let ref = "";
+	const link = docbankLink({ kata: async args => JSON.parse(await text(args)) });
+	const stale = staleAfterLoad(() => ref, link.before);
+	const h = host({ before: stale.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Stale report"] });
+	ref = (await childrenOf(await parentOf(h.state.session)))[0].qualified_id;
+	await h.todo({ op: "start", task: "Stale report" });
+	stale.arm();
+	const out = await h.todo({ op: "done", task: "Stale report", message: MESSAGE, evidence: ["docbank:/reports/stale.pdf"] });
+	expect(out.isError).toBe(true);
+	expect(out.result).toContain("changed since the task was selected");
+	expect(link.links).toHaveLength(0);
+});
+
+test("init that replaces a plan checks the tasks it touches from the parent's own read, and append adds its new tasks without reading the parent again", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Reread alpha", "Reread beta"] });
+	const parent = await parentOf(h.state.session);
+	const kids = await childrenOf(parent);
+	const refs = kids.map(c => c.short_id as string);
+	const shows = (since: number, of: string[]) => h.calls.slice(since).filter(c => c.argv.includes("show") && c.argv.some(a => of.some(r => a === r || a.endsWith(`#${r}`)))).length;
+	let before = h.calls.length;
+	const replaced = await h.todo({ op: "init", items: ["Reread alpha", "Reread gamma"], replace: true });
+	expect(replaced.isError, replaced.result).toBeUndefined();
+	expect(shows(before, refs)).toBe(0);
+	before = h.calls.length;
+	const added = await h.todo({ op: "append", items: ["Reread delta"] });
+	expect(added.isError, added.result).toBeUndefined();
+	expect(added.result).toContain("Reread delta");
+	expect(shows(before, [parent.short_id])).toBe(1);
 });

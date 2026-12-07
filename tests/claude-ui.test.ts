@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import path from "node:path";
+import { webUrl } from "../core/model";
 import { claudeKata, pausedClock, PROJECT, type ClaudeHost } from "./claude-fixture";
 import { EVIDENCE, eventually, holdKata, MESSAGE, until } from "./kata-fixture";
 
@@ -37,18 +38,18 @@ function engineUi(h: ClaudeHost) {
 		toast: (text: string) => {
 			toasts.push(text);
 		},
-		resolve: () => ({ Box: "Box", Text: "Text", Progress: "Progress" })
+		resolve: () => ({ Box: "Box", Text: "Text", Progress: "Progress", Link: "Link" })
 	};
 	h.$.command = {
 		register: async (spec: any) => {
 			commands.push(spec);
 		}
 	};
-	return { toasts, commands, engine };
+	return { toasts, commands, engine, held };
 }
 
 const ENGINE_ROW = { engineRow: true };
-const render = (h: ClaudeHost, component: string, props: Record<string, unknown>) => h.fire("ui.render", { component, surface: "terminal", props }, () => ENGINE_ROW);
+const render = (h: ClaudeHost, component: string, props: Record<string, unknown>, surface = "terminal") => h.fire("ui.render", { component, surface, props }, () => ENGINE_ROW);
 const flat = (node: any): string =>
 	node === null || node === undefined || typeof node === "boolean"
 		? ""
@@ -61,6 +62,10 @@ const shown = (node: unknown) => flat(node).replace(/\s+/g, " ").trim();
 const band = (h: ClaudeHost) => render(h, "AbovePrompt", { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 8, bodyColumns: 100 });
 const card = (h: ClaudeHost, id: string) => render(h, "ToolResult", { tool_use_id: id, tool: "todo", output: "x", isErrored: false });
 const cardText = async (h: ClaudeHost, id: string) => shown(await card(h, id));
+const linksOf = (node: any): { href: string; text: string }[] =>
+	node === null || typeof node !== "object" ? [] : Array.isArray(node) ? node.flatMap(linksOf) : [...(node.type === "Link" ? [{ href: node.props.href, text: shown(node.children) }] : []), ...(node.children ?? []).flatMap(linksOf)];
+// An issue's `web_url` as the todo card links it: Kata prints one when its web UI is served.
+const WEB = /^https?:\/\/\S+$/;
 
 // `count` todo views one after another, each leaving a card named `<prefix><n>`.
 async function viewsOf(h: ClaudeHost, prefix: string, count: number) {
@@ -369,4 +374,88 @@ test("the wait for a first list runs beside the plugins beneath, not after them"
 	beneath.resolve({ suggestions: [{ text: "mine" }] });
 	expect((await asking).suggestions.map((r: any) => r.text)).toEqual(["mine"]);
 	list.release();
+});
+
+test("the band names the unavailable todo until a todo call works again", async () => {
+	const h = host();
+	engineUi(h);
+	await h.start();
+	h.thread.push({ role: "user", text: "", toolUses: [], uuid: "r1", toolResults: [{ tool_use_id: "t", isError: true, text: "<tool_use_error>Error: No such tool available: todo. todo is still listed for this conversation</tool_use_error>" }] });
+	await h.turnComplete();
+	expect(shown(await band(h))).toBe("Kata: todo is unavailable in this session; use the kata CLI");
+	expect((await h.todo({ op: "init", items: ["Back"] })).isError).toBeUndefined();
+	expect(shown(await band(h))).toMatch(/Kata plan 0\/1/);
+});
+
+test("the todo card links every task's ref, a blocked one too, to its issue's web page; the blocker line and the header stay plain", async () => {
+	const h = host();
+	engineUi(h);
+	await h.start();
+	await h.todo({ op: "init", items: ["Write the parser", "Test the parser"] });
+	await h.todo({ op: "block", task: "Test the parser", reason: "waiting for a fixture" }, undefined, "tu-links");
+	const tree = await card(h, "tu-links");
+	const links = linksOf(tree);
+	expect(links).toHaveLength(2);
+	for (const link of links) {
+		expect(link.href).toMatch(WEB);
+		expect(link.text).toMatch(new RegExp(`^${PROJECT}#\\w+$`));
+	}
+	expect(new Set(links.map(link => link.text)).size).toBe(2);
+	expect(shown(tree)).toMatch(/⏸ Test the parser[\s\S]*waiting for a fixture/);
+	expect(links.some(link => shown(link.text).includes("waiting"))).toBe(false);
+});
+
+test("a saved card holds no address: an old card with a dead one links the live plan's, and a ref the live plan lacks stays plain", async () => {
+	const h = host();
+	const { held } = engineUi(h);
+	await h.start();
+	await h.todo({ op: "init", items: ["Write the parser"] }, undefined, "tu-old");
+	const key = "cards#tu-old";
+	expect(JSON.stringify(held.get(key))).not.toContain("http");
+	// A card saved before this change, with the address of a daemon that is gone, and one more task the live plan does not have.
+	const old: any = structuredClone(held.get(key));
+	const [task] = old.view.phases[0].tasks;
+	task.url = "http://127.0.0.1:1/dead";
+	old.view.phases[0].tasks.push({ content: "Gone task", status: "pending", ref: `${PROJECT}#gone`, url: "http://127.0.0.1:1/gone" });
+	held.set(key, old);
+	const links = linksOf(await card(h, "tu-old"));
+	expect(links).toHaveLength(1);
+	expect(links[0].text).toBe(task.ref);
+	expect(links[0].href).toMatch(WEB);
+	expect(links[0].href).not.toContain(":1/");
+});
+
+test("the todo card draws plain refs off the terminal surface and when the refLinks option or KATA_CLAUDE_REF_LINKS is off", async () => {
+	const cases: [string, Parameters<typeof host>[0], string][] = [
+		["on the desktop surface", {}, "desktop"],
+		["with the refLinks option off", { options: { kataExecutable: binary, refLinks: false } }, "terminal"],
+		["with KATA_CLAUDE_REF_LINKS=off", { env: { KATA_CLAUDE_REF_LINKS: "off" } }, "terminal"]
+	];
+	for (const [name, extra, surface] of cases) {
+		const h = host(extra);
+		engineUi(h);
+		await h.start();
+		await h.todo({ op: "init", items: ["Plain ref task"] }, undefined, "tu-plain");
+		const tree = await render(h, "ToolResult", { tool_use_id: "tu-plain", tool: "todo", output: "x", isErrored: false }, surface);
+		expect(linksOf(tree), name).toEqual([]);
+		expect(shown(tree), name).toContain(`${PROJECT}#`);
+	}
+});
+
+test("a ticket item's ref is drawn once, and the todo result text carries no escape sequence", async () => {
+	const ticket = `${PROJECT}#${await issue("Linked ticket")}`;
+	const h = host();
+	engineUi(h);
+	await h.start();
+	const done = await h.todo({ op: "init", items: [`${ticket}: follow the ticket`, "Own task"] }, undefined, "tu-ticket");
+	expect(done.result).not.toContain("\x1b");
+	expect((await h.todo({ op: "view" })).result).not.toContain("\x1b");
+	const text = shown(await card(h, "tu-ticket"));
+	expect(text.split(ticket)).toHaveLength(2);
+	expect(text).toContain(`${ticket} : follow the ticket`);
+});
+
+test("only an http(s) web_url with no control byte is a link target", () => {
+	for (const bad of [undefined, null, "", 7, "javascript:alert(1)", "file:///etc/passwd", "ftp://host/x", "https://host/\x1b]8;;evil", "https://host/a b", "https://host/\u009b", "https://host/\n"]) expect(webUrl(bad)).toBeUndefined();
+	for (const good of ["http://127.0.0.1:7777/kata?issue=01#direct=1", "https://kata.example.com/issues/a1b2"]) expect(webUrl(good)).toBe(good);
 });

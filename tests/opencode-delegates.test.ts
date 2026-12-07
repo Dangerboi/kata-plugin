@@ -244,6 +244,24 @@ test("the lead's next todowrite result says a subagent whose prompt named nothin
 	expect(again.text).not.toContain("ran untracked");
 });
 
+test("a spawn that marks one plan item and cites another ref binds the item, and the child is told the ref is context only", async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Implement parser module", "pending"], ["Document the parser output", "pending"]));
+	const itemRef = qref((await itemsOf(id)).find(child => child.title === "Implement parser module"));
+	const background = await ticketRef("Background for the parser", "Read for the history.");
+	const { result } = await spawn(host, id, { prompt: `task: ${itemRef}. Background: see ${background} for the history.`, description: "Parser work" }, async (_child, system) => {
+		expect(assignmentOf(system).ref).toBe(itemRef);
+		expect(system).toContain(`Context only: ${background}. Read them; do not claim, edit or close them.`);
+		await closeAs(system);
+		return "The parser module is implemented.";
+	});
+	expect(result.status, result.text).toBe("completed");
+	expect(statusOf(await item(id, "Implement parser module"))).toBe("closed:done");
+	const untouched = (await show(background)).issue;
+	expect(untouched.metadata["opencode.subagent_id"]).toBeUndefined();
+	expect(untouched.status).toBe("open");
+});
+
 test("two parallel spawns work distinct items", async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Implement parser module", "pending"], ["Write the changelog entry", "pending"]));
@@ -1023,6 +1041,10 @@ test("a delegate's Kata MCP create and comment run under its teammate, direct or
 		expect(await ran(child.id, "kata_kata_create", { ...create, teammate: "somebody-else", project: "omptest" })).toEqual({ ...create, teammate, project: "omptest" });
 		const comment = { ref, body: "progress", idempotency_key: "k2", reply_to: "c:1", kind: "note" };
 		expect(await ran(child.id, "tracker_kata_comment", comment)).toEqual({ ...comment, teammate });
+		const notify = { ref, to: "boss", message: "done" };
+		expect(await ran(child.id, "kata_kata_notify", { ...notify, teammate: "somebody-else" })).toEqual({ ...notify, teammate });
+		expect(await ran(child.id, "tracker_kata_notify", { ref, broadcast: true, message: "m" })).toEqual({ ref, broadcast: true, message: "m", teammate });
+		expect(await ran(child.id, "kata_kata_notify", { ref, to: "boss", clear: true })).toEqual({ ref, to: "boss", clear: true });
 		expect(await ran(child.id, "kata_kata_claim", { ref, idempotency_key: "k3" })).toEqual({ ref, idempotency_key: "k3" });
 		expect(await ran(child.id, "kata_kata_close", { ref, ...create })).toEqual({ ref, ...create });
 		await closeAs(system);
@@ -1031,6 +1053,7 @@ test("a delegate's Kata MCP create and comment run under its teammate, direct or
 	// A child the lead does not track gets the teammate derived for it, as its shell commands do.
 	const untracked = host.createSession({ parentID: id });
 	expect((await ran(untracked.id, "kata_kata_create", create)).teammate).toMatch(/^[a-z0-9._-]+$/);
+	expect((await ran(untracked.id, "kata_kata_notify", { ref: "ab12", to: "boss", message: "m" })).teammate).toMatch(/^[a-z0-9._-]+$/);
 });
 
 test("a look-alike MCP server's create or comment gets a subagent's teammate until it answers with a result that is not Kata's; Kata's servers, empty answers and failures do not change it", async () => {
@@ -1057,6 +1080,9 @@ test("a look-alike MCP server's create or comment gets a subagent's teammate unt
 		expect(await carries("lookalike_kata_create", foreign)).toBe(true);
 		expect(await carries("lookalike_kata_create", foreign)).toBe(false);
 		expect(await carries("lookalike_kata_comment", foreign, comment)).toBe(false);
+		const notify = { ref: "ab12", to: "boss", message: "m" };
+		expect(await carries("lookalike_kata_notify", foreign, notify)).toBe(false);
+		expect(await carries("kata_kata_notify", foreign, notify)).toBe(true);
 		// A look-alike's successful `{data, error: null}` is not Kata's shape.
 		expect(await carries("enveloped_kata_create", () => ({ output: { data: { id: 1 }, error: null }, content: [] }))).toBe(true);
 		expect(await carries("enveloped_kata_create")).toBe(false);
@@ -1097,6 +1123,9 @@ test("the lead's Kata MCP create and comment carry the teammate setting when the
 	expect(await ran("kata_kata_create", create)).toEqual({ ...create, teammate: "lead-mate" });
 	expect(await ran("tracker_kata_comment", comment)).toEqual({ ...comment, teammate: "lead-mate" });
 	expect(await ran("kata_kata_create", { ...create, teammate: "other" })).toEqual({ ...create, teammate: "other" });
+	const notify = { ref: "ab12", to: "boss", message: "m" };
+	expect(await ran("tracker_kata_notify", notify)).toEqual({ ...notify, teammate: "lead-mate" });
+	expect(await ran("kata_kata_notify", { ref: "ab12", to: "boss", clear: true })).toEqual({ ref: "ab12", to: "boss", clear: true });
 	expect(await ran("kata_kata_claim", { ref: "ab12", idempotency_key: "k3" })).toEqual({ ref: "ab12", idempotency_key: "k3" });
 	expect(await ran("x_kata_create", { name: "widget" })).toEqual({ name: "widget" });
 });

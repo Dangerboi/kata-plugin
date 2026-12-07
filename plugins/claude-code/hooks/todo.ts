@@ -4,7 +4,7 @@ import { DESCRIPTION } from "../core/wording";
 import { NO_JOB } from "../core/kata-cli";
 import { mcpLearn } from "../core/mcp";
 import { delegateOffered, delegateTodo } from "./delegates";
-import { contextOf, todoAnswer, todoFailed, TODO_TOOL_NAME } from "./context";
+import { clearTodoGone, contextOf, todoAnswer, todoFailed, TODO_TOOL_NAME } from "./context";
 import { enter, runtime } from "./lead";
 import { rememberCard } from "./plan";
 import { remember, sentOf } from "./sent";
@@ -59,10 +59,15 @@ export async function onTodoCall($: EngineInterface, e: Record<string, unknown> 
 		// call was interrupted (it never saw the result) or a compaction cleared what it held meanwhile (the write then misses).
 		const section = rt.core.todo.section();
 		if (section && out.details.kata && "phases" in out.details.kata && !next.signal.aborted) await remember($, held, { todo: section }).catch(rt.debug);
+		// A call that reached the core, even one it answered with an error, proves the tool is provided.
+		clearTodoGone($, rt);
 		if (isError) return failure(text);
 		await rememberCard($, rt.cards, String(callId), text, out.details.kata).catch(rt.debug);
 		return { result: text };
 	} catch (error) {
+		// The call reached this hook, so the tool is provided.
+		const rt = runtime();
+		if (rt) clearTodoGone($, rt);
 		return failure(todoFailed(error));
 	}
 }

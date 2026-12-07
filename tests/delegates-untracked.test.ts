@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
 import { snapshotEntry } from "../core/kata-core";
 import { delegatesFixture } from "./delegates-fixture";
+import { notInitialized } from "./kata-errors";
 
 // Untracked delegates and reports: an untracked delegate's report on the plan parent, its follow-ups, and the report posted under its teammate.
 const { kata, show, commentsOf, sessionParents, closesOf, labels, fault, lead, refOf, ticketRef, resume, closeByDelegate, savedDelegates, latestSnapshot, reportsOf, requestsFor } = delegatesFixture();
@@ -349,6 +350,48 @@ test("a delegate whose text names the plan parent, by its ref or its quoted titl
   expect((await reportsOf(parent)).map(c => c.body)).toEqual(["Report from subagent by-ref-2:\n\nNothing odd."]);
 });
 
+test("a delegate naming a plan parent whose project name the ref grammar cannot read is not told it named nothing", async () => {
+  const other = `é${Date.now()}`;
+  await kata(["projects", "create", other, "--json"]);
+  const parent = `${other}#${(await kata(["create", "Odd project epic", "--project", other, "--json"])).issue.short_id}`;
+  process.env.KATA_REF = parent;
+  try {
+    const a = lead(); await a.plan(["Build the sigma widget", "Lead step"]);
+    await runs(a, "odd-parent", `Research the layout for ${parent} and report back`);
+    expect(await untrackedLines(a, "Lead step")).toEqual([]);
+  } finally { delete process.env.KATA_REF; }
+});
+
+test("a delegate naming a plan parent in an unreadable project by its full id is not told it named nothing", async () => {
+  const other = `é${Date.now()}`;
+  await kata(["projects", "create", other, "--json"]);
+  const created = (await kata(["create", "Odd project epic", "--project", other, "--json"])).issue;
+  const parent = `${other}#${created.short_id}`;
+  process.env.KATA_REF = parent;
+  try {
+    const a = lead(); await a.plan(["Build the sigma widget", "Lead step"]);
+    await runs(a, "odd-parent-full", `Research the layout for ${other}#${String(created.uid).toLowerCase()} and report back`);
+    expect(await untrackedLines(a, "Lead step")).toEqual([]);
+  } finally { delete process.env.KATA_REF; }
+});
+
+test("a failing project lookup does not make a prompt naming the plan parent by its ref look unnamed", async () => {
+  const first = lead(); const parent = await first.plan(["Build the sigma widget", "Lead step"]);
+  const a = await resume(first);
+  // One refused read drops the cached project list, so the next lookup asks Kata again and fails.
+  fault.refuse = args => args[0] === "show" ? notInitialized() : undefined;
+  await a.view();
+  fault.refuse = undefined;
+  fault.failing = args => args[0] === "projects";
+  const lines: string[] = [];
+  await a.view();
+  await a.delegates.apply(a.started("by-ref-fault", `Research the sigma widget layout for ${parent} and report back`), NO_JOB);
+  lines.push(...await untrackedLines(a, "Lead step"));
+  await a.delegates.apply({ type: "exited", id: "by-ref-fault", outcome: "completed" }, NO_JOB);
+  lines.push(...await untrackedLines(a, "Lead step", "view"));
+  expect(lines).toEqual([]);
+});
+
 test("a tie, or one shared word, gets the generic line", async () => {
   const a = lead(); await a.plan(["Fix parser tests", "Fix parser docs", "Tidy the widget", "Lead step"]);
   await runs(a, "tie", "fix the parser");
@@ -522,4 +565,14 @@ test("a blocked-item delegate whose first run left no report reports its revived
   await a.scout("blk-quiet", "Revived, and still waiting.");
   expect((await reportsOf(ref)).map(c => c.body)).toEqual(["Report from subagent blk-quiet:\n\nRevived, and still waiting."]);
   expect(await reportsOf(parent)).toEqual([]);
+});
+
+test("an item whose ticket is the plan parent is never offered as the item an untracked delegate resembles", async () => {
+  const a = lead(); const parent = await a.plan(["Lead step"]);
+  const added = await a.core.todo.apply(a.ctx, "append", { items: [`${parent}: Verify the release`] }, NO_JOB);
+  expect(added.isError).toBeFalsy();
+  await runs(a, "pv", "Do verify the release");
+  const lines = await untrackedLines(a, "Lead step");
+  expect(lines).toHaveLength(1);
+  expectGeneric(lines[0]);
 });

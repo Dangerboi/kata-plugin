@@ -6,7 +6,7 @@ import { recordStore } from "../core/delegates";
 import type { SavedEntry } from "../core/host-types";
 import type { AttentionDecision } from "../core/attention";
 import { canonicalPath, createKataCore } from "../core/kata-core";
-import { contextOf, waitFor, type Entered, type Runtime } from "./context";
+import { contextOf, recentRows, resetTodoGone, waitFor, type Entered, type Runtime } from "./context";
 import { backgroundOf, execOf, platformOf, type RunContext, type Session } from "./host";
 import { originOf, rememberOrigin } from "./origin";
 import { cardQueue } from "./plan";
@@ -45,6 +45,10 @@ async function create($: EngineInterface): Promise<Runtime> {
 		backgrounded: new Map(),
 		failures: new Map(),
 		busy: false,
+		todoGone: false,
+		todoGoneUntold: false,
+		todoGoneIds: new Set(),
+		todoClears: 0,
 		rewrites: new Map(),
 		cards: cardQueue(),
 		core: createKataCore(
@@ -120,6 +124,11 @@ async function attach($: EngineInterface): Promise<Entered> {
 		const ctx = (rt.latest = contextOf($, rt, before));
 		return { rt, ctx };
 	}
+	resetTodoGone($, rt);
+	// Only rows written after the session attached to this process count for the refusal scan: a resumed transcript's older rows are another process's.
+	const seeded = await recentRows($).catch(error => (rt.debug(error), [] as string[]));
+	rt.todoGoneRow = seeded.at(-1);
+	rt.todoGoneIds = new Set(seeded);
 	const own = await loadSession($, id);
 	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot
 	// through the header). In a running process the source is the session the process held. A new process (`--fork-session`)

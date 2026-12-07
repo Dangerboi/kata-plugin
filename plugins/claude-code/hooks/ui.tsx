@@ -1,6 +1,6 @@
 import type { Hook, MatchedHook } from "claude-code";
 import type { PlanView } from "../core/kata-core";
-import { todoFailed, TODO_TOOL_NAME, type Runtime } from "./context";
+import { todoFailed, TODO_GONE_BAND, TODO_TOOL_NAME, type Runtime } from "./context";
 import { enter, runtime } from "./lead";
 import { NAMESPACE, PLUGIN_VERSION } from "./settings";
 import { cardOf, planOf } from "./plan";
@@ -19,6 +19,10 @@ const clip = (text: string, width: number) => (text.length > width ? `${text.sli
 export const onBand: Render<"AbovePrompt"> = async ($, e, next) => {
 	if (e.props.hasSurvey) return next(e);
 	const { value: shown } = await planOf($);
+	if (runtime()?.todoGone) {
+		const { Text } = $.ui.resolve(e);
+		return <Text dimColor>{clip(TODO_GONE_BAND, e.props.bodyColumns)}</Text>;
+	}
 	if (!shown) return next(e);
 	const { Progress, Text } = $.ui.resolve(e);
 	if (shown.error) return <Text dimColor>{clip(`Kata: ${shown.error.split("\n")[0]}`, e.props.bodyColumns)}</Text>;
@@ -63,7 +67,16 @@ export const onTodoCard: Render<"ToolResult"> = async ($, e, next) => {
 	const { value: card } = await cardOf($, e.props.tool_use_id);
 	const view = card?.view;
 	if (!view) return next(e);
-	const { Box, Text } = $.ui.resolve(e);
+	const { Box, Text, Link } = $.ui.resolve(e);
+	// Links are drawn on the terminal only, and only while the `refLinks` setting is on; the engine draws the hyperlink (a Text takes no escape sequence).
+	const linked = e.surface === "terminal" && runtime()?.settings.refLinks !== false;
+	// A ticket item's text starts with its ref (`<project>#<id>: action`): the ref is drawn once, in its place.
+	const named = (task: Task) => task.content.startsWith(`${task.ref}: `);
+	// The saved card holds no address (the daemon's changes between runs): the live plan supplies the current one, and a ref it has none for stays plain.
+	const refOf = (task: Task) => {
+		const url = linked ? runtime()?.core.todo.urlOf(task.ref) : undefined;
+		return url ? <Link href={url}>{task.ref}</Link> : <Text dimColor>{task.ref}</Text>;
+	};
 	const phases = view.phases.filter(phase => phase.tasks.length > 0);
 	const tasks = phases.flatMap(phase => phase.tasks);
 	return (
@@ -87,10 +100,12 @@ export const onTodoCard: Render<"ToolResult"> = async ($, e, next) => {
 								>
 									{GLYPHS[task.status]}{" "}
 								</Text>
+								{named(task) && refOf(task)}
 								<Text dimColor={closed(task)} strikethrough={task.status === "abandoned"}>
-									{task.content}
+									{named(task) ? task.content.slice(task.ref.length) : task.content}
 								</Text>
-								<Text dimColor> {task.ref}</Text>
+								{!named(task) && <Text dimColor>{" "}</Text>}
+								{!named(task) && refOf(task)}
 							</Box>
 							{task.blocker && <Text color="warning"> ↳ {task.blocker}</Text>}
 						</Box>

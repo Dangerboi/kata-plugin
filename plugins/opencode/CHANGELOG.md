@@ -10,6 +10,20 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 - Each finished subagent is saved in its own entry of the lead's saved state.
   - An earlier version of the plugin that resumes a lead this version saved does not see the lead's finished subagents: a later run of one is tracked as a new spawn.
+- A `subagent` call's prompt may cite other issues once it marks the one plan item or ticket it works; the other refs are then context only. Before, a prompt that named more than one ticket or plan item was refused. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
+  - To mark it, quote the item's exact title, or write its qualified ref after `task` or `plan item` with a `:` or `=` between (`task: <project>#<id>`), with bold, italics or backticks around the marker or the ref if you like. A ticket item's action, as the todo list shows it, counts as its title. A ref after `ref:` marks nothing, so it can cite a prior issue.
+  - Another item the prompt names by its title or short id still refuses the call.
+  - The refusal for naming more than one says how to mark the one to work.
+
+#### Plans
+
+- A `todowrite` reads Kata fewer times. Thanks to @salmonumbrella ([#292](https://github.com/Dangerboi/kata-plugin/issues/292)).
+  - The owner check of an open plan task uses the plan's own read of it, and the tickets of ticket items are read together.
+  - Removing a task no longer reads the plan again afterwards: a change another writer made meanwhile shows at the next read.
+
+#### Contract
+
+- A subagent's assignment lists the refs its prompt cites only as context, `Context only: <refs>. Read them; do not claim, edit or close them.`, and a follow-up call is told them again. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
 
 ### Fixed
 
@@ -22,6 +36,16 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 - An archived or deleted lead that still owes work asks OpenCode whether its session ended once per burst of changes its subagents make, such as a run settling, instead of once per saved entry and again after each end of its own.
   - When OpenCode cannot answer, a change saved while it was asked, or any later one, asks again; a question left unanswered for 10 seconds counts as not answered.
   - A server shutdown waits for a question still out, up to those 10 seconds.
+- Clearing a hand back's request to the lead (once the issue is closed, or the subagent takes it back) leaves a request another actor has put there since, on Kata releases after 0.24.0 (`kata notify --clear --if-from`). Before, the clear removed it. Thanks to @salmonumbrella ([#290](https://github.com/Dangerboi/kata-plugin/issues/290)).
+  - A request the lead or another of its subagents put there is still cleared: Kata compares the sender's actor only.
+  - A Kata CLI without `--if-from` clears the request whoever sent it, as before.
+- On Kata releases after 0.24.0 (the MCP `kata_notify` tool), a subagent's Kata MCP `kata_notify` that sends a request, direct or in Code Mode, goes out under its teammate, as `kata_create` and `kata_comment` do, overwriting another teammate (an empty one included). The lead's gets the `teammate` setting when it names none. A clear is left alone. Thanks to @salmonumbrella ([#291](https://github.com/Dangerboi/kata-plugin/issues/291)).
+
+#### Status
+
+- In Kata's token identity mode, `/kata status` in a session with no plan yet shows the actor `kata whoami` names as confirmed (Kata releases after 0.24.0). Before, it showed `KATA_AUTHOR` or `USER`, which the daemon ignores in that mode. Thanks to @salmonumbrella ([#289](https://github.com/Dangerboi/kata-plugin/issues/289)).
+  - A subagent started before the plan has a parent runs its `kata` commands as that actor.
+  - `kata whoami` waits 1.5 s, longer when `KATA_HTTP_TIMEOUT` is longer, up to 10 s.
 
 #### Repository content
 

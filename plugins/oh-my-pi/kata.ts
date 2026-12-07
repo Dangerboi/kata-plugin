@@ -396,7 +396,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		catch (error) { return { block: true, reason: String(error) }; }
 	}
 
-	// A delegate's direct Kata MCP create or comment carries its teammate (the bash form is rewritten with the rest of the command, in `delegateBash`).
+	// A delegate's direct Kata MCP create, comment or message-carrying notify carries its teammate (the bash form is rewritten with the rest of the command, in `delegateBash`).
 	// The name and input decide first; only a candidate asks omp for the tool list. A listed tool's own input schema tells Kata's server from a
 	// look-alike; a tool omp does not list, or an omp without `getAllTools`, gives none, and the name and input decide.
 	function delegateMcp(event: any, ctx: any, record: DelegateRecord | undefined) {

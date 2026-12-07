@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
 import { isFinishedEntry, snapshotEntry } from "../core/kata-core";
-import { holdKata, planParent } from "./kata-fixture";
+import { EVIDENCE, holdKata, MESSAGE, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // A lead resumed after a delegate's settle was cut short: saved records, restore points, forks and /tree.
-const { kata, show, reopenings, sessionParents, deleteIssue, labels, fault, lead, LEAD, refOf, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, latestSnapshot, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
+const { kata, show, reopenings, sessionParents, deleteIssue, labels, fault, lead, LEAD, refOf, ticketRef, resume, heldByAnotherDelegate, expectRolledBack, savedDelegates, latestSnapshot, requestsFor, withSnapshot, reportsOf } = delegatesFixture();
 
 test("a lead resumed with a delegate's hand back unfinished finishes it: needs-review, needs-human, a request to the lead", async () => {
   const a = lead(); const parent = await a.plan(["Build the xi widget", "Lead step"]);
@@ -548,4 +548,48 @@ test("a fork of the lead gets no finding line, and the source keeps owing its ow
   const f = await resume(a, { fork: true });
   expect(await todoLines(f, "Lead step")).toEqual([]);
   expect(await todoLines(a, "Lead step two")).toHaveLength(1);
+});
+
+test("a resumed delegate is told again which tickets are context only", async () => {
+  const a = lead(); const parent = await a.plan(["Build the phi widget", "Lead step"]);
+  const item = await refOf(parent, "Build the phi widget");
+  const outside = await ticketRef("Background");
+  const text = `Work "Build the phi widget"; see ${outside}`;
+  await a.delegates.apply(a.started("phi", text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "phi" }, NO_JOB);
+  expect(savedDelegates(a.entries)).toMatchObject([{ id: "phi", planRef: item, contextRefs: [outside] }]);
+  const b = await resume(a);
+  expect(await b.delegate("phi").assignment()).toContain(`Context only: ${outside}.`);
+});
+
+test("a task's web URL reaches the core's lookup but is never saved or put in the plan view: the daemon's address changes between runs", async () => {
+  // A daemon with its web UI served prints `web_url` on the shown issue (at the top, not inside `issue`) and on each child.
+  fault.rewrite = (args, out) => {
+    if (args[0] !== "show" || out.code !== 0) return out;
+    const shown = JSON.parse(out.stdout);
+    shown.web_url = `http://127.0.0.1:7777/issues/${shown.issue.short_id}`;
+    for (const child of shown.children ?? []) child.web_url = `http://127.0.0.1:7777/issues/${child.short_id}`;
+    return { ...out, stdout: JSON.stringify(shown) };
+  };
+  const a = lead(); const ticket = await ticketRef("Linked ticket");
+  await a.plan(["Plain task", `${ticket}: follow the ticket`]);
+  const planned = ((await a.view()).details.kata as any).phases.flatMap((p: any) => p.tasks) as { ref: string; url?: string }[];
+  expect(JSON.stringify(planned)).not.toContain("7777");
+  expect(a.core.todo.urlOf(planned[0].ref)).toMatch(/^http:\/\/127\.0\.0\.1:7777\/issues\/\w+$/);
+  expect(a.core.todo.urlOf(ticket)).toBe(`http://127.0.0.1:7777/issues/${ticket.split("#")[1]}`);
+  expect(a.core.todo.urlOf("nobody#none")).toBeUndefined();
+  // A later change saves the snapshot again.
+  expect((await a.core.todo.apply(a.ctx, "start", { task: "Plain task" }, NO_JOB)).isError).toBeFalsy();
+  expect(JSON.stringify(latestSnapshot(a.entries))).not.toContain("7777");
+  // A close the throttle defers is retried from a saved copy of its task: it holds no address either.
+  fault.throttled = args => args[0] === "close";
+  await a.core.todo.apply(a.ctx, "done", { task: "Plain task", message: MESSAGE, evidence: EVIDENCE }, NO_JOB);
+  fault.throttled = undefined;
+  expect(a.core.session.owes()).toBe(true);
+  expect(JSON.stringify(latestSnapshot(a.entries))).not.toContain("7777");
+  // A resumed session carries none of the old address: it reads the daemon's current one.
+  fault.rewrite = undefined;
+  const b = await resume(a);
+  expect(JSON.stringify((await b.view()).details.kata)).not.toContain("7777");
+  expect(b.core.todo.urlOf(ticket) ?? "").not.toContain("7777");
 });

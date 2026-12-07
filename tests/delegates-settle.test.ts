@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
 import { findingHandle } from "../core/delegates";
 import { handBackNotice } from "../core/model";
-import { slotAddress, toSlot } from "../core/inbox";
-import { EVIDENCE, expectRejection, finishes, holdKata, MESSAGE } from "./kata-fixture";
+import { slotAddress, slotKey, toSlot } from "../core/inbox";
+import { EVIDENCE, expectRejection, finishes, holdKata, MESSAGE, notifyHas } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 
 // Delegate settle: handing back, rolling back, failed assignments, closed issues, and forks that share a delegate name.
@@ -26,7 +26,7 @@ for (const outcome of ["completed", "aborted"] as const) test(`a delegate that r
 
 // Kata after 0.24.0 has `kata notify --no-replace`; 0.24.0 refuses the flag.
 let noReplace: Promise<boolean> | undefined;
-const kataHasNoReplace = () => noReplace ??= run(["notify", "--help"], cwd).then(out => `${out.stdout}${out.stderr}`.includes("--no-replace"));
+const kataHasNoReplace = () => noReplace ??= notifyHas({ run, cwd }, "--no-replace");
 async function handBackOverHeldRequest(name: string) {
   const a = lead(); const parent = await a.plan([`Build the ${name} widget`, "Lead step"]);
   const ref = await refOf(parent, `Build the ${name} widget`);
@@ -987,4 +987,220 @@ test("an archive id whose write failed at the assignment is written at the settl
   const view = await show(ref);
   expect(view.issue.metadata["omp.delegate_session_id"]).toBe("omp:daleth-header");
   expect(view.issue.metadata["omp.status"]).toBe("completed");
+});
+
+// Hand-back clears pass `--if-from <the sender the slot was read with>`: a slot another sender filled since survives.
+const slotText = (view: Awaited<ReturnType<typeof show>>, to: string): string => {
+  const [, held] = Object.entries(view.issue.metadata).find(([key]) => slotAddress(key) === to) ?? [];
+  return held === undefined ? "" : toSlot(typeof held === "string" ? JSON.parse(held) : held)?.message ?? "";
+};
+// Kata 0.24.0 has no `kata notify --if-from`: the plugin falls back to the plain clear there, which empties any slot.
+let ifFrom: Promise<boolean> | undefined;
+const kataHasIfFrom = () => ifFrom ??= notifyHas({ run, cwd }, "--if-from");
+// What a lead slot another sender filled before the clear holds afterwards.
+const survivor = async (text: string) => (await kataHasIfFrom()) ? text : "";
+// The clears one tidy sends: with --if-from, then on a Kata without the flag the plain clear after the refusal.
+const clearFlags = async () => (await kataHasIfFrom()) ? [true] : [true, false];
+const isClear = (args: string[]) => args[0] === "notify" && args.includes("--clear");
+// Replaces the slot a clear is about to empty with another sender's request, once.
+// A closed issue takes no notify, so there the other sender's slot is written as metadata.
+function replaceBeforeClear(ref: string, closed = false) {
+  const cleared: string[] = [];
+  fault.holding = async args => {
+    if (!isClear(args) || cleared.length) return;
+    const to = args[args.indexOf("--to") + 1]!;
+    cleared.push(to);
+    if (closed) await kata(["meta", "set", ref, slotKey(to), JSON.stringify({ from: "mallory", message: "x" }), "--json"]);
+    else await kata(["notify", ref, "--to", to, "--message", "x", "--json"], undefined, { KATA_AUTHOR: "mallory" });
+  };
+  return cleared;
+}
+async function handedBack(name: string) {
+  const text = `Build the ${name} widget`;
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await refOf(parent, text);
+  await a.delegates.apply(a.started(name, text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+  return { a, ref, text };
+}
+
+test("a follow-up's take-back leaves a lead slot another sender filled meanwhile", async () => {
+  const { a, ref, text } = await handedBack("ifa");
+  const cleared = replaceBeforeClear(ref);
+  await a.delegates.apply(a.started("ifa", text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "ifa" }, NO_JOB);
+  expect(cleared).toEqual([`lead-actor/${LEAD}`]);
+  expect(slotText(await show(ref), `lead-actor/${LEAD}`)).toBe(await survivor("x"));
+});
+
+test("the close tidy leaves a lead slot another sender filled meanwhile", async () => {
+  const { a, ref } = await handedBack("ifb");
+  const cleared = replaceBeforeClear(ref, true);
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await a.view();
+  expect(cleared).toEqual([`lead-actor/${LEAD}`]);
+  expect(slotText(await show(ref), `lead-actor/${LEAD}`)).toBe(await survivor("x"));
+});
+
+test("the exit note's reply slot clear leaves a slot another sender filled meanwhile", async () => {
+  const a = await withParent(["Build the ifc widget"]);
+  const ref = await refOf(a.parent, "Build the ifc widget");
+  const cleared = replaceBeforeClear(ref);
+  await runs(a, "ifc", "Build the ifc widget", { report: "Built ifc." });
+  expect(cleared).toHaveLength(1);
+  expect(slotText(await show(ref), cleared[0]!)).toBe(await survivor("x"));
+});
+
+test("the close tidy clears each hand-back notice with the sender its own slot holds", async () => {
+  const { a, ref } = await handedBack("ifd");
+  const sent: string[][] = [];
+  await kata(["notify", ref, "--to", "bob/mate", "--message", handBackNotice("other", "completed", ref), "--json"], undefined, { KATA_AUTHOR: "mallory" });
+  fault.holding = async args => { if (isClear(args)) sent.push(args); };
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await a.view();
+  const fromOf = (to: string) => { const args = sent.find(s => s[s.indexOf("--to") + 1] === to && s.includes("--if-from"))!; return args[args.indexOf("--if-from") + 1]; };
+  if (await kataHasIfFrom()) {
+    expect(fromOf(`lead-actor/${LEAD}`)).toBe("lead-actor");
+    expect(fromOf("bob/mate")).toBe("mallory");
+  } else {
+    // After the first refusal the core sends only the plain clear, one per slot.
+    expect(sent.filter(args => !args.includes("--if-from")).map(args => args[args.indexOf("--to") + 1]).sort()).toEqual([`lead-actor/${LEAD}`, "bob/mate"].sort());
+  }
+  expect(Object.keys((await show(ref)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
+});
+
+test("a CLI that refuses --if-from gets the plain clear, and the next clear in that core sends only the plain clear", async () => {
+  const sent: string[][] = [];
+  fault.refuse = args => { if (!isClear(args)) return undefined; sent.push(args); return args.includes("--if-from") ? usageRefusal : undefined; };
+  const a = lead(); const parent = await a.plan(["Build the iff1 widget", "Build the iff2 widget", "Lead step"]);
+  const refs: string[] = [];
+  for (const name of ["iff1", "iff2"]) {
+    const ref = await refOf(parent, `Build the ${name} widget`); refs.push(ref);
+    await a.delegates.apply(a.started(name, `Build the ${name} widget`), NO_JOB);
+    await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+    await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+  }
+  for (const [at, ref] of refs.entries()) {
+    sent.length = 0;
+    await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+    await a.view();
+    expect(sent.map(args => args.includes("--if-from"))).toEqual(at === 0 ? [true, false] : [false]);
+    expect(Object.keys((await show(ref)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
+  }
+});
+
+test("an outage during the plain clear after an --if-from refusal latches nothing: the next settle asks with --if-from again", async () => {
+  const { a, ref } = await handedBack("ifg");
+  const sent: string[][] = [];
+  fault.refuse = args => { if (!isClear(args)) return undefined; sent.push(args); return args.includes("--if-from") ? usageRefusal : undefined; };
+  fault.unreachable = args => isClear(args) && !args.includes("--if-from");
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await a.view().catch(() => {});
+  expect(sent.map(args => args.includes("--if-from"))).toEqual([true, false]);
+  fault.unreachable = undefined; sent.length = 0;
+  await a.view();
+  expect(sent.map(args => args.includes("--if-from"))).toEqual([true, false]);
+  expect(Object.keys((await show(ref)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
+});
+
+test("a daemon outage on a clear is no flag refusal: no plain clear, nothing latched, and the retry sends --if-from", async () => {
+  const { a, ref } = await handedBack("ifh");
+  const sent: string[][] = [];
+  fault.unreachable = args => { if (!isClear(args)) return false; sent.push(args); return true; };
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await a.view().catch(() => {});
+  expect(sent.map(args => args.includes("--if-from"))).toEqual([true]);
+  fault.unreachable = undefined; sent.length = 0;
+  fault.holding = async args => { if (isClear(args)) sent.push(args); };
+  await a.view();
+  expect(sent.map(args => args.includes("--if-from"))).toEqual(await clearFlags());
+  expect(Object.keys((await show(ref)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
+});
+
+test("a slot with a blank sender is cleared with the plain clear", async () => {
+  const { a, ref } = await handedBack("ifi");
+  const [key] = Object.keys((await show(ref)).issue.metadata).filter(k => k.startsWith("notify."));
+  await kata(["meta", "set", ref, key!, JSON.stringify({ from: "", message: handBackNotice("ifi", "completed", ref) }), "--json"]);
+  const sent: string[][] = [];
+  fault.holding = async args => { if (isClear(args)) sent.push(args); };
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await a.view();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).not.toContain("--if-from");
+  expect(Object.keys((await show(ref)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
+});
+
+test("a slot already cleared before the close tidy's clear runs is no error, and the rest of the tidy and other recipients' slots stay as they were", async () => {
+  const { a, ref } = await handedBack("ifj");
+  await kata(["notify", ref, "--to", "carol/other", "--message", "a person's own request", "--json"], undefined, { KATA_AUTHOR: "mallory" });
+  const emptied: string[] = [];
+  fault.holding = async args => {
+    if (!isClear(args) || !args.includes("--if-from") || emptied.length) return;
+    emptied.push(args[args.indexOf("--to") + 1]!);
+    await kata(["notify", ref, "--to", emptied[0]!, "--clear", "--json"]);
+  };
+  await kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await a.view();
+  const view = await show(ref);
+  expect(emptied).toEqual([`lead-actor/${LEAD}`]);
+  expect(slotText(view, `lead-actor/${LEAD}`)).toBe("");
+  expect(slotText(view, "carol/other")).toBe("a person's own request");
+  expect(view.issue.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(view.issue.metadata["todo.status"]).toBe("completed");
+});
+
+test("a slot another delegate of the same lead filled meanwhile is cleared: --if-from compares the actor alone", async () => {
+  const { a, ref, text } = await handedBack("ifk");
+  const cleared: string[] = [];
+  // Same actor as the lead, another teammate: the sender Kata keeps is the actor.
+  fault.holding = async args => {
+    if (!isClear(args) || cleared.length) return;
+    cleared.push(args[args.indexOf("--to") + 1]!);
+    await kata(["notify", ref, "--to", cleared[0]!, "--message", "x", "--teammate", "mate-sibling", "--json"]);
+  };
+  await a.delegates.apply(a.started("ifk", text), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "ifk" }, NO_JOB);
+  expect(cleared).toEqual([`lead-actor/${LEAD}`]);
+  expect(slotText(await show(ref), `lead-actor/${LEAD}`)).toBe("");
+});
+
+test("a delegate's own core tidying a closed task of its plan clears the hand-back slot with --if-from too", async () => {
+  const text = "Build the ifl widget";
+  const a = lead(); const parent = await a.plan([text, "Lead step"]);
+  const ref = await refOf(parent, text);
+  await a.delegates.apply(a.started("ifl", text), NO_JOB);
+  const own = a.delegate("ifl");
+  expect((await own.todo("init", { items: ["Ifl sub step"] })).isError).toBeUndefined();
+  const sub = await refOf(ref, "Ifl sub step");
+  await kata(["notify", sub, "--to", `lead-actor/${LEAD}`, "--message", handBackNotice("ifl", "completed", sub), "--json"]);
+  await closeByDelegate(sub, "mate-ifl");
+  const sent: string[][] = [];
+  fault.holding = async args => { if (isClear(args)) sent.push(args); };
+  await own.todo("view", {});
+  expect(sent.map(args => args.includes("--if-from"))).toEqual(await clearFlags());
+  expect(sent[0]![sent[0]!.indexOf("--if-from") + 1]).toBe("lead-actor");
+  expect(Object.keys((await show(sub)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
+});
+
+test("a resumed lead's new core asks with --if-from again once, after the earlier core fell back to the plain clear", async () => {
+  const sent: string[][] = [];
+  fault.refuse = args => { if (!isClear(args)) return undefined; sent.push(args); return args.includes("--if-from") ? usageRefusal : undefined; };
+  const a = lead(); const parent = await a.plan(["Build the ifm1 widget", "Build the ifm2 widget", "Lead step"]);
+  const refs: string[] = [];
+  for (const name of ["ifm1", "ifm2"]) {
+    const ref = await refOf(parent, `Build the ${name} widget`); refs.push(ref);
+    await a.delegates.apply(a.started(name, `Build the ${name} widget`), NO_JOB);
+    await a.delegates.apply({ type: "ranTool", id: name }, NO_JOB);
+    await a.delegates.apply({ type: "exited", id: name, outcome: "completed" }, NO_JOB);
+  }
+  await kata(["close", refs[0]!, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await a.view();
+  expect(sent.map(args => args.includes("--if-from"))).toEqual([true, false]);
+  sent.length = 0;
+  const b = await resume(a);
+  await kata(["close", refs[1]!, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+  await b.view();
+  expect(sent.map(args => args.includes("--if-from"))).toEqual([true, false]);
+  expect(Object.keys((await show(refs[1]!)).issue.metadata).filter(k => k.startsWith("notify."))).toEqual([]);
 });
