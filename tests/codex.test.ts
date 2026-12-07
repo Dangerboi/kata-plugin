@@ -269,6 +269,46 @@ test("Codex binds a real agent_path when SubagentStart precedes spawn output", (
   } finally { fixture.close(); }
 });
 
+test("Codex binds SubagentStart from the rollout first line in either event order", () => {
+  const fixture = lifecycleFixture();
+  try {
+    const rollout = path.join(fixture.root, "child-rollout.jsonl");
+    writeFileSync(rollout, `${JSON.stringify({ payload: { source: { subagent: { thread_spawn: { agent_path: "/root/alpha" } } } } })}\n${JSON.stringify({ type: "event" })}\n`);
+
+    const before = { session_id: "transcript-before-lead", cwd: fixture.root };
+    expect(hook(fixture.root, fixture.env, {
+      ...before, hook_event_name: "SubagentStart", agent_id: "alpha-before", agent_type: "scout", transcript_path: rollout,
+    }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...before, hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_use_id: "alpha-before-call",
+      tool_input: { task_name: "alpha", message: "Inspect alpha", agent_type: "scout" },
+    }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...before, hook_event_name: "PostToolUse", tool_name: "collaborationspawn_agent", tool_use_id: "alpha-before-call",
+      tool_response: { task_name: "/root/alpha" },
+    }).status).toBe(0);
+    const beforeState = JSON.parse(readFileSync(path.join(fixture.root, "session", "transcript-before-lead.json"), "utf8"));
+    expect(beforeState.calls).toEqual([expect.objectContaining({ id: "alpha-before-call", taskName: "/root/alpha", agentPath: "/root/alpha", agentId: "alpha-before", started: true })]);
+    expect(beforeState.unboundStarts ?? []).toEqual([]);
+
+    const after = { session_id: "transcript-after-lead", cwd: fixture.root };
+    expect(hook(fixture.root, fixture.env, {
+      ...after, hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_use_id: "alpha-after-call",
+      tool_input: { task_name: "alpha", message: "Inspect alpha", agent_type: "scout" },
+    }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...after, hook_event_name: "PostToolUse", tool_name: "collaborationspawn_agent", tool_use_id: "alpha-after-call",
+      tool_response: { task_name: "/root/alpha" },
+    }).status).toBe(0);
+    expect(hook(fixture.root, fixture.env, {
+      ...after, hook_event_name: "SubagentStart", agent_id: "alpha-after", agent_type: "scout", transcript_path: rollout,
+    }).status).toBe(0);
+    const afterState = JSON.parse(readFileSync(path.join(fixture.root, "session", "transcript-after-lead.json"), "utf8"));
+    expect(afterState.calls).toEqual([expect.objectContaining({ id: "alpha-after-call", taskName: "/root/alpha", agentPath: "/root/alpha", agentId: "alpha-after", started: true })]);
+    expect(afterState.unboundStarts ?? []).toEqual([]);
+  } finally { fixture.close(); }
+});
+
 test("Codex does not bind a lone same-type start by elimination", () => {
   const fixture = lifecycleFixture();
   try {

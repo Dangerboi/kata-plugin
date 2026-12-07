@@ -4,6 +4,7 @@ import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
 import { nodePlatform } from "../core/node-host";
 import { delegateWhere } from "../core/kata-toml";
+import { readFile } from "node:fs/promises";
 export { PLUGIN_VERSION } from "../version";
 
 const isSpawnTool = (value: string) => ["spawn_agent", "Agent", "collaboration.spawn_agent", "collaborationspawn_agent"].includes(value);
@@ -48,6 +49,23 @@ const agentType = eventAgent(event.agent_type) || eventAgent(event.agentType);
 const threadSpawn = asObject(event.thread_spawn ?? event.threadSpawn);
 const threadSpawnPath = identity(threadSpawn.agent_path || threadSpawn.agentPath || event.agent_path || event.agentPath);
 const callerPath = identity(event.caller_path || event.callerPath || threadSpawn.caller_path || threadSpawn.callerPath);
+const transcriptPath = event.transcript_path || event.transcriptPath;
+const transcriptAgentPath = async (): Promise<string | undefined> => {
+  if (typeof transcriptPath !== "string" || !transcriptPath) return undefined;
+  try {
+    // Codex has already created the child rollout when SubagentStart fires. The
+    // first line is the session metadata record and carries the stable spawn
+    // path, even though the hook payload itself has no task_name.
+    const firstLine = (await readFile(transcriptPath, "utf8")).split(/\r?\n/, 1)[0];
+    const payload = asObject(JSON.parse(firstLine)).payload;
+    const source = asObject(asObject(payload).source);
+    const subagent = asObject(source.subagent);
+    const spawn = asObject(subagent.thread_spawn ?? subagent.threadSpawn);
+    return identity(spawn.agent_path || spawn.agentPath);
+  } catch {
+    return undefined;
+  }
+};
 const textFrom = (value: Record<string, any>) => {
   const instructions = value.prompt || value.description || (typeof value.message === "string" && !/^gAAAA/.test(value.message) ? value.message : "");
   const taskName = value.task_name || value.taskName;
@@ -114,9 +132,15 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
   // A rollout path is a stable host identifier. Match it only exactly: a
   // suffix match lets nested paths (for example `auth/refactor` and
   // `refactor`) steal one another's reservations.
-  const observedPath = callerPath;
-  if (!call && observedPath && taskName) {
-    const matches = state.calls.filter((item: CodexCall) => !item.started && item.agentPath === `${observedPath}/${taskName}`);
+  const transcriptPath = await transcriptAgentPath();
+  const observedPath = transcriptPath || (callerPath && taskName ? `${callerPath}/${taskName}` : callerPath);
+  if (!call && observedPath) {
+    const matches = state.calls.filter((item: CodexCall) => !item.started && (
+      item.agentPath === observedPath ||
+      (!!taskName && !!callerPath && item.agentPath === `${callerPath}/${taskName}`) ||
+      item.taskName === observedPath ||
+      (!!item.taskName && observedPath.endsWith(`/${item.taskName}`))
+    ));
     if (matches.length === 1) call = matches[0];
   }
   if (!call && taskName) {
@@ -128,7 +152,7 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
     // until the result can tie it to a call, otherwise v1 would be permanently
     // untracked even though its result later supplies the stable id.
     const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
-    if (!unbound.some(start => start.id === id)) unbound.push({ id, agentType, taskName, ...(observedPath && taskName ? { agentPath: `${observedPath}/${taskName}` } : {}) });
+    if (!unbound.some(start => start.id === id)) unbound.push({ id, agentType, taskName, ...(observedPath ? { agentPath: observedPath } : {}) });
     state.unboundStarts = unbound;
     const prompt = await promptContext(core, ctx);
     context("SubagentStart", prompt || assignmentText(root.delegates.assignment(ctx)));
@@ -151,7 +175,11 @@ async function delegateStart(root: any, core: any, ctx: any, state: any) {
     index: 0,
     untracked: !call,
   }, NO_JOB);
-  if (call) { call.agentId = id; call.started = true; }
+  if (call) {
+    call.agentId = id;
+    call.started = true;
+    if (observedPath && !call.agentPath) call.agentPath = observedPath;
+  }
   const prompt = await promptContext(core, ctx);
   context("SubagentStart", prompt || assignmentText(root.delegates.assignment(ctx)));
 }
@@ -184,20 +212,23 @@ async function run() {
       state.calls = state.calls.filter((call: CodexCall) => call.id !== callId);
       const agentPath = callerPath && taskName ? `${callerPath}/${taskName}` : threadSpawnPath;
       state.calls.push({ id: callId, text, name: inputOf.description, agent: inputOf.agent_type, ...(taskName ? { taskName } : {}), ...(agentPath ? { agentPath } : {}), ...(reserved ? { reserved } : {}) });
-      // A child may emit SubagentStart before this spawn result. Its real
-      // rollout path is the stable identity that lets this later call bind it.
-      if (agentPath) {
-        const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
-        const matches = unbound.filter(start => start.agentPath === agentPath);
-        if (matches.length === 1) {
-          const start = matches[0];
-          const call = state.calls[state.calls.length - 1];
-          call.agentId = start.id;
-          call.started = true;
-          unbound.splice(unbound.indexOf(start), 1);
-          state.unboundStarts = unbound;
-          await root.delegates.start({ id: start.id, sessionId: start.id, leadSessionId: rootId, text, name: call.name, agent: call.agent, call: call.id, index: 0 }, NO_JOB);
-        }
+      // A child may emit SubagentStart before this spawn result. Its first
+      // rollout line is the stable identity; when only the readable task_name
+      // is available, correlate that name with the recorded rollout path.
+      const unbound = (state.unboundStarts as CodexUnboundStart[] | undefined) ?? [];
+      const currentCall = state.calls[state.calls.length - 1];
+      const matches = unbound.filter(start => (
+        (!!agentPath && start.agentPath === agentPath) ||
+        (!!start.agentPath && !!currentCall?.taskName && start.agentPath.endsWith(`/${currentCall.taskName}`))
+      ));
+      if (matches.length === 1 && currentCall && !currentCall.agentId) {
+        const start = matches[0];
+        currentCall.agentPath ||= start.agentPath;
+        currentCall.agentId = start.id;
+        currentCall.started = true;
+        unbound.splice(unbound.indexOf(start), 1);
+        state.unboundStarts = unbound;
+        await root.delegates.start({ id: start.id, sessionId: start.id, leadSessionId: rootId, text, name: currentCall.name, agent: currentCall.agent, call: currentCall.id, index: 0 }, NO_JOB);
       }
       await save();
     });
