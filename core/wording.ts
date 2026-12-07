@@ -244,7 +244,9 @@ export const workflowUntrackedLine = `Kata: this Workflow's agents run untracked
 export const workflowUnreadableLine = `Kata: the plugin could not read this Workflow's script. Its agents are tracked only when each prompt names one open plan item by its exact title in quotes or "task: <ref>".`;
 export const workflowDenial = (reason: string) => `Kata refused this Workflow agent, so it did not run: ${reason} Change this agent's prompt, then run it again.`;
 export const markerNoPlanLine = (name: string, title: string, planFirst: string) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan has no parent issue yet, so no item was made and it runs untracked. ${planFirst}`;
-export const markerClosedLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the prompt.`;
+export const markerLocalLine = (name: string, title: string) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but Kata is unreachable, so no item was made and it runs untracked.`;
+export const markerTakenLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which another agent already works or holds, so it ran untracked with ${ref} as context.`;
+export const markerClosedLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed or was removed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the prompt.`;
 export const markerCapLine = (run: string, cap: number) => `Kata: Workflow run ${run} reached ${cap} plan items made by "Kata task:" lines; its later agents run untracked.`;
 export const waitEndedLine = (wait: { label: string; refs: readonly string[] }, status?: string) =>
 	`Kata: Workflow ${wait.label} ended${status ? ` (${status})` : ""}; ${wait.refs.join(", ")} waited on it: review its result, then mark each done with evidence, block or drop it.`;

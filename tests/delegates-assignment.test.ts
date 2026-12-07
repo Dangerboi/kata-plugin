@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
 import { TEAMMATE, teammateFor } from "../core/delegates";
 import { TODO_WORDING } from "../core/wording";
-import { HANDLE_REPLY, namesHandle } from "../core/model";
+import { HANDLE_REPLY, namesHandle, taskMarker } from "../core/model";
 import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { expectRules } from "./rules";
@@ -564,6 +564,7 @@ test("a Kata task line naming a closed item runs untracked with that item as con
   expect(lines).toHaveLength(1);
   expect(lines[0]).toContain(`kata reopen ${ref}`);
   expect(a.store.get("xi")).toMatchObject({ state: "untracked", contextRefs: [ref] });
+  expect(a.store.get("xi")?.unnamed).toBeUndefined();
   expect(((await a.view()).content[0].text as string)).not.toContain("is closed, so it ran untracked");
   expect((await show(parent)).children.filter((c: any) => c.title === "Build the xi widget")).toHaveLength(1);
 });
@@ -605,4 +606,9 @@ test("a Kata task line whose title matches a blocked item leaves it blocked and 
   expect(r?.blockedOn?.ref).toBe(ref);
   expect((await show(parent)).children.filter((c: any) => c.title === "Gate work")).toHaveLength(1);
   expect((await show(ref)).issue.metadata["todo.status"]).toBe("blocked");
+});
+
+test("taskMarker reads a line-start marker and trims a carriage return", () => {
+  expect(taskMarker("Do it.\r\nKata task: Port module alpha\r\nThen report.")).toBe("Port module alpha");
+  expect(taskMarker("see Kata task: Port module alpha")).toBeUndefined();
 });

@@ -21,7 +21,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Agent marker
 
-- A line `Kata task: <title>` in the prompt of an `Agent` call or a Workflow agent makes a plan item with that title and binds the agent to it, so work with no item yet is tracked without a `todo` call first. The item goes under the phase `Workflow: <name>` for a Workflow agent, else in the plan's last phase; the same title in one run makes one item, a title matching a closed item runs untracked with it as context, and a run makes at most 250. The lead is told once what was added. See [Track Workflow agents](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/track-workflow-agents.md). Thanks to @salmonumbrella ([#301](https://github.com/Dangerboi/kata-plugin/issues/301)).
+- A line `Kata task: <title>` in the prompt of an `Agent` call or a Workflow agent makes a plan item with that title and binds the agent to it, so work with no item yet is tracked without a `todo` call first. The item goes under the phase `Workflow: <name>` for a Workflow agent, else in the plan's last phase; the same title in one run makes one item, a title matching a closed or removed item runs untracked with it as context, and a run makes at most 250. The lead's next result says once what was added since the last one. See [Track Workflow agents](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/track-workflow-agents.md). Thanks to @salmonumbrella ([#301](https://github.com/Dangerboi/kata-plugin/issues/301)).
 
 ### Changed
 

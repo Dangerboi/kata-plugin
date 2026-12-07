@@ -1,5 +1,5 @@
 import { taskMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
-import { markerCapLine, markerClosedLine, markerNoPlanLine, todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
+import { markerCapLine, markerClosedLine, markerLocalLine, markerNoPlanLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
 import { escapeRegExp, FULL_ID_REF, citesIssue, hasRef, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
@@ -199,7 +199,9 @@ export interface DelegateRecord {
 	// The plan phase a `Kata task:` line of this agent's prompt makes its item under, when the host says (a Workflow's, for Claude Code).
 	itemPhase?: string;
 	// The plan item its `Kata task:` line made, with the phase it went under; `told` is set by the todo result that told the lead.
-	madeItem?: { title: string; phase: string; told?: boolean };
+	madeItem?: { title: string; phase: string; ref?: string; told?: boolean };
+	// Its `Kata task:` line was answered (told to the lead, or the item bound, blocked or taken), so the exit does not advise a marker line again.
+	markerTold?: true;
 	sessionId: string;
 	// The id AgentsView lists the delegate's own session under, once the host knows it; `archived` is where it last went: the issue and the id.
 	archiveId?: string;
@@ -376,8 +378,8 @@ interface DelegatesEnv {
 	inbox(): string | undefined;
 	// The address the plugin derived for the lead's session, once it has one: a delegate started before it landed hands back to it.
 	derivedInbox(): string | undefined;
-	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again (`fresh` false), so a retry or a second spawn of one run makes no second child.
-	append(job: Job, item: { title: string; phase?: string; key: string }): Promise<{ ref: string; fresh: boolean }>;
+	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again (`fresh` false); `gone`: the item is closed or was removed, and is not brought back, so a retry or a second spawn of one run makes no second child.
+	append(job: Job, item: { title: string; phase?: string; key: string }): Promise<{ ref: string; fresh: boolean; gone: boolean }>;
 	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
 	// plan waits for its replay.
@@ -576,6 +578,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (found.ticket && found.ref) await reserve(job, found, which, src.workspace, leadTeammate, text);
 			} catch (error) {
 				if (!(error instanceof Refusal)) throw error;
+				// The item a `Kata task:` line names, already delegated or held: not a refusal, the agent runs untracked with it as context (see makeItem).
+				const marked = taskMarker(text);
+				if (marked !== undefined && error.missing === undefined && !error.targets && src.tasks.some(t => !t.ticket && itemTitle(t).trim().toLowerCase() === marked.trim().toLowerCase())) return {};
 				const before = ignore.size;
 				// An open plan item's own ticket that Kata lost is not a cited ref: its refusal stands. A closed item's is only text now.
 				if (error.missing !== undefined && !taskPosition(text, error.missing) && !src.tasks.some(task => OPEN.has(task.status) && !!task.ticket && isIssue(error.missing!, task.ticket))) ignore.add(error.missing);
@@ -667,7 +672,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (!r || r.exited || r.planRef || !r.text.trim() || (r.state !== "started" && r.state !== "untracked") || r.refused) return undefined;
 				const own = spawnOf.get(r);
 				if (own && reservations.get(own.call)?.[own.index]?.ref) return undefined;
-				if (!r.unnamed) {
+				if (!r.unnamed && !r.markerTold) {
 					const src = await source(job, scopeOf(r));
 					r.unnamed = await unnamedBy(job, r, src, await env.kata.projectNames(job, src.workspace));
 				}
@@ -692,26 +697,36 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// A pi child's own core would make the item under its own plan, not the lead's it reads.
 		if (r.parent) return undefined;
 		const name = nameOf(r), lead = r.leadSessionId;
-		if (src.local || !src.parent) { env.tell(`marker-noplan:${r.id}`, markerNoPlanLine(name, title, env.wording.planFirst), lead); return undefined; }
-		const wanted = title.trim().toLowerCase();
-		const closed = src.tasks.find(t => !OPEN.has(t.status) && itemTitle(t).trim().toLowerCase() === wanted);
-		if (closed) {
-			const ref = closed.ticket ?? closed.ref;
-			r.contextRefs = [ref];
-			env.tell(`marker-closed:${ref}`, markerClosedLine(name, title, ref), lead);
+		// Whatever the line gets, the exit does not advise the line again.
+		r.markerTold = true;
+		if (src.local || !src.parent) {
+			env.tell(`marker-noplan:${r.id}`, src.parent ? markerLocalLine(name, title) : markerNoPlanLine(name, title, env.wording.planFirst), lead);
 			return undefined;
 		}
-		const cap = LIMITS.spawnItemsPerRun;
-		if (r.run && env.store.records(lead).filter(o => o.run === r.run && o.madeItem).length >= cap) { env.tell(`marker-cap:${r.run}`, markerCapLine(r.run, cap), lead); return undefined; }
+		const wanted = title.trim().toLowerCase();
+		const same = (t: Task) => !t.ticket && itemTitle(t).trim().toLowerCase() === wanted;
+		const closedOf = (ref: string) => { r.contextRefs = [ref]; env.tell(`marker-closed:${ref}`, markerClosedLine(name, title, ref), lead); return undefined; };
+		const takenOf = (ref: string) => { r.contextRefs = [ref]; env.tell(`marker-taken:${ref}`, markerTakenLine(name, title, ref), lead); return undefined; };
 		// An open plan item of that title the text did not name (a short title is not matched unquoted) is the item, if it is free to take: no second one is made. A blocked one stays blocked (the report goes on it), a delegated or held one is context.
-		const open = src.tasks.find(t => OPEN.has(t.status) && !t.ticket && itemTitle(t).trim().toLowerCase() === wanted);
-		const phase = r.itemPhase;
+		// An open item is preferred to a closed one of the same title.
+		const open = src.tasks.find(t => OPEN.has(t.status) && same(t));
 		if (open?.status === "blocked") { r.blockedOn = { ref: open.ref, workspace: src.workspace }; return undefined; }
-		if (open && (open.delegated || open.holder)) { r.contextRefs = [open.ref]; return undefined; }
-		const { ref, fresh } = open ? { ref: open.ref, fresh: false } : await env.append(job, { title, phase, key: r.run ?? r.id });
-		if (taken(r).has(ref)) { r.contextRefs = [ref]; return undefined; }
-		if (fresh) r.madeItem = { title, phase: phase ?? "", told: false };
-		return ref;
+		if (open && (open.delegated || open.holder)) return takenOf(open.ref);
+		if (!open) {
+			const closed = src.tasks.find(t => !OPEN.has(t.status) && same(t));
+			if (closed) return closedOf(closed.ref);
+		}
+		const cap = LIMITS.spawnItemsPerRun;
+		if (!open && r.run && env.store.records(lead).filter(o => o.run === r.run && o.madeItem).length >= cap) { env.tell(`marker-cap:${r.run}`, markerCapLine(r.run, cap), lead); return undefined; }
+		const phase = r.itemPhase;
+		const made = open ? { ref: open.ref, fresh: false, gone: false } : await env.append(job, { title, phase, key: r.run ?? r.id });
+		if (made.gone) return closedOf(made.ref);
+		if (taken(r).has(made.ref)) return takenOf(made.ref);
+		// An item this run made counts once: a retry after a failure past the create replays the key (not fresh), and no record of the run holds it yet.
+		const claimed = env.store.records(lead).some(o => o !== r && o.madeItem?.ref === made.ref);
+		if (!open && (made.fresh || !claimed)) r.madeItem = { title, phase: phase ?? "", ref: made.ref, told: false };
+		r.markerTold = undefined;
+		return made.ref;
 	}
 
 	// Decides what the delegate works and writes the assignment. A delegate that names nothing, or something the rules
@@ -751,7 +766,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				planRef = title === undefined ? undefined : await makeItem(job, r, title, src);
 				if (planRef === undefined) {
 					r.state = "untracked";
-					if (!r.blockedOn) r.unnamed ??= await unnamedBy(job, r, src, projects);
+					if (!r.markerTold) r.unnamed ??= await unnamedBy(job, r, src, projects);
 					return;
 				}
 				found = { ...found, ticket: false };

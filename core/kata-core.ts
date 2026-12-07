@@ -645,9 +645,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		derivedInbox: () => derived && derived.sid === currentId && options.sessionInbox?.() ? derived.address : undefined,
 		// A spawn's `Kata task:` line makes its plan item; the key makes a second spawn of the same title in the run reuse it.
 		async append(job, item) {
-			const cwd = state.plan.workspace, phase = item.phase ?? state.plan.tasks.at(-1)?.phase ?? "Tasks";
-			let out: { ref: string; fresh: boolean } | undefined;
-			await create(job, phase, item.title, cwd, [...state.plan.tasks], "pending", undefined, `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, (ref, fresh) => { out = { ref, fresh }; });
+			const cwd = state.plan.workspace, phase = item.phase ?? defaultPhase();
+			// A child of that title that is closed or was removed is never brought back: the caller runs its agent untracked with it as context.
+			const wanted = item.title.trim().toLowerCase();
+			const gone = loaded.find(c => typeof c.metadata?.[META.phase] === "string" && c.title.trim().toLowerCase() === wanted && (c.status === "closed" || c.metadata?.[META.removed] === true));
+			if (gone) return { ref: qualifiedRef(gone, state.plan.parent!), fresh: false, gone: true };
+			let out: { ref: string; fresh: boolean; gone: boolean } | undefined;
+			// No blockers: the agent works the item now, not after an earlier phase.
+			await create(job, phase, item.title, cwd, [], "pending", undefined, `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, (ref, fresh, issue) => { out = { ref, fresh, gone: issue.status === "closed" || issue.metadata?.[META.removed] === true }; });
 			await load(job, cwd);
 			return out!;
 		},
@@ -917,6 +922,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		saveParent({ parent: current, workspace: state.plan.workspace, sessionId: state.plan.sessionId, auto: state.plan.auto, label: state.plan.label });
 	}
 
+	// The phase an item with none goes in: the plan's last, leaving out the phases Workflow runs made for their agents' items.
+	const defaultPhase = () => [...state.plan.tasks].reverse().find(t => !t.phase.startsWith("Workflow: "))?.phase ?? "Tasks";
 	const planTasks = (children: KataIssue[], parent: string) => tasksOf(children.filter(c => typeof c?.metadata?.[META.phase] === "string" && c.metadata[META.removed] !== true), parent, {
 		delegated: c => delegates.heldBy(c.metadata) && teammateOf(c) !== ownTeammate(),
 		holder: c => heldBySession(c, state.ownSessions),
@@ -1481,7 +1488,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// `pool`: the plan's tasks as the caller sees them, whose open ones of the earlier phase block this task; the new task joins it
 	// as `status`, so the next create of the same call (the plan is not reloaded between them) waits on it too.
-	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending", given?: string, keyed?: string, made?: (ref: string, fresh: boolean) => void): Promise<KataIssue | undefined> {
+	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending", given?: string, keyed?: string, made?: (ref: string, fresh: boolean, issue: KataIssue) => void): Promise<KataIssue | undefined> {
 		const parent = state.plan.parent;
 		const body = given ?? (loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`);
 		const blockers = blockersFor(phase, pool);
@@ -1510,14 +1517,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
-		made?.(ref, !created.adopted && !created.replayed);
+		made?.(ref, !created.adopted && !created.replayed, issue);
 		if (cited) citedNow.set(ref, { item: content, cited, ref });
 		pool.push({ ref, content, phase, status });
 		// A replay writes no links; a new task's `--blocked-by` bumps each blocker once.
 		if (!created.adopted && !created.replayed) for (const blocker of blockers) await rebaseClose(job, blocker, cwd, 1);
 		if (created.candidates) await warnLookalikes(job, ref, issue.uid, content, created.candidates, pool);
 		// Replays may restore removed work, but never another writer's task.
-		if (issue.status === "closed" || issue.metadata?.[META.removed] === true) {
+		if (!keyed && (issue.status === "closed" || issue.metadata?.[META.removed] === true)) {
 			let decision = await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: issue.revision });
 			if (decision.status === "closed") decision = await work(job, ref, META.status, "pending", cwd, await reopen(job, ref, cwd, decision, "check"));
 			await work(job, ref, META.removed, undefined, cwd, decision);
@@ -2509,7 +2516,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				const items: string[] = (params.items?.length ? params.items : params.task ? [params.task] : []).map(withoutListedSuffix);
 				if (items.length === 0) throw new Error("append needs items.");
 				if (items.some(content => !content.trim()) || (params.phase !== undefined && !params.phase.trim())) throw new Error("Task and phase names must not be blank.");
-				const phase = params.phase || state.plan.tasks[state.plan.tasks.length - 1]?.phase || "Tasks";
+				const phase = params.phase || defaultPhase();
 				const resolved = await resolveNamed(job, items.map(content => ({ phase, content })), cwd, d => !state.named.some(t => itemKey(t) === itemKey(d) && OPEN.has(t.status)));
 				callTickets = [...resolved.values()];
 				const creates = needsParent(items);
@@ -4733,7 +4740,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			workflowAdvice(ctx: HostContext, script?: string): string | undefined {
 				if (!main(ctx) || sid(ctx) !== currentId || !state.plan.tasks.some(t => OPEN.has(t.status))) return undefined;
 				if (script === undefined) return workflowUnreadableLine;
-				if (/Kata task:/.test(script)) return undefined;
+				// In a script the line starts a string (or follows a `\n` escape) as often as it starts a line.
+				if (/(?:^|["'`]|\\n)[ \t]*Kata task:[ \t]*\S/m.test(script)) return undefined;
 				if (namedTasks(state.plan.tasks.filter(t => OPEN.has(t.status)), script, state.plan.parent).length > 0) return undefined;
 				return workflowUntrackedLine;
 			},

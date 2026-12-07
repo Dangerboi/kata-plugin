@@ -125,3 +125,44 @@ test("an Agent call with a Kata task line makes its item in the plan's last phas
 	expect(made.metadata["todo.phase"]).toBe(items.find(c => c.title === "Document the parser output").metadata["todo.phase"]);
 	expect(tagged(spawned.prompt)).toContain(made.qualified_id ?? made.short_id);
 });
+
+test("a second concurrent spawn of a marker title (three words) is not denied: it runs untracked with the item as context", async () => {
+	const h = await started();
+	const prompt = "Kata task: Port module alpha";
+	const first = await h.spawn({ tool_use_id: "toolu_par", workflow: { runId: "wf_p", agentIndex: 1 }, prompt, description: "" }, "wf-p1");
+	const second = await h.spawn({ tool_use_id: "toolu_par", workflow: { runId: "wf_p", agentIndex: 2 }, prompt, description: "" }, "wf-p2");
+	expect(second.deny).toBeUndefined();
+	const made = (await itemsOf(h)).filter(c => c.title === "Port module alpha");
+	expect(made).toHaveLength(1);
+	const ref = made[0].qualified_id ?? made[0].short_id;
+	expect(tagged(first.prompt)).toContain(ref);
+	expect(tagged(second.prompt)).not.toContain("Your Kata issue is");
+	const told = await view(h);
+	expect(told).toContain(`names ${ref}, which another agent already works or holds`);
+	await ran(h, "wf-p2");
+	expect(await view(h)).not.toContain("ran untracked: its task text named no plan item");
+});
+
+test("a marker item the lead removed is not brought back by a later spawn with the same line", async () => {
+	const h = await started();
+	const prompt = "Kata task: Port module beta";
+	await h.spawn({ tool_use_id: "toolu_rm", workflow: { runId: "wf_x", agentIndex: 1 }, prompt, description: "" }, "wf-x1");
+	await ran(h, "wf-x1");
+	expect((await h.todo({ op: "rm", task: "Port module beta" })).isError).toBeUndefined();
+	const again = await h.spawn({ tool_use_id: "toolu_rm", workflow: { runId: "wf_x", agentIndex: 2 }, prompt, description: "" }, "wf-x2");
+	expect(again.deny).toBeUndefined();
+	expect(tagged(again.prompt)).not.toContain("Your Kata issue is");
+	const kids = (await itemsOf(h)).filter(c => c.title === "Port module beta");
+	expect(kids.every(c => c.metadata["todo.removed"] === true)).toBe(true);
+	expect(await view(h)).toContain("which is closed or was removed");
+});
+
+test("a lead's append with no phase skips the phase a Workflow's items went under", async () => {
+	const h = await started();
+	await launch(h, `export const meta = { name: "research" };\nagent({ prompt: "Kata task: Port module gamma" });`, "toolu_ph");
+	await h.spawn({ tool_use_id: "toolu_ph", workflow: { runId: "wf_ph", agentIndex: 1 }, prompt: "Kata task: Port module gamma", description: "" }, "wf-ph1");
+	await h.todo({ op: "append", items: ["Lead follow up"] });
+	const items = await itemsOf(h);
+	const lead = items.find(c => c.title === "Lead follow up");
+	expect(lead.metadata["todo.phase"]).not.toStartWith("Workflow: ");
+});
