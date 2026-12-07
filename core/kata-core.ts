@@ -2213,7 +2213,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	}
 
 	async function drain(job: Job) { return sweep(job, options.closeParent !== "shutdown"); }
-	async function sweep(job: Job, closeParents: boolean, ending = false) {
+	async function sweep(job: Job, closeParents: boolean | (() => boolean), ending = false) {
 		// A deleted automatic parent takes its plan tasks' pending closes with it: the load forgets it before they run.
 		if (state.plan.parent && state.plan.auto && settlement.hasPlanCloses(state.plan.parent)) await load(job, state.plan.workspace).catch(debug);
 		await delegates.settle(job);
@@ -2536,7 +2536,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		// Only init (above) and done start the next pending task: every other op, a block, drop or rm included, means "not this one", not "go on to the next".
 		if (op === "done") await advance(job, cwd);
-		await sweep(job, options.closeParent !== "shutdown" && closedCount !== closedBefore);
+		// The audit follows any close this op or its sweep's drain landed, a deferred one included.
+		await sweep(job, () => options.closeParent !== "shutdown" && closedCount !== closedBefore);
 		return render(state.plan, wording, delegation);
 	}
 

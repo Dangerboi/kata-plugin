@@ -67,9 +67,9 @@ export interface Settlement {
 	renamePlan(old: string, current: string): void;
 	// Arm the timer (the core's local plan retries on it too).
 	schedule(): void;
-	// `parents: false` leaves the automatic parents open (the host closes them when the session ends).
+	// `parents: false` leaves the automatic parents open (the host closes them when the session ends). A function is asked after the pending closes ran.
 	// `ending`: the session is ending, so a parent that holds only untracked runs' reports may close too; mid-session it stays open for a plan to come.
-	drain(job: Job, options?: { parents?: boolean; ending?: boolean }): Promise<void>;
+	drain(job: Job, options?: { parents?: boolean | (() => boolean); ending?: boolean }): Promise<void>;
 	snapshot(): SettlementSnapshot;
 	// Whether closes are still owed: a pending close (a task's or a ticket's), or an automatic parent whose close the last
 	// audit still means to make, not one it left open on purpose (flagged needs-review, closed, or no longer this session's).
@@ -395,7 +395,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			try {
 				await drainTasks(job);
 				await drainTickets(job);
-				if (parents) await auditAutoParents(job, ending);
+				if (typeof parents === "function" ? parents() : parents) await auditAutoParents(job, ending);
 			} catch (error) { debug(error); }
 			prune();
 			if (retries.size) schedule();

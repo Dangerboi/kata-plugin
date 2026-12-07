@@ -71,13 +71,17 @@ export const TODO_GONE_HINT = "The todo tool is unavailable in this session (Cla
 // Claude Code's refusal of a tool its list still names; the group is the tool's name.
 const REFUSED = /No such tool available: ([\w-]+)\. \1 is still listed/;
 
-// Whether the last messages hold Claude Code's refusal of `todo` that was not handled yet; `row` is its message's id.
+// Whether the last messages hold Claude Code's refusal of `todo` that was not handled yet and no `todo` call has worked since; `row` is its message's id.
 export async function findTodoRefusal($: EngineInterface, seen: string | undefined): Promise<{ row?: string } | undefined> {
 	const rows = await $.session.messages({ last: 6 });
 	if (!Array.isArray(rows)) return undefined;
+	const todoCalls = new Set(rows.flatMap(row => row.toolUses.filter(use => use.tool === TODO_TOOL_NAME).map(use => use.tool_use_id)));
 	for (const row of rows.toReversed()) {
 		if (row.uuid !== undefined && row.uuid === seen) return undefined;
+		// A `todo` call that worked after the refusal: the tool is there, so older refusals are stale.
+		if (row.toolUses.some(use => use.tool === TODO_TOOL_NAME && use.text !== undefined && use.isError !== true)) return undefined;
 		for (const result of row.toolResults ?? []) {
+			if (todoCalls.has(result.tool_use_id) && result.isError !== true) return undefined;
 			if (REFUSED.exec(result.text ?? "")?.[1] === TODO_TOOL_NAME) return { row: row.uuid };
 		}
 	}

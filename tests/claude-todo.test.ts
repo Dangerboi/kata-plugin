@@ -1833,6 +1833,18 @@ test("a todo call that works again clears the unavailable mark, and a refusal of
 	expect(runtime()!.todoGone).toBe(true);
 });
 
+test("a refused todo call followed by one that worked in the same turn does not mark todo unavailable", async () => {
+	const h = host();
+	await h.start();
+	h.thread.push(refusal("todo"));
+	h.thread.push({ role: "assistant", text: "", uuid: "a-ok", toolUses: [{ tool_use_id: "toolu_2", tool: "todo", input: {}, text: "ok" }] });
+	h.thread.push({ role: "user", text: "", toolUses: [], uuid: "u-ok", toolResults: [{ tool_use_id: "toolu_2", text: "ok" }] });
+	await h.turnComplete();
+	expect(runtime()!.todoGone).toBe(false);
+	expect(h.toasts).toEqual([]);
+	expect(((await h.prompt()).context ?? []).join("\n")).not.toContain("kata CLI instead");
+});
+
 test("a subagent's turn end never marks todo unavailable", async () => {
 	const h = host();
 	await h.start();

@@ -438,3 +438,16 @@ test("a spawn citing two outside tickets with none marked is still refused, and 
   await expectRejection(a.delegates.check([`Look at ${x} and ${y}`], undefined, undefined, NO_JOB), /one ticket per task[\s\S]*"task: <ref>"/);
   expect(await a.delegates.check([`task: ${x}; ${y} is background`], undefined, undefined, NO_JOB)).toEqual([{ ref: x, ticket: true, title: "Ticket X", context: [y] }]);
 });
+
+test("a deferred last-task close that lands in a later op's sweep closes the automatic parent in that op", async () => {
+  const a = lead(); const parent = await a.plan(["Only task"]);
+  fault.throttled = args => args[0] === "close" && args[1] !== parent;
+  const refused = await a.core.todo.apply(a.ctx, "done", { task: "Only task", message: MESSAGE, evidence: EVIDENCE }, NO_JOB);
+  fault.throttled = undefined;
+  expect(refused.isError).toBeUndefined();
+  expect((await show(parent)).children[0].status).toBe("open");
+  fault.skew = 120_000;
+  // The op itself closes nothing: the close deferred above lands in its sweep, and the parent is audited after it.
+  await a.core.todo.apply(a.ctx, "append", { items: ["Only task"] }, NO_JOB);
+  expect((await show(parent)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
+});
