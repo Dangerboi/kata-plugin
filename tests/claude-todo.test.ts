@@ -2175,19 +2175,29 @@ test("an appended item citing a ticket gets its own issue, a related link and on
 	expect(String(second.result)).toContain(`cites ${cited}`);
 });
 
-test("a claim of the plan parent leaves no stale note, and an init with a ref clears notes of earlier claims", async () => {
+test("items that cite tickets in one call are told in one line", async () => {
 	const h = host();
 	await h.start();
+	await h.todo({ op: "init", items: ["Cite batch base"] });
+	const [t1, t2] = [await issue("First cited"), await issue("Second cited")];
+	const lines = String((await h.todo({ op: "append", items: [`Check ${PROJECT}#${t1}`, `Check ${PROJECT}#${t2}`] })).result).split("\n").filter(line => line.includes(" cites "));
+	expect(lines).toHaveLength(1);
+	expect(lines[0]).toContain(`${PROJECT}#${t1}`);
+	expect(lines[0]).toContain(`${PROJECT}#${t2}`);
+});
+
+test("a claim of the plan parent leaves no stale note, and an init that binds another parent clears notes of earlier claims", async () => {
+	const h = host();
+	await h.start();
+	const ok = () => ({ result: "ok", text: "ok" });
 	const a = await issue("Claimed plan parent");
-	const b = await issue("Second plan parent");
-	await h.todo({ op: "init", ref: a, items: ["Under A"] });
-	const piped = `kata claim ${a} --if-unowned | tail -1`;
-	const first = await bash(h, piped, () => ({ result: "ok", text: "ok" }));
-	expect(first.context).toBeUndefined();
 	const stray = await issue("Stray claim");
-	const claim = `kata claim ${stray} --if-unowned | tail -1`;
-	await bash(h, claim, () => ({ result: "ok", text: "ok" }));
-	await h.todo({ op: "init", ref: b, items: ["Under B"], replace: true });
-	const after = await bash(h, "true", () => ({ result: "ok", text: "ok" }));
+	await bash(h, `kata claim ${stray} --if-unowned | tail -1`, ok);
+	await bash(h, `kata claim ${a} --if-unowned | tail -1`, ok);
+	await h.todo({ op: "init", ref: a, items: ["Under A"] });
+	const after = await bash(h, "true", ok);
 	expect(String(after.context ?? "")).not.toContain("not the plan parent");
+	await bash(h, `kata claim ${a} --if-unowned | tail -1`, ok);
+	const again = await bash(h, "true", ok);
+	expect(String(again.context ?? "")).not.toContain("not the plan parent");
 });

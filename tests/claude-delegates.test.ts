@@ -2057,10 +2057,21 @@ test("a cited ref with no Kata issue is context: the spawn runs untracked, the l
 	const missing = `${PROJECT}#zzz9`;
 	const spawned = await agentCall(h, { prompt: `Summarise {"pr":"${missing}"} for the changelog.`, description: "Summarise PR" }, "agent-missing");
 	expect(spawned.deny).toBeUndefined();
+	expect(String(spawned.context ?? "")).toContain("Summarise PR runs untracked");
 	const first = (await h.todo({ op: "start", task: "Implement parser module" })).result.split("\n").filter((line: string) => line.includes("no Kata issue"));
 	expect(first).toHaveLength(1);
 	expect(first[0]).toContain(missing);
 	expect((await h.todo({ op: "view" })).result).not.toContain("no Kata issue");
 	const workflow = await h.spawn({ tool_use_id: "toolu_wf_missing", workflow: { runId: "wf_m", agentIndex: 1 }, prompt: `Review {"pr":"${missing}"}`, description: "" }, "wf-missing");
 	expect(workflow.deny).toBeUndefined();
+	// Beside a real target, a missing ref is left out of the context the delegate is told to read.
+	const gone = `${PROJECT}#zzz7`, prompt = `Work on "Document the parser output". See ${gone} for background.`;
+	let bound = "";
+	await h.fire("tool.call", { tool: "Agent", tool_use_id: "toolu_ctx", prompt, description: "Docs" }, async () => {
+		bound = tagged((await h.spawn({ tool_use_id: "toolu_ctx", prompt, description: "Docs" }, "agent-ctx")).prompt);
+		return { text: "Async agent launched successfully." };
+	});
+	expect(bound).toContain("Your Kata issue is");
+	expect(bound).not.toContain(gone);
+	expect((await h.todo({ op: "view" })).result).toContain(`${gone} in a subagent's task text is no Kata issue`);
 });

@@ -561,6 +561,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	let queue: Promise<unknown> = Promise.resolve();
 	let warnedFor: string | undefined;
 	let currentId: string | undefined;
+	// Plan items made since the last result whose text cites a ticket: the next result tells them in one line (see `leadLines`).
+	const citedNow: { item: string; cited: string; ref: string }[] = [];
 	// The one way a feature queues a one-time line for the lead's next todo result (see `./lead-notices`): for the current session's lead only, and none while its plan is local.
 	// `ctx`: the call it comes from, when there is one; a delegate's or another session's tells nothing. `keep`: the line is queued whatever the plan is, for an event whose cursor
 	// has moved on (a verdict), so nothing else would tell the lead. `session`: the session the line is queued on.
@@ -1202,7 +1204,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// Only a bind that starts a session this core did not already hold restores delegates: /tree and a branch switch keep the same one.
 		const isNew = currentId !== id, previous = currentId;
 		currentId = id;
-		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); }
+		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); citedNow.length = 0; }
 		else { state.notices = prior.notices; state.endedParent = prior.endedParent; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.toldUnresolved = prior.toldUnresolved; state.autoParentTold = prior.autoParentTold; state.ownerChecked = prior.ownerChecked; state.namedParentTold = prior.namedParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; state.planned = prior.planned; state.lead = prior.lead; state.verdictCursor = prior.verdictCursor; }
 		currentCtx = ctx;
 		const branch: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
@@ -1473,22 +1475,21 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			...blockers.flatMap(ref => ["--blocked-by", ref]), ...(related ? ["--related", related] : []), "--", content,
 		];
 		// A cited ref Kata has no issue for (a GitHub ref, say) is only text: the next cited ref is tried, and none left gives no link and no line.
-		// A federated project refuses the link; the line stays.
+		// Any other refusal of the link (a federated or archived project, a claim the cited issue needs) creates the item without it; the line stays.
 		const linkable = [...cites];
 		let cited: string | undefined, created: Created | { deleted: string; error: unknown } | undefined;
 		while (!created) {
 			cited = linkable[0];
 			try { created = await keyedCreate(job, key, args(cited), cwd, true); }
 			catch (error) {
-				if (!cited) throw error;
+				if (!cited || !(error instanceof KataError) || isUnusable(error)) throw error;
 				if (isKataCode(error, "issue_not_found")) { linkable.shift(); continue; }
-				if (!isKataCode(error, "federated_read_only")) throw error;
 				created = await keyedCreate(job, key, args(), cwd, true);
 			}
 		}
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
-		if (cited) tellLead(`cited:${ref}`, citedLine(content, cited, ref));
+		if (cited) citedNow.push({ item: content, cited, ref });
 		pool.push({ ref, content, phase, status });
 		// A replay writes no links; a new task's `--blocked-by` bumps each blocker once.
 		if (!created.adopted && !created.replayed) for (const blocker of blockers) await rebaseClose(job, blocker, cwd, 1);
@@ -2430,9 +2431,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			if (!target) refuseDropped(params.replace === true, state.plan.tasks, wanted);
 			const creates = needsParent(desired.map(d => d.content));
 			if (target || creates) {
+				const prior = state.plan.parent;
 				await ensureParent(job, params, ctx);
-				// An init that names its parent starts the plan afresh: a claim seen before it is not news about this plan.
-				if (target) state.claimNotes.clear();
+				// An init that binds a different parent starts the plan afresh: a claim seen before it is not news about this plan.
+				if (target && state.plan.parent !== prior) state.claimNotes.clear();
 				if (creates && !state.plan.local) await reopenForChild(job);
 			}
 			cwd = state.plan.workspace;
@@ -2641,6 +2643,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// A line taken is told: the snapshot is saved again, so a reload does not bring it back.
 	const leadLines = (ctx: HostContext): string[] => {
 		if (!main(ctx) || sid(ctx) !== currentId) return [];
+		if (citedNow.length) { const items = citedNow.splice(0); tellLead(`cited:${items.map(i => i.ref).join(",")}`, citedLine(items)); }
 		const lines = state.lead.take();
 		if (lines.length) void serial(async job => { persist(job); }).catch(debug);
 		return lines;

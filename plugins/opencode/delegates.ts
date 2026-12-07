@@ -540,17 +540,31 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			if (isUnusable(error)) throw error;
 			if (isKataCode(error, "issue_not_found")) {
 				throw new Refusal(taskPosition(text, found.ref!)
-					? `${which} marks ${found.ref} as its task, but Kata has no such issue (${messageOf(error)}). Fix the ref, or drop the "task:" mark if ${found.ref} is only cited (a GitHub ref, say).`
+					? `${which} marks ${found.ref} as its task, but Kata has no such issue (${messageOf(error)}). Fix the ref; if ${found.ref} is only cited (a GitHub ref, say), do not mark it as the task.`
 					: `${which} names ${found.ref}, which cannot be delegated: ${messageOf(error)}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`, undefined, found.ref);
 			}
 			throw new Refusal(`${which} names ${found.ref}, which cannot be delegated: ${messageOf(error)}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`); }
 		found.title ??= ticket.title;
 	}
 
-	// resolveSpawn and reserve together: a ref Kata has no issue for, that the text does not mark as its task, is read as text and left out, and added to
-	// `unresolved` for the caller to tell the lead once the spawn is accepted.
+	// Refs Kata answered it has no issue for, kept so a later spawn citing one is not read again (see `resolveChecked`).
+	const missing = new Set<string>();
+	// Whether Kata has no issue for `ref`: false when it has one or another error keeps it from saying. Throws when Kata is unusable.
+	async function absent(job: Job, ref: string, workspace: string): Promise<boolean> {
+		if (missing.has(ref)) return true;
+		try { await env.kata.show(job, ref, workspace); return false; }
+		catch (error) {
+			if (isUnusable(error)) throw error;
+			if (!isKataCode(error, "issue_not_found")) { env.debug(error); return false; }
+			missing.add(ref);
+			return true;
+		}
+	}
+	// resolveSpawn and reserve together: a ref Kata has no issue for, that the text does not mark as its task, is read as text and left out (of the
+	// targets and of the context the delegate is told to read), and added to `unresolved` for the caller to tell the lead once the spawn is accepted.
 	async function resolveChecked(job: Job, text: string, src: Source, held: ReadonlySet<string>, projects: ReadonlySet<string>, which: string, leadTeammate: string | undefined, unresolved: Set<string>): Promise<Resolved> {
 		const ignore = new Set<string>();
+		const planned = (ref: string) => src.tasks.some(task => task.ref === ref || task.ticket === ref) || isParent(ref, src.parent);
 		for (;;) {
 			let found: Resolved;
 			try {
@@ -561,16 +575,21 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				const before = ignore.size;
 				if (error.missing !== undefined && !taskPosition(text, error.missing)) ignore.add(error.missing);
 				else if (error.targets) {
-					for (const t of error.targets) {
-						if (src.tasks.some(task => task.ref === t || task.ticket === t) || taskPosition(text, t)) continue;
-						try { await env.kata.show(job, t, src.workspace); }
-						catch (shown) { if (isKataCode(shown, "issue_not_found")) ignore.add(t); else if (isUnusable(shown)) throw shown; }
-					}
+					// An unusable Kata cannot tell a missing ref from a real one: the refusal stands as it was.
+					try { for (const t of error.targets) if (!planned(t) && !taskPosition(text, t) && await absent(job, t, src.workspace)) ignore.add(t); }
+					catch { throw error; }
 				}
 				if (ignore.size > before) continue;
 				throw error;
 			}
-			for (const ref of ignore) unresolved.add(ref);
+			if (found.context?.length) {
+				try { for (const ref of found.context) if (!planned(ref) && await absent(job, ref, src.workspace)) ignore.add(ref); }
+				catch (error) { env.debug(error); }
+				const { context: cited, ...rest } = found;
+				const context = cited.filter(ref => !ignore.has(ref));
+				found = context.length ? { ...rest, context } : rest;
+			}
+			for (const ref of ignore) { unresolved.add(ref); missing.add(ref); }
 			return found;
 		}
 	}
@@ -622,7 +641,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// or the plan has no items; else the open item it resembles, if any.
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
 		const named = namedTargets(src.tasks, r.text, projects, src.parent);
-		if (!src.tasks.length || named.tasks.length || named.tickets.length) return undefined;
+		// A ref Kata has no issue for names nothing (see `absent`).
+		if (!src.tasks.length || named.tasks.length || named.tickets.some(ref => !missing.has(ref))) return undefined;
 		if (src.parent && (citesIssue(r.text, src.parent) || await namesParentTitle(job, src, r.text))) return undefined;
 		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => isParent(t.ticket, src.parent) || held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
 		return match ? { match } : {};

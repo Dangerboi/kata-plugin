@@ -230,9 +230,9 @@ export const workFolderLine = (project: string, folder: string, planProject: str
 export const delegateFolderLine = (name: string, folder: string, project: string, ref: string, parent: string) =>
 	`Kata: ${name} works in ${folder}, in project ${project}, and its issue ${ref} is in ${projectOf(ref)}. To track it in ${project}, run \`kata create --project ${project} --parent ${parent} --body "Part of plan ${parent}: <what it is for>" "<title>"\` (without --parent if Kata refuses the link with 409 federated_read_only, naming the plan in the body), plan it as a ticket item \`${project}#<id>: <action>\` and delegate that.`;
 
-// A plan item whose text cites a ticket: it got its own issue, related to the cited one.
-export const citedLine = (item: string, cited: string, ref: string) =>
-	`Kata: "${item}" cites ${cited} and got its own issue ${ref}. To work a cited ticket itself, drop its item and append "<ticket>: <action>".`;
+// Plan items made in one call whose text cites a ticket: each got its own issue, related to the cited one.
+export const citedLine = (items: readonly { item: string; cited: string; ref: string }[]) =>
+	`Kata: ${items.map(i => `"${i.item}" cites ${i.cited} and got its own issue ${i.ref}`).join("; ")}. To work a cited ticket itself, drop its item and append "${items.length === 1 ? items[0].cited : "<ticket>"}: <action>".`;
 
 export function todoNoticeLine(n: TodoNotice): string {
 	switch (n.kind) {
