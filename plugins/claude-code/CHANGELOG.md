@@ -13,11 +13,16 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ### Fixed
 
+#### Delegates
+
+- A hand back no longer replaces a request someone else left the lead on that issue, on Kata releases after 0.24.0 (CLI and daemon both have `kata notify --no-replace`); the issue still gets `needs-review`. Thanks to @salmonumbrella ([#267](https://github.com/Dangerboi/kata-plugin/issues/267)).
+
 #### Inbox and attention
 
 - The live inbox and a lead's verdict lines start on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page. Before, they could fail to start once Kata held 1000 or more events.
 - A lead's verdict lines go on after its Kata daemon is restored from an older database, on Kata releases after 0.24.0. Before, they stopped until Kata had recorded as many events again as the restore took away.
   - An earlier version of the plugin that resumes a lead this version saved can tell a verdict line it told before once more.
+- On Kata releases after 0.24.0, a request sent after the Kata daemon is restored from an older database reaches the lead even when the lead's stream saw an earlier request on that issue before the restore. Before, the live inbox dropped it. Thanks to @salmonumbrella ([#268](https://github.com/Dangerboi/kata-plugin/issues/268)).
 
 #### Repository content
 
