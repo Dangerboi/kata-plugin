@@ -6,7 +6,6 @@ import { nodePlatform } from "../core/node-host";
 import { delegateWhere } from "../core/kata-toml";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
-export { PLUGIN_VERSION } from "../version";
 
 // Codex 0.174.0's spawn tool, with default features and with multi_agent_v2.
 const SPAWN = "collaborationspawn_agent";
@@ -198,7 +197,7 @@ async function run() {
 
   if (name === "PostToolUse" && (tool === "Bash" || tool === "apply_patch")) {
     await withCore(event, async (core, ctx, state) => {
-      // Codex's result is the output text alone, with no exit code, so it proves nothing (a failed `kata claim` is no claim).
+      // Codex reports a Bash result as its output text alone, with no exit code (exitCode: null).
       await core.tools.result(ctx, { toolName: tool, input: inputOf, content: event.tool_response, details: { exitCode: null } });
       // A tool result is progress for the persistent Stop reminder cap.
       state.stopAttempts = 0;
