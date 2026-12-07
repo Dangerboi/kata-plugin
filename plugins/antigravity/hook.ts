@@ -161,20 +161,23 @@ async function locked<T>(id: string, run: () => Promise<T>): Promise<T> {
 	const lock = `${fileOf(id)}.lock`, owner = path.join(lock, "owner"), token = `${process.pid}:${Math.random().toString(36).slice(2)}`;
 	const deadline = Date.now() + 8_000;
 	for (;;) {
-		try { await mkdir(lock); await writeFile(owner, token); break; }
-		catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		let made = false;
+		try { await mkdir(lock); made = true; }
+		catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+		if (made) {
+			// Removed by another process before the owner landed: wait and try again.
+			if (await writeFile(owner, token).then(() => true, () => false)) break;
+		} else {
 			const held = await readFile(owner, "utf8").catch(() => "");
 			const seen = await stat(lock).catch(() => undefined);
-			// Released since the mkdir: try again at once.
-			if (!seen) continue;
-			// Stale: its owner's process is gone, or no owner was ever written and the lock is old. The same lock (inode and owner) is removed, never a newer one.
+			// Stale: its owner's process is gone, or it names no process (none written yet, or torn) and the lock is a second old.
+			// Owner and inode are read again just before removing it, which narrows (does not close) the window for removing a newer lock.
 			const pid = Number(held.split(":", 1)[0]);
-			const stale = held ? pid > 0 && !running(pid) : Date.now() - seen.mtimeMs >= 1_000;
+			const stale = seen && (pid > 0 ? !running(pid) : Date.now() - seen.mtimeMs >= 1_000);
 			if (stale && await readFile(owner, "utf8").catch(() => "") === held && (await stat(lock).catch(() => undefined))?.ino === seen.ino) await rm(lock, { recursive: true, force: true });
-			if (Date.now() > deadline) throw new Error("Timed out waiting for the Antigravity state lock.");
-			await new Promise(resolve => setTimeout(resolve, 20));
 		}
+		if (Date.now() > deadline) throw new Error("Timed out waiting for the Antigravity state lock.");
+		await new Promise(resolve => setTimeout(resolve, 20));
 	}
 	try { return await run(); }
 	finally { if (await readFile(owner, "utf8").catch(() => "") === token) await rm(lock, { recursive: true, force: true }); }

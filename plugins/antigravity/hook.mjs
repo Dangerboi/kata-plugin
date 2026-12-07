@@ -10946,29 +10946,32 @@ async function locked(id, run) {
   const lock = `${fileOf(id)}.lock`, owner = path2.join(lock, "owner"), token = `${process.pid}:${Math.random().toString(36).slice(2)}`;
   const deadline = Date.now() + 8000;
   for (;; ) {
+    let made = false;
     try {
       await mkdir(lock);
-      await writeFile(owner, token);
-      break;
+      made = true;
     } catch (error) {
       if (error.code !== "EEXIST")
         throw error;
+    }
+    if (made) {
+      if (await writeFile(owner, token).then(() => true, () => false))
+        break;
+    } else {
       const held = await readFile2(owner, "utf8").catch(() => "");
       const seen = await stat2(lock).catch(() => {
         return;
       });
-      if (!seen)
-        continue;
       const pid = Number(held.split(":", 1)[0]);
-      const stale = held ? pid > 0 && !running(pid) : Date.now() - seen.mtimeMs >= 1000;
+      const stale = seen && (pid > 0 ? !running(pid) : Date.now() - seen.mtimeMs >= 1000);
       if (stale && await readFile2(owner, "utf8").catch(() => "") === held && (await stat2(lock).catch(() => {
         return;
       }))?.ino === seen.ino)
         await rm(lock, { recursive: true, force: true });
-      if (Date.now() > deadline)
-        throw new Error("Timed out waiting for the Antigravity state lock.");
-      await new Promise((resolve) => setTimeout(resolve, 20));
     }
+    if (Date.now() > deadline)
+      throw new Error("Timed out waiting for the Antigravity state lock.");
+    await new Promise((resolve) => setTimeout(resolve, 20));
   }
   try {
     return await run();

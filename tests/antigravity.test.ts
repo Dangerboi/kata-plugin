@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { agyText, applyEdit, childConversation, exitCode, handle, parseTask, REPLACEMENTS, type HookEvent } from "../plugins/antigravity/hook";
 import { EVIDENCE, MESSAGE, realKata } from "./kata-fixture";
@@ -104,6 +104,19 @@ test("the packaged hook runs under plain Node, and a failing hook lets the tool 
   const commands = Object.values(JSON.parse(readFileSync(path.join(plugin, "hooks.json"), "utf8")) as Record<string, any>)
     .flatMap(event => Object.values(event).flat()).flatMap((entry: any) => entry.hooks ? entry.hooks.map((hook: any) => hook.command) : [entry.command]);
   expect(new Set(commands)).toEqual(new Set(["node ./hook.mjs"]));
+});
+
+test("a state lock left by a dead hook, or with a torn owner once it is old, is taken over", async () => {
+  for (const owner of ["999999999:gone", ":"]) {
+    const c = conversation();
+    const lock = path.join(data, `${c.id}.json.lock`);
+    mkdirSync(lock);
+    writeFileSync(path.join(lock, "owner"), owner);
+    const old = new Date(Date.now() - 5_000);
+    utimesSync(lock, old, old);
+    expect(await c.tool("run_command", { CommandLine: "echo hi", WaitMsBeforeAsync: 5000, toolSummary: "echo" }).pre()).toEqual({ decision: "ask" });
+    expect(existsSync(lock)).toBe(false);
+  }
 });
 
 test("a tool the plugin has no objection to is answered ask, never a bare {}", async () => {
