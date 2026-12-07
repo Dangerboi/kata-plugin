@@ -60,31 +60,25 @@ test("parses Antigravity task checklist phases and statuses", () => {
 test("applies write_file content and edit_file replacement", () => {
   expect(applyEdit("old\n", { Target: "old", Replacement: "new" })).toBe("new\n");
   expect(applyEdit("old", { Content: "whole file" })).toBe("whole file");
-  expect(applyEdit("old", { CodeContent: "whole file" })).toBe("whole file");
-  expect(applyEdit("old\none\n", { TargetContent: "old", ReplacementContent: "new" })).toBe("new\none\n");
-  expect(applyEdit("old\none\n", { Replacements: [{ TargetContent: "old", ReplacementContent: "new" }, { TargetContent: "one", ReplacementContent: "two" }] })).toBe("new\ntwo\n");
-  expect(applyEdit("old\none\n", { TargetContent: ["old", "one"], ReplacementContent: ["new", "two"] })).toBe("new\ntwo\n");
+  expect(applyEdit("old\none\n", { Target: "old", Replacement: "new" })).toBe("new\none\n");
+  expect(applyEdit("old\none\n", { Edits: [{ Target: "old", Replacement: "new" }, { Target: "one", Replacement: "two" }] })).toBe("new\ntwo\n");
   expect(applyEdit("x x", { Target: "x", Replacement: "$& $$", AllowMultiple: true })).toBe("$& $$ $& $$");
-  expect(applyEdit("old old\none\n", { ReplacementChunks: [{ TargetContent: "old", ReplacementContent: "new", AllowMultiple: true }, { TargetContent: "one", ReplacementContent: "two" }] })).toBe("new new\ntwo\n");
-  expect(applyEdit("abc", { TargetContent: "", ReplacementContent: "x", AllowMultiple: true })).toBe("abc");
+  expect(applyEdit("old old\none\n", { Edits: [{ Target: "old", Replacement: "new", AllowMultiple: true }, { Target: "one", Replacement: "two" }] })).toBe("new new\ntwo\n");
+  expect(applyEdit("abc", { Target: "", Replacement: "x", AllowMultiple: true })).toBe("abc");
 });
 
 test("accepts Antigravity native file tool names and payloads", () => {
-  expect(applyEdit("native write", { TargetContent: "native write", ReplacementContent: "native replace" })).toBe("native replace");
-  expect(applyEdit("old", { old_string: "old", new_string: "new" })).toBe("new");
-  expect(applyEdit("old", { oldText: "old", newText: "new" })).toBe("new");
-  expect(applyEdit("old", { Target: ["old"], Replacement: ["new"] })).toBe("new");
+  expect(applyEdit("native write", { Target: "native write", Replacement: "native replace" })).toBe("native replace");
   expect(applyEdit("a\nb\n", { Edits: [{ Target: "a", Replacement: "A" }, { Target: "b", Replacement: "B" }] })).toBe("A\nB\n");
-  expect(applyEdit("native replace", { Replacements: [{ TargetContent: "native replace", ReplacementContent: "native multi" }] })).toBe("native multi");
   expect(applyEdit("a\nb\n", { Edits: [{ Target: "a", Replacement: "A" }, { Target: "b", Replacement: "B" }] })).toBe("A\nB\n");
   expect(applyEdit("- [ ] x\n- [ ] x\n", { Target: "- [ ] x", Replacement: "- [x] x", StartLine: 2, EndLine: 2 })).toBe("- [ ] x\n- [x] x\n");
-  expect(applyEdit("a\nb\n", { ReplacementChunks: [
+  expect(applyEdit("a\nb\n", { Edits: [
     { Target: "a", Replacement: "a\nx", StartLine: 1, EndLine: 1 },
     { Target: "b", Replacement: "B", StartLine: 2, EndLine: 2 },
   ] })).toBe("a\nx\nB\n");
   const hooks = JSON.parse(readFileSync(path.join(import.meta.dir, "../plugins/antigravity/hooks.json"), "utf8"));
-  expect(hooks.PreToolUse.PreToolUse[0].matcher).toContain("write_to_file");
-  expect(hooks.PreToolUse.PreToolUse[0].matcher).toContain("multi_replace_file_content");
+  expect(hooks.PreToolUse.PreToolUse[0].matcher).toContain("write_file");
+  expect(hooks.PreToolUse.PreToolUse[0].matcher).toBe("write_file|edit_file|run_command|invoke_subagent");
 });
 
 test("denies an unscoped edit when a task target is duplicated", () => isolatedData(() => {
@@ -92,7 +86,7 @@ test("denies an unscoped edit when a task target is duplicated", () => isolatedD
   try {
     writeFileSync(path.join(artifact, "task.md"), "# First\n- [ ] x\n# Second\n- [ ] x\n");
     const result = handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: {
-      name: "replace_file_content", args: { Path: "task.md", Target: ["- [ ] x"], Replacement: ["- [x] x"] },
+      name: "edit_file", args: { Path: "task.md", Edits: [{ Target: "- [ ] x", Replacement: "- [x] x" }] },
     } });
     expect(result).toMatchObject({ decision: "deny" });
   } finally {
@@ -105,7 +99,7 @@ test("denies an edit when any requested target is missing", () => isolatedData((
   try {
     writeFileSync(path.join(artifact, "task.md"), "- [ ] present\n");
     const result = handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: {
-      name: "multi_replace_file_content", args: { Path: "task.md", Replacements: [
+      name: "edit_file", args: { Path: "task.md", Edits: [
         { Target: "present", Replacement: "done" }, { Target: "missing", Replacement: "ignored" },
       ] },
     } });
@@ -116,8 +110,8 @@ test("denies an edit when any requested target is missing", () => isolatedData((
 }));
 
 test("recognizes only the artifact task file", () => {
-  expect(taskFile({ artifactDirectoryPath: "/tmp/brain/a", toolCall: { args: { path: "task.md" } } })).toBe("/tmp/brain/a/task.md");
-  expect(taskFile({ artifactDirectoryPath: "/tmp/brain/a", toolCall: { args: { path: "../task.md" } } })).toBeUndefined();
+  expect(taskFile({ artifactDirectoryPath: "/tmp/brain/a", toolCall: { args: { Path: "task.md" } } })).toBe("/tmp/brain/a/task.md");
+  expect(taskFile({ artifactDirectoryPath: "/tmp/brain/a", toolCall: { args: { Path: "../task.md" } } })).toBeUndefined();
 });
 
 test("ref guard names the first known tracker ref", () => {
@@ -156,7 +150,7 @@ test("shares known refs with a child conversation guard", () => isolatedData(roo
   writeFileSync(path.join(root, "lead.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }], refs: { wire: "demo#ab3d" }, children: {} }));
   expect(handle({ conversationId: "lead", hookEventName: "PreInvocation" })).toMatchObject({ injectSteps: expect.any(Array) });
   expect(handle({ conversationId: "child", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "git commit -m 'fix demo#ab3d'" } } })).toMatchObject({ decision: "deny" });
-  expect(handle({ conversationId: "child", hookEventName: "PreToolUse", cwd: root, workspacePaths: [root], toolCall: { name: "write_to_file", args: { Path: "notes.md", Content: "demo#ab3d" } } })).toMatchObject({ decision: "deny" });
+  expect(handle({ conversationId: "child", hookEventName: "PreToolUse", cwd: root, workspacePaths: [root], toolCall: { name: "write_file", args: { Path: "notes.md", Content: "demo#ab3d" } } })).toMatchObject({ decision: "deny" });
 }));
 
 test("commits task mirrors only after a successful PostToolUse", () => isolatedData(root => {
@@ -168,7 +162,7 @@ test("commits task mirrors only after a successful PostToolUse", () => isolatedD
   process.env.KATA_EXECUTABLE = fakeKata;
   try {
     writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "finished", status: "open", ref: "demo#ab3d" }], refs: { finished: "demo#ab3d" }, children: {} }));
-  const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { TargetFile: "task.md", Content: "- [x] finished" } } };
+  const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [x] finished" } } };
   expect(handle(event)).toMatchObject({ decision: "ask" });
   expect(handle({ ...event, hookEventName: "PostToolUse", error: "write failed" })).toMatchObject({ decision: "ask" });
   expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).tasks[0].status).toBe("open");
@@ -191,7 +185,7 @@ test("uses the explicit PostToolUse error field instead of result text", () => i
   process.env.KATA_EXECUTABLE = fakeKata;
   try {
     writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "finished", status: "open", ref: "demo#ab3d" }], refs: { finished: "demo#ab3d" }, children: {} }));
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { TargetFile: "task.md", Content: "- [x] finished" } } };
+    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [x] finished" } } };
     expect(handle(event)).toMatchObject({ decision: "ask" });
     expect(handle({ ...event, hookEventName: "PostToolUse", result: "The file contains the word error." })).toMatchObject({ decision: "ask" });
     expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).tasks[0].status).toBe("done");
@@ -211,7 +205,7 @@ test("rejects a completed item closed without proof", () => isolatedData(root =>
   process.env.KATA_EXECUTABLE = fakeKata;
   try {
     writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "finished", status: "open", ref: "demo#ab3d" }], refs: { finished: "demo#ab3d" }, children: {} }));
-    const result = handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { TargetFile: "task.md", Content: "- [x] finished" } } });
+    const result = handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [x] finished" } } });
     expect(result).toMatchObject({ decision: "deny" });
   } finally {
     if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
@@ -258,7 +252,7 @@ test("denies a structured create response without a project ref", () => isolated
 
 test("refuses an unverified completed item and clears failed subagent state", () => isolatedData(root => {
   const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { TargetFile: "task.md", Content: "- [x] sneaky" } } };
+  const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [x] sneaky" } } };
   expect(handle(event)).toMatchObject({ decision: "deny" });
   writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }], refs: { "wire hook": "demo#ab3d" }, children: {} }));
   const spawn = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Prompt: "wire hook" } } });
@@ -803,6 +797,32 @@ test("releases stale delegates at an idle Stop and continues only for open tasks
   expect(handle({ conversationId: "conversation", hookEventName: "Stop", fullyIdle: true, continuationActive: true })).toMatchObject({ decision: "ask" });
 }));
 
+test("tracks a child conversation and releases its assignment on child messages before the lead is idle", () => isolatedData(root => {
+  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
+    tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
+    refs: { "wire hook": "demo#ab3d" }, children: {},
+  }));
+  const spawn = { conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Prompt: "wire hook" } } };
+  expect(handle(spawn)).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
+  handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" }, result: { conversationId: "child-1" } });
+  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"]).toMatchObject({ status: "assigned", conversationId: "child-1" });
+  handle({ conversationId: "child-1", hookEventName: "PreToolUse", toolCall: { name: "send_message", args: { message: "done" } } });
+  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"].status).toBe("done");
+  expect(handle({ ...spawn, toolCall: { ...spawn.toolCall, id: "spawn-2" } })).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
+}));
+
+test("releases an untracked child assignment after invoke_subagent so the lead can retry", () => isolatedData(root => {
+  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
+    tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
+    refs: { "wire hook": "demo#ab3d" }, children: {},
+  }));
+  const spawn = { conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Prompt: "wire hook" } } };
+  handle(spawn);
+  handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" }, result: {} });
+  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"].status).toBe("done");
+  expect(handle({ ...spawn, toolCall: { ...spawn.toolCall, id: "spawn-2" } })).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
+}));
+
 test("adopts verified plan refs and binds each subagent entry", () => isolatedData(root => {
   const fakeKata = path.join(root, "fake-kata");
   writeFileSync(fakeKata, "#!/bin/sh\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"open\"}}';; create) printf '{\"issue\":{\"short_id\":\"new1\"},\"event\":{\"project_name\":\"demo\"}}';; esac\n");
@@ -822,7 +842,7 @@ test("adopts verified plan refs and binds each subagent entry", () => isolatedDa
     expect(result.overwrite.Subagents[2]).toEqual({ Prompt: "unmatched" });
     handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" } });
     const settled = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
-    expect(Object.values(settled.children).every((child: any) => child.status === "assigned")).toBe(true);
+    expect(Object.values(settled.children).every((child: any) => child.status === "done")).toBe(true);
   } finally {
     if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
     else process.env.KATA_EXECUTABLE = previousKata;

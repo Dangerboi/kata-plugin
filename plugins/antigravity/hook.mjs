@@ -1,5 +1,5 @@
 // hook.ts
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -1545,14 +1545,14 @@ function argString(args, ...names) {
 }
 function taskFile(event) {
   const root = artifactRoot(event);
-  const file = argString(event.toolCall?.args ?? {}, "Path", "path", "file_path", "TargetFile", "target");
+  const file = argString(event.toolCall?.args ?? {}, "Path");
   if (!root || !file)
     return;
   const absolute = path.resolve(root, file);
   return path.basename(absolute) === "task.md" && (absolute === path.join(root, "task.md") || absolute.startsWith(`${root}${path.sep}`)) ? absolute : undefined;
 }
 function applyEdit(current, args) {
-  const whole = argString(args, "content", "Content", "CodeContent");
+  const whole = argString(args, "Content");
   if (whole !== undefined)
     return whole;
   const replacePairs = (text, pairs) => {
@@ -1595,66 +1595,42 @@ function applyEdit(current, args) {
       text = text.slice(0, edit.start) + edit.value + text.slice(edit.end);
     return text;
   };
-  const replacementEntries = args.Edits ?? args.edits ?? args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
+  const replacementEntries = args.Edits;
   if (Array.isArray(replacementEntries)) {
     return replacePairs(current, replacementEntries.map((entry) => {
-      const target = argString(entry, "Target", "target", "TargetContent", "OldText", "oldText", "old_string", "Original", "original") ?? "";
-      const replacement = argString(entry, "Replacement", "replacement", "ReplacementContent", "NewText", "newText", "new_string", "Updated", "updated") ?? "";
+      const target = argString(entry, "Target") ?? "";
+      const replacement = argString(entry, "Replacement") ?? "";
       return { target, replacement, scope: { ...args, ...entry, AllowMultiple: (entry.AllowMultiple ?? args.AllowMultiple) === true } };
     }));
   }
-  if (Array.isArray(args.TargetContent) && Array.isArray(args.ReplacementContent)) {
-    return replacePairs(current, args.TargetContent.map((target, index) => {
-      const replacement = args.ReplacementContent[index];
-      return { target: typeof target === "string" ? target : "", replacement: typeof replacement === "string" ? replacement : "", scope: args };
-    }));
-  }
-  if (Array.isArray(args.Target) && Array.isArray(args.Replacement)) {
-    return replacePairs(current, args.Target.map((target, index) => {
-      const replacement = args.Replacement[index];
-      return { target: typeof target === "string" ? target : "", replacement: typeof replacement === "string" ? replacement : "", scope: args };
-    }));
-  }
-  const target = argString(args, "Target", "target", "TargetContent", "oldText", "old_string") ?? "";
-  const replacement = argString(args, "Replacement", "replacement", "ReplacementContent", "newText", "new_string") ?? "";
+  const target = argString(args, "Target") ?? "";
+  const replacement = argString(args, "Replacement") ?? "";
   return replacePairs(current, [{ target, replacement, scope: args }]);
 }
 function editPayloadRecognized(args) {
-  if (argString(args, "content", "Content", "CodeContent") !== undefined)
+  if (argString(args, "Content") !== undefined)
     return true;
-  const entries = args.Edits ?? args.edits ?? args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
+  const entries = args.Edits;
   if (Array.isArray(entries))
     return true;
-  if (Array.isArray(args.TargetContent) && Array.isArray(args.ReplacementContent))
-    return true;
-  if (Array.isArray(args.Target) && Array.isArray(args.Replacement))
-    return true;
-  return argString(args, "Target", "target", "TargetContent", "oldText", "old_string") !== undefined || argString(args, "Replacement", "replacement", "ReplacementContent", "newText", "new_string") !== undefined;
+  return argString(args, "Target") !== undefined || argString(args, "Replacement") !== undefined;
 }
 function editHasLineScope(value) {
-  return ["StartLine", "EndLine", "startLine", "endLine", "start_line", "end_line", "LineStart", "LineEnd", "lineStart", "lineEnd", "line_start", "line_end", "Range", "range", "lineRange", "line_range"].some((name) => value[name] !== undefined);
+  return value.StartLine !== undefined || value.EndLine !== undefined;
 }
 function ambiguousEditTarget(current, args) {
   const targets = [];
-  const entries = args.Edits ?? args.edits ?? args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
+  const entries = args.Edits;
   if (Array.isArray(entries)) {
     for (const entry of entries) {
       if (entry && typeof entry === "object") {
-        const value = argString(entry, "Target", "target", "TargetContent", "oldText", "old_string");
+        const value = argString(entry, "Target");
         if (value)
           targets.push({ value, scoped: editHasLineScope(entry) || editHasLineScope(args), multiple: (entry.AllowMultiple ?? args.AllowMultiple) === true });
       }
     }
-  } else if (Array.isArray(args.TargetContent) && Array.isArray(args.ReplacementContent)) {
-    for (const value of args.TargetContent)
-      if (typeof value === "string" && value)
-        targets.push({ value, scoped: editHasLineScope(args), multiple: args.AllowMultiple === true });
-  } else if (Array.isArray(args.Target) && Array.isArray(args.Replacement)) {
-    for (const value of args.Target)
-      if (typeof value === "string" && value)
-        targets.push({ value, scoped: editHasLineScope(args), multiple: args.AllowMultiple === true });
   } else {
-    const value = argString(args, "Target", "target", "TargetContent", "oldText", "old_string");
+    const value = argString(args, "Target");
     if (value)
       targets.push({ value, scoped: editHasLineScope(args), multiple: args.AllowMultiple === true });
   }
@@ -1713,6 +1689,45 @@ function save(id, state) {
   writeFileSync(temporary, JSON.stringify(state, null, 2));
   renameSync(temporary, target);
   rememberRefs([...Object.values(state.refs), ...Object.values(state.pending?.refs ?? {})]);
+}
+function conversationIds(value, out = []) {
+  if (!value || typeof value !== "object")
+    return out;
+  if (Array.isArray(value)) {
+    for (const item of value)
+      conversationIds(item, out);
+    return out;
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if ((key === "conversationId" || key === "conversation_id") && typeof child === "string" && child)
+      out.push(child);
+    else if (child && typeof child === "object")
+      conversationIds(child, out);
+  }
+  return [...new Set(out)];
+}
+function releaseChildConversation(conversationId) {
+  let released = false;
+  let files = [];
+  try {
+    files = readdirSync(dataRoot()).filter((file) => file.endsWith(".json") && file !== "antigravity-refs.json");
+  } catch {
+    return false;
+  }
+  for (const file of files) {
+    const parentId = file.slice(0, -".json".length);
+    const state = load(parentId);
+    let changed = false;
+    for (const child of Object.values(state.children)) {
+      if (child.status === "assigned" && child.conversationId === conversationId) {
+        child.status = "done";
+        changed = released = true;
+      }
+    }
+    if (changed)
+      save(parentId, state);
+  }
+  return released;
 }
 function kata(args, cwd) {
   const result = spawnSync(process.env.KATA_EXECUTABLE || "kata", args, {
@@ -1963,21 +1978,17 @@ function inWorkspace(event, file) {
 }
 function writeContent(event) {
   const args = event.toolCall?.args ?? {};
-  const writeTool = ["write_file", "write_to_file"].includes(String(event.toolCall?.name));
-  const entries = args.Edits ?? args.edits ?? args.Replacements ?? args.replacements ?? args.ReplacementContents ?? args.ReplacementChunks;
-  const replacements = Array.isArray(entries) ? entries.map((entry) => argString(entry, "Replacement", "replacement", "ReplacementContent", "newText", "new_string") ?? "").join(`
-`) : undefined;
-  const parallel = Array.isArray(args.ReplacementContent) ? args.ReplacementContent.filter((value) => typeof value === "string").join(`
-`) : undefined;
-  const parallelReplacement = Array.isArray(args.Replacement) ? args.Replacement.filter((value) => typeof value === "string").join(`
+  const writeTool = event.toolCall?.name === "write_file";
+  const entries = args.Edits;
+  const replacements = Array.isArray(entries) ? entries.map((entry) => argString(entry, "Replacement") ?? "").join(`
 `) : undefined;
   return {
-    file: argString(args, "Path", "path", "file_path", "TargetFile", "target"),
-    text: writeTool ? argString(args, "content", "Content", "CodeContent") : replacements ?? parallel ?? parallelReplacement ?? argString(args, "Replacement", "replacement", "ReplacementContent", "newText", "new_string")
+    file: argString(args, "Path"),
+    text: writeTool ? argString(args, "Content") : replacements ?? argString(args, "Replacement")
   };
 }
-var isWriteTool = (name) => name === "write_file" || name === "write_to_file";
-var isEditTool = (name) => name === "edit_file" || name === "replace_file_content" || name === "multi_replace_file_content";
+var isWriteTool = (name) => name === "write_file";
+var isEditTool = (name) => name === "edit_file";
 function postWriteSucceeded(event) {
   if (event.error)
     return false;
@@ -2086,6 +2097,8 @@ function handle(event) {
   const state = load(id);
   const cwd = typeof event.cwd === "string" ? event.cwd : Array.isArray(event.workspacePaths) && typeof event.workspacePaths[0] === "string" ? event.workspacePaths[0] : process.cwd();
   const name = String(event.toolCall?.name ?? "");
+  if (name === "send_message")
+    releaseChildConversation(id);
   if (event.hookEventName === "PreToolUse" && name === "run_command") {
     const command = commandText(event);
     const refs = [...new Set([...Object.values(state.refs), ...sharedRefs()])];
@@ -2226,13 +2239,25 @@ ${plan}` } }] };
   if (event.hookEventName === "PostToolUse" && name === "invoke_subagent") {
     const callId = typeof event.toolCall?.id === "string" ? event.toolCall.id : undefined;
     const keys = callId ? Object.keys(state.children).filter((key) => key === callId || key.startsWith(`${callId}:`)) : [];
-    if (event.error)
+    if (event.error) {
       for (const key of keys)
         delete state.children[key];
+    } else if (keys.length) {
+      const ids = conversationIds(event.result);
+      if (!ids.length)
+        for (const key of keys)
+          state.children[key].status = "done";
+      else
+        keys.forEach((key, index) => {
+          if (ids[index])
+            state.children[key].conversationId = ids[index];
+        });
+    }
     save(id, state);
     return ask();
   }
   if (event.hookEventName === "Stop") {
+    releaseChildConversation(id);
     const canceled = String(event.terminationReason ?? "").toUpperCase() === "USER_CANCELED";
     if (!canceled && !event.continuationActive && event.fullyIdle !== false) {
       for (const child of Object.values(state.children))
