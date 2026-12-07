@@ -143,8 +143,13 @@ function planFixture(session: string) {
   const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-plan-"));
   const fake = path.join(root, "kata");
   const child = (id: string, title: string) => `{"short_id":"${id}","qualified_id":"demo#${id}","uid":"u-${id}","title":"${title}","status":"open","metadata":{"todo.phase":"Tasks"},"labels":[],"revision":1}`;
+  // The teammate an assignment writes is what `show` of that item then reports.
+  const item = (id: string, title: string) => `  "show demo#${id}"*) printf '{"issue":{"short_id":"${id}","qualified_id":"demo#${id}","uid":"u-${id}","title":"${title}","status":"open","owner":"codex-test","metadata":{"todo.phase":"Tasks","teammate":"%s"},"labels":[],"revision":2},"children":[],"labels":[]}\\n' "$(cat "${root}/teammate-${id}" 2>/dev/null)" ;;`;
   writeFileSync(fake, `#!/bin/sh
+[ "$1 $2 $4" = "meta set teammate" ] && printf '%s' "$5" > "${root}/teammate-\${3#demo#}"
 case "$1 $2" in
+${item("ab12", "Count the files")}
+${item("cd34", "Write the docs")}
   projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
   version*) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
   status*) printf '%s\\n' '{"actor":"codex-test"}' ;;
@@ -180,12 +185,20 @@ test("Codex binds two same-type children to their plan items by rollout agent_pa
     expect(f.spawn("call-a", "demo_ab12").stdout).toBe("");
     expect(f.state().calls).toEqual([{ id: "call-a", agentPath: "/root/demo_ab12", text: "demo_ab12 #ab12", ref: "demo#ab12" }]);
     expect(f.result("call-a", "demo_ab12", "{\"task_name\":\"/root/demo_ab12\"}").status).toBe(0);
-    expect(f.start("child-a", "/root/demo_ab12").status).toBe(0);
+    const startA = f.start("child-a", "/root/demo_ab12");
+    // A subagent hears its assignment only, not the lead's plan or update_plan rules.
+    const contextA = JSON.parse(startA.stdout).hookSpecificOutput.additionalContext;
+    expect(contextA).toContain("demo#ab12");
+    expect(contextA).not.toContain("update_plan");
     // The child first, before the spawn's result.
     expect(f.spawn("call-b", "demo_cd34").stdout).toBe("");
     expect(f.start("child-b", "/root/demo_cd34").status).toBe(0);
     expect(f.result("call-b", "demo_cd34", "{\"task_name\":\"/root/demo_cd34\"}").status).toBe(0);
     expect(f.record("child-a")).toMatchObject({ planRef: "demo#ab12", leadSessionId: "bind-lead", agent: "default" });
+    expect(f.record("child-a").state).toBe("assigned");
+    expect(f.record("child-b").state).toBe("assigned");
+    const rewrite = f.run({ hook_event_name: "PreToolUse", tool_name: "Bash", agent_id: "child-a", agent_type: "default", tool_use_id: "exec-1", tool_input: { command: "kata list" } });
+    expect(JSON.parse(rewrite.stdout).hookSpecificOutput.updatedInput.command).toContain(`--teammate '${f.record("child-a").teammate}'`);
     expect(f.record("child-b")).toMatchObject({ planRef: "demo#cd34", leadSessionId: "bind-lead" });
     expect(f.state().calls).toEqual([]);
 

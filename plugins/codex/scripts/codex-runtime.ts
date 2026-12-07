@@ -94,7 +94,7 @@ async function save(id: string, state: CodexState) {
 const locks = new Map<string, Promise<void>>();
 
 export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: ReturnType<typeof hostContext>, state: CodexState, save: () => Promise<void>, root: KataCore) => Promise<T>): Promise<T> {
-  const id = String(event.session_id || event.thread_id || "unknown");
+  const id = String(event.session_id || "unknown");
   const previous = locks.get(id) ?? Promise.resolve();
   let release!: () => void;
   const current = new Promise<void>(resolve => { release = resolve; });

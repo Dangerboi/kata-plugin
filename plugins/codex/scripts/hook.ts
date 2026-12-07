@@ -89,6 +89,8 @@ function codexWording(text: string): string {
 
 async function promptContext(core: any, ctx: any): Promise<string> {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
+  // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
+  if (agentId) return [codexWording(sections.assignment || ""), sections.inbox].filter(Boolean).join("\n\n");
   return [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo]
     .map((section, index) => index === 2 || index === 4 ? section : codexWording(section || ""))
     .filter(Boolean).join("\n\n");
@@ -137,7 +139,8 @@ async function run() {
       const call = agentPath ? state.calls.find((item: CodexCall) => item.agentPath === agentPath) : undefined;
       if (call) state.calls = state.calls.filter((item: CodexCall) => item !== call);
       if (!state.delegates.some(record => record.id === agentId)) {
-        await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: call?.text ?? "", agent: typeof event.agent_type === "string" ? event.agent_type : undefined, call: call?.id, index: 0, untracked: !call }, NO_JOB);
+        // Each hook is its own process, so the spawn's check reserved nothing here: the start decides from the call's text.
+        await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: call?.text ?? "", agent: typeof event.agent_type === "string" ? event.agent_type : undefined, untracked: !call }, NO_JOB);
       }
       context("SubagentStart", await promptContext(core, ctx));
     });
@@ -227,7 +230,7 @@ async function run() {
       return;
     }
     await withCore(event, async (core, ctx, state, save) => {
-      // A child starts while its spawn runs, so a call still waiting at the lead's stop has no child coming.
+      // Codex starts a child right after its spawn's result, before the lead's turn ends, so a call still waiting here is stale and would hold its item.
       state.calls = [];
       const last = String(event.last_assistant_message ?? "");
       if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); await save(); return; }

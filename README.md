@@ -8,7 +8,7 @@ Kata work tracking for oh-my-pi, pi, OpenCode, Claude Code and Codex. Plans, and
 | [pi](docs/reference/pi.md) | Plans and delegate Pi processes |
 | [OpenCode](docs/reference/opencode.md) | Plans, as one whole-list `todowrite` tool checked against Kata, and the `subagent` delegates that work them |
 | [Claude Code](docs/reference/claude-code.md) | Plans, as one `todo` tool in place of the task tools, and the agents that work them: `Agent` subagents, Workflow agents and teammates |
-| [Codex](docs/reference/codex.md) | Native `update_plan` lists and `spawn_agent` subagents |
+| [Codex](docs/reference/codex.md) | Native `update_plan` lists and the subagents a lead spawns |
 
 ## Quick start
 
