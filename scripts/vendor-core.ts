@@ -15,7 +15,6 @@ const targets = [
 	{ dir: "plugins/pi", importer: "plugins/pi" },
 	{ dir: "plugins/opencode", importer: "plugins/opencode" },
 	{ dir: "plugins/claude-code/core", importer: "plugins/claude-code/hooks" },
-	{ dir: "plugins/antigravity/core", importer: "plugins/antigravity" },
 ];
 
 const SPECIFIER = /(?:from|import\s*\(?)\s*["'](\.[^"']*)["']/g;
@@ -51,13 +50,7 @@ function reached(target: { dir: string; importer: string }): string[] {
 for (const target of targets) {
 	const dir = path.join(root, target.dir);
 	const modules = reached(target);
-	if (!existsSync(dir)) {
-		if (check) {
-			if (modules.length > 0) throw new Error(`${target.dir} is stale; run bun run build:plugins.`);
-			continue;
-		}
-		mkdirSync(dir, { recursive: true });
-	}
+	if (!check) mkdirSync(dir, { recursive: true });
 	for (const name of modules) {
 		const copy = path.join(dir, name);
 		if (existsSync(copy) && !readFileSync(copy, "utf8").startsWith(GENERATED)) throw new Error(`${target.dir}/${name} is hand-written and shares its name with core/${name}; rename one of them.`);

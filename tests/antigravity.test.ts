@@ -1,891 +1,252 @@
-import { expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { applyEdit, handle, parseTask, refGuard, taskFile } from "../plugins/antigravity/hook";
+import { applyEdit, childConversation, exitCode, handle, parseTask, type HookEvent } from "../plugins/antigravity/hook";
+import { EVIDENCE, MESSAGE, realKata } from "./kata-fixture";
 
-test("the packaged hook command starts under plain Node", () => isolatedData(root => {
-  const hooks = JSON.parse(readFileSync(path.join(import.meta.dir, "../plugins/antigravity/hooks.json"), "utf8"));
-  const command = hooks.SessionStart.SessionStart[0].command as string;
-  expect(command).toBe("node ./hook.mjs");
-  const [executable, ...args] = command.split(" ");
-  const result = spawnSync(executable, args, {
-    cwd: path.join(import.meta.dir, "../plugins/antigravity"),
-    input: JSON.stringify({ hookEventName: "SessionStart", conversationId: "node-smoke" }),
-    encoding: "utf8",
-    env: { ...process.env, PLUGIN_DATA: root },
+// The Antigravity hook against a real Kata, fed the payloads agy 1.5.23 sent in the maintainer's capture
+// (https://gist.github.com/Dangerboi/d3cd52cb662e45110595970792c35147): field names, tool names and `result` texts as captured.
+const PROJECT = "agytest";
+const { kata, show, cwd, scratch, sessionParents } = realKata({ prefix: "antigravity", author: "antigravity-builder", project: PROJECT, adopt: true });
+const plugin = path.join(import.meta.dir, "../plugins/antigravity");
+
+let data = "", sequence = 0;
+beforeEach(() => {
+  data = mkdtempSync(path.join(scratch, "plugin-data-"));
+  process.env.PLUGIN_DATA = data;
+});
+
+// A conversation as agy names it: its id, its root (the lead's id; its own for a lead) and its artifact folder.
+function conversation(root?: string) {
+  const id = `${root ? "child" : "lead"}-${++sequence}-${crypto.randomUUID()}`;
+  const brain = path.join(scratch, "brain", id);
+  mkdirSync(brain, { recursive: true });
+  const base = { artifactDirectoryPath: brain, conversationId: id, cwd, rootConversationId: root ?? id, workspacePaths: [cwd], modelName: "gemini-4-hydrogen-high" };
+  const event = (hookEventName: string, extra: HookEvent = {}) => handle({ ...base, hookEventName, ...extra });
+  const tool = (name: string, args: HookEvent, id = `call_${++sequence}`) => ({
+    pre: () => event("PreToolUse", { stepIdx: 2, toolCall: { args, id, name } }),
+    post: (result: string, error = "") => event("PostToolUse", { error, result, stepIdx: 2, toolCall: { args, id, name } }),
   });
-  expect(result.status).toBe(0);
-  expect(JSON.parse(result.stdout)).toMatchObject({ decision: "ask" });
-}));
-
-test("the shipped hook.mjs preserves the TypeScript hook behavior", () => isolatedData(root => {
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [], refs: { task: "demo#ab3d" }, children: {} }));
-  const event = { conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "cd /tmp && kata close demo#ab3d --done\nkata close demo#efgh --done" } } };
-  const expected = handle(event);
-  const result = spawnSync("node", ["./hook.mjs"], {
-    cwd: path.join(import.meta.dir, "../plugins/antigravity"),
-    input: JSON.stringify(event),
-    encoding: "utf8",
-    env: { ...process.env, PLUGIN_DATA: root },
-  });
-  expect(result.status).toBe(0);
-  expect(JSON.parse(result.stdout)).toEqual(expected);
-  expect(JSON.parse(result.stdout).overwrite.CommandLine).toContain("KATA_TRANSCRIPT_AGENT=antigravity");
-  expect(JSON.parse(result.stdout).overwrite.CommandLine.match(/KATA_TRANSCRIPT_AGENT=antigravity/g)?.length).toBe(2);
-}));
-
-function isolatedData<T>(run: (root: string) => T): T {
-  const previous = process.env.PLUGIN_DATA;
-  const root = mkdtempSync(path.join(os.tmpdir(), "kata-antigravity-test-"));
-  process.env.PLUGIN_DATA = root;
-  try { return run(root); }
-  finally {
-    if (previous === undefined) delete process.env.PLUGIN_DATA;
-    else process.env.PLUGIN_DATA = previous;
-    rmSync(root, { recursive: true, force: true });
-  }
+  return { id, brain, task: path.join(brain, "task.md"), event, tool };
 }
 
-test("parses Antigravity task checklist phases and statuses", () => {
-  expect(parseTask("# Build\n- [ ] wire hook\n- [/] test it\n- [x] ship\n## Docs\n- [ ] explain")).toEqual([
-    { phase: "Build", content: "wire hook", status: "open" },
-    { phase: "Build", content: "test it", status: "working" },
-    { phase: "Build", content: "ship", status: "done" },
-    { phase: "Docs", content: "explain", status: "open" },
+const stop = (fullyIdle = true) => ({ continuationActive: false, error: "", executionNum: 0, fullyIdle, terminationReason: "NO_TOOL_CALL" });
+const writeTask = (c: ReturnType<typeof conversation>, Content: string) => c.tool("write_file", { ArtifactMetadata: { RequestFeedback: false, Summary: "Task checklist", UserFacing: true }, Content, Overwrite: true, Path: c.task });
+const editTask = (c: ReturnType<typeof conversation>, args: HookEvent) => c.tool("edit_file", { ArtifactMetadata: { RequestFeedback: false, Summary: "Task checklist", UserFacing: true }, Path: c.task, ...args });
+const savedOf = (root: string) => JSON.parse(readFileSync(path.join(data, `${root}.json`), "utf8"));
+async function childrenOf(lead: string): Promise<any[]> {
+  const [parent] = await sessionParents("antigravity", lead);
+  return parent ? (await show(parent.short_id)).children : [];
+}
+const refOf = (issue: any) => `${PROJECT}#${issue.short_id}`;
+const close = (ref: string) => kata(["close", ref, "--done", "--message", MESSAGE, "--test", EVIDENCE[0].slice("test:".length), "--json"]);
+
+// agy writes the file between its PreToolUse and PostToolUse; the tests do the same.
+async function written(c: ReturnType<typeof conversation>, call: ReturnType<typeof writeTask>, content: string, result: string) {
+  expect(await call.pre()).toEqual({ decision: "ask" });
+  writeFileSync(c.task, content);
+  expect(await call.post(result)).toEqual({});
+}
+
+test("task.md lines become phases and native statuses", () => {
+  expect(parseTask("# Tasks\n\n- [ ] Count files\n- [/] Write summary\n## Docs\n- [x] Ship\nplain text")).toEqual([
+    { name: "Tasks", tasks: [{ content: "Count files", status: "pending" }, { content: "Write summary", status: "in_progress" }] },
+    { name: "Docs", tasks: [{ content: "Ship", status: "completed" }] },
   ]);
+  expect(parseTask("- [ ] One\n- [ ] Two\n")).toEqual([{ name: "Tasks", tasks: [{ content: "One", status: "pending" }, { content: "Two", status: "pending" }] }]);
 });
 
-test("applies write_file content and edit_file replacement", () => {
-  expect(applyEdit("old\n", { Target: "old", Replacement: "new" })).toBe("new\n");
-  expect(applyEdit("old", { Content: "whole file" })).toBe("whole file");
-  expect(applyEdit("old\none\n", { Target: "old", Replacement: "new" })).toBe("new\none\n");
-  expect(applyEdit("old\none\n", { Edits: [{ Target: "old", Replacement: "new" }, { Target: "one", Replacement: "two" }] })).toBe("new\ntwo\n");
-  expect(applyEdit("x x", { Target: "x", Replacement: "$& $$", AllowMultiple: true })).toBe("$& $$ $& $$");
-  expect(applyEdit("old old\none\n", { Edits: [{ Target: "old", Replacement: "new", AllowMultiple: true }, { Target: "one", Replacement: "two" }] })).toBe("new new\ntwo\n");
-  expect(applyEdit("abc", { Target: "", Replacement: "x", AllowMultiple: true })).toBe("abc");
+test("the write_file and edit_file arguments agy sends give the file they leave", () => {
+  expect(applyEdit("old", { Content: "- [ ] One\n", Overwrite: true })).toBe("- [ ] One\n");
+  expect(applyEdit("# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n", { Target: "- [ ] Count files", Replacement: "- [x] Count files" })).toBe("# Tasks\n\n- [x] Count files\n- [ ] Write summary\n");
+  expect(applyEdit("- [ ] One\n- [ ] Two\n- [ ] Three\n", { Edits: [{ Replacement: "- [x] One", Target: "- [ ] One" }, { Replacement: "- [x] Three", Target: "- [ ] Three" }] })).toBe("- [x] One\n- [ ] Two\n- [x] Three\n");
+  expect(applyEdit("a", { Target: "a", Replacement: "$&$&" })).toBe("$&$&");
+  expect(applyEdit("a", { Target: "missing", Replacement: "b" })).toBeUndefined();
+  expect(applyEdit("a", { Path: "/tmp/x" })).toBeUndefined();
 });
 
-test("accepts Antigravity native file tool names and payloads", () => {
-  expect(applyEdit("native write", { Target: "native write", Replacement: "native replace" })).toBe("native replace");
-  expect(applyEdit("a\nb\n", { Edits: [{ Target: "a", Replacement: "A" }, { Target: "b", Replacement: "B" }] })).toBe("A\nB\n");
-  expect(applyEdit("a\nb\n", { Edits: [{ Target: "a", Replacement: "A" }, { Target: "b", Replacement: "B" }] })).toBe("A\nB\n");
-  expect(applyEdit("- [ ] x\n- [ ] x\n", { Target: "- [ ] x", Replacement: "- [x] x", StartLine: 2, EndLine: 2 })).toBe("- [ ] x\n- [x] x\n");
-  expect(applyEdit("a\nb\n", { Edits: [
-    { Target: "a", Replacement: "a\nx", StartLine: 1, EndLine: 1 },
-    { Target: "b", Replacement: "B", StartLine: 2, EndLine: 2 },
-  ] })).toBe("a\nx\nB\n");
-  const hooks = JSON.parse(readFileSync(path.join(import.meta.dir, "../plugins/antigravity/hooks.json"), "utf8"));
-  expect(hooks.PreToolUse.PreToolUse[0].matcher).toContain("write_file");
-  expect(hooks.PreToolUse.PreToolUse[0].matcher).toBe("write_file|edit_file|run_command|invoke_subagent|send_message");
+test("run_command's result text gives the exit code; no such line gives none", () => {
+  expect(exitCode("Command exited with code 2.\n\nCommand output:\nls: cannot access '/nonexistent-dir': No such file or directory\r\n")).toBe(2);
+  expect(exitCode("Command exited with code 0.\n\nNo output from the command.")).toBe(0);
+  expect(exitCode("Created file.")).toBeNull();
+  expect(exitCode(undefined)).toBeNull();
 });
 
-test("denies an unscoped edit when a task target is duplicated", () => isolatedData(() => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  try {
-    writeFileSync(path.join(artifact, "task.md"), "# First\n- [ ] x\n# Second\n- [ ] x\n");
-    const result = handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: {
-      name: "edit_file", args: { Path: "task.md", Edits: [{ Target: "- [ ] x", Replacement: "- [x] x" }] },
-    } });
-    expect(result).toMatchObject({ decision: "deny" });
-  } finally {
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("denies an edit when any requested target is missing", () => isolatedData(() => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  try {
-    writeFileSync(path.join(artifact, "task.md"), "- [ ] present\n");
-    const result = handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: {
-      name: "edit_file", args: { Path: "task.md", Edits: [
-        { Target: "present", Replacement: "done" }, { Target: "missing", Replacement: "ignored" },
-      ] },
-    } });
-    expect(result).toMatchObject({ decision: "deny" });
-  } finally {
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("recognizes only the artifact task file", () => {
-  expect(taskFile({ artifactDirectoryPath: "/tmp/brain/a", toolCall: { args: { Path: "task.md" } } })).toBe("/tmp/brain/a/task.md");
-  expect(taskFile({ artifactDirectoryPath: "/tmp/brain/a", toolCall: { args: { Path: "../task.md" } } })).toBeUndefined();
+test("invoke_subagent's result text gives the child's conversation id; anything else gives none", () => {
+  const captured = "Created the following subagent:\n{\n  \"conversationId\":  \"4c90af28-e415-4937-b9d2-e369bd9eea43\",\n  \"logAbsoluteUri\":  \"file:///tmp/ag/home/.gemini/antigravity-cli/brain/4c90af28-e415-4937-b9d2-e369bd9eea43/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file:///tmp/ag/ws\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.";
+  expect(childConversation(captured)).toBe("4c90af28-e415-4937-b9d2-e369bd9eea43");
+  expect(childConversation("Created the following subagent:\nnot json")).toBeUndefined();
+  expect(childConversation("Created the following subagent:\n{\"logAbsoluteUri\": \"file:///x\"}")).toBeUndefined();
+  expect(childConversation({ conversationId: "object" })).toBeUndefined();
 });
 
-test("ref guard names the first known tracker ref", () => {
-  expect(refGuard("git commit -m 'fix P#12'", ["P#12"])).toContain("P#12");
-  expect(refGuard("git status", ["P#12"])).toBeUndefined();
+test("the packaged hook runs under plain Node, and a failing hook lets the tool run", () => {
+  const run = (input: string) => spawnSync("node", ["./hook.mjs"], { cwd: plugin, input, encoding: "utf8", env: { ...process.env, PLUGIN_DATA: data } });
+  const started = run(JSON.stringify({ hookEventName: "SessionStart", conversationId: "node-smoke", rootConversationId: "node-smoke", cwd }));
+  expect(started.status).toBe(0);
+  expect(JSON.parse(started.stdout)).toEqual({});
+  // State that cannot be written (PLUGIN_DATA is a file) fails the hook: the tool call still runs.
+  const file = path.join(data, "not-a-folder");
+  writeFileSync(file, "");
+  const pre = { hookEventName: "PreToolUse", conversationId: "node-smoke", rootConversationId: "node-smoke", cwd, toolCall: { args: { CommandLine: "echo hi" }, id: "call_1", name: "run_command" } };
+  const broken = spawnSync("node", ["./hook.mjs"], { cwd: plugin, input: JSON.stringify(pre), encoding: "utf8", env: { ...process.env, PLUGIN_DATA: file } });
+  expect(broken.status).toBe(0);
+  expect(JSON.parse(broken.stdout)).toEqual({ decision: "ask" });
+  expect(JSON.parse(run("{\"hookEventName\": \"PreToolUse\", ").stdout)).toEqual({ decision: "ask" });
+  const commands = Object.values(JSON.parse(readFileSync(path.join(plugin, "hooks.json"), "utf8")) as Record<string, any>)
+    .flatMap(event => Object.values(event).flat()).flatMap((entry: any) => entry.hooks ? entry.hooks.map((hook: any) => hook.command) : [entry.command]);
+  expect(new Set(commands)).toEqual(new Set(["node ./hook.mjs"]));
 });
 
-test("allows Kata closes while guarding repository commit messages", () => isolatedData(root => {
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [], refs: { task: "demo#ab3d" }, children: {}, assignment: { content: "task", ref: "demo#ab3d" } }));
-  const close = handle({ conversationId: "conversation", hookEventName: "PreToolUse", cwd: "/tmp", toolCall: { name: "run_command", args: { CommandLine: "cd /tmp && kata close demo#ab3d --done" } } });
-  expect(close.overwrite?.CommandLine).toContain("cd /tmp && KATA_TRANSCRIPT_AGENT=antigravity");
-  expect(close.overwrite?.CommandLine).not.toContain("--teammate");
-  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "kata --teammate=other close demo#ab3d --done" } } })).toMatchObject({ decision: "deny" });
-  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "kata close demo#ab3d --done && git commit -m 'wire hook'" } } })).toMatchObject({ overwrite: { CommandLine: expect.stringContaining("git commit") } });
-  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "git commit -m 'fix parser; see demo#ab3d'" } } })).toMatchObject({ decision: "deny" });
-  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "git commit -m \"$(cat <<'EOF'\nRefs demo#ab3d\nEOF\n)\"" } } })).toMatchObject({ decision: "deny" });
-  const commit = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "git commit -m 'fix demo#ab3d'" } } });
-  expect(commit).toMatchObject({ decision: "deny" });
-  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "KATA_AUTHOR=mallory kata close demo#ab3d --done" } } })).toMatchObject({ decision: "deny" });
-  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "KATA_INBOX_USER=other/lead kata inbox" } } })).toMatchObject({ decision: "deny" });
-  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "env KATA_TRANSCRIPT_SESSION_ID=other kata close demo#ab3d --done" } } })).toMatchObject({ decision: "deny" });
-  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "KATA_TRANSCRIPT_AGENT=antigravity KATA_TRANSCRIPT_SESSION_ID=conversation kata close demo#ab3d --done" } } })).toMatchObject({ decision: "ask" });
-  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "export KATA_AUTHOR=mallory && kata close demo#ab3d --done" } } })).toMatchObject({ decision: "deny" });
-  for (const command of [
-    "if true; then kata close demo#ab3d --done; fi",
-    "(kata close demo#ab3d --done)",
-    "echo $(kata close demo#ab3d --done)",
-    "kata --json close demo#ab3d --done",
-  ]) {
-    expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: command } } }).overwrite?.CommandLine).toContain("KATA_TRANSCRIPT_AGENT=antigravity");
-  }
-  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "declare -x KATA_AUTHOR=mallory; kata close demo#ab3d --done" } } })).toMatchObject({ decision: "deny" });
-}));
+test("a tool the plugin has no objection to is answered ask, never a bare {}", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  expect(await c.tool("run_command", { CommandLine: "echo hi", WaitMsBeforeAsync: 5000, toolSummary: "Run echo hi command" }).pre()).toEqual({ decision: "ask" });
+  expect(await c.tool("write_file", { ArtifactMetadata: { RequestFeedback: false, Summary: "notes", UserFacing: false }, Content: "hello", Overwrite: true, Path: path.join(cwd, "notes.txt") }).pre()).toEqual({ decision: "ask" });
+  expect(await c.tool("view_file", { AbsolutePath: "/etc/hostname" }).pre()).toEqual({ decision: "ask" });
+});
 
-test("shares known refs with a child conversation guard", () => isolatedData(root => {
-  writeFileSync(path.join(root, "lead.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }], refs: { wire: "demo#ab3d" }, children: {} }));
-  expect(handle({ conversationId: "lead", hookEventName: "PreInvocation" })).toMatchObject({ injectSteps: expect.any(Array) });
-  expect(handle({ conversationId: "child", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "git commit -m 'fix demo#ab3d'" } } })).toMatchObject({ decision: "deny" });
-  expect(handle({ conversationId: "child", hookEventName: "PreToolUse", cwd: root, workspacePaths: [root], toolCall: { name: "write_file", args: { Path: "notes.md", Content: "demo#ab3d" } } })).toMatchObject({ decision: "deny" });
-}));
+test("a task.md write creates its issues only once PostToolUse reports it, and [x] waits for a close with evidence", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n";
+  const write = writeTask(c, content);
+  expect(await write.pre()).toEqual({ decision: "ask" });
+  // A write some later hook or the user denies never reaches PostToolUse: nothing is created for it.
+  expect(await sessionParents("antigravity", c.id)).toEqual([]);
+  writeFileSync(c.task, content);
+  expect(await write.post("Created file.")).toEqual({});
+  const children = await childrenOf(c.id);
+  expect(children.map(child => [child.title, child.status]).sort()).toEqual([["Count files", "open"], ["Write summary", "open"]]);
+  const count = children.find(child => child.title === "Count files");
 
-test("commits task mirrors only after a successful PostToolUse", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  writeFileSync(fakeKata, "#!/bin/sh\nprintf '{\"issue\":{\"status\":\"closed\"}}'\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "finished", status: "open", ref: "demo#ab3d" }], refs: { finished: "demo#ab3d" }, children: {} }));
-  const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [x] finished" } } };
-  expect(handle(event)).toMatchObject({ decision: "ask" });
-  expect(handle({ ...event, hookEventName: "PostToolUse", error: "write failed" })).toMatchObject({ decision: "ask" });
-  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).tasks[0].status).toBe("open");
-  expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).tasks).toEqual([{ phase: "Plan", content: "finished", status: "done", ref: "demo#ab3d" }]);
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
+  const mark = { Replacement: "- [x] Count files", Target: "- [ ] Count files" };
+  const refused = await editTask(c, mark).pre() as { decision: string; reason: string };
+  expect(refused.decision).toBe("deny");
+  expect(refused.reason).toContain(refOf(count));
+  expect(refused.reason).toContain("Then mark the task.md item [x] again.");
 
-test("uses the explicit PostToolUse error field instead of result text", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  writeFileSync(fakeKata, "#!/bin/sh\nprintf '{\"issue\":{\"status\":\"closed\"}}'\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "finished", status: "open", ref: "demo#ab3d" }], refs: { finished: "demo#ab3d" }, children: {} }));
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [x] finished" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-    expect(handle({ ...event, hookEventName: "PostToolUse", result: "The file contains the word error." })).toMatchObject({ decision: "ask" });
-    expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).tasks[0].status).toBe("done");
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
+  await close(refOf(count));
+  const done = editTask(c, mark);
+  await written(c, done, content.replace("- [ ] Count files", "- [x] Count files"), "Made 1 replacement in task.md starting at line 3 (+1/-1 lines).");
+  expect((await childrenOf(c.id)).map(child => [child.title, child.status]).sort()).toEqual([["Count files", "closed"], ["Write summary", "open"]]);
+});
 
-test("rejects a completed item closed without proof", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  writeFileSync(fakeKata, "#!/bin/sh\nprintf '{\"issue\":{\"status\":\"closed\",\"closed_reason\":\"wontfix\"}}'\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "finished", status: "open", ref: "demo#ab3d" }], refs: { finished: "demo#ab3d" }, children: {} }));
-    const result = handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [x] finished" } } });
-    expect(result).toMatchObject({ decision: "deny" });
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
+test("several edits in one edit_file call are read as agy sends them", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "- [ ] One\n- [ ] Two\n- [ ] Three\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  const edits = { Edits: [{ Replacement: "- [x] One", Target: "- [ ] One" }, { Replacement: "- [x] Three", Target: "- [ ] Three" }] };
+  const refused = await editTask(c, edits).pre() as { decision: string; reason: string };
+  expect(refused.decision).toBe("deny");
+  expect(refused.reason).toContain("\"One\"");
+  expect(refused.reason).toContain("\"Three\"");
+  expect(refused.reason).not.toContain("\"Two\"");
+});
 
-test("rechecks evidence when a completed item adopts a different ref", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  writeFileSync(fakeKata, "#!/bin/sh\nprintf '{\"issue\":{\"status\":\"open\"}}'\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "finished", status: "done", ref: "demo#old1" }], refs: {}, children: {} }));
-    expect(handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [x] demo#new1: finished" } } })).toMatchObject({ decision: "deny" });
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE; else process.env.KATA_EXECUTABLE = previousKata;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
+test("an item that names an existing ticket works that ticket instead of a duplicate", async () => {
+  const ticket = (await kata(["create", "Existing ticket", "--force-new", "--json"])).issue;
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = `- [ ] ${refOf(ticket)}: fix it\n`;
+  await written(c, writeTask(c, content), content, "Created file.");
+  const titles = (await kata(["list", "--status", "all", "--json"])).issues.map((issue: any) => issue.title);
+  expect(titles.filter((title: string) => /fix it|Existing ticket/.test(title))).toEqual(["Existing ticket"]);
+});
 
-test("denies a structured create response without a project ref", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  writeFileSync(fakeKata, "#!/bin/sh\ncase \"$1\" in create) printf '{\"issue\":{\"short_id\":\"abcd1234\"}}';; esac\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  try {
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] missing project" } } };
-    expect(handle({ ...event, hookEventName: "PreToolUse" })).toMatchObject({ decision: "ask" });
-    const result = handle({ ...event, hookEventName: "PostToolUse" });
-    expect(result).toMatchObject({ decision: "deny" });
-    expect(result.reason).toContain("no issue ref");
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
+test("a shell call gets the transcript pair on a close, and its exit code comes from result", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const routed = await c.tool("run_command", { CommandLine: "kata close agytest#abcd --done", WaitMsBeforeAsync: 5000, toolSummary: "close" }).pre() as any;
+  expect(routed.decision).toBe("ask");
+  expect(routed.overwrite.CommandLine).toContain("KATA_TRANSCRIPT_AGENT");
+  expect(routed.overwrite.CommandLine).toContain(c.id);
+  const failed = c.tool("run_command", { CommandLine: "ls /nonexistent-dir", WaitMsBeforeAsync: 5000, toolSummary: "List nonexistent directory" });
+  expect(await failed.post("Command exited with code 2.\n\nCommand output:\nls: cannot access '/nonexistent-dir': No such file or directory\r\n")).toEqual({});
+});
 
-test("refuses an unverified completed item and clears failed subagent state", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [x] sneaky" } } };
-  expect(handle(event)).toMatchObject({ decision: "deny" });
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }], refs: { "wire hook": "demo#ab3d" }, children: {} }));
-  const spawn = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Prompt: "wire hook" } } });
-  expect(spawn).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
-  handle({ conversationId: "conversation", hookEventName: "PostToolUse", error: "spawn failed", toolCall: { id: "spawn-1", name: "invoke_subagent" } });
-  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children).toEqual({});
-  rmSync(artifact, { recursive: true, force: true });
-}));
+test("a commit message or repository file that names a plan ref is refused with a reason", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "- [ ] Guard refs\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  const ref = refOf((await childrenOf(c.id))[0]);
+  const commit = await c.tool("run_command", { CommandLine: `git commit -m "fix ${ref}"`, WaitMsBeforeAsync: 5000, toolSummary: "commit" }).pre() as any;
+  expect(commit.decision).toBe("deny");
+  expect(commit.reason).toContain(ref);
+  const file = await c.tool("write_file", { Content: `see ${ref}`, Overwrite: true, Path: path.join(cwd, "notes.txt") }).pre() as any;
+  expect(file.decision).toBe("deny");
+  expect(file.reason).toContain(ref);
+});
 
-test("injects a changed plan once and matches delegate roles", () => isolatedData(root => {
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Build", content: "wire hook", status: "open", ref: "demo#ab3d" }], refs: { "wire hook": "demo#ab3d" }, children: {} }));
-  const first = handle({ conversationId: "conversation", hookEventName: "PreInvocation" });
-  expect(first).toMatchObject({ injectSteps: [{ systemMessage: { systemMessage: expect.stringContaining("demo#ab3d") } }] });
-  expect(handle({ conversationId: "conversation", hookEventName: "PreInvocation" })).toMatchObject({ decision: "ask" });
-  const delegate = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Prompt: "wire hook", Role: "worker" } } });
-  expect(delegate).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
-  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"].status).toBe("assigned");
-  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "invoke_subagent", args: { Prompt: "wire hook" } } })).toMatchObject({ decision: "ask" });
-}));
+test("a subagent is bound by the conversation id its spawn result names, and its message and Stop hand it back", async () => {
+  const lead = conversation();
+  await lead.event("SessionStart");
+  const content = "# Tasks\n\n- [ ] Count files\n- [ ] Write summary\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  const ref = refOf((await childrenOf(lead.id)).find(child => child.title === "Count files"));
 
-test("adopting a prefixed ref does not settle the existing task first", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  const log = path.join(root, "kata.log");
-  writeFileSync(fakeKata, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$KATA_LOG\"\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"open\"}}';; esac\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  const previousLog = process.env.KATA_LOG;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  process.env.KATA_LOG = log;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-      tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
-      refs: { "wire hook": "demo#ab3d" }, children: {}
-    }));
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] demo#ab3d: wire hook" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    const state = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
-    expect(state.tasks).toEqual([{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }]);
-    expect(existsSync(log) ? readFileSync(log, "utf8") : "").not.toContain("close demo#ab3d");
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    if (previousLog === undefined) delete process.env.KATA_LOG;
-    else process.env.KATA_LOG = previousLog;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
+  const child = conversation(lead.id);
+  // Core binds a spawn whose text quotes the item's title or names its ref, as on every host.
+  const spawn = lead.tool("invoke_subagent", { Prompt: "Plan item \"Count files\": run ls and report how many entries there are.", Role: "File Counter", TypeName: "self" });
+  expect(await spawn.pre()).toEqual({ decision: "ask" });
+  await spawn.post(`Created the following subagent:\n{\n  "conversationId":  "${child.id}",\n  "logAbsoluteUri":  "file:///tmp/ag/home/.gemini/antigravity-cli/brain/${child.id}/.system_generated/logs/transcript.jsonl",\n  "workspaceUris":  [\n    "file:///tmp/ag/ws"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.`);
+  const record = savedOf(lead.id).delegates.find((r: any) => r.id === child.id);
+  expect(record).toMatchObject({ sessionId: child.id, leadSessionId: lead.id, planRef: ref });
 
-test("settles the old ref when a task adopts a different prefix", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  const log = path.join(root, "kata.log");
-  writeFileSync(fakeKata, `#!/bin/sh
-printf '%s\\n' "$*" >> "$KATA_LOG"
-case "$1" in
-  show) printf '{"issue":{"status":"open"}}' ;;
-  close) exit 0 ;;
-esac
-`);
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  const previousLog = process.env.KATA_LOG;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  process.env.KATA_LOG = log;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-      tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#old1" }],
-      refs: {}, children: {},
-    }));
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] demo#new1: wire hook" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    expect(handle({ ...event, hookEventName: "PostToolUse" })).toMatchObject({ decision: "ask" });
-    expect(readFileSync(log, "utf8")).toContain("close demo#old1 --wontfix");
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    if (previousLog === undefined) delete process.env.KATA_LOG;
-    else process.env.KATA_LOG = previousLog;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
+  await child.event("SessionStart");
+  const injected = await child.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }) as any;
+  expect(injected.injectSteps[0].systemMessage.systemMessage).toContain(ref);
+  const routed = await child.tool("run_command", { CommandLine: `kata comment ${ref} --body counted`, WaitMsBeforeAsync: 5000, toolSummary: "comment" }).pre() as any;
+  expect(routed.overwrite.CommandLine).toContain(`--teammate '${record.teammate}'`);
+  await close(ref);
+  await child.tool("send_message", { Message: "3 entries", Recipient: lead.id }).post(`Message sent to "${lead.id}".`);
+  await lead.event("Stop", stop(false));
+  await child.event("Stop", stop());
+  await lead.event("Stop", stop());
+  expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "settled", report: "3 entries", exited: "ended" });
+  expect((await show(ref)).comments.map((comment: any) => comment.body).join("\n")).toContain("3 entries");
+});
 
-test("does not settle an explicitly adopted ref when the item is removed", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  const log = path.join(root, "kata.log");
-  writeFileSync(fakeKata, `#!/bin/sh
-printf '%s\\n' "$*" >> "$KATA_LOG"
-case "$1" in show) printf '{"issue":{"status":"open"}}';; esac
-`);
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  const previousLog = process.env.KATA_LOG;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  process.env.KATA_LOG = log;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "adopted", status: "open", ref: "demo#adopt" }], refs: { adopted: "demo#adopt" }, children: {} }));
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] demo#adopt: adopted" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    const remove = { ...event, toolCall: { ...event.toolCall, args: { Path: "task.md", Content: "" } } };
-    expect(handle(remove)).toMatchObject({ decision: "ask" });
-    expect(readFileSync(log, "utf8")).not.toContain("close demo#adopt");
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    if (previousLog === undefined) delete process.env.KATA_LOG;
-    else process.env.KATA_LOG = previousLog;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
+test("a subagent that names no plan item runs untracked, and one whose result does not parse is left alone", async () => {
+  const lead = conversation();
+  await lead.event("SessionStart");
+  const content = "- [ ] Count files\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  const child = conversation(lead.id);
+  const spawn = lead.tool("invoke_subagent", { Prompt: "Run: echo alpha\nReturn the exact output of the command.", Role: "Alpha Runner", TypeName: "self" });
+  expect(await spawn.pre()).toEqual({ decision: "ask" });
+  await spawn.post(`Created the following subagent:\n{\n  "conversationId":  "${child.id}"\n}\nThe subagent will send you a message when it has completed its task or requires guidance.`);
+  expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)?.planRef).toBeUndefined();
 
-test("does not bind blocked or held plan items to subagents", () => isolatedData(root => {
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [
-    { phase: "Plan", content: "blocked", status: "blocked", ref: "demo#block" },
-    { phase: "Plan", content: "held", status: "held", ref: "demo#held" },
-  ], refs: { blocked: "demo#block", held: "demo#held" }, children: {} }));
-  const result = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-blocked", name: "invoke_subagent", args: { Subagents: [{ Prompt: "blocked" }, { Prompt: "held" }] } } });
-  expect(result).toMatchObject({ decision: "ask" });
-  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children).toEqual({});
-}));
+  const other = lead.tool("invoke_subagent", { Prompt: "Plan item Count files", Role: "Counter", TypeName: "self" });
+  expect(await other.pre()).toEqual({ decision: "ask" });
+  await other.post("Created the following subagent: something agy never sent");
+  expect(savedOf(lead.id).delegates.map((r: any) => r.id)).toEqual([child.id]);
+});
 
-test("reopens a ref that this hook settled before accepting it again", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  const log = path.join(root, "kata.log");
-  writeFileSync(fakeKata, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$KATA_LOG\"\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"closed\"}}';; reopen) exit 0;; esac\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  const previousLog = process.env.KATA_LOG;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  process.env.KATA_LOG = log;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-      tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
-      refs: { "wire hook": "demo#ab3d" }, children: {}, settled: { "demo#ab3d": "wontfix" }
-    }));
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] wire hook" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    expect(readFileSync(log, "utf8")).toContain("show demo#ab3d --json");
-    expect(handle({ ...event, hookEventName: "PostToolUse" })).toMatchObject({ decision: "ask" });
-    expect(readFileSync(log, "utf8")).toContain("reopen demo#ab3d --json");
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    if (previousLog === undefined) delete process.env.KATA_LOG;
-    else process.env.KATA_LOG = previousLog;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
+test("PreInvocation injects the plan once, as agy's injectSteps array", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "- [ ] Count files\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  const first = await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }) as any;
+  expect(Array.isArray(first.injectSteps)).toBe(true);
+  expect(first.injectSteps[0].systemMessage.systemMessage).toContain("Count files");
+  expect(first.injectSteps[0].systemMessage.systemMessage).toContain("task.md");
+  expect(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 })).toEqual({});
+});
 
-test("refuses a completed item whose ref this hook already settled", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  const log = path.join(root, "kata.log");
-  writeFileSync(fakeKata, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$KATA_LOG\"\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"closed\"}}';; esac\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  const previousLog = process.env.KATA_LOG;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  process.env.KATA_LOG = log;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }], refs: { "wire hook": "demo#ab3d" }, children: {}, settled: { "demo#ab3d": "wontfix" } }));
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [x] wire hook" } } };
-    expect(handle(event)).toMatchObject({ decision: "deny" });
-    expect(existsSync(log) ? readFileSync(log, "utf8") : "").not.toContain("close demo#ab3d");
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE; else process.env.KATA_EXECUTABLE = previousKata;
-    if (previousLog === undefined) delete process.env.KATA_LOG; else process.env.KATA_LOG = previousLog;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("does not reopen a closed replayed create", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  const log = path.join(root, "kata.log");
-  writeFileSync(fakeKata, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$KATA_LOG\"\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"closed\"}}';; create) printf '{\"issue\":{\"qualified_id\":\"demo#repl1\"},\"original_event\":{}}';; esac\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  const previousLog = process.env.KATA_LOG;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  process.env.KATA_LOG = log;
-  try {
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] replayed" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-    expect(handle({ ...event, hookEventName: "PostToolUse" })).toMatchObject({ decision: "deny", reason: expect.stringContaining("replayed closed ref") });
-    expect(readFileSync(log, "utf8")).not.toContain("reopen demo#repl1");
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE; else process.env.KATA_EXECUTABLE = previousKata;
-    if (previousLog === undefined) delete process.env.KATA_LOG; else process.env.KATA_LOG = previousLog;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("accepts an open replay after chaining past a closed replay", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  const count = path.join(root, "create-count");
-  writeFileSync(fakeKata, "#!/bin/sh\ncase \"$1\" in create) n=$(cat \"$KATA_COUNT\" 2>/dev/null || echo 0); n=$((n + 1)); printf '%s' \"$n\" > \"$KATA_COUNT\"; if [ \"$n\" -eq 1 ]; then printf '{\"issue\":{\"qualified_id\":\"demo#closed1\",\"status\":\"closed\"},\"original_event\":{}}'; else printf '{\"issue\":{\"qualified_id\":\"demo#open2\",\"status\":\"open\"},\"original_event\":{}}'; fi;; esac\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  const previousCount = process.env.KATA_COUNT;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  process.env.KATA_COUNT = count;
-  try {
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] replayed" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    expect(handle({ ...event, hookEventName: "PostToolUse" })).toMatchObject({ decision: "ask" });
-    expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).tasks[0].ref).toBe("demo#open2");
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE; else process.env.KATA_EXECUTABLE = previousKata;
-    if (previousCount === undefined) delete process.env.KATA_COUNT; else process.env.KATA_COUNT = previousCount;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("leaves an evidence-closed ref closed while another task remains open", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  const log = path.join(root, "kata.log");
-  writeFileSync(fakeKata, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$KATA_LOG\"\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"closed\"}}';; esac\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  const previousLog = process.env.KATA_LOG;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  process.env.KATA_LOG = log;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-      tasks: [{ phase: "Plan", content: "already verified", status: "working", ref: "demo#done1" }],
-      refs: { "already verified": "demo#done1" }, children: {}
-    }));
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [/] already verified" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    expect(() => readFileSync(log, "utf8")).toThrow();
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    if (previousLog === undefined) delete process.env.KATA_LOG;
-    else process.env.KATA_LOG = previousLog;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("settles a removed open ref only after the task write succeeds", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  const log = path.join(root, "kata.log");
-  writeFileSync(fakeKata, `#!/bin/sh
-printf '%s\\n' "$*" >> "$KATA_LOG"
-case "$1" in
-  show) printf '{"issue":{"status":"open"}}' ;;
-  close) exit 0 ;;
-esac
-`);
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  const previousLog = process.env.KATA_LOG;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  process.env.KATA_LOG = log;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-      tasks: [{ phase: "Plan", content: "removed", status: "open", ref: "demo#gone1" }],
-      refs: { removed: "demo#gone1" }, children: {},
-    }));
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    expect(existsSync(log) ? readFileSync(log, "utf8") : "").toContain("close demo#gone1");
-    expect(handle({ ...event, hookEventName: "PostToolUse", error: "write failed" })).toMatchObject({ decision: "ask" });
-    expect(existsSync(log) ? readFileSync(log, "utf8") : "").toContain("close demo#gone1");
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    expect(handle({ ...event, hookEventName: "PostToolUse" })).toMatchObject({ decision: "ask" });
-    const close = readFileSync(log, "utf8").split("\n").find(line => line.startsWith("close demo#gone1"));
-    expect(close).toBeDefined();
-    expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).settled).toEqual({ "demo#gone1": "wontfix" });
-    const message = close!.match(/--message (.*)$/)?.[1] ?? "";
-    expect(message.length).toBeGreaterThanOrEqual(60);
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    if (previousLog === undefined) delete process.env.KATA_LOG;
-    else process.env.KATA_LOG = previousLog;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("diffs successive pending writes against the committed plan", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  const log = path.join(root, "kata.log");
-  writeFileSync(fakeKata, `#!/bin/sh
-printf '%s\\n' "$*" >> "$KATA_LOG"
-case "$1" in
-  show) printf '{"issue":{"status":"open"}}' ;;
-  close) exit 0 ;;
-esac
-`);
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  const previousLog = process.env.KATA_LOG;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  process.env.KATA_LOG = log;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-      tasks: [{ phase: "Plan", content: "remove me", status: "open", ref: "demo#remove" }],
-      refs: {}, children: {},
-    }));
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    expect(handle({ ...event, hookEventName: "PostToolUse" })).toMatchObject({ decision: "ask" });
-    expect(readFileSync(log, "utf8")).toContain("close demo#remove --wontfix");
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    if (previousLog === undefined) delete process.env.KATA_LOG;
-    else process.env.KATA_LOG = previousLog;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("retains refs created before a denied mirror for later cleanup", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  const counter = path.join(root, "counter");
-  const log = path.join(root, "kata.log");
-  writeFileSync(fakeKata, `#!/bin/sh
-printf '%s\\n' "$*" >> "$KATA_LOG"
-case "$1" in
-  create)
-    n=$(cat "$KATA_COUNTER" 2>/dev/null || echo 0); n=$((n + 1)); printf '%s' "$n" > "$KATA_COUNTER"
-    case "$n" in 1) printf '{"issue":{"short_id":"first1"},"event":{"project_name":"demo"}}' ;; 2) exit 1 ;; *) printf '{"issue":{"short_id":"later1"},"event":{"project_name":"demo"}}' ;; esac ;;
-  show) printf '{"issue":{"status":"open"}}' ;;
-  close) exit 0 ;;
-esac
-`);
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  const previousCounter = process.env.KATA_COUNTER;
-  const previousLog = process.env.KATA_LOG;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  process.env.KATA_COUNTER = counter;
-  process.env.KATA_LOG = log;
-  try {
-    const first = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] first\n- [ ] second" } } };
-    expect(handle(first)).toMatchObject({ decision: "ask" });
-    expect(handle({ ...first, hookEventName: "PostToolUse" })).toMatchObject({ decision: "deny" });
-    const later = { ...first, toolCall: { ...first.toolCall, args: { Path: "task.md", Content: "- [ ] later" } } };
-    expect(handle(later)).toMatchObject({ decision: "ask" });
-    expect(handle({ ...later, hookEventName: "PostToolUse" })).toMatchObject({ decision: "ask" });
-    expect(readFileSync(log, "utf8")).toContain("close demo#first1 --wontfix");
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE; else process.env.KATA_EXECUTABLE = previousKata;
-    if (previousCounter === undefined) delete process.env.KATA_COUNTER; else process.env.KATA_COUNTER = previousCounter;
-    if (previousLog === undefined) delete process.env.KATA_LOG; else process.env.KATA_LOG = previousLog;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("does not settle a removed ref that Kata already closed", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  const log = path.join(root, "kata.log");
-  writeFileSync(fakeKata, `#!/bin/sh
-printf '%s\\n' "$*" >> "$KATA_LOG"
-case "$1" in
-  show) printf '{"issue":{"status":"closed"}}' ;;
-esac
-`);
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  const previousLog = process.env.KATA_LOG;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  process.env.KATA_LOG = log;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-      tasks: [{ phase: "Plan", content: "removed", status: "open", ref: "demo#gone2" }],
-      refs: { removed: "demo#gone2" }, children: {},
-    }));
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    expect(existsSync(log) ? readFileSync(log, "utf8") : "").toContain("show demo#gone2 --json");
-    expect(handle({ ...event, hookEventName: "PostToolUse" })).toMatchObject({ decision: "ask" });
-    expect(readFileSync(log, "utf8")).toContain("show demo#gone2 --json");
-    expect(readFileSync(log, "utf8")).not.toContain("close demo#gone2");
-    expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).settled ?? {}).toEqual({});
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    if (previousLog === undefined) delete process.env.KATA_LOG;
-    else process.env.KATA_LOG = previousLog;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("preserves a unique task ref when its heading changes", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(root, "fake-kata");
-  writeFileSync(fakeKata, "#!/bin/sh\nexit 1\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-      tasks: [{ phase: "Build", content: "wire hook", status: "open", ref: "demo#wire1" }],
-      refs: {}, children: {},
-    }));
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "# Docs\n- [ ] wire hook" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    const state = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
-    expect(state.tasks).toEqual([{ phase: "Docs", content: "wire hook", status: "open", ref: "demo#wire1" }]);
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("does not let a heading fallback steal an exact duplicate match", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  try {
-    writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-      tasks: [
-        { phase: "Build", content: "Run tests", status: "open", ref: "demo#build1" },
-        { phase: "Docs", content: "Run tests", status: "open", ref: "demo#docs1" },
-      ],
-      refs: {}, children: {},
-    }));
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "# Build\n- [ ] Run tests\n# Renamed Docs\n- [ ] Run tests" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    const state = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
-    expect(state.tasks.map((item: any) => item.ref)).toEqual(["demo#build1", "demo#docs1"]);
-    expect(state.pending?.settle ?? []).toEqual([]);
-  } finally {
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("renders blocked and held markers in the injected plan", () => isolatedData(root => {
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [
-    { phase: "Plan", content: "blocked", status: "blocked", ref: "demo#ab3d" },
-    { phase: "Plan", content: "held", status: "held" }
-  ], refs: { blocked: "demo#ab3d" }, children: {} }));
-  const result = handle({ conversationId: "conversation", hookEventName: "PreInvocation" });
-  expect(result.injectSteps[0].systemMessage.systemMessage).toContain("[!] demo#ab3d: blocked");
-  expect(result.injectSteps[0].systemMessage.systemMessage).toContain("[~] held");
-}));
-
-test("allows unmatched subagents and supports documented Path payloads", () => isolatedData(root => {
-  const fakeKata = path.join(root, "fake-kata");
-  writeFileSync(fakeKata, "#!/bin/sh\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"open\"}}';; create) printf '{\"issue\":{\"short_id\":\"ab3d\"},\"event\":{\"project_name\":\"demo\"}}';; esac\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  try {
-    const unmatched = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { name: "invoke_subagent", args: { Prompt: "explore freely" } } });
-  expect(unmatched).toMatchObject({ decision: "ask" });
-  const result = handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] explore" } } });
-  handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PostToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] explore" } } });
-  expect(result).toMatchObject({ decision: "ask" });
-  const state = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
-  expect(state.tasks[0]).toMatchObject({ content: "explore", ref: "demo#ab3d" });
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("rejects a second subagent for an assigned task", () => isolatedData(root => {
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }], refs: { "wire hook": "demo#ab3d" }, children: { "spawn-1": { content: "wire hook", ref: "demo#ab3d", status: "assigned" } } }));
-  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-2", name: "invoke_subagent", args: { Prompt: "wire hook" } } })).toMatchObject({ decision: "deny" });
-}));
-
-test("keeps duplicate task text in separate phases on separate Kata refs", () => isolatedData(root => {
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  const fakeKata = path.join(artifact, "fake-kata");
-  const counter = path.join(artifact, "counter");
-  writeFileSync(fakeKata, `#!/bin/sh
-n=$(cat "$KATA_COUNTER" 2>/dev/null || echo 0)
-n=$((n + 1))
-printf '%s' "$n" > "$KATA_COUNTER"
-case "$n" in
-  1) printf '{"issue":{"short_id":"build1"},"event":{"project_name":"demo"}}' ;;
-  *) printf '{"issue":{"short_id":"docs1"},"event":{"project_name":"demo"}}' ;;
-esac
-`);
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  const previousCounter = process.env.KATA_COUNTER;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  process.env.KATA_COUNTER = counter;
-  try {
-    const event = { conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "# Build\n- [ ] Run tests\n# Docs\n- [ ] Run tests" } } };
-    expect(handle(event)).toMatchObject({ decision: "ask" });
-  handle({ ...event, hookEventName: "PostToolUse" });
-    const pending = JSON.parse(readFileSync(path.join(process.env.PLUGIN_DATA!, "conversation.json"), "utf8"));
-    expect(pending.tasks.map((item: any) => item.ref)).toEqual(["demo#build1", "demo#docs1"]);
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    if (previousCounter === undefined) delete process.env.KATA_COUNTER;
-    else process.env.KATA_COUNTER = previousCounter;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
-
-test("rejects a subagent prompt that names multiple plan tasks", () => isolatedData(root => {
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({ tasks: [
-    { phase: "Plan", content: "Build alpha", status: "open", ref: "demo#alfa" },
-    { phase: "Plan", content: "Build beta", status: "open", ref: "demo#beta" },
-  ], refs: { "Build alpha": "demo#alfa", "Build beta": "demo#beta" }, children: {} }));
-  expect(handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-many", name: "invoke_subagent", args: { Prompt: 'Build "Build alpha", then "Build beta"' } } })).toMatchObject({ decision: "deny", reason: expect.stringMatching(/more than one/i) });
-}));
-
-test("releases stale delegates at an idle Stop and continues only for open tasks", () => isolatedData(root => {
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-    tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
-    refs: { "wire hook": "demo#ab3d" },
-    children: { "spawn-1": { content: "wire hook", ref: "demo#ab3d", status: "assigned" } },
-  }));
-  expect(handle({ conversationId: "conversation", hookEventName: "Stop", fullyIdle: true })).toMatchObject({ decision: "continue" });
-  const state = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
-  expect(state.children["spawn-1"].status).toBe("done");
-  const second = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-2", name: "invoke_subagent", args: { Prompt: "wire hook" } } });
-  expect(second).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
-  expect(handle({ conversationId: "conversation", hookEventName: "Stop", fullyIdle: true, terminationReason: "USER_CANCELED" })).toMatchObject({ decision: "ask" });
-  expect(handle({ conversationId: "conversation", hookEventName: "Stop", fullyIdle: true, continuationActive: true })).toMatchObject({ decision: "ask" });
-}));
-
-test("tracks a child conversation and releases its assignment on child messages before the lead is idle", () => isolatedData(root => {
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-    tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
-    refs: { "wire hook": "demo#ab3d" }, children: {},
-  }));
-  const spawn = { conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Prompt: "wire hook" } } };
-  expect(handle(spawn)).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
-  handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" }, result: { conversationId: "child-1" } });
-  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"]).toMatchObject({ status: "assigned", conversationId: "child-1" });
-  handle({ conversationId: "child-1", hookEventName: "PreToolUse", toolCall: { name: "send_message", args: { Recipient: "conversation", message: "done" } } });
-  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"].status).toBe("done");
-  expect(handle({ ...spawn, toolCall: { ...spawn.toolCall, id: "spawn-2" } })).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
-}));
-
-test("releases an untracked child assignment after invoke_subagent so the lead can retry", () => isolatedData(root => {
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-    tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
-    refs: { "wire hook": "demo#ab3d" }, children: {},
-  }));
-  const spawn = { conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Prompt: "wire hook" } } };
-  handle(spawn);
-  handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" }, result: {} });
-  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"].status).toBe("done");
-  expect(handle({ ...spawn, toolCall: { ...spawn.toolCall, id: "spawn-2" } })).toMatchObject({ overwrite: { Prompt: expect.stringContaining("demo#ab3d") } });
-}));
-
-test("parses the native textual subagent result and verifies send_message routing", () => isolatedData(root => {
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-    tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
-    refs: { "wire hook": "demo#ab3d" }, children: {},
-  }));
-  const spawn = { conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Prompt: "wire hook" } } };
-  handle(spawn);
-  handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" }, result: "Created the following subagent: child-text" });
-  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"]).toMatchObject({ status: "assigned", conversationId: "child-text" });
-  handle({ conversationId: "child-text", hookEventName: "PreToolUse", toolCall: { name: "send_message", args: { Recipient: "other-lead", message: "done" } } });
-  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"].status).toBe("assigned");
-  handle({ conversationId: "child-text", hookEventName: "PreToolUse", toolCall: { name: "send_message", args: { RootConversationId: "conversation", message: "done" } } });
-  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-1"].status).toBe("done");
-}));
-
-test("parses a JSON conversation id embedded in the native textual result", () => isolatedData(root => {
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-    tasks: [{ phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" }],
-    refs: { "wire hook": "demo#ab3d" }, children: {},
-  }));
-  const spawn = { conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-json", name: "invoke_subagent", args: { Prompt: "wire hook" } } };
-  handle(spawn);
-  handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-json", name: "invoke_subagent" }, result: 'Created the following subagent: {"conversationId":"child-json"}' });
-  expect(JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children["spawn-json"]).toMatchObject({ status: "assigned", conversationId: "child-json" });
-}));
-
-test("pairs parallel child ids by the encoded subagent entry index", () => isolatedData(root => {
-  writeFileSync(path.join(root, "conversation.json"), JSON.stringify({
-    tasks: [
-      { phase: "Plan", content: "wire hook", status: "open", ref: "demo#ab3d" },
-      { phase: "Plan", content: "write docs", status: "open", ref: "demo#docs1" },
-    ], refs: { "wire hook": "demo#ab3d", "write docs": "demo#docs1" }, children: {},
-  }));
-  const spawn = { conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Subagents: [{ Prompt: "unmatched" }, { Prompt: "write docs" }] } } };
-  handle(spawn);
-  handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" }, result: [{ conversationId: "child-zero" }, { conversationId: "child-one" }] });
-  const children = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8")).children;
-  expect(children["spawn-1:1"]).toMatchObject({ status: "assigned", conversationId: "child-one" });
-}));
-
-test("adopts verified plan refs and binds each subagent entry", () => isolatedData(root => {
-  const fakeKata = path.join(root, "fake-kata");
-  writeFileSync(fakeKata, "#!/bin/sh\ncase \"$1\" in show) printf '{\"issue\":{\"status\":\"open\"}}';; create) printf '{\"issue\":{\"short_id\":\"new1\"},\"event\":{\"project_name\":\"demo\"}}';; esac\n");
-  chmodSync(fakeKata, 0o755);
-  const previousKata = process.env.KATA_EXECUTABLE;
-  process.env.KATA_EXECUTABLE = fakeKata;
-  const artifact = mkdtempSync(path.join(os.tmpdir(), "agy-artifact-"));
-  try {
-    handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] demo#ab3d: wire hook\n- [ ] write docs" } } });
-    handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PostToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] demo#ab3d: wire hook\n- [ ] write docs" } } });
-    const state = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
-    expect(state.tasks[0]).toMatchObject({ content: "wire hook", ref: "demo#ab3d" });
-    handle({ conversationId: "conversation", artifactDirectoryPath: artifact, hookEventName: "PostToolUse", toolCall: { name: "write_file", args: { Path: "task.md", Content: "- [ ] demo#ab3d: wire hook\n- [ ] write docs" } } });
-    const result = handle({ conversationId: "conversation", hookEventName: "PreToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent", args: { Subagents: [{ Prompt: "wire hook" }, { prompt: "write docs" }, { Prompt: "unmatched" }] } } });
-    expect(result.overwrite.Subagents[0].Prompt).toContain("demo#ab3d");
-    expect(result.overwrite.Subagents[1].prompt).toContain("demo#new1");
-    expect(result.overwrite.Subagents[2]).toEqual({ Prompt: "unmatched" });
-    handle({ conversationId: "conversation", hookEventName: "PostToolUse", toolCall: { id: "spawn-1", name: "invoke_subagent" } });
-    const settled = JSON.parse(readFileSync(path.join(root, "conversation.json"), "utf8"));
-    expect(Object.values(settled.children).every((child: any) => child.status === "done")).toBe(true);
-  } finally {
-    if (previousKata === undefined) delete process.env.KATA_EXECUTABLE;
-    else process.env.KATA_EXECUTABLE = previousKata;
-    rmSync(artifact, { recursive: true, force: true });
-  }
-}));
+test("Stop reminds the lead of open tasks a few times, and not while subagents still run", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "- [ ] Count files\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  expect(await c.event("Stop", stop(false))).toEqual({});
+  const answers = [];
+  for (let i = 0; i < 5; i++) answers.push(await c.event("Stop", stop()));
+  expect(answers.filter((answer: any) => answer.decision === "continue").length).toBe(3);
+  expect((answers[0] as any).reason).toContain("Count files");
+});
