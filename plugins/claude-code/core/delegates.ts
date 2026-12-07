@@ -31,6 +31,8 @@ const namesIssue = (ref: string, key: string): boolean => {
 };
 // Whether `ref` is `key` itself or the same issue written with its full id.
 const isIssue = (ref: string, key: string): boolean => ref === key || namesIssue(ref, key);
+// Whether `ref` is the plan parent, short or written with its full id.
+const isParent = (ref: string | undefined, parent: string | undefined): boolean => !!ref && !!parent && isIssue(ref, parent);
 // Whether the text names the task by its short id after a marker (or `#`).
 const namesShortId = (text: string, t: Task): boolean =>
 	new RegExp(`(?:\\b(?:issue|kata|ref|task)\\b\\s*[:=]?\\s*|(?<![\\w.-])#)${escapeRegExp(shortIdOf(t.ref))}(?![\\w-])`, "i").test(text);
@@ -54,7 +56,7 @@ export function namedTasks(tasks: Task[], text: string, parent?: string): Task[]
 	const cited = (ref: string) => wholeRef(ref).test(text);
 	const fullIds = qualifiedRefs(text).filter(ref => FULL_ID_REF.test(ref));
 	const citedFull = (ref: string) => fullIds.some(full => namesIssue(full, ref));
-	const named = tasks.filter(t => OPEN.has(t.status) && !(t.ticket && t.ticket === parent) && (titled(t.content) || (!!t.ticket && quotesTitle(text, itemTitle(t))) || cited(t.ref) || citedFull(t.ref) || (!!t.ticket && (cited(t.ticket) || citedFull(t.ticket))) ||
+	const named = tasks.filter(t => OPEN.has(t.status) && !isParent(t.ticket, parent) && (titled(t.content) || (!!t.ticket && quotesTitle(text, itemTitle(t))) || cited(t.ref) || citedFull(t.ref) || (!!t.ticket && (cited(t.ticket) || citedFull(t.ticket))) ||
 		namesShortId(text, t)));
 	const byTitle = named.filter(t => titled(t.content));
 	return named.filter(t => !byTitle.some(other => other !== t && other.content.length > t.content.length && other.content.toLowerCase().includes(t.content.toLowerCase())));
@@ -64,8 +66,7 @@ export function namedTasks(tasks: Task[], text: string, parent?: string): Task[]
 // no plan item (the plan parent itself is no work target). Only refs of the
 // registered `projects` are tickets; any other look-alike is text.
 export function namedTargets(tasks: Task[], text: string, projects: ReadonlySet<string>, parent?: string): { tasks: Task[]; tickets: string[] } {
-	const known = new Set(tasks.map(t => t.ref));
-	return { tasks: namedTasks(tasks, text, parent), tickets: qualifiedRefs(text, projects).filter(ref => !known.has(ref) && !(parent && isIssue(ref, parent)) && !tasks.some(t => isIssue(ref, t.ref) || (!!t.ticket && isIssue(ref, t.ticket)))) };
+	return { tasks: namedTasks(tasks, text, parent), tickets: qualifiedRefs(text, projects).filter(ref => !isParent(ref, parent) && !tasks.some(t => isIssue(ref, t.ref) || (OPEN.has(t.status) && !!t.ticket && isIssue(ref, t.ticket)))) };
 }
 
 // Why a spawn cannot be delegated as it is. `targets`: the tickets and plan items it named, when it named more than one.
@@ -576,7 +577,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const named = namedTargets(src.tasks, r.text, projects, src.parent);
 		if (!src.tasks.length || named.tasks.length || named.tickets.length) return undefined;
 		if (src.parent && ((wholeRef(src.parent).test(r.text) || qualifiedRefs(r.text).some(ref => namesIssue(ref, src.parent!))) || await namesParentTitle(job, src, r.text))) return undefined;
-		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => t.ticket === src.parent || held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
+		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => isParent(t.ticket, src.parent) || held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
 		return match ? { match } : {};
 	}
 	// Whether the text quotes the plan parent's title. Only read when the text names nothing else, so Kata is asked rarely; an unreadable parent is not named.

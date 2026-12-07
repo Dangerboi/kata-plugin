@@ -271,3 +271,15 @@ test("the plan parent written with its full id is no target", () => {
   expect(namedTargets(tasks, `task: ${full}`, P, "p#pppp")).toEqual({ tasks: [], tickets: [] });
   expect(namedTargets(tasks, `task: p#pppp`, P, "p#pppp")).toEqual({ tasks: [], tickets: [] });
 });
+test("citing the ticket of an abandoned or completed item still names that ticket", () => {
+  for (const status of ["abandoned", "completed"] as const) {
+    const tasks = [task("p#iiii", "p#tttt: ship it", status, { ticket: "p#tttt" })];
+    expect(spawn(tasks, "Fix the regression in p#tttt")).toEqual({ ref: "p#tttt", ticket: true });
+  }
+});
+test("an item whose ticket is the plan parent written with its full id is not named", () => {
+  const full = `p#${"0".repeat(22)}pppp`;
+  const tasks = [task("item:v", `${full}: verify`, "pending", { ticket: full })];
+  expect(namedTasks(tasks, `Work ${full}`, "p#pppp")).toEqual([]);
+  expect(namedTasks(tasks, "task: p#pppp", "p#pppp")).toEqual([]);
+});
