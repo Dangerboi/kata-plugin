@@ -563,8 +563,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			} catch (error) {
 				if (!(error instanceof Refusal)) throw error;
 				const before = ignore.size;
-				// A plan item's own ticket that Kata lost is not a cited ref: its refusal stands.
-				if (error.missing !== undefined && !taskPosition(text, error.missing) && !src.tasks.some(task => task.ticket === error.missing)) ignore.add(error.missing);
+				// An open plan item's own ticket that Kata lost is not a cited ref: its refusal stands. A closed item's is only text now.
+				if (error.missing !== undefined && !taskPosition(text, error.missing) && !src.tasks.some(task => OPEN.has(task.status) && !!task.ticket && isIssue(error.missing!, task.ticket))) ignore.add(error.missing);
 				else if (error.targets) {
 					for (const t of error.targets) {
 						if (present.has(t) || src.tasks.some(task => task.ref === t || task.ticket === t) || taskPosition(text, t)) continue;
