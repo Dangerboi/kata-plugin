@@ -586,3 +586,11 @@ test("an agent with no Workflow run makes its Kata task item in the plan's last 
   expect(made.metadata["todo.phase"]).toBe(lead1.metadata["todo.phase"]);
   expect(((await a.view()).content[0].text as string)).toContain(`subagent solo added plan item "Solo job" (${qref(made)})`);
 });
+
+test("a Kata task line whose title matches an open item the text did not name binds that item and makes no duplicate", async () => {
+  const a = lead(); const parent = await a.plan(["Lead step", "Other step"]);
+  const ref = await refOf(parent, "Lead step");
+  await a.delegates.apply(a.started("dup", "Kata task: Lead step"), NO_JOB);
+  expect((await show(parent)).children.filter((c: any) => c.title === "Lead step")).toHaveLength(1);
+  expect(await a.delegate("dup").assignment()).toContain(ref);
+});

@@ -377,8 +377,8 @@ interface DelegatesEnv {
 	inbox(): string | undefined;
 	// The address the plugin derived for the lead's session, once it has one: a delegate started before it landed hands back to it.
 	derivedInbox(): string | undefined;
-	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again, so a retry or a second spawn of one run makes no second child.
-	append(job: Job, item: { title: string; phase?: string; key: string }): Promise<string>;
+	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again (`fresh` false), so a retry or a second spawn of one run makes no second child.
+	append(job: Job, item: { title: string; phase?: string; key: string }): Promise<{ ref: string; fresh: boolean }>;
 	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
 	// plan waits for its replay.
@@ -704,10 +704,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		}
 		const cap = LIMITS.spawnItemsPerRun;
 		if (r.run && env.store.records(lead).filter(o => o.run === r.run && o.madeItem).length >= cap) { env.tell(`marker-cap:${r.run}`, markerCapLine(r.run, cap), lead); return undefined; }
+		// An open plan item of that title the text did not name (a short title is not matched unquoted) is the item: no second one is made.
+		const open = src.tasks.find(t => OPEN.has(t.status) && !t.ticket && itemTitle(t).trim().toLowerCase() === wanted);
 		const phase = r.itemPhase;
-		const ref = await env.append(job, { title, phase, key: r.run ?? r.id });
+		const { ref, fresh } = open ? { ref: open.ref, fresh: false } : await env.append(job, { title, phase, key: r.run ?? r.id });
 		if (taken(r).has(ref)) { r.contextRefs = [ref]; return undefined; }
-		r.madeItem = { title, phase: phase ?? "", told: false };
+		if (fresh) r.madeItem = { title, phase: phase ?? "", told: false };
 		return ref;
 	}
 

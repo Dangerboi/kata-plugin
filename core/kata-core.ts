@@ -646,11 +646,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// A spawn's `Kata task:` line makes its plan item; the key makes a second spawn of the same title in the run reuse it.
 		async append(job, item) {
 			const cwd = state.plan.workspace, phase = item.phase ?? state.plan.tasks.at(-1)?.phase ?? "Tasks";
-			await create(job, phase, item.title, cwd, [...state.plan.tasks], "pending", undefined, `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`);
+			let out: { ref: string; fresh: boolean } | undefined;
+			await create(job, phase, item.title, cwd, [...state.plan.tasks], "pending", undefined, `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, (ref, fresh) => { out = { ref, fresh }; });
 			await load(job, cwd);
-			const made = state.plan.tasks.find(t => itemKey(t) === itemKey({ phase, content: item.title }));
-			if (!made) throw new Error(`The plan item "${item.title}" was made but is not in the plan.`);
-			return made.ref;
+			return out!;
 		},
 		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
@@ -1482,7 +1481,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// `pool`: the plan's tasks as the caller sees them, whose open ones of the earlier phase block this task; the new task joins it
 	// as `status`, so the next create of the same call (the plan is not reloaded between them) waits on it too.
-	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending", given?: string, keyed?: string): Promise<KataIssue | undefined> {
+	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending", given?: string, keyed?: string, made?: (ref: string, fresh: boolean) => void): Promise<KataIssue | undefined> {
 		const parent = state.plan.parent;
 		const body = given ?? (loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`);
 		const blockers = blockersFor(phase, pool);
@@ -1511,6 +1510,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
+		made?.(ref, !created.adopted && !created.replayed);
 		if (cited) citedNow.set(ref, { item: content, cited, ref });
 		pool.push({ ref, content, phase, status });
 		// A replay writes no links; a new task's `--blocked-by` bumps each blocker once.
@@ -3138,22 +3138,16 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	}
 	// The plan items the `Kata task:` lines of delegates made, told once: a Workflow run's together, a lone agent's one by one.
 	function madeNotices(ctx: HostContext): TodoNotice[] {
-		if (!main(ctx) || sid(ctx) !== currentId) return [];
-		const groups = new Map<string, DelegateRecord[]>();
-		for (const r of host.delegateStore.records()) {
-			if (r.leadSessionId !== currentId || !r.madeItem || r.madeItem.told) continue;
-			const key = r.run ?? r.id;
-			groups.set(key, [...groups.get(key) ?? [], r]);
-		}
+		const each = tellOnce(ctx, r => r.madeItem, (r, m): TodoNotice => r.run
+			? { kind: "items-made", run: r.run, count: 1, phase: state.plan.tasks.find(t => t.ref === (r.ref ?? r.planRef))?.phase || m.phase }
+			: { kind: "item-made", name: nameOf(r), title: m.title, ref: r.ref ?? r.planRef ?? "" });
+		const runs = new Map<string, Extract<TodoNotice, { kind: "items-made" }>>();
 		const out: TodoNotice[] = [];
-		for (const [run, records] of groups) {
-			for (const r of records) { r.madeItem!.told = true; host.delegateStore.put(r); }
-			const [first] = records;
-			out.push(first.run
-				? { kind: "items-made", run, count: records.length, phase: state.plan.tasks.find(t => t.ref === (first.ref ?? first.planRef))?.phase || first.madeItem!.phase }
-				: { kind: "item-made", name: nameOf(first), title: first.madeItem!.title, ref: first.ref ?? first.planRef ?? "" });
+		for (const n of each) {
+			if (n.kind !== "items-made") { out.push(n); continue; }
+			const seen = runs.get(n.run);
+			if (seen) seen.count += n.count; else { runs.set(n.run, n); out.push(n); }
 		}
-		if (out.length) void serial(async job => { persist(job); }).catch(debug);
 		return out;
 	}
 	const runNotices = (ctx: HostContext): TodoNotice[] => [...madeNotices(ctx), ...untrackedRunNotices(ctx), ...refusedNotices(ctx)];
