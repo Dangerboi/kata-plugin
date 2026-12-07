@@ -119,14 +119,7 @@ export const resemblanceOpen = (tasks: readonly Task[], match: Resemblance): boo
 // What a host adds to the lifecycle's metadata. `status`: the key its delegates' observed run state is written under (running at
 // assignment, the exit outcome at settle and return). `parentAgent`: the key their parent agent id is written under at assignment.
 // `alsoHeldBy`: other hosts' subagent-id keys that also mark an issue as held, since both can run side by side.
-export type DelegateHost = {
-	status?: string;
-	parentAgent?: string;
-	alsoHeldBy?: readonly string[];
-	// A host may normalize its own task-name field before shared matching. This
-	// must stay at the adapter boundary; namedTargets is shared by every host.
-	normalizeSpawnText?: (text: string, projects: ReadonlySet<string>) => string;
-};
+export type DelegateHost = { status?: string; parentAgent?: string; alsoHeldBy?: readonly string[] };
 
 // A delegate's teammate. The salt (a session id) keeps reused agent names distinct across sessions.
 // A teammate is lowercase letters, digits and `._-`, starting with a letter or digit, at most TEAMMATE_LENGTH characters.
@@ -510,7 +503,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				const reserved: Reservation[] = [];
 				for (const [index, text] of texts.entries()) {
 					const which = `Task ${index + 1}`;
-					const found: Reservation = resolveSpawn(host.normalizeSpawnText?.(text, projects) ?? text, plan, held, projects, which, env.wording);
+					const found: Reservation = resolveSpawn(text, plan, held, projects, which, env.wording);
 					if (found.blocked) found.blocked.workspace = src.workspace;
 					await reserve(job, found, which, src.workspace, scope.leadTeammate);
 					if (found.ref) held.add(found.ref);
@@ -540,11 +533,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// What a text that named no plan item or ticket is told as: undefined when it did name one, or the plan parent (a ref or its quoted title; its report goes there anyway),
 	// or the plan has no items; else the open item it resembles, if any.
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
-		const text = host.normalizeSpawnText?.(r.text, projects) ?? r.text;
-		const named = namedTargets(src.tasks, text, projects, src.parent);
+		const named = namedTargets(src.tasks, r.text, projects, src.parent);
 		if (!src.tasks.length || named.tasks.length || named.tickets.length) return undefined;
-		if (src.parent && (wholeRef(src.parent).test(text) || await namesParentTitle(job, src, text))) return undefined;
-		const held = taken(r), match = resemblingItem(src.tasks, text, { skip: t => held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
+		if (src.parent && (wholeRef(src.parent).test(r.text) || await namesParentTitle(job, src, r.text))) return undefined;
+		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
 		return match ? { match } : {};
 	}
 	// Whether the text quotes the plan parent's title. Only read when the text names nothing else, so Kata is asked rarely; an unreadable parent is not named.
@@ -599,7 +591,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			src = await source(job, scope);
 			let found: Resolved;
 			const projects = await env.kata.projectNames(job, src.workspace);
-			try { found = resolveSpawn(host.normalizeSpawnText?.(r.text, projects) ?? r.text, src, taken(r), projects, THE_TASK, env.wording); await reserve(job, found, THE_TASK, src.workspace, r.leadTeammate); }
+			try { found = resolveSpawn(r.text, src, taken(r), projects, THE_TASK, env.wording); await reserve(job, found, THE_TASK, src.workspace, r.leadTeammate); }
 			catch (error) {
 				if (!(error instanceof Refusal)) throw error;
 				env.debug(error);

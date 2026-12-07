@@ -1,74 +1,26 @@
 import { expect, test } from "bun:test";
-import { assistantMessage, codexBashDetails, decodeCodexTaskName, selectDelegateCall, type CodexCall } from "../plugins/codex/scripts/codex-runtime";
-import { namedTargets } from "../plugins/codex/core/delegates";
+import { assistantMessage, codexSpawnText } from "../plugins/codex/scripts/codex-runtime";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 
-test("Codex delegate binding requires a host identifier or recorded task name", () => {
-  const calls: CodexCall[] = [
-    { id: "a", text: "wire hook", taskName: "wire hook" },
-    { id: "b", text: "write docs", taskName: "write docs" },
-  ];
-  expect(selectDelegateCall(calls)).toBeUndefined();
-  expect(selectDelegateCall(calls, "agent-2")).toBeUndefined();
-  expect(selectDelegateCall(calls, undefined, "write docs")?.id).toBe("b");
-  calls[1].started = true;
-  expect(selectDelegateCall(calls, undefined, "write docs")).toBeUndefined();
-});
+// Payload shapes below are the ones Codex 0.174.0 sends (the capture linked from PR #204's review):
+// the spawn tool is `collaborationspawn_agent` with input `{task_name, message}` and result `{"task_name":"/root/<name>"}`;
+// SubagentStart carries `agent_id`, `agent_type` and the child's own `transcript_path`, whose first line holds `agent_path`;
+// SubagentStop carries `agent_id`, `agent_type`, `agent_transcript_path` and `last_assistant_message`.
 
 test("Stop reminders preserve the assistant message role", () => {
   expect(assistantMessage("Wait for the user?")).toEqual([{ role: "assistant", content: "Wait for the user?" }]);
   expect(assistantMessage(" ")).toEqual([]);
 });
 
-test("Codex task-name ref decoding preserves underscore projects", () => {
-  const task = { ref: "my_project#abc1", content: "Implement the docs", phase: "Tasks", status: "pending" as const };
-  expect(namedTargets([task], "my_project_abc1", new Set(["my_project"]))).toEqual({ tasks: [], tickets: [] });
-  expect(decodeCodexTaskName("my_project_abc1", new Set(["my_project"]))).toBe("my_project#abc1");
-  expect(decodeCodexTaskName("Inspect my_project_abc1", new Set(["my_project"]))).toBe("Inspect my_project_abc1");
-  expect(decodeCodexTaskName("my_project_abc1", new Set(["my-project"]))).toBe("my-project#abc1");
-  expect(decodeCodexTaskName("my-project_abc1", new Set(["my_project"]))).toBe("my_project#abc1");
-  expect(namedTargets([], "my_project_iiii", new Set(["my_project"]))).toEqual({ tasks: [], tickets: [] });
-});
-
-test("Codex keeps numeric Bash outcomes and marks text-only outcomes unknown", () => {
-  expect(codexBashDetails({ exit_code: 1, stderr: "failed" })).toEqual({ exitCode: 1 });
-  expect(codexBashDetails({ exitCode: 0, output: "ok" })).toEqual({ exitCode: 0 });
-  expect(codexBashDetails({ status: 1, output: "{\"status\":1}" })).toEqual({ exitCode: null });
-  expect(codexBashDetails({ output: "{\"exit_code\":0}" })).toEqual({ exitCode: null });
-  expect(codexBashDetails({ output: "Command failed" })).toEqual({ exitCode: null });
-});
-
-test("Codex task-name decoding leaves ordinary prompt lines untouched", () => {
-  expect(decodeCodexTaskName("Review my_project_abc1\nmy_project_abc1", new Set(["my_project"]))).toBe("Review my_project_abc1\nmy_project#abc1");
-});
-
-test("Codex Bash metadata cannot manufacture an exit code", () => {
-  expect(codexBashDetails({ error: "failed", is_error: true, output: "{\"exit_code\":0}" })).toEqual({ exitCode: null });
-});
-
-test("Codex ignores nested stop wrappers without a real agent id", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const result = hook(fixture.root, fixture.env, { hook_event_name: "SubagentStop", session_id: "wrapped-stop", cwd: fixture.root, observed: { agent_id: "guessed-child", report: "ignored" } });
-    expect(result.status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "wrapped-stop.json"), "utf8"));
-    expect(state.delegates ?? []).toEqual([]);
-  } finally { fixture.close(); }
-});
-
-test("Codex binds agent_path carried by spawn output before SubagentStart", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "agent-path-output-lead", cwd: fixture.root };
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "path-call", tool_input: { prompt: "Inspect docs", agent_type: "scout" } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "path-call", tool_response: { thread_spawn: { agent_path: "/root/output-child" } } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "output-child", caller_path: "/root", task_name: "output-child" }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "agent-path-output-lead.json"), "utf8"));
-    expect(state.calls).toEqual([expect.objectContaining({ id: "path-call", agentPath: "/root/output-child", agentId: "output-child", started: true })]);
-  } finally { fixture.close(); }
+test("an encoded ref in task_name names its plan item by short id; any other name names nothing", () => {
+  expect(codexSpawnText("demo_ab12")).toBe("demo_ab12 #ab12");
+  expect(codexSpawnText("kata_plugin_ab12")).toBe("kata_plugin_ab12 #ab12");
+  // `files` has letters no Kata id uses, and a bare name has no segment to read.
+  expect(codexSpawnText("count_files")).toBe("count_files");
+  expect(codexSpawnText("alpha")).toBe("alpha");
 });
 
 test("the hook does not block a user question at Stop", () => {
@@ -87,7 +39,6 @@ test("the hook does not block a user question at Stop", () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-
 test("update_plan hooks persist Codex's accepted baseline from a schema payload", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-plan-"));
   const fake = path.join(root, "kata");
@@ -105,480 +56,6 @@ test("update_plan hooks persist Codex's accepted baseline from a schema payload"
   rmSync(root, { recursive: true, force: true });
 });
 
-test("Codex hook accepts a failed Bash tool result without crashing", () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-bash-"));
-  const fake = path.join(root, "kata");
-  writeFileSync(fake, "#!/bin/sh\nprintf '{}\\n'\n");
-  chmodSync(fake, 0o755);
-  const result = spawnSync("bun", ["plugins/codex/scripts/hook.ts"], {
-    cwd: path.resolve(import.meta.dir, ".."),
-    input: JSON.stringify({ hook_event_name: "PostToolUse", tool_name: "Bash", session_id: "bash", cwd: root, tool_input: { command: "printf ok" }, tool_response: { exit_code: 1, stderr: "failed" } }),
-    encoding: "utf8",
-    env: { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home") },
-  });
-  expect(result.status).toBe(0);
-  if (result.stdout.trim()) expect(JSON.parse(result.stdout)).toBeTruthy();
-  rmSync(root, { recursive: true, force: true });
-});
-
-test("Codex treats text-only Bash failures as errors with an unknown exit code", () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-bash-text-"));
-  const fake = path.join(root, "kata");
-  writeFileSync(fake, "#!/bin/sh\nprintf '{}\\n'\n");
-  chmodSync(fake, 0o755);
-  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home") };
-  const result = spawnSync("bun", ["plugins/codex/scripts/hook.ts"], {
-    cwd: path.resolve(import.meta.dir, ".."),
-    input: JSON.stringify({ hook_event_name: "PostToolUse", tool_name: "Bash", session_id: "bash-text", cwd: root, tool_input: { command: "false" }, tool_response: { output: "Command failed" } }),
-    encoding: "utf8", env,
-  });
-  expect(result.status).toBe(0);
-  rmSync(root, { recursive: true, force: true });
-});
-
-function hook(root: string, env: NodeJS.ProcessEnv, event: Record<string, unknown>) {
-  return spawnSync("bun", ["plugins/codex/scripts/hook.ts"], {
-    cwd: path.resolve(import.meta.dir, ".."), input: JSON.stringify(event), encoding: "utf8", env,
-  });
-}
-
-function lifecycleFixture() {
-  const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-lifecycle-"));
-  const fake = path.join(root, "kata");
-  writeFileSync(fake, `#!/bin/sh
-case "$1 $2" in
-  projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
-  version*) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
-  status*) printf '%s\\n' '{"actor":"codex-test"}' ;;
-  create*) printf '%s\\n' '{"issue":{"short_id":"parent","uid":"u-parent","title":"Parent","status":"open","metadata":{},"labels":[]},"event":{"project_name":"demo"}}' ;;
-  show*) printf '%s\\n' '{"issue":{"short_id":"parent","uid":"u-parent","title":"Parent","status":"open","metadata":{},"labels":[],"owner":"codex-test","revision":1},"children":[],"labels":[]}' ;;
-  list*) printf '%s\\n' '{"issues":[]}' ;;
-  *) printf '%s\\n' '{}' ;;
-esac
-`);
-  chmodSync(fake, 0o755);
-  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_REF_GUARD: "on" };
-  return { root, env, close: () => rmSync(root, { recursive: true, force: true }) };
-}
-
-test("Codex hook subprocesses persist v1 and v2 child lifecycles and rewrite delegate Bash", { timeout: 10000 }, () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "lifecycle-lead", cwd: fixture.root };
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "v1-call", tool_input: { prompt: "Inspect the repository", agent_type: "scout" } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "v1-call", tool_response: { thread_spawn: { agent_path: "/root/v1-child" } } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "v1-child", caller_path: "/root", task_name: "v1-child" }).status).toBe(0);
-
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "v2-call", tool_input: { prompt: "Review the docs", task_name: "docs-task" } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "v2-call", tool_response: { task_name: "docs-task" } }).status).toBe(0);
-    const pending = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
-    expect(pending.calls.some((call: any) => call.id === "v2-call")).toBe(true);
-    expect(pending.calls.find((call: any) => call.id === "v2-call")?.reserved).toEqual([{}]);
-    expect(pending.delegates.some((delegate: any) => delegate.id === "docs-task")).toBe(false);
-
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "v2-child", agent_type: "scout", thread_id: "v2-child" }).status).toBe(0);
-    const started = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
-    expect(started.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v1-child" })]));
-    expect(started.delegates).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "v2-child" })]));
-
-    // The real Codex schema can emit SubagentStart before the spawn tool's
-    // result. The pending call is correlated by the unique child start and
-    // receives assignment context before PostToolUse supplies task metadata.
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "race-call", tool_input: { prompt: "Race assignment" } }).status).toBe(0);
-    const raceStart = hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "race-child", thread_id: "race-child" });
-    expect(raceStart.status).toBe(0);
-    expect(raceStart.stdout).toContain("additionalContext");
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "race-call", tool_response: { task_name: "race-task" } }).status).toBe(0);
-    const raced = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
-    expect(raced.delegates).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "race-child" })]));
-
-    const rewrite = hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "Bash", agent_id: "v2-child", tool_input: { command: "kata list" } });
-    expect(rewrite.status).toBe(0);
-    expect(JSON.parse(rewrite.stdout).hookSpecificOutput.updatedInput.command).toContain("--teammate");
-    const actorOverride = hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "Bash", agent_id: "v2-child", tool_input: { command: "USER=other kata list" } });
-    expect(actorOverride.status).toBe(0);
-    expect(JSON.parse(actorOverride.stdout).hookSpecificOutput.updatedInput.command).toContain("KATA_AUTHOR");
-
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStop", agent_id: "v2-child", outcome: "completed", last_assistant_message: "Done" }).status).toBe(0);
-    const stopped = JSON.parse(readFileSync(path.join(fixture.root, "session", "lifecycle-lead.json"), "utf8"));
-    expect(stopped.calls.some((call: any) => call.id === "v2-call")).toBe(true);
-    expect(stopped.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "v2-child", exited: "ended" })]));
-  } finally { fixture.close(); }
-});
-
-test("Codex matches collaboration.spawn_agent and exact thread_spawn agent paths", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "collaboration-shape-lead", cwd: fixture.root };
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "collaboration.spawn_agent", tool_use_id: "collab-call",
-      caller_path: "/root", tool_input: { message: "Inspect the docs", task_name: "docs", agent_type: "scout" },
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "collab-child", agent_type: "scout", caller_path: "/root", task_name: "docs",
-    }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "collaboration-shape-lead.json"), "utf8"));
-    expect(state.calls).toEqual([expect.objectContaining({ id: "collab-call", agentId: "collab-child", started: true })]);
-    expect(state.calls[0].text).toContain("Inspect the docs");
-  } finally { fixture.close(); }
-});
-
-test("Codex matches the collaborationspawn_agent tool alias", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "collaboration-alias-lead", cwd: fixture.root };
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_use_id: "alias-call",
-      caller_path: "/root", tool_input: { message: "Inspect the docs", task_name: "docs", agent_type: "scout" },
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "alias-child", agent_type: "scout", caller_path: "/root", task_name: "docs",
-    }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "collaboration-alias-lead.json"), "utf8"));
-    expect(state.calls).toEqual([expect.objectContaining({ id: "alias-call", agentId: "alias-child", started: true })]);
-  } finally { fixture.close(); }
-});
-
-test("Codex binds SubagentStart by caller path and task name", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "caller-path-lead", cwd: fixture.root };
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "caller-call", caller_path: "/root", tool_input: { prompt: "Inspect docs", task_name: "docs-task", agent_type: "scout" } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "caller-child", caller_path: "/root", task_name: "docs-task" }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "caller-path-lead.json"), "utf8"));
-    expect(state.calls).toEqual([expect.objectContaining({ id: "caller-call", agentPath: "/root/docs-task", agentId: "caller-child", started: true })]);
-  } finally { fixture.close(); }
-});
-
-test("Codex binds a real agent_path when SubagentStart precedes spawn output", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "agent-path-order-lead", cwd: fixture.root };
-    const pathId = "/root/real-child";
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "real-child", agent_type: "scout",
-      caller_path: "/root", task_name: "real-child",
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "real-call",
-      caller_path: "/root", task_name: "real-child", tool_input: { prompt: "Inspect the docs", task_name: "real-child", agent_type: "scout" },
-    }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "agent-path-order-lead.json"), "utf8"));
-    expect(state.calls).toEqual([expect.objectContaining({ id: "real-call", agentPath: pathId, agentId: "real-child", started: true })]);
-    expect(state.unboundStarts ?? []).toEqual([]);
-  } finally { fixture.close(); }
-});
-
-test("Codex binds SubagentStart from the rollout first line in either event order", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const rollout = path.join(fixture.root, "child-rollout.jsonl");
-    writeFileSync(rollout, `${JSON.stringify({ payload: { source: { subagent: { thread_spawn: { agent_path: "/root/alpha" } } } } })}\n${JSON.stringify({ type: "event" })}\n`);
-
-    const before = { session_id: "transcript-before-lead", cwd: fixture.root };
-    expect(hook(fixture.root, fixture.env, {
-      ...before, hook_event_name: "SubagentStart", agent_id: "alpha-before", agent_type: "scout", transcript_path: rollout,
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...before, hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_use_id: "alpha-before-call",
-      tool_input: { task_name: "alpha", message: "Inspect alpha", agent_type: "scout" },
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...before, hook_event_name: "PostToolUse", tool_name: "collaborationspawn_agent", tool_use_id: "alpha-before-call",
-      tool_response: { task_name: "/root/alpha" },
-    }).status).toBe(0);
-    const beforeState = JSON.parse(readFileSync(path.join(fixture.root, "session", "transcript-before-lead.json"), "utf8"));
-    expect(beforeState.calls).toEqual([expect.objectContaining({ id: "alpha-before-call", taskName: "/root/alpha", agentPath: "/root/alpha", agentId: "alpha-before", started: true })]);
-    expect(beforeState.unboundStarts ?? []).toEqual([]);
-
-    const after = { session_id: "transcript-after-lead", cwd: fixture.root };
-    expect(hook(fixture.root, fixture.env, {
-      ...after, hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_use_id: "alpha-after-call",
-      tool_input: { task_name: "alpha", message: "Inspect alpha", agent_type: "scout" },
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...after, hook_event_name: "PostToolUse", tool_name: "collaborationspawn_agent", tool_use_id: "alpha-after-call",
-      tool_response: { task_name: "/root/alpha" },
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...after, hook_event_name: "SubagentStart", agent_id: "alpha-after", agent_type: "scout", transcript_path: rollout,
-    }).status).toBe(0);
-    const afterState = JSON.parse(readFileSync(path.join(fixture.root, "session", "transcript-after-lead.json"), "utf8"));
-    expect(afterState.calls).toEqual([expect.objectContaining({ id: "alpha-after-call", taskName: "/root/alpha", agentPath: "/root/alpha", agentId: "alpha-after", started: true })]);
-    expect(afterState.unboundStarts ?? []).toEqual([]);
-  } finally { fixture.close(); }
-});
-
-test("Codex does not bind a lone same-type start by elimination", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "no-elimination-lead", cwd: fixture.root };
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "call",
-      tool_input: { prompt: "Inspect the docs", agent_type: "scout" },
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "child", agent_type: "scout",
-    }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "no-elimination-lead.json"), "utf8"));
-    expect(state.calls).toEqual([expect.objectContaining({ id: "call" })]);
-    expect(state.calls[0].started).toBeFalsy();
-    expect(state.unboundStarts).toEqual([expect.objectContaining({ id: "child" })]);
-    expect(state.delegates).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "child" })]));
-  } finally { fixture.close(); }
-});
-
-test("Codex records a SubagentStop observed payload", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "observed-stop-lead", cwd: fixture.root };
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStop", agent_id: "observed-child", agent_type: "scout",
-      last_assistant_message: "Observed report",
-    }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "observed-stop-lead.json"), "utf8"));
-    expect(state.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "observed-child", exited: "ended", report: "Observed report" })]));
-  } finally { fixture.close(); }
-});
-
-test("Codex records v2 children that start before both spawn results", { timeout: 10000 }, () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "v2-race-lead", cwd: fixture.root };
-    const spawn = (id: string, prompt: string) => hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id,
-      tool_input: { prompt, agent_type: "scout" },
-    });
-    expect(spawn("first", "First task").status).toBe(0);
-    expect(spawn("second", "Second task").status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "first-child", agent_type: "scout" }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "second-child", agent_type: "scout" }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "first", tool_response: { task_name: "first-task" } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "second", tool_response: { task_name: "second-task" } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "Stop", last_assistant_message: "Done" }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "v2-race-lead.json"), "utf8"));
-    expect(state.unboundStarts ?? []).toEqual([]);
-  } finally { fixture.close(); }
-});
-
-test("Codex does not give a same-type reservation to an unbindable v2 child", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "same-type-lead", cwd: fixture.root };
-    const spawn = (id: string, prompt: string) => hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id,
-      tool_input: { prompt, agent_type: "scout" },
-    });
-    expect(spawn("first", "First task").status).toBe(0);
-    expect(spawn("second", "Second task").status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "first",
-      tool_response: { task_name: "first-task" },
-    }).status).toBe(0);
-
-    // The v2 result has no stable child id. With another same-type call still
-    // in flight, neither reservation is safe to assign by elimination.
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "first-child", agent_type: "scout",
-    }).status).toBe(0);
-    const afterFirst = JSON.parse(readFileSync(path.join(fixture.root, "session", "same-type-lead.json"), "utf8"));
-    expect((afterFirst.calls ?? []).length).toBeGreaterThan(0);
-    expect(afterFirst.unboundStarts ?? []).toEqual([expect.objectContaining({ id: "first-child" })]);
-    expect(afterFirst.delegates).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "first-child" })]));
-
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "second-child", agent_type: "scout",
-    }).status).toBe(0);
-    const afterSecond = JSON.parse(readFileSync(path.join(fixture.root, "session", "same-type-lead.json"), "utf8"));
-    expect((afterSecond.calls ?? []).length).toBeGreaterThan(0);
-    expect(afterSecond.unboundStarts ?? []).toEqual(expect.arrayContaining([expect.objectContaining({ id: "first-child" }), expect.objectContaining({ id: "second-child" })]));
-    expect(afterSecond.delegates).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "first-child" })]));
-    // A later same-type spawn must not reclaim either child that started
-    // before its own PreToolUse reservation existed.
-    expect(spawn("third", "Third task").status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "third-child", agent_type: "scout",
-    }).status).toBe(0);
-    const afterThird = JSON.parse(readFileSync(path.join(fixture.root, "session", "same-type-lead.json"), "utf8"));
-    expect(afterThird.calls).toEqual(expect.arrayContaining([expect.objectContaining({ id: "third" })]));
-  } finally { fixture.close(); }
-});
-
-test("Codex retires competing calls when one unbound child races a v2 result", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "single-unbound-competing-lead", cwd: fixture.root };
-    const spawn = (id: string, prompt: string) => hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id,
-      tool_input: { prompt, agent_type: "scout" },
-    });
-    expect(spawn("first", "First task").status).toBe(0);
-    expect(spawn("second", "Second task").status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "first-child", agent_type: "scout",
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "first",
-      tool_response: { task_name: "first-task", agent_type: "scout" },
-    }).status).toBe(0);
-    const afterResult = JSON.parse(readFileSync(path.join(fixture.root, "session", "single-unbound-competing-lead.json"), "utf8"));
-    expect((afterResult.calls ?? []).length).toBeGreaterThan(0);
-    expect(afterResult.delegates).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "first-child" })]));
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "second-child", agent_type: "scout",
-    }).status).toBe(0);
-    const final = JSON.parse(readFileSync(path.join(fixture.root, "session", "single-unbound-competing-lead.json"), "utf8"));
-    expect((final.calls ?? []).length).toBeGreaterThan(0);
-    expect(final.delegates).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "first-child" })]));
-  } finally { fixture.close(); }
-});
-
-test("Codex keeps reverse-order v2 results unbound even with unique child types", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "reverse-v2-lead", cwd: fixture.root };
-    const spawn = (id: string, prompt: string) => hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id,
-      tool_input: { prompt, agent_type: "scout" },
-    });
-    expect(spawn("first", "First task").status).toBe(0);
-    expect(spawn("second", "Second task").status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "first-child", agent_type: "scout",
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "second-child", agent_type: "builder",
-    }).status).toBe(0);
-
-    // Results arrive in reverse order. A child type is not a stable identity,
-    // so neither result may claim an unbound start by elimination.
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "second",
-      tool_response: { task_name: "second-task", agent_type: "builder" },
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "first",
-      tool_response: { task_name: "first-task", agent_type: "scout" },
-    }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "reverse-v2-lead.json"), "utf8"));
-    expect(state.calls).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "first" }),
-      expect.objectContaining({ id: "second" }),
-    ]));
-    expect(state.unboundStarts ?? []).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "first-child" }),
-      expect.objectContaining({ id: "second-child" }),
-    ]));
-  } finally { fixture.close(); }
-});
-
-test("Codex materializes ambiguous starts before both v2 results settle", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "ambiguous-unbound-lead", cwd: fixture.root };
-    const spawn = (id: string, prompt: string) => hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id,
-      tool_input: { prompt, agent_type: "scout" },
-    });
-    expect(spawn("first", "First task").status).toBe(0);
-    expect(spawn("second", "Second task").status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "first-child", agent_type: "scout",
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "second-child", agent_type: "scout",
-    }).status).toBe(0);
-    // Each result lacks a stable child id. Neither result may claim the other
-    // call's already-recorded start by elimination.
-    for (const id of ["first", "second"]) expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: id,
-      tool_response: { task_name: `${id}-task` },
-    }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "ambiguous-unbound-lead.json"), "utf8"));
-    expect((state.calls ?? []).length).toBe(2);
-    expect(state.unboundStarts ?? []).toEqual(expect.arrayContaining([expect.objectContaining({ id: "first-child" }), expect.objectContaining({ id: "second-child" })]));
-    expect(spawn("third", "Third task").status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: "third-child", agent_type: "scout",
-    }).status).toBe(0);
-    const afterThird = JSON.parse(readFileSync(path.join(fixture.root, "session", "ambiguous-unbound-lead.json"), "utf8"));
-    expect(afterThird.calls).toEqual(expect.arrayContaining([expect.objectContaining({ id: "third" })]));
-  } finally { fixture.close(); }
-});
-
-test("Codex records reports from unbound children that stop before the lead", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "unbound-stop-lead", cwd: fixture.root };
-    const spawn = (id: string) => hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id,
-      tool_input: { prompt: `${id} task`, agent_type: "scout" },
-    });
-    expect(spawn("first").status).toBe(0);
-    expect(spawn("second").status).toBe(0);
-    for (const id of ["first-child", "second-child"]) expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStart", agent_id: id, agent_type: "scout",
-    }).status).toBe(0);
-    for (const id of ["first-child", "second-child"]) expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "SubagentStop", agent_id: id, outcome: "completed", last_assistant_message: `${id} report`,
-    }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "unbound-stop-lead.json"), "utf8"));
-    expect(state.delegates).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "first-child", state: "untracked", exited: "ended", report: "first-child report" }),
-      expect.objectContaining({ id: "second-child", state: "untracked", exited: "ended", report: "second-child report" }),
-    ]));
-  } finally { fixture.close(); }
-});
-
-test("Codex retires unmatched v2 reservations when a child exits", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "credit-retire-lead", cwd: fixture.root };
-    const spawn = (id: string) => hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id, tool_input: { prompt: `${id} task`, agent_type: "scout" } });
-    for (const id of ["first", "second"]) expect(spawn(id).status).toBe(0);
-    for (const id of ["first-child", "second-child"]) expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: id, agent_type: "scout" }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "first", tool_response: { task_name: "first-task" } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStop", agent_id: "first-child", agent_type: "scout", outcome: "completed", last_assistant_message: "Done" }).status).toBe(0);
-    expect(spawn("third").status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "third", tool_response: { task_name: "third-task" } }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "credit-retire-lead.json"), "utf8"));
-  } finally { fixture.close(); }
-});
-
-test("Codex does not restart a child that exited before its spawn result", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "late-exit-lead", cwd: fixture.root };
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "late", tool_input: { prompt: "Late task", agent_type: "scout" } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "other", tool_input: { prompt: "Other task", agent_type: "scout" } }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStart", agent_id: "late-child", agent_type: "scout", caller_path: "/root", task_name: "late-child" }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "SubagentStop", agent_id: "late-child", outcome: "completed", last_assistant_message: "Finished before result" }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, { ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "late", tool_response: { thread_spawn: { agent_path: "/root/late-child" } } }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "late-exit-lead.json"), "utf8"));
-    expect(state.delegates).toEqual(expect.arrayContaining([expect.objectContaining({ id: "late-child", exited: "ended", report: "Finished before result" })]));
-    expect(state.calls).toEqual(expect.arrayContaining([expect.objectContaining({ id: "late", agentPath: "/root/late-child" })]));
-  } finally { fixture.close(); }
-});
-
-test("Codex does not use a FIFO fallback for an unknown spawn result", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "no-fifo-lead", cwd: fixture.root };
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: "known",
-      tool_input: { prompt: "Known task", agent_type: "scout" },
-    }).status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "unknown",
-      tool_response: { agent_id: "wrong-child", task_name: "Known task" },
-    }).status).toBe(0);
-    const state = JSON.parse(readFileSync(path.join(fixture.root, "session", "no-fifo-lead.json"), "utf8"));
-    expect(state.calls).toEqual([expect.objectContaining({ id: "known" })]);
-    expect(state.calls[0].started).toBeFalsy();
-    expect(state.delegates).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "wrong-child" })]));
-  } finally { fixture.close(); }
-});
-
 test("Codex denies guarded tools when the state lock times out", { timeout: 10000 }, () => {
   const fixture = lifecycleFixture();
   try {
@@ -593,27 +70,6 @@ test("Codex denies guarded tools when the state lock times out", { timeout: 1000
     expect(JSON.parse(result.stdout).hookSpecificOutput).toMatchObject({
       permissionDecision: "deny",
     });
-  } finally { fixture.close(); }
-});
-
-test("Codex drops an empty spawn result so the task can be retried", () => {
-  const fixture = lifecycleFixture();
-  try {
-    const lead = { session_id: "empty-spawn-lead", cwd: fixture.root };
-    const spawn = (id: string) => hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: id,
-      tool_input: { prompt: "Retry this task", agent_type: "scout" },
-    });
-    expect(spawn("first").status).toBe(0);
-    expect(hook(fixture.root, fixture.env, {
-      ...lead, hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_use_id: "first",
-      tool_response: {},
-    }).status).toBe(0);
-    const failed = JSON.parse(readFileSync(path.join(fixture.root, "session", "empty-spawn-lead.json"), "utf8"));
-    expect(failed.calls ?? []).toEqual([]);
-    expect(spawn("second").status).toBe(0);
-    const retried = JSON.parse(readFileSync(path.join(fixture.root, "session", "empty-spawn-lead.json"), "utf8"));
-    expect(retried.calls).toEqual([expect.objectContaining({ id: "second" })]);
   } finally { fixture.close(); }
 });
 
@@ -655,4 +111,128 @@ test("Codex hook subprocess performs an actual ref denial", () => {
     expect(result.status).toBe(0);
     expect(result.stdout ? JSON.parse(result.stdout).hookSpecificOutput : {}).toMatchObject({ permissionDecision: "deny" });
   } finally { fixture.close(); }
+});
+
+function hook(root: string, env: NodeJS.ProcessEnv, event: Record<string, unknown>) {
+  return spawnSync("bun", ["plugins/codex/scripts/hook.ts"], {
+    cwd: path.resolve(import.meta.dir, ".."), input: JSON.stringify(event), encoding: "utf8", env,
+  });
+}
+
+function lifecycleFixture() {
+  const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-lifecycle-"));
+  const fake = path.join(root, "kata");
+  writeFileSync(fake, `#!/bin/sh
+case "$1 $2" in
+  projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
+  version*) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
+  status*) printf '%s\\n' '{"actor":"codex-test"}' ;;
+  create*) printf '%s\\n' '{"issue":{"short_id":"parent","uid":"u-parent","title":"Parent","status":"open","metadata":{},"labels":[]},"event":{"project_name":"demo"}}' ;;
+  show*) printf '%s\\n' '{"issue":{"short_id":"parent","uid":"u-parent","title":"Parent","status":"open","metadata":{},"labels":[],"owner":"codex-test","revision":1},"children":[],"labels":[]}' ;;
+  list*) printf '%s\\n' '{"issues":[]}' ;;
+  *) printf '%s\\n' '{}' ;;
+esac
+`);
+  chmodSync(fake, 0o755);
+  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_REF_GUARD: "on" };
+  return { root, env, close: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+// A lead session whose plan has two open items, demo#ab12 and demo#cd34, under demo#par1.
+function planFixture(session: string) {
+  const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-plan-"));
+  const fake = path.join(root, "kata");
+  const child = (id: string, title: string) => `{"short_id":"${id}","qualified_id":"demo#${id}","uid":"u-${id}","title":"${title}","status":"open","metadata":{"todo.phase":"Tasks"},"labels":[],"revision":1}`;
+  writeFileSync(fake, `#!/bin/sh
+case "$1 $2" in
+  projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
+  version*) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
+  status*) printf '%s\\n' '{"actor":"codex-test"}' ;;
+  show*) printf '%s\\n' '{"issue":{"short_id":"par1","qualified_id":"demo#par1","uid":"u-par1","title":"Parent","status":"open","metadata":{},"labels":[],"owner":"codex-test","revision":1},"children":[${child("ab12", "Count the files")},${child("cd34", "Write the docs")}],"labels":[]}' ;;
+  list*) printf '%s\\n' '{"issues":[]}' ;;
+  *) printf '%s\\n' '{}' ;;
+esac
+`);
+  chmodSync(fake, 0o755);
+  writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
+  mkdirSync(path.join(root, "session"), { recursive: true });
+  writeFileSync(path.join(root, "session", `${session}.json`), JSON.stringify({ entries: [{ type: "custom", customType: "io.kata.codex.state", data: { version: 1, sessionId: session, ownSessions: [session], plan: { parent: "demo#par1", tasks: [], workspace: root } } }], plans: [], delegates: [], calls: [] }));
+  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home") };
+  const lead = { session_id: session, cwd: root };
+  const run = (event: Record<string, unknown>) => hook(root, env, { ...lead, ...event });
+  const spawn = (id: string, taskName: string) => run({ hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_use_id: id, tool_input: { task_name: taskName, message: "gAAAAA…" } });
+  const result = (id: string, taskName: string, response: string) => run({ hook_event_name: "PostToolUse", tool_name: "collaborationspawn_agent", tool_use_id: id, tool_input: { task_name: taskName, message: "gAAAAA…" }, tool_response: response });
+  // The child's rollout, first line as Codex writes it, and its SubagentStart.
+  const start = (agentId: string, agentPath?: string) => {
+    const transcript = path.join(root, `rollout-${agentId}.jsonl`);
+    if (agentPath) writeFileSync(transcript, `${JSON.stringify({ type: "session_meta", payload: { id: agentId, source: { subagent: { thread_spawn: { agent_path: agentPath, agent_nickname: "Heisenberg" } } } } })}\n`);
+    return run({ hook_event_name: "SubagentStart", transcript_path: transcript, agent_id: agentId, agent_type: "default" });
+  };
+  const state = () => JSON.parse(readFileSync(path.join(root, "session", `${session}.json`), "utf8"));
+  const record = (agentId: string) => state().delegates.find((r: any) => r.id === agentId);
+  return { root, env, run, spawn, result, start, state, record, close: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+test("Codex binds two same-type children to their plan items by rollout agent_path, in either order with the spawn result", { timeout: 20000 }, () => {
+  const f = planFixture("bind-lead");
+  try {
+    // Result first, then the child (the order of every run in the capture).
+    expect(f.spawn("call-a", "demo_ab12").stdout).toBe("");
+    expect(f.state().calls).toEqual([{ id: "call-a", agentPath: "/root/demo_ab12", text: "demo_ab12 #ab12", ref: "demo#ab12" }]);
+    expect(f.result("call-a", "demo_ab12", "{\"task_name\":\"/root/demo_ab12\"}").status).toBe(0);
+    expect(f.start("child-a", "/root/demo_ab12").status).toBe(0);
+    // The child first, before the spawn's result.
+    expect(f.spawn("call-b", "demo_cd34").stdout).toBe("");
+    expect(f.start("child-b", "/root/demo_cd34").status).toBe(0);
+    expect(f.result("call-b", "demo_cd34", "{\"task_name\":\"/root/demo_cd34\"}").status).toBe(0);
+    expect(f.record("child-a")).toMatchObject({ planRef: "demo#ab12", leadSessionId: "bind-lead", agent: "default" });
+    expect(f.record("child-b")).toMatchObject({ planRef: "demo#cd34", leadSessionId: "bind-lead" });
+    expect(f.state().calls).toEqual([]);
+
+    const stop = f.run({ hook_event_name: "SubagentStop", transcript_path: "/tmp/lead.jsonl", agent_transcript_path: "/tmp/child-a.jsonl", stop_hook_active: false, agent_id: "child-a", agent_type: "default", last_assistant_message: "Counted 3 files." });
+    expect(stop.status).toBe(0);
+    expect(f.record("child-a")).toMatchObject({ exited: "ended" });
+  } finally { f.close(); }
+});
+
+test("Codex leaves a child untracked when its rollout can't be read or its task_name names no plan item", { timeout: 20000 }, () => {
+  const f = planFixture("untracked-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    expect(f.start("child-a").status).toBe(0);
+    expect(f.record("child-a")).toMatchObject({ state: "untracked" });
+    expect(f.record("child-a").planRef).toBeUndefined();
+    // The call keeps waiting under its exact path; no other child can take it.
+    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-a", agentPath: "/root/demo_ab12" })]);
+
+    f.spawn("call-b", "count_files");
+    expect(f.start("child-b", "/root/count_files").status).toBe(0);
+    expect(f.record("child-b")).toMatchObject({ state: "untracked", text: "count_files" });
+
+    // A nested child whose path ends in a waiting call's name is not that call's.
+    expect(f.start("grandchild", "/root/count_files/demo_ab12").status).toBe(0);
+    expect(f.record("grandchild")).toMatchObject({ state: "untracked" });
+    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-a" })]);
+
+    // An untracked child's Kata commands still run as its own teammate.
+    const rewrite = f.run({ hook_event_name: "PreToolUse", tool_name: "Bash", agent_id: "child-b", agent_type: "default", tool_use_id: "exec-1", tool_input: { command: "kata list" } });
+    expect(JSON.parse(rewrite.stdout).hookSpecificOutput.updatedInput.command).toContain("--teammate");
+  } finally { f.close(); }
+});
+
+test("Codex refuses a second spawn of a waiting item and frees an item whose spawn returned no child", { timeout: 20000 }, () => {
+  const f = planFixture("retry-lead");
+  try {
+    f.spawn("call-a", "demo_ab12");
+    const again = f.spawn("call-b", "again_ab12");
+    expect(JSON.parse(again.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("demo#ab12") });
+    // A failed spawn returns text, not a task_name.
+    expect(f.result("call-a", "demo_ab12", "agent limit reached").status).toBe(0);
+    expect(f.state().calls).toEqual([]);
+    expect(f.spawn("call-c", "again_ab12").stdout).toBe("");
+    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-c", ref: "demo#ab12" })]);
+    // A delegate's own spawn is not tracked.
+    f.run({ hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", agent_id: "child-x", agent_type: "default", tool_use_id: "call-d", tool_input: { task_name: "demo_cd34", message: "gAAAAA…" } });
+    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-c" })]);
+  } finally { f.close(); }
 });

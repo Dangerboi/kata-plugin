@@ -9,46 +9,17 @@ import { NO_JOB } from "../core/kata-cli";
 import { NATIVE_WORDING } from "../core/wording";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
-export type CodexReservation = { ref?: string; ticket?: boolean; title?: string; blocked?: { ref: string; workspace?: string } };
-export type CodexCall = { id: string; text: string; name?: string; agent?: string; taskName?: string; agentPath?: string; agentId?: string; started?: boolean; reserved?: CodexReservation[] };
-export type CodexUnboundStart = { id: string; agentType?: string; taskName?: string; agentPath?: string };
-export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; unboundStarts?: CodexUnboundStart[]; stopAttempts?: number; stopProgressed?: boolean };
-export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_output?: any };
+// A lead spawn waiting for its child. `agentPath` is the child's exact Codex agent path, its one binding key; `ref` the plan item it reserved.
+export type CodexCall = { id: string; agentPath: string; text: string; ref?: string };
+export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean };
+export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_response?: any };
 
-export function selectDelegateCall(calls: readonly CodexCall[], agentId?: string, taskName?: string): CodexCall | undefined {
-  if (agentId) {
-    const matches = calls.filter(call => call.agentId === agentId);
-    return matches.length === 1 ? matches[0] : undefined;
-  }
-  if (taskName) {
-    const matches = calls.filter(call => !call.started && call.taskName === taskName);
-    return matches.length === 1 ? matches[0] : undefined;
-  }
-  return undefined;
-}
-
-/** Parse the fields Codex may return for a Bash hook result. */
-export function codexBashDetails(response: Record<string, any>): { exitCode: number | null } {
-  // `status` can be ordinary JSON in Bash stdout. Only trust the structured
-  // exit fields supplied by the hook protocol.
-  const rawExit = response.exit_code ?? response.exitCode;
-  const exitCode = typeof rawExit === "number" ? rawExit : null;
-  return { exitCode };
-}
-
-/** Decode Codex's task_name spelling without changing shared target matching. */
-export function decodeCodexTaskName(text: string, projects: ReadonlySet<string>): string {
-  const lines = text.split(/\r?\n/);
-  const last = lines.at(-1) ?? "";
-  if (!/^[A-Za-z0-9_.-]+_[0-9a-hjkmnp-tv-z]{4,26}$/i.test(last.trim())) return text;
-  const decoded = last.replace(/^([A-Za-z0-9_.-]+)_([0-9a-hjkmnp-tv-z]{4,26})$/i, (whole, encodedProject: string, shortId: string) => {
-    if (projects.has(encodedProject)) return `${encodedProject}#${shortId}`;
-    const normalized = encodedProject.replaceAll("-", "_");
-    const candidates = [...projects].filter(project => project.replaceAll("-", "_") === normalized);
-    return candidates.length === 1 ? `${candidates[0]}#${shortId}` : whole;
-  });
-  lines[lines.length - 1] = decoded;
-  return lines.join("\n");
+// Codex's `task_name` takes lowercase letters, digits and underscores only, so the lead writes a plan item's ref
+// `<project>#<short_id>` as `<project>_<short_id>` with every other character as `_`. Its last segment, when it is a
+// Kata short id, is added as `#<short_id>`, which names that plan item to the shared matching; any other name names nothing.
+export function codexSpawnText(taskName: string): string {
+  const id = /_([0-9a-hjkmnp-tv-z]{4,26})$/.exec(taskName)?.[1];
+  return id ? `${taskName} #${id}` : taskName;
 }
 
 export const assistantMessage = (text: string): { role: "assistant"; content: string }[] => text.trim() ? [{ role: "assistant", content: text }] : [];
@@ -176,11 +147,13 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
         bind: ref => `the bare kata claim ${ref}`,
         planIn: folder => `start the next session in ${folder}`,
       },
-      delegateHost: { status: "codex.status", parentAgent: "codex.parent_agent", normalizeSpawnText: decodeCodexTaskName },
+      delegateHost: { status: "codex.status", parentAgent: "codex.parent_agent" },
     });
     const ctx = hostContext({ cwd, id: eventId, entries: () => log.entries, ...(agent ? { delegate: agent } : {}) });
     const core = agent ? root.delegate(agent) : root;
     const fast = event.hook_event_name === "PostToolUse" && ["Bash", "apply_patch"].includes(String(event.tool_name || ""));
+    // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
+    if (agent && event.hook_event_name === "SubagentStart") await root.session.start(hostContext({ cwd, id, entries: () => log.entries }), { wait: 1500 }).catch(() => undefined);
     await core.session.start(ctx, { wait: event.hook_event_name === "SessionEnd" || fast ? 0 : 1500 }).catch(() => undefined);
     const persist = async () => { state.entries = log.entries; state.delegates = [...records.values()]; await save(id, state); };
     const result = await fn(core, ctx, state, persist, root);

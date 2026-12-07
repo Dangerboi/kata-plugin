@@ -8,9 +8,9 @@
 
 #### Delegates
 
-- Decode `project_shortid` only in Codex `task_name` matching, bind raced children by their real `agent_path` in either event order, and ignore exit-like fields found only in Bash output JSON.
-
-- Decode encoded task-name refs without changing underscore project names, preserve spawn instructions alongside task names, and report Codex-specific update-plan wording and unknown Bash outcomes accurately.
+- Match Codex 0.174.0's `collaborationspawn_agent` tool, and bind each child to its spawn by the exact `agent_path` in the child's rollout, whether the child starts before or after the spawn's result. A child whose rollout can't be read stays untracked.
+- Name the plan item a subagent works by its ref in the spawn's `task_name` (`kata_plugin_ab12` for `kata-plugin#ab12`), since Codex encrypts the spawn's message.
+- Record `SubagentStop` as an ended run, pass no exit code for Codex `Bash` results, and deliver the plugin's inbox to the lead.
 
 ## [0.1.0] - 2026-12-04
 
@@ -19,7 +19,6 @@
 - Add the native Codex command-hook adapter for Kata plans, delegates, ref guards and session lifecycle.
 - Bind subagents only through identifiers returned by Codex and preserve each delegate's workspace project when routing Kata commands.
 - Bound hook locking within the Codex timeout and removed the unused compaction state.
-- Preserve raced Codex child lifecycles without FIFO binding when v2 spawn results lack a stable child identifier.
 - Deny guarded tool calls when the hook state lock times out, and leave the contract to Kata's `agent-hook install codex` hook while adding plan, delegate and inbox context.
 
 [Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/codex-v0.1.0...HEAD

@@ -1,7 +1,7 @@
 # Kata Codex plugin
 
 The plugin turns Codex `update_plan` steps into Kata plan items and tracks
-`spawn_agent` runs. Install it from the repository marketplace, enable
+the subagents a lead spawns for them. Install it from the repository marketplace, enable
 `[tools.update_plan] enabled = true`, and trust the hooks in `/hooks`:
 
 ```sh
