@@ -1532,6 +1532,19 @@ test("a delegate bound to a ticket in the folder's project tells the lead nothin
 	} finally { rmSync(other, { recursive: true, force: true }); }
 });
 
+test("a delegate of a ticket from another project that runs in the lead's own folder tells the lead nothing", async () => {
+	const other = repoOf(), project = `tl${Date.now().toString(36)}`;
+	try {
+		await kata(["init", "--project", project, "--json"], other);
+		const ticket = `${project}#${(await kata(["create", "Ticket elsewhere", "--force-new", "--project", project, "--json"])).issue.short_id}`;
+		const h = await started();
+		await h.todo({ op: "append", items: [`${ticket}: Work the ticket`] });
+		await h.spawn({ prompt: `Work the ticket ${ticket}`, description: "Ticket" }, "agent-lead-folder");
+		expect(h.agents.find(row => row.id === "agent-lead-folder")?.cwd).toBe(h.state.cwd);
+		expect(folderLines((await h.todo({ op: "view" })).result)).toHaveLength(0);
+	} finally { rmSync(other, { recursive: true, force: true }); }
+});
+
 test("a subagent whose turn ends while the engine holds it for background work is idle: its report is posted and it keeps its issue", async () => {
 	const h = await started();
 	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-waits");

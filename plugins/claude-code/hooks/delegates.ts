@@ -234,7 +234,9 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	// A worktree agent works in a folder of its own, which only the engine's list says.
 	const rows = await agentRows($, rt, await within(spend, RETURN_MS));
 	const row = rows?.find(agent => agent.id === agentId);
-	const dir = row?.cwd ?? e.cwd;
+	// The engine lists an agent's cwd as the session's own when it was given none: only a folder other than the lead's is the delegate's own.
+	const { resolve } = rt.platform.path, listed = row?.cwd ?? e.cwd;
+	const dir = listed && resolve(rt.platform.cwd(), listed) === resolve(rt.platform.cwd()) ? undefined : listed;
 	await waitFor($, rt, rt.core.delegates.start({ ...host, sessionId: agentId, archiveId: archive, dir }, NO_JOB), await within(spend, RETURN_MS));
 	// A remote agent has no loop here, so nothing ends it or settles its task: the call said so (`isolation`), or the engine's list, which
 	// answered, has no row for the agent just spawned (an agent type that sets `isolation: remote` itself; the list never shows a Workflow's agents, so those are left to the call's `isolation`).

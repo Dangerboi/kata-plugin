@@ -143,8 +143,13 @@ test("a plan item named by its quoted title keeps other cited refs as context, n
 
 test("a ref right after task, ref or plan item marks the target; the rest are context", () => {
   const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs")];
-  for (const marker of ["task: p#aaaa", "ref=p#aaaa", "plan item p#aaaa", "Task p#aaaa"])
+  for (const marker of ["task: p#aaaa", "ref=p#aaaa", "plan item: p#aaaa", "Task: p#aaaa"])
     expect(spawn(tasks, `${marker}. Context: p#cccc p#bbbb`)).toMatchObject({ ref: "p#aaaa", context: ["p#cccc", "p#bbbb"] });
+});
+
+test("a marker word without a colon or = does not mark the ref as the target", () => {
+  const tasks = [task("p#aaaa", "Triage")];
+  expect(() => spawn(tasks, "Fix the regression in p#aaaa introduced by task p#bbbb")).toThrow(/more than one ticket or plan item/);
 });
 
 test("a ticket item's ticket cited by ref is context beside an explicit target", () => {

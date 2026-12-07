@@ -3644,6 +3644,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	async function noteDelegateFolder(delegate: { name: string; ref: string; dir: string; parent?: string }): Promise<void> {
 		const parent = delegate.parent ?? state.plan.parent;
 		if (!parent || state.plan.local) return;
+		// The lead's own folder is where the lead already works: a delegate there is no delegate in another project.
+		if (path.resolve(platform.cwd(), delegate.dir) === path.resolve(platform.cwd())) return;
 		const found = await projectAt(path.resolve(delegate.dir));
 		if (!found || found.project === projectOf(delegate.ref)) return;
 		tellLead(`delegate-folder:${parent}:${found.project}`, delegateFolderLine(delegate.name, found.folder, found.project, delegate.ref, parent));

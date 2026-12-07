@@ -16,8 +16,8 @@ import { messageOf } from "./platform";
 // Whether the text quotes the title whole.
 const quotesTitle = (text: string, title: string): boolean =>
 	new RegExp(`["'\`\u201c\u2018]\\s*${escapeRegExp(title.trim())}\\s*["'\`\u201d\u2019]`, "i").test(text);
-// Whether the text names the ref as the work: right after `task`, `ref` or `plan item`, with an optional `:` or `=`.
-const marksRef = (text: string, ref: string): boolean => new RegExp(`\\b(?:task|ref|plan item)\\b\\s*[:=]?\\s*${wholeRef(ref).source}`, "i").test(text);
+// Whether the text names the ref as the work: right after `task`, `ref` or `plan item` with a required `:` or `=`.
+const marksRef = (text: string, ref: string): boolean => new RegExp(`\\b(?:task|ref|plan item)\\b\\s*[:=]\\s*${wholeRef(ref).source}`, "i").test(text);
 // Whether the text names the task by its short id after a marker (or `#`).
 const namesShortId = (text: string, t: Task): boolean =>
 	new RegExp(`(?:\\b(?:issue|kata|ref|task)\\b\\s*[:=]?\\s*|(?<![\\w.-])#)${escapeRegExp(shortIdOf(t.ref))}(?![\\w-])`, "i").test(text);

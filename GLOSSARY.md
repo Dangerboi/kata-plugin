@@ -24,7 +24,7 @@ The issue a delegate works and the teammate it works it as.
 _Avoid_: binding, worker binding (`Binding` is the stored plan parent and workspace pair, not the assignment)
 
 **Context ref**:
-A qualified ref a delegate's task text cites without working it, because the text marks another item or ticket as the work (its title quoted, or its ref after `task`, `ref` or `plan item`). The delegate's assignment lists it under "Context only": read it, do not claim, edit or close it.
+A qualified ref a delegate's task text cites without working it, because the text marks another item or ticket as the work (its title quoted, or its ref after `task`, `ref` or `plan item` with a `:` or `=`). The delegate's assignment lists it under "Context only": read it, do not claim, edit or close it.
 _Avoid_: secondary target, related issue
 
 **Untracked delegate**:

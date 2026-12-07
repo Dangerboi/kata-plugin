@@ -26,7 +26,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - Each finished `Agent` subagent is saved in its own entry of the lead's saved record.
   - An earlier version of the plugin that resumes a lead this version saved does not see the lead's finished subagents: a later run of one is tracked as a new spawn.
 - An `Agent` prompt may cite other issues once it marks the one plan item or ticket it works; the other refs are then context only. Before, a prompt that named more than one ticket or plan item was refused. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
-  - To mark it, quote the item's exact title, or write its qualified ref after `task`, `ref` or `plan item` (`task: <project>#<id>`).
+  - To mark it, quote the item's exact title, or write its qualified ref after `task`, `ref` or `plan item` with a `:` or `=` between (`task: <project>#<id>`).
   - Another item the prompt names by its title or short id still refuses the spawn.
   - The refusal for naming more than one says how to mark the one to work.
 

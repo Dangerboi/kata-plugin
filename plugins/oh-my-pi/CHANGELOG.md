@@ -9,7 +9,7 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 #### Delegates
 
 - A `task` subagent's text may cite other issues once it marks the one plan item or ticket it works; the other refs are then context only. Before, a text that named more than one ticket or plan item was refused. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
-  - To mark it, quote the item's exact title, or write its qualified ref after `task`, `ref` or `plan item` (`task: <project>#<id>`).
+  - To mark it, quote the item's exact title, or write its qualified ref after `task`, `ref` or `plan item` with a `:` or `=` between (`task: <project>#<id>`).
   - Another item the text names by its title or short id still refuses the call.
   - The refusal for naming more than one says how to mark the one to work.
 
