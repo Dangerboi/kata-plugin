@@ -16,6 +16,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 #### Inbox and attention
 
 - The live inbox starts on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page. Before, it could fail to start once Kata held 1000 or more events.
+- On Kata releases after 0.24.0, a request sent after the Kata daemon is restored from an older database reaches the lead even when the lead's stream saw an earlier request on that issue before the restore. Before, the live inbox dropped it. Thanks to @salmonumbrella ([#268](https://github.com/Dangerboi/kata-plugin/issues/268)).
 
 #### Repository content
 
