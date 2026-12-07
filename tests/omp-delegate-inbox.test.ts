@@ -223,3 +223,11 @@ test("with KATA_OMP_SESSION_INBOX unset and no KATA_INBOX_USER a delegate still 
   await lead.contractReady;
   expect(addressOf(await prompt(worker))).toMatch(/^v2-builder\/.+/);
 });
+
+test("with KATA_OMP_SESSION_INBOX=0 and a daemon-named actor a delegate gets no inbox address", async () => {
+  delete process.env.KATA_INBOX_USER;
+  process.env.KATA_OMP_SESSION_INBOX = "0";
+  const { lead, workers: [worker] } = await team(["derived-off"], { before: (args: string[]) => args[0] === "whoami" ? { code: 0, stdout: daemonWhoami("v2-builder"), stderr: "" } : undefined });
+  await lead.contractReady;
+  expect(addressOf(await prompt(worker))).toBeUndefined();
+});

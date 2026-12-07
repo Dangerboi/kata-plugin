@@ -296,6 +296,15 @@ test("omp /kata status shows the actor confirmed, with no note, when the daemon'
 	expect((await statusRows(app)).actor).toBe("v2-builder");
 });
 
+test("omp /kata status says why no session address was derived when Kata names the actor from somewhere but its daemon", async () => {
+	delete process.env.KATA_OMP_SESSION_INBOX;
+	try {
+		const app = omp({ whoami: { kata_api_version: 1, actor: "v2-builder", source: "env" } });
+		await app.event("session_start");
+		await eventually(async () => (await statusRows(app)).inbox?.includes("no session address: Kata names the actor from env") ?? false, true);
+	} finally { process.env.KATA_OMP_SESSION_INBOX = "0"; }
+});
+
 test("omp /kata status makes no whoami call while the daemon is down", async () => {
 	const app = omp();
 	app.outage.down = true;
@@ -304,7 +313,8 @@ test("omp /kata status makes no whoami call while the daemon is down", async () 
 	expect(app.calls.some(a => a[0] === "whoami")).toBe(false);
 });
 
-test("/kata status marks a derived address as the session's own and keeps the teammate hint", () => {
+test("/kata status marks a derived address as the session's own and says where replies to its own comments go", () => {
 	const text = statusText(view({ teammate: "", inbox: { address: "alice/cc-repo-ab12cd", derived: true, delivery: "per prompt" } }));
-	expect(text).toContain("inbox      alice/cc-repo-ab12cd · per prompt · this session's own address · set KATA_TEAMMATE=cc-repo-ab12cd to receive replies to your comments\n");
+	expect(text).toContain("inbox      alice/cc-repo-ab12cd · per prompt · this session's own address · replies to this session's own comments go to alice, not here\n");
+	expect(text).not.toContain("set KATA_TEAMMATE");
 });

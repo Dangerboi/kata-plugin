@@ -7,11 +7,11 @@ generated: { by: claude-code/claude-sonnet-5-5, at: "2026-12-04T12:00:00Z" }
 
 # Give delegates an inbox
 
-A delegate has an inbox of its own, `<actor>/<its teammate>`, so a request written for it reaches it while it works. Delegates read an inbox only when the lead has one. A lead with no inbox, or with a bare `<actor>` (a personal inbox), leaves a fleet with no delegate inbox. Versions: see [compatibility](install.md#compatibility).
+A delegate has an inbox of its own, `<actor>/<its teammate>`, so a request written for it reaches it while it works. Delegates read an inbox only when the lead has one. With `KATA_INBOX_USER` unset and the host's session-inbox switch on, a main session whose actor Kata's daemon names (`kata whoami`) gets its own address, `<actor>/<prefix>-<folder>-<id6>` (`<prefix>` is `cc`, `omp` or `pi`; `<id6>` is six hex digits of a hash of the session id), or `<actor>/<KATA_TEAMMATE>` when that is set. A lead with no address (the switch off, an actor Kata does not confirm, or a bare `<actor>` in `KATA_INBOX_USER`, a personal inbox) leaves a fleet with no delegate inbox. Versions: see [compatibility](install.md#compatibility).
 
 ## Set it up
 
-Export these where the lead runs:
+The address is derived for you (above); `/kata status` shows it. To choose it yourself, export these where the lead runs:
 
 ```sh
 export KATA_INBOX_USER=<actor>/<name>

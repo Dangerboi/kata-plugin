@@ -8,7 +8,7 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 #### Inbox
 
-- With `KATA_INBOX_USER` unset, a main session derives its own inbox address, `<actor>/pi-<folder>-<session id prefix>` (`<actor>/<KATA_TEAMMATE>` when that is set), once Kata's daemon has named the actor. Its delegates reach it through their hand-backs and requests. Thanks to @salmonumbrella ([#307](https://github.com/Dangerboi/kata-plugin/issues/307)).
+- With `KATA_INBOX_USER` unset, a main session derives its own inbox address, `<actor>/pi-<folder>-<six hex digits of a hash of the session id>` (`<actor>/<KATA_TEAMMATE>` when that is set), once Kata's daemon has named the actor. Its delegates reach it through their hand-backs and requests. Thanks to @salmonumbrella ([#307](https://github.com/Dangerboi/kata-plugin/issues/307)).
   - `/kata status` shows the address, and the session's first plan result says it once. An explicit `KATA_INBOX_USER` is used as it is.
   - `KATA_PI_SESSION_INBOX` set to `0`, `false`, `off` or `no` turns it off; the children a pi lead starts are handed the address.
 

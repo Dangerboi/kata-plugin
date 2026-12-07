@@ -642,6 +642,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
 		load, drain, cwd: workingDir, teammate: ownTeammate,
 		inbox: sessionAddress,
+		derivedInbox: () => derived && derived.sid === currentId ? derived.address : undefined,
 		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
@@ -727,11 +728,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// The actor Kata itself reported for each session (`kata status <ref>`, `kata whoami`): an actor shown that is not this one is unconfirmed.
 	const actorConfirmed = new Map<string | undefined, string>();
 	// `answered` is false when Kata gave no usable reply (down, timeout, unparsable): a later read may still name the actor.
-	async function whoami(job: Job, cwd: string): Promise<{ answered: boolean; actor?: string }> {
+	async function whoami(job: Job, cwd: string): Promise<{ answered: boolean; actor?: string; source?: string }> {
 		if (state.scope === "down") return { answered: false };
 		try {
 			const who = JSON.parse(await kata.run(job, ["whoami", "--json"], cwd, { timeout: kataWait(LIMITS.whoamiMs, platform.env.get("KATA_HTTP_TIMEOUT")) }));
-			return { answered: true, actor: who?.source === "daemon" && typeof who.actor === "string" && who.actor.trim() ? who.actor : undefined };
+			return { answered: true, source: typeof who?.source === "string" ? who.source : "unknown", actor: who?.source === "daemon" && typeof who.actor === "string" && who.actor.trim() ? who.actor : undefined };
 		} catch (error) { debug(error); return { answered: false }; }
 	}
 	const daemonActor = async (job: Job, cwd: string): Promise<string | undefined> => (await whoami(job, cwd)).actor;
@@ -1215,7 +1216,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// Only a bind that starts a session this core did not already hold restores delegates: /tree and a branch switch keep the same one.
 		const isNew = currentId !== id, previous = currentId;
 		currentId = id;
-		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); citedNow.clear(); }
+		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); citedNow.clear(); signals.derived = undefined; }
 		else { state.notices = prior.notices; state.endedParent = prior.endedParent; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.toldUnresolved = prior.toldUnresolved; state.autoParentTold = prior.autoParentTold; state.ownerChecked = prior.ownerChecked; state.namedParentTold = prior.namedParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; state.refusedSpawns = prior.refusedSpawns; state.waits = prior.waits; state.planned = prior.planned; state.lead = prior.lead; state.verdictCursor = prior.verdictCursor; }
 		currentCtx = ctx;
 		const branch: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
@@ -4045,7 +4046,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// The address the plugin derived for the current main session when KATA_INBOX_USER is unset (see `deriveInbox`).
 	let derived: { sid: string; address: string } | undefined;
 	// The session id Kata answered a derive's `whoami` for (and whether one is in flight): `warm` asks until Kata answers, once at a time; `session.start` and `branch` may ask again.
-	let deriveTried: string | undefined, deriveBusy = false;
+	let deriveTried: string | undefined, deriveBusy: string | undefined, derivePending: Promise<void> | undefined, deriveBackoff = false;
+	// Why the last answered derive made no address (the source Kata named the actor from), for /kata status.
+	let deriveWhy: { sid: string; source: string } | undefined;
 	const inboxMode = (): InboxMode => {
 		const user = setting("KATA_INBOX_USER");
 		if (!user) return derived && derived.sid === currentId ? { kind: "session", user: derived.address, derived: true } : { kind: "unset" };
@@ -4057,15 +4060,27 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	async function deriveInbox(job: Job, ctx: HostContext): Promise<void> {
 		const prefix = options.sessionInbox?.(), id = sid(ctx);
 		if (!main(ctx) || !prefix || !id || setting("KATA_INBOX_USER") || derived?.sid === id) return;
-		const { answered, actor: who } = await whoami(job, ctx.cwd);
-		if (answered) deriveTried = id;
-		if (!who) return;
-		const name = setting("KATA_TEAMMATE") || `${prefix}-${addressSlug(path.basename(path.resolve(ctx.cwd)))}-${id.replace(/[^a-z0-9]/gi, "").slice(0, 6).toLowerCase()}`;
+		const { answered, actor: who, source } = await whoami(job, ctx.cwd);
+		if (answered) { deriveTried = id; deriveBackoff = false; }
+		else if (!deriveBackoff) { deriveBackoff = true; platform.setTimer(() => { deriveBackoff = false; }, LIMITS.deriveRetryMs); }
+		if (!who) { if (answered && source) deriveWhy = { sid: id, source }; return; }
+		// A hash of the whole id: a UUIDv7's first digits are a timestamp, so concurrent sessions in one folder would share them.
+		const name = setting("KATA_TEAMMATE") || `${prefix}-${addressSlug(path.basename(path.resolve(ctx.cwd)))}-${digest(id).slice(0, 6)}`;
 		const address = `${who}/${name}`;
 		derived = { sid: id, address };
+		signals.derived = address;
+		deriveWhy = undefined;
 		tellLead(`session-inbox:${id}`, `Kata: this session's Kata inbox is ${address}; a request sent there (\`kata notify <ref> --to ${address}\`) reaches it.`, ctx, state, true);
 	}
-	const deriveThenReconcile = (ctx: HostContext) => { deriveBusy = true; void serial(job => deriveInbox(job, ctx)).finally(() => { deriveBusy = false; }).then(() => { if (derived?.sid === currentId) reconcileFollower(ctx); }).catch(debug); };
+		// At most one derive per session id in flight; `session.start` and `branch` ask whatever came before, `warm` only outside the backoff after an unanswered `whoami`.
+	const deriveThenReconcile = (ctx: HostContext) => {
+		const id = sid(ctx);
+		if (deriveBusy === id) return;
+		deriveBusy = id;
+		const run: Promise<void> = serial(job => deriveInbox(job, ctx)).then(() => { if (derived?.sid === currentId || (follower && followed?.address !== liveAddress())) reconcileFollower(ctx); }).catch(debug)
+			.finally(() => { if (deriveBusy === id) deriveBusy = undefined; if (derivePending === run) derivePending = undefined; });
+		derivePending = run;
+	};
 
 	type Reads = { cwd: string; entry: PromptReads; record: DelegateRecord | undefined };
 	// Which reads this context gets: the lead's, a delegate's own, or (a non-main context with no record, such as omp's
@@ -4123,9 +4138,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				if (!record) warnContract(currentCtx, entry);
 			}).finally(() => { entry.pending = undefined; });
 		}
-		if (main(ctx) && options.sessionInbox?.() && derived?.sid !== currentId && deriveTried !== currentId && !deriveBusy && !setting("KATA_INBOX_USER")) deriveThenReconcile(ctx);
-		// A delegate's core has no derived address of its own: the lead's, kept on the record when the delegate started, stands in for it.
-		const leadAddress = record?.leadInbox;
+		if (main(ctx) && options.sessionInbox?.() && derived?.sid !== currentId && deriveTried !== currentId && !deriveBusy && !deriveBackoff && !setting("KATA_INBOX_USER")) deriveThenReconcile(ctx);
+		// A delegate's core has no derived address of its own: the lead's current one (or the one its record kept when it started) stands in for it.
+		const leadAddress = record ? signals.derived ?? record.leadInbox : undefined;
 		const lead = inboxMode();
 		const mode: InboxMode = lead.kind === "unset" && leadAddress && isSessionAddress(leadAddress) ? { kind: "session", user: leadAddress, derived: true } : lead;
 		let inboxRead: Promise<void> | undefined;
@@ -4351,7 +4366,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const address = liveAddress();
 		// A branch may have moved to other messages, and the model may not hold what was delivered on the old one.
 		follower?.forgetTold();
-		if (!!address === !!follower) { void rescopeFollower().catch(debug); return; }
+		if (!!address === !!follower && followed?.address === address) { void rescopeFollower().catch(debug); return; }
 		stopFollower();
 		if (address) startFollower(ctx, address);
 	}
@@ -4426,7 +4441,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const candidateRefs = () => [...new Set([state.plan.parent, configuredRef(), ...state.claimed].filter((ref): ref is string => !!ref))];
 	const inboxAddress = (): SessionView["inbox"] => {
 		const mode = inboxMode();
-		return mode.kind === "session" ? { address: mode.user, ...mode.derived ? { derived: true as const } : {}, delivery: host.liveInbox ? "live" : "per prompt" } : { none: mode.kind };
+		if (mode.kind === "session") return { address: mode.user, ...mode.derived ? { derived: true as const } : {}, delivery: host.liveInbox ? "live" : "per prompt" };
+		const why = mode.kind === "unset" && options.sessionInbox?.() && deriveWhy && deriveWhy.sid === currentId ? deriveWhy.source : undefined;
+		return { none: mode.kind, ...why ? { unconfirmed: why } : {} };
 	};
 	// A real call, whatever the session knew before: a Kata that stopped mid-session is noticed here.
 	async function pingKata(cwd: string): Promise<void> {
@@ -4537,9 +4554,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				});
 			},
 			// A branch switch reloads the host's settings first, so the live inbox follows the address they now give; a tree move stays in one session and only rebinds.
-			async branch(ctx: HostContext) { const lead = await rebind(ctx); if (main(ctx)) { await bounded(serial(job => deriveInbox(job, ctx))); reconcileFollower(ctx); } return lead; },
+			async branch(ctx: HostContext) { const lead = await rebind(ctx); if (main(ctx)) { reconcileFollower(ctx); deriveThenReconcile(ctx); } return lead; },
 			// The address this session reads, explicit or derived; undefined when it has none.
 			address: sessionAddress,
+			// Resolves once a derive in flight has ended (at most the `whoami` wait): a child about to be started names the lead's address then.
+			inboxReady: (): Promise<void> => derivePending ? bounded(derivePending, LIMITS.whoamiMs + 250).then(() => undefined) : Promise.resolve(),
 			stopInbox: stopFollower,
 			// A move within the session may leave the messages a live request was delivered in behind.
 			tree: (ctx: HostContext) => { follower?.forgetTold(); return rebind(ctx); },
