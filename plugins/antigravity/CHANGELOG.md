@@ -16,3 +16,5 @@
 
 - Inject the plan rules, the plan, the inbox and a subagent's assignment at model invocations, and remind the lead of open items when it stops idle.
 - Refuse Kata refs in Git messages and repository writes, record the conversation on `kata close`, and read a shell command's exit code from its result.
+
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/commits/main/plugins/antigravity

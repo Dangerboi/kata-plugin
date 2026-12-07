@@ -20,14 +20,14 @@ agy denies a tool when a `PreToolUse` answer has no `decision`. The hook answers
 The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become plan items: `[ ]` pending, `[/]` in progress, `[x]` done; a heading names the phase of the lines below it. An item that starts with `<project>#<short_id>:` works that existing ticket.
 
 - `PreToolUse` of `write_file` or `edit_file` on `task.md` works out the file the call leaves (`Content`, `Target`/`Replacement`, or `Edits: [{Target, Replacement}]`) and refuses `[x]` on an item whose issue is still open, or a list that leaves out an item still open in Kata. It creates nothing.
-- `PostToolUse` of that call, without an `error`, mirrors the file as it now is: new items become issues under the plan's parent, removed or changed ones follow. A write that some other hook or the user denies never reaches `PostToolUse`, so it leaves Kata alone.
+- `PostToolUse` of that call, without an `error`, mirrors the file as it now is: new items become issues under the plan's parent, removed or changed ones follow. The mirror reads the file on disk, so a write that did not happen creates nothing.
 - A subagent's own `task.md` is not mirrored.
 
 ## Subagents
 
 - `PreToolUse` of the lead's `invoke_subagent` matches `Prompt` against the plan. A prompt that quotes an item's exact title or names its ref works that item; a call the core refuses (an item another session holds) is denied with the reason; any other subagent runs untracked.
 - `PostToolUse` reads the child's `conversationId` from `result` (`Created the following subagent:` followed by JSON) and binds that conversation to the item. A `result` that does not parse leaves the child untracked.
-- A child's events carry its own `conversationId` and the lead's as `rootConversationId`. Its prompt gets its assignment, its `kata` commands run under its own teammate, its `send_message` to the lead is its report, and its `Stop` ends it. The lead's next stop hands its work back.
+- A child's events carry its own `conversationId` and the lead's as `rootConversationId`. Its prompt gets its assignment, its `kata` commands run under its own teammate, its `send_message` to the lead is its report (a question it sends for guidance counts too), and its `Stop` ends it unless it still waits on subagents of its own (`fullyIdle: false`). The lead's next stop hands its work back.
 
 ## Shell and repository writes
 
