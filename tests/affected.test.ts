@@ -55,7 +55,7 @@ describe("selectAffected", () => {
   });
 
   test("a test that lists a folder is selected for any change", () => {
-    const scan = { ...files, "tests/scan.test.ts": 'import { readdirSync } from "node:fs";\nreaddirSync("core");' };
+    const scan: Record<string, string> = { ...files, "tests/scan.test.ts": 'import { readdirSync } from "node:fs";\nreaddirSync("core");' };
     expect(selectAffected(["docs/other.md"], Object.keys(scan).filter(file => file.endsWith(".test.ts")), file => scan[file]))
       .toEqual({ selected: ["tests/scan.test.ts"] });
   });
