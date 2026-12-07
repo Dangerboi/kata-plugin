@@ -627,7 +627,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const nextStamp = () => (state.stamp = Math.max(now(), state.stamp + 1));
 	const withNamed = (base: Task[]) => state.named.length ? [...base.filter(t => !t.ticket), ...state.named].sort((a, b) => (a.at || 0) - (b.at || 0)) : base;
 	const delegates = createDelegates({
-		namespace, host: options.delegateHost ?? {}, wording, store: host.delegateStore, persist, kata,
+		namespace, host: options.delegateHost ?? {}, wording, tell: (key, line) => tellLead(key, line), store: host.delegateStore, persist, kata,
 		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
 		load, drain, cwd: workingDir, teammate: ownTeammate,
 		inbox: () => { const mode = inboxMode(); return mode.kind === "session" ? mode.user : undefined; },
