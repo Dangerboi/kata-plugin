@@ -46,7 +46,7 @@ await agent(`Kata task: Port module alpha\nPort the alpha module to the new API.
 ```
 
 - One item per run and title: the same title spawned again in the run reuses the item and makes no second one. A title equal to an open item's title (ignoring case) binds that item and makes none. A blocked item stays blocked and the agent runs untracked, reporting on it; an item already delegated or held by another session is context only.
-- A title that matches an item already closed or removed makes nothing (a removed item stays removed; append it again to work it): the agent runs untracked with that item as context, and the lead is told once to reopen it (`kata reopen <ref>`) if the work is to be done again.
+- A title that matches an item already closed or removed makes nothing: the agent runs untracked with that item as context, and the lead is told once. For a closed item the line says to reopen it (`kata reopen <ref>`) if the work is to be done again; a removed item stays removed, and the line says to append it again.
 - A run makes at most 250 items this way; its later agents run untracked, and the lead is told once.
 - With no plan parent yet, nothing is made and the agent runs untracked; run `todo init` first.
 - The lead's next `todo` result says once how many items a run added since the last result, or which item a lone agent added. The item is made before the agent starts, so a spawn that is then denied may leave a pending item. A Workflow script that contains a `Kata task:` line gets no untracked-run advice at launch.

@@ -581,8 +581,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				// The item a `Kata task:` line names, already delegated or held: not a refusal, the agent runs untracked with it as context (see makeItem).
 				const marked = taskMarker(text);
 				// Only a refusal that names that item's own ref: any other (a ticket the text marks, a ref in `ignore`) stands.
-				const own = marked === undefined ? undefined : src.tasks.find(t => !t.ticket && itemTitle(t).trim().toLowerCase() === marked.trim().toLowerCase());
-				if (own && error.missing === undefined && !error.targets && error.message.includes(own.ref)) return {};
+				const own = marked === undefined ? undefined : src.tasks.find(t => !t.ticket && OPEN.has(t.status) && itemTitle(t).trim().toLowerCase() === marked.trim().toLowerCase());
+				if (own && error.missing === undefined && !error.targets && citesIssue(error.message, own.ref)) return {};
 				const before = ignore.size;
 				// An open plan item's own ticket that Kata lost is not a cited ref: its refusal stands. A closed item's is only text now.
 				if (error.missing !== undefined && !taskPosition(text, error.missing) && !src.tasks.some(task => OPEN.has(task.status) && !!task.ticket && isIssue(error.missing!, task.ticket))) ignore.add(error.missing);
