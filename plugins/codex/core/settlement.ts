@@ -1,6 +1,6 @@
 // Generated from core/settlement.ts; edit there.
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
-import { EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, missionCloseArgs, NO_PROOF_REASONS, REPORT_HEADING, reviewLabelArgs, sessionParentKeys, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
+import { delegateKeys, EVIDENCE, evidenceArgs, evidenceValue, isAutomaticParent, isMission, META, missionCloseArgs, NO_PROOF_REASONS, REPORT_HEADING, reviewLabelArgs, sessionParentKeys, teammateOf, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Status, type Task } from "./model";
 import { LIMITS } from "./limits";
 import { projectOf, qualifiedRef } from "./refs";
 
@@ -17,7 +17,14 @@ export const MAX_FAILURES = 3;
 
 // `label`: the lead asked for this close, so the session that closes it (now or on a later drain) is labelled with the ticket.
 export type CloseRequest = { key: string; message: string; evidence: string[]; label?: true };
-export type PendingClose = CloseRequest & { cwd: string };
+// A plain task's (or ticket's) close held for its children: `args` is the close as it was written (`close <ref> --done --message …`, see `doneCloses`), without the revision guard and the idempotency key, and its retry sends it whole.
+// `mark`: what the item should look like in Kata for the close to land (see `heldMark`): for an agent's close, the item as its assignment left it; for the lead's, as Kata showed it when the close was held. The drain lands the close only while the item still looks so.
+// `holder`: whose close it is, the delegate record's id or `LEAD`: only that holder's own exit hands the item back quietly, and any other agent taking the item up drops the hold.
+// `run`: the Workflow run of the holder; a child issue that carries it in Kata is the run's own.
+export type HeldMark = { status: string; teammate: string; agent: string };
+export const LEAD = "lead";
+export type TaskHold = { key: string; args: string[]; holder: string; run?: string; mark?: HeldMark };
+export type PendingClose = ((CloseRequest & { args?: undefined }) | TaskHold) & { cwd: string };
 // `parent`: the plan parent of a plan task's close; none for a ticket item's.
 export type TaskClose = { task: Task; to: Status; change: Change; cwd: string; at: number; parent?: string };
 export type SettlementSnapshot = {
@@ -37,6 +44,14 @@ export interface SettlementDeps {
 	due(): void;
 	delegatesRunning(): boolean;
 	itemsOpen(ticket: string): boolean;
+	// A held close was dropped because its item changed in Kata since the hold (`reason` says how): the lead is told.
+	heldDropped(ref: string, reason: string): void;
+	// Whether `ref` is a child issue made for an agent of the run, by the plugin's records: its close the held close waits for. Another open child is nobody's to close here.
+	isRunChild(ref: string): boolean;
+	// An agent's held close waits on open children that no agent of the run will close: the hold is dropped, the item flagged needs-review and the lead told.
+	heldStuck(job: Job, ref: string, cwd: string, others: string[]): Promise<void>;
+	// Whether an agent still holds the issue: its close waits for the agent to hand it back.
+	heldByAgent(ref: string): boolean;
 	performTask(job: Job, pending: TaskClose): Promise<void>;
 	performTicket(job: Job, ticket: string, request: PendingClose): Promise<void>;
 	// A close was dropped: label the issue needs-review and comment with Kata's error code.
@@ -57,7 +72,15 @@ export interface Settlement {
 	rebaseTaskClose(ref: string, revision: number, bumps: number): void;
 	// Drop the task's pending removal and its failure count; a pending completion stays.
 	cancelRemoval(ref: string): void;
-	holdTicketClose(ticket: string, request: CloseRequest, cwd: string): void;
+	// Holds the close of `ref` until its open children close (see `drain`); a later hold of the same ref replaces it.
+	holdClose(ref: string, request: CloseRequest | TaskHold, cwd: string): void;
+	hasHeldClose(ref: string): boolean;
+	// Whose held close `ref` carries (`LEAD` or a delegate record's id), or undefined when it carries none.
+	heldBy(ref: string): string | undefined;
+	// Drops the held close of a plain task or ticket whose agent did not finish (a ticket's close that is not an agent's stays: its items decide it). True when it dropped one.
+	cancelHeldClose(ref: string): boolean;
+	// The plugin itself handed the held item back: the hold now stands on the status and teammate that hand back wrote (the identity of the agent that took it up stays what it was).
+	rebaseHeldClose(ref: string, written: { status?: string; teammate?: string }): void;
 	addAutoParent(binding: Binding): void;
 	dropAutoParent(parent: string): void;
 	// The plan parent was deleted: drop its automatic parent's close and its plan tasks' pending closes.
@@ -67,6 +90,8 @@ export interface Settlement {
 	renamePlan(old: string, current: string): void;
 	// Arm the timer (the core's local plan retries on it too).
 	schedule(): void;
+	// The instance is going away: the timer is cleared and nothing arms it again, so no drain starts on its own afterwards.
+	halt(): void;
 	// `parents: false` leaves the automatic parents open (the host closes them when the session ends). A function is asked after the pending closes ran.
 	// `ending`: the session is ending, so a parent that holds only untracked runs' reports may close too; mid-session it stays open for a plan to come.
 	drain(job: Job, options?: { parents?: boolean | (() => boolean); ending?: boolean }): Promise<void>;
@@ -79,6 +104,21 @@ export interface Settlement {
 }
 
 export const openChildren = (view: KataShow, ticket: string): string[] => (view.children ?? []).filter(c => c.status !== "closed").map(c => qualifiedRef(c, ticket));
+
+// What a held close stands on: the item's work status and teammate in Kata, and the identity of the last agent that took it up (its name, and the Workflow run and place
+// it has). A block, a restart, another agent taking the item up, or any other write that moves one of them means the item is no longer the finished one the close was made for.
+export function heldMark(namespace: string, issue: KataIssue): HeldMark {
+	const keys = delegateKeys(namespace), meta = issue.metadata;
+	return { status: String(meta?.[META.status] ?? ""), teammate: teammateOf(issue), agent: [keys.name, keys.run, keys.runAgent].map(key => String(meta?.[key] ?? "")).join("\u0000") };
+}
+function heldChange(namespace: string, issue: KataIssue, mark: HeldMark | undefined): string | undefined {
+	if (!mark) return undefined;
+	const now = heldMark(namespace, issue);
+	if (now.agent !== mark.agent) return "another agent took the item up";
+	if (now.status !== mark.status) return `its status is now ${now.status || "unset"} in Kata, not ${mark.status || "unset"}`;
+	if (now.teammate !== mark.teammate) return "its teammate changed in Kata";
+	return undefined;
+}
 
 // The work an automatic parent's closed children show: those that prove a change (a close without proof, as wontfix, duplicate or superseded, proves none) and the legacy mission issues an earlier version made to record a delegate's run.
 // Kata takes these kinds only under their own close reason, never under the parent's `--done`.
@@ -141,7 +181,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	const verdictKey = (view: KataShow, revision = view.issue.revision) => `${revision}|${(view.children ?? []).map(c => `${c.uid}:${c.revision}`).sort().join(",")}`;
 	// A close's failure count lives under one key, whoever counts or clears it.
 	const taskKey = (ref: string) => `task:${ref}`, ticketKey = (ticket: string) => `ticket:${ticket}`;
-	let cancelTimer: (() => void) | undefined, armedFor = 0;
+	let cancelTimer: (() => void) | undefined, armedFor = 0, halted = false;
 	// Refs whose close Kata's sibling throttle refused: how many times in a row, and when the next try may run.
 	const throttled = new Map<string, { count: number; until: number }>();
 	// A backoff is kept only for a ref whose close is still owed: a close someone else made, or one nobody retries, leaves none behind.
@@ -168,15 +208,17 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 	// Armed for the earliest wait: a pending task close's due time, a throttled close's backoff end, or a retry interval after a drain that left a due one failing.
 	// An armed timer that fires later than that wait is armed again for it.
 	function schedule() {
+		if (halted) return;
 		const now = clock(), waits = [...retries.values()].map(pending => pending.at > now ? pending.at - now : LIMITS.retryMs);
 		for (const [ref, { until }] of throttled) if (until > now && owed(ref)) waits.push(until - now);
 		const at = now + (waits.length ? Math.min(...waits) : LIMITS.retryMs) + TIMER_MARGIN_MS;
 		if (cancelTimer && armedFor <= at) return;
 		cancelTimer?.();
 		armedFor = at;
-		cancelTimer = deps.timer(() => { cancelTimer = undefined; deps.due(); }, at - now);
+		cancelTimer = deps.timer(() => { cancelTimer = undefined; if (!halted) deps.due(); }, at - now);
 	}
 	function clearTimer() { cancelTimer?.(); cancelTimer = undefined; }
+	function halt() { halted = true; clearTimer(); }
 
 	// A failed close counts one drain; the third drops it and flags the issue. Kata being unreachable counts none.
 	async function failed(job: Job, key: string, ref: string, cwd: string, error: unknown, drop: () => void) {
@@ -189,7 +231,10 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		await deps.flag(job, ref, cwd, error).catch(debug);
 	}
 
-	function dropTask(ref: string) { retries.delete(ref); failures.delete(taskKey(ref)); throttled.delete(ref); }
+	// A pending close of a plain task: the lead's done, throttled. A held close is dropped by its own predicate (see `drainTickets`), never by a write of the task.
+	function dropTask(ref: string) {
+		retries.delete(ref); failures.delete(taskKey(ref)); throttled.delete(ref);
+	}
 
 	async function drainTasks(job: Job) {
 		// Siblings share the throttle: after one refusal under a parent, its other children wait for the next drain.
@@ -214,8 +259,23 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		for (const [ticket, pending] of pendingCloses) {
 			try {
 				const view: KataShow = await kata.show(job, ticket, pending.cwd);
-				if (view.issue.status !== "open" || deps.itemsOpen(ticket)) { pendingCloses.delete(ticket); failures.delete(ticketKey(ticket)); throttled.delete(ticket); continue; }
-				if (openChildren(view, ticket).length) continue;
+				if (view.issue.status !== "open" || (!pending.args && deps.itemsOpen(ticket))) { pendingCloses.delete(ticket); failures.delete(ticketKey(ticket)); throttled.delete(ticket); continue; }
+				// An agent that holds the item again (the held close's own, resumed) is still at work: the item is read when it hands it back.
+				if (pending.args && deps.heldByAgent(ticket)) continue;
+				// A held close lands only on the item it was held for: unchanged in Kata since the hold, and its children all closed.
+				const changed = pending.args ? heldChange(namespace, view.issue, pending.mark) : undefined;
+				if (changed) { pendingCloses.delete(ticket); failures.delete(ticketKey(ticket)); throttled.delete(ticket); deps.heldDropped(ticket, changed); continue; }
+				const open = openChildren(view, ticket);
+				if (open.length) {
+					const runKey = delegateKeys(namespace).run;
+					const held = pending.args ? pending : undefined;
+					const ours = new Set((view.children ?? []).filter(child => held?.run !== undefined && child.metadata?.[runKey] === held.run).map(child => qualifiedRef(child, ticket)));
+					const others = held && held.holder !== LEAD ? open.filter(child => !ours.has(child) && !deps.isRunChild(child)) : [];
+					if (!others.length) continue;
+					await deps.heldStuck(job, ticket, pending.cwd, others);
+					pendingCloses.delete(ticket); failures.delete(ticketKey(ticket)); throttled.delete(ticket);
+					continue;
+				}
 				await deps.performTicket(job, ticket, pending);
 				pendingCloses.delete(ticket); failures.delete(ticketKey(ticket));
 			} catch (error) {
@@ -375,7 +435,11 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			if (pending?.task.revision !== undefined && revision >= pending.task.revision && revision - pending.task.revision <= bumps) pending.task.revision = revision;
 		},
 		cancelRemoval(ref) { if (retries.get(ref)?.change.remove === true) dropTask(ref); },
-		holdTicketClose(ticket, request, cwd) { pendingCloses.set(ticket, { ...request, cwd }); failures.delete(ticketKey(ticket)); },
+		holdClose(ref, request, cwd) { pendingCloses.set(ref, { ...request, cwd }); failures.delete(ticketKey(ref)); },
+		hasHeldClose: ref => pendingCloses.has(ref),
+		heldBy: ref => { const held = pendingCloses.get(ref); return held?.args ? held.holder : undefined; },
+		cancelHeldClose(ref) { if (!pendingCloses.get(ref)?.args) return false; pendingCloses.delete(ref); failures.delete(ticketKey(ref)); return true; },
+		rebaseHeldClose(ref, written) { const held = pendingCloses.get(ref); if (held?.args && held.mark) held.mark = { ...held.mark, ...written }; },
 		addAutoParent(binding) { autoParents.set(binding.parent, binding); parentDone.delete(binding.parent); },
 		dropAutoParent(parent) { autoParents.delete(parent); },
 		dropPlan(parent) {
@@ -400,6 +464,7 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			prune();
 			if (retries.size) schedule();
 		},
+		halt,
 		snapshot: () => ({
 			autoParents: [...autoParents.values()], retries: [...retries.entries()],
 			...(pendingCloses.size ? { pendingCloses: [...pendingCloses.entries()] } : {}),
