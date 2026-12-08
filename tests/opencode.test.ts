@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { LIMITS } from "../plugins/opencode/limits";
-import { attachmentIdOf, EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, until, withBound } from "./kata-fixture";
+import { attachmentIdOf, EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, shortened, until, withBound } from "./kata-fixture";
 import { currentList, openCodeKata, PROJECT, qref, SAVED, statusOf, todos, write } from "./opencode-fixture";
 import { expectRules } from "./rules";
 import { PR_BLOCK } from "./open-pr";
@@ -416,6 +416,30 @@ test("cleanup keeps the lead's started item held and a close it could not make s
 	expect(savedOf(host, id).entries).toBe(true);
 	expect((await show(ref)).issue.status).toBe("open");
 });
+
+test("cleanup returns within its deadline while Kata answers nothing, and a restart finishes the pending close once", shortened(LIMITS, "cleanupMs", 1500, async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Deferred item", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	throttleCloses();
+	const deferred = await write(host, id, todos({ content: "Deferred item", status: "completed", message, evidence }));
+	expect(deferred.text).toContain("deferred");
+	throttleCloses(false);
+	holdCalls();
+	// The turn's end tries the due close, which the held Kata never answers; the host's emit gives up on it by itself.
+	void host.emit("session.execution.succeeded", { sessionID: id }).catch(() => {});
+	await Bun.sleep(300);
+	const started = performance.now();
+	await host.shutdown();
+	expect(performance.now() - started).toBeLessThan(LIMITS.cleanupMs + 2000);
+	releaseCalls();
+	const restarted = await restart(host);
+	await later(() => restarted.emit("session.execution.succeeded", { sessionID: id }));
+	await restarted.shutdown();
+	expect((await childrenOf(ref)).map(statusOf)).toEqual(["closed:done"]);
+	const [item] = await childrenOf(ref);
+	expect((await closeEvents()).filter(event => event.issue_uid === item.uid)).toHaveLength(1);
+}));
 
 test("a restart resumes the session's plan and its saved pending closes", async () => {
 	const { host, id } = await startLead();

@@ -170,7 +170,7 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 		}
 	}
 
-	let stopped = false, resuming: Promise<unknown> = Promise.resolve();
+	let stopped = false, resuming: Promise<unknown> = Promise.resolve(), suspending: Promise<void> | undefined;
 	// One saved session, as OpenCode has it now: a lead is made for one that owes work, is saved as ended, or is gone, and
 	// decides for itself what the fate means (see Lead.revive).
 	async function resumeOne(id: string, entries: SavedEntry[]) {
@@ -230,10 +230,13 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 				await Promise.all((await storage.leads()).map(({ id, entries }) => resumeOne(id, entries).catch(debug)));
 			})().catch(debug);
 		},
-		async suspendAll() {
-			stopped = true;
-			await waitAtMost(resuming, RESUME_WAIT_MS, debug, nodePlatform);
-			await Promise.all([...leads.values()].map(lead => lead.suspend().catch(debug)));
+		// Runs once: a cleanup that ran out of time starts it again to have the leads finish in the background.
+		suspendAll() {
+			return suspending ??= (async () => {
+				stopped = true;
+				await waitAtMost(resuming, RESUME_WAIT_MS, debug, nodePlatform);
+				await Promise.all([...leads.values()].map(lead => lead.suspend().catch(debug)));
+			})();
 		},
 	};
 	return registry;

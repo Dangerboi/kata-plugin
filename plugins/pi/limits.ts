@@ -13,6 +13,9 @@ export const LIMITS = {
 	// omp stops waiting for the handler after 2 s whatever this says (docs/explanation/limits.md, Shutdown budget); pi
 	// waits for it with no limit of its own, so this only keeps a stuck Kata call from holding pi's exit forever.
 	shutdownMs: 10_000,
+	// How long an OpenCode instance's cleanup (location eviction or server exit) waits, in all, for the events already dispatched to be handled and the leads to save their state:
+	// OpenCode puts no limit of its own on a plugin's cleanup, and a stuck Kata call must not hold its shutdown. Past it the cleanup returns and the leads finish saving in the background.
+	cleanupMs: 15_000,
 	// How long a switch waits for the audit of the session it leaves to get its turn in the queue, behind a Kata call of that session still running: past it the audit is skipped.
 	switchAuditStartMs: 2000,
 	// How long a switch's `session_switch` handler waits for the audit of the session it left, still running when `session_before_switch` stopped waiting at `shutdownMs`:

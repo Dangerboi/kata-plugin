@@ -1,3 +1,6 @@
+import { LIMITS } from "./limits";
+import { waitAtMost } from "./platform";
+import { nodePlatform } from "./node-host";
 import { createSeam, EXECUTION_ENDED, SESSION_ENDED, type Module } from "./seam";
 import type { Lead } from "./lead";
 import { resolveSettings, NAMESPACE } from "./settings";
@@ -109,7 +112,11 @@ export default {
 		const consumer = (async () => {
 			while (!stream.signal.aborted) {
 				try {
-					for await (const event of ctx.event.subscribe({ types, signal: stream.signal })) registry.dispatchEvent(event);
+					// A host iterator that ignores the abort may still deliver: nothing is dispatched once the cleanup has begun.
+					for await (const event of ctx.event.subscribe({ types, signal: stream.signal })) {
+						if (stream.signal.aborted) break;
+						registry.dispatchEvent(event);
+					}
 				} catch (error) {
 					if (!stream.signal.aborted) seam.debug(error);
 				}
@@ -121,11 +128,15 @@ export default {
 
 		// Location eviction or server exit: the session may resume later, so nothing is closed or released. `eventsHandled`
 		// settles once the events dispatched so far are handled: OpenCode itself never waits for them, a test host does.
+		// OpenCode puts no limit on a plugin's cleanup, so one overall deadline bounds the drain. Past it the cleanup returns;
+		// the leads go on suspending in the background (a late handler saves its state and starts no new Kata call) and
+		// whatever is left stays saved for the next start. The consumer is not awaited: a host iterator may ignore the abort.
 		return Object.assign(async () => {
 			stream.abort();
-			await consumer;
-			await registry.eventsHandled();
-			await registry.suspendAll();
+			const drained = (async () => { await registry.eventsHandled(); await registry.suspendAll(); })().then(() => true, error => { seam.debug(error); return true; });
+			if (await waitAtMost(drained, LIMITS.cleanupMs, seam.debug, nodePlatform)) return;
+			seam.debug(`kata opencode cleanup: not finished within ${LIMITS.cleanupMs} ms; returning, the leads finish saving in the background`);
+			void registry.suspendAll();
 		}, { eventsHandled: registry.eventsHandled });
 	},
 };
