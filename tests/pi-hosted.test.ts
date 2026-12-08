@@ -253,3 +253,13 @@ test("a failed plan read at a stop leaves the widget on the last good plan", asy
   await app.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } });
   expect(app.widgets.at(-1)[1]?.join(" ")).toBe(good);
 });
+
+test("a plan read at a stop redraws the widget with a change made in Kata", async () => {
+  const app = await host();
+  const parent = await app.init(["Closed outside", "Still open"]);
+  expect(app.widgets.at(-1)[1]?.join(" ")).toContain("0/2 done");
+  const outside = (await show(parent)).children.find((c: any) => c.title === "Closed outside");
+  await kata(["close", outside.short_id, "--done", "--message", message, "--test", "external verifier", "--json"]);
+  await app.event("agent_before_settle", { outcome: "completed", entries: [], context: { contextMessages: [] } });
+  expect(app.widgets.at(-1)[1]?.join(" ")).toContain("1/2 done");
+});

@@ -43,7 +43,7 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 #### Display
 
-- The plan band follows changes made outside the lead's own `todo` call: a delegate closing its item shows at the lead's next prompt, any other change in Kata at the next `todo` call or stop. A failed read leaves it on the last plan shown. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).
+- The plan band follows changes made outside the lead's own `todo` call: a delegate closing its item shows at the lead's next prompt, any other change in Kata at the next `todo` call or stop. A failed read at a prompt or stop leaves it on the last plan shown. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).
 
 ## [3.4.0] - 2026-12-07
 

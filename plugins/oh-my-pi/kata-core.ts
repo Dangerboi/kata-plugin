@@ -1019,8 +1019,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const noteAppeared = () => state.seen.appear(state.plan.tasks.map(windowKey));
 	const markPlanRead = () => { if (state.bound) state.planRead = true; };
 	// A successful read of the plan also redraws the plan widget, so a change made outside the lead's own todo call shows at that read:
-	// a delegate closing its item at the lead's next prompt, any other change at the next todo call or stop. A failed read leaves the
-	// widget on the last plan drawn, and a redraw that throws (a host context gone stale) never fails the read. Only the main session draws.
+	// a delegate closing its item at the lead's next prompt, any other change at the next todo call or stop. A failed read draws nothing
+	// here (a todo call draws its error itself), and a redraw that throws (a host context gone stale) never fails the read. Only the main session draws.
 	async function load(job: Job, cwd: string): Promise<KataIssue[]> {
 		const issues = await readPlan(job, cwd);
 		try { if (currentCtx && main(currentCtx)) refresh(currentCtx); }
