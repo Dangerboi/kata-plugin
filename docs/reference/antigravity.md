@@ -43,7 +43,6 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become
 
 - Only what the tests feed is known of agy: the answers above, plus `{}` to every event other than `PreToolUse`, which the agy 1.5.23 capture answered with no effect on the run. `injectSteps` and the `Stop` answer `{"decision": "continue", "reason": …}` are the shapes [agy's hook docs](https://antigravity.google/docs/hooks/) give, not yet seen in a run.
 - The capture has no subagent of a subagent and no child `Stop` with `fullyIdle: false`. The hook runs a child's own subagents untracked and does not end a child that stops with `fullyIdle: false`; neither is observed.
-- An `invoke_subagent` call using the documented `Subagents[]` array runs its children untracked.
 - A `task.md` changed by `run_command` (`sed -i`, `rm`, say) is not mirrored then: the next `write_file` or `edit_file` of it is gated against the list the plugin last mirrored (the file on disk before the first mirror), and mirrors the file it leaves.
 - An event that waits more than 8 seconds for another event of the same conversation is let through untracked: a `PreToolUse` answers `ask`, and a `PostToolUse` mirrors or binds nothing.
 - A child's `Stop` is recorded as a normal end; the capture shows no failed child.

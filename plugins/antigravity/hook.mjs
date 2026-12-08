@@ -11405,8 +11405,6 @@ var MARKS = { " ": "pending", "/": "in_progress", x: "completed", X: "completed"
 function parseTask(text) {
   const phases = [];
   let name = "Tasks";
-  const seen = new Map;
-  const used = new Set;
   for (const line of text.split(/\r?\n/)) {
     const heading = /^\s*#{1,6}\s+(.+?)\s*$/.exec(line);
     if (heading) {
@@ -11419,15 +11417,7 @@ function parseTask(text) {
     let phase = phases.at(-1);
     if (phase?.name !== name)
       phases.push(phase = { name, tasks: [] });
-    const prior = seen.get(item[2]);
-    if (!prior)
-      seen.set(item[2], name);
-    const base = prior && prior !== name ? `${item[2]} (${name})` : item[2];
-    let content = base, ordinal = 2;
-    while (used.has(content))
-      content = `${base} (${ordinal++})`;
-    used.add(content);
-    phase.tasks.push({ content, status: MARKS[item[1]] });
+    phase.tasks.push({ content: item[2], status: MARKS[item[1]] });
   }
   return phases;
 }

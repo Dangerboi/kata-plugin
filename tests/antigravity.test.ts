@@ -61,20 +61,29 @@ test("task.md lines become phases and native statuses", () => {
   expect(parseTask("- [ ] One\n- [ ] Two\n")).toEqual([{ name: "Tasks", tasks: [{ content: "One", status: "pending" }, { content: "Two", status: "pending" }] }]);
 });
 
-test("repeated checklist text under different headings creates separate issues", async () => {
+test("repeated checklist text under different headings creates one issue", async () => {
   const c = conversation();
   await c.event("SessionStart");
   const content = "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Run tests\n";
   await written(c, writeTask(c, content), content, "Created file.");
-  expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Run tests", "Run tests (Frontend)"]);
+  expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Run tests"]);
 });
 
-test("repeated checklist text under one heading creates separate issues", async () => {
+test("repeated checklist text under one heading creates one issue", async () => {
   const c = conversation();
   await c.event("SessionStart");
   const content = "# Backend\n- [ ] Write tests\n- [ ] Write tests\n- [ ] Ship\n";
   await written(c, writeTask(c, content), content, "Created file.");
-  expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Ship", "Write tests", "Write tests (2)"]);
+  expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Ship", "Write tests"]);
+});
+
+test("reordering phases with the same task title is allowed", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Run tests\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  const reordered = "# Frontend\n- [ ] Run tests\n# Backend\n- [ ] Run tests\n";
+  expect(await writeTask(c, reordered).pre()).toEqual({ decision: "ask" });
 });
 
 test("appending a task keeps the existing open checklist", async () => {
