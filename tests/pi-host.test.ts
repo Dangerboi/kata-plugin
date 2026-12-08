@@ -309,6 +309,23 @@ test("a child replayed from a local plan links its parent in the body", async ()
   expect(child.body).toBe(`Part of ${ref}: ${parent.title}. Todo task in phase "Tasks".`);
 });
 
+test("a refused init leaves no cited ticket for a later replayed local item to skip", async () => {
+  const dir = path.join(scratch, "pi-replay-cite"); mkdirSync(dir); execFileSync("git", ["init", "-q"], { cwd: dir }); execFileSync("git", ["remote", "add", "origin", "https://github.com/someone/pi-replay-cite.git"], { cwd: dir });
+  let offline = true, probeDown = false;
+  const app = await host({ cwd: dir, before: (args: string[]) => offline || (probeDown && args[0] === "list" && args.includes("--limit")) ? down() : undefined }); await app.event("session_start", { reason: "startup" });
+  const ticket = `pitest#${await issue("Ticket a replayed item cites")}`;
+  const item = `Review the gaps (${ticket})`;
+  await app.init([item]);
+  // Kata answers this call except its replay probe, so the call refuses after it read the ticket it cites.
+  offline = false; probeDown = true;
+  expect((await app.call({ op: "init", items: [`${ticket}: take it`] })).isError).toBe(true);
+  probeDown = false;
+  await app.call({ op: "append", items: ["Online again"] });
+  const parent = (await kata(["list", "--project", "pi-replay-cite", "--status", "all", "--json"])).issues.find((i: any) => ![item, "Online again"].includes(i.title));
+  const child = (await show(`pi-replay-cite#${parent.short_id}`)).children.find((c: any) => c.title === item);
+  expect(JSON.stringify((await show(`pi-replay-cite#${child.short_id}`)).links ?? [])).toContain(ticket.split("#")[1]);
+});
+
 for (const [scope, workspace, enabled, expected] of [
   ["user", "", true, true], ["project", cwd, true, true],
   ["project", path.dirname(cwd), true, true], ["project", cwd + "-sibling", true, false],

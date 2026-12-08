@@ -2425,7 +2425,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// The `body` a call gives the issue it creates; blank is as good as none.
 	const givenBody = (body: unknown): string | undefined => typeof body === "string" && body.trim() ? body.trim() : undefined;
 
+	// The tickets a call cites are its own: a refused or failed call must not leave them for a later replay's create to read.
 	async function apply(job: Job, params: any, ctx: HostContext): Promise<string> {
+		try { return await applyOp(job, params, ctx); }
+		finally { callTickets = []; }
+	}
+
+	async function applyOp(job: Job, params: any, ctx: HostContext): Promise<string> {
 		if (givenBody(params.body) !== undefined) {
 			const items: string[] = params.items?.length ? params.items : params.task ? [params.task] : [];
 			if (params.op === "init" && params.ref) throw new Error("body is for the plan parent init creates, and init with ref uses an existing issue as the parent, so nothing changed. Drop body or ref.");
