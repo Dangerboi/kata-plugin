@@ -11537,7 +11537,7 @@ var running = (pid) => {
   }
 };
 async function locked(id, run) {
-  await mkdir(dataRoot(), { recursive: true, mode: 448 });
+  await mkdir(dataRoot(), { recursive: true });
   const lock = `${fileOf(id)}.lock`, owner = path2.join(lock, "owner"), token = `${process.pid}:${Math.random().toString(36).slice(2)}`;
   const deadline = Date.now() + 8000;
   for (;; ) {

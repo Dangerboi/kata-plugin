@@ -165,7 +165,7 @@ const running = (pid: number) => { try { process.kill(pid, 0); return true; } ca
 // A lead and its children run hooks at once, in separate processes: one event of a root conversation at a time. A lock
 // whose owner died is taken over; a wait past the hook's budget throws, which the entry point answers with `ask`.
 async function locked<T>(id: string, run: () => Promise<T>): Promise<T> {
-	await mkdir(dataRoot(), { recursive: true, mode: 0o700 });
+	await mkdir(dataRoot(), { recursive: true });
 	const lock = `${fileOf(id)}.lock`, owner = path.join(lock, "owner"), token = `${process.pid}:${Math.random().toString(36).slice(2)}`;
 	const deadline = Date.now() + 8_000;
 	for (;;) {

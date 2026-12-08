@@ -4,4 +4,4 @@ A command-hook plugin for the Antigravity CLI (`agy`), built on the shared Kata 
 
 The `task.md` mirror and `[x]` gate follow `write_file` and `edit_file` only, so shell edits are not mirrored until the next file-tool write.
 
-Needs Node 22.6 or newer. Install with `agy plugin install plugins/antigravity`, and run `kata agent-hook install antigravity` for Kata's contract and session attention. The plugin keeps its state per root conversation in `PLUGIN_DATA` when set, else `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity`. See [the reference](../../docs/reference/antigravity.md).
+Install with `agy plugin install plugins/antigravity`, and run `kata agent-hook install antigravity` for Kata's contract and session attention. The plugin keeps its state per root conversation in `PLUGIN_DATA` when set, else `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity`. See [the reference](../../docs/reference/antigravity.md).

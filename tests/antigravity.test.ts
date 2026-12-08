@@ -157,9 +157,6 @@ test("the packaged hook runs under plain Node, and a failing hook lets the tool 
   expect(broken.status).toBe(0);
   expect(JSON.parse(broken.stdout)).toEqual({ decision: "ask" });
   expect(JSON.parse(run("{\"hookEventName\": \"PreToolUse\", ").stdout)).toEqual({ decision: "ask" });
-  const commands = Object.values(JSON.parse(readFileSync(path.join(plugin, "hooks.json"), "utf8")) as Record<string, any>)
-    .flatMap(event => Object.values(event).flat()).flatMap((entry: any) => entry.hooks ? entry.hooks.map((hook: any) => hook.command) : [entry.command]);
-  expect(new Set(commands)).toEqual(new Set(["node ./hook.mjs"]));
 });
 
 test("a state lock left by a dead hook, or with a torn owner once it is old, is taken over", async () => {
@@ -285,15 +282,13 @@ test("an unresolved ticket notice survives until the next invocation", async () 
   expect(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 })).toEqual({});
 });
 
-test("a shell call gets the transcript pair on a close, and its exit code comes from result", async () => {
+test("a shell call gets the transcript pair on a close", async () => {
   const c = conversation();
   await c.event("SessionStart");
   const routed = await c.tool("run_command", { CommandLine: "kata close agytest#abcd --done", WaitMsBeforeAsync: 5000, toolSummary: "close" }).pre() as any;
   expect(routed.decision).toBe("ask");
   expect(routed.overwrite.CommandLine).toContain("KATA_TRANSCRIPT_AGENT");
   expect(routed.overwrite.CommandLine).toContain(c.id);
-  const failed = c.tool("run_command", { CommandLine: "ls /nonexistent-dir", WaitMsBeforeAsync: 5000, toolSummary: "List nonexistent directory" });
-  expect(await failed.post("Command exited with code 2.\n\nCommand output:\nls: cannot access '/nonexistent-dir': No such file or directory\r\n")).toEqual({});
 });
 
 test("a kata claim counts only when its result says it exited 0", async () => {

@@ -3,7 +3,7 @@
   "version": "3.5.0",
   "private": true,
   "type": "module",
-  "description": "Kata work tracking for oh-my-pi, pi, OpenCode, Claude Code and Antigravity",
+  "description": "Kata work tracking for oh-my-pi, pi and OpenCode",
   "license": "MIT",
   "author": "Dangerboi",
   "keywords": [

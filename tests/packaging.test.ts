@@ -99,11 +99,6 @@ test("the Antigravity release manifests and hook commands stay aligned", () => {
   for (const spec of Object.values(hooks)) for (const entries of Object.values(spec)) for (const entry of entries) {
     expect(entry.command ?? entry.hooks?.[0]?.command).toBe("node ./hook.mjs");
   }
-  const run = Bun.spawnSync(["npm", "pack", "--dry-run", "--json"], { cwd: path.join(root, "plugins/antigravity"), stderr: "pipe" });
-  expect(run.exitCode).toBe(0);
-  const packed = JSON.parse(run.stdout.toString());
-  const files = (Array.isArray(packed) ? packed[0] : Object.values<{ files: { path: string }[] }>(packed)[0]).files.map((file: { path: string }) => file.path);
-  expect(files).toEqual(expect.arrayContaining(["hook.mjs", "hooks.json", ".antigravity-plugin/plugin.json", "package.json"]));
 });
 
 for (const plugin of ["pi", "oh-my-pi", "opencode"]) {

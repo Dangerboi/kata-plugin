@@ -7,7 +7,7 @@ generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T00:00:00Z" }
 
 # Antigravity CLI
 
-`kata-antigravity` is a command-hook plugin for the Antigravity CLI (`agy`). Its hook, `hook.mjs`, is bundled from `hook.ts` and the shared core, and needs Node 22.6 or newer. Install it with `agy plugin install plugins/antigravity`. Kata's own hook (`kata agent-hook install antigravity`) supplies the Kata contract and starts session attention; the plugin injects neither.
+`kata-antigravity` is a command-hook plugin for the Antigravity CLI (`agy`). Its hook, `hook.mjs`, is bundled from `hook.ts` and the shared core. Install it with `agy plugin install plugins/antigravity`. Kata's own hook (`kata agent-hook install antigravity`) supplies the Kata contract and starts session attention; the plugin injects neither.
 
 agy runs the hook once per event, as its own process. Each run loads what the core saved for the root conversation (`rootConversationId`) from `PLUGIN_DATA`, or `${XDG_STATE_HOME:-~/.local/state}/kata-antigravity` when unavailable, runs the core for the event, and saves it again. A lead and its subagents share one saved state; their events take turns on a lock. The core owns the plan, its parent issue, delegate binding and settlement, the inbox and the ref guard, as on the other hosts; the hook reads agy's payloads and shapes its answers. The payload fields and tool names it reads are those agy 1.5.23 sends.
 
