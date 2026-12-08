@@ -11404,6 +11404,7 @@ var MARKS = { " ": "pending", "/": "in_progress", x: "completed", X: "completed"
 function parseTask(text) {
   const phases = [];
   let name = "Tasks";
+  const seen = new Map;
   for (const line of text.split(/\r?\n/)) {
     const heading = /^\s*#{1,6}\s+(.+?)\s*$/.exec(line);
     if (heading) {
@@ -11416,13 +11417,16 @@ function parseTask(text) {
     let phase = phases.at(-1);
     if (phase?.name !== name)
       phases.push(phase = { name, tasks: [] });
-    phase.tasks.push({ content: item[2], status: MARKS[item[1]] });
+    const prior = seen.get(item[2]);
+    if (!prior)
+      seen.set(item[2], name);
+    phase.tasks.push({ content: prior && prior !== name ? `${item[2]} (${name})` : item[2], status: MARKS[item[1]] });
   }
   return phases;
 }
 function applyEdit(current, args) {
   if (typeof args.Content === "string")
-    return args.Content;
+    return args.Append === true ? current + args.Content : args.Content;
   const edits = Array.isArray(args.Edits) ? args.Edits : [args];
   let text = current;
   for (const edit of edits) {
@@ -11490,6 +11494,7 @@ var WORDING = {
 var REPLACEMENTS = [
   [/Your todo list is mirrored/g, "Your task.md checklist is mirrored"],
   [/then call todo done \(refused while the task is open in Kata\)/g, "then mark its task.md item [x] (refused while the task is open in Kata)"],
+  [/mark it done once its work is done here; the ticket stays open, so close it the same way once its work is reviewed and merged into the base branch\./g, "mark an earlier item done once its work is done here; close the ticket with evidence before marking its last item done."],
   [/Then call todo done again\./g, "Then mark the task.md item [x] again."],
   [/- todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment\./g, "- Remove an item from task.md only once its issue is closed: run `kata close <ref> --wontfix --message '<why>'` for one you drop."],
   [/Call todo drop for them first, in an earlier call, then init again; or keep them in the list\./g, "Close each with `kata close <ref> --wontfix --message '<why>'` first, then write task.md again; or keep them in task.md."],
@@ -11501,16 +11506,19 @@ var agyText = (text) => REPLACEMENTS.reduce((out, [from, to]) => out.replace(fro
 var dataRoot = () => process.env.PLUGIN_DATA || path2.join(process.env.XDG_STATE_HOME || path2.join(process.env.HOME || ".", ".local", "state"), "kata-antigravity");
 var fileOf = (id) => path2.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`);
 async function load(id) {
-  try {
-    const saved = JSON.parse(await readFile2(fileOf(id), "utf8"));
-    return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored };
-  } catch {
-    return { entries: [], delegates: [], told: {}, reminders: 0 };
-  }
+  const raw = await readFile2(fileOf(id), "utf8").catch((error) => {
+    if (error.code === "ENOENT")
+      return "{}";
+    throw error;
+  });
+  const saved = JSON.parse(raw);
+  if (typeof saved.version === "number" && saved.version > 1)
+    throw new Error("Antigravity state was written by a newer plugin.");
+  return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {} };
 }
 async function save(id, state) {
   const target = fileOf(id), temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  await writeFile(temporary, JSON.stringify(state));
+  await writeFile(temporary, JSON.stringify({ ...state, version: 1 }));
   await rename(temporary, target);
 }
 var running = (pid) => {
@@ -11564,6 +11572,18 @@ async function withCore(event, fn) {
   const rootId = rootOf(event), id = String(event.conversationId || rootId);
   const child = id !== rootId ? id : undefined;
   exportTranscriptSession(NAMESPACE, id);
+  if (child) {
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const waiting = await locked(rootId, async () => {
+        const state = await load(rootId);
+        return !state.delegates.some((record) => record.id === child) && Object.values(state.spawns).some((at) => Date.now() - at < 3000);
+      });
+      if (!waiting)
+        break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
   return locked(rootId, async () => {
     const state = await load(rootId);
     const records = new Map(state.delegates.map((record) => [record.id, record]));
@@ -11584,6 +11604,7 @@ async function withCore(event, fn) {
       wording: WORDING
     });
     const ctx = hostContext({ cwd: cwdOf(event), id, entries: () => log.entries, ...child ? { delegate: child } : {} });
+    ctx.ui = { notify: (message) => state.pending.push(message) };
     const core = child ? root.delegate(child) : root;
     await core.session.start(ctx, { wait: 2000 }).catch(() => {
       return;
@@ -11610,6 +11631,8 @@ async function preToolUse({ core, root, ctx, state, child }, event) {
       return ASK;
     await root.tools.call(ctx, { startsChild: true });
     const refused = await root.delegates.reserve([args.Prompt], event.toolCall?.id, NO_JOB);
+    if (!refused && typeof event.toolCall?.id === "string")
+      state.spawns[event.toolCall.id] = Date.now();
     return refused ? deny(agyText(refused)) : ASK;
   }
   const file = taskFile(event);
@@ -11619,10 +11642,28 @@ async function preToolUse({ core, root, ctx, state, child }, event) {
     if (proposed === undefined)
       return ASK;
     const previous = state.mirrored ?? parseTask(current), next = parseTask(proposed);
+    const before = new Map(previous.flatMap((phase) => phase.tasks.map((item) => [item.content, item.status])));
+    const items = next.flatMap((phase) => phase.tasks);
+    const newlyDone = items.find((item) => item.status === "completed" && !before.has(item.content));
+    if (newlyDone)
+      return deny(`Add "${newlyDone.content}" as [ ] first, then close its issue with kata close before ticking it [x].`);
     for (const op of previous.length ? ["init", "done"] : ["done"]) {
       const refusal = await core.todo.applyRefusal(ctx, { op, previous, next });
       if (refusal)
         return deny(agyText(refusal));
+    }
+    const tickets = new Set(items.filter((item) => item.status === "completed" && before.has(item.content) && before.get(item.content) !== "completed").map((item) => itemTicket(item.content)?.ref).filter((ref) => !!ref));
+    const kata = createKata({ path: path2, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env }), executable: process.env.KATA_EXECUTABLE || "kata", teammate: () => {
+      return;
+    }, ctx: () => ctx, session: () => String(event.conversationId), debug: () => {} });
+    for (const ref of tickets) {
+      if (items.some((item) => item.status !== "completed" && itemTicket(item.content)?.ref === ref))
+        continue;
+      const shown = await kata.show(NO_JOB, ref, cwdOf(event)).catch(() => {
+        return;
+      });
+      if (shown?.issue.status === "open")
+        return deny(`The last open item of ticket ${ref} cannot be ticked while the ticket is open. Close it first with kata close ${ref} --done and evidence.`);
     }
     return ASK;
   }
@@ -11654,6 +11695,8 @@ async function postToolUse({ core, root, ctx, state, rootId, child }, event) {
   const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
   if (!child)
     state.reminders = 0;
+  if (name === "invoke_subagent" && !child && typeof event.toolCall?.id === "string")
+    delete state.spawns[event.toolCall.id];
   if (event.error)
     return;
   if (name === "invoke_subagent" && !child) {
@@ -11670,6 +11713,9 @@ async function postToolUse({ core, root, ctx, state, rootId, child }, event) {
   if (file) {
     const list = parseTask(await readFile2(file, "utf8").catch(() => ""));
     await core.todo.mirror(ctx, list);
+    const notice = await core.todo.notice(ctx, list);
+    if (notice)
+      state.pending.push(agyText(notice));
     state.mirrored = list;
     return;
   }
@@ -11682,14 +11728,17 @@ async function preInvocation({ core, root, ctx, state, child }, event) {
     await root.delegates.woken(child, NO_JOB);
   const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
   const notice = child ? "" : await core.todo.view(ctx);
+  const pending = child ? [] : state.pending.splice(0);
   const text = [sections.assignment, sections.inbox, sections.todoRules && agyText(sections.todoRules), sections.plan, notice && agyText(notice)].filter(Boolean).join(`
 
 `);
   const id = String(event.conversationId);
-  if (!text || state.told[id] === text)
+  if (!pending.length && (!text || state.told[id] === text))
     return {};
   state.told[id] = text;
-  return { injectSteps: [{ systemMessage: { systemMessage: text } }] };
+  return { injectSteps: [{ systemMessage: { systemMessage: [...pending, text].filter(Boolean).join(`
+
+`) } }] };
 }
 async function onStop({ core, root, ctx, state, child }, event) {
   if (child) {
@@ -11702,7 +11751,22 @@ async function onStop({ core, root, ctx, state, child }, event) {
     await core.session.settle(ctx);
     return {};
   }
-  const reminder = await core.session.stop(ctx, []);
+  let transcript;
+  try {
+    transcript = await readFile2(event.transcriptPath, "utf8");
+  } catch {
+    await core.session.settle(ctx);
+    return {};
+  }
+  const rows = transcript.split(/\r?\n/).flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+  const last = rows.reverse().find((row) => row.source === "MODEL" && row.type === "PLANNER_RESPONSE" && typeof row.content === "string" && row.content.trim());
+  const reminder = await core.session.stop(ctx, last ? [{ role: "assistant", content: last.content }] : []);
   if (!reminder)
     return {};
   state.reminders++;

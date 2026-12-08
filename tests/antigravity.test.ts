@@ -23,13 +23,16 @@ function conversation(root?: string) {
   const id = `${root ? "child" : "lead"}-${++sequence}-${crypto.randomUUID()}`;
   const brain = path.join(scratch, "brain", id);
   mkdirSync(brain, { recursive: true });
-  const base = { artifactDirectoryPath: brain, conversationId: id, cwd, rootConversationId: root ?? id, workspacePaths: [cwd], modelName: "gemini-4-hydrogen-high" };
+  const transcriptPath = path.join(brain, ".system_generated/logs/transcript_full.jsonl");
+  mkdirSync(path.dirname(transcriptPath), { recursive: true });
+  writeFileSync(transcriptPath, JSON.stringify({ source: "MODEL", type: "PLANNER_RESPONSE", content: "Finished." }) + "\n");
+  const base = { artifactDirectoryPath: brain, conversationId: id, cwd, rootConversationId: root ?? id, workspacePaths: [cwd], modelName: "gemini-4-hydrogen-high", transcriptPath };
   const event = (hookEventName: string, extra: HookEvent = {}) => handle({ ...base, hookEventName, ...extra });
   const tool = (name: string, args: HookEvent, id = `call_${++sequence}`) => ({
     pre: () => event("PreToolUse", { stepIdx: 2, toolCall: { args, id, name } }),
     post: (result: string, error = "") => event("PostToolUse", { error, result, stepIdx: 2, toolCall: { args, id, name } }),
   });
-  return { id, brain, task: path.join(brain, "task.md"), event, tool };
+  return { id, brain, task: path.join(brain, "task.md"), transcriptPath, event, tool };
 }
 
 const stop = (fullyIdle = true) => ({ continuationActive: false, error: "", executionNum: 0, fullyIdle, terminationReason: "NO_TOOL_CALL" });
@@ -56,6 +59,42 @@ test("task.md lines become phases and native statuses", () => {
     { name: "Docs", tasks: [{ content: "Ship", status: "completed" }] },
   ]);
   expect(parseTask("- [ ] One\n- [ ] Two\n")).toEqual([{ name: "Tasks", tasks: [{ content: "One", status: "pending" }, { content: "Two", status: "pending" }] }]);
+});
+
+test("repeated checklist text under different headings creates separate issues", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Run tests\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Run tests", "Run tests (Frontend)"]);
+});
+
+test("appending a task keeps the existing open checklist", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "- [ ] Alpha\n- [ ] Beta\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  const append = c.tool("write_file", { Path: c.task, Content: "- [ ] Gamma\n", Append: true });
+  expect(await append.pre()).toEqual({ decision: "ask" });
+});
+
+test("new completed items must be tracked before they are ticked", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const denied = await writeTask(c, "- [x] Ship\n").pre() as any;
+  expect(denied.decision).toBe("deny");
+  expect(denied.reason).toContain("[ ]");
+  expect(denied.reason).toContain("kata close");
+  expect(await sessionParents("antigravity", c.id)).toEqual([]);
+});
+
+test("a newer state record is not overwritten", async () => {
+  const c = conversation();
+  const record = '{ "version": 999, "future": [1, 2] }\n';
+  const file = path.join(data, `${c.id}.json`);
+  writeFileSync(file, record);
+  await expect(c.tool("run_command", { CommandLine: "echo hi" }).pre()).rejects.toThrow("newer plugin");
+  expect(readFileSync(file, "utf8")).toBe(record);
 });
 
 test("the write_file and edit_file arguments agy sends give the file they leave", () => {
@@ -203,6 +242,32 @@ test("an item that names an existing ticket works that ticket instead of a dupli
   expect(titles.filter((title: string) => /fix it|Existing ticket/.test(title))).toEqual(["Existing ticket"]);
 });
 
+test("the last item of an open reused ticket needs an evidence-backed close", async () => {
+  const ticket = (await kata(["create", "Reused ticket", "--force-new", "--json"])).issue;
+  const ref = refOf(ticket), c = conversation();
+  await c.event("SessionStart");
+  const content = `- [ ] ${ref}: fix it\n`;
+  await written(c, writeTask(c, content), content, "Created file.");
+  const edit = { Target: "- [ ]", Replacement: "- [x]" };
+  const refused = await editTask(c, edit).pre() as any;
+  expect(refused.decision).toBe("deny");
+  expect(refused.reason).toContain(`kata close ${ref}`);
+  await close(ref);
+  expect(await editTask(c, edit).pre()).toEqual({ decision: "ask" });
+});
+
+test("an unresolved ticket notice survives until the next invocation", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = `- [ ] ${PROJECT}#abcd: missing ticket\n`;
+  await written(c, writeTask(c, content), content, "Created file.");
+  expect(savedOf(c.id).pending.join("\n")).toContain("missing ticket");
+  const first = await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 0 }) as any;
+  expect(first.injectSteps[0].systemMessage.systemMessage).toContain("missing ticket");
+  expect(savedOf(c.id).pending).toEqual([]);
+  expect(await c.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 })).toEqual({});
+});
+
 test("a shell call gets the transcript pair on a close, and its exit code comes from result", async () => {
   const c = conversation();
   await c.event("SessionStart");
@@ -275,6 +340,24 @@ test("a subagent is bound by the conversation id its spawn result names, and its
   await lead.event("Stop", stop());
   expect(savedOf(lead.id).delegates.find((r: any) => r.id === child.id)).toMatchObject({ state: "settled", report: "3 entries", exited: "ended" });
   expect((await show(ref)).comments.map((comment: any) => comment.body).join("\n")).toContain("3 entries");
+});
+
+test("a child event waits for the lead's pending spawn to bind its exact id", async () => {
+  const lead = conversation();
+  await lead.event("SessionStart");
+  const content = "- [ ] Count files\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  const ref = refOf((await childrenOf(lead.id))[0]);
+  const child = conversation(lead.id);
+  const spawn = lead.tool("invoke_subagent", { Prompt: 'Plan item "Count files": run ls', Role: "File Counter", TypeName: "self" });
+  expect(await spawn.pre()).toEqual({ decision: "ask" });
+  const first = child.tool("run_command", { CommandLine: `kata comment ${ref} --body counted`, WaitMsBeforeAsync: 5000, toolSummary: "comment" }).pre();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await spawn.post(`Created the following subagent:\n{\n  "conversationId": "${child.id}"\n}\nThe subagent will send you a message when it has completed its task or requires guidance.`);
+  const result = await first as any;
+  const record = savedOf(lead.id).delegates.find((r: any) => r.id === child.id);
+  expect(record.planRef).toBe(ref);
+  expect(result.overwrite.CommandLine).toContain(`--teammate '${record.teammate}'`);
 });
 
 // Its next turn (PreInvocation) and its next tool call (PreToolUse) each resume it on their own.
@@ -377,4 +460,19 @@ test("Stop reminds the lead of open tasks a few times, and not while subagents s
   expect(reminders.length).toBeGreaterThan(0);
   expect(reminders.length).toBeLessThanOrEqual(3);
   expect((reminders[0] as any).reason).toContain("Count files");
+});
+
+test("Stop respects the last assistant question and settles when the transcript is missing", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const content = "- [ ] Count files\n";
+  await written(c, writeTask(c, content), content, "Created file.");
+  writeFileSync(c.transcriptPath, [
+    { source: "MODEL", type: "PLANNER_RESPONSE", content: "Earlier answer." },
+    { source: "MODEL", type: "PLANNER_RESPONSE", content: "Which folder?" },
+    { source: "SYSTEM", type: "GENERIC", content: "Not the assistant." },
+  ].map(row => JSON.stringify(row)).join("\n"));
+  expect(await c.event("Stop", stop())).toEqual({});
+  rmSync(c.transcriptPath);
+  expect(await c.event("Stop", stop())).toEqual({});
 });

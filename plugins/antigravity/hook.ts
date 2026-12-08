@@ -6,7 +6,8 @@ import { createKataCore, type KataCore } from "./core/kata-core";
 import { recordStore, teammateFor, type DelegateRecord } from "./core/delegates";
 import { entryLog, hostContext } from "./core/host-session";
 import type { HostContext, SavedEntry } from "./core/host-types";
-import { NO_JOB } from "./core/kata-cli";
+import { createKata, NO_JOB } from "./core/kata-cli";
+import { itemTicket } from "./core/model";
 import { delegateWhere } from "./core/kata-toml";
 import { LIMITS } from "./core/limits";
 import type { NativePhase, NativeStatus } from "./core/native-mirror";
@@ -32,6 +33,7 @@ const MARKS: Record<string, NativeStatus> = { " ": "pending", "/": "in_progress"
 export function parseTask(text: string): NativePhase[] {
 	const phases: NativePhase[] = [];
 	let name = "Tasks";
+	const seen = new Map<string, string>();
 	for (const line of text.split(/\r?\n/)) {
 		const heading = /^\s*#{1,6}\s+(.+?)\s*$/.exec(line);
 		if (heading) { name = heading[1]; continue; }
@@ -39,7 +41,9 @@ export function parseTask(text: string): NativePhase[] {
 		if (!item) continue;
 		let phase = phases.at(-1);
 		if (phase?.name !== name) phases.push(phase = { name, tasks: [] });
-		phase.tasks.push({ content: item[2], status: MARKS[item[1]] });
+		const prior = seen.get(item[2]);
+		if (!prior) seen.set(item[2], name);
+		phase.tasks.push({ content: prior && prior !== name ? `${item[2]} (${name})` : item[2], status: MARKS[item[1]] });
 	}
 	return phases;
 }
@@ -47,7 +51,7 @@ export function parseTask(text: string): NativePhase[] {
 // The file text a write_file or edit_file call leaves: `Content`, `Target`/`Replacement`, or `Edits: [{Target, Replacement}]`.
 // Undefined when the call is none of these or a target is missing (agy refuses that edit itself).
 export function applyEdit(current: string, args: Record<string, any>): string | undefined {
-	if (typeof args.Content === "string") return args.Content;
+	if (typeof args.Content === "string") return args.Append === true ? current + args.Content : args.Content;
 	const edits = Array.isArray(args.Edits) ? args.Edits : [args];
 	let text = current;
 	for (const edit of edits) {
@@ -121,6 +125,7 @@ const WORDING: ToolWording = {
 export const REPLACEMENTS: [RegExp, string][] = [
 	[/Your todo list is mirrored/g, "Your task.md checklist is mirrored"],
 	[/then call todo done \(refused while the task is open in Kata\)/g, "then mark its task.md item [x] (refused while the task is open in Kata)"],
+	[/mark it done once its work is done here; the ticket stays open, so close it the same way once its work is reviewed and merged into the base branch\./g, "mark an earlier item done once its work is done here; close the ticket with evidence before marking its last item done."],
 	[/Then call todo done again\./g, "Then mark the task.md item [x] again."],
 	[/- todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment\./g, "- Remove an item from task.md only once its issue is closed: run `kata close <ref> --wontfix --message '<why>'` for one you drop."],
 	[/Call todo drop for them first, in an earlier call, then init again; or keep them in the list\./g, "Close each with `kata close <ref> --wontfix --message '<why>'` first, then write task.md again; or keep them in task.md."],
@@ -133,22 +138,22 @@ export const agyText = (text: string) => REPLACEMENTS.reduce((out, [from, to]) =
 // What the hook keeps per root conversation: the core's saved entries, its delegate records, the prompt text each
 // conversation was last given, and how many stop reminders the lead got since its last tool call.
 // `mirrored`: the lead's task.md list as the plugin last mirrored it, which a write's gate compares with (the file on disk may have changed through the shell).
-type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number; mirrored?: NativePhase[] };
+type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number; mirrored?: NativePhase[]; pending: string[]; spawns: Record<string, number> };
 
-// agy gives hooks no data folder: PLUGIN_DATA, when the user sets it, else the user's own state folder.
+// Installed plugin hooks receive PLUGIN_DATA; otherwise use the user's state folder.
 const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || ".", ".local", "state"), "kata-antigravity");
 const fileOf = (id: string) => path.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`);
 
 async function load(id: string): Promise<State> {
-	try {
-		const saved = JSON.parse(await readFile(fileOf(id), "utf8"));
-		return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored };
-	} catch { return { entries: [], delegates: [], told: {}, reminders: 0 }; }
+	const raw = await readFile(fileOf(id), "utf8").catch(error => { if (error.code === "ENOENT") return "{}"; throw error; });
+	const saved = JSON.parse(raw);
+	if (typeof saved.version === "number" && saved.version > 1) throw new Error("Antigravity state was written by a newer plugin.");
+	return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {} };
 }
 
 async function save(id: string, state: State): Promise<void> {
 	const target = fileOf(id), temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-	await writeFile(temporary, JSON.stringify(state));
+	await writeFile(temporary, JSON.stringify({ ...state, version: 1 }));
 	await rename(temporary, target);
 }
 
@@ -191,6 +196,18 @@ async function withCore<T>(event: HookEvent, fn: (run: Run) => Promise<T>): Prom
 	const rootId = rootOf(event), id = String(event.conversationId || rootId);
 	const child = id !== rootId ? id : undefined;
 	exportTranscriptSession(NAMESPACE, id);
+	// Wait outside the lock so the lead's PostToolUse can bind this exact child.
+	if (child) {
+		const deadline = Date.now() + 3_000;
+		while (Date.now() < deadline) {
+			const waiting = await locked(rootId, async () => {
+				const state = await load(rootId);
+				return !state.delegates.some(record => record.id === child) && Object.values(state.spawns).some(at => Date.now() - at < 3_000);
+			});
+			if (!waiting) break;
+			await new Promise(resolve => setTimeout(resolve, 25));
+		}
+	}
 	return locked(rootId, async () => {
 		const state = await load(rootId);
 		const records = new Map(state.delegates.map(record => [record.id, record]));
@@ -209,6 +226,7 @@ async function withCore<T>(event: HookEvent, fn: (run: Run) => Promise<T>): Prom
 			wording: WORDING,
 		});
 		const ctx = hostContext({ cwd: cwdOf(event), id, entries: () => log.entries, ...(child ? { delegate: child } : {}) });
+		ctx.ui = { notify: message => state.pending.push(message) };
 		const core = child ? root.delegate(child) : root;
 		await core.session.start(ctx, { wait: 2_000 }).catch(() => undefined);
 		try { return await fn({ core, root, ctx, state, rootId, child }); }
@@ -232,6 +250,7 @@ async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEve
 		if (child || typeof args.Prompt !== "string") return ASK;
 		await root.tools.call(ctx, { startsChild: true });
 		const refused = await root.delegates.reserve([args.Prompt], event.toolCall?.id, NO_JOB);
+		if (!refused && typeof event.toolCall?.id === "string") state.spawns[event.toolCall.id] = Date.now();
 		return refused ? deny(agyText(refused)) : ASK;
 	}
 	const file = taskFile(event);
@@ -240,9 +259,21 @@ async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEve
 		const proposed = applyEdit(current, args);
 		if (proposed === undefined) return ASK;
 		const previous = state.mirrored ?? parseTask(current), next = parseTask(proposed);
+		const before = new Map(previous.flatMap(phase => phase.tasks.map(item => [item.content, item.status] as const)));
+		const items = next.flatMap(phase => phase.tasks);
+		const newlyDone = items.find(item => item.status === "completed" && !before.has(item.content));
+		if (newlyDone) return deny(`Add "${newlyDone.content}" as [ ] first, then close its issue with kata close before ticking it [x].`);
 		for (const op of previous.length ? ["init", "done"] : ["done"]) {
 			const refusal = await core.todo.applyRefusal(ctx, { op, previous, next });
 			if (refusal) return deny(agyText(refusal));
+		}
+		// Agy has no evidence-bearing todo operation. The last item of a reused ticket must be closed in Kata first.
+		const tickets = new Set(items.filter(item => item.status === "completed" && before.has(item.content) && before.get(item.content) !== "completed").map(item => itemTicket(item.content)?.ref).filter((ref): ref is string => !!ref));
+		const kata = createKata({ path, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env }), executable: process.env.KATA_EXECUTABLE || "kata", teammate: () => undefined, ctx: () => ctx, session: () => String(event.conversationId), debug: () => {} });
+		for (const ref of tickets) {
+			if (items.some(item => item.status !== "completed" && itemTicket(item.content)?.ref === ref)) continue;
+			const shown = await kata.show(NO_JOB, ref, cwdOf(event)).catch(() => undefined);
+			if (shown?.issue.status === "open") return deny(`The last open item of ticket ${ref} cannot be ticked while the ticket is open. Close it first with kata close ${ref} --done and evidence.`);
 		}
 		return ASK;
 	}
@@ -268,6 +299,7 @@ async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEve
 async function postToolUse({ core, root, ctx, state, rootId, child }: Run, event: HookEvent): Promise<void> {
 	const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
 	if (!child) state.reminders = 0;
+	if (name === "invoke_subagent" && !child && typeof event.toolCall?.id === "string") delete state.spawns[event.toolCall.id];
 	if (event.error) return;
 	if (name === "invoke_subagent" && !child) {
 		const id = childConversation(event.result);
@@ -285,6 +317,8 @@ async function postToolUse({ core, root, ctx, state, rootId, child }: Run, event
 		// The write happened: the plan follows the file as it now is.
 		const list = parseTask(await readFile(file, "utf8").catch(() => ""));
 		await core.todo.mirror(ctx, list);
+		const notice = await core.todo.notice(ctx, list);
+		if (notice) state.pending.push(agyText(notice));
 		state.mirrored = list;
 		return;
 	}
@@ -298,11 +332,12 @@ async function preInvocation({ core, root, ctx, state, child }: Run, event: Hook
 	if (child) await root.delegates.woken(child, NO_JOB);
 	const { sections } = await core.session.beforePrompt(ctx, { contract: false, inbox: true });
 	const notice = child ? "" : await core.todo.view(ctx);
+	const pending = child ? [] : state.pending.splice(0);
 	const text = [sections.assignment, sections.inbox, sections.todoRules && agyText(sections.todoRules), sections.plan, notice && agyText(notice)].filter(Boolean).join("\n\n");
 	const id = String(event.conversationId);
-	if (!text || state.told[id] === text) return {};
+	if (!pending.length && (!text || state.told[id] === text)) return {};
 	state.told[id] = text;
-	return { injectSteps: [{ systemMessage: { systemMessage: text } }] };
+	return { injectSteps: [{ systemMessage: { systemMessage: [...pending, text].filter(Boolean).join("\n\n") } }] };
 }
 
 async function onStop({ core, root, ctx, state, child }: Run, event: HookEvent): Promise<HookResult> {
@@ -314,7 +349,12 @@ async function onStop({ core, root, ctx, state, child }: Run, event: HookEvent):
 	// A turn that still has running subagents (`fullyIdle: false`), was cancelled or continues on its own gets no reminder.
 	const ended = event.fullyIdle !== false && !event.continuationActive && String(event.terminationReason ?? "").toUpperCase() !== "USER_CANCELED";
 	if (!ended || state.reminders >= LIMITS.maxReminders) { await core.session.settle(ctx); return {}; }
-	const reminder = await core.session.stop(ctx, []);
+	let transcript: string;
+	try { transcript = await readFile(event.transcriptPath, "utf8"); }
+	catch { await core.session.settle(ctx); return {}; }
+	const rows = transcript.split(/\r?\n/).flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
+	const last = rows.reverse().find(row => row.source === "MODEL" && row.type === "PLANNER_RESPONSE" && typeof row.content === "string" && row.content.trim());
+	const reminder = await core.session.stop(ctx, last ? [{ role: "assistant", content: last.content }] : []);
 	if (!reminder) return {};
 	state.reminders++;
 	return { decision: "continue", reason: agyText(reminder) };
