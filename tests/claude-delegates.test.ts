@@ -2051,3 +2051,17 @@ test("a subagent with two background commands stays waiting until both are stopp
 	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
 	expect(await labelsOf(ref)).toContain("needs-review");
 });
+
+test("a cited ref with no Kata issue is context: the spawn runs untracked, the lead is told once, and a Workflow spawn is not refused", async () => {
+	const h = await started();
+	const missing = `${PROJECT}#zzz9`;
+	const spawned = await agentCall(h, { prompt: `Summarise {"pr":"${missing}"} for the changelog.`, description: "Summarise PR" }, "agent-missing");
+	expect(spawned.deny).toBeUndefined();
+	expect(String(spawned.context ?? "")).toContain("Summarise PR runs untracked");
+	const first = (await h.todo({ op: "start", task: "Implement parser module" })).result.split("\n").filter((line: string) => line.includes("no Kata issue"));
+	expect(first).toHaveLength(1);
+	expect(first[0]).toContain(missing);
+	expect((await h.todo({ op: "view" })).result).not.toContain("no Kata issue");
+	const workflow = await h.spawn({ tool_use_id: "toolu_wf_missing", workflow: { runId: "wf_m", agentIndex: 1 }, prompt: `Review {"pr":"${missing}"}`, description: "" }, "wf-missing");
+	expect(workflow.deny).toBeUndefined();
+});

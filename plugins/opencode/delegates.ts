@@ -1,6 +1,6 @@
 // Generated from core/delegates.ts; edit there.
 import { namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
-import { todoNoticeLine, type ToolWording } from "./wording";
+import { todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
 import { escapeRegExp, FULL_ID_REF, citesIssue, hasRef, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
@@ -25,6 +25,13 @@ const marks = (text: string, pattern: string): boolean => new RegExp(`(?<![a-z0-
 const marksRef = (text: string, ref: string): boolean => marks(text, wholeRef(ref).source);
 // Whether the text marks the ref as the work, written as itself or as the full id of the same issue.
 const marksIssue = (text: string, ref: string): boolean => marks(text, issuePattern(ref));
+// Whether the text puts `ref` in the task's position: marked as the task, or the ticket prefix of the first line.
+export function taskPosition(text: string, ref: string): boolean {
+	if (marksIssue(text, ref)) return true;
+	const first = text.split("\n").find(line => line.trim());
+	const lead = first === undefined ? undefined : itemTicket(first);
+	return !!lead && sameRef(lead.ref, ref);
+}
 // Whether `ref` and `key` are one issue written two ways: one with the full 26-character id, the other with its short id, the tail of it.
 const namesIssue = (ref: string, key: string): boolean => {
 	if (projectOf(ref) !== projectOf(key)) return false;
@@ -71,7 +78,7 @@ export function namedTargets(tasks: Task[], text: string, projects: ReadonlySet<
 
 // Why a spawn cannot be delegated as it is. `targets`: the tickets and plan items it named, when it named more than one.
 export class Refusal extends Error {
-	constructor(message: string, readonly targets?: string[]) { super(message); }
+	constructor(message: string, readonly targets?: string[], readonly missing?: string) { super(message); }
 }
 
 // What a spawn works. No `ref`: nothing, so its delegate is untracked. `blocked`: the spawn named a blocked item, which is not claimed, started or moved,
@@ -88,8 +95,9 @@ const THE_TASK = "The task";
 
 // The one decision of what a spawn's text works in a plan, for check() and for a delegate that starts with nothing reserved.
 // `spawn` is how a refusal calls the spawn; its advice is in the words of the host's todo tool.
-export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local">, taken: ReadonlySet<string>, projects: ReadonlySet<string>, spawn: string, wording: ToolWording): Resolved {
+export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local">, taken: ReadonlySet<string>, projects: ReadonlySet<string>, spawn: string, wording: ToolWording, ignore: ReadonlySet<string> = new Set()): Resolved {
 	let { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent);
+	if (ignore.size) others = others.filter(ref => !ignore.has(ref));
 	// An explicit target is an item quoted by its title or a ref marked as the work. With exactly one, a ref that is only cited is context.
 	const explicit = new Set([
 		...named.filter(t => quotesTitle(text, t.content) || quotesTitle(text, itemTitle(t)) || marksIssue(text, t.ref) || (!!t.ticket && marksIssue(text, t.ticket))).map(t => t.ticket ?? t.ref),
@@ -103,7 +111,7 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 	const targets = [...new Set([...named.map(t => t.ticket ?? t.ref), ...others])];
 	if (targets.length > 1) throw new Refusal(`${spawn} names more than one ticket or plan item (${targets.join(", ")}). Name one ticket per task and split the work across tasks. To work one and cite the others for reading, quote the one item's exact title or write "task: <ref>"; the other refs are then context only.`, targets);
 	const contextOf = (key: string): { context?: string[] } => {
-		const context = qualifiedRefs(text, projects).filter(ref => !isIssue(ref, key));
+		const context = qualifiedRefs(text, projects).filter(ref => !isIssue(ref, key) && !ignore.has(ref));
 		return context.length ? { context } : {};
 	};
 	const ticket = others[0] ?? named[0]?.ticket;
@@ -338,6 +346,9 @@ interface DelegatesEnv {
 	host: DelegateHost;
 	clock(): number;
 	wording: ToolWording;
+	// Queues a one-time line for the lead's next todo result. `lead`: the spawn's lead session, when known; a core that is not that session's (a pi
+	// child's own) tells nothing, since its lead never reads the line.
+	tell(key: string, line: string, lead?: string): void;
 	store: DelegateStore;
 	// Saves the lead's snapshot: called after every change to a record, so a cleanup the process never finished survives it.
 	persist(job: Job): void;
@@ -520,16 +531,59 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// Makes what a spawn named certain: a ticket must be the lead's to delegate (a ticket keeps the actor and teammate rule
 	// alone), and gives its title when the text did not. Throws the Refusal that makes the spawn untracked.
-	async function reserve(job: Job, found: Reservation, which: string, workspace: string, leadTeammate: string | undefined): Promise<void> {
+	async function reserve(job: Job, found: Reservation, which: string, workspace: string, leadTeammate: string | undefined, text: string): Promise<void> {
 		if (!found.ticket) return;
 		let ticket: KataIssue;
 		try { ticket = await env.owned(job, found.ref!, workspace, { mayClaim: "check", who: { ...(leadTeammate === undefined ? undefined : { teammate: leadTeammate }), ticket: true } }); }
 		catch (error) {
 			// An unusable Kata says nothing about the ticket: it is not a refusal, so the delegate is retried on its next use.
 			if (isUnusable(error)) throw error;
-			throw new Refusal(`${which} names ${found.ref}, which cannot be delegated: ${messageOf(error)}`); }
+			if (isKataCode(error, "issue_not_found")) {
+				throw new Refusal(taskPosition(text, found.ref!)
+					? `${which} marks ${found.ref} as its task, but Kata has no such issue (${messageOf(error)}). Fix the ref; if ${found.ref} is only cited (a GitHub ref, say), do not mark it as the task.`
+					: `${which} names ${found.ref}, which cannot be delegated: ${messageOf(error)}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`, undefined, found.ref);
+			}
+			throw new Refusal(`${which} names ${found.ref}, which cannot be delegated: ${messageOf(error)}. If ${found.ref} is only cited, mark the work with "task: <ref>" or quote a plan item's title; the other refs are then context.`); }
 		found.title ??= ticket.title;
 	}
+
+	// Refs a spawn's text cited that Kata answered it has no issue for: `unnamedBy` reads them as text, so such a spawn still gets its untracked line.
+	const missing = new Set<string>();
+	// resolveSpawn and reserve together: a ref Kata has no issue for, that the text does not mark as its task, is read as text and left out of the
+	// targets, and added to `unresolved` for the caller to tell the lead once the spawn is accepted. Context refs are not read: a delegate told to
+	// read one Kata lacks hears so from Kata, and reading each would cost every spawn a Kata call per ref.
+	async function resolveChecked(job: Job, text: string, src: Source, held: ReadonlySet<string>, projects: ReadonlySet<string>, which: string, leadTeammate: string | undefined, unresolved: Set<string>): Promise<Resolved> {
+		// `present`: refs Kata showed in an earlier pass, so a later pass does not ask again.
+		const ignore = new Set<string>(), present = new Set<string>();
+		for (;;) {
+			let found: Resolved;
+			try {
+				found = resolveSpawn(text, src, held, projects, which, env.wording, ignore);
+				if (found.ticket && found.ref) await reserve(job, found, which, src.workspace, leadTeammate, text);
+			} catch (error) {
+				if (!(error instanceof Refusal)) throw error;
+				const before = ignore.size;
+				// An open plan item's own ticket that Kata lost is not a cited ref: its refusal stands. A closed item's is only text now.
+				if (error.missing !== undefined && !taskPosition(text, error.missing) && !src.tasks.some(task => OPEN.has(task.status) && !!task.ticket && isIssue(error.missing!, task.ticket))) ignore.add(error.missing);
+				else if (error.targets) {
+					for (const t of error.targets) {
+						if (present.has(t) || src.tasks.some(task => task.ref === t || (OPEN.has(task.status) && !!task.ticket && isIssue(t, task.ticket))) || taskPosition(text, t)) continue;
+						try { await env.kata.show(job, t, src.workspace); present.add(t); }
+						catch (shown) {
+							if (isKataCode(shown, "issue_not_found")) ignore.add(t);
+							// An unusable Kata cannot tell a missing ref from a real one: the refusal stands as it was.
+							else if (isUnusable(shown)) throw error;
+						}
+					}
+				}
+				if (ignore.size > before) continue;
+				throw error;
+			}
+			for (const ref of ignore) { unresolved.add(ref); missing.add(ref); }
+			return found;
+		}
+	}
+	const tellUnresolved = (refs: Iterable<string>, lead: string | undefined) => { for (const ref of refs) env.tell(`unresolved-ref:${ref}`, unresolvedRefLine(ref), lead); };
 
 	async function check(texts: string[], call: string | undefined, scope: Scope = {}, within: Job): Promise<Reservation[]> {
 		const token = Symbol(call);
@@ -540,16 +594,18 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				const held = taken(undefined, call);
 				const projects = await env.kata.projectNames(job, src.workspace);
 				const reserved: Reservation[] = [];
+				const unresolved = new Set<string>();
 				for (const [index, text] of texts.entries()) {
 					const which = `Task ${index + 1}`;
 					// A local plan's own tasks have no issue to reserve: a spawn naming one is decided when its delegate starts.
-					const { wait, ...found }: Resolved = resolveSpawn(text, src, held, projects, which, env.wording);
+					const { wait, ...found }: Resolved = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, unresolved);
 					if (wait) { reserved.push({}); continue; }
 					if (found.blocked) found.blocked.workspace = src.workspace;
-					await reserve(job, found, which, src.workspace, scope.leadTeammate);
 					if (found.ref) held.add(found.ref);
 					reserved.push(found);
 				}
+				// Told only once every text passed: a refused call ran nothing to tell about.
+				tellUnresolved(unresolved, scope.leadSession);
 				if (call !== undefined && checks.get(call) === token) reservations.set(call, [...reserved]);
 				return reserved;
 			}, within);
@@ -575,7 +631,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// or the plan has no items; else the open item it resembles, if any.
 	async function unnamedBy(job: Job, r: DelegateRecord, src: Source, projects: ReadonlySet<string>): Promise<DelegateRecord["unnamed"]> {
 		const named = namedTargets(src.tasks, r.text, projects, src.parent);
-		if (!src.tasks.length || named.tasks.length || named.tickets.length) return undefined;
+		// A ref Kata has no issue for names nothing (see `missing`).
+		if (!src.tasks.length || named.tasks.length || named.tickets.some(ref => !missing.has(ref))) return undefined;
 		if (src.parent && (citesIssue(r.text, src.parent) || await namesParentTitle(job, src, r.text))) return undefined;
 		const held = taken(r), match = resemblingItem(src.tasks, r.text, { skip: t => isParent(t.ticket, src.parent) || held.has(t.ref) || held.has(t.ticket ?? t.ref) || !!t.delegated || !!t.holder, local: src.local });
 		return match ? { match } : {};
@@ -632,7 +689,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			src = await source(job, scope);
 			let found: Resolved;
 			const projects = await env.kata.projectNames(job, src.workspace);
-			try { found = resolveSpawn(r.text, src, taken(r), projects, THE_TASK, env.wording); await reserve(job, found, THE_TASK, src.workspace, r.leadTeammate); }
+			const unresolved = new Set<string>();
+			try { found = await resolveChecked(job, r.text, src, taken(r), projects, THE_TASK, r.leadTeammate, unresolved); }
 			catch (error) {
 				if (!(error instanceof Refusal)) throw error;
 				env.debug(error);
@@ -641,6 +699,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				if (r.parent) r.refused = { targets: error.targets };
 				return;
 			}
+			tellUnresolved(unresolved, r.leadSessionId);
 			// A local plan cannot bind yet: stay undecided so a later use binds the replayed item.
 			if (found.wait) return;
 			if (found.blocked) { r.blockedOn = { ref: found.blocked.ref, workspace: src.workspace }; r.state = "untracked"; return; }

@@ -2153,3 +2153,60 @@ test("init that replaces a plan checks the tasks it touches from the parent's ow
 	expect(added.result).toContain("Reread delta");
 	expect(shows(before, [parent.short_id])).toBe(1);
 });
+
+test("an appended item citing a ticket gets its own issue, a related link and one lead line; ticket items, the plan's parent and unknown projects give none", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Cite base"] });
+	const parent = await parentOf(h.state.session);
+	const t = await issue("Cited ticket");
+	const cited = `${PROJECT}#${t}`;
+	const result = await h.todo({ op: "append", items: [`Review the gaps (${cited})`] });
+	expect(String(result.result)).toContain(`cites ${cited}`);
+	const item = (await childrenOf(parent)).find(c => c.title === `Review the gaps (${cited})`);
+	expect(JSON.stringify((await show(item.short_id)).links ?? [])).toContain(t);
+	const github = `Read the GitHub thread ${PROJECT}#2041`;
+	for (const entry of [`${cited}: review`, `Review the parent (${PROJECT}#${parent.short_id})`, "Mention nope#abcd", github]) {
+		const other = await h.todo({ op: "append", items: [entry] });
+		expect(String(other.result)).not.toContain(" cites ");
+	}
+	expect((await childrenOf(parent)).some(c => c.title === github)).toBe(true);
+	// The first cited ref Kata lacks is skipped; a ref that is already a plan item is no cite.
+	const later = `${PROJECT}#${await issue("Later cited ticket")}`;
+	const second = await h.todo({ op: "append", items: [`Port ${PROJECT}#2041 and ${cited} into ${later}`] });
+	expect(String(second.result)).toContain(`cites ${later}`);
+});
+
+test("items that cite tickets in one call are told in one line", async () => {
+	const h = host();
+	await h.start();
+	await h.todo({ op: "init", items: ["Cite batch base"] });
+	const [t1, t2] = [await issue("First cited"), await issue("Second cited")];
+	const lines = String((await h.todo({ op: "append", items: [`Check ${PROJECT}#${t1}`, `Check ${PROJECT}#${t2}`] })).result).split("\n").filter(line => line.includes(" cites "));
+	expect(lines).toHaveLength(1);
+	expect(lines[0]).toContain(`${PROJECT}#${t1}`);
+	expect(lines[0]).toContain(`${PROJECT}#${t2}`);
+	// A ticket the same call plans as its own item is no cite.
+	const t3 = `${PROJECT}#${await issue("Planned in the same call")}`;
+	const same = await h.todo({ op: "append", items: [`${t3}: fix the parser`, `Write tests for ${t3}`] });
+	expect(String(same.result)).not.toContain(" cites ");
+	const t4 = `${PROJECT}#${await issue("Planned after its cite")}`;
+	const swapped = await h.todo({ op: "append", items: [`Write tests for ${t4}`, `${t4}: fix the lexer`] });
+	expect(String(swapped.result)).not.toContain(" cites ");
+});
+
+test("a claim of the plan parent leaves no stale note, and an init that binds another parent clears notes of earlier claims", async () => {
+	const h = host();
+	await h.start();
+	const ok = () => ({ result: "ok", text: "ok" });
+	const a = await issue("Claimed plan parent");
+	const stray = await issue("Stray claim");
+	await bash(h, `kata claim ${stray} --if-unowned | tail -1`, ok);
+	await bash(h, `kata claim ${a} --if-unowned | tail -1`, ok);
+	await h.todo({ op: "init", ref: a, items: ["Under A"] });
+	const after = await bash(h, "true", ok);
+	expect(String(after.context ?? "")).not.toContain("not the plan parent");
+	await bash(h, `kata claim ${a} --if-unowned | tail -1`, ok);
+	const again = await bash(h, "true", ok);
+	expect(String(again.context ?? "")).not.toContain("not the plan parent");
+});

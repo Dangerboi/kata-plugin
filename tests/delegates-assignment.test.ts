@@ -499,3 +499,14 @@ test("a spawn quoting a task of a session-local plan beside an outside ticket do
   expect(reserved.ref).toBeUndefined();
   expect(reserved.ticket).toBeUndefined();
 });
+
+test("check reads a missing cited ref as text, but refuses a missing ref marked as the task and still reserves a real ticket", async () => {
+  const a = lead(); await a.plan(["Build the sigma widget"]);
+  const gone = `${PROJECT}#zzz9`, gone2 = `${PROJECT}#zzz8`;
+  expect(await a.delegates.check([`Summarise {"pr":"${gone}"}`], undefined, undefined, NO_JOB)).toEqual([{}]);
+  expect(await a.delegates.check([`Compare ${gone} with ${gone2}`], undefined, undefined, NO_JOB)).toEqual([{}]);
+  await expectRejection(a.delegates.check([`task: ${gone}`], undefined, undefined, NO_JOB), /no such issue/);
+  const real = await issue("A real ticket");
+  const [reserved] = await a.delegates.check([`Work ${PROJECT}#${real}`], undefined, undefined, NO_JOB);
+  expect(reserved).toMatchObject({ ref: `${PROJECT}#${real}`, ticket: true });
+});
