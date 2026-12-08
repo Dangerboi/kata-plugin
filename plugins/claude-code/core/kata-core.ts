@@ -5,7 +5,7 @@ import { countInbox, createInboxFollower, createInboxSignals, createReplyStore, 
 import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, namedTasks, resemblanceOpen, type DelegateAssignment, type DelegateEvent, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
 import { createLeadNotices, type LeadNotices, type SavedLeadNotices } from "./lead-notices";
 import { createSeen, passingRuns, type Seen } from "./seen";
-import { autoParentCloses, createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
+import { autoParentCloses, createSettlement, heldMark, LEAD, MAX_FAILURES, openChildren, type HeldMark, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
 import { createKata, isKataCode, isUnusable, KataError, locateDaemon, NO_JOB, type Job } from "./kata-cli";
 import { debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { createTicketCompletion } from "./autocomplete";
@@ -14,7 +14,7 @@ import { mcpBlocks, mcpOutcome, mcpToolCommands, mcpVerb, type McpOutcome } from
 import { delegateCommand, delegateContext, untrackedDelegateContext } from "./delegate-context";
 import { kataShell, movesActor, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, itemTicket, leadArchiveId, META, NEEDS_REVIEW, NO_PROOF_REASONS, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, WORKING, NAMELESS_PLAN_TITLE, delegateEntry, delegateLabel, delegatesTitle, ownWriteLanded, isRecord, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { attachmentEvidence, delegateKeys, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, itemTicket, leadArchiveId, META, NEEDS_REVIEW, NO_PROOF_REASONS, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, WORKING, NAMELESS_PLAN_TITLE, delegateEntry, delegateLabel, delegatesTitle, ownWriteLanded, isRecord, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type AttentionDecision, type ParentStart } from "./attention";
@@ -23,7 +23,7 @@ import { createPiChild } from "./pi-child";
 import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome, findKataToml, projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, workFolderLine, delegateFolderLine, waitEndedLine, workflowUnreadableLine, workflowUntrackedLine, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
+import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, workFolderLine, delegateFolderLine, waitEndedLine, workflowUnreadableLine, workflowUntrackedLine, heldStuckLine, heldStuckNote, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { forkSourceOf, sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHooks, type AgentHook, type AgentHooks } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
@@ -79,6 +79,8 @@ interface CoreOptions {
 	env?(name: CoreEnvName): string | undefined;
 	// "shutdown": the automatic parent closes only when the lead's session ends (a shutdown of kind `end`), never in a turn's settle or a drain. Default "drain".
 	closeParent?: "drain" | "shutdown";
+	// true once the host's cleanup deadline has passed: no Kata call starts after that (one already running may still land), so every caller sees a Kata that is not reachable and keeps its work saved.
+	abandoned?(): boolean;
 	// How the host's todo tool is named and used, for the advice in the core's messages. Default: the `todo` tool's, or omp's own tool's (NATIVE_WORDING) when `native`.
 	wording?: ToolWording;
 	// true: the host's own todo list is mirrored into Kata (omp's native todo through `todo.mirror`), and `todo.applyRefusal` (a delegate: `todo.guard`) refuses what Kata's
@@ -99,7 +101,8 @@ export type Lead = { parent?: string; workspace: string; label?: string };
 // Why a session shuts down. `end`: the session is over, so its lead's work in Kata is left as it stands. `reload`: the same session goes on (pi's reload) and keeps its tasks.
 // `fork`: a fork replaces this session in a new instance (pi's /fork into a saved session); the tasks are left for it. `delegate`: a delegate that ends with its session;
 // `ended` makes the call report its exit, after its `report`.
-export type ShutdownReason = { kind: "end" | "reload" | "fork" } | { kind: "delegate"; id: string; ended: boolean; report?: string };
+// `quiet`: a reload that only stops the timers and saves nothing new: no Kata call is started (the host's cleanup ran out of time).
+export type ShutdownReason = { kind: "end" | "fork" } | { kind: "reload"; quiet?: boolean } | { kind: "delegate"; id: string; ended: boolean; report?: string };
 // The plan as todo results (`details.kata`) and the widget hand it to the host. `ref` is the task's issue or named ticket.
 export type PlanView = {
 	parent?: string; workspace?: string; label?: string; local?: true;
@@ -619,7 +622,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// session is labelled by the delegates (a delegate never labels the lead's).
 	const labelLead = (ref: string | undefined, ctx: HostContext | undefined = currentCtx) => { const id = sid(ctx); if (id && main(ctx)) labels.request(leadArchiveId(namespace, id), ref); };
 	const isPlanTask = (ref: string) => state.plan.tasks.some(t => !t.ticket && t.ref === ref);
-	const kata = createKata({ path, exec: (...args) => host.exec(...args), executable: options.executable, teammate: () => state.sessionTeammate, ctx: () => currentCtx, session: () => currentId, debug });
+	const kata = createKata({ path, exec: (...args) => host.exec(...args), executable: options.executable, teammate: () => state.sessionTeammate, ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned });
 	// The timer is omp's ctx timer (contained, cleared on session_shutdown) when the host has one; pi has none.
 	const settlement = createSettlement({
 		namespace, kata, owned,
@@ -632,7 +635,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		due: () => { void serial(drain).catch(debug); },
 		delegatesRunning: () => delegates.running(),
 		itemsOpen: ticket => state.named.some(t => t.ticket === ticket && OPEN.has(t.status)),
-		performTask, performTicket: (job, ticket, request) => owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET }).then(decision => closeWith(job, ticket, decision, request)),
+		heldDropped: dropHeld,
+		isRunChild: ref => delegates.isChild(ref),
+		heldStuck: heldStuck,
+		heldByAgent: ref => delegates.holds(ref),
+		performTask, performTicket: (job, ticket, request) => request.args ? closeHeld(job, ticket, request.args, request) : owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET }).then(decision => closeWith(job, ticket, decision, request)),
 		flag: flagDropped, debug,
 	});
 	const workingDir = () => path.resolve(currentCtx?.cwd ?? platform.cwd());
@@ -643,6 +650,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
 		load, drain, cwd: workingDir, teammate: ownTeammate,
 		inbox: sessionAddress,
+		keptInbox: kept => kept && (options.sessionInbox?.() || setting("KATA_INBOX_USER")) ? kept : undefined,
 		derivedInbox: () => derived && derived.sid === currentId && options.sessionInbox?.() ? derived.address : undefined,
 		// A spawn's `Kata task:` line makes its plan item; the key makes a second spawn of the same title in the run reuse it.
 		async append(job, item) {
@@ -664,6 +672,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			}
 			return out!;
 		},
+		// A Workflow agent that shares an item another agent of its run holds works an issue of its own under it: a plain child, no plan item, so the plan never lists it.
+		async appendChild(job, child) {
+			const args = ["--parent", child.parent, "--project", projectOf(child.parent), "--body", child.body, ...(child.run === undefined ? [] : ["--meta", `${delegateKeys(namespace).run}=${child.run}`]), "--", child.title];
+			const created = await keyedCreate(job, child.key, args, child.workspace);
+			if ("deleted" in created) throw created.error;
+			return { ref: created.ref };
+		},
 		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
@@ -671,6 +686,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 		},
 		describeParent: (job, where, delegate) => describeParent(job, where, delegate),
+		holdClose: (job, ref, cwd, args, holder, run, mark) => holdAgentClose(job, ref, cwd, args, holder, run, mark),
+		heldBy: ref => settlement.heldBy(ref),
+		cancelHeldClose: ref => { settlement.cancelHeldClose(ref); },
+		dropHeldClose: (ref, reason) => { if (settlement.cancelHeldClose(ref)) { dropHeld(ref, reason); } },
+		rebaseHeldClose: (job, ref, written) => { settlement.rebaseHeldClose(ref, written); persist(job); },
 		retryLater: () => settlement.schedule(),
 		inFolder: delegate => noteDelegateFolder(delegate),
 		debug, label: labels.request,
@@ -1370,7 +1390,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		try { await transition(job, task, "completed", { message: `Merged: ${task.content} (${url}); the session start found its PR merged`, evidence: [`pr:${url}`] }, cwd, undefined, false); }
 		catch (error) {
 			if (!(error instanceof ClosePending)) throw error;
-			tellLead(key, `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`);
+			tellLead(key, error instanceof ChildrenHeld
+				? `Kata: PR ${url} is merged; closing ${named} is held until its child issues of Workflow agents close, and the plugin closes it then.`
+				: `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`);
 			return;
 		}
 		// A ticket item that is not its ticket's last open item only notes the done on the ticket, which stays open.
@@ -1600,6 +1622,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// `asked` is false for a close the plugin makes on its own (the PR sweep): it labels no session.
 	async function transition(job: Job, task: Task, to: Status, change: Change, cwd: string, validated?: KataIssue, asked = true): Promise<void> {
+		const from = task.status;
+		await transitionWrite(job, task, to, change, cwd, validated, asked);
+		// The lead's own block, restart or pause of an item that carries a held close ends it, once its write landed (a refused one leaves the hold): a later start must not bring that close back on the item's new state. A done or drop leaves it to their own paths.
+		if (to !== "completed" && to !== "abandoned" && !(from === to && to !== "blocked") && settlement.cancelHeldClose(task.ticket ?? task.ref)) persist(job);
+	}
+
+	async function transitionWrite(job: Job, task: Task, to: Status, change: Change, cwd: string, validated: KataIssue | undefined, asked: boolean): Promise<void> {
 		const from = task.status;
 		if (from === to && to !== "blocked") {
 			// Starting a started plan task again changes only its mark: a task no session holds (released by a graceful end, or
@@ -1850,8 +1879,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			const shown: KataShow = await kata.show(job, ticket, cwd);
 			const open = openChildren(shown, ticket);
 			const many = open.length !== 1;
-			const ours = open.every(ref => state.plan.tasks.some(t => (t.ticket ?? t.ref) === ref));
-			if (ours) settlement.holdTicketClose(ticket, { ...request, key: noteKey(task, "close-after-children") }, cwd);
+			const ours = open.every(ref => state.plan.tasks.some(t => (t.ticket ?? t.ref) === ref) || delegates.isChild(ref));
+			if (ours) settlement.holdClose(ticket, { ...request, key: noteKey(task, "close-after-children") }, cwd);
 			const why = `Every todo item for ${ticket} is done, but ${open.length} open ${many ? "children block" : "child blocks"} closing it, so it stays open.`;
 			await note(job, task, "blocked", ours
 				? `${why} It closes once ${many ? "they are" : "that child is"} closed; the plugin retries when ${many ? "they close" : "it closes"} during this session.`
@@ -1859,7 +1888,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 	}
 
-	async function closeWith(job: Job, ticket: string, decision: KataIssue, request: PendingClose) {
+	async function closeWith(job: Job, ticket: string, decision: KataIssue, request: Extract<PendingClose, { args?: undefined }>) {
 		await settlement.close(job, doneCloseArgs(ticket, decision.revision, request.message, request.evidence, { key: request.key }), request.cwd);
 		closedCount++;
 		ticketClosed.set(ticket, true);
@@ -1964,10 +1993,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		catch (error) { debug(error); }
 	}
 
+	// A task whose close the plugin still owes (throttled, or held for its children) is neither sent back to pending nor started again by the plugin: both would change the item the close stands on.
+	const closing = (ref: string) => settlement.hasTaskClose(ref) || settlement.hasHeldClose(ref);
+
 	// Auto-start, run by init and done only, begins a plain task: a ticket item is never started by it, as claiming a ticket is the model's call, made with an explicit start.
 	function nextTask(tasks: Task[]): Task | undefined {
 		if (!autoStart || tasks.some(t => t.status === "in_progress" && leads(t))) return;
-		return phasesOf(tasks).flatMap(p => p.tasks).find(t => t.status === "pending" && leads(t) && !t.ticket);
+		return phasesOf(tasks).flatMap(p => p.tasks).find(t => t.status === "pending" && leads(t) && !t.ticket && !closing(t.ref));
 	}
 
 	async function advance(job: Job, cwd: string): Promise<void> {
@@ -2264,18 +2296,83 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// How many tasks and tickets this session has closed: the audit of an automatic parent runs after a todo op that closed one.
 	let closedCount = 0;
 	class ClosePending extends Error {}
+	// A done held because the item's open children are agents' child issues: `closeParked` tells it apart from Kata's throttle.
+	class ChildrenHeld extends ClosePending {}
 	// How many block, drop and rm calls this session ran, and its value when each deferred done was told: the retry of a done starts the next task only if it is unchanged.
 	let stopOps = 0;
 	const deferredDone = new Map<string, number>();
 	async function closeTask(job: Job, args: string[], task: Task, to: Status, change: Change, cwd: string) {
 		try { await settlement.close(job, args, cwd); closedCount++; }
 		catch (error) {
+			if (isKataCode(error, "parent_has_open_children")) {
+				if (to === "completed" && !task.ticket) await holdForChildren(job, args, task, cwd);
+				// Kata closes no item before its children, whatever the reason: a drop is refused too, and a close held for the item stays.
+				else if (to === "abandoned" && error instanceof KataError) throw await dropRefused(job, task, cwd, error);
+			}
 			if (!isKataCode(error, "sibling_throttle")) throw error;
 			const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent);
 			if (to === "completed") deferredDone.set(task.ref, stopOps);
 			persist(job);
 			throw new ClosePending(text);
 		}
+	}
+
+	// The close of a plain task whose Kata refused it for open children, held (see settlement.ts) when each of them is a child issue of a Workflow agent that shared the item: it is retried
+	// whole, with its message, comment and evidence, once they close. The open children, or undefined when the close is not held (anything else Kata refuses stays the caller's error).
+	async function holdTaskClose(job: Job, ref: string, cwd: string, written: string[], holder: string): Promise<string[] | undefined> {
+		const shown = await kata.show(job, ref, cwd);
+		if (shown.issue.status !== "open") return undefined;
+		const open = openChildren(shown, ref);
+		if (!open.length || !open.every(child => delegates.isChild(child))) return undefined;
+		// The retry guards the revision it reads and keys itself.
+		const args: string[] = [];
+		for (let i = 0; i < written.length; i++) { if (written[i] === "--if-match" || written[i] === "--idempotency-key") i++; else args.push(written[i]!); }
+		settlement.holdClose(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder, mark: heldMark(namespace, shown.issue) }, cwd);
+		persist(job);
+		return open;
+	}
+
+	// An agent's own done close, held before it runs (the records decided it, no Kata call did): `args` is the close as the agent wrote it, and `mark` the item as its assignment left it.
+	function holdAgentClose(job: Job, ref: string, cwd: string, args: string[], holder: string, run: string | undefined, mark: HeldMark): Promise<void> {
+		settlement.holdClose(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder, ...(run === undefined ? {} : { run }), mark }, cwd);
+		persist(job);
+		return Promise.resolve();
+	}
+
+	// A held close dropped (the item is no longer the finished one it was made for): the lead is told.
+	function dropHeld(ref: string, reason: string) {
+		tellLead(`close-dropped:${ref}:${now()}`, `Kata: the close held for ${ref} was dropped because ${reason}. The item stays open.`, undefined, state, true);
+	}
+
+	// An agent's held close that waits on open children no agent of the run closes: flagged for review like an agent's exit with its item left open, and the lead is told of each drop.
+	async function heldStuck(job: Job, ref: string, cwd: string, others: string[]) {
+		await flagForReview(job, { ref }, `${namespace}-held-stuck:${digest(ref, ...others)}`, heldStuckNote(ref, others), cwd);
+		tellLead(`close-stuck:${ref}:${now()}`, heldStuckLine(ref, others), undefined, state, true);
+	}
+
+	// A drop Kata refused for open children: the error says which, and what to do instead. The hold the item may carry stays (a block of the item cancels it).
+	async function dropRefused(job: Job, task: Task, cwd: string, error: KataError): Promise<KataError> {
+		const open = await kata.show(job, task.ref, cwd).then(shown => openChildren(shown, task.ref), () => []);
+		const held = settlement.hasHeldClose(task.ref) ? ` Its held done stays; block the item to cancel it.` : "";
+		return new KataError(`"${task.content}" cannot be dropped yet: Kata closes ${task.ref} only after its children${open.length ? `, and ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open` : ""}. Close ${open.length === 1 ? "it" : "them"} first.${held}`, error.info);
+	}
+
+	// A done the lead made on such an item.
+	async function holdForChildren(job: Job, args: string[], task: Task, cwd: string) {
+		const open = await holdTaskClose(job, task.ref, cwd, args, LEAD);
+		if (!open) return;
+		throw new ChildrenHeld(`Done for "${task.content}" is held: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} of Workflow agents that shared it, and Kata closes ${task.ref} only after its children. It stays open; the plugin closes it with this evidence once ${open.length === 1 ? "that child closes" : "they close"}, unless you block the item first (Kata refuses a drop while its children are open).`);
+	}
+
+	// The retry of a held close: the close as it was written, under the revision read now.
+	async function closeHeld(job: Job, ref: string, args: string[], request: { key: string; cwd: string }) {
+		const decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
+		// Kata refuses `--docbank` (either form) beside the revision guard and the key: such a close goes as written, and the drain has just read the item it stands on.
+		const guard = args.some(arg => arg === "--docbank" || arg.startsWith("--docbank=")) ? [] : ["--if-match", String(decision.revision), "--idempotency-key", request.key];
+		await settlement.close(job, [...args, ...guard], request.cwd);
+		closedCount++;
+		await tidyAfterClose(job, ref, request.cwd, afterClose(decision, "done")).catch(debug);
+		if (state.plan.tasks.some(t => t.ref === ref)) await load(job, state.plan.workspace).catch(debug);
 	}
 
 	async function performTask(job: Job, pending: TaskClose) {
@@ -2426,7 +2523,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// The `body` a call gives the issue it creates; blank is as good as none.
 	const givenBody = (body: unknown): string | undefined => typeof body === "string" && body.trim() ? body.trim() : undefined;
 
+	// The tickets a call cites are its own: a refused or failed call must not leave them for a later replay's create to read.
 	async function apply(job: Job, params: any, ctx: HostContext): Promise<string> {
+		try { return await applyOp(job, params, ctx); }
+		finally { callTickets = []; }
+	}
+
+	async function applyOp(job: Job, params: any, ctx: HostContext): Promise<string> {
 		if (givenBody(params.body) !== undefined) {
 			const items: string[] = params.items?.length ? params.items : params.task ? [params.task] : [];
 			if (params.op === "init" && params.ref) throw new Error("body is for the plan parent init creates, and init with ref uses an existing issue as the parent, so nothing changed. Drop body or ref.");
@@ -2587,14 +2690,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 					throw new Error(`"${task.content}" is blocked; unblock it first.`);
 				}
 				// A start that sends other tasks back writes to them before its own first guarded write: it reads the task itself, so a stale row stops it first.
-				const movesOthers = autoStart && state.plan.tasks.some(other => other !== task && other.status === "in_progress" && leads(other) && !settlement.hasTaskClose(other.ref));
+				const movesOthers = autoStart && state.plan.tasks.some(other => other !== task && other.status === "in_progress" && leads(other) && !closing(other.ref));
 				const decision = state.plan.local || task.ticket ? undefined : await owned(job, task.ref, cwd, { mayClaim: true, allowClosed: !OPEN.has(task.status), revision: task.revision, ...(movesOthers ? {} : { known: loadedRow(task) }) });
 				// owned(job) may have returned a closed item a past delegate still marked; it no longer is delegated.
 				if (decision) { task.revision = decision.revision; task.delegated = false; }
 				if (!OPEN.has(task.status) && !task.ticket) await reopenParent(job);
 				// A host whose list says what is in progress (autoStart: false) may have several tasks started.
 				const sentBack: string[] = [];
-				if (autoStart) for (const other of state.plan.tasks) if (other !== task && other.status === "in_progress" && leads(other) && !settlement.hasTaskClose(other.ref)) { await transition(job, other, "pending", {}, cwd); sentBack.push(`"${other.content}"`); }
+				if (autoStart) for (const other of state.plan.tasks) if (other !== task && other.status === "in_progress" && leads(other) && !closing(other.ref)) { await transition(job, other, "pending", {}, cwd); sentBack.push(`"${other.content}"`); }
 				try { await transition(job, task, "in_progress", change, cwd, decision); }
 				finally {
 					// The lead sees what its start undid, also when the start itself failed; a delegate spawned on an item starts it, so parallel delegates need no start.
@@ -3174,7 +3277,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		return out;
 	}
-	const runNotices = (ctx: HostContext): TodoNotice[] => [...madeNotices(ctx), ...untrackedRunNotices(ctx), ...refusedNotices(ctx)];
+	// The agents of one Workflow run that work a child issue of an item they share, told once as one line per run and item.
+	function childNotices(ctx: HostContext): TodoNotice[] {
+		const groups = new Map<string, Extract<TodoNotice, { kind: "run-children" }>>();
+		for (const n of tellOnce(ctx, r => r.run && r.childOf?.ref ? r.childOf : undefined, (r, c): TodoNotice => ({ kind: "run-children", run: r.run!, item: c.item, count: 1 }))) {
+			if (n.kind !== "run-children") continue;
+			const key = `${n.run}\0${n.item}`, seen = groups.get(key);
+			if (seen) seen.count += n.count; else groups.set(key, n);
+		}
+		return [...groups.values()];
+	}
+	const runNotices = (ctx: HostContext): TodoNotice[] => [...madeNotices(ctx), ...childNotices(ctx), ...untrackedRunNotices(ctx), ...refusedNotices(ctx)];
 
 	// The notices of the lead's delegate records whose `slot` (the part of the record that tells, if any) is not told yet: each is marked told, saved with the lead's snapshot, and `notice` makes its line.
 	function tellOnce<S extends { told?: boolean }>(ctx: HostContext, slot: (record: DelegateRecord) => S | undefined, notice: (record: DelegateRecord, slot: S) => TodoNotice): TodoNotice[] {
@@ -4093,6 +4206,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// The address the plugin derived for the current main session when KATA_INBOX_USER is unset (see `deriveInbox`).
 	let derived: { sid: string; address: string } | undefined;
 	// The session id Kata answered a derive's `whoami` for (and whether one is in flight): `warm` asks until Kata answers, once at a time; `session.start` and `branch` may ask again.
+	// The id of the session `session.start` is binding, set synchronously, until its bind has run: `currentId` still names the old one while the bind waits in the queue.
+	let starting: string | undefined;
 	let deriveTried: string | undefined, deriveBusy: string | undefined, derivePending: Promise<void> | undefined, deriveBackoff = false;
 	// Why the last answered derive made no address (the source Kata named the actor from), for /kata status.
 	let deriveWhy: { sid: string; source: string } | undefined;
@@ -4112,8 +4227,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const { answered, actor: who, source } = await whoami(job, ctx.cwd);
 		if (answered) { deriveTried = id; deriveBackoff = false; }
 		else if (!deriveBackoff) { deriveBackoff = true; platform.setTimer(() => { deriveBackoff = false; }, LIMITS.deriveRetryMs); }
-		// The session moved on while Kata answered: this id's address is no one's now.
-		if (id !== currentId) return;
+		// The session moved on while Kata answered (or another one is being started, its bind queued behind this derive): this id's address is no one's now.
+		if (id !== (starting ?? currentId)) return;
 		// A daemon that named no actor is no source to blame: it reads as "did not say".
 		if (!who) { if (answered) deriveWhy = { sid: id, source: source === "daemon" ? "" : source ?? "" }; return; }
 		// A hash of the whole id: a UUIDv7's first digits are a timestamp, so concurrent sessions in one folder would share them.
@@ -4192,7 +4307,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		if (main(ctx) && options.sessionInbox?.() && derived?.sid !== currentId && deriveTried !== currentId && !deriveBusy && !deriveBackoff && !setting("KATA_INBOX_USER")) deriveThenReconcile(ctx);
 		// A delegate's core has no derived address of its own: the lead's current one (or the one its record kept when it started) stands in for it.
-		const leadAddress = record ? (options.sessionInbox?.() ? signals.derived : undefined) ?? record.leadInbox : undefined;
+		const leadAddress = record && options.sessionInbox?.() ? signals.derived ?? record.leadInbox : undefined;
 		const lead = inboxMode();
 		const mode: InboxMode = lead.kind === "unset" && leadAddress && isSessionAddress(leadAddress) ? { kind: "session", user: leadAddress, derived: true } : lead;
 		let inboxRead: Promise<void> | undefined;
@@ -4464,6 +4579,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const forking = main(ctx) && reason.kind === "fork" ? leaving() : undefined;
 		if (forking) forkSources.set(forking.session, forking);
 		attention.detachStarted();
+		if (reason.kind === "reload" && reason.quiet) return;
 		await bounded((async () => {
 			await serial(async job => {
 				// A host without detached ends runs them before the audit, which a short shutdown may cut off.
@@ -4586,7 +4702,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				const address = liveAddress(id);
 				prefetch(ctx);
 				if (address) startFollower(ctx, address);
+				starting = id;
 				const switching = serial(job => enterSession(job, ctx, begin));
+				void switching.catch(debug).finally(() => { if (starting === id) starting = undefined; });
 				deriveThenReconcile(ctx);
 				// OMP snapshots the bash environment after this handler returns.
 				await bounded(switching, explicit && attention.enabled && id ? LIMITS.attentionStartMs : begin.wait);
@@ -4642,6 +4760,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				return resumable ? holdsWork(snapshotNow(), owing()) : owing();
 			},
 			shutdown,
+			// The instance is going away: the settlement timer is cleared and never armed again, so no drain starts on its own afterwards.
+			halt: () => settlement.halt(),
 			// What the next prompt carries. `contract: false` leaves the contract to another extension; `inbox: false` says the host shows no inbox section, so none is read nor named; `plan: false` says the host will not send the plan section, so Kata is not read for it.
 			async beforePrompt(ctx: HostContext, prompt: { after?: Promise<unknown>; contract?: boolean; inbox?: boolean; plan?: boolean } = {}): Promise<{ sections: PromptSections; lead: Lead }> {
 				see(ctx);
@@ -4839,9 +4959,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			apply: (event: DelegateEvent, within: Job) => { if (event.type === "started") verdicts.arm(); return delegates.apply(event, within); },
 			start: (...args: Parameters<typeof delegates.start>) => { verdicts.arm(); return delegates.start(...args); },
 			assignment: delegates.assignment,
+			offersTodo: delegates.offersTodo,
 			check: delegates.check,
 			release: delegates.release,
 			reserve: delegates.reserve,
+			holdOwnClose: delegates.holdOwnClose,
 			untrackedAtSpawn: delegates.untrackedAtSpawn,
 			toldAtSpawn: delegates.toldAtSpawn,
 			used: delegates.used,

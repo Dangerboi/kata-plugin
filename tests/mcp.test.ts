@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { jsonBlocks, mcpBlocks, mcpDelegateInput, mcpLearn, mcpOutcome, mcpPrefix, mcpServers, mcpVerb } from "../core/mcp";
+import { jsonBlocks, mcpBlocks, mcpDelegateInput, mcpDoneClose, mcpLearn, mcpOutcome, mcpPrefix, mcpServers, mcpVerb } from "../core/mcp";
 import { kataShell } from "../core/shell";
 
 const shell = kataShell({ basename: file => file.split("/").pop()!, executable: "kata", vars: [] });
@@ -190,4 +190,22 @@ test("a create or comment prefix that answers in another shape stops carrying th
 	expect(carries("mcp__second__kata_create")).toBe(true);
 	mcpLearn(servers, "mcp__second__kata_create", { result: { ok: true } });
 	expect(carries("mcp__second__kata_create")).toBe(true);
+});
+
+test("a delegate's done close is held as written: every flag stays, and a dry run, a chained command and another reason are not a close to hold", () => {
+	const closes = (command: string) => shell.doneCloses(command, "/work");
+	expect(closes("kata close 8nch --done -m 'Fixed it, tests pass.' --comment c --test 'bun test' --commit abc123 --docbank node1 --if-match 4 --idempotency-key k --teammate boss --workspace /w --json"))
+		.toEqual([{ ref: "8nch", args: ["close", "8nch", "--done", "-m", "Fixed it, tests pass.", "--comment", "c", "--test", "bun test", "--commit", "abc123", "--docbank", "node1"] }]);
+	expect(closes("kata close --message=m --reason done 8nch")).toEqual([{ ref: "8nch", args: ["close", "8nch", "--message=m", "--reason", "done"] }]);
+	expect(closes("kata close 8nch --audit-no-change -m m")[0]?.args).toEqual(["close", "8nch", "--audit-no-change", "-m", "m"]);
+	for (const command of ["kata close 8nch --done -m m --dry", "kata close 8nch --done --dry=true", "bun test && kata close 8nch --done -m m", "kata close 8nch --done -m m; echo ok", "kata close 8nch --done -m m | tee out", "kata close 8nch --wontfix -m m", "kata close 8nch --reason wontfix", "kata comment 8nch --body b"]) expect(closes(command), command).toEqual([]);
+	expect(closes("kata close 8nch --done --dry=false")).toHaveLength(1);
+	expect(closes("kata close 8nch --done -m m 2>&1")).toEqual([{ ref: "8nch", args: ["close", "8nch", "--done", "-m", "m"] }]);
+	for (const command of ["kata close 8nch --done -m m > out 2>&1", "kata close 8nch --done -m m 2>&1 | tee out", "kata close 8nch --done -m \"$(cat <<EOF\nmessage\nEOF\n)\" 2>&1"]) expect(closes(command), command).toEqual([]);
+});
+
+test("Kata's MCP done close is the kata close that repeats it, and any other close, a dry run or evidence of an unknown type is none", () => {
+	const input = { ref: "demo#8nch", reason: "done", message: "Fixed it, tests pass.", evidence: [{ type: "test", command: "bun test" }, { type: "commit", sha: "abc123" }, { type: "reviewed-paths", paths: ["a.ts", "b.ts"] }] };
+	expect(mcpDoneClose("mcp__kata__kata_close", input)).toEqual({ ref: "demo#8nch", args: ["close", "demo#8nch", "--reason", "done", "--message", "Fixed it, tests pass.", "--evidence", "test:bun test", "--evidence", "commit:abc123", "--evidence", "reviewed-paths:a.ts", "--evidence", "reviewed-paths:b.ts"] });
+	for (const [tool, changed] of [["mcp__kata__kata_close", { dry_run: true }], ["mcp__kata__kata_close", { reason: "wontfix" }], ["mcp__kata__kata_close", { evidence: [{ type: "novel", x: "y" }] }], ["mcp__kata__kata_comment", {}]] as const) expect(mcpDoneClose(tool, { ...input, ...changed }), `${tool} ${JSON.stringify(changed)}`).toBeUndefined();
 });

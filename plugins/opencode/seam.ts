@@ -90,6 +90,8 @@ interface SeamRegistry {
 	resumeSaved(): void;
 	// The instance is going away: every lead drains what fits and keeps the rest saved. Waits for the background resume, at most RESUME_WAIT_MS.
 	suspendAll(): Promise<void>;
+	// The cleanup ran out of time: events not handled yet are dropped and a running handler stops before its next handler; the leads' saves, also those already waiting behind a running call, start no Kata call; their saved state carries the rest to the next start.
+	abandon(): void;
 }
 
 const MAX_DEPTH = 8;
@@ -127,7 +129,7 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 		const held = leads.get(id);
 		if (held) return held;
 		const lead: Lead = createLead({
-			id, directory, settings, exec, storage, entries, debug,
+			id, directory, settings, exec, storage, entries, debug, abandoned: () => abandoned,
 			fate: () => openCodeSays(id),
 			forget: () => { if (leads.get(id) === lead) leads.delete(id); },
 		});
@@ -170,7 +172,7 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 		}
 	}
 
-	let stopped = false, resuming: Promise<unknown> = Promise.resolve();
+	let stopped = false, abandoned = false, resuming: Promise<unknown> = Promise.resolve(), suspending: Promise<void> | undefined;
 	// One saved session, as OpenCode has it now: a lead is made for one that owes work, is saved as ended, or is gone, and
 	// decides for itself what the fate means (see Lead.revive).
 	async function resumeOne(id: string, entries: SavedEntry[]) {
@@ -215,9 +217,11 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 			if (typeof sessionID !== "string" || !sessionID) return;
 			const matching = handlers.events.filter(entry => entry.types.includes(event.type)).map(entry => entry.handler);
 			const handled = (queues.get(sessionID) ?? Promise.resolve()).then(async () => {
+				if (abandoned) return;
 				let role: Role;
 				try { role = await knownRole(sessionID); } catch (error) { debug(error); return; }
-				await run(matching.map(handler => (e: SessionEvent) => handler(e, role)), event as SessionEvent);
+				// A handler list already running stops before its next handler once the deadline has passed; a handler's own calls are not interrupted.
+				await run(matching.map(handler => async (e: SessionEvent) => { if (!abandoned) await handler(e, role); }), event as SessionEvent);
 			});
 			queues.set(sessionID, handled);
 			void handled.then(() => { if (queues.get(sessionID) === handled) queues.delete(sessionID); });
@@ -230,10 +234,14 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 				await Promise.all((await storage.leads()).map(({ id, entries }) => resumeOne(id, entries).catch(debug)));
 			})().catch(debug);
 		},
-		async suspendAll() {
-			stopped = true;
-			await waitAtMost(resuming, RESUME_WAIT_MS, debug, nodePlatform);
-			await Promise.all([...leads.values()].map(lead => lead.suspend().catch(debug)));
+		abandon() { abandoned = true; },
+		// Runs once: a cleanup that ran out of time starts it again to have the leads finish in the background.
+		suspendAll() {
+			return suspending ??= (async () => {
+				stopped = true;
+				await waitAtMost(resuming, RESUME_WAIT_MS, debug, nodePlatform);
+				await Promise.all([...leads.values()].map(lead => lead.suspend().catch(debug)));
+			})();
 		},
 	};
 	return registry;

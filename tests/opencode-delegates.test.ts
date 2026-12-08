@@ -301,6 +301,7 @@ test("a second spawn naming an item that another spawn holds is refused, before 
 	const again = await spawn(host, id, { prompt: "Write the changelog entry once more." }, async () => "never");
 	expect(again.result.status).toBe("error");
 	expect(again.result.text).toContain("already delegated");
+	expect(again.result.text).toContain('"Kata task: <title>"');
 	await finish(host, background.child, async () => "Nothing done.", "session.execution.interrupted");
 	await turnEnd(host, id);
 });

@@ -657,7 +657,7 @@ test("a background task call keeps the ticket its spawn named reserved after its
   running = [{ id: "job-late", agentId: "late-ticket", type: "task", status: "running" }];
   await app.event("tool_call", { toolName: "task", toolCallId: "late-ticket", input });
   await app.event("tool_result", { toolName: "task", toolCallId: "late-ticket", isError: false, input, details: { async: { state: "running", jobId: "job-late", type: "task" }, progress: [{ id: "late-ticket" }] } });
-  expect(await app.event("tool_call", { toolName: "task", toolCallId: "late-ticket-again", input })).toMatchObject({ block: true, reason: expect.stringMatching(/already delegated/) });
+  expect(await app.event("tool_call", { toolName: "task", toolCallId: "late-ticket-again", input })).toMatchObject({ block: true, reason: expect.stringMatching(/already delegated.*"Kata task: <title>"/) });
   app.emit("task:subagent:lifecycle", { id: "late-ticket", status: "started", sessionFile: `${scratch}/late-ticket.jsonl`, parentToolCallId: "late-ticket", index: 0 });
   await eventually(() => issueBoundTo(`v2test#${ticket}`), "late-ticket");
   expect((await show(`v2test#${ticket}`)).issue.metadata["omp.subagent_id"]).toBe("late-ticket");

@@ -77,6 +77,24 @@ export function mcpDelegateInput<T extends object>(tool: string, input: T, teamm
 	return mcpCarriesTeammate(tool, input, evidence) && (input as { teammate?: unknown }).teammate !== teammate ? { ...input, teammate } : undefined;
 }
 
+// The field of each evidence type of Kata's `kata_close` that holds its value.
+const EVIDENCE_FIELDS: Record<string, string> = { attachment: "attachment_id", commit: "sha", pr: "url", test: "command", "reviewed-paths": "paths", external: "account", "no-change-audit": "rationale", "duplicate-of": "issue_ref", "superseded-by": "issue_ref" };
+
+// A delegate's `kata_close` input that is a done (`done` or `audit-no-change`, no dry run), as the `kata close` argv that makes it, or undefined for any other close and for one whose evidence is not
+// of a type this knows. Only a call the plugin could repeat word for word is returned.
+export function mcpDoneClose(tool: string, input: unknown): { ref: string; args: string[] } | undefined {
+	if (mcpVerb(tool) !== "close" || !isRecord(input) || typeof input.ref !== "string" || !input.ref || typeof input.message !== "string" || input.dry_run === true) return undefined;
+	if (input.reason !== "done" && input.reason !== "audit-no-change") return undefined;
+	const args = ["close", input.ref, "--reason", input.reason, "--message", input.message];
+	for (const item of Array.isArray(input.evidence) ? input.evidence : []) {
+		const field = isRecord(item) && typeof item.type === "string" ? EVIDENCE_FIELDS[item.type] : undefined, value = field && isRecord(item) ? item[field] : undefined;
+		const values = Array.isArray(value) ? value : [value];
+		if (!field || !values.length || values.some(one => typeof one !== "string" || !one)) return undefined;
+		for (const one of values) args.push("--evidence", `${(item as { type: string }).type}:${one}`);
+	}
+	return { ref: input.ref, args };
+}
+
 // What a recognised result tells: the issue it names (`issue`, qualified), every issue it lists, the projects it names, and
 // whether the call changed anything (a repeated close or claim reports `changed: false`).
 export type McpOutcome = { verb: McpVerb; issue: string | undefined; issues: string[]; projects: string[]; changed: boolean };

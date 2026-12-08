@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { LIMITS } from "../plugins/opencode/limits";
-import { attachmentIdOf, EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, until, withBound } from "./kata-fixture";
+import { attachmentIdOf, EVIDENCE as evidence, eventually, finishes, later, MESSAGE as message, shortened, until, withBound } from "./kata-fixture";
 import { currentList, openCodeKata, PROJECT, qref, SAVED, statusOf, todos, write } from "./opencode-fixture";
 import { expectRules } from "./rules";
 import { PR_BLOCK } from "./open-pr";
@@ -415,6 +415,106 @@ test("cleanup keeps the lead's started item held and a close it could not make s
 	expect([finished.metadata["todo.session"], running.metadata["todo.session"]]).toEqual([id, id]);
 	expect(savedOf(host, id).entries).toBe(true);
 	expect((await show(ref)).issue.status).toBe("open");
+});
+
+test("cleanup returns within its deadline while Kata answers nothing, and a restart finishes the pending close once", shortened(LIMITS, "cleanupMs", 1500, async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Deferred item", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	throttleCloses();
+	const deferred = await write(host, id, todos({ content: "Deferred item", status: "completed", message, evidence }));
+	expect(deferred.text).toContain("deferred");
+	throttleCloses(false);
+	holdCalls();
+	// The turn's end tries the due close, which the held Kata never answers; the host's emit gives up on it by itself.
+	void host.emit("session.execution.succeeded", { sessionID: id }).catch(() => {});
+	await Bun.sleep(300);
+	const started = performance.now();
+	await host.shutdown();
+	const took = performance.now() - started;
+	// One deadline, not two in a row: it waited for the held Kata and no longer.
+	expect(took).toBeGreaterThanOrEqual(LIMITS.cleanupMs - 100);
+	expect(took).toBeLessThan(LIMITS.cleanupMs + 700);
+	// The new instance starts while the old one's held calls are still out: neither may close the saved item twice.
+	const restarted = await restart(host);
+	releaseCalls();
+	await later(() => restarted.emit("session.execution.succeeded", { sessionID: id }));
+	await restarted.shutdown();
+	expect((await childrenOf(ref)).map(statusOf)).toEqual(["closed:done"]);
+	const [item] = await childrenOf(ref);
+	expect((await closeEvents()).filter(event => event.issue_uid === item.uid)).toHaveLength(1);
+}));
+
+test("a lead's save still waiting behind a held Kata call starts no call once the cleanup deadline has passed", shortened(LIMITS, "retryMs", 700, shortened(LIMITS, "cleanupMs", 1000, async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Finished item", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	throttleCloses();
+	const deferred = await write(host, id, todos({ content: "Finished item", status: "completed", message, evidence }));
+	expect(deferred.text).toContain("deferred");
+	throttleCloses(false);
+	holdCalls();
+	forgetCalls();
+	// Every call is held, so the lead's save blocks on its first Kata call; the deadline passes during it, after the close came due.
+	await host.shutdown();
+	const atDeadline = kataCalls();
+	expect(atDeadline.length).toBeGreaterThan(0);
+	releaseCalls();
+	await Bun.sleep(700);
+	// The call that was running landed; the sweep that would have made the due close never started.
+	expect(kataCalls()).toEqual(atDeadline);
+	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
+})));
+
+test("once the cleanup deadline has passed during one close of a drain, no later call of the drain or of the sweep starts and the rest stays saved", shortened(LIMITS, "retryMs", 700, shortened(LIMITS, "cleanupMs", 1000, async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["First item", "in_progress"], ["Second item", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	throttleCloses();
+	const done = (content: string) => ({ content, status: "completed" as const, message, evidence });
+	const deferred = await write(host, id, todos(done("First item"), done("Second item")));
+	expect(deferred.text).toContain("deferred");
+	throttleCloses(false);
+	holdCalls("close");
+	forgetCalls();
+	// The settlement timer's drain starts the first due close, which is held; the cleanup's sweep queues behind it and the deadline passes meanwhile.
+	await Bun.sleep(900);
+	await host.shutdown();
+	const atDeadline = kataCalls();
+	expect(atDeadline.some(call => call.startsWith("close"))).toBe(true);
+	releaseCalls();
+	await Bun.sleep(700);
+	// The close that was running may land; nothing else started (no second close, no audit, no end attempt).
+	expect(kataCalls()).toEqual(atDeadline);
+	expect((await childrenOf(ref)).map(statusOf).filter(status => status === "in_progress").length).toBeGreaterThanOrEqual(1);
+	// The next instance still owes the other close.
+	const restarted = await restart(host);
+	await later(() => restarted.emit("session.execution.succeeded", { sessionID: id }));
+	expect((await childrenOf(ref)).map(statusOf)).toEqual(["closed:done", "closed:done"]);
+})));
+
+test("the settlement timer of an evicted instance never fires", shortened(LIMITS, "retryMs", 300, async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["Finished item", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	throttleCloses();
+	const deferred = await write(host, id, todos({ content: "Finished item", status: "completed", message, evidence }));
+	expect(deferred.text).toContain("deferred");
+	throttleCloses(false);
+	await host.shutdown();
+	forgetCalls();
+	// The timer was armed for the throttled close, due 300 ms (plus margin) after it; the instance is gone by then.
+	await Bun.sleep(900);
+	expect(kataCalls()).toEqual([]);
+	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
+}));
+
+test("cleanup does not wait for a host event stream that ignores the abort", async () => {
+	const { host, id } = await startLead({ ignoreAbort: true });
+	await write(host, id, todos(["Streamed item", "in_progress"]));
+	const started = performance.now();
+	await host.shutdown();
+	expect(performance.now() - started).toBeLessThan(1000);
 });
 
 test("a restart resumes the session's plan and its saved pending closes", async () => {

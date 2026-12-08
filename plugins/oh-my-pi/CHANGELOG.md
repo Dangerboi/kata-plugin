@@ -16,6 +16,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - `/kata status` shows the address, and the session's first plan result says it once. An explicit `KATA_INBOX_USER` is used as it is.
   - `KATA_OMP_SESSION_INBOX` (`0`, `false`, `off` or `no`) or the `sessionInbox` setting turns it off; when both are set, the variable wins.
 
+### Changed
+
+#### Delegates
+
+- A `task` subagent refused because its item or ticket is already delegated now gets advice: wait for the holder, name another open item, or give the work its own item with a `Kata task:` line. Thanks to @salmonumbrella ([#313](https://github.com/Dangerboi/kata-plugin/issues/313)).
+
 ### Fixed
 
 #### Delegates

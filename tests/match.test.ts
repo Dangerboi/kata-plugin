@@ -2,13 +2,14 @@ import { expect, test } from "bun:test";
 import { itemTicket, type Status, type Task } from "../core/model";
 import { TODO_WORDING } from "../core/wording";
 import { qualifiedRefs } from "../core/refs";
-import { namedTargets, namedTasks, Refusal, resolveSpawn, taskPosition } from "../core/delegates";
+import { namedTargets, namedTasks, Refusal, resolveSpawn, taskPosition, type Held } from "../core/delegates";
 
 const task = (ref: string, content: string, status: Status = "pending", extra: Partial<Task> = {}): Task => ({ ref, content, phase: "Tasks", status, ...extra });
 const NONE: ReadonlySet<string> = new Set();
+const FREE: Held = new Map();
 // What a text works in a plan of these tasks: the ref resolve() decides, or nothing when it names nothing or is refused.
 function pick(tasks: Task[], text: string, unavailable: string[] = [], parent?: string) {
-  try { return resolveSpawn(text, { tasks, parent }, new Set(unavailable), NONE, "The task", TODO_WORDING).ref; }
+  try { return resolveSpawn(text, { tasks, parent }, new Map<string, string | undefined>(unavailable.map(ref => [ref, undefined])), NONE, "The task", TODO_WORDING).ref; }
   catch (error) { if (error instanceof Refusal) return undefined; throw error; }
 }
 
@@ -49,7 +50,7 @@ test("a named task that is taken binds nothing else", () => {
 
 test("a ticket item's ticket is worked when the item is named by title or by the ticket's ref, not as the plan parent, and not once the ticket is taken", () => {
   const epic = task("item:epic", "k#epc1: full suite, deep-review rounds until clean", "pending", { ticket: "k#epc1" });
-  expect(resolveSpawn(`Work "${epic.content}"`, { tasks: [epic] }, NONE, NONE, "The task", TODO_WORDING)).toEqual({ ref: "k#epc1", ticket: true, title: "full suite, deep-review rounds until clean" });
+  expect(resolveSpawn(`Work "${epic.content}"`, { tasks: [epic] }, FREE, NONE, "The task", TODO_WORDING)).toEqual({ ref: "k#epc1", ticket: true, title: "full suite, deep-review rounds until clean" });
   expect(pick([epic], "Work k#epc1 in the background")).toBe("k#epc1");
   expect(pick([epic], "Review the diff; the plan parent is k#epc1.", [], "k#epc1")).toBeUndefined();
   expect(pick([epic], `Work "${epic.content}"`, ["k#epc1"])).toBeUndefined();
@@ -59,7 +60,7 @@ test("an item named only by a ref hides no other named item", () => {
   const plain = task("p#pa11", "write the parser"), docs = task("item:doc", "p#abcd: write the parser docs", "pending", { ticket: "p#abcd" });
   expect(namedTasks([plain, docs], "Write the parser. See p#abcd for the API.").map(t => t.ref).sort()).toEqual(["item:doc", "p#pa11"]);
   const short = task("item:fix", "p#abcd: fix parser", "pending", { ticket: "p#abcd" }), long = task("item:fxt", "p#abcd: fix parser tests", "pending", { ticket: "p#abcd" });
-  expect(() => resolveSpawn("Handle p#abcd", { tasks: [short, long] }, NONE, NONE, "The task", TODO_WORDING)).toThrow(/other open plan items name it/);
+  expect(() => resolveSpawn("Handle p#abcd", { tasks: [short, long] }, FREE, NONE, "The task", TODO_WORDING)).toThrow(/other open plan items name it/);
 });
 
 test("a short id only counts as a whole word after a marker", () => {
@@ -133,7 +134,7 @@ test("a task another session started is never matched to a delegate", () => {
 
 // A brief that works one item and cites other tickets for background.
 const P: ReadonlySet<string> = new Set(["p"]);
-const spawn = (tasks: Task[], text: string, parent?: string, local?: boolean) => resolveSpawn(text, { tasks, parent, local }, NONE, P, "The task", TODO_WORDING);
+const spawn = (tasks: Task[], text: string, parent?: string, local?: boolean) => resolveSpawn(text, { tasks, parent, local }, FREE, P, "The task", TODO_WORDING);
 const refusal = (run: () => unknown): Refusal => { try { run(); } catch (error) { if (error instanceof Refusal) return error; throw error; } throw new Error("not refused"); };
 
 test("a plan item named by its quoted title keeps other cited refs as context, not targets", () => {
@@ -287,8 +288,8 @@ test("citing the ticket of an abandoned or completed item still names that ticke
 test("an ignored ref is neither a target nor context", () => {
   const tasks = [task("p#aaaa", "Triage the inbox")];
   const text = 'Work "Triage the inbox". See p#bbbb and p#cccc.';
-  expect(resolveSpawn(text, { tasks }, NONE, P, "The task", TODO_WORDING, new Set(["p#bbbb"]))).toEqual({ ref: "p#aaaa", title: "Triage the inbox", context: ["p#cccc"] });
-  expect(resolveSpawn("Compare p#bbbb with p#cccc", { tasks: [] }, NONE, P, "The task", TODO_WORDING, new Set(["p#bbbb", "p#cccc"]))).toEqual({});
+  expect(resolveSpawn(text, { tasks }, FREE, P, "The task", TODO_WORDING, new Set(["p#bbbb"]))).toEqual({ ref: "p#aaaa", title: "Triage the inbox", context: ["p#cccc"] });
+  expect(resolveSpawn("Compare p#bbbb with p#cccc", { tasks: [] }, FREE, P, "The task", TODO_WORDING, new Set(["p#bbbb", "p#cccc"]))).toEqual({});
 });
 
 test("a ref is in task position when marked, or when it prefixes the first line", () => {
@@ -296,4 +297,22 @@ test("a ref is in task position when marked, or when it prefixes the first line"
   expect(taskPosition("\n  p#bbbb: fix the parser\nsee p#cccc", "p#bbbb")).toBe(true);
   expect(taskPosition("p#bbbb: fix the parser\nsee p#cccc", "p#cccc")).toBe(false);
   expect(taskPosition('Summarise {"pr":"p#bbbb"}', "p#bbbb")).toBe(false);
+});
+
+// An item an agent of the spawn's own Workflow run holds is shared through a child issue, unless it is blocked.
+test("a blocked item that the run's agent holds takes no child: the spawn is untracked and reports on it", () => {
+  const held = (key: string): Held => new Map<string, string | undefined>([[key, "wf_1"]]);
+  const plain = task("p#aaaa", "Triage the inbox", "blocked");
+  expect(resolveSpawn("Work p#aaaa", { tasks: [plain], parent: "p#par" }, held("p#aaaa"), P, "The task", TODO_WORDING, new Set(), "wf_1")).toEqual({ blocked: { ref: "p#aaaa" } });
+  expect(resolveSpawn("Work p#aaaa", { tasks: [{ ...plain, status: "pending" }], parent: "p#par" }, held("p#aaaa"), P, "The task", TODO_WORDING, new Set(), "wf_1")).toMatchObject({ childOf: "p#aaaa" });
+  const item = task("item:fix", "p#bbbb: Fix the lexer", "blocked", { ticket: "p#bbbb" });
+  expect(resolveSpawn('Work "Fix the lexer"', { tasks: [item] }, held("p#bbbb"), P, "The task", TODO_WORDING, new Set(), "wf_1")).toEqual({ blocked: { ref: "p#bbbb" } });
+});
+
+test("the refusal of a held item offers a Kata task line only where a delegate's line makes an item", () => {
+  const held: Held = new Map([["p#aaaa", undefined]]);
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  const message = (wording: typeof TODO_WORDING) => refusal(() => resolveSpawn("Work p#aaaa", { tasks }, held, P, "The task", wording)).message;
+  expect(message(TODO_WORDING)).toContain('"Kata task: <title>"');
+  expect(message({ ...TODO_WORDING, ownItem: undefined })).toBe("Plan task p#aaaa is already delegated. Wait for the agent that holds it, or name another open item.");
 });

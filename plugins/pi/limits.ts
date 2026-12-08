@@ -5,7 +5,7 @@ const OMP_HANDLER_BUDGET_MS = 30_000;
 const DELEGATE_PROMPT_MS = 3000;
 
 export const LIMITS = {
-	// Plan items one Workflow run may make through the `Kata task:` lines of its agents' prompts; later agents of the run run untracked.
+	// Plan items one Workflow run may make through the `Kata task:` lines of its agents' prompts, plus the child issues its agents that share an item get; later agents of the run run untracked.
 	spawnItemsPerRun: 250,
 	// What `bounded` waits when its caller names no budget: a bind, a tool-result hook, a prompt's plan read, a stop reminder's plan read.
 	boundMs: 250,
@@ -13,6 +13,9 @@ export const LIMITS = {
 	// omp stops waiting for the handler after 2 s whatever this says (docs/explanation/limits.md, Shutdown budget); pi
 	// waits for it with no limit of its own, so this only keeps a stuck Kata call from holding pi's exit forever.
 	shutdownMs: 10_000,
+	// How long an OpenCode instance's cleanup (location eviction or server exit) waits, in all, for the events already dispatched to be handled and the leads to save their state:
+	// OpenCode puts no limit of its own on a plugin's cleanup, and a stuck Kata call must not hold its shutdown. Past it the cleanup returns, events not yet handled are dropped, a running handler stops before its next handler, and no Kata call of a lead starts (one already running may still land). A lead's settlement timer is cleared when it suspends.
+	cleanupMs: 15_000,
 	// How long a switch waits for the audit of the session it leaves to get its turn in the queue, behind a Kata call of that session still running: past it the audit is skipped.
 	switchAuditStartMs: 2000,
 	// How long a switch's `session_switch` handler waits for the audit of the session it left, still running when `session_before_switch` stopped waiting at `shutdownMs`:

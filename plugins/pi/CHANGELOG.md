@@ -17,6 +17,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 #### Delegates
 
 - A child's issue now records `pi.subagent_name`, the name the child runs under. Thanks to @salmonumbrella ([#302](https://github.com/Dangerboi/kata-plugin/issues/302)).
+- An untracked child is no longer offered `todo`, which it could only be refused: its model does not pay for the tool's description or try it. Thanks to @salmonumbrella ([#349](https://github.com/Dangerboi/kata-plugin/issues/349)).
+- A child refused because its item or ticket is already delegated now gets advice: wait for the holder or name another open item (a pi child's `Kata task:` line makes no item). Thanks to @salmonumbrella ([#313](https://github.com/Dangerboi/kata-plugin/issues/313)).
 
 ### Fixed
 

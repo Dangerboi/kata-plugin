@@ -15,6 +15,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 #### Delegates
 
 - A subagent's issue now records `opencode.subagent_name`, the `subagent` call's description, and its teammate reads `<description>-<6 hex>` instead of one made from its session id. A resumed subagent keeps the teammate it had. Thanks to @salmonumbrella ([#302](https://github.com/Dangerboi/kata-plugin/issues/302)).
+- A `subagent` call refused because its item or ticket is already delegated now gets advice: wait for the holder, name another open item, or give the work its own item with a `Kata task:` line. Thanks to @salmonumbrella ([#313](https://github.com/Dangerboi/kata-plugin/issues/313)).
 
 ### Fixed
 
@@ -25,6 +26,7 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 #### Plans
 
+- A stuck Kata call no longer holds OpenCode's shutdown or a location's eviction: the plugin's cleanup now returns within 15 s, saves what is unfinished and leaves it to the next start. Thanks to @salmonumbrella ([#343](https://github.com/Dangerboi/kata-plugin/issues/343)).
 - A plan item whose text cites a Kata ticket (not the plan's parent nor another plan item) is created with a related link to it, and the next `todowrite` result says, in one line for the call, that each such item got its own issue and how to work the ticket itself as a ticket item. A cited ref Kata has no issue for gets neither. Thanks to @salmonumbrella ([#303](https://github.com/Dangerboi/kata-plugin/issues/303)).
 - A claim of the plan's own parent no longer leaves a note saying the claimed issue is not the plan parent, and a `todo init` with a `ref` that binds a different parent drops the notes of claims seen before it. Thanks to @salmonumbrella ([#306](https://github.com/Dangerboi/kata-plugin/issues/306)).
 
