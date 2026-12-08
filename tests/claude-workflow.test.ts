@@ -805,6 +805,68 @@ test("a held close whose item also has an open child no agent of the run closes 
 	expect((await show(item)).issue.status).toBe("open");
 });
 
+test("an agent's close is held while a child issue for a sharing agent is still being made", async () => {
+	let armed = false;
+	const gate = holdKata(args => armed && args.includes("create") && args.includes("--parent"));
+	const h = host({ before: gate.before });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module"] });
+	const first = await spawnOf(h, "wf_mk", 1, "Implement parser module", "wf_mk-1");
+	const item = refOfPrompt(first.prompt);
+	await h.agentCall("wf_mk-1", "Read");
+	armed = true;
+	const second = spawnOf(h, "wf_mk", 2, "Implement parser module", "wf_mk-2");
+	await gate.entered;
+	expect((await agentClose(h, "wf_mk-1", item, "Parser written by the first agent.")).deny).toContain("is held");
+	armed = false;
+	gate.release();
+	const child = refOfPrompt((await second).prompt);
+	await ran(h, "wf_mk-2");
+	await finishAndHandBack(h, "wf_mk-1", item);
+	await closeDone(child);
+	await landed(h, item);
+	expect((await show(item)).issue.closed_reason).toBe("done");
+});
+
+test("a hold survives a restart while its run's child agent is still unfinished: the drain before the records come back does not drop it", async () => {
+	const store = new Map<string, unknown>();
+	const first = host({ store });
+	await first.start();
+	await first.todo({ op: "init", items: ["Implement parser module"] });
+	const holder = await spawnOf(first, "wf_rr", 1, "Implement parser module", "wf_rr-1");
+	const second = await spawnOf(first, "wf_rr", 2, "Implement parser module", "wf_rr-2");
+	const item = refOfPrompt(holder.prompt), child = refOfPrompt(second.prompt);
+	await first.agentCall("wf_rr-2", "Read");
+	await first.agentCall("wf_rr-1", "Read");
+	expect((await agentClose(first, "wf_rr-1", item, "Parser written by the first agent.")).deny).toContain("is held");
+	await finishAndHandBack(first, "wf_rr-1", item);
+	await first.end();
+	const again = host({ store, session: first.state.session });
+	await again.start();
+	await again.todo({ op: "view" });
+	expect(await toldOver(again)).not.toContain("was dropped");
+	expect(await labelsOf(item)).not.toContain("needs-review");
+	await closeDone(child);
+	await landed(again, item);
+	expect((await show(item)).issue.closed_reason).toBe("done");
+});
+
+test("a second drop of a stuck hold on one item is told again", async () => {
+	const h = await started();
+	for (const [run, own] of [["wf_s1", "first own"], ["wf_s2", "second own"]] as const) {
+		const { holder, item, child } = await sharedItem(h, run);
+		const sub = await issue(`The ${own} sub-issue`, { parent: item });
+		expect((await agentClose(h, holder, item, "Parser written by the first agent.")).deny).toContain("is held");
+		await finishAndHandBack(h, holder, item);
+		await closeDone(child);
+		const told = (await toldOver(h)).split("\n").filter(line => line.includes(`close held for ${item} was dropped`));
+		expect(told).toHaveLength(1);
+		expect(told[0]).toContain(sub);
+		await closeDone(sub);
+		await h.todo({ op: "view" });
+	}
+});
+
 test("an agent's close is denied at once while the core's queue is busy, and the hold is recorded when the queue frees", async () => {
 	const gate = holdKata();
 	let armed = false;

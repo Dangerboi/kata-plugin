@@ -396,7 +396,7 @@ interface DelegatesEnv {
 	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again (`fresh` false); `gone`: the item is closed or was removed, and is not brought back, so a retry or a second spawn of one run makes no second child.
 	append(job: Job, item: { title: string; phase?: string; key: string }): Promise<{ ref: string; fresh: boolean; gone?: "closed" | "removed" }>;
 	// Makes an issue under `parent` for a Workflow agent that shares the item: the same `key` makes the same issue again.
-	appendChild(job: Job, child: { parent: string; workspace: string; title: string; key: string; body: string }): Promise<{ ref: string }>;
+	appendChild(job: Job, child: { parent: string; workspace: string; title: string; key: string; body: string; run?: string }): Promise<{ ref: string }>;
 	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
 	// plan waits for its replay.
@@ -405,7 +405,7 @@ interface DelegatesEnv {
 	describeParent(job: Job, where: Pick<Binding, "parent" | "workspace">, delegate: { name?: string; description?: string }): Promise<void>;
 	// Holds the done close of `ref` (as the agent wrote it: `close <ref> --done …`) until its open children close.
 	// `holder`: the delegate record whose close it is.
-	holdClose(job: Job, ref: string, cwd: string, args: string[], holder: string): Promise<void>;
+	holdClose(job: Job, ref: string, cwd: string, args: string[], holder: string, run?: string): Promise<void>;
 	// Whose held close `ref` carries: a delegate record's id, or the lead's own; undefined when none.
 	heldBy(ref: string): string | undefined;
 	// Drops the held close of `ref` its holder's failed or cut-off run leaves. Silent: the lead hears of the exit as of any other.
@@ -846,7 +846,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			}
 			const { item, title } = r.childOf;
 			r.planRef = undefined;
-			const made = await env.appendChild(job, { parent: item, workspace: src.workspace, title: `${nameOf(r)}: ${title}`.slice(0, TITLE_MAX), key: `${ns}-child:${r.leadSessionId}:${r.id}:${item}`,
+			const made = await env.appendChild(job, { parent: item, workspace: src.workspace, title: `${nameOf(r)}: ${title}`.slice(0, TITLE_MAX), key: `${ns}-child:${r.leadSessionId}:${r.id}:${item}`, run: r.run,
 				body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${item} with the agent that holds it. ${item} closes only after its children.` });
 			r.childOf.ref = made.ref;
 			r.planRef = made.ref;
@@ -1605,14 +1605,15 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		holdOwnClose(id, close, within) {
 			// Decided here, from the records alone and without the queue: only an item some agent of the run shares has children to wait for, and any other close is not looked at.
 			// Only the recording of the hold waits its turn in the queue, so a busy queue never lets the close run while a hold is owed.
-			const openOf = (item: string) => env.store.records().filter(o => !!o.childOf?.ref && !o.childOf.closed && sameRef(o.childOf.item, item)).map(o => o.childOf!.ref!);
+			// A child still being made (its record names the item, no issue yet) is open too, until its agent is done.
+			const openOf = (item: string) => env.store.records().filter(o => !!o.childOf && !o.childOf.closed && (!!o.childOf.ref || (!o.exited && !FINAL.has(o.state) && o.state !== "untracked")) && sameRef(o.childOf.item, item)).map(o => o.childOf!.ref ?? `${nameOf(o)}'s, being made`);
 			const r = env.store.get(id), ref = r && refOf(r);
 			if (!r || !ref || !r.binding || r.state !== "assigned" || r.childOf || !sameRef(ref, close.ref)) return undefined;
 			const open = openOf(ref);
 			if (!open.length) return undefined;
 			const workspace = r.binding.workspace;
 			void env.serial(async job => {
-				await env.holdClose(job, ref, workspace, close.args, r.id);
+				await env.holdClose(job, ref, workspace, close.args, r.id, r.run);
 				env.tell(`close-held:${ref}`, closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
 			}, within).catch(env.debug);
 			return closeHeldAgentLine(ref, open);

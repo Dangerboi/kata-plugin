@@ -20,9 +20,10 @@ export type CloseRequest = { key: string; message: string; evidence: string[]; l
 // A plain task's (or ticket's) close held for its children: `args` is the close as it was written (`close <ref> --done --message …`, see `doneCloses`), without the revision guard and the idempotency key, and its retry sends it whole.
 // `mark`: what the item looked like in Kata when the close was held (see `heldMark`); the drain lands the close only while the item still looks so.
 // `holder`: whose close it is, the delegate record's id or `LEAD`: only that holder's own exit hands the item back quietly, and any other agent taking the item up drops the hold.
+// `run`: the Workflow run of the holder; a child issue that carries it in Kata is the run's own.
 export type HeldMark = { status: string; teammate: string; agent: string };
 export const LEAD = "lead";
-export type TaskHold = { key: string; args: string[]; holder: string; mark?: HeldMark };
+export type TaskHold = { key: string; args: string[]; holder: string; run?: string; mark?: HeldMark };
 export type PendingClose = ((CloseRequest & { args?: undefined }) | TaskHold) & { cwd: string };
 // `parent`: the plan parent of a plan task's close; none for a ticket item's.
 export type TaskClose = { task: Task; to: Status; change: Change; cwd: string; at: number; parent?: string };
@@ -45,7 +46,7 @@ export interface SettlementDeps {
 	itemsOpen(ticket: string): boolean;
 	// A held close was dropped because its item changed in Kata since the hold (`reason` says how): the lead is told.
 	heldDropped(ref: string, reason: string): void;
-	// Whether `ref` is a child issue made for an agent of the run: its close the held close waits for. Another open child is nobody's to close here.
+	// Whether `ref` is a child issue made for an agent of the run, by the plugin's records: its close the held close waits for. Another open child is nobody's to close here.
 	isRunChild(ref: string): boolean;
 	// An agent's held close waits on open children that no agent of the run will close: the hold is dropped, the item flagged needs-review and the lead told.
 	heldStuck(job: Job, ref: string, cwd: string, others: string[]): Promise<void>;
@@ -266,7 +267,10 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				if (changed) { pendingCloses.delete(ticket); failures.delete(ticketKey(ticket)); throttled.delete(ticket); deps.heldDropped(ticket, changed); continue; }
 				const open = openChildren(view, ticket);
 				if (open.length) {
-					const others = pending.args && pending.holder !== LEAD ? open.filter(child => !deps.isRunChild(child)) : [];
+					const runKey = delegateKeys(namespace).run;
+					const held = pending.args ? pending : undefined;
+					const ours = new Set((view.children ?? []).filter(child => held?.run !== undefined && child.metadata?.[runKey] === held.run).map(child => qualifiedRef(child, ticket)));
+					const others = held && held.holder !== LEAD ? open.filter(child => !ours.has(child) && !deps.isRunChild(child)) : [];
 					if (!others.length) continue;
 					await deps.heldStuck(job, ticket, pending.cwd, others);
 					pendingCloses.delete(ticket); failures.delete(ticketKey(ticket)); throttled.delete(ticket);

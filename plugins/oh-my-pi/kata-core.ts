@@ -14,7 +14,7 @@ import { mcpBlocks, mcpOutcome, mcpToolCommands, mcpVerb, type McpOutcome } from
 import { delegateCommand, delegateContext, untrackedDelegateContext } from "./delegate-context";
 import { kataShell, movesActor, type KataCall } from "./shell";
 import { isShellTool, quote, quoteIfNeeded } from "./shell-lex";
-import { attachmentEvidence, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, itemTicket, leadArchiveId, META, NEEDS_REVIEW, NO_PROOF_REASONS, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, WORKING, NAMELESS_PLAN_TITLE, delegateEntry, delegateLabel, delegatesTitle, ownWriteLanded, isRecord, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
+import { attachmentEvidence, delegateKeys, citedClose, CLAIM_EXPIRED, closedTaskStatus, digest, docbankSelector, doneCloseArgs, evidenceValue, hasLabel, isSessionAddress, heldBySession, hasAutoParentMark, heldMessage, isAutomaticParent, itemTicket, leadArchiveId, META, NEEDS_REVIEW, NO_PROOF_REASONS, nextRevision, OPEN, outputRefs, parkedPr, PLAN_LABEL, PROOF_MIN, proofMessage, proofProblem, reviewLabelArgs, SESSION_KEY, sessionParentKeys, shownEvidence, slug, sweepMarked, tasksOf, teammateOf, textOf, TITLE_MAX, webUrl, WORKING, NAMELESS_PLAN_TITLE, delegateEntry, delegateLabel, delegatesTitle, ownWriteLanded, isRecord, type Binding, type Change, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Status, type Task, type Who } from "./model";
 import { FULL_ID_REF, hasRef, projectOf, qualify, QUALIFIED_REF_ONLY, qualifiedRef, qualifiedRefs, SHORT_ID_ONLY, sameRef } from "./refs";
 import { diffNativeList, lastOfTicket, nativeOpen, nativeTargets, type NativeItem, type NativePhase, type NativeStatus } from "./native-mirror";
 import { createAttention, type AttentionDecision, type ParentStart } from "./attention";
@@ -674,7 +674,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		},
 		// A Workflow agent that shares an item another agent of its run holds works an issue of its own under it: a plain child, no plan item, so the plan never lists it.
 		async appendChild(job, child) {
-			const args = ["--parent", child.parent, "--project", projectOf(child.parent), "--body", child.body, "--", child.title];
+			const args = ["--parent", child.parent, "--project", projectOf(child.parent), "--body", child.body, ...(child.run === undefined ? [] : ["--meta", `${delegateKeys(namespace).run}=${child.run}`]), "--", child.title];
 			const created = await keyedCreate(job, child.key, args, child.workspace);
 			if ("deleted" in created) throw created.error;
 			return { ref: created.ref };
@@ -686,7 +686,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 		},
 		describeParent: (job, where, delegate) => describeParent(job, where, delegate),
-		holdClose: (job, ref, cwd, args, holder) => holdAgentClose(job, ref, cwd, args, holder),
+		holdClose: (job, ref, cwd, args, holder, run) => holdAgentClose(job, ref, cwd, args, holder, run),
 		heldBy: ref => settlement.heldBy(ref),
 		cancelHeldClose: ref => { settlement.cancelHeldClose(ref); },
 		dropHeldClose: (ref, reason) => { if (settlement.cancelHeldClose(ref)) { dropHeld(ref, reason); } },
@@ -2334,9 +2334,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// An agent's own done close, held before it runs (the records decided it, no Kata call did): `args` is the close as the agent wrote it. The item as it looks now is read for the hold to stand on;
 	// a read that fails leaves the hold without that guard.
-	async function holdAgentClose(job: Job, ref: string, cwd: string, args: string[], holder: string) {
+	async function holdAgentClose(job: Job, ref: string, cwd: string, args: string[], holder: string, run?: string) {
 		const issue = await kata.show(job, ref, cwd).then(shown => shown.issue, error => { debug(error); return undefined; });
-		settlement.holdClose(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder, mark: issue ? heldMark(namespace, issue) : undefined }, cwd);
+		settlement.holdClose(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder, ...(run === undefined ? {} : { run }), mark: issue ? heldMark(namespace, issue) : undefined }, cwd);
 		persist(job);
 	}
 
@@ -2345,10 +2345,10 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		tellLead(`close-dropped:${ref}:${now()}`, `Kata: the close held for ${ref} was dropped because ${reason}. The item stays open.`, undefined, state, true);
 	}
 
-	// An agent's held close that waits on open children no agent of the run closes: flagged for review like an agent's exit with its item left open, and the lead is told once.
+	// An agent's held close that waits on open children no agent of the run closes: flagged for review like an agent's exit with its item left open, and the lead is told of each drop.
 	async function heldStuck(job: Job, ref: string, cwd: string, others: string[]) {
 		await flagForReview(job, { ref }, `${namespace}-held-stuck:${digest(ref, ...others)}`, heldStuckNote(ref, others), cwd);
-		tellLead(`close-stuck:${ref}`, heldStuckLine(ref, others), undefined, state, true);
+		tellLead(`close-stuck:${ref}:${now()}`, heldStuckLine(ref, others), undefined, state, true);
 	}
 
 	// A drop Kata refused for open children: the error says which, and what to do instead. The hold the item may carry stays (a block of the item cancels it).
