@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeEnv, type ExecResult } from "./platform";
 import { nodePlatform } from "./node-host";
 import type { SavedEntry } from "./host-types";
-import { savedSnapshot, snapshotEntry } from "./kata-core";
+import { FINISHED_VERSION, isFinishedEntry, savedSnapshot, snapshotEntry } from "./kata-core";
 import { NAMESPACE, type Settings } from "./settings";
 
 // The dsh services the adapter uses, in the shapes dsh 0.2.3 declares them. Only this file and kata.ts touch the host.
@@ -56,6 +56,7 @@ const isSaved = (value: unknown): value is SavedLead => {
 	const saved = value as Partial<SavedLead> | null;
 	return !!saved && typeof saved === "object" && typeof saved.directory === "string" && Array.isArray(saved.entries)
 		&& saved.entries.every(entry => !!entry && typeof entry === "object" && (entry as SavedEntry).type === "custom" && typeof (entry as SavedEntry).customType === "string"
+			&& (!isFinishedEntry(NAMESPACE, entry.customType) || (entry.data as { version?: unknown } | undefined)?.version === FINISHED_VERSION)
 			&& (entry.customType !== snapshotEntry(NAMESPACE) || savedSnapshot([entry], NAMESPACE) !== undefined))
 		&& !!saved.accepted && typeof saved.accepted === "object" && Object.values(saved.accepted).every(list => Array.isArray(list) && list.every(item => typeof item === "string"));
 };

@@ -47,6 +47,9 @@ The plugins track todo plans, OMP delegates, OpenCode todo plans and subagents, 
 
 ## dsh
 
+- **Todo profile validation — host API.** Kata writes before dsh validates the native list, and the plugin cannot read profile settings. Keep `allowParallelInProgress: true`; with `false`, Kata can keep issues for multiple in-progress items that dsh rejects.
+- **Attention harness — Kata CLI.** The plugin uses the `pi` attention target because Kata has no dsh target. **Upstream ask:** add a `dsh` agent-hook target to Kata.
+
 - **Shell authentication — host API.** dsh removes `KATA_AUTH_TOKEN` from the model’s shell, so when Kata requires a token the gate’s `kata close` and a subagent’s retry fail authentication. **Upstream asks:** dsh passes `KATA_*` to the shell, or Kata supplies a token source outside the scrubbed names.
 
 ## Claude Code

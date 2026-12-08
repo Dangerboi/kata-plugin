@@ -155,7 +155,7 @@ export const withEntry = (entries: readonly SavedEntry[], customType: string, da
 export const finishedEntry = (namespace: string, id: string) => `${entryName(namespace, "finished")}.${id}`;
 export const isFinishedEntry = (namespace: string, type: string) => type.startsWith(`${entryName(namespace, "finished")}.`);
 export type FinishedData = { version: number; sessionId: string; id: string; record?: SavedDelegate };
-const FINISHED_VERSION = 1;
+export const FINISHED_VERSION = 1;
 // The latest finished entry `session` saved for each delegate among `entries`, and where it is.
 function finishedEntries(entries: readonly unknown[], namespace: string, session: string): Map<string, { at: number; record?: SavedDelegate }> {
 	const found = new Map<string, { at: number; record?: SavedDelegate }>();

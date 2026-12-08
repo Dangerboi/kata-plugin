@@ -12,7 +12,7 @@
 import { spawn } from "node:child_process";
 
 type Listener = (...args: any[]) => any;
-type Agent = { followup(message: any): void; id: string; options: Record<string, unknown>; session: { id: string; header: { cwd: string; parentSession?: string } } };
+type Agent = { steer(message: any): void; followup(message: any): void; id: string; options: Record<string, unknown>; session: { id: string; header: { cwd: string; parentSession?: string } } };
 
 export interface ToolRun {
 	denied?: string;
@@ -40,6 +40,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	const todoWrites = new Map<string, unknown[]>();
 	const errors: unknown[] = [];
 	const followups: { agent: string; message: any }[] = [];
+	const steers: { agent: string; message: any }[] = [];
 	let preDecision: "allow" | "ask" = "allow";
 
 	const on = (name: string, listener: Listener) => { listeners.set(name, [...listeners.get(name) ?? [], listener]); };
@@ -115,7 +116,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	};
 
 	function agent(id: string, parent?: string): Agent {
-		const made: Agent = { id, followup: message => { followups.push({ agent: id, message }); }, options: parent ? { subagentDepth: 1 } : {}, session: { id, header: { cwd: options.cwd, ...(parent ? { parentSession: parent } : {}) } } };
+		const made: Agent = { id, steer: message => { steers.push({ agent: id, message }); }, followup: message => { followups.push({ agent: id, message }); }, options: parent ? { subagentDepth: 1 } : {}, session: { id, header: { cwd: options.cwd, ...(parent ? { parentSession: parent } : {}) } } };
 		agents.set(id, made);
 		return made;
 	}
@@ -147,7 +148,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	}
 
 	const host = {
-		ctx, sections, commands, storage, sessionEvents, todoWrites, errors, followups,
+		ctx, sections, commands, storage, sessionEvents, todoWrites, errors, followups, steers,
 		setPreDecision(value: "allow" | "ask") { preDecision = value; },
 		async start(plugin: { apply(ctx: any, config: unknown): unknown }) { await plugin.apply(ctx, options.config ?? {}); },
 		/** A lead session starts (`agent/created`, awaited before its first turn). */

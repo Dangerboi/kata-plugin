@@ -152,7 +152,7 @@ cd plugins/dsh && bun run build
 dsh plugin --profile <profile> add /path/to/kata-plugin/plugins/dsh
 ```
 
-Plugin options (all optional) go in the plugin row's `config`, in the profile's own `cordis.patch.yml`: `executable`, `ref`, `defaultProject`, `author`, `teammate`, `refGuard`, `contract`, `debugFile`. Each except `contract` falls back to a variable in the environment dsh starts with (see the [reference](../reference/dsh.md#settings)):
+Plugin options (all optional) go in the plugin row's `config`, in the profile's own `cordis.patch.yml`: `executable`, `ref`, `defaultProject`, `author`, `teammate`, `refGuard`, `contract`, `liveInbox`, `debugFile`. Each except `contract` falls back to a variable in the environment dsh starts with (see the [reference](../reference/dsh.md#settings)):
 
 ```yaml
 - id: kata
@@ -160,6 +160,8 @@ Plugin options (all optional) go in the plugin row's `config`, in the profile's 
     defaultProject: vault
     teammate: lead
 ```
+
+Keep the native todo tool enabled and set `allowParallelInProgress: true` (the base bundle default). With `false`, Kata can keep issues for a list that dsh rejects.
 
 No Kata hook step: the plugin supplies the contract, the inbox and session attention itself. Kata has no dsh harness, so the plugin writes attention under the `pi` harness name. Check the install with `/kata status`. dsh's `todo_write` items carry no evidence: close an item's issue in the shell with `kata close`, then send it `completed` (see the [reference](../reference/dsh.md#the-todo_write-tool)).
 

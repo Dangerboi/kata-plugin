@@ -375,3 +375,43 @@ test("a later step gets the initial plan when earlier steps were skipped", async
 	await host.callTool(id, "todo_write", todos(["Later step work", "pending"]));
 	expect((await host.step(id, 2)).join("\n")).toContain("Later step work");
 });
+
+
+test("a lead stopping with open work receives a reminder", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Finish this work", "in_progress"]));
+	await host.turnStopping(id);
+	expect(host.steers.map(entry => entry.message.content[0].text).join("\n")).toContain("Finish this work");
+});
+
+test("an ask decision still refuses completion of open work", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Ship it", "in_progress"]));
+	host.setPreDecision("ask");
+	const result = await host.callTool(id, "todo_write", todos(["Ship it", "completed"]));
+	expect(result.denied).toBeTruthy();
+	expect(host.todoWrites.get(id)).toHaveLength(1);
+});
+
+test("an ask decision mirrors a new item", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["A", "pending"]));
+	host.setPreDecision("ask");
+	const result = await host.callTool(id, "todo_write", todos(["A", "pending"], ["B", "pending"]));
+	expect(result.denied).toBeUndefined();
+	expect((await planOf(id)).children.map((child: any) => child.title)).toContain("B");
+});
+
+test("liveInbox false disables the live follower", async () => {
+	const { host, id } = await startLead({ liveInbox: false });
+	expect((await host.runCommand(id, "kata", "status")).text).toContain("live inbox off");
+});
+
+test("a missing Kata executable does not stall lead creation", async () => {
+	const host = dshHost({ cwd, config: { executable: path.join(store.scratch, "missing-kata"), liveInbox: false } });
+	hosts.push(host);
+	await host.start(dsh);
+	const start = Date.now();
+	await host.createLead(`missing-${unique()}`);
+	expect(Date.now() - start).toBeLessThan(3000);
+});

@@ -28,6 +28,7 @@ Options go in the plugin row's `config` in the profile's `cordis.patch.yml`. Eac
 | `contract` | | `false` leaves the Kata contract out of the system prompt, for a profile where another extension supplies it; the `todo_write` rules stay. On by default. |
 | `todoTool` | | Name of the todo tool; defaults to `todo_write`. |
 | `subagentTool` | | Name of the subagent tool; defaults to `subagent`. |
+| `liveInbox` | `KATA_DSH_LIVE_INBOX` | Live delivery to an idle lead; defaults to on. Set to `false` or `off` for per-step delivery only. |
 | `debugFile` | `KATA_DSH_DEBUG` | Optional append-only diagnostic log. |
 
 dsh starts every child process, the model's shell included, from a copy of its environment without names containing `KEY`, `PASSWORD`, `SECRET` or `TOKEN`, and without `DSH_*`. The plugin's own Kata processes get every `KATA_*` variable dsh was started with back (so `KATA_AUTH_TOKEN` reaches Kata), then the settings Kata reads (`author`, `teammate`). On a Kata that requires a token, the model’s shell has none, so the gate’s `kata close` and a subagent’s retry fail authentication; the upstream asks are for dsh to pass `KATA_*` to the shell or for Kata to provide a token source outside the scrubbed names. Where the plan lives follows the [oh-my-pi rules](oh-my-pi.md#where-the-plan-lives) with `ref` and `defaultProject` in place of `KATA_REF` and `KATA_DEFAULT_PROJECT`. dsh's `todo_write` has no `ref` or `workspace` parameter: for one session, start dsh with `KATA_REF=<ref>`, or in the other repository's folder.
@@ -36,7 +37,7 @@ When `KATA_INBOX_USER` is unset, the lead derives a session inbox once Kata's da
 
 ## The `todo_write` tool
 
-dsh's `todo_write` sends the whole list on every call, `todos: [{ content, status }]` with status `pending`, `in_progress` or `completed`, and stores it itself. The plugin does not replace the tool. It reads each call in `tools/pre-execute`, after the rest of dsh's chain allowed it, and makes the list's changes in Kata before the tool runs: an allowed call has changed Kata, and a refused one has changed nothing in Kata or in dsh. Kata's reply is added to the tool's result. A list dsh will reject itself (a malformed item, blank or repeated content) is left to dsh and writes nothing to Kata.
+dsh's `todo_write` sends the whole list on every call, `todos: [{ content, status }]` with status `pending`, `in_progress` or `completed`, and stores it itself. The plugin does not replace the tool. It reads each call in `tools/pre-execute`, after the rest of dsh's chain allows it or asks permission, and makes the list's changes in Kata before the tool runs: an allowed call has changed Kata, and a refused one has changed nothing in Kata or in dsh. Kata's reply is added to the tool's result. Malformed items and blank or repeated content are left to dsh and write nothing to Kata. Keep the native todo tool setting `allowParallelInProgress: true`. The plugin cannot read profile settings: with `false`, Kata can keep issues for multiple `in_progress` items that dsh then rejects.
 
 A call cancelled or denied after the gate leaves Kata changed and dsh’s list unchanged; resending the list reconciles them.
 
@@ -59,7 +60,7 @@ When Kata cannot read the plan, the call is refused and changes nothing. If Kata
 
 dsh's description of `todo_write` says nothing of Kata, so the plugin's system-prompt section (`kata:contract`, after dsh's own plan and team sections) adds, after the Kata contract, what the list does in Kata: close an item's issue before sending it `completed`, drop an item by closing it as wontfix, ticket items, how to name an item for a subagent, and how to record a wait. A subagent that holds an issue gets the same rules for its own list.
 
-The plan reaches the lead once per session and the inbox is checked on each step (`agent/pre-step`), with rate-limited reads. Live inbox requests also wake an idle lead through `agent.followup`.
+The plan reaches the lead once per session and the inbox is checked on each step (`agent/pre-step`), with rate-limited reads. When live inbox is on, requests also wake an idle lead through `agent.followup`.
 
 A subagent's `todo_write` reaches Kata only when the subagent holds an assigned issue: it plans under that issue, never the lead's plan. Without one, dsh stores the list and Kata is not touched.
 
@@ -71,7 +72,7 @@ A delegate is a subagent the lead's `subagent` tool starts. The plugin matches t
 | --- | --- |
 | The lead's `subagent` call (`tools/pre-execute`) | Matches the call's `prompt`, `description` and `name` against the plan, and holds what it names under the call's id. A call the plan refuses (a task already delegated, for example) is denied with the reason. A call Kata cannot be asked about runs untracked. |
 | `subagent/start` and the lead's `subagent/catalog` session event | dsh names the child (`{childId, name}`) before the call's result. |
-| The call's result (`tools/post-execute`) | Binds the call to the child: the result's `name` to the one catalog entry with that name. A name more than one unbound child has binds none, and the child runs untracked. The core then claims the issue for the child's teammate. |
+| The call's result (`tools/post-execute`) | Binds the call to the child: the result's `name` to the one catalog entry with that name. A name more than one catalog entry has binds none, and the child runs untracked. The core then claims the issue for the child's teammate. |
 | The child's first step (`agent/pre-step`) | Waits up to 10 seconds for that binding, then adds the assignment as a Kata message: the issue, the teammate and the commands to comment on it and close it. |
 | A tool call of the child | Marks it as having acted, so its assignment is no longer rolled back at exit. |
 | The child's `send_message` to `lead` | Kept as its hand-back. |
@@ -105,7 +106,7 @@ dsh runs a lead and its subagents in one process. The plugin makes one core per 
 
 | Moment | What the plugin does |
 | --- | --- |
-| `agent/turn-stopping` of a lead | Settles: drains pending closes and hands back exited delegates. |
+| `agent/turn-stopping` of a lead | Settles pending closes and exited delegates, then steers a reminder when work remains. |
 | `agent/disposed` of a lead | Ends the lead as a session that may resume: drains, releases the tasks it holds, and closes the automatic parent when its children are closed. dsh does not wait for this; the plugin's own teardown does, before it closes its storage. |
 | `agent/created` with `source: resume` | The saved lead comes back with its plan, its accepted list and its delegates. |
 | Next start | A lead that ended with work left (dsh exited first, or Kata was out of reach) is ended again. |

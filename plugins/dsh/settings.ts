@@ -1,4 +1,4 @@
-import { CORE_SETTINGS, hostSetting, trimmed } from "./platform";
+import { CORE_SETTINGS, hostSetting, switchValue, trimmed } from "./platform";
 
 // What the adapter reads from the host: the plugin row's `config` in the profile's cordis.patch.yml first, then the
 // environment dsh was started with. dsh hands every agent's shell a scrubbed copy of that environment (no name containing
@@ -8,6 +8,7 @@ export interface Settings {
 	debugFile?: string;
 	// The contract as a system-prompt section; off when another extension supplies Kata's contract.
 	contract: boolean;
+	liveInbox: boolean;
 	env(name: string): string | undefined;
 	// Added to the environment of every Kata process the plugin runs: the settings Kata itself reads.
 	kataEnv: Record<string, string>;
@@ -41,6 +42,7 @@ export function resolveSettings(options: Record<string, unknown> | undefined, en
 		executable: read("executable") ?? "kata",
 		debugFile: read("debugFile"),
 		contract: options?.contract !== false,
+		liveInbox: switchValue(options?.liveInbox) ?? switchValue(environment.KATA_DSH_LIVE_INBOX) ?? true,
 		env: name => forCore[name],
 		kataEnv: Object.fromEntries(CORE_SETTINGS.flatMap(setting => "kataReads" in setting && setting.kataReads && forCore[setting.env] ? [[setting.env, forCore[setting.env]]] : [])),
 	};

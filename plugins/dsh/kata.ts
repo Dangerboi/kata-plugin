@@ -29,7 +29,7 @@ const BIND_MS = 10_000;
 const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "completed", aborted: "aborted" };
 
 // The parts of dsh's objects the adapter reads (`@deepseek-ai/dsh-agent`, `-tools`, `-subagent`).
-type Agent = { id: string; session?: { header?: { cwd?: string; parentSession?: string } }; followup(message: KataMessage): void };
+type Agent = { id: string; session?: { header?: { cwd?: string; parentSession?: string } }; followup(message: KataMessage): void; steer(message: KataMessage): void };
 type Execution = { callId: string; name: string; arguments: unknown; agent?: Agent };
 type ExecutionResult = { isError: boolean; value?: any; content: unknown[] };
 type PreDecision = { kind: "allow" } | { kind: "deny"; reason: string } | { kind: "cancel" | "ask" };
@@ -51,7 +51,12 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 	const TOOLS = { todo: str(config?.todoTool) ?? "todo_write", subagent: str(config?.subagentTool) ?? "subagent", shell: "bash", message: "send_message" };
 	const agents = new Map<string, Agent>();
 	const debug = debugFor(settings);
-	const exec = createKataExec(ctx.subprocess as Subprocess, settings);
+	const runKata = createKataExec(ctx.subprocess as Subprocess, settings);
+	let spawnFailed = false;
+	const exec: typeof runKata = async (...args) => {
+		try { const result = await runKata(...args); spawnFailed = false; return result; }
+		catch (error) { if ((error as NodeJS.ErrnoException)?.code === "ENOENT") spawnFailed = true; throw error; }
+	};
 	// A domain dsh cannot open (an unreadable record, no backend) fails the plugin's start, where dsh reports it.
 	const store = await openLeadStore(ctx.storageDomain as StorageDomain);
 	// Ends dsh does not wait for (`agent/disposed` is not awaited): the plugin's own teardown waits for them before it closes the store.
@@ -115,7 +120,7 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 		// The contract is a system-prompt section, which dsh assembles before the first step: it is read here, where dsh waits for
 		// it, until Kata answers or CONTRACT_MS ran out. A later turn's first step reads it again (see stepMessage).
 		const until = Date.now() + CONTRACT_MS;
-		while (settings.contract && !await readContract(lead) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 250));
+		while (settings.contract && !spawnFailed && !await readContract(lead) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 250));
 	}, () => undefined));
 
 	// The contract as the core holds it (a stub naming the command to read it when Kata refused it); false while the read runs.
@@ -135,9 +140,13 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 		endLead(lead);
 	});
 
-	ctx.on("agent/turn-stopping", guarded(async ({ agent }: { agent: Agent }) => {
+	ctx.on("agent/turn-stopping", guarded(async ({ agent, signal }: { agent: Agent; signal?: AbortSignal }) => {
 		const role = roleOf(agent.id);
-		if (role.kind === "lead") await role.lead.settle();
+		if (role.kind === "lead") {
+			await role.lead.settle();
+			const text = await role.lead.core.session.stop(role.lead.contextOf(agent.id), [], signal);
+			if (text) agent.steer(kataMessage(text, "Kata reminder"));
+		}
 	}, () => undefined));
 
 	// The Kata contract (unless another extension supplies it) and what todo_write does in Kata, for a lead and for a subagent that holds an issue.
@@ -186,7 +195,7 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 		return message ? { ...decision, messages: [...decision.messages, message] } : decision;
 	});
 
-	// Before a tool runs. The rest of the chain decides first: Kata is written to only for a call it allows.
+	// Before a tool runs. The rest of the chain decides first: allowed and permission-prompted calls go through Kata.
 	async function beforeTool(exec: Execution): Promise<string | undefined> {
 		const role = roleOf(exec.agent?.id);
 		if (role.kind === "other") return;
@@ -244,7 +253,6 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 			const reason = await role.lead.core.tools.refGuard(role.lead.contextOf(exec.agent!.id), { tool: exec.name, input: exec.arguments }).catch(error => { debug(error); return undefined; });
 			if (reason) return { kind: "deny", reason };
 		}
-		if (decision.kind !== "allow") return decision;
 		// A failed lookup never refuses a call; a refusal of a todo call that could not reach Kata does (see gate).
 		const reason = await beforeTool(exec).catch(error => { debug(error); return exec.name === TOOLS.todo ? `Kata could not check this list, so todo_write changed nothing: ${error instanceof Error ? error.message : String(error)}` : undefined; });
 		return reason ? { kind: "deny", reason } : decision;

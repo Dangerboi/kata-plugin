@@ -29,7 +29,7 @@ export interface Planner {
 
 // What a lead knows of one of its child sessions. `record`: the lead tracks it as a delegate. `assignment`: it holds its Kata
 // issue. `teammate`: the record's, and for a child the lead does not track the one a record would give it.
-export interface Child {
+interface ChildState {
 	readonly teammate: string;
 	readonly record?: DelegateRecord;
 	readonly assignment?: DelegateAssignment;
@@ -43,7 +43,7 @@ export interface Lead extends Planner {
 	contextOf(sessionID: string): HostContext;
 	// Settles once the core bound the session to its plan, or after READY_MS; never rejects.
 	ready(): Promise<void>;
-	child(sessionID: string): Child;
+	child(sessionID: string): ChildState;
 	delegatePlan(sessionID: string): Planner;
 	// Reads a `subagent` call against the plan before it runs and keeps what it names reserved under the call's id until
 	// `release` or the lead's turn ends. Returns the text of the refusal; rejects when Kata could not be asked.
@@ -103,7 +103,7 @@ export function createLead(deps: LeadDeps): Lead {
 	};
 	const core = createKataCore({
 		platform: nodePlatform,
-		liveInbox: deps.start ? { spawn: spawnEvents, deliver: (text, done) => { deps.deliver(text); done(true); } } : undefined,
+		liveInbox: deps.start && deps.settings.liveInbox ? { spawn: spawnEvents, deliver: (text, done) => { deps.deliver(text); done(true); } } : undefined,
 		// Attention ends at the session's end must survive dsh exiting, which does not wait for `agent/disposed`.
 		detached: (file, args, options) => spawnDetached(file, args, options, error => debug(`Kata attention skipped: ${String(error)}`)),
 		exec: (file, args, { ctx: _ctx, ...options }) => deps.exec(file, args, options),
