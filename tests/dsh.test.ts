@@ -385,7 +385,9 @@ test("startup bounds the number of ended leads it retries", async () => {
 	await lead.host.callTool(lead.id, "todo_write", todos(["Open sweep item", "pending"]));
 	await lead.host.shutdown();
 	await close(qref((await planOf(lead.id)).children[0]));
-	const saved = source.get("kata_dsh/leads")!.get(lead.id);
+	const saved: any = source.get("kata_dsh/leads")!.get(lead.id);
+	const ref = qref((await planOf(lead.id)).children[0]);
+	saved.entries.find((entry: any) => entry.customType === "io.kata.dsh.state").data.pendingCloses = [[ref, { key: ref, message: MESSAGE, evidence: EVIDENCE, cwd }]];
 	const records = new Map<string, unknown>();
 	for (let i = 0; i < 7; i++) records.set(`ended-${i}`, structuredClone(saved));
 	const host = dshHost({ cwd, config: { executable: wrapper, contract: false, liveInbox: false }, storage: new Map([["kata_dsh/leads", records]]) });
@@ -393,4 +395,37 @@ test("startup bounds the number of ended leads it retries", async () => {
 	await host.start(dsh);
 	await host.shutdown();
 	expect(records.size).toBe(2);
+});
+
+test("startup retries owed closes beyond resumable-only leads", async () => {
+	const ref = `${PROJECT}#${await store.issue("Sweep owed close")}`;
+	const records = new Map<string, unknown>();
+	for (let i = 0; i < 5; i++) records.set(`resumable-${i}`, { directory: cwd, entries: [], accepted: {}, ended: true });
+	records.set("owes-close", { directory: cwd, accepted: {}, ended: true, entries: [{ type: "custom", customType: "io.kata.dsh.state", data: {
+		version: 1, sessionId: "owes-close", plan: { tasks: [] }, autoParents: [], retries: [],
+		pendingCloses: [[ref, { key: ref, message: MESSAGE, evidence: EVIDENCE, cwd }]],
+	} }] });
+	const host = dshHost({ cwd, config: { executable: wrapper, contract: false, liveInbox: false }, storage: new Map([["kata_dsh/leads", records]]) });
+	hosts.push(host);
+	await host.start(dsh);
+	await host.shutdown();
+	expect((await show(ref)).issue.status).toBe("closed");
+});
+
+test("storage records are not changed before a failed put", async () => {
+	const id = `lead-${unique()}`;
+	const borrowed = { directory: store.cwd, entries: [], accepted: {} };
+	const before = structuredClone(borrowed);
+	const host = dshHost({ cwd: store.cwd, config: { executable: store.binary, liveInbox: false } });
+	const open = host.ctx.storageDomain.open;
+	host.ctx.storageDomain.open = async (spec: unknown) => {
+		const domain = await open(spec);
+		const table = domain.table("leads");
+		return { ...domain, table: () => ({ ...table, get: () => borrowed, put: async () => { throw new Error("write failed"); } }) };
+	};
+	hosts.push(host);
+	await host.start(dsh);
+	await host.createLead(id);
+	await host.callTool(id, "todo_write", todos(["Borrowed record", "pending"]));
+	expect(borrowed).toEqual(before);
 });

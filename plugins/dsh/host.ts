@@ -28,7 +28,8 @@ const GRACE_MS = 1000;
 const kataVariables = (): Record<string, string> =>
 	Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[0].startsWith("KATA_") && entry[1] !== undefined));
 
-// Runs Kata through dsh's subprocess service, which applies the host's sandbox and process containment. A non-zero exit is a
+// Runs ordinary Kata calls through dsh's subprocess service, which applies the host's sandbox and process containment. Attention
+// and live inbox use separate spawns in lead.ts. A non-zero exit is a
 // result; a timeout reports `killed`. A spawn failure rejects, as a missing executable does for the other hosts.
 // dsh has no transcript reader in Kata, so a close records none: the pair the process may have inherited from another harness is switched off.
 export function createKataExec(subprocess: Subprocess, settings: Settings): KataExec {

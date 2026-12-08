@@ -75,8 +75,8 @@ interface LeadDeps {
 
 export function createLead(deps: LeadDeps): Lead {
 	const { id, directory, store, debug } = deps;
-	const saved: SavedLead = store.get(id) ?? { directory, entries: [], accepted: {} };
-	const persist = () => store.put(id, saved);
+	const saved: SavedLead = structuredClone(store.get(id) ?? { directory, entries: [], accepted: {} });
+	const persist = () => store.put(id, structuredClone(saved));
 	let gone = false;
 	const log = entryLog({
 		entries: saved.entries,

@@ -11,7 +11,8 @@ import { LIMITS } from "./limits";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY, USAGE } from "./session-status";
 import { blocksText, createKataExec, kataMessage, openLeadStore, shellOutcome, type KataMessage, type StorageDomain, type Subprocess } from "./host";
 import { createLead, debugFor, type Lead } from "./lead";
-import { resolveSettings } from "./settings";
+import { NAMESPACE, resolveSettings } from "./settings";
+import { owes, savedSnapshot } from "./kata-core";
 import { gate, listOfCall } from "./todo";
 import { todoRules } from "./dsh-wording";
 
@@ -101,7 +102,7 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 	};
 
 	// A session that ended with work left (dsh exited before its end could finish, or Kata was out of reach) is ended again here.
-	for (const id of store.leads().filter(id => store.get(id)?.ended).slice(0, SWEEP_LIMIT)) endLead(leadFor(id, store.get(id)!.directory, false));
+	for (const id of store.leads().filter(id => { const saved = store.get(id); return saved?.ended && owes(savedSnapshot(saved.entries, NAMESPACE)); }).slice(0, SWEEP_LIMIT)) endLead(leadFor(id, store.get(id)!.directory, false));
 
 	ctx.on("agent/created", guarded(async ({ agent, source }: { agent: Agent; source: string }) => {
 		if (!isLead(agent)) return;
