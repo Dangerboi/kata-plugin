@@ -62,17 +62,27 @@ test("task.md lines become phases and native statuses", () => {
   expect(parseTask("- [ ] One\n- [ ] Two\n")).toEqual([{ name: "Tasks", tasks: [{ content: "One", status: "pending" }, { content: "Two", status: "pending" }] }]);
 });
 
-test("repeated checklist titles are mirrored once and phases can be reordered", async () => {
-  for (const [content, titles, reordered] of [
-    ["# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Run tests\n", ["Run tests"], "# Frontend\n- [ ] Run tests\n# Backend\n- [ ] Run tests\n"],
-    ["# Backend\n- [ ] Write tests\n- [ ] Write tests\n- [ ] Ship\n", ["Ship", "Write tests"], undefined],
-  ] as const) {
-    const c = conversation();
-    await c.event("SessionStart");
-    await written(c, writeTask(c, content), content, "Created file.");
-    expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual([...titles]);
-    if (reordered) expect(await writeTask(c, reordered).pre()).toEqual({ decision: "ask" });
-  }
+test("checklist phases can be reordered", async () => {
+  const content = "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Ship\n";
+  const reordered = "# Frontend\n- [ ] Ship\n# Backend\n- [ ] Run tests\n";
+  const c = conversation();
+  await c.event("SessionStart");
+  await written(c, writeTask(c, content), content, "Created file.");
+  expect((await childrenOf(c.id)).map(item => item.title).sort()).toEqual(["Run tests", "Ship"]);
+  expect(await writeTask(c, reordered).pre()).toEqual({ decision: "ask" });
+});
+
+test("task.md rejects duplicate titles within or across headings", async () => {
+  const c = conversation();
+  await c.event("SessionStart");
+  const distinct = "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Ship\n";
+  expect(await writeTask(c, distinct).pre()).toEqual({ decision: "ask" });
+  const results = await Promise.all([
+    "# Backend\n- [ ] Run tests\n# Frontend\n- [ ] Run tests\n",
+    "# Backend\n- [ ] Run tests\n- [ ] Run tests\n",
+  ].map(content => writeTask(c, content).pre())) as { decision: string; reason: string }[];
+  expect(results.map(result => result.decision)).toEqual(["deny", "deny"]);
+  for (const result of results) expect(result.reason).toContain("Run tests");
 });
 
 test("appending a task keeps the existing open checklist", async () => {
@@ -381,6 +391,66 @@ test("a child event waits for the lead's pending spawn to bind its exact id", as
   const record = savedOf(lead.id).delegates.find((r: any) => r.id === child.id);
   expect(record.planRef).toBe(ref);
   expect(result.overwrite.CommandLine).toContain(`--teammate '${record.teammate}'`);
+});
+
+test("a rootless lead binds its pending spawn without waiting on itself", async () => {
+  const lead = conversation(undefined, true);
+  await lead.event("SessionStart");
+  const content = "- [ ] Count files\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  const child = conversation(lead.id, true);
+  const spawn = lead.tool("invoke_subagent", { Prompt: 'Plan item "Count files": run ls', Role: "File Counter", TypeName: "self" });
+  expect(await spawn.pre()).toEqual({ decision: "ask" });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const answer = await Promise.race([
+      spawn.post(`Created the following subagent:\n{ "conversationId": "${child.id}" }`),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Rootless lead did not bind its child in time")), 2000); }),
+    ]);
+    expect(answer).toEqual({});
+    expect(savedOf(lead.id).delegates.some((record: any) => record.id === child.id)).toBe(true);
+  } finally { if (timer) clearTimeout(timer); }
+});
+
+test("a rootless child waits for a pending spawn and routes its first command", async () => {
+  const unrelated = conversation(undefined, true);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const answer = await Promise.race([
+      unrelated.tool("run_command", { CommandLine: "echo hi", WaitMsBeforeAsync: 5000, toolSummary: "echo" }).pre(),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Unrelated rootless event did not answer")), 2000); }),
+    ]);
+    expect(answer).toEqual({ decision: "ask" });
+  } finally { if (timer) clearTimeout(timer); }
+
+  const lead = conversation();
+  await lead.event("SessionStart");
+  const content = "- [ ] Count files\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  const ref = refOf((await childrenOf(lead.id))[0]);
+  const child = conversation(lead.id, true);
+  const spawn = lead.tool("invoke_subagent", { Prompt: 'Plan item "Count files": run ls', Role: "File Counter", TypeName: "self" });
+  expect(await spawn.pre()).toEqual({ decision: "ask" });
+
+  let observed!: () => void, reads = 0;
+  const checked = new Promise<void>(resolve => { observed = resolve; });
+  const realNow = Date.now;
+  const clock = spyOn(Date, "now").mockImplementation(() => {
+    if (++reads === 3) observed();
+    return realNow();
+  });
+  const first = child.tool("run_command", { CommandLine: `kata comment ${ref} --body counted`, WaitMsBeforeAsync: 5000, toolSummary: "comment" }).pre();
+  try {
+    // Either the child checks for a pending spawn or the buggy hook returns early.
+    await Promise.race([checked, first]);
+  } finally {
+    clock.mockRestore();
+    await spawn.post(`Created the following subagent:\n{ "conversationId": "${child.id}" }`);
+  }
+  const result = await first as any;
+  const record = savedOf(lead.id).delegates.find((r: any) => r.id === child.id);
+  expect(record.planRef).toBe(ref);
+  expect(result.overwrite?.CommandLine).toContain(`--teammate '${record.teammate}'`);
 });
 
 // Its next turn (PreInvocation) and its next tool call (PreToolUse) each resume it on their own.

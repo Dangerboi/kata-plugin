@@ -1,5 +1,5 @@
 // hook.ts
-import { mkdir, readFile as readFile2, rename, rm, stat as stat2, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile as readFile2, rename, rm, stat as stat2, writeFile } from "node:fs/promises";
 import { readFileSync, realpathSync as realpathSync2 } from "node:fs";
 import { createHash } from "node:crypto";
 import path2 from "node:path";
@@ -11575,22 +11575,24 @@ async function locked(id, run) {
       await rm(lock, { recursive: true, force: true });
   }
 }
-async function withCore(event, fn) {
-  const rootId = rootOf(event), id = String(event.conversationId || rootId);
-  const child = id !== rootId ? id : undefined;
-  exportTranscriptSession(NAMESPACE, id);
-  if (child) {
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
-      const waiting = await locked(rootId, async () => {
-        const state = await load(rootId);
-        return !state.delegates.some((record) => record.id === child) && Object.values(state.spawns).some((at) => Date.now() - at < 3000);
-      });
-      if (!waiting)
-        break;
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
+async function awaitSpawn(event, id) {
+  for (const deadline = Date.now() + 3000;Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 25))) {
+    const rootId = rootOf(event), rootless = rootId === id && !event.rootConversationId;
+    if (rootId === id && !rootless)
+      return;
+    const roots = rootless ? (await readdir(dataRoot()).catch(() => [])).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5)).filter((root) => root !== id) : [rootId];
+    const states = await Promise.all(roots.map((root) => (rootless ? load(root) : locked(root, () => load(root))).catch(() => {
+      return;
+    })));
+    if (!states.some((state) => state && !state.delegates.some((record) => record.id === id) && Object.values(state.spawns).some((at) => Date.now() - at < 3000)))
+      return;
   }
+}
+async function withCore(event, fn) {
+  const id = String(event.conversationId || rootOf(event));
+  exportTranscriptSession(NAMESPACE, id);
+  await awaitSpawn(event, id);
+  const rootId = rootOf(event), child = id !== rootId ? id : undefined;
   return locked(rootId, async () => {
     const state = await load(rootId);
     const records = new Map(state.delegates.map((record) => [record.id, record]));
@@ -11629,6 +11631,22 @@ async function withCore(event, fn) {
     }
   });
 }
+var repeated = (items) => items.find((item, at) => items.findIndex((other) => other.content === item.content) !== at)?.content;
+async function openTicket(items, before, ctx, event) {
+  const tickets = new Set(items.filter((item) => item.status === "completed" && before.has(item.content) && before.get(item.content) !== "completed").map((item) => itemTicket(item.content)?.ref).filter((ref) => !!ref));
+  const kata = createKata({ path: path2, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env }), executable: process.env.KATA_EXECUTABLE || "kata", teammate: () => {
+    return;
+  }, ctx: () => ctx, session: () => String(event.conversationId), debug: () => {} });
+  for (const ref of tickets) {
+    if (items.some((item) => item.status !== "completed" && itemTicket(item.content)?.ref === ref))
+      continue;
+    const shown = await kata.show(NO_JOB, ref, cwdOf(event)).catch(() => {
+      return;
+    });
+    if (shown?.issue.status === "open")
+      return `The last open item of ticket ${ref} cannot be ticked while the ticket is open. Close it first with kata close ${ref} --done and evidence.`;
+  }
+}
 async function preToolUse({ core, root, ctx, state, child }, event) {
   const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
   if (child)
@@ -11651,6 +11669,9 @@ async function preToolUse({ core, root, ctx, state, child }, event) {
     const previous = state.mirrored ?? parseTask(current), next = parseTask(proposed);
     const before = new Map(previous.flatMap((phase) => phase.tasks.map((item) => [item.content, item.status])));
     const items = next.flatMap((phase) => phase.tasks);
+    const twice = repeated(items);
+    if (twice)
+      return deny(`Task "${twice}" is listed more than once in task.md. Give each task its own title.`);
     const newlyDone = items.find((item) => item.status === "completed" && !before.has(item.content));
     if (newlyDone)
       return deny(`Add "${newlyDone.content}" as [ ] first, then close its issue with kata close before ticking it [x].`);
@@ -11659,20 +11680,8 @@ async function preToolUse({ core, root, ctx, state, child }, event) {
       if (refusal)
         return deny(agyText(refusal));
     }
-    const tickets = new Set(items.filter((item) => item.status === "completed" && before.has(item.content) && before.get(item.content) !== "completed").map((item) => itemTicket(item.content)?.ref).filter((ref) => !!ref));
-    const kata = createKata({ path: path2, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env }), executable: process.env.KATA_EXECUTABLE || "kata", teammate: () => {
-      return;
-    }, ctx: () => ctx, session: () => String(event.conversationId), debug: () => {} });
-    for (const ref of tickets) {
-      if (items.some((item) => item.status !== "completed" && itemTicket(item.content)?.ref === ref))
-        continue;
-      const shown = await kata.show(NO_JOB, ref, cwdOf(event)).catch(() => {
-        return;
-      });
-      if (shown?.issue.status === "open")
-        return deny(`The last open item of ticket ${ref} cannot be ticked while the ticket is open. Close it first with kata close ${ref} --done and evidence.`);
-    }
-    return ASK;
+    const open = await openTicket(items, before, ctx, event);
+    return open ? deny(open) : ASK;
   }
   const call = coreCall(event);
   if (!call)

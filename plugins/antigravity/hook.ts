@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -193,24 +193,25 @@ async function locked<T>(id: string, run: () => Promise<T>): Promise<T> {
 
 type Run = { core: KataCore; root: KataCore; ctx: HostContext; state: State; rootId: string; child?: string };
 
+// Waits, outside the lock, for the lead's PostToolUse to bind this exact child: through its root's state when its events name the
+// root, through every root's pending spawns when they do not (until its child-to-lead record appears). A wait that runs out proceeds as before.
+async function awaitSpawn(event: HookEvent, id: string): Promise<void> {
+	for (const deadline = Date.now() + 3_000; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 25))) {
+		const rootId = rootOf(event), rootless = rootId === id && !event.rootConversationId;
+		if (rootId === id && !rootless) return;
+		const roots = rootless ? (await readdir(dataRoot()).catch(() => [] as string[])).filter(name => name.endsWith(".json")).map(name => name.slice(0, -5)).filter(root => root !== id) : [rootId];
+		const states = await Promise.all(roots.map(root => (rootless ? load(root) : locked(root, () => load(root))).catch(() => undefined)));
+		if (!states.some(state => state && !state.delegates.some(record => record.id === id) && Object.values(state.spawns).some(at => Date.now() - at < 3_000))) return;
+	}
+}
+
 // The core for one event: the lead's, or the delegate core of a child conversation. Its entries and delegate records are
 // saved when the event is done.
 async function withCore<T>(event: HookEvent, fn: (run: Run) => Promise<T>): Promise<T> {
-	const rootId = rootOf(event), id = String(event.conversationId || rootId);
-	const child = id !== rootId ? id : undefined;
+	const id = String(event.conversationId || rootOf(event));
 	exportTranscriptSession(NAMESPACE, id);
-	// Wait outside the lock so the lead's PostToolUse can bind this exact child.
-	if (child) {
-		const deadline = Date.now() + 3_000;
-		while (Date.now() < deadline) {
-			const waiting = await locked(rootId, async () => {
-				const state = await load(rootId);
-				return !state.delegates.some(record => record.id === child) && Object.values(state.spawns).some(at => Date.now() - at < 3_000);
-			});
-			if (!waiting) break;
-			await new Promise(resolve => setTimeout(resolve, 25));
-		}
-	}
+	await awaitSpawn(event, id);
+	const rootId = rootOf(event), child = id !== rootId ? id : undefined;
 	return locked(rootId, async () => {
 		const state = await load(rootId);
 		const records = new Map(state.delegates.map(record => [record.id, record]));
@@ -244,6 +245,20 @@ async function withCore<T>(event: HookEvent, fn: (run: Run) => Promise<T>): Prom
 	});
 }
 
+// The first title a checklist lists twice, within a heading or across headings.
+const repeated = (items: { content: string }[]) => items.find((item, at) => items.findIndex(other => other.content === item.content) !== at)?.content;
+
+// Agy has no evidence-bearing todo operation. The last item of a reused ticket must be closed in Kata first; the refusal, if any.
+async function openTicket(items: { content: string; status: NativeStatus }[], before: Map<string, NativeStatus>, ctx: HostContext, event: HookEvent): Promise<string | undefined> {
+	const tickets = new Set(items.filter(item => item.status === "completed" && before.has(item.content) && before.get(item.content) !== "completed").map(item => itemTicket(item.content)?.ref).filter((ref): ref is string => !!ref));
+	const kata = createKata({ path, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env }), executable: process.env.KATA_EXECUTABLE || "kata", teammate: () => undefined, ctx: () => ctx, session: () => String(event.conversationId), debug: () => {} });
+	for (const ref of tickets) {
+		if (items.some(item => item.status !== "completed" && itemTicket(item.content)?.ref === ref)) continue;
+		const shown = await kata.show(NO_JOB, ref, cwdOf(event)).catch(() => undefined);
+		if (shown?.issue.status === "open") return `The last open item of ticket ${ref} cannot be ticked while the ticket is open. Close it first with kata close ${ref} --done and evidence.`;
+	}
+}
+
 async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEvent): Promise<HookResult> {
 	const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
 	// A child that runs again after its Stop (answered after a question, say) takes back that exit, or resumes a record already handed back.
@@ -264,21 +279,16 @@ async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEve
 		const previous = state.mirrored ?? parseTask(current), next = parseTask(proposed);
 		const before = new Map(previous.flatMap(phase => phase.tasks.map(item => [item.content, item.status] as const)));
 		const items = next.flatMap(phase => phase.tasks);
+		const twice = repeated(items);
+		if (twice) return deny(`Task "${twice}" is listed more than once in task.md. Give each task its own title.`);
 		const newlyDone = items.find(item => item.status === "completed" && !before.has(item.content));
 		if (newlyDone) return deny(`Add "${newlyDone.content}" as [ ] first, then close its issue with kata close before ticking it [x].`);
 		for (const op of previous.length ? ["init", "done"] : ["done"]) {
 			const refusal = await core.todo.applyRefusal(ctx, { op, previous, next });
 			if (refusal) return deny(agyText(refusal));
 		}
-		// Agy has no evidence-bearing todo operation. The last item of a reused ticket must be closed in Kata first.
-		const tickets = new Set(items.filter(item => item.status === "completed" && before.has(item.content) && before.get(item.content) !== "completed").map(item => itemTicket(item.content)?.ref).filter((ref): ref is string => !!ref));
-		const kata = createKata({ path, exec: (file, args, options) => execKata(file, args, { cwd: options.cwd, timeout: options.timeout, env: options.env }), executable: process.env.KATA_EXECUTABLE || "kata", teammate: () => undefined, ctx: () => ctx, session: () => String(event.conversationId), debug: () => {} });
-		for (const ref of tickets) {
-			if (items.some(item => item.status !== "completed" && itemTicket(item.content)?.ref === ref)) continue;
-			const shown = await kata.show(NO_JOB, ref, cwdOf(event)).catch(() => undefined);
-			if (shown?.issue.status === "open") return deny(`The last open item of ticket ${ref} cannot be ticked while the ticket is open. Close it first with kata close ${ref} --done and evidence.`);
-		}
-		return ASK;
+		const open = await openTicket(items, before, ctx, event);
+		return open ? deny(open) : ASK;
 	}
 	const call = coreCall(event);
 	if (!call) return ASK;
