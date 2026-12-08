@@ -558,6 +558,24 @@ test("Stop reminds the lead of open tasks a few times, and not while subagents s
   } finally { limits.boundMs = previousBound; }
 });
 
+test("Stop limits reminders across lead tool calls", async () => {
+  const limits = LIMITS as { boundMs: number }, previousBound = limits.boundMs;
+  limits.boundMs = 10_000;
+  try {
+    const c = conversation();
+    await c.event("SessionStart");
+    const content = "- [ ] Count files\n";
+    await written(c, writeTask(c, content), content, "Created file.");
+    const answers = [];
+    for (let i = 0; i < 5; i++) {
+      if (i > 0) await c.tool("run_command", { CommandLine: "echo progress" }).post("Command exited with code 0.");
+      answers.push(await c.event("Stop", stop()));
+    }
+    expect(answers.filter((answer: any) => answer.decision === "continue")).toHaveLength(LIMITS.maxReminders);
+    expect(answers.slice(LIMITS.maxReminders)).toEqual([{}, {}]);
+  } finally { limits.boundMs = previousBound; }
+});
+
 test("Stop respects the last assistant question and settles when the transcript is missing", async () => {
   const limits = LIMITS as { boundMs: number }, previousBound = limits.boundMs;
   limits.boundMs = 10_000;

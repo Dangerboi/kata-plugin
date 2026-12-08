@@ -11709,8 +11709,6 @@ async function preToolUse({ core, root, ctx, state, child }, event) {
 }
 async function postToolUse({ core, root, ctx, state, rootId, child }, event) {
   const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
-  if (!child)
-    state.reminders = 0;
   if (name === "invoke_subagent" && !child && typeof event.toolCall?.id === "string")
     delete state.spawns[event.toolCall.id];
   if (event.error)

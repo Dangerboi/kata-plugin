@@ -138,7 +138,7 @@ export const REPLACEMENTS: [RegExp, string][] = [
 export const agyText = (text: string) => REPLACEMENTS.reduce((out, [from, to]) => out.replace(from, to), text);
 
 // What the hook keeps per root conversation: the core's saved entries, its delegate records, the prompt text each
-// conversation was last given, and how many stop reminders the lead got since its last tool call.
+// conversation was last given, and how many stop reminders the lead got in the conversation.
 // `mirrored`: the lead's task.md list as the plugin last mirrored it, which a write's gate compares with (the file on disk may have changed through the shell).
 type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number; mirrored?: NativePhase[]; pending: string[]; spawns: Record<string, number> };
 
@@ -311,7 +311,6 @@ async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEve
 
 async function postToolUse({ core, root, ctx, state, rootId, child }: Run, event: HookEvent): Promise<void> {
 	const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
-	if (!child) state.reminders = 0;
 	if (name === "invoke_subagent" && !child && typeof event.toolCall?.id === "string") delete state.spawns[event.toolCall.id];
 	if (event.error) return;
 	if (name === "invoke_subagent" && !child) {
