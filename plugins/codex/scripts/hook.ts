@@ -188,7 +188,7 @@ async function run() {
         const pinned = delegate ? await core.delegates.pinnedEnv(command, cwd, binding?.parent) : {};
         const rewritten = delegate
           ? core.shell.delegate(command, teammate, binding, { env: nodePlatform.env, agent: "codex", id: agentId || rootId }, pinned, where)
-          : core.shell.withTranscript(command, { env: nodePlatform.env, agent: "codex", id: rootId });
+          : core.shell.withTranscript(command, { env: nodePlatform.env, agent: "codex", id: rootId }, {}, core.session.derivedAddress());
         if (rewritten !== command) allow({ ...inputOf, command: rewritten });
       } catch (error) { deny(error instanceof Error ? error.message : String(error)); }
     });

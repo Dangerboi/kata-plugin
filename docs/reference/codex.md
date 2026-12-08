@@ -31,7 +31,7 @@ Codex 0.174.0 calls the spawn tool `collaborationspawn_agent`. A lead's spawn gi
 
 A delegate's `kata` commands receive its assignment workspace, project, teammate, and Codex transcript identity. Codex reports a `Bash` result as its output text only, so the plugin passes the core no exit code for it. The plugin refuses `--as` and identity-variable overrides in delegate Kata commands. `Bash` and `apply_patch` calls pass through the shared Kata ref guard, which refuses putting a known Kata ref into repository content or a Git message.
 
-Codex's native `kata agent-hook install codex` hook supplies the contract and session attention. The plugin adds plan, delegate and inbox context.
+Codex's native `kata agent-hook install codex` hook supplies the contract and session attention. The plugin adds plan, delegate and inbox context. When `KATA_INBOX_USER` is unset and Kata confirms the actor, the shared core derives a session inbox; the plugin passes that address to bare `kata inbox` commands and delegates. An explicit `KATA_INBOX_USER` takes precedence.
 
 ## Status
 

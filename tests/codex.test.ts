@@ -101,6 +101,34 @@ esac
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("Codex derives its session inbox and passes it to kata inbox", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-derived-"));
+  const fake = path.join(root, "kata");
+  writeFileSync(fake, `#!/bin/sh
+case "$1" in
+  whoami) printf '%s\\n' '{"kata_api_version":1,"actor":"codex-test","source":"daemon"}' ;;
+  inbox) printf '%s\\n' '{"kata_api_version":1,"requests":[{"ref":"demo#one","title":"Inbox item","from":"codex-test","message":"Derived inbox request"}]}' ;;
+  version) printf '%s\\n' '{"kata_api_version":1,"version":"0.25.0"}' ;;
+  status) printf '%s\\n' '{"actor":"codex-test"}' ;;
+  list) printf '%s\\n' '{"issues":[]}' ;;
+  *) printf '%s\\n' '{}' ;;
+esac
+`);
+  chmodSync(fake, 0o755);
+  writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
+  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_TEAMMATE: "codex-test-session" };
+  delete env.KATA_INBOX_USER;
+  try {
+    const lead = { session_id: "derived-lead", cwd: root };
+    const prompt = hook(root, env, { ...lead, hook_event_name: "UserPromptSubmit" });
+    expect(prompt.status).toBe(0);
+    expect(JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext).toContain("Derived inbox request");
+    const shell = hook(root, env, { ...lead, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "kata inbox" } });
+    expect(shell.status).toBe(0);
+    expect(JSON.parse(shell.stdout).hookSpecificOutput.updatedInput.command).toContain("KATA_INBOX_USER='codex-test/codex-test-session'");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("Codex hook subprocess performs an actual ref denial", () => {
   const fixture = lifecycleFixture();
   try {

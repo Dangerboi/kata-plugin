@@ -129,6 +129,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
       env: name => process.env[name],
       closeParent: "shutdown",
       native: true,
+      sessionInbox: () => "codex",
       wording: {
         ...NATIVE_WORDING,
         tool: "update_plan",
@@ -151,6 +152,7 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     // A child's start is decided against the lead's plan, so its SubagentStart enters the lead's session first.
     if (agent && event.hook_event_name === "SubagentStart") await root.session.start(hostContext({ cwd, id, entries: () => log.entries }), { wait: 1500 }).catch(() => undefined);
     await core.session.start(ctx, { wait: event.hook_event_name === "SessionEnd" || fast ? 0 : 1500 }).catch(() => undefined);
+    if (!fast && event.hook_event_name !== "SessionEnd") await root.session.inboxReady();
     const persist = async () => { state.entries = log.entries; state.delegates = [...records.values()]; await save(id, state); };
     const result = await fn(core, ctx, state, persist, root);
     await persist();
