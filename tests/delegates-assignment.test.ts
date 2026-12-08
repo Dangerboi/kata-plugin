@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
-import { teammateFor } from "../core/delegates";
+import { TEAMMATE, teammateFor } from "../core/delegates";
 import { TODO_WORDING } from "../core/wording";
 import { HANDLE_REPLY, namesHandle } from "../core/model";
 import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "./kata-fixture";
@@ -509,4 +509,23 @@ test("check reads a missing cited ref as text, but refuses a missing ref marked 
   const real = await issue("A real ticket");
   const [reserved] = await a.delegates.check([`Work ${PROJECT}#${real}`], undefined, undefined, NO_JOB);
   expect(reserved).toMatchObject({ ref: `${PROJECT}#${real}`, ticket: true });
+});
+
+test("a readable name leads the teammate, a salt and the id keep one label apart, and a long name still fits", () => {
+  expect(teammateFor("id-1", "lead", "Parser Scan")).toMatch(/^parser-scan-[0-9a-f]{6}$/);
+  expect(teammateFor("id-1", "lead", "Parser Scan")).not.toBe(teammateFor("id-2", "lead", "Parser Scan"));
+  expect(teammateFor("id-1", "lead", "Parser Scan " + "x".repeat(80))).toMatch(TEAMMATE);
+  expect(teammateFor("id-1", "lead")).toBe(teammateFor("id-1", "lead", undefined));
+  expect(teammateFor("id-1", "lead", "")).toBe(teammateFor("id-1", "lead"));
+});
+
+test("a delegate's name and Workflow place go on its issue, and a rollback puts the keys back", async () => {
+  const a = lead(); const parent = await a.plan(["Build the xi widget"]);
+  const ref = qref(await taskOf(parent, "Build the xi widget"));
+  await a.delegates.apply(a.started("xi", "Build the xi widget", { name: "Xi scan", run: "wf_x", runAgent: 3 }), NO_JOB);
+  expect((await show(ref)).issue.metadata).toMatchObject({ "omp.subagent_name": "Xi scan", "omp.workflow_run": "wf_x", "omp.workflow_agent": "3" });
+  await a.delegates.apply({ type: "exited", id: "xi", outcome: "completed" }, NO_JOB);
+  const metadata = (await show(ref)).issue.metadata;
+  expect(metadata["omp.subagent_name"]).toBeUndefined();
+  expect(metadata["omp.workflow_run"]).toBeUndefined();
 });

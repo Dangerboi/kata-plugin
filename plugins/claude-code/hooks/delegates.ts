@@ -1,3 +1,4 @@
+import { workflowDenial } from "../core/wording";
 import type { AgentInfo, AgentSpawnResult, EngineInterface, Hook, Next, ToolCallResult } from "claude-code";
 import { NO_JOB } from "../core/kata-cli";
 import { isUntracked, spawnText, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
@@ -192,6 +193,10 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	if (!untracked) {
 		await waitFor($, rt, rt.core.tools.call(ctx, { startsChild: true }), await within(spend, ENGINE_MS));
 		const refusal = await waitFor($, rt, rt.core.delegates.reserve([text], id, NO_JOB), await within(spend, ENGINE_MS));
+		if (refusal && e.workflow) {
+			rt.core.todo.refused(ctx, { run: e.workflow.runId || e.tool_use_id || "", name: e.name || e.description || `agent ${e.workflow.agentIndex}`, reason: refusal });
+			return { deny: workflowDenial(refusal) };
+		}
 		if (refusal) return { deny: refusal };
 	}
 	const host = {
@@ -205,6 +210,8 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		parentAgentId: e.parentAgentId,
 		isTeammate: e.isTeammate,
 		call: id,
+		run: e.workflow ? (e.workflow.runId || e.tool_use_id) : undefined,
+		runAgent: e.workflow?.agentIndex,
 		dir: e.cwd,
 		untracked
 	};

@@ -1,7 +1,7 @@
 import { decidePlanParent, explicitParent, isExplicitParent, namesPlanParent, type ParentSources, type SavedParent } from "./plan-parent";
 import { createVerdicts } from "./verdicts";
 import { countInbox, createInboxFollower, createInboxSignals, createReplyStore, escapeMarkup, inboxRequests, knownProjectHead, projectHead, replyLookups, slotKey, trustedInbox, type InboxFollower, type InboxSignals, type LiveInbox } from "./inbox";
-import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, resemblanceOpen, type DelegateAssignment, type DelegateEvent, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
+import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, namedTasks, resemblanceOpen, type DelegateAssignment, type DelegateEvent, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
 import { createLeadNotices, type LeadNotices, type SavedLeadNotices } from "./lead-notices";
 import { createSeen, passingRuns, type Seen } from "./seen";
 import { autoParentCloses, createSettlement, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
@@ -22,7 +22,7 @@ import { createPiChild } from "./pi-child";
 import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome, findKataToml, projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, workFolderLine, delegateFolderLine, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
+import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, workFolderLine, delegateFolderLine, waitEndedLine, workflowUnreadableLine, workflowUntrackedLine, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { forkSourceOf, sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHooks, type AgentHook, type AgentHooks } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
@@ -520,6 +520,10 @@ type SessionState = {
 	// Issues the lead's shell `kata claim` named that may not be the plan parent, until a todo result says so.
 	claimNotes: Map<string, ClaimNote>;
 	toldClaims: Set<string>;
+	// Workflow agents Kata refused, until a result or prompt tells the lead (see `refusedNotices`).
+	refusedSpawns: { run: string; name: string; reason: string }[];
+	// Workflow runs the lead launched, with the in-progress tasks it left waiting on each (see `waitOn`): by the call's id, and by the id of its background task.
+	waits: Wait[];
 	// The session has planned: its plan has held a task or ticket item (open, closed or since removed). Saved in the snapshot, so a resume or a fork keeps it.
 	planned: boolean;
 	// The lead notice channel (see `./lead-notices`): lines queued for the lead's next todo result, and the keys already told. Saved in the snapshot.
@@ -529,10 +533,11 @@ type SessionState = {
 	// The newest Kata event id read for the lead's verdicts (see `./verdicts`); undefined until its first delegate began. Saved in the snapshot.
 	verdictCursor?: number;
 };
+type Wait = { call: string; task?: string; label: string; refs: string[] };
 const newSessionState = (workspace: string): SessionState => ({
 	bound: false, planRead: false, plan: { tasks: [], workspace }, named: [], stamp: 0, aliases: new Set(), scope: "unknown", outage: "", notices: new Set(),
 	claimed: new Set(), learned: new Set(), learnedProjects: new Set(), ownSessions: [], tidied: new Set(), native: nativeMemory(undefined),
-	todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), planned: false, lead: createLeadNotices(), seen: createSeen(), finished: new Map(),
+	todoNotices: [], toldWaiting: new Set(), toldUnresolved: new Set(), autoParentTold: false, namedParentTold: false, claimNotes: new Map(), toldClaims: new Set(), refusedSpawns: [], waits: [], planned: false, lead: createLeadNotices(), seen: createSeen(), finished: new Map(),
 });
 
 // `newSession` runs after the host's `switched`, when a bind makes a different session the core's.
@@ -1207,7 +1212,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const isNew = currentId !== id, previous = currentId;
 		currentId = id;
 		if (isNew && main(ctx)) { host.switched?.(ctx); newSession(); citedNow.clear(); }
-		else { state.notices = prior.notices; state.endedParent = prior.endedParent; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.toldUnresolved = prior.toldUnresolved; state.autoParentTold = prior.autoParentTold; state.ownerChecked = prior.ownerChecked; state.namedParentTold = prior.namedParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; state.planned = prior.planned; state.lead = prior.lead; state.verdictCursor = prior.verdictCursor; }
+		else { state.notices = prior.notices; state.endedParent = prior.endedParent; state.todoNotices = prior.todoNotices; state.toldWaiting = prior.toldWaiting; state.toldUnresolved = prior.toldUnresolved; state.autoParentTold = prior.autoParentTold; state.ownerChecked = prior.ownerChecked; state.namedParentTold = prior.namedParentTold; state.claimNotes = prior.claimNotes; state.toldClaims = prior.toldClaims; state.refusedSpawns = prior.refusedSpawns; state.waits = prior.waits; state.planned = prior.planned; state.lead = prior.lead; state.verdictCursor = prior.verdictCursor; }
 		currentCtx = ctx;
 		const branch: readonly any[] = main(ctx) ? ctx.sessionManager?.getBranch?.() ?? [] : [];
 		state.finished = finishedWritten(branch, namespace, id);
@@ -1860,7 +1865,18 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const leads = (t: Task) => !delegatedTask(t) && !t.holder;
 	// A task the lead leaves to a delegate says so, naming the delegate where this session has one that runs. A task that is completed or abandoned is no longer left to anyone.
 	const liveHolderOf = (t: Task) => OPEN.has(t.status) ? delegates.liveHolder(t.ticket ?? t.ref) : undefined;
-	const delegation = (t: Task) => OPEN.has(t.status) && delegatedTask(t) ? delegatedMark(liveHolderOf(t)) : "";
+	// The line for an ended wait: only the tasks that are still open, still the lead's and not held by another wait that goes on.
+	const endedWait = (wait: Wait, status?: string): string | undefined => {
+		const held = new Set(state.waits.flatMap(w => w.refs));
+		const refs = wait.refs.filter(ref => !held.has(ref) && state.plan.tasks.some(t => t.ref === ref && OPEN.has(t.status) && leads(t)));
+		return refs.length ? waitEndedLine({ label: wait.label, refs }, status) : undefined;
+	};
+	const delegation = (t: Task) => {
+		if (!OPEN.has(t.status)) return "";
+		if (delegatedTask(t)) return delegatedMark(liveHolderOf(t));
+		const wait = state.waits.find(w => w.refs.includes(t.ref));
+		return wait ? ` — waiting on Workflow ${wait.label}` : "";
+	};
 
 	async function remove(job: Job, task: Task, change: Change, cwd: string): Promise<void> {
 		if (task.ticket) {
@@ -2681,7 +2697,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				const notices = params.op === "view" || quiet ? [] : await namedParentNotices(job, ctx);
 				// Taken last, with nothing after it that can fail: a call that fails leaves the queue for the next result.
 				if (!quiet && main(ctx)) await bounded(verdicts.poll());
-				const owed = quiet ? [] : [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine);
+				const owed = quiet ? [] : [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx), ...runNotices(ctx)].map(todoNoticeLine);
 				const queued = quiet ? [] : leadLines(ctx);
 				const option = !quiet && (params.op === "drop" || params.op === "rm") && wontfixClosed > 0 ? [WONTFIX_OPTION] : [];
 				return withNotice(deletionNotice(params.op === "init"), [planText, ...option, ...owed, ...notices.map(todoNoticeLine), ...queued].join("\n"));
@@ -3080,11 +3096,33 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// One line per delegate of this lead that ran untracked (its text named no plan item or ticket) and exited, told once; `unnamed.told` goes into the lead's snapshot.
 	// The item it resembles is named only while it is still open; otherwise the line is the generic one.
 	function untrackedNotices(ctx: HostContext): TodoNotice[] {
-		return tellOnce(ctx, r => r.exited && isUntracked(r) ? r.unnamed : undefined, (r, u) => {
+		return tellOnce(ctx, r => r.exited && isUntracked(r) && !r.run ? r.unnamed : undefined, (r, u) => {
 			const match = u.match && resemblanceOpen(state.plan.tasks, u.match) ? u.match : undefined;
 			return { kind: "untracked", name: nameOf(r), ...(match ? { title: match.title, ...(match.ref ? { ref: match.ref } : {}) } : {}) };
 		});
 	}
+	// The agents of one Workflow run that ran untracked and exited, told once as one line per run (a script's agents otherwise tell one line each).
+	function untrackedRunNotices(ctx: HostContext): TodoNotice[] {
+		const runs = new Map<string, string[]>();
+		for (const n of tellOnce(ctx, r => r.exited && isUntracked(r) && r.run ? r.unnamed : undefined, (r): TodoNotice => ({ kind: "untracked-run", run: r.run!, names: [nameOf(r)] }))) {
+			if (n.kind === "untracked-run") runs.set(n.run, [...runs.get(n.run) ?? [], ...n.names]);
+		}
+		return [...runs].map(([run, names]): TodoNotice => ({ kind: "untracked-run", run, names }));
+	}
+
+	// The Workflow agents Kata refused since the last result, one line per run and reason.
+	function refusedNotices(ctx: HostContext): TodoNotice[] {
+		if (!main(ctx) || sid(ctx) !== currentId || !state.refusedSpawns.length) return [];
+		const groups = new Map<string, { run: string; reason: string; names: string[] }>();
+		for (const s of state.refusedSpawns.splice(0)) {
+			const key = `${s.run}\0${s.reason}`;
+			const group = groups.get(key) ?? { run: s.run, reason: s.reason, names: [] };
+			group.names.push(s.name);
+			groups.set(key, group);
+		}
+		return [...groups.values()].map((g): TodoNotice => ({ kind: "workflow-refused", ...g }));
+	}
+	const runNotices = (ctx: HostContext): TodoNotice[] => [...untrackedRunNotices(ctx), ...refusedNotices(ctx)];
 
 	// The notices of the lead's delegate records whose `slot` (the part of the record that tells, if any) is not told yet: each is marked told, saved with the lead's snapshot, and `notice` makes its line.
 	function tellOnce<S extends { told?: boolean }>(ctx: HostContext, slot: (record: DelegateRecord) => S | undefined, notice: (record: DelegateRecord, slot: S) => TodoNotice): TodoNotice[] {
@@ -3180,7 +3218,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		if (main(ctx)) await bounded(verdicts.poll(), left());
 		notices.push(...leadLines(ctx).map((line): TodoNotice => ({ kind: "lead", line })), ...ticketDoneNotices(ctx, phases), ...await handoffNotices(ctx, left));
 		// A delegate's finding and untracked line lead the result, as in the todo call.
-		notices.unshift(...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx));
+		notices.unshift(...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx), ...runNotices(ctx));
 		// What the call's own drop or removal did comes before every other line.
 		notices.sort((a, b) => +!OWN_LINES.has(a.kind) - +!OWN_LINES.has(b.kind));
 		const lines = [...new Set(notices.map(todoNoticeLine))];
@@ -3202,7 +3240,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const viewNotice = async (ctx: HostContext): Promise<string> => {
 		if (!main(ctx)) return "";
 		await bounded(verdicts.poll());
-		const lines = [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx)].map(todoNoticeLine).concat(leadLines(ctx));
+		const lines = [...findingNotices(ctx), ...failureNotices(ctx), ...untrackedNotices(ctx), ...runNotices(ctx)].map(todoNoticeLine).concat(leadLines(ctx));
 		return lines.join("\n");
 	};
 	const todoNotice = async (ctx: HostContext, phases: NativePhase[], options: { applies?: boolean } = {}) => (await todoResult(ctx, phases, options)).notice;
@@ -3972,9 +4010,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		return !!refreshed && !signal?.aborted;
 	}
 
-	async function remind(messages: any[], ctx: HostContext, signal?: AbortSignal, plain = false): Promise<string | undefined> {
+	async function remind(messages: any[], ctx: HostContext, signal?: AbortSignal, plain = false, waiting = false): Promise<string | undefined> {
 		if (!await settleTurn(ctx, signal) || state.plan.error) return;
-		const open = state.plan.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && leads(t));
+		// A Workflow, a subagent or a shell is still running or pending: a stop now is not an idle one, so it neither reminds nor counts. A monitor alone does not hold it.
+		if (waiting) return;
+		const waited = new Set(state.waits.flatMap(w => w.refs));
+		const open = state.plan.tasks.filter(t => (t.status === "pending" || t.status === "in_progress") && leads(t) && !waited.has(t.ref));
 		if (open.length === 0 || reminders >= LIMITS.maxReminders || !progressed) return;
 		// Do not push past a question the assistant just asked the user.
 		const last = [...(messages)].reverse().find((m: any) => m?.role === "assistant");
@@ -4484,9 +4525,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				see(ctx);
 				await settleTurn(ctx, signal);
 			},
-			stop(ctx: HostContext, messages: any[], signal?: AbortSignal, plain = false): Promise<string | undefined> {
+			stop(ctx: HostContext, messages: any[], signal?: AbortSignal, plain = false, waiting = false): Promise<string | undefined> {
 				see(ctx);
-				return remind(messages, ctx, signal, plain);
+				return remind(messages, ctx, signal, plain, waiting);
 			},
 			// The session ended for good on a host that keeps sessions (deleted, archived): the shutdown of an ending lead. True while
 			// the host must keep what the session saved (see `holdsWork`): it ends again once the owed closes can be made.
@@ -4607,6 +4648,42 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			apply: (ctx: HostContext, op: string, params: any, within: Job, quiet = false) => execute({ ...params, op }, ctx, within, quiet),
 			// Queues a one-time line for the lead's next todo result, as `tellLead` does for the core's own features: nothing for a delegate or another session.
 			tell: (ctx: HostContext, key: string, line: string): void => tellLead(key, line, ctx),
+			// The advice a Workflow call owes the lead: whether its script's agents will be tracked. Undefined for a delegate, with no open task, or when a prompt names one.
+			workflowAdvice(ctx: HostContext, script?: string): string | undefined {
+				if (!main(ctx) || sid(ctx) !== currentId || !state.plan.tasks.some(t => OPEN.has(t.status))) return undefined;
+				if (script === undefined) return workflowUnreadableLine;
+				if (namedTasks(state.plan.tasks.filter(t => OPEN.has(t.status)), script, state.plan.parent).length > 0) return undefined;
+				return workflowUntrackedLine;
+			},
+			// A Workflow agent Kata refused: told to the lead with the run's other refusals.
+			refused(ctx: HostContext, spawn: { run: string; name: string; reason: string }): void {
+				if (main(ctx) && sid(ctx) === currentId) state.refusedSpawns.push(spawn);
+			},
+			// The owed Workflow lines (untracked agents of a run, refused agents), taken once: for a host that tells them with the prompt.
+			workflowLines: (ctx: HostContext): string[] => runNotices(ctx).map(todoNoticeLine),
+			// The lead launched a Workflow: the tasks it has in progress and leads wait on it until it ends.
+			waitOn(ctx: HostContext, run: { call: string; task?: string; label: string }): void {
+				if (!main(ctx) || sid(ctx) !== currentId) return;
+				const refs = state.plan.tasks.filter(t => t.status === "in_progress" && leads(t)).map(t => t.ref);
+				if (refs.length) state.waits.push({ ...run, refs });
+			},
+			// A Workflow ended, named by its call's or its task's id: the line telling the lead to review, or undefined when no task is left to review.
+			waitEnded(ctx: HostContext, id: string, status?: string): string | undefined {
+				if (!main(ctx) || sid(ctx) !== currentId) return undefined;
+				const at = state.waits.findIndex(w => w.call === id || w.task === id);
+				return at < 0 ? undefined : endedWait(state.waits.splice(at, 1)[0], status);
+			},
+			// No Workflow is running any more: every wait ends, and its line waits for the lead's next result.
+			waitsEnded(ctx: HostContext): void {
+				if (!main(ctx) || sid(ctx) !== currentId) return;
+				// Each task is named once, by the first ended wait that held it.
+				const named = new Set<string>();
+				for (const w of state.waits.splice(0)) {
+					const refs = w.refs.filter(ref => !named.has(ref) && state.plan.tasks.some(t => t.ref === ref && OPEN.has(t.status) && leads(t)));
+					refs.forEach(ref => named.add(ref));
+					if (refs.length) tellLead(`wait-ended:${w.call}`, waitEndedLine({ label: w.label, refs }), ctx);
+				}
+			},
 			section: todoSection,
 			// The `Kata:` line a refused done for the item named `content` carries, from the plan as last read; undefined when the shell ran nothing it could cite.
 			seen: (content: string): string | undefined => {

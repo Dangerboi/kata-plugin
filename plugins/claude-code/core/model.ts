@@ -221,6 +221,7 @@ export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.a
 export const delegateKeys = (namespace: string) => ({
 	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,
 	status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
+	name: `${namespace}.subagent_name`, run: `${namespace}.workflow_run`, runAgent: `${namespace}.workflow_agent`,
 });
 // The id AgentsView lists a delegate's session under: the host's own session id behind the prefix AgentsView gives that host's sessions.
 const ARCHIVE_PREFIX: Record<string, string> = { claude: "agent-", omp: "omp:", pi: "pi:", opencode: "opencode:" };

@@ -170,8 +170,8 @@ export type DelegateHost = { status?: string; parentAgent?: string; alsoHeldBy?:
 // A teammate is lowercase letters, digits and `._-`, starting with a letter or digit, at most TEAMMATE_LENGTH characters.
 const TEAMMATE_LENGTH = 64, SALT_LENGTH = 6;
 export const TEAMMATE = new RegExp(`^[a-z0-9][a-z0-9._-]{0,${TEAMMATE_LENGTH - 1}}$`);
-export function teammateFor(id: string, salt?: string): string {
-	const base = id.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "") || "agent";
+export function teammateFor(id: string, salt?: string, name?: string): string {
+	const base = (name || id).toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "") || "agent";
 	return `${base.slice(0, TEAMMATE_LENGTH - 1 - SALT_LENGTH)}-${digest(salt ? `${salt}:${id}` : id).slice(0, SALT_LENGTH)}`;
 }
 
@@ -194,6 +194,9 @@ export interface DelegateRecord {
 	id: string;
 	// What messages call it, when that is not its id: a pi child's name (see childName in pi-child.ts).
 	name?: string;
+	// The Workflow run the agent belongs to and its place in it, when the host says (Claude Code's Workflow tool).
+	run?: string;
+	runAgent?: number;
 	sessionId: string;
 	// The id AgentsView lists the delegate's own session under, once the host knows it; `archived` is where it last went: the issue and the id.
 	archiveId?: string;
@@ -307,7 +310,7 @@ export type DelegateEvent =
 	// A later one (a follow-up, a revival, a resumed child) goes on with the record there is: its issue when that is still open
 	// (a closed one is never reopened and only takes the run's report as a comment), or the plan parent its report went on.
 	| { type: "started"; id: string; sessionId: string; archiveId?: string; leadSessionId: string; leadTeammate: string; leadInbox?: string; teammate: string; text: string; context?: string; agent?: string;
-		name?: string; description?: string; parentAgentId?: string; isTeammate?: boolean; dir?: string; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; untracked?: boolean; refused?: Refused }
+		name?: string; description?: string; parentAgentId?: string; isTeammate?: boolean; dir?: string; parent?: string; workspace?: string; parentLabel?: string; call?: string; index?: number; run?: string; runAgent?: number; untracked?: boolean; refused?: Refused }
 	// The id AgentsView lists the delegate's own session under became known, or changed.
 	| { type: "archived"; id: string; archiveId: string }
 	// The delegate ran a tool: blocks rollback at exit.
@@ -476,9 +479,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		...(host.status ? [[host.status, () => "running"] as const] : []),
 		[META.status, () => "in_progress"],
 	];
+	// The agent's identity on its issue: its name and, for a Workflow agent, the run and its place in it. A key the agent has no value for is unset.
+	const IDENTITY: (readonly [string, (r: DelegateRecord) => string | undefined])[] = [
+		[keys.name, r => r.name ? nameOf(r) : undefined], [keys.run, r => r.run], [keys.runAgent, r => r.runAgent === undefined ? undefined : String(r.runAgent)],
+	];
 	// What a rollback unsets or restores beside the status and teammate. The subagent id goes last: a partial rollback leaves the
 	// task marked delegated, and its absence marks a finished one.
-	const RELEASED = [...MARKS.map(([key]) => key).filter(key => key !== keySubagent && key !== META.status), keyArchive, keySubagent];
+	const RELEASED = [...MARKS.map(([key]) => key).filter(key => key !== keySubagent && key !== META.status), ...IDENTITY.map(([key]) => key), keyArchive, keySubagent];
 	const HELD = [keySubagent, ...(host.alsoHeldBy ?? [])];
 	const heldBy = (metadata: Record<string, unknown> | undefined) => HELD.some(key => !!metadata?.[key]);
 	const refOf = (r: DelegateRecord) => r.ref ?? r.planRef;
@@ -615,7 +622,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 
 	function capture(issue: KataIssue): Restore {
-		const meta: Record<string, unknown> = Object.fromEntries([META.teammate, META.attention, keyArchive, ...MARKS.map(([key]) => key)].map(key => [key, issue.metadata?.[key]]));
+		const meta: Record<string, unknown> = Object.fromEntries([META.teammate, META.attention, keyArchive, ...MARKS.map(([key]) => key), ...IDENTITY.map(([key]) => key)].map(key => [key, issue.metadata?.[key]]));
 		// The sweep's message is saved only when there is one: `decide` may clear it, and a rollback must bring it back.
 		if (Object.hasOwn(issue.metadata ?? {}, META.attentionMsg)) meta[META.attentionMsg] = issue.metadata![META.attentionMsg];
 		return { claimed: !issue.owner, meta, ...(issue.owner && issue.assignment_expires_on ? { expires: issue.assignment_expires_on } : {}) };
@@ -737,7 +744,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		save(job, r);
 		if (retake) await env.kata.run(job, ["meta", "set", ref, META.teammate, r.teammate, "--if-match", String(issue.revision)], cwd);
 		if (issue.status !== "open") throw new Error(`Delegated task ${ref} is already closed.`);
-		for (const [key, value] of MARKS) await env.kata.run(job, ["meta", "set", ref, key, value(r)], cwd);
+		for (const [key, value] of MARKS) await env.kata.run(job, ["meta", "set", ref, key, "--", value(r)], cwd);
+		for (const [key, value] of IDENTITY) {
+			const v = value(r);
+			if (v !== undefined) await env.kata.run(job, ["meta", "set", ref, key, "--", v], cwd);
+			else if (issue.metadata?.[key] !== undefined) await env.kata.run(job, ["meta", "unset", ref, key], cwd);
+		}
 		issue = await env.owned(job, ref, cwd, { who: { teammate: r.teammate, delegate: true } });
 		issue = await env.clearExpiryFlag(job, ref, cwd, issue);
 		if (r.followUp) await clearHandBack(job, ref, cwd, issue).catch(env.debug);
@@ -808,7 +820,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// The delegate's keys are the second to last step: the issue stops showing a delegate that is gone before the lead's claim gets its deadline back.
 	async function rollback(job: Job, r: DelegateRecord, issue: KataIssue, restore: Restore) {
 		const ref = refOf(r)!, cwd = r.binding!.workspace;
-		const set = (key: string) => restore.meta[key] === undefined ? ["meta", "unset", ref, key] : ["meta", "set", ref, key, String(restore.meta[key])];
+		const set = (key: string) => restore.meta[key] === undefined ? ["meta", "unset", ref, key] : ["meta", "set", ref, key, "--", String(restore.meta[key])];
 		const mine = await claimForSettle(job, ref, cwd, issue, r.teammate);
 		let current = mine ?? issue;
 		if (mine) {
@@ -1383,7 +1395,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	return {
 		apply,
-		start: (host, within) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox(), teammate: teammateFor(host.id, host.leadSessionId), ...host }, within),
+		start: (host, within) => apply({ type: "started", leadTeammate: env.teammate(), leadInbox: env.inbox(), teammate: teammateFor(host.id, host.leadSessionId, host.name), ...host }, within),
 		check,
 		release: call => { reservations.delete(call); checks.delete(call); },
 		untrackedAtSpawn,
