@@ -360,8 +360,26 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	live?.deciding.get(e.agentId)?.cancel();
 	const result = await delegateCall($, e, next);
 	if (live) noteBackground(live, e, result);
-	return live ? withInbox($, live, e.agentId, result) : result;
+	return live ? withInbox($, live, e.agentId, await heldClose($, live, e, result)) : result;
 };
+
+// A subagent's own `kata close <its item> --done` that Kata refused for the open child issues of the agents that share the item: the core holds it and retries it once they close,
+// and the agent is told so. Whether Kata refused it is read from the item (still open, children open), not from the output; any other outcome adds nothing.
+// Only a Workflow run's agents share an item, so only this host can have children to wait for.
+async function heldClose($: EngineInterface, rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result: ToolCallResult): Promise<ToolCallResult> {
+	if (e.agentId === undefined || e.tool !== "Bash" || typeof e.command !== "string" || result.deny !== undefined) return result;
+	try {
+		const found = await find($, e.agentId);
+		if (!found?.record?.binding || found.record.state !== "assigned") return result;
+		for (const close of found.rt.core.shell.doneCloses(e.command, found.record.binding.workspace)) {
+			const line = await waitFor($, found.rt, found.rt.core.delegates.closeRefused(found.record.id, close, NO_JOB), EVENT_MS);
+			if (line) return { ...result, context: [...(result.context ?? []), line] };
+		}
+	} catch (error) {
+		rt.debug(error);
+	}
+	return result;
+}
 
 // A delegate's own Kata inbox, after any of its tool results but `todo`: what changed since it last saw it (see `tools.inbox`).
 function withInbox($: EngineInterface, rt: Runtime, agentId: string, result: ToolCallResult): ToolCallResult {

@@ -7,7 +7,7 @@ import { createAsides } from "./asides";
 import { createKataCore, entryName, PROMPT_TAGS, TODO_SCHEMA, type Lead, type ShutdownReason } from "./kata-core";
 import { mcpCarriesTeammate } from "./mcp";
 import { delegateWhere } from "./kata-toml";
-import { DESCRIPTION } from "./wording";
+import { DESCRIPTION, TODO_WORDING } from "./wording";
 import type { ChildParent } from "./pi-child";
 import { NO_JOB } from "./kata-cli";
 import { debugTo, switchValue, transcriptEnv, type CoreEnvName, type Platform } from "./platform";
@@ -18,6 +18,8 @@ import { quote } from "./shell-lex";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
 
 const NAMESPACE = "pi";
+// A pi child's `Kata task:` line makes no item (its core reads the lead's plan, not its own), so a refusal offers no such line.
+const PI_WORDING = { ...TODO_WORDING, ownItem: undefined };
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
 const PLUGIN_VERSION = "3.5.0";
 const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
@@ -172,7 +174,7 @@ export default async function piKata(pi: ExtensionAPI) {
 		allowUI: ctx => ctx.hasUI === true,
 		isMain: () => role.kind !== "child",
 		delegateStore: store,
-	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, explicitRef: () => childParent() ? undefined : explicit, debugFile: firstSet(ENV.debug), delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent] },
+	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, wording: PI_WORDING, explicitRef: () => childParent() ? undefined : explicit, debugFile: firstSet(ENV.debug), delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent] },
 		sessionInbox: () => role.kind === "main" && !shared && switchValue(process.env[ENV.sessionInbox]) !== false ? "pi" : undefined });
 
 	let lead: Lead = { workspace: path.resolve(process.cwd()) };

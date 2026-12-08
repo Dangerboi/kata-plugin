@@ -298,3 +298,21 @@ test("a ref is in task position when marked, or when it prefixes the first line"
   expect(taskPosition("p#bbbb: fix the parser\nsee p#cccc", "p#cccc")).toBe(false);
   expect(taskPosition('Summarise {"pr":"p#bbbb"}', "p#bbbb")).toBe(false);
 });
+
+// An item an agent of the spawn's own Workflow run holds is shared through a child issue, unless it is blocked.
+test("a blocked item that the run's agent holds takes no child: the spawn is untracked and reports on it", () => {
+  const held = (key: string): Held => new Map<string, string | undefined>([[key, "wf_1"]]);
+  const plain = task("p#aaaa", "Triage the inbox", "blocked");
+  expect(resolveSpawn("Work p#aaaa", { tasks: [plain], parent: "p#par" }, held("p#aaaa"), P, "The task", TODO_WORDING, new Set(), "wf_1")).toEqual({ blocked: { ref: "p#aaaa" } });
+  expect(resolveSpawn("Work p#aaaa", { tasks: [{ ...plain, status: "pending" }], parent: "p#par" }, held("p#aaaa"), P, "The task", TODO_WORDING, new Set(), "wf_1")).toMatchObject({ childOf: "p#aaaa" });
+  const item = task("item:fix", "p#bbbb: Fix the lexer", "blocked", { ticket: "p#bbbb" });
+  expect(resolveSpawn('Work "Fix the lexer"', { tasks: [item] }, held("p#bbbb"), P, "The task", TODO_WORDING, new Set(), "wf_1")).toEqual({ blocked: { ref: "p#bbbb" } });
+});
+
+test("the refusal of a held item offers a Kata task line only where a delegate's line makes an item", () => {
+  const held: Held = new Map([["p#aaaa", undefined]]);
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  const message = (wording: typeof TODO_WORDING) => refusal(() => resolveSpawn("Work p#aaaa", { tasks }, held, P, "The task", wording)).message;
+  expect(message(TODO_WORDING)).toContain('"Kata task: <title>"');
+  expect(message({ ...TODO_WORDING, ownItem: undefined })).toBe("Plan task p#aaaa is already delegated. Wait for the agent that holds it, or name another open item.");
+});

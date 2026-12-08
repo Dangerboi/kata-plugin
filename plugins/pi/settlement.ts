@@ -17,7 +17,9 @@ export const MAX_FAILURES = 3;
 
 // `label`: the lead asked for this close, so the session that closes it (now or on a later drain) is labelled with the ticket.
 export type CloseRequest = { key: string; message: string; evidence: string[]; label?: true };
-export type PendingClose = CloseRequest & { cwd: string };
+// A plain task's close held for its children: `args` is the close as it was written (`close <ref> --done --message …`, see `doneCloses`), without the revision guard and the idempotency key, and its retry sends it whole.
+export type TaskHold = { key: string; args: string[] };
+export type PendingClose = ((CloseRequest & { args?: undefined }) | TaskHold) & { cwd: string };
 // `parent`: the plan parent of a plan task's close; none for a ticket item's.
 export type TaskClose = { task: Task; to: Status; change: Change; cwd: string; at: number; parent?: string };
 export type SettlementSnapshot = {
@@ -37,6 +39,10 @@ export interface SettlementDeps {
 	due(): void;
 	delegatesRunning(): boolean;
 	itemsOpen(ticket: string): boolean;
+	// Whether a held close of a plain task still stands: its item is still open in the plan (a block, start or drop of it cancels the hold when it is made).
+	taskWanted(ref: string): boolean;
+	// Whether an agent still holds the issue: its close waits for the agent to hand it back.
+	heldByAgent(ref: string): boolean;
 	performTask(job: Job, pending: TaskClose): Promise<void>;
 	performTicket(job: Job, ticket: string, request: PendingClose): Promise<void>;
 	// A close was dropped: label the issue needs-review and comment with Kata's error code.
@@ -57,7 +63,11 @@ export interface Settlement {
 	rebaseTaskClose(ref: string, revision: number, bumps: number): void;
 	// Drop the task's pending removal and its failure count; a pending completion stays.
 	cancelRemoval(ref: string): void;
-	holdTicketClose(ticket: string, request: CloseRequest, cwd: string): void;
+	// Holds the close of `ref` until its open children close (see `drain`); a later hold of the same ref replaces it.
+	holdClose(ref: string, request: CloseRequest | TaskHold, cwd: string): void;
+	hasHeldClose(ref: string): boolean;
+	// Drops the held close of a plain task (a ticket's stays: its items decide it).
+	cancelHeldClose(ref: string): void;
 	addAutoParent(binding: Binding): void;
 	dropAutoParent(parent: string): void;
 	// The plan parent was deleted: drop its automatic parent's close and its plan tasks' pending closes.
@@ -189,7 +199,11 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		await deps.flag(job, ref, cwd, error).catch(debug);
 	}
 
-	function dropTask(ref: string) { retries.delete(ref); failures.delete(taskKey(ref)); throttled.delete(ref); }
+	// A pending close of a plain task: the lead's done or its agent's own, held while child issues are open.
+	function dropTask(ref: string) {
+		retries.delete(ref); failures.delete(taskKey(ref)); throttled.delete(ref);
+		if (pendingCloses.get(ref)?.args) { pendingCloses.delete(ref); failures.delete(ticketKey(ref)); }
+	}
 
 	async function drainTasks(job: Job) {
 		// Siblings share the throttle: after one refusal under a parent, its other children wait for the next drain.
@@ -214,8 +228,8 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		for (const [ticket, pending] of pendingCloses) {
 			try {
 				const view: KataShow = await kata.show(job, ticket, pending.cwd);
-				if (view.issue.status !== "open" || deps.itemsOpen(ticket)) { pendingCloses.delete(ticket); failures.delete(ticketKey(ticket)); throttled.delete(ticket); continue; }
-				if (openChildren(view, ticket).length) continue;
+				if (view.issue.status !== "open" || (pending.args ? !deps.taskWanted(ticket) : deps.itemsOpen(ticket))) { pendingCloses.delete(ticket); failures.delete(ticketKey(ticket)); throttled.delete(ticket); continue; }
+				if (openChildren(view, ticket).length || (pending.args && deps.heldByAgent(ticket))) continue;
 				await deps.performTicket(job, ticket, pending);
 				pendingCloses.delete(ticket); failures.delete(ticketKey(ticket));
 			} catch (error) {
@@ -375,7 +389,9 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 			if (pending?.task.revision !== undefined && revision >= pending.task.revision && revision - pending.task.revision <= bumps) pending.task.revision = revision;
 		},
 		cancelRemoval(ref) { if (retries.get(ref)?.change.remove === true) dropTask(ref); },
-		holdTicketClose(ticket, request, cwd) { pendingCloses.set(ticket, { ...request, cwd }); failures.delete(ticketKey(ticket)); },
+		holdClose(ref, request, cwd) { pendingCloses.set(ref, { ...request, cwd }); failures.delete(ticketKey(ref)); },
+		hasHeldClose: ref => pendingCloses.has(ref),
+		cancelHeldClose(ref) { if (pendingCloses.get(ref)?.args) { pendingCloses.delete(ref); failures.delete(ticketKey(ref)); } },
 		addAutoParent(binding) { autoParents.set(binding.parent, binding); parentDone.delete(binding.parent); },
 		dropAutoParent(parent) { autoParents.delete(parent); },
 		dropPlan(parent) {

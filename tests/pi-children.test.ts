@@ -1012,6 +1012,9 @@ test("a lead refuses a pi-subagents call whose task names a plan item an earlier
   const refused = await lead.event("tool_call", { toolName: "subagent", toolCallId: "held-0", input: { agent: "worker", task: "Complete Held subagent task" } });
   expect(refused.block).toBe(true);
   expect(refused.reason).toContain("already delegated");
+  // A pi child's Kata task line makes no item, so the refusal does not offer one.
+  expect(refused.reason).toContain("Wait for the agent that holds it, or name another open item.");
+  expect(refused.reason).not.toContain("Kata task:");
   const parallel: any = { workflow: "parallel", args: { tasks: [{ agent: "a", task: "Complete Free subagent task" }, { agent: "b", task: "Complete Held subagent task" }] } };
   expect((await lead.event("tool_call", { toolName: "subagent", toolCallId: "held-2", input: parallel })).block).toBe(true);
   expect(parallel.options.extensionBindings["kata-pi/1"].sessionId).toBe(lead.sid);

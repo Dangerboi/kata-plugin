@@ -632,7 +632,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		due: () => { void serial(drain).catch(debug); },
 		delegatesRunning: () => delegates.running(),
 		itemsOpen: ticket => state.named.some(t => t.ticket === ticket && OPEN.has(t.status)),
-		performTask, performTicket: (job, ticket, request) => owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET }).then(decision => closeWith(job, ticket, decision, request)),
+		taskWanted: ref => { const items = state.plan.tasks.filter(t => t.ref === ref || t.ticket === ref); return !items.length || items.some(t => OPEN.has(t.status)); },
+		heldByAgent: ref => delegates.holds(ref),
+		performTask, performTicket: (job, ticket, request) => request.args ? closeHeld(job, ticket, request.args, request) : owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET }).then(decision => closeWith(job, ticket, decision, request)),
 		flag: flagDropped, debug,
 	});
 	const workingDir = () => path.resolve(currentCtx?.cwd ?? platform.cwd());
@@ -679,6 +681,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 		},
 		describeParent: (job, where, delegate) => describeParent(job, where, delegate),
+		holdClose: holdTaskClose,
+		hasHeldClose: ref => settlement.hasHeldClose(ref),
+		cancelHeldClose: ref => settlement.cancelHeldClose(ref),
 		retryLater: () => settlement.schedule(),
 		inFolder: delegate => noteDelegateFolder(delegate),
 		debug, label: labels.request,
@@ -1378,7 +1383,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		try { await transition(job, task, "completed", { message: `Merged: ${task.content} (${url}); the session start found its PR merged`, evidence: [`pr:${url}`] }, cwd, undefined, false); }
 		catch (error) {
 			if (!(error instanceof ClosePending)) throw error;
-			tellLead(key, `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`);
+			tellLead(key, error instanceof ChildrenHeld
+				? `Kata: PR ${url} is merged; closing ${named} is held until its child issues of Workflow agents close, and the plugin closes it then.`
+				: `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`);
 			return;
 		}
 		// A ticket item that is not its ticket's last open item only notes the done on the ticket, which stays open.
@@ -1859,7 +1866,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			const open = openChildren(shown, ticket);
 			const many = open.length !== 1;
 			const ours = open.every(ref => state.plan.tasks.some(t => (t.ticket ?? t.ref) === ref) || delegates.isChild(ref));
-			if (ours) settlement.holdTicketClose(ticket, { ...request, key: noteKey(task, "close-after-children") }, cwd);
+			if (ours) settlement.holdClose(ticket, { ...request, key: noteKey(task, "close-after-children") }, cwd);
 			const why = `Every todo item for ${ticket} is done, but ${open.length} open ${many ? "children block" : "child blocks"} closing it, so it stays open.`;
 			await note(job, task, "blocked", ours
 				? `${why} It closes once ${many ? "they are" : "that child is"} closed; the plugin retries when ${many ? "they close" : "it closes"} during this session.`
@@ -1867,7 +1874,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 	}
 
-	async function closeWith(job: Job, ticket: string, decision: KataIssue, request: PendingClose) {
+	async function closeWith(job: Job, ticket: string, decision: KataIssue, request: Extract<PendingClose, { args?: undefined }>) {
 		await settlement.close(job, doneCloseArgs(ticket, decision.revision, request.message, request.evidence, { key: request.key }), request.cwd);
 		closedCount++;
 		ticketClosed.set(ticket, true);
@@ -2272,13 +2279,15 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// How many tasks and tickets this session has closed: the audit of an automatic parent runs after a todo op that closed one.
 	let closedCount = 0;
 	class ClosePending extends Error {}
+	// A done held because the item's open children are agents' child issues: `closeParked` tells it apart from Kata's throttle.
+	class ChildrenHeld extends ClosePending {}
 	// How many block, drop and rm calls this session ran, and its value when each deferred done was told: the retry of a done starts the next task only if it is unchanged.
 	let stopOps = 0;
 	const deferredDone = new Map<string, number>();
 	async function closeTask(job: Job, args: string[], task: Task, to: Status, change: Change, cwd: string) {
 		try { await settlement.close(job, args, cwd); closedCount++; }
 		catch (error) {
-			if (isKataCode(error, "parent_has_open_children") && to === "completed" && !task.ticket) await holdForChildren(job, args, task, change, cwd);
+			if (isKataCode(error, "parent_has_open_children") && to === "completed" && !task.ticket) await holdForChildren(job, args, task, cwd);
 			if (!isKataCode(error, "sibling_throttle")) throw error;
 			const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent);
 			if (to === "completed") deferredDone.set(task.ref, stopOps);
@@ -2287,15 +2296,35 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 	}
 
-	// A done on an item whose open children are all issues of Workflow agents that shared it: the close is held and retried at each drain until they close.
-	// Anything else Kata refuses stays the caller's error.
-	async function holdForChildren(job: Job, args: string[], task: Task, change: Change, cwd: string) {
-		const open = openChildren(await kata.show(job, task.ref, cwd), task.ref);
-		if (!open.length || !open.every(ref => delegates.isChild(ref))) return;
-		const message = args[args.indexOf("--message") + 1] ?? "", evidence = args.flatMap((a, i) => a === "--evidence" ? [args[i + 1]!] : []);
-		settlement.holdTicketClose(task.ref, { key: noteKey(task, "close-after-children"), message, evidence }, cwd);
+	// The close of a plain task whose Kata refused it for open children, held (see settlement.ts) when each of them is a child issue of a Workflow agent that shared the item: it is retried
+	// whole, with its message, comment and evidence, once they close. The open children, or undefined when the close is not held (anything else Kata refuses stays the caller's error).
+	async function holdTaskClose(job: Job, ref: string, cwd: string, written: string[]): Promise<string[] | undefined> {
+		const shown = await kata.show(job, ref, cwd);
+		if (shown.issue.status !== "open") return undefined;
+		const open = openChildren(shown, ref);
+		if (!open.length || !open.every(child => delegates.isChild(child))) return undefined;
+		// The retry guards the revision it reads and keys itself.
+		const args: string[] = [];
+		for (let i = 0; i < written.length; i++) { if (written[i] === "--if-match" || written[i] === "--idempotency-key") i++; else args.push(written[i]!); }
+		settlement.holdClose(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args }, cwd);
 		persist(job);
-		throw new ClosePending(`Done for "${task.content}" is held: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} of Workflow agents that shared it, and Kata closes ${task.ref} only after its children. It stays open; the plugin closes it with this evidence once ${open.length === 1 ? "that child closes" : "they close"}.`);
+		return open;
+	}
+
+	// A done the lead made on such an item.
+	async function holdForChildren(job: Job, args: string[], task: Task, cwd: string) {
+		const open = await holdTaskClose(job, task.ref, cwd, args);
+		if (!open) return;
+		throw new ChildrenHeld(`Done for "${task.content}" is held: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} of Workflow agents that shared it, and Kata closes ${task.ref} only after its children. It stays open; the plugin closes it with this evidence once ${open.length === 1 ? "that child closes" : "they close"}, unless you block, restart or drop the item first.`);
+	}
+
+	// The retry of a held close: the close as it was written, under the revision read now.
+	async function closeHeld(job: Job, ref: string, args: string[], request: { key: string; cwd: string }) {
+		const decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
+		await settlement.close(job, [...args, "--if-match", String(decision.revision), "--idempotency-key", request.key], request.cwd);
+		closedCount++;
+		await tidyAfterClose(job, ref, request.cwd, afterClose(decision, "done")).catch(debug);
+		if (state.plan.tasks.some(t => t.ref === ref)) await load(job, state.plan.workspace).catch(debug);
 	}
 
 	async function performTask(job: Job, pending: TaskClose) {
@@ -4884,6 +4913,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			check: delegates.check,
 			release: delegates.release,
 			reserve: delegates.reserve,
+			closeRefused: delegates.closeRefused,
 			untrackedAtSpawn: delegates.untrackedAtSpawn,
 			toldAtSpawn: delegates.toldAtSpawn,
 			used: delegates.used,

@@ -8,6 +8,7 @@ export const WORDING: ToolWording = {
 	leftOut: "Send the list again with these items in it; to drop one, cancel it with a reason in a later call.",
 	retryTakeover: "send the list again with takeover: true",
 	takeOverFirst: "send the list with takeover: true",
+	ownItem: `give this work its own item with a "Kata task: <title>" line`,
 	// A claim the agent runs in its shell does not reach the plugin here.
 	feedsClaims: false,
 	// todowrite takes `ref` and `workspace` only on a session's first call, so the way out of a shared ticket, or of a plan in another project, is a fresh session.

@@ -42,6 +42,9 @@ export const REF_AFTER: Record<string, "one" | "all" | "move"> = Object.fromEntr
 	..."link add get rm ls".split(" ").map(op => [`docbank attachments ${op}`, "one"]),
 ]);
 const REF_OPTIONS = ["--parent", "--related", "--blocked-by", "--blocks", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "--duplicate-of", "--superseded-by"];
+// The options of a done close that carry its words and proof; a retry keeps them as the caller wrote them.
+const CLOSE_VALUES = ["--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed"];
+
 export function callRefs(words: ShellWord[]): string[] {
 	const refs = new Set<string>();
 	const add = (value: string, qualifiedOnly = false) => { for (const part of value.split(",")) { const ref = part.trim(); if (QUALIFIED_REF_ONLY.test(ref) || (!qualifiedOnly && SHORT_ID_ONLY.test(ref))) refs.add(ref); } };
@@ -446,8 +449,22 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return edits;
 	}
 
+	// Each `kata close <ref> --done` (or `--audit-no-change`) of `command`: the ref and the close as written, without the options a retry sets itself (the revision guard and the idempotency key) or Kata's global ones.
+	function doneCloses(command: string, cwd: string): { ref: string; args: string[] }[] {
+		return commands(command, cwd).flatMap(invocation => {
+			const parsed = shellOptions(invocation.words), [kind, ref] = parsed.args;
+			const done = ["--done", "--audit-no-change"].find(flag => parsed.options.has(flag));
+			if (kind !== "close" || !ref || !done) return [];
+			const given = CLOSE_VALUES.flatMap(flag => (parsed.occurrences.get(flag) ?? []).flatMap(pair => {
+				const value = pair[1]?.value ?? pair[0]!.value.slice(flag.length + 1);
+				return value ? [flag, value] : [];
+			}));
+			return [{ ref, args: ["close", ref, done, ...given] }];
+		});
+	}
+
 	return {
-		commands, variableCommand, call, folders, withTranscript, mcpCommands, mcpDelegate,
+		commands, variableCommand, call, folders, withTranscript, mcpCommands, mcpDelegate, doneCloses,
 		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}, where?: Where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where)),
 		// Each bare `kata` word that runs Kata, as the configured executable.
 		useExecutable: (command: string) => executable === "kata" ? command : splice(command, commands(command).filter(invocation => invocation.executable.value === "kata").map(invocation => ({ start: invocation.executable.start, end: invocation.executable.end, value: quote(executable) }))),

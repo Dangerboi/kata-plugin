@@ -8,7 +8,7 @@ import { delegatesFixture } from "./delegates-fixture";
 import { expectRules } from "./rules";
 
 // Delegate assignment: a started delegate takes its plan task or ticket, `check` refuses and reserves, and what the lead may still start.
-const { PROJECT, cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, refOf, ticketRef, closeByDelegate, heldByAnotherDelegate, savedDelegates, requestsFor, resume } = delegatesFixture();
+const { PROJECT, cwd, kata, show, issue, labels, fault, lead, LEAD, taskOf, qref, refOf, ticketRef, closeByDelegate, heldByAnotherDelegate, savedDelegates, requestsFor, resume, closesOf } = delegatesFixture();
 
 test("a started delegate matching a plan task is assigned it: claim, teammate, delegate keys, in progress, attention ok", async () => {
   const a = lead(); const parent = await a.plan(["Build the alpha widget", "Lead keeps leading"]);
@@ -590,7 +590,7 @@ test("a run that already made the capped number of items by Kata task lines runs
   for (const r of records) a.store.put({ ...r, text: "" } as any);
   await a.delegates.apply(a.started("late", "Kata task: One more", { run: "wf_cap", itemPhase: "P" }), NO_JOB);
   expect(a.store.get("late")?.state).toBe("untracked");
-  expect(((await a.view()).content[0].text as string)).toContain('Workflow run wf_cap reached 250 plan items made by "Kata task:" lines');
+  expect(((await a.view()).content[0].text as string)).toContain("Workflow run wf_cap reached 250 plan items and child issues made for its agents");
   expect((await show(parent)).children.some((c: any) => c.title === "One more")).toBe(false);
 });
 
@@ -633,4 +633,68 @@ test("a Kata task line does not hide the refusal of another ticket the text mark
   const foreign = await ticketRef("Foreign ticket");
   await heldByAnotherDelegate(foreign, "other");
   await expectRejection(a.delegates.check([`task: ${foreign}\nKata task: Existing job`], undefined, undefined, NO_JOB), /cannot be delegated|already delegated|held/);
+});
+
+// The agents of one Workflow run that share an item: the first holds it, each further one gets a child issue made when it is decided.
+test("a spawn that reserved a child of an item whose holder was released since resolves again and takes the item itself", async () => {
+  const a = lead(); await a.plan(["Build the sigma widget"]);
+  const text = 'Complete "Build the sigma widget"';
+  const [item] = await a.delegates.check([text], "sig-1", { run: "r1" }, NO_JOB);
+  const [shared] = await a.delegates.check([text], "sig-2", { run: "r1" }, NO_JOB);
+  expect(shared.childOf).toBe(item.ref);
+  a.delegates.release("sig-1");
+  await a.delegates.apply(a.started("sig2", text, { call: "sig-2", run: "r1" }), NO_JOB);
+  expect(a.store.get("sig2")).toMatchObject({ state: "assigned", ref: item.ref });
+  expect(a.store.get("sig2")?.childOf).toBeUndefined();
+  expect((await show(item.ref!)).children ?? []).toHaveLength(0);
+});
+
+const childRecords = (a: ReturnType<typeof lead>, item: string, made: boolean) => Array.from({ length: 250 }, (_, i) => ({ id: `cc-${i}`, sessionId: `cc-${i}`, leadSessionId: a.id, leadTeammate: LEAD, teammate: `mate-cc-${i}`, run: "wf_cc", text: "",
+  ...(made ? { state: "settled", exited: "completed", childOf: { item, title: "Build the tau widget", ref: `${PROJECT}#c${i}`, told: true } } : { state: "started", childOf: { item, title: "Build the tau widget" } }) }));
+
+test("a run that made the capped number of children runs its next agent untracked, with the cap told once", async () => {
+  const a = lead(); await a.plan(["Build the tau widget"]);
+  const text = 'Complete "Build the tau widget"';
+  const [item] = await a.delegates.check([text], "tau-0", { run: "wf_cc" }, NO_JOB);
+  await a.delegates.apply(a.started("tau0", text, { call: "tau-0", run: "wf_cc" }), NO_JOB);
+  for (const r of childRecords(a, item.ref!, true)) a.store.put(r as any);
+  await a.delegates.check([text], "tau-1", { run: "wf_cc" }, NO_JOB);
+  await a.delegates.apply(a.started("tau1", text, { call: "tau-1", run: "wf_cc" }), NO_JOB);
+  expect(a.store.get("tau1")?.state).toBe("untracked");
+  expect(a.store.get("tau1")?.childOf).toBeUndefined();
+  const lines = ((await a.view()).content[0].text as string).split("\n").filter(l => l.includes("reached 250 plan items and child issues"));
+  expect(lines).toHaveLength(1);
+  expect((await show(item.ref!)).children ?? []).toHaveLength(0);
+});
+
+test("children still waiting to be made do not count against a run's cap", async () => {
+  const a = lead(); await a.plan(["Build the tau widget"]);
+  const text = 'Complete "Build the tau widget"';
+  const [item] = await a.delegates.check([text], "tau-0", { run: "wf_cc" }, NO_JOB);
+  await a.delegates.apply(a.started("tau0", text, { call: "tau-0", run: "wf_cc" }), NO_JOB);
+  for (const r of childRecords(a, item.ref!, false)) a.store.put(r as any);
+  await a.delegates.check([text], "tau-1", { run: "wf_cc" }, NO_JOB);
+  await a.delegates.apply(a.started("tau1", text, { call: "tau-1", run: "wf_cc" }), NO_JOB);
+  expect(a.store.get("tau1")).toMatchObject({ state: "assigned" });
+  expect(a.store.get("tau1")?.childOf?.ref).toBeDefined();
+});
+
+test("a child whose agent ran a tool but whose assignment failed is dropped with a reason that does not say it ran none", async () => {
+  const a = lead(); await a.plan(["Build the upsilon widget"]);
+  const text = 'Complete "Build the upsilon widget"';
+  const [item] = await a.delegates.check([text], "ups-1", { run: "r1" }, NO_JOB);
+  await a.delegates.apply(a.started("ups1", text, { call: "ups-1", run: "r1" }), NO_JOB);
+  await a.delegates.check([text], "ups-2", { run: "r1" }, NO_JOB);
+  fault.failing = args => args[0] === "claim";
+  await a.delegates.apply(a.started("ups2", text, { call: "ups-2", run: "r1" }), NO_JOB);
+  fault.failing = undefined;
+  const kids = (await show(item.ref!)).children as any[];
+  expect(kids).toHaveLength(1);
+  await a.delegates.apply({ type: "ranTool", id: "ups2" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "ups2", outcome: "completed" }, NO_JOB);
+  const child = `${PROJECT}#${kids[0].short_id}`;
+  expect((await show(child)).issue.status).toBe("closed");
+  const message = (await closesOf(kids[0].short_id))[0].payload.message as string;
+  expect(message).not.toContain("before it ran a tool");
+  expect(message).toContain("ran without this child issue");
 });

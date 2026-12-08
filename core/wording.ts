@@ -27,6 +27,8 @@ export interface ToolWording {
 	// work as child issues of `ticket`.
 	retryTakeover: string;
 	takeOverFirst: string;
+	// A clause: how a spawn whose item is held gets one of its own, when the host's delegates can (a `Kata task:` line makes the item); absent when they cannot.
+	ownItem?: string;
 	planUnder(ticket: string): string;
 	// What the host calls its own todo list in the notes and comments the core writes when it mirrors that list; absent: "the todo list".
 	list?: string;
@@ -47,6 +49,7 @@ export const TODO_WORDING: ToolWording = {
 	leftOut: "To replace them, call init again with replace: true.",
 	retryTakeover: "repeat the call with takeover: true",
 	takeOverFirst: "todo start with takeover: true",
+	ownItem: `give this work its own item with a "Kata task: <title>" line`,
 	feedsClaims: true,
 	planUnder: ticket => `todo init with ref ${ticket}`,
 	bind: ref => `\`todo init\` with \`ref: ${ref}\`, or the bare \`kata claim ${ref}\``,
@@ -249,8 +252,11 @@ export const markerRemovedLine = (name: string, title: string, ref: string) => `
 export const markerLocalLine = (name: string, title: string) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan is local (Kata was unreachable when it was made), so no item was made and it runs untracked.`;
 export const markerTakenLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which another agent already works or holds, so it ran untracked with ${ref} as context.`;
 export const markerClosedLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the prompt.`;
-export const childCapLine = (run: string, cap: number) => `Kata: Workflow run ${run} reached ${cap} plan items and child issues made for its agents; its later agents run untracked.`;
-export const markerCapLine = (run: string, cap: number) => `Kata: Workflow run ${run} reached ${cap} plan items made by "Kata task:" lines; its later agents run untracked.`;
+// The plan items made by "Kata task:" lines and the child issues made for agents that share an item count together.
+export const runCapLine = (run: string, cap: number) => `Kata: Workflow run ${run} reached ${cap} plan items and child issues made for its agents; its later agents run untracked.`;
+// The lead's line when an agent's own close of an item was refused for open child issues and is held; the agent's own line says the same to the agent.
+export const closeHeldLine = (name: string, ref: string, children: number) => `Kata: subagent ${name} finished ${ref}, but ${children === 1 ? "a child issue" : `${children} child issues`} of Workflow agents that shared it ${children === 1 ? "is" : "are"} still open, so Kata refused its close. The plugin closes ${ref} with ${name}'s message and evidence once ${children === 1 ? "it closes" : "they close"}, unless you block, restart or drop the item first.`;
+export const closeHeldAgentLine = (ref: string, open: readonly string[]) => `Kata refused this close because ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} of other agents that share ${ref}, and ${ref} closes only after its children. The plugin holds your close and makes it with this message and evidence once ${open.length === 1 ? "that child closes" : "they close"}: do not close ${ref} again, and end with your report.`;
 export const waitEndedLine = (wait: { label: string; refs: readonly string[] }, status?: string) =>
 	`Kata: Workflow ${wait.label} ended${status ? ` (${status})` : ""}; ${wait.refs.join(", ")} waited on it: review its result, then mark each done with evidence, block or drop it.`;
 const agentNames = (names: readonly string[]) => names.length > 5 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : names.join(", ");
@@ -275,7 +281,7 @@ export function todoNoticeLine(n: TodoNotice): string {
 			return `Kata: ${c} agent${c === 1 ? "" : "s"} of Workflow run ${n.run} ${c === 1 ? "was" : "were"} refused and did not run (${agentNames(n.names)}): ${n.reason}`;
 		}
 		case "items-made": return `Kata: Workflow run ${n.run} added ${n.count} plan item${n.count === 1 ? "" : "s"} under phase "${n.phase}" from "Kata task:" lines.`;
-		case "run-children": return `Kata: ${n.count} agent${n.count === 1 ? "" : "s"} of Workflow run ${n.run} work ${n.item} through child issues of their own, since another agent of the run holds it. ${n.item} closes only after its children.`;
+		case "run-children": return `Kata: ${n.count} agent${n.count === 1 ? " of" : "s of"} Workflow run ${n.run} ${n.count === 1 ? "works" : "work"} ${n.item} through ${n.count === 1 ? "a child issue" : "child issues"} of ${n.count === 1 ? "its" : "their"} own, since another agent of the run holds it. ${n.item} closes only after its children.`;
 		case "item-made": return `Kata: subagent ${n.name} added plan item "${n.title}" (${n.ref}) from its "Kata task:" line.`;
 		case "claim": return claimLine(n);
 		case "parent-unowned": return `Kata: parent ${n.ref} has no owner, and the plugin claims only the issues it makes${n.claim ? `: run \`kata claim ${n.ref}\` to own it` : ""}.`;
