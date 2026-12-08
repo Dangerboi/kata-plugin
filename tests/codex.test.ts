@@ -88,7 +88,22 @@ esac
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("Codex announces an emptied inbox once on polls and prompts", () => {
+test("Codex includes a pending inbox request on every prompt", () => {
+  const f = planFixture("repeated-inbox-lead");
+  try {
+    f.env.KATA_AUTHOR = "codex-builder";
+    f.env.KATA_INBOX_USER = "codex-builder/lead";
+    writeFileSync(path.join(f.root, "request"), JSON.stringify({ kata_api_version: 1, requests: [{ ref: "codextest#one", title: "Inbox item", from: "codex-builder", message: "Pending request" }] }));
+    const prompt = { hook_event_name: "UserPromptSubmit", prompt: "Continue" };
+    for (let i = 0; i < 2; i++) {
+      const result = f.run(prompt);
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain("Pending request");
+    }
+  } finally { f.close(); }
+});
+
+test("Codex announces an emptied inbox once on polls and clears it on prompts", () => {
   const f = planFixture("empty-inbox-lead");
   try {
     f.env.KATA_AUTHOR = "codex-builder";
@@ -104,8 +119,8 @@ test("Codex announces an emptied inbox once on polls and prompts", () => {
     expect(JSON.parse(f.run(bash).stdout).hookSpecificOutput.additionalContext).toContain("Kata inbox: empty now; the earlier requests need no action.");
     due(); expect(f.run(bash).stdout).toBe("");
     setRequest([item]); expect(f.run(prompt).stdout).toContain("Pending request");
-    setRequest([]); expect(f.run(prompt).stdout).toContain("Kata inbox: empty now; the earlier requests need no action.");
-    expect(f.run(prompt).stdout).not.toContain("empty now");
+    setRequest([]); expect(f.run(prompt).stdout).not.toContain("empty now");
+    due(); expect(f.run(bash).stdout).toBe("");
   } finally { f.close(); }
 });
 

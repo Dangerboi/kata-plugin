@@ -97,7 +97,7 @@ async function promptContext(core: any, ctx: any, state: CodexState): Promise<st
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
   const recipient = recipientInbox(state);
   recipient.polledAt = Date.now();
-  const inbox = inboxChange(recipient, sections.inbox || "");
+  const inbox = recipient.delivered = sections.inbox || "";
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
   if (agentId) return [codexWording(sections.assignment || ""), inbox].filter(Boolean).join("\n\n");
   return [sections.contract, sections.assignment, inbox, sections.todoRules, sections.plan, sections.todo]
