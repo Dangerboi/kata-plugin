@@ -113,8 +113,8 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
       isMain: ctx => !ctx?.agent,
     }, {
       namespace,
-      executable: process.env.KATA_EXECUTABLE || "kata",
-      executableVars: ["KATA_EXECUTABLE"],
+      executable: process.env.KATA_CODEX_EXECUTABLE || "kata",
+      executableVars: ["KATA_CODEX_EXECUTABLE"],
       env: name => process.env[name],
       closeParent: "shutdown",
       native: true,

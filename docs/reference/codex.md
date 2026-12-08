@@ -17,6 +17,8 @@ kata agent-hook install codex
 
 Set `[tools.update_plan] enabled = true` in Codex's configuration and trust the plugin in `/hooks`.
 
+To select the Kata executable (default `kata`), set `KATA_CODEX_EXECUTABLE` in the environment where Codex runs its hooks.
+
 ## Plan
 
 The plugin observes the whole `update_plan` list on every call. After Codex returns `Plan updated`, it mirrors new and changed steps into Kata and adds the current Kata plan, including refs, to `PostToolUse` and prompt context. Duplicate step text is refused. A step marked `completed` is refused while its Kata issue is open. Close the issue with evidence first. Codex has no cancelled status, so removing an open step is refused until the issue is closed as wontfix or the step is sent back in the list.

@@ -57,7 +57,7 @@ esac
 `);
   chmodSync(fake, 0o755);
   writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
-  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_AUTHOR: "codex-builder", KATA_INBOX_USER: "codex-builder/lead" };
+  const env = { ...process.env, PLUGIN_DATA: root, KATA_CODEX_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_AUTHOR: "codex-builder", KATA_INBOX_USER: "codex-builder/lead" };
   const lead = { session_id: "poll-lead", cwd: root };
   const statePath = path.join(root, "session", "poll-lead.json");
   const setRequest = (message: string) => writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [{ ref: "demo#one", title: "Inbox item", from: "codex-builder", message }] }));
@@ -102,7 +102,7 @@ esac
 `);
   chmodSync(fake, 0o755);
   writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
-  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_AUTHOR: "codex-builder", KATA_INBOX_USER: "codex-builder/lead" };
+  const env = { ...process.env, PLUGIN_DATA: root, KATA_CODEX_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_AUTHOR: "codex-builder", KATA_INBOX_USER: "codex-builder/lead" };
   const lead = { session_id: "recipients-lead", cwd: root };
   const setRequest = (message: string) => writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [{ ref: "demo#one", title: "Inbox item", from: "codex-builder", message }] }));
   const run = (event: Record<string, unknown>) => { const result = hook(root, env, { ...lead, ...event }); expect(result.status).toBe(0); return result.stdout; };
@@ -140,7 +140,7 @@ esac
 `);
   chmodSync(fake, 0o755);
   writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
-  const env: NodeJS.ProcessEnv = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_TEAMMATE: "codex-test-session" };
+  const env: NodeJS.ProcessEnv = { ...process.env, PLUGIN_DATA: root, KATA_CODEX_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_TEAMMATE: "codex-test-session" };
   delete env.KATA_INBOX_USER;
   try {
     const lead = { session_id: "derived-lead", cwd: root };
@@ -186,7 +186,7 @@ case "$1 $2" in
 esac
 `);
   chmodSync(fake, 0o755);
-  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_REF_GUARD: "on" };
+  const env = { ...process.env, PLUGIN_DATA: root, KATA_CODEX_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_REF_GUARD: "on" };
   return { root, env, close: () => rmSync(root, { recursive: true, force: true }) };
 }
 
@@ -217,7 +217,7 @@ esac
   writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
   mkdirSync(path.join(root, "session"), { recursive: true });
   if (seed) writeFileSync(path.join(root, "session", `${session}.json`), JSON.stringify({ entries: [{ type: "custom", customType: "io.kata.codex.state", data: { version: 1, sessionId: session, ownSessions: [session], plan: { parent: "demo#par1", tasks: [], workspace: root } } }], plans: [], delegates: [], calls: [] }));
-  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home") };
+  const env = { ...process.env, PLUGIN_DATA: root, KATA_CODEX_EXECUTABLE: fake, KATA_HOME: path.join(root, "home") };
   const lead = { session_id: session, cwd: root };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...lead, ...event });
   const spawn = (id: string, taskName: string) => run({ hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_use_id: id, tool_input: { task_name: taskName, message: "gAAAAA…" } });
@@ -356,7 +356,7 @@ test("Codex does not take a failed lead `kata claim` with a text-only Bash resul
 const real = realKata({ prefix: "codex-hook", author: "codex-builder", project: "codextest" });
 test("Codex hooks mirror accepted plans and bind a real Kata task", { timeout: 30000 }, async () => {
   const root = real.cwd, data = path.join(real.scratch, "plugin");
-  const env = { ...real.env, PLUGIN_DATA: data, KATA_EXECUTABLE: real.binary };
+  const env = { ...real.env, PLUGIN_DATA: data, KATA_CODEX_EXECUTABLE: real.binary };
   const lead = { session_id: "real-codex", cwd: root };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...lead, ...event });
   const plan = [{ step: "Count the files", status: "in_progress" }, { step: "Write the docs", status: "pending" }];

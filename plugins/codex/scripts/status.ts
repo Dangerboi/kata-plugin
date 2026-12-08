@@ -3,7 +3,7 @@ import { hookText, readAgentHook } from "../core/agent-hook";
 import { PLUGIN_VERSION } from "../version";
 
 const read = async (args: string[]) => {
-  const result = spawnSync(process.env.KATA_EXECUTABLE || "kata", args, { cwd: process.cwd(), encoding: "utf8", timeout: 5_000, env: process.env });
+  const result = spawnSync(process.env.KATA_CODEX_EXECUTABLE || "kata", args, { cwd: process.cwd(), encoding: "utf8", timeout: 5_000, env: process.env });
   if (result.status !== 0) throw new Error(result.stderr || `kata exited with status ${result.status}`);
   return result.stdout || "";
 };
