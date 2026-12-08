@@ -140,7 +140,7 @@ esac
 `);
   chmodSync(fake, 0o755);
   writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
-  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_TEAMMATE: "codex-test-session" };
+  const env: NodeJS.ProcessEnv = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_TEAMMATE: "codex-test-session" };
   delete env.KATA_INBOX_USER;
   try {
     const lead = { session_id: "derived-lead", cwd: root };
