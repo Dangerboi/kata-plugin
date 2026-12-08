@@ -471,8 +471,8 @@ test("PreInvocation injects the plan once, as agy's injectSteps array", async ()
 });
 
 test("Stop reminds the lead of open tasks a few times, and not while subagents still run", async () => {
-  const previousBound = LIMITS.boundMs;
-  LIMITS.boundMs = 10_000;
+  const limits = LIMITS as { boundMs: number }, previousBound = limits.boundMs;
+  limits.boundMs = 10_000;
   try {
     const c = conversation();
     await c.event("SessionStart");
@@ -485,12 +485,12 @@ test("Stop reminds the lead of open tasks a few times, and not while subagents s
     expect(reminders).toHaveLength(LIMITS.maxReminders);
     expect(answers.slice(LIMITS.maxReminders)).toEqual([{}, {}]);
     expect((reminders[0] as any).reason).toContain("Count files");
-  } finally { LIMITS.boundMs = previousBound; }
+  } finally { limits.boundMs = previousBound; }
 });
 
 test("Stop respects the last assistant question and settles when the transcript is missing", async () => {
-  const previousBound = LIMITS.boundMs;
-  LIMITS.boundMs = 10_000;
+  const limits = LIMITS as { boundMs: number }, previousBound = limits.boundMs;
+  limits.boundMs = 10_000;
   try {
     const c = conversation();
     await c.event("SessionStart");
@@ -505,5 +505,5 @@ test("Stop respects the last assistant question and settles when the transcript 
     expect(await c.event("Stop", stop())).toEqual({});
     rmSync(c.transcriptPath);
     expect(await c.event("Stop", stop())).toEqual({});
-  } finally { LIMITS.boundMs = previousBound; }
+  } finally { limits.boundMs = previousBound; }
 });
