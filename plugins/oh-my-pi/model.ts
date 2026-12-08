@@ -221,6 +221,7 @@ export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.a
 export const delegateKeys = (namespace: string) => ({
 	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,
 	status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
+	name: `${namespace}.subagent_name`, run: `${namespace}.workflow_run`, runAgent: `${namespace}.workflow_agent`,
 });
 // The id AgentsView lists a delegate's session under: the host's own session id behind the prefix AgentsView gives that host's sessions.
 const ARCHIVE_PREFIX: Record<string, string> = { claude: "agent-", omp: "omp:", pi: "pi:", opencode: "opencode:" };
@@ -281,6 +282,11 @@ export const assignmentText = (ref: string, teammate: string) => `Your Kata issu
 export function parseAssignment(text: string): { ref: string; teammate: string } | undefined {
 	const match = /Your Kata issue is ([^;\s]+); your teammate is (\S+?)\.(?:\s|$)/.exec(text);
 	return match ? { ref: match[1], teammate: match[2] } : undefined;
+}
+
+// The title a spawn's text asks to be made a plan item and worked: its `Kata task: <title>` line.
+export function taskMarker(text: string): string | undefined {
+	return /^[ \t]*Kata task:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$/m.exec(text)?.[1];
 }
 
 // Whether `issue` carries the automatic-parent mark of any host: a plan task's look-alike that the plugin made itself is not a duplicate of the work.

@@ -105,7 +105,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => asides.deliver(() => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }), text, seen?.sessionManager?.getBranch?.()?.length ?? 0, working(), done) };
 		},
 	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: process.env.KATA_OMP_DEBUG, attentionHarness: "pi", prefetch: true,
-		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status } });
+		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status },
+		sessionInbox: () => resolved.sessionInbox ? "omp" : undefined });
 	const taskCalls = new Map<string, TaskCall>();
 	let callsLead: string | undefined;
 	const over = (call: string) => { taskCalls.delete(call); core.delegates.release(call); };

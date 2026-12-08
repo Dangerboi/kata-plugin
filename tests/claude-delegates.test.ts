@@ -212,7 +212,7 @@ test("an Agent call that names a plan item, or the plan parent, carries no untra
 	expect((await h.todo({ op: "start", task: "Document the parser output" })).result).not.toContain("untracked");
 });
 
-test("a Workflow agent whose prompt names nothing, and an Agent call that errored, still get the untracked line after the exit", async () => {
+test("a Workflow agent whose prompt names nothing gets its run's untracked line, and an Agent call that errored its own, after the exit", async () => {
 	const h = await started();
 	await h.spawn({ tool_use_id: "toolu_workflow_u", workflow: { runId: "wf_u", agentIndex: 1 }, prompt: "Please implement the parsing module carefully.", description: "Workflow scan" }, "wf-untracked");
 	await h.agentCall("wf-untracked", "Read");
@@ -227,7 +227,8 @@ test("a Workflow agent whose prompt names nothing, and an Agent call that errore
 	await h.agentCall("agent-errored", "Read");
 	await h.agentTurn("agent-errored", "The docs read fine.");
 	const lines = (await h.todo({ op: "start", task: "Document the parser output" })).result.split("\n").filter((line: string) => line.includes("ran untracked"));
-	expect(lines.map((line: string) => /subagent (.+?) ran untracked/.exec(line)?.[1]).sort()).toEqual(["Docs scan", "Workflow scan"]);
+	expect(lines.map((line: string) => /subagent (.+?) ran untracked/.exec(line)?.[1]).filter(Boolean)).toEqual(["Docs scan"]);
+	expect(lines.filter((line: string) => line.includes("1 agent of Workflow run wf_u ran untracked (Workflow scan)"))).toHaveLength(1);
 });
 
 test("an assigned delegate's prompt tells it to leave its issue open and record an open PR in work.pr_url, not close on it", async () => {
@@ -2050,4 +2051,51 @@ test("a subagent with two background commands stays waiting until both are stopp
 	await h.agentTurn("agent-bg-two", "Everything stopped, nothing closed.");
 	expect((await show(ref)).issue.metadata.teammate).not.toBe(teammate);
 	expect(await labelsOf(ref)).toContain("needs-review");
+});
+
+test("a cited ref with no Kata issue is context: the spawn runs untracked, the lead is told once, and a Workflow spawn is not refused", async () => {
+	const h = await started();
+	const missing = `${PROJECT}#zzz9`;
+	const spawned = await agentCall(h, { prompt: `Summarise {"pr":"${missing}"} for the changelog.`, description: "Summarise PR" }, "agent-missing");
+	expect(spawned.deny).toBeUndefined();
+	expect(String(spawned.context ?? "")).toContain("Summarise PR runs untracked");
+	const first = (await h.todo({ op: "start", task: "Implement parser module" })).result.split("\n").filter((line: string) => line.includes("no Kata issue"));
+	expect(first).toHaveLength(1);
+	expect(first[0]).toContain(missing);
+	expect((await h.todo({ op: "view" })).result).not.toContain("no Kata issue");
+	const workflow = await h.spawn({ tool_use_id: "toolu_wf_missing", workflow: { runId: "wf_m", agentIndex: 1 }, prompt: `Review {"pr":"${missing}"}`, description: "" }, "wf-missing");
+	expect(workflow.deny).toBeUndefined();
+});
+
+test("a name that starts with a dash is written as a value, not read as a flag", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "-x scan" }, "agent-dash");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	expect((await show(ref)).issue.metadata["claude.subagent_name"]).toBe("-x scan");
+});
+
+test("a Workflow agent's issue shows its name and run, and two agents with one label get different teammates", async () => {
+	const h = await started();
+	const call = "toolu_wf_ident";
+	const first = await h.spawn({ tool_use_id: call, workflow: { runId: "wf_1", agentIndex: 1 }, prompt: "Implement parser module", description: "Parser Scan" }, "wf-ident-1");
+	const second = await h.spawn({ tool_use_id: call, workflow: { runId: "wf_1", agentIndex: 2 }, prompt: "Document the parser output", description: "Parser Scan" }, "wf-ident-2");
+	const one = assignmentOf(tagged(first.prompt)), two = assignmentOf(tagged(second.prompt));
+	expect(one.teammate).toMatch(/^parser-scan-[0-9a-f]{6}$/);
+	expect(one.teammate).not.toBe(two.teammate);
+	expect((await show(one.ref)).issue.metadata).toMatchObject({ "claude.subagent_name": "Parser Scan", "claude.workflow_run": "wf_1", "claude.workflow_agent": "1" });
+	expect((await show(two.ref)).issue.metadata["claude.workflow_agent"]).toBe("2");
+});
+
+test("a spawn with no name has the id-based teammate and no identity keys, and a rollback unsets the keys", async () => {
+	const h = await started();
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser Scan" }, "agent-named");
+	const { ref } = assignmentOf(tagged(spawned.prompt));
+	expect((await show(ref)).issue.metadata["claude.subagent_name"]).toBe("Parser Scan");
+	expect((await show(ref)).issue.metadata["claude.workflow_run"]).toBeUndefined();
+	await h.agentTurn("agent-named", "Nothing ran.");
+	await eventually(async () => (await show(ref)).issue.metadata["claude.subagent_name"], undefined);
+	const bare = await h.spawn({ prompt: "Document the parser output" }, "agent-bare");
+	const { ref: bareRef, teammate } = assignmentOf(tagged(bare.prompt));
+	expect(teammate).toMatch(/^[a-z0-9][a-z0-9._-]*-[0-9a-f]{6}$/);
+	expect((await show(bareRef)).issue.metadata["claude.subagent_name"]).toBeUndefined();
 });

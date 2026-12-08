@@ -40,6 +40,7 @@ export async function readEnv($: EngineInterface): Promise<Map<string, string>> 
 	note("KATA_CLAUDE_EXECUTABLE", await $.env.get("KATA_CLAUDE_EXECUTABLE"));
 	note("KATA_CLAUDE_DEBUG", await $.env.get("KATA_CLAUDE_DEBUG"));
 	note("KATA_CLAUDE_LIVE_INBOX", await $.env.get("KATA_CLAUDE_LIVE_INBOX"));
+	note("KATA_CLAUDE_SESSION_INBOX", await $.env.get("KATA_CLAUDE_SESSION_INBOX"));
 	note("KATA_CLAUDE_REF_LINKS", await $.env.get("KATA_CLAUDE_REF_LINKS"));
 	return found;
 }
@@ -54,6 +55,8 @@ export interface Settings {
 	// The inbox section is always the plugin's.
 	context: boolean;
 	liveInbox: boolean;
+	// Whether a session with no KATA_INBOX_USER gets an inbox address of its own (the `sessionInbox` option, KATA_CLAUDE_SESSION_INBOX): either one turns it off.
+	sessionInbox: boolean;
 	// Whether the todo card links each task's ref to its issue's web page (the `refLinks` option, KATA_CLAUDE_REF_LINKS): either one turns it off.
 	refLinks: boolean;
 	// The core's lookup for its settings (`CORE_SETTINGS`), from the options plugin.json declares (`refGuard`, `contractSource`):
@@ -66,6 +69,7 @@ export const EXECUTABLE_VARS = ["KATA_CLAUDE_EXECUTABLE"];
 export function resolveSettings(options: Record<string, unknown> | undefined, env: Map<string, string>): Settings {
 	const context = options?.contract === true;
 	const liveInbox = options?.liveInbox !== false && switchValue(env.get("KATA_CLAUDE_LIVE_INBOX")) !== false;
+	const sessionInbox = options?.sessionInbox !== false && switchValue(env.get("KATA_CLAUDE_SESSION_INBOX")) !== false;
 	const refLinks = options?.refLinks !== false && switchValue(env.get("KATA_CLAUDE_REF_LINKS")) !== false;
 	return {
 		executable: trimmed(options?.kataExecutable) ?? env.get("KATA_CLAUDE_EXECUTABLE") ?? "kata",
@@ -73,6 +77,7 @@ export function resolveSettings(options: Record<string, unknown> | undefined, en
 		contractOption: context,
 		context,
 		liveInbox,
+		sessionInbox,
 		refLinks,
 		env: name => {
 			const setting = coreSetting(name);

@@ -72,7 +72,15 @@ async function create($: EngineInterface): Promise<Runtime> {
 				),
 				liveInbox: settings.liveInbox ? liveInboxOf($, () => rt.busy) : undefined
 			},
-			{ env: settings.env, namespace: NAMESPACE, executable: settings.executable, executableVars: EXECUTABLE_VARS, debugFile: settings.debugFile, widget: (_line, view) => view }
+			{
+				env: settings.env,
+				namespace: NAMESPACE,
+				executable: settings.executable,
+				executableVars: EXECUTABLE_VARS,
+				debugFile: settings.debugFile,
+				widget: (_line, view) => view,
+				sessionInbox: () => (settings.sessionInbox ? "cc" : undefined)
+			}
 		)
 	};
 	return rt;

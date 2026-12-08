@@ -200,7 +200,8 @@ export type InboxFollower = {
 };
 // What the lead's live follower tells the delegates' cores: the slot key of each delegate's inbox, the delegates a stream line
 // named, and whether a follower runs. A delegate then reads its inbox when the stream names it, not on the poll interval.
-export type InboxSignals = { following: boolean; keys: Map<string, string>; due: Set<string> };
+/** `derived`: the lead's derived session address, which its delegates' cores (they have none of their own) read. */
+export type InboxSignals = { following: boolean; keys: Map<string, string>; due: Set<string>; derived?: string };
 export const createInboxSignals = (): InboxSignals => ({ following: false, keys: new Map(), due: new Set() });
 export type InboxFollowerDeps = {
 	address: string;

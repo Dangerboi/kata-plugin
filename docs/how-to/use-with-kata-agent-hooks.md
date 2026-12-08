@@ -30,7 +30,7 @@ Where Kata's hook supplies the inbox and where the plugin does, the rules differ
 | Addresses read | Any: whatever `KATA_INBOX_USER` names, a bare `<actor>` included | Only `<actor>/<name>`; a bare `<actor>` is a personal inbox and the session reads none |
 | Senders shown | Every request, whoever wrote it | Only requests whose `from` is the session's own actor |
 
-A delegate reads an inbox only when the lead runs with `KATA_INBOX_USER=<actor>/<name>`: see [give delegates an inbox](give-delegates-an-inbox.md). `/kata status` and `/kata inbox` say which side supplies the inbox ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#live-inbox), [OpenCode](../reference/opencode.md), [oh-my-pi](../reference/oh-my-pi.md#live-inbox-delivery)).
+A delegate reads an inbox only when the lead has a session address: `KATA_INBOX_USER=<actor>/<name>`, or, with `KATA_INBOX_USER` unset and the host's session-inbox switch on, `<actor>/<prefix>-<folder>-<id6>` (or `<actor>/<KATA_TEAMMATE>`) for a main session whose actor Kata's daemon names: see [give delegates an inbox](give-delegates-an-inbox.md). `/kata status` and `/kata inbox` say which side supplies the inbox ([pi](../reference/pi.md), [Claude Code](../reference/claude-code.md#live-inbox), [OpenCode](../reference/opencode.md), [oh-my-pi](../reference/oh-my-pi.md#live-inbox-delivery)).
 
 ## Pi
 

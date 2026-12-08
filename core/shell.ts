@@ -352,8 +352,13 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 
 	// A lead's command with its transcript pair in front of each Kata close that does not carry it yet; the rest as written.
 	// `extraEnv` goes in front of every Kata command.
-	function withTranscript(command: string, transcript: Transcript, extraEnv: Record<string, string> = {}): string {
-		return splice(command, commands(command).flatMap(invocation => prefixEdit(invocation, { ...owedPair(invocation, shellOptions(invocation.words).args, transcript), ...extraEnv })));
+	// `inbox`: the session's own inbox address, set in front of each `kata inbox`, unless the command mentions `KATA_INBOX_USER` anywhere (an export, `env`, an assignment): it chose its own.
+	function withTranscript(command: string, transcript: Transcript, extraEnv: Record<string, string> = {}, inbox?: string): string {
+		return splice(command, commands(command).flatMap(invocation => {
+			const args = shellOptions(invocation.words).args;
+			const own: Record<string, string> = inbox && args[0] === "inbox" && !command.includes("KATA_INBOX_USER") ? { KATA_INBOX_USER: inbox } : {};
+			return prefixEdit(invocation, { ...owedPair(invocation, args, transcript), ...own, ...extraEnv });
+		}));
 	}
 
 	// The identity variable `command` sets for a Kata call (as prefix words or behind `env`, unless `env -u`/`-i` clears it) or for

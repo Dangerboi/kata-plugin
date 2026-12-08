@@ -4,9 +4,30 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+### Added
+
+#### Delegates
+
+- A line `Kata task: <title>` in a `subagent` call's prompt makes a plan item with that title under the lead's plan and binds the delegate to it, so work with no item yet is tracked without a `todo` call first. A title matching a closed item runs untracked with it as context, and the lead's next result says once what was added since the last one. Thanks to @salmonumbrella ([#301](https://github.com/Dangerboi/kata-plugin/issues/301)).
+
+### Changed
+
+#### Delegates
+
+- A subagent's issue now records `opencode.subagent_name`, the `subagent` call's description, and its teammate reads `<description>-<6 hex>` instead of one made from its session id. A resumed subagent keeps the teammate it had. Thanks to @salmonumbrella ([#302](https://github.com/Dangerboi/kata-plugin/issues/302)).
+
 ### Fixed
 
-- The plan widget updates when the plan changes outside the lead's own `todo` call. A delegate that closes its item now shows in the widget at the lead's next prompt, and any other change in Kata at the next read of the plan (a `todo` call or a stop). Before, the widget kept the old count ("4 of 5") until the lead's next `todo` call.
+#### Delegates
+
+- A `subagent` call's prompt may cite a ref Kata has no issue for, such as a GitHub issue in a project of the same name: unless the text marks it as the task (`task: <ref>`, or as the first line's ticket prefix), it is read as text and, while Kata answers, the call is no longer refused for it, and the lead's next `todowrite` result says so once per ref. A missing ref beside the work the text quotes or marks with `task:` stays in the context it is given to read. Thanks to @salmonumbrella ([#304](https://github.com/Dangerboi/kata-plugin/issues/304)).
+  - A ref marked as the task that Kata has no issue for is still refused, and the refusal says to fix the ref or drop the mark.
+
+#### Plans
+
+- A plan item whose text cites a Kata ticket (not the plan's parent nor another plan item) is created with a related link to it, and the next `todowrite` result says, in one line for the call, that each such item got its own issue and how to work the ticket itself as a ticket item. A cited ref Kata has no issue for gets neither. Thanks to @salmonumbrella ([#303](https://github.com/Dangerboi/kata-plugin/issues/303)).
+- A claim of the plan's own parent no longer leaves a note saying the claimed issue is not the plan parent, and a `todo init` with a `ref` that binds a different parent drops the notes of claims seen before it. Thanks to @salmonumbrella ([#306](https://github.com/Dangerboi/kata-plugin/issues/306)).
+- The plan widget updates when the plan changes outside the lead's own `todowrite` call. A delegate that closes its item now shows in the widget at the lead's next prompt, and any other change in Kata at the next read of the plan (a `todowrite` call or a stop). Before, the widget kept the old count ("4 of 5") until the lead's next `todowrite` call. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).
 
 ## [2.5.0] - 2026-12-07
 

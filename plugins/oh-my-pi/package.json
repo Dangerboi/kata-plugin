@@ -37,6 +37,12 @@
         "description": "Deliver inbox requests to the main session as they arrive. Off: read the inbox once per turn.",
         "env": "KATA_OMP_LIVE_INBOX"
       },
+      "sessionInbox": {
+        "type": "boolean",
+        "default": true,
+        "description": "Give the session its own Kata inbox address when KATA_INBOX_USER is unset.",
+        "env": "KATA_OMP_SESSION_INBOX"
+      },
       "contractSource": {
         "type": "string",
         "default": "",

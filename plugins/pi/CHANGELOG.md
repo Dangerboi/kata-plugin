@@ -4,9 +4,32 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Added
+
+#### Inbox
+
+- With `KATA_INBOX_USER` unset, a main session derives its own inbox address, `<actor>/pi-<folder>-<six hex digits of a hash of the session id>` (`<actor>/<KATA_TEAMMATE>` when that is set), once Kata's daemon has named the actor. Its delegates reach it through their hand-backs and requests. Thanks to @salmonumbrella ([#307](https://github.com/Dangerboi/kata-plugin/issues/307)).
+  - `/kata status` shows the address, and the session's first plan result says it once. An explicit `KATA_INBOX_USER` is used as it is.
+  - `KATA_PI_SESSION_INBOX` set to `0`, `false`, `off` or `no` turns it off; the children a pi lead starts are handed the address.
+
+### Changed
+
+#### Delegates
+
+- A child's issue now records `pi.subagent_name`, the name the child runs under. Thanks to @salmonumbrella ([#302](https://github.com/Dangerboi/kata-plugin/issues/302)).
+
 ### Fixed
 
-- The plan widget updates when the plan changes outside the lead's own `todo` call. A delegate that closes its item now shows in the widget at the lead's next prompt, and any other change in Kata at the next read of the plan (a `todo` call or a stop). Before, the widget kept the old count ("4 of 5") until the lead's next `todo` call.
+#### Delegates
+
+- A child's prompt may cite a ref Kata has no issue for, such as a GitHub issue in a project of the same name: unless the text marks it as the task (`task: <ref>`, or as the first line's ticket prefix), it is read as text and no longer makes the child untracked; a missing ref beside the work the text quotes or marks with `task:` stays in the context it is given to read. For a pi-subagents `subagent` call, the lead's next `todo` result says so once per ref. Thanks to @salmonumbrella ([#304](https://github.com/Dangerboi/kata-plugin/issues/304)).
+  - A ref marked as the task that Kata has no issue for is still refused, and the refusal says to fix the ref or drop the mark.
+
+#### Plans
+
+- A plan item whose text cites a Kata ticket (not the plan's parent nor another plan item) is created with a related link to it, and the next `todo` result says, in one line for the call, that each such item got its own issue and how to work the ticket itself as a ticket item. A cited ref Kata has no issue for gets neither. Thanks to @salmonumbrella ([#303](https://github.com/Dangerboi/kata-plugin/issues/303)).
+- A claim of the plan's own parent no longer leaves a note saying the claimed issue is not the plan parent, and a `todo init` with a `ref` that binds a different parent drops the notes of claims seen before it. Thanks to @salmonumbrella ([#306](https://github.com/Dangerboi/kata-plugin/issues/306)).
+- The plan widget updates when the plan changes outside the lead's own `todo` call. A delegate that closes its item now shows in the widget at the lead's next prompt, and any other change in Kata at the next read of the plan (a `todo` call or a stop). Before, the widget kept the old count ("4 of 5") until the lead's next `todo` call. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).
 
 ## [3.5.0] - 2026-12-07
 

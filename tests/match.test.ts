@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { itemTicket, type Status, type Task } from "../core/model";
 import { TODO_WORDING } from "../core/wording";
 import { qualifiedRefs } from "../core/refs";
-import { namedTargets, namedTasks, Refusal, resolveSpawn } from "../core/delegates";
+import { namedTargets, namedTasks, Refusal, resolveSpawn, taskPosition } from "../core/delegates";
 
 const task = (ref: string, content: string, status: Status = "pending", extra: Partial<Task> = {}): Task => ({ ref, content, phase: "Tasks", status, ...extra });
 const NONE: ReadonlySet<string> = new Set();
@@ -282,4 +282,18 @@ test("citing the ticket of an abandoned or completed item still names that ticke
     const tasks = [task("item:i", "p#tttt: ship it", status, { ticket: "p#tttt" })];
     expect(spawn(tasks, "Fix the regression in p#tttt")).toEqual({ ref: "p#tttt", ticket: true });
   }
+});
+
+test("an ignored ref is neither a target nor context", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  const text = 'Work "Triage the inbox". See p#bbbb and p#cccc.';
+  expect(resolveSpawn(text, { tasks }, NONE, P, "The task", TODO_WORDING, new Set(["p#bbbb"]))).toEqual({ ref: "p#aaaa", title: "Triage the inbox", context: ["p#cccc"] });
+  expect(resolveSpawn("Compare p#bbbb with p#cccc", { tasks: [] }, NONE, P, "The task", TODO_WORDING, new Set(["p#bbbb", "p#cccc"]))).toEqual({});
+});
+
+test("a ref is in task position when marked, or when it prefixes the first line", () => {
+  expect(taskPosition("task: p#bbbb", "p#bbbb")).toBe(true);
+  expect(taskPosition("\n  p#bbbb: fix the parser\nsee p#cccc", "p#bbbb")).toBe(true);
+  expect(taskPosition("p#bbbb: fix the parser\nsee p#cccc", "p#cccc")).toBe(false);
+  expect(taskPosition('Summarise {"pr":"p#bbbb"}', "p#bbbb")).toBe(false);
 });

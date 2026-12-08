@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { eventually, fakeAgentsview, later } from "./kata-fixture";
+import { daemonWhoami, eventually, fakeAgentsview, later } from "./kata-fixture";
 import { daemonUnavailable, siblingThrottle } from "./kata-errors";
 import { LIMITS } from "../core/limits";
 import { launchesPi } from "../plugins/pi/kata";
@@ -1081,3 +1081,19 @@ test("a runner-shared child's every bash command carries its own identity, not t
   expect(run.command).not.toContain(leadPair[0]!);
   expect([process.env.KATA_TRANSCRIPT_SESSION_ID, process.env.KATA_TEAMMATE]).toEqual(leadPair);
 }));
+
+test("a pi lead with no KATA_INBOX_USER hands its children its derived session address, and the switch off leaves none", async () => {
+  delete process.env.KATA_PI_SESSION_INBOX;
+  let shutdown: (() => Promise<unknown>) | undefined;
+  try {
+    const parent = await host({ before: (args: string[]) => args[0] === "whoami" ? { code: 0, stdout: daemonWhoami("pi-builder"), stderr: "" } : undefined }); await parent.event("session_start", { reason: "startup" });
+    shutdown = () => parent.event("session_shutdown", { reason: "quit" });
+    await parent.init(["Implement derived inbox"]);
+    await eventually(async () => /^[^/]+\/pi-[a-z0-9._-]+-[a-z0-9]{1,6}$/.test(JSON.parse(process.env.KATA_PI_PARENT!).inbox ?? ""), true);
+  } finally { await shutdown?.(); process.env.KATA_PI_SESSION_INBOX = "0"; }
+  const off = await host(); await off.event("session_start", { reason: "startup" });
+  try {
+    await off.init(["Implement no derived inbox"]);
+    expect(JSON.parse(process.env.KATA_PI_PARENT!).inbox).toBeUndefined();
+  } finally { await off.event("session_shutdown", { reason: "quit" }); }
+});
