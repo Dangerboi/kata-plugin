@@ -12,7 +12,7 @@ dsh plugin --profile <profile> add @dangerboi/kata-dsh
 
 Requires dsh 0.2.3-alpha.3 or later within 0.2, and Kata 0.24.0 or later (Kata starts its daemon on first use). Tested with dsh 0.2.3-alpha.4 and Kata 0.25.0. No Kata hook step: the plugin supplies Kata's contract, inbox and session attention. Check it with `/kata status`.
 
-- `todo_write` plans into Kata. A list that disagrees with the Kata plan is refused, nothing changes, and the refusal names the Kata command to run instead. dsh items carry no evidence, so close an item's issue in the shell with `kata close <ref> --done --message … --evidence …`, then send it `completed`.
+- `todo_write` plans into Kata. A list that disagrees with the Kata plan is refused, nothing changes, and the refusal names the Kata command to run instead. dsh items carry no evidence, so close an item's issue in the shell with `kata close <ref> --done --message '<what changed and how it was verified>' --test '<command>'` (or `--commit`, `--reviewed`, or `--pr` for a merged PR only), then send it `completed`.
 - An item named `<project>#<short_id>: <action>` works and logs on that existing ticket.
 - A subagent the lead starts gets its own Kata issue and teammate when its prompt names a plan item or a ticket. If it ends with the issue open, the issue goes back to the lead for review.
 - A subagent's `kata` commands must run as its teammate: one that does not is refused with the exact command to run. `--as` and assigning `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` are refused.
