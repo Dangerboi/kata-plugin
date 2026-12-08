@@ -452,8 +452,10 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 
 	// The `kata close <ref> --done` (or `--audit-no-change`, or `--reason` of either) that is the whole of `command`, as the agent wrote it: every option it gave, with its value (`--docbank`, `--test`, `--commit`,
 	// `--comment`, …), but not Kata's global ones, nor the revision guard and idempotency key a retry sets itself. Nothing for a command with anything else in it (what ran before or after a close in a chain
-	// says nothing of whether the close ran) and nothing for a `--dry` close, which changes nothing.
-	function doneCloses(command: string, cwd: string): { ref: string; args: string[] }[] {
+	// says nothing of whether the close ran; a message written with a `$(…)` substitution or a heredoc is no lone command either, and a close written so is not held) and nothing for a `--dry` close, which changes nothing.
+	function doneCloses(written: string, cwd: string): { ref: string; args: string[] }[] {
+		// A trailing `2>&1` only sends the close's errors where its output goes: the close ran as written either way. It is the one redirection a held close allows.
+		const command = written.replace(/\s+2>&1\s*$/, "");
 		if (!loneCommand(command)) return [];
 		return commands(command, cwd).flatMap(invocation => {
 			const parsed = shellOptions(invocation.words), [kind, ref] = parsed.args;

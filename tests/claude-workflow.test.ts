@@ -633,6 +633,7 @@ test("a held close is dropped, and the lead told once, when another agent took t
 	expect(refOfPrompt(third.prompt)).toBe(item);
 	await h.agentCall("wf_tk3-1", "Read");
 	await h.agentTurn("wf_tk3-1", "Took it over.");
+	await eventually(async () => (await labelsOf(item)).includes("needs-review"), true);
 	await closeDone(child);
 	const told = (await toldOver(h)).split("\n").filter(line => line.includes(`close held for ${item} was dropped`));
 	expect(told).toHaveLength(1);
@@ -656,7 +657,7 @@ test("a held close of a ticket item's agent is dropped when the lead blocks the 
 	const blocked = await h.todo({ op: "block", task: `${ref}: build the parser`, reason: "waiting on the review" });
 	expect(blocked.isError).toBeUndefined();
 	await closeDone(child);
-	expect(String(blocked.result) + (await toldOver(h))).toContain(`close held for ${ref} was dropped`);
+	expect(await toldOver(h)).not.toContain("was dropped");
 	expect((await show(ticket)).issue.status).toBe("open");
 });
 
@@ -674,6 +675,44 @@ test("a drop of an item whose children are open is refused naming them, and the 
 	const blocked = await h.todo({ op: "block", task: "Implement parser module", reason: "waiting" });
 	expect(blocked.isError).toBeUndefined();
 	await closeDone(child);
-	expect(String(blocked.result) + (await toldOver(h))).toContain(`close held for ${item} was dropped`);
+	expect(await toldOver(h)).not.toContain("was dropped");
 	expect((await show(item)).issue.status).toBe("open");
+});
+
+test("the lead's block, unblock and start of an item that carries a held done, before any drain, leaves the done dropped", async () => {
+	const h = await started();
+	const { holder, item, child } = await sharedItem(h, "wf_bs");
+	await finishAndHandBack(h, holder, item);
+	await h.todo({ op: "start", task: "Implement parser module" });
+	expect(String((await h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE })).result)).toContain(child);
+	expect((await h.todo({ op: "block", task: "Implement parser module", reason: "waiting on the review" })).isError).toBeUndefined();
+	expect((await h.todo({ op: "unblock", task: "Implement parser module" })).isError).toBeUndefined();
+	expect((await h.todo({ op: "start", task: "Implement parser module" })).isError).toBeUndefined();
+	await closeDone(child);
+	await view(h);
+	await view(h);
+	expect((await show(item)).issue.status).toBe("open");
+});
+
+test("another agent's exit on an item the lead's held done stands on is an exit like any other: flagged for review, and the hold was dropped when it took the item", async () => {
+	const h = await started();
+	const { holder, item, child } = await sharedItem(h, "wf_lx");
+	await finishAndHandBack(h, holder, item);
+	expect(String((await h.todo({ op: "done", task: "Implement parser module", message: MESSAGE, evidence: EVIDENCE })).result)).toContain(child);
+	const third = await spawnOf(h, "wf_lx3", 1, "Implement parser module", "wf_lx3-1");
+	expect(refOfPrompt(third.prompt)).toBe(item);
+	await h.agentCall("wf_lx3-1", "Read");
+	await h.agentTurn("wf_lx3-1", "Took it over.");
+	await eventually(async () => (await labelsOf(item)).includes("needs-review"), true);
+	await closeDone(child);
+	expect((await toldOver(h)).split("\n").filter(line => line.includes(`close held for ${item} was dropped`))).toHaveLength(1);
+	expect((await show(item)).issue.status).toBe("open");
+});
+
+test("an agent's close held with --docbank is probed without it: the dry run Kata refuses beside --docbank does not unhold the close", async () => {
+	const h = await started();
+	const { holder, item } = await sharedItem(h, "wf_db");
+	const closed = await shell(h, holder, `kata close ${item} --done --message "${MESSAGE}" --docbank /reports/parser.pdf`);
+	expect(closed.isError).toBe(true);
+	expect(closed.context?.join("\n")).toContain("holds your close");
 });

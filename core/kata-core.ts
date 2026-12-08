@@ -4,7 +4,7 @@ import { countInbox, createInboxFollower, createInboxSignals, createReplyStore, 
 import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, namedTasks, resemblanceOpen, type DelegateAssignment, type DelegateEvent, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
 import { createLeadNotices, type LeadNotices, type SavedLeadNotices } from "./lead-notices";
 import { createSeen, passingRuns, type Seen } from "./seen";
-import { autoParentCloses, createSettlement, heldMark, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
+import { autoParentCloses, createSettlement, heldMark, LEAD, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
 import { createKata, isKataCode, isUnusable, KataError, locateDaemon, NO_JOB, type Job } from "./kata-cli";
 import { debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { createTicketCompletion } from "./autocomplete";
@@ -634,7 +634,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		due: () => { void serial(drain).catch(debug); },
 		delegatesRunning: () => delegates.running(),
 		itemsOpen: ticket => state.named.some(t => t.ticket === ticket && OPEN.has(t.status)),
-		heldDropped: (ref, reason) => tellLead(`close-dropped:${ref}:${now()}`, `Kata: the close held for ${ref} was dropped because ${reason}. The item stays open.`, undefined, state, true),
+		heldDropped: dropHeld,
 		heldByAgent: ref => delegates.holds(ref),
 		performTask, performTicket: (job, ticket, request) => request.args ? closeHeld(job, ticket, request.args, request) : owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET }).then(decision => closeWith(job, ticket, decision, request)),
 		flag: flagDropped, debug,
@@ -683,10 +683,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 		},
 		describeParent: (job, where, delegate) => describeParent(job, where, delegate),
-		holdClose: (job, ref, cwd, args) => holdTaskClose(job, ref, cwd, args, true),
-		hasHeldClose: ref => settlement.hasHeldClose(ref),
-		cancelHeldClose: ref => settlement.cancelHeldClose(ref),
-		rebaseHeldClose: async (job, ref, cwd) => { try { settlement.rebaseHeldClose(ref, (await kata.show(job, ref, cwd)).issue); persist(job); } catch (error) { debug(error); } },
+		holdClose: (job, ref, cwd, args, holder) => holdTaskClose(job, ref, cwd, args, holder, true),
+		heldBy: ref => settlement.heldBy(ref),
+		cancelHeldClose: ref => { settlement.cancelHeldClose(ref); },
+		dropHeldClose: (ref, reason) => { if (settlement.cancelHeldClose(ref)) { dropHeld(ref, reason); } },
+		rebaseHeldClose: (job, ref, written) => { settlement.rebaseHeldClose(ref, written); persist(job); },
 		retryLater: () => settlement.schedule(),
 		inFolder: delegate => noteDelegateFolder(delegate),
 		debug, label: labels.request,
@@ -1619,6 +1620,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// `asked` is false for a close the plugin makes on its own (the PR sweep): it labels no session.
 	async function transition(job: Job, task: Task, to: Status, change: Change, cwd: string, validated?: KataIssue, asked = true): Promise<void> {
 		const from = task.status;
+		// The lead's own block, restart or pause of an item that carries a held close ends it now: a later start must not bring that close back on the item's new state. A done or drop leaves it to their own paths.
+		if (to !== "completed" && to !== "abandoned" && !(from === to && to !== "blocked") && settlement.cancelHeldClose(task.ticket ?? task.ref)) persist(job);
 		if (from === to && to !== "blocked") {
 			// Starting a started plan task again changes only its mark: a task no session holds (released by a graceful end, or
 			// older than the mark) becomes this session's.
@@ -2310,7 +2313,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// whole, with its message, comment and evidence, once they close. The open children, or undefined when the close is not held (anything else Kata refuses stays the caller's error).
 	// `probe`: the close is an agent's own, which may not have been refused at all (a failed command around it, a validation refusal Kata makes before it counts children): a dry run of
 	// it asks Kata for its error code, and only `parent_has_open_children` holds it.
-	async function holdTaskClose(job: Job, ref: string, cwd: string, written: string[], probe = false): Promise<string[] | undefined> {
+	async function holdTaskClose(job: Job, ref: string, cwd: string, written: string[], holder: string, probe = false): Promise<string[] | undefined> {
 		const shown = await kata.show(job, ref, cwd);
 		if (shown.issue.status !== "open") return undefined;
 		const open = openChildren(shown, ref);
@@ -2319,12 +2322,27 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const args: string[] = [];
 		for (let i = 0; i < written.length; i++) { if (written[i] === "--if-match" || written[i] === "--idempotency-key") i++; else args.push(written[i]!); }
 		if (probe) {
-			try { await kata.run(job, [...args, "--dry"], cwd); return undefined; }
+			try { await kata.run(job, probeArgs(args), cwd); return undefined; }
 			catch (error) { if (!isKataCode(error, "parent_has_open_children")) return undefined; }
 		}
-		settlement.holdClose(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, mark: heldMark(namespace, shown.issue) }, cwd);
+		settlement.holdClose(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder, mark: heldMark(namespace, shown.issue) }, cwd);
 		persist(job);
 		return open;
+	}
+
+	// The dry run of a held close. Kata refuses `--docbank` beside `--dry`, so a stand-in test evidence takes the files' place: the probe asks only for Kata's error code.
+	function probeArgs(args: string[]): string[] {
+		const probe: string[] = [];
+		let files = false;
+		for (let i = 0; i < args.length; i++) {
+			if (args[i] === "--docbank") { files = true; i++; } else if (args[i]!.startsWith("--docbank=")) files = true; else probe.push(args[i]!);
+		}
+		return [...probe, ...(files ? ["--test", "docbank"] : []), "--dry"];
+	}
+
+	// A held close dropped (the item is no longer the finished one it was made for): the lead is told.
+	function dropHeld(ref: string, reason: string) {
+		tellLead(`close-dropped:${ref}:${now()}`, `Kata: the close held for ${ref} was dropped because ${reason}. The item stays open.`, undefined, state, true);
 	}
 
 	// A drop Kata refused for open children: the error says which, and what to do instead. The hold the item may carry stays (a block of the item cancels it).
@@ -2336,7 +2354,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// A done the lead made on such an item.
 	async function holdForChildren(job: Job, args: string[], task: Task, cwd: string) {
-		const open = await holdTaskClose(job, task.ref, cwd, args);
+		const open = await holdTaskClose(job, task.ref, cwd, args, LEAD);
 		if (!open) return;
 		throw new ChildrenHeld(`Done for "${task.content}" is held: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} of Workflow agents that shared it, and Kata closes ${task.ref} only after its children. It stays open; the plugin closes it with this evidence once ${open.length === 1 ? "that child closes" : "they close"}, unless you block the item first (Kata refuses a drop while its children are open).`);
 	}

@@ -404,12 +404,16 @@ interface DelegatesEnv {
 	// Lists an untracked delegate in `where`, an automatic parent made for delegates alone: its line in the body and, for the first two, the title (see describeRun).
 	describeParent(job: Job, where: Pick<Binding, "parent" | "workspace">, delegate: { name?: string; description?: string }): Promise<void>;
 	// Holds the done close of `ref` (as the agent wrote it: `close <ref> --done …`) until its open children close, when Kata refuses it for them and each of them is a child issue of a Workflow agent: those children, or undefined when not held.
-	holdClose(job: Job, ref: string, cwd: string, args: string[]): Promise<string[] | undefined>;
-	hasHeldClose(ref: string): boolean;
-	// Drops the held close of `ref`: its agent failed or was cut off.
+	// `holder`: the delegate record whose close it is.
+	holdClose(job: Job, ref: string, cwd: string, args: string[], holder: string): Promise<string[] | undefined>;
+	// Whose held close `ref` carries: a delegate record's id, or the lead's own; undefined when none.
+	heldBy(ref: string): string | undefined;
+	// Drops the held close of `ref` its holder's failed or cut-off run leaves. Silent: the lead hears of the exit as of any other.
 	cancelHeldClose(ref: string): void;
-	// The plugin handed the held item back itself: the hold now stands on the item as the hand back left it.
-	rebaseHeldClose(job: Job, ref: string, cwd: string): Promise<void>;
+	// Drops the held close of `ref` because another agent took the item up, and tells the lead once.
+	dropHeldClose(ref: string, reason: string): void;
+	// The holder handed the held item back itself: the hold now stands on the status and teammate that hand back wrote.
+	rebaseHeldClose(job: Job, ref: string, written: { status: string; teammate: string }): void;
 	// Arms the settlement timer: a settle Kata throttled runs again on the next drain, turn end or not.
 	retryLater(): void;
 	// A tracked delegate with an issue runs in `dir`, a folder that is not the lead's: the lead core says whether it is in another project than the issue's.
@@ -873,6 +877,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// The restore point is saved before the delegate's own first write, so an assignment cut off by a crash is rolled back
 		// on resume. An assignment the ownership check refused has none: nothing of the delegate's is on the issue.
 		save(job, r);
+		// Any other agent's work on the item is no longer the finished one a held close stands on: that close goes now, before this agent's first write.
+		const heldBy = env.heldBy(ref);
+		if (heldBy && heldBy !== r.id) env.dropHeldClose(ref, "another agent took the item up");
 		if (retake) await env.kata.run(job, ["meta", "set", ref, META.teammate, r.teammate, "--if-match", String(issue.revision)], cwd);
 		if (issue.status !== "open") throw new Error(`Delegated task ${ref} is already closed.`);
 		for (const [key, value] of MARKS) await env.kata.run(job, ["meta", "set", ref, key, "--", value(r)], cwd);
@@ -1353,9 +1360,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		await postReport(job, r, ref, cwd, shown, exited);
 		// A close of the delegate's own that Kata refused for open children is held: a delegate that failed or was cut off did not finish, so its held close is dropped and the issue is handed back as any other.
 		const failedExit = r.exited === "failed" || r.exited === "aborted";
-		if (failedExit) env.cancelHeldClose(ref);
+		const holds = env.heldBy(ref) === r.id;
+		if (failedExit && holds) env.cancelHeldClose(ref);
 		// A lead that told the delegate to leave the issue open asked for this state, and a held close is the delegate's own done: the report stays, nothing else is raised.
-		const quiet = (!!r.leaveOpen || env.hasHeldClose(ref)) && !failedExit;
+		// Another agent's exit on an item that carries someone else's held close is an exit like any other.
+		const quiet = (!!r.leaveOpen || holds) && !failedExit;
 		// The note's key repeats for an exit of the same kind after a follow-up: Kata has that note, which answered the report before, so it stays the one.
 		if (!quiet) await exitNote(job, r, ref, cwd);
 		const decision = quiet ? undefined : await claimForSettle(job, ref, cwd, issue, r.teammate);
@@ -1364,7 +1373,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			await env.work(job, ref, META.attentionMsg, handBackAttention(nameOf(r), r.exited!), cwd, flagged);
 		}
 		await handBack(job, r, ref, cwd, quiet);
-		if (quiet && env.hasHeldClose(ref)) await env.rebaseHeldClose(job, ref, cwd);
+		if (quiet && holds) env.rebaseHeldClose(job, ref, { status: "pending", teammate: r.leadTeammate });
 		r.state = "handed-back"; save(job, r);
 	}
 
@@ -1593,7 +1602,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				return await env.serial(async job => {
 					const r = env.store.get(id), ref = r && refOf(r);
 					if (!r || !ref || !r.binding || r.state !== "assigned" || r.childOf || !sameRef(ref, close.ref)) return undefined;
-					const open = await env.holdClose(job, ref, r.binding.workspace, close.args);
+					const open = await env.holdClose(job, ref, r.binding.workspace, close.args, r.id);
 					if (!open) return undefined;
 					env.tell(`close-held:${ref}`, closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
 					return closeHeldAgentLine(ref, open);

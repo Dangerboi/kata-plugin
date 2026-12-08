@@ -18,8 +18,10 @@ export const MAX_FAILURES = 3;
 export type CloseRequest = { key: string; message: string; evidence: string[]; label?: true };
 // A plain task's (or ticket's) close held for its children: `args` is the close as it was written (`close <ref> --done --message …`, see `doneCloses`), without the revision guard and the idempotency key, and its retry sends it whole.
 // `mark`: what the item looked like in Kata when the close was held (see `heldMark`); the drain lands the close only while the item still looks so.
+// `holder`: whose close it is, the delegate record's id or `LEAD`: only that holder's own exit hands the item back quietly, and any other agent taking the item up drops the hold.
 export type HeldMark = { status: string; teammate: string; agent: string };
-export type TaskHold = { key: string; args: string[]; mark?: HeldMark };
+export const LEAD = "lead";
+export type TaskHold = { key: string; args: string[]; holder: string; mark?: HeldMark };
 export type PendingClose = ((CloseRequest & { args?: undefined }) | TaskHold) & { cwd: string };
 // `parent`: the plan parent of a plan task's close; none for a ticket item's.
 export type TaskClose = { task: Task; to: Status; change: Change; cwd: string; at: number; parent?: string };
@@ -67,10 +69,12 @@ export interface Settlement {
 	// Holds the close of `ref` until its open children close (see `drain`); a later hold of the same ref replaces it.
 	holdClose(ref: string, request: CloseRequest | TaskHold, cwd: string): void;
 	hasHeldClose(ref: string): boolean;
-	// Drops the held close of a plain task or ticket whose agent did not finish (a ticket's close that is not an agent's stays: its items decide it).
-	cancelHeldClose(ref: string): void;
-	// The plugin itself handed the held item back: the hold now stands on its status and teammate as the hand back left them (the identity of the agent that took it up stays what it was).
-	rebaseHeldClose(ref: string, issue: KataIssue): void;
+	// Whose held close `ref` carries (`LEAD` or a delegate record's id), or undefined when it carries none.
+	heldBy(ref: string): string | undefined;
+	// Drops the held close of a plain task or ticket whose agent did not finish (a ticket's close that is not an agent's stays: its items decide it). True when it dropped one.
+	cancelHeldClose(ref: string): boolean;
+	// The plugin itself handed the held item back: the hold now stands on the status and teammate that hand back wrote (the identity of the agent that took it up stays what it was).
+	rebaseHeldClose(ref: string, written: { status: string; teammate: string }): void;
 	addAutoParent(binding: Binding): void;
 	dropAutoParent(parent: string): void;
 	// The plan parent was deleted: drop its automatic parent's close and its plan tasks' pending closes.
@@ -417,8 +421,9 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 		cancelRemoval(ref) { if (retries.get(ref)?.change.remove === true) dropTask(ref); },
 		holdClose(ref, request, cwd) { pendingCloses.set(ref, { ...request, cwd }); failures.delete(ticketKey(ref)); },
 		hasHeldClose: ref => pendingCloses.has(ref),
-		cancelHeldClose(ref) { if (pendingCloses.get(ref)?.args) { pendingCloses.delete(ref); failures.delete(ticketKey(ref)); } },
-		rebaseHeldClose(ref, issue) { const held = pendingCloses.get(ref); if (held?.args) { const now = heldMark(namespace, issue); held.mark = { ...now, agent: held.mark?.agent ?? now.agent }; } },
+		heldBy: ref => { const held = pendingCloses.get(ref); return held?.args ? held.holder : undefined; },
+		cancelHeldClose(ref) { if (!pendingCloses.get(ref)?.args) return false; pendingCloses.delete(ref); failures.delete(ticketKey(ref)); return true; },
+		rebaseHeldClose(ref, written) { const held = pendingCloses.get(ref); if (held?.args && held.mark) held.mark = { ...held.mark, ...written }; },
 		addAutoParent(binding) { autoParents.set(binding.parent, binding); parentDone.delete(binding.parent); },
 		dropAutoParent(parent) { autoParents.delete(parent); },
 		dropPlan(parent) {

@@ -200,6 +200,8 @@ test("a delegate's done close is held as written: every flag stays, and a dry ru
 	expect(closes("kata close 8nch --audit-no-change -m m")[0]?.args).toEqual(["close", "8nch", "--audit-no-change", "-m", "m"]);
 	for (const command of ["kata close 8nch --done -m m --dry", "kata close 8nch --done --dry=true", "bun test && kata close 8nch --done -m m", "kata close 8nch --done -m m; echo ok", "kata close 8nch --done -m m | tee out", "kata close 8nch --wontfix -m m", "kata close 8nch --reason wontfix", "kata comment 8nch --body b"]) expect(closes(command), command).toEqual([]);
 	expect(closes("kata close 8nch --done --dry=false")).toHaveLength(1);
+	expect(closes("kata close 8nch --done -m m 2>&1")).toEqual([{ ref: "8nch", args: ["close", "8nch", "--done", "-m", "m"] }]);
+	for (const command of ["kata close 8nch --done -m m > out 2>&1", "kata close 8nch --done -m m 2>&1 | tee out", "kata close 8nch --done -m \"$(cat <<EOF\nmessage\nEOF\n)\" 2>&1"]) expect(closes(command), command).toEqual([]);
 });
 
 test("Kata's MCP done close is the kata close that repeats it, and any other close, a dry run or evidence of an unknown type is none", () => {
