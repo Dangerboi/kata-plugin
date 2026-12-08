@@ -1123,3 +1123,43 @@ test("a pi lead with no KATA_INBOX_USER hands its children its derived session a
     expect(JSON.parse(process.env.KATA_PI_PARENT!).inbox).toBeUndefined();
   } finally { await off.event("session_shutdown", { reason: "quit" }); }
 });
+
+test("todo stays out of a child's tool list when the list left it out, and returns only where the plugin removed it", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Implement omitted fixture", "Write omitted fixture tests"]);
+  const marker = process.env.KATA_PI_PARENT!;
+  const omitted = ["read", "bash"];
+  const assigned = await childOf({ activeTools: omitted });
+  await assigned.event("before_agent_start", { prompt: "Implement omitted fixture", systemPromptOptions: { sections: {} } });
+  expect(assigned.activeCalls).toEqual([]);
+  expect(assigned.activeTools()).toEqual(omitted);
+  await assigned.event("session_shutdown");
+  leaveChild();
+  // Untracked at its first run, then resumed with a record that has become assigned: the tool is not taken away again.
+  asChild(marker);
+  const first = await host({ activeTools: ["read", "bash", "todo"] }); await first.event("session_start", { reason: "startup" });
+  await first.event("before_agent_start", { prompt: "Survey the unrelated build system", systemPromptOptions: { sections: {} } });
+  expect(first.activeTools()).toEqual(["read", "bash"]);
+  const record = first.entries.filter((e: any) => e.customType === "io.kata.pi.delegate").at(-1).data;
+  Object.assign(record, { state: "started", text: "Write omitted fixture tests" });
+  await first.event("session_start", { reason: "resume" });
+  await first.event("before_agent_start", { prompt: "Write omitted fixture tests", systemPromptOptions: { sections: {} } });
+  expect(delegateRecord(first).state).toBe("assigned");
+  expect(first.activeTools()).toEqual(["read", "bash", "todo"]);
+  await first.event("session_shutdown");
+  leaveChild();
+});
+
+test("a child whose start Kata could not check keeps todo", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  const ref = await parent.init(["Undecided fixture work"]);
+  let down = false, reads = 0;
+  const tools = ["read", "bash", "todo"];
+  const child = await childOf({ activeTools: tools, before: (a: string[]) => down && a[0] === "show" && a.includes(ref) && ++reads > 1 ? daemonUnavailable() : undefined });
+  down = true;
+  await child.event("before_agent_start", { prompt: "Survey the unrelated build system", systemPromptOptions: { sections: {} } });
+  expect(child.activeCalls).toEqual([]);
+  expect(child.activeTools()).toEqual(tools);
+  down = false;
+  leaveChild();
+});
