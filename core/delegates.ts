@@ -1,3 +1,4 @@
+import type { HeldMark } from "./settlement";
 import { taskMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, TITLE_MAX, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
 import { closeHeldAgentLine, closeHeldLine, runCapLine, markerClosedLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
 import { escapeRegExp, FULL_ID_REF, citesIssue, hasRef, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
@@ -404,8 +405,8 @@ interface DelegatesEnv {
 	// Lists an untracked delegate in `where`, an automatic parent made for delegates alone: its line in the body and, for the first two, the title (see describeRun).
 	describeParent(job: Job, where: Pick<Binding, "parent" | "workspace">, delegate: { name?: string; description?: string }): Promise<void>;
 	// Holds the done close of `ref` (as the agent wrote it: `close <ref> --done …`) until its open children close.
-	// `holder`: the delegate record whose close it is.
-	holdClose(job: Job, ref: string, cwd: string, args: string[], holder: string, run?: string): Promise<void>;
+	// `holder`: the delegate record whose close it is. `mark`: the item as the plugin's assignment left it, which the close lands on only while Kata still shows it so.
+	holdClose(job: Job, ref: string, cwd: string, args: string[], holder: string, run: string | undefined, mark: HeldMark): Promise<void>;
 	// Whose held close `ref` carries: a delegate record's id, or the lead's own; undefined when none.
 	heldBy(ref: string): string | undefined;
 	// Drops the held close of `ref` its holder's failed or cut-off run leaves. Silent: the lead hears of the exit as of any other.
@@ -1612,9 +1613,11 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const open = openOf(ref);
 			if (!open.length) return undefined;
 			const workspace = r.binding.workspace;
+			// The item as this agent's assignment wrote it, taken now with the decision: a change anyone makes after the deny moves the item off it, and the close is dropped.
+			const mark: HeldMark = { status: "in_progress", teammate: r.teammate, agent: IDENTITY.map(([, value]) => value(r) ?? "").join("\u0000") };
 			void env.serial(async job => {
-				await env.holdClose(job, ref, workspace, close.args, r.id, r.run);
-				env.tell(`close-held:${ref}`, closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
+				await env.holdClose(job, ref, workspace, close.args, r.id, r.run, mark);
+				env.tell(`close-held:${ref}:${r.id}`, closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
 			}, within).catch(env.debug);
 			return closeHeldAgentLine(ref, open);
 		},

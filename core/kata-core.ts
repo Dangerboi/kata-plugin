@@ -4,7 +4,7 @@ import { countInbox, createInboxFollower, createInboxSignals, createReplyStore, 
 import { createDelegates, delegateTeammates, FINAL, isUntracked, nameOf, namedTasks, resemblanceOpen, type DelegateAssignment, type DelegateEvent, type DelegateHost, type DelegateRecord, type DelegateStore, type SavedDelegate } from "./delegates";
 import { createLeadNotices, type LeadNotices, type SavedLeadNotices } from "./lead-notices";
 import { createSeen, passingRuns, type Seen } from "./seen";
-import { autoParentCloses, createSettlement, heldMark, LEAD, MAX_FAILURES, openChildren, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
+import { autoParentCloses, createSettlement, heldMark, LEAD, MAX_FAILURES, openChildren, type HeldMark, type PendingClose, type SettlementSnapshot, type TaskClose } from "./settlement";
 import { createKata, isKataCode, isUnusable, KataError, locateDaemon, NO_JOB, type Job } from "./kata-cli";
 import { debugTo, messageOf, switchValue, waitAtMost, type CoreEnvName, type Exec, type OwnerGuard, type PathOps, type Platform, type Timers } from "./platform";
 import { createTicketCompletion } from "./autocomplete";
@@ -685,7 +685,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 		},
 		describeParent: (job, where, delegate) => describeParent(job, where, delegate),
-		holdClose: (job, ref, cwd, args, holder, run) => holdAgentClose(job, ref, cwd, args, holder, run),
+		holdClose: (job, ref, cwd, args, holder, run, mark) => holdAgentClose(job, ref, cwd, args, holder, run, mark),
 		heldBy: ref => settlement.heldBy(ref),
 		cancelHeldClose: ref => { settlement.cancelHeldClose(ref); },
 		dropHeldClose: (ref, reason) => { if (settlement.cancelHeldClose(ref)) { dropHeld(ref, reason); } },
@@ -2331,12 +2331,11 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		return open;
 	}
 
-	// An agent's own done close, held before it runs (the records decided it, no Kata call did): `args` is the close as the agent wrote it. The item as it looks now is read for the hold to stand on;
-	// a read that fails leaves the hold without that guard.
-	async function holdAgentClose(job: Job, ref: string, cwd: string, args: string[], holder: string, run?: string) {
-		const issue = await kata.show(job, ref, cwd).then(shown => shown.issue, error => { debug(error); return undefined; });
-		settlement.holdClose(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder, ...(run === undefined ? {} : { run }), mark: issue ? heldMark(namespace, issue) : undefined }, cwd);
+	// An agent's own done close, held before it runs (the records decided it, no Kata call did): `args` is the close as the agent wrote it, and `mark` the item as its assignment left it.
+	function holdAgentClose(job: Job, ref: string, cwd: string, args: string[], holder: string, run: string | undefined, mark: HeldMark): Promise<void> {
+		settlement.holdClose(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder, ...(run === undefined ? {} : { run }), mark }, cwd);
 		persist(job);
+		return Promise.resolve();
 	}
 
 	// A held close dropped (the item is no longer the finished one it was made for): the lead is told.
