@@ -1614,7 +1614,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const open = openOf(ref);
 			if (!open.length) return undefined;
 			const workspace = r.binding.workspace;
-			// The item as this agent's assignment wrote it, taken now with the decision: a change anyone makes after the deny moves the item off it, and the close is dropped.
+			// The item as this agent's assignment wrote it: any change made to it since the assignment (before or after this deny) moves the item off it, and the close is dropped.
 			const mark: HeldMark = { status: "in_progress", teammate: r.teammate, agent: IDENTITY.map(([, value]) => value(r) ?? "").join("\u0000") };
 			void env.serial(async job => {
 				await env.holdClose(job, ref, workspace, close.args, r.id, r.run, mark);

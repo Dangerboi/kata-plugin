@@ -17,7 +17,7 @@ export const MAX_FAILURES = 3;
 // `label`: the lead asked for this close, so the session that closes it (now or on a later drain) is labelled with the ticket.
 export type CloseRequest = { key: string; message: string; evidence: string[]; label?: true };
 // A plain task's (or ticket's) close held for its children: `args` is the close as it was written (`close <ref> --done --message …`, see `doneCloses`), without the revision guard and the idempotency key, and its retry sends it whole.
-// `mark`: what the item looked like in Kata when the close was held (see `heldMark`); the drain lands the close only while the item still looks so.
+// `mark`: what the item should look like in Kata for the close to land (see `heldMark`): for an agent's close, the item as its assignment left it; for the lead's, as Kata showed it when the close was held. The drain lands the close only while the item still looks so.
 // `holder`: whose close it is, the delegate record's id or `LEAD`: only that holder's own exit hands the item back quietly, and any other agent taking the item up drops the hold.
 // `run`: the Workflow run of the holder; a child issue that carries it in Kata is the run's own.
 export type HeldMark = { status: string; teammate: string; agent: string };
