@@ -325,6 +325,8 @@ test("a spawn that names an item another agent holds is refused, and the item fr
 	await h.spawn({ prompt: "Implement parser module" }, "agent-first");
 	const refused = await h.spawn({ prompt: "Implement parser module again" }, "agent-second");
 	expect(refused.deny).toContain("already delegated");
+	expect(refused.deny).toMatch(/wait for the agent that holds it/i);
+	expect(refused.deny).toContain("Kata task:");
 	await h.agentTurn("agent-first", "Done.");
 	const retry = await h.spawn({ prompt: "Implement parser module again" }, "agent-third");
 	expect(retry.deny).toBeUndefined();

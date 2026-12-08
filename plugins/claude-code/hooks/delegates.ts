@@ -193,7 +193,7 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	const text = spawnText({ prompt: e.prompt, description: e.description, name: e.name });
 	if (!untracked) {
 		await waitFor($, rt, rt.core.tools.call(ctx, { startsChild: true }), await within(spend, ENGINE_MS));
-		const refusal = await waitFor($, rt, rt.core.delegates.reserve([text], id, NO_JOB), await within(spend, ENGINE_MS));
+		const refusal = await waitFor($, rt, rt.core.delegates.reserve([text], id, NO_JOB, e.workflow ? (e.workflow.runId || e.tool_use_id) : undefined), await within(spend, ENGINE_MS));
 		if (refusal && e.workflow) {
 			rt.core.todo.refused(ctx, { run: e.workflow.runId || e.tool_use_id || "", name: e.name || e.description || `agent ${e.workflow.agentIndex}`, reason: refusal });
 			return { deny: workflowDenial(refusal) };

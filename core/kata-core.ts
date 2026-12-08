@@ -664,6 +664,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			}
 			return out!;
 		},
+		// A Workflow agent that shares an item another agent of its run holds works an issue of its own under it: a plain child, no plan item, so the plan never lists it.
+		async appendChild(job, child) {
+			const args = ["--parent", child.parent, "--project", projectOf(child.parent), "--body", child.body, "--", child.title];
+			const created = await keyedCreate(job, child.key, args, child.workspace);
+			if ("deleted" in created) throw created.error;
+			return { ref: created.ref };
+		},
 		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
@@ -1850,7 +1857,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			const shown: KataShow = await kata.show(job, ticket, cwd);
 			const open = openChildren(shown, ticket);
 			const many = open.length !== 1;
-			const ours = open.every(ref => state.plan.tasks.some(t => (t.ticket ?? t.ref) === ref));
+			const ours = open.every(ref => state.plan.tasks.some(t => (t.ticket ?? t.ref) === ref) || delegates.isChild(ref));
 			if (ours) settlement.holdTicketClose(ticket, { ...request, key: noteKey(task, "close-after-children") }, cwd);
 			const why = `Every todo item for ${ticket} is done, but ${open.length} open ${many ? "children block" : "child blocks"} closing it, so it stays open.`;
 			await note(job, task, "blocked", ours
@@ -2270,12 +2277,24 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	async function closeTask(job: Job, args: string[], task: Task, to: Status, change: Change, cwd: string) {
 		try { await settlement.close(job, args, cwd); closedCount++; }
 		catch (error) {
+			if (isKataCode(error, "parent_has_open_children") && to === "completed" && !task.ticket) await holdForChildren(job, args, task, change, cwd);
 			if (!isKataCode(error, "sibling_throttle")) throw error;
 			const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent);
 			if (to === "completed") deferredDone.set(task.ref, stopOps);
 			persist(job);
 			throw new ClosePending(text);
 		}
+	}
+
+	// A done on an item whose open children are all issues of Workflow agents that shared it: the close is held and retried at each drain until they close.
+	// Anything else Kata refuses stays the caller's error.
+	async function holdForChildren(job: Job, args: string[], task: Task, change: Change, cwd: string) {
+		const open = openChildren(await kata.show(job, task.ref, cwd), task.ref);
+		if (!open.length || !open.every(ref => delegates.isChild(ref))) return;
+		const message = args[args.indexOf("--message") + 1] ?? "", evidence = args.flatMap((a, i) => a === "--evidence" ? [args[i + 1]!] : []);
+		settlement.holdTicketClose(task.ref, { key: noteKey(task, "close-after-children"), message, evidence }, cwd);
+		persist(job);
+		throw new ClosePending(`Done for "${task.content}" is held: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} of Workflow agents that shared it, and Kata closes ${task.ref} only after its children. It stays open; the plugin closes it with this evidence once ${open.length === 1 ? "that child closes" : "they close"}.`);
 	}
 
 	async function performTask(job: Job, pending: TaskClose) {
@@ -3180,7 +3199,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		return out;
 	}
-	const runNotices = (ctx: HostContext): TodoNotice[] => [...madeNotices(ctx), ...untrackedRunNotices(ctx), ...refusedNotices(ctx)];
+	// The agents of one Workflow run that work a child issue of an item they share, told once as one line per run and item.
+	function childNotices(ctx: HostContext): TodoNotice[] {
+		const groups = new Map<string, Extract<TodoNotice, { kind: "run-children" }>>();
+		for (const n of tellOnce(ctx, r => r.run && r.childOf?.ref ? r.childOf : undefined, (r, c): TodoNotice => ({ kind: "run-children", run: r.run!, item: c.item, count: 1 }))) {
+			if (n.kind !== "run-children") continue;
+			const key = `${n.run}\0${n.item}`, seen = groups.get(key);
+			if (seen) seen.count += n.count; else groups.set(key, n);
+		}
+		return [...groups.values()];
+	}
+	const runNotices = (ctx: HostContext): TodoNotice[] => [...madeNotices(ctx), ...childNotices(ctx), ...untrackedRunNotices(ctx), ...refusedNotices(ctx)];
 
 	// The notices of the lead's delegate records whose `slot` (the part of the record that tells, if any) is not told yet: each is marked told, saved with the lead's snapshot, and `notice` makes its line.
 	function tellOnce<S extends { told?: boolean }>(ctx: HostContext, slot: (record: DelegateRecord) => S | undefined, notice: (record: DelegateRecord, slot: S) => TodoNotice): TodoNotice[] {

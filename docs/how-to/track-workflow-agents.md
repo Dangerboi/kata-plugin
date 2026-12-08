@@ -31,7 +31,7 @@ await agent(`Work on "Implement parser module": fix what review.md lists.\n${CON
 
 - A tracked agent closes its issue when it finishes. Write `leave the Kata issue open` in the prompt of a stage that a later stage finishes, as the build stage does here.
 - The shared `CONTEXT` block cites two refs. Each tracked prompt marks its one task (a quoted title, or `task: example#ef56`), so the other refs are context only.
-- The reviewer has a plan item of its own, quoted in its prompt, so it is tracked and no two agents work one item.
+- The reviewer has a plan item of its own, quoted in its prompt, so it is tracked and the agents each work an item of their own.
 - Pass one agent's result to the next without naming items: an embedded report that names an item's title or ref makes the spawn name two targets, and it is refused. Have the agent write its report to a file and tell the next agent the path.
 - A reviewer that has no item of its own must name nothing of the plan: no item title and no plan ref. A prompt that names exactly one unmarked ref, or one item's title, binds to it as its task.
 - When the plan has an open item and the lead launches a Workflow whose script names none, and no string in its `args` names one either (each read as a whole prompt), the launch result says the agents run untracked. The check reads the script as written, so a prompt the script builds at run time can be judged either way; the per-run line after the agents end lists those that named nothing and ran untracked. A script the plugin cannot read gets a line saying so.
@@ -45,7 +45,7 @@ When the work has no item yet, a line of the agent's prompt that reads `Kata tas
 await agent(`Kata task: Port module alpha\nPort the alpha module to the new API.`, { label: 'alpha', phase: 'Build' })
 ```
 
-- One item per run and title: the same title spawned again in the run reuses the item and makes no second one. A title equal to an open item's title (ignoring case) binds that item and makes none. A blocked item stays blocked and the agent runs untracked, reporting on it; an item already delegated or held by another session is context only.
+- One item per run and title: the same title spawned again in the run reuses the item and makes no second one. A title equal to an open item's title (ignoring case) binds that item and makes none. A blocked item stays blocked and the agent runs untracked, reporting on it; an item held by another session is context only, and so is one held by an agent that is not of this run. An item held by an agent of this run is shared (see below).
 - A title that matches an item already closed or removed makes nothing: the agent runs untracked with that item as context, and the lead is told once. For a closed item the line says to reopen it (`kata reopen <ref>`) if the work is to be done again; a removed item stays removed, and the line says to append it again.
 - A run makes at most 250 items this way; its later agents run untracked, and the lead is told once.
 - With no plan parent yet, nothing is made and the agent runs untracked; run `todo init` first.
@@ -57,9 +57,18 @@ A script often puts refs in a shared context block. A ref in a prompt that is no
 
 Reviewers of one item cite it as context. Only the agent that works the item names it as its task, because an item has one worker at a time.
 
+## Agents that share an item
+
+The first agent of a run whose prompt names an open item (by quoted title, `task: <ref>` or a `Kata task:` line) is bound to it. Each further agent of the same run that names that item gets a child issue of its own under it and is bound to that, so its work and findings land on the item's tree. The child is made once the spawn is accepted; an agent that ends before it runs a tool has its child closed as wontfix. The item stays the first agent's: the other agents are told it is context only and not to close it.
+
+- A ticket item works the same way: further agents get children of the ticket, and the other open items that name the ticket do not refuse them.
+- Kata closes an item only after its children. The first agent's own `kata close` is refused while a child is open. When the lead's `todo done` meets that, the plugin holds the close and retries it at each drain once the children close, with the evidence it was given, and says so in the result.
+- The lead's next `todo` result says once, per run and item, how many agents work it through children (`2 agents of Workflow run wf_x work <ref> through child issues of their own`). `todo view` does not list the children.
+- Children count toward the 250 items a run may make (`spawnItemsPerRun`); later agents run untracked and the lead is told once.
+
 ## When Kata refuses an agent
 
-An agent whose prompt names an item that is already delegated to another agent is refused: it does not run, and its `agent.spawn` is denied with the reason. The lead's next `todo` result or prompt carries one line per run and reason (`2 agents of Workflow run wf_x were refused and did not run (...)`).
+An agent whose prompt names an item that is already delegated to an agent of another run, or to an `Agent` call, is refused: it does not run, and its `agent.spawn` is denied with the reason, which says to wait for the holder, name another open item, or give the work its own item with a `Kata task:` line. An agent of the holder's own run shares the item instead (above). A ticket outside the plan that another agent holds is refused the same way. The lead's next `todo` result or prompt carries one line per run and reason (`2 agents of Workflow run wf_x were refused and did not run (...)`).
 
 Claude Code's types say that a deny is the error the script's `agent()` call throws. What a `parallel()` or `pipeline()` does with that error is not stated there, so catch it in the script if the rest of the run should go on.
 

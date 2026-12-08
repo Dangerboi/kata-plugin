@@ -47,6 +47,21 @@ test("an automatic parent stays open while a delegate runs, and closes once it h
   expect((await show(parent)).issue.status).toBe("closed");
 });
 
+test("check refuses a ticket outside the plan that another agent of the same run holds, with advice; an item of the plan is shared", async () => {
+  const a = lead(); await a.plan(["Build the lambda widget"]);
+  const ticket = `${PROJECT}#${await issue("Held ticket")}`;
+  const [first] = await a.delegates.check([`Work ${ticket}`], "lambda-1", { run: "r1" }, NO_JOB);
+  expect(first.run).toBe("r1");
+  await a.delegates.apply(a.started("lam1", `Work ${ticket}`, { call: "lambda-1", run: "r1" }), NO_JOB);
+  await expectRejection(a.delegates.check([`Work ${ticket}`], "lambda-2", { run: "r1" }, NO_JOB), /already delegated\. Wait for the agent that holds it/);
+  const [item] = await a.delegates.check(['Complete "Build the lambda widget"'], "lambda-3", { run: "r1" }, NO_JOB);
+  await a.delegates.apply(a.started("lam3", 'Complete "Build the lambda widget"', { call: "lambda-3", run: "r1" }), NO_JOB);
+  const [shared] = await a.delegates.check(['Complete "Build the lambda widget"'], "lambda-4", { run: "r1" }, NO_JOB);
+  expect(shared).toMatchObject({ childOf: item.ref });
+  expect(shared.ref).toBeUndefined();
+  await expectRejection(a.delegates.check(['Complete "Build the lambda widget"'], "lambda-5", { run: "r2" }, NO_JOB), /already delegated/);
+});
+
 test("check refuses a task naming two plan items, an already delegated task, and an unclaimable ticket", async () => {
   const a = lead(); await a.plan(["Build the iota widget", "Build the kappa widget"]);
   await expectRejection(a.delegates.check(['Do "Build the iota widget" and "Build the kappa widget"'], undefined, undefined, NO_JOB), /names more than one/);

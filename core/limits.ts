@@ -4,7 +4,7 @@ const OMP_HANDLER_BUDGET_MS = 30_000;
 const DELEGATE_PROMPT_MS = 3000;
 
 export const LIMITS = {
-	// Plan items one Workflow run may make through the `Kata task:` lines of its agents' prompts; later agents of the run run untracked.
+	// Plan items one Workflow run may make through the `Kata task:` lines of its agents' prompts, plus the child issues its agents that share an item get; later agents of the run run untracked.
 	spawnItemsPerRun: 250,
 	// What `bounded` waits when its caller names no budget: a bind, a tool-result hook, a prompt's plan read, a stop reminder's plan read.
 	boundMs: 250,
