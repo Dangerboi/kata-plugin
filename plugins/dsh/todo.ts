@@ -1,4 +1,4 @@
-import { diffTodoList, planTail, type ListItem, type ListOp } from "./list-diff";
+import { diffTodoList, listOf, type ListItem, type ListOp } from "./list-diff";
 import { representative, groupsOf, type PlanItem } from "./plan-copies";
 import { closeCommand, wontfixCommand } from "./wording";
 import { OPEN } from "./model";
@@ -32,6 +32,7 @@ export function listOfCall(args: unknown): Item[] | undefined {
 
 const planOf = (result: TodoResult): PlanItem[] => (result.kata.phases ?? []).flatMap(phase => phase.tasks.map(({ content, status, blocker, ref, pr }) => ({ content, status, blocker, ref, pr })));
 const heldOf = (result: TodoResult): Map<string, { ref: string; delegate: string }> => new Map((result.kata.phases ?? []).flatMap(phase => phase.tasks.filter(t => t.held).map(t => [t.content, { ref: t.ref, delegate: t.held! }] as const)));
+const planTail = (plan: readonly PlanItem[]) => `The current Kata plan is below. Send it again with your changes applied on top:\n${JSON.stringify({ todos: listOf(plan).map(({ content, status }) => ({ content, status: status === "cancelled" ? "completed" : status })) })}`;
 
 function coreOp(op: ListOp, init: boolean): [string, Record<string, unknown>] {
 	switch (op.op) {
@@ -94,7 +95,7 @@ export function gate(planner: Planner, items: Item[]): Promise<GateResult> {
 		const problems = dshProblems(plan, accepted, items, !!result.kata.local);
 		if (problems.length) return { refusal: ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...problems.map(p => `- ${p}`), planTail(plan)].join("\n") };
 		const diff = diffTodoList(plan, accepted, asListItems(plan, items), WORDING);
-		if ("refusal" in diff) return { refusal: diff.refusal };
+		if ("refusal" in diff) return { refusal: ["Refused: this list disagrees with the Kata plan. Nothing was changed.", ...diff.problems.map(p => `- ${p}`), planTail(plan)].join("\n") };
 
 		let init = !hasPlan, ran = false;
 		const stayed: string[] = [];

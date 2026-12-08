@@ -7,7 +7,7 @@ import { quote } from "../core/shell-lex";
 import * as dsh from "../plugins/dsh/kata";
 import { shellOutcome } from "../plugins/dsh/host";
 import { nodePlatform } from "../plugins/dsh/node-host";
-import { gate } from "../plugins/dsh/todo";
+import { gate, listOfCall } from "../plugins/dsh/todo";
 import type { Planner } from "../plugins/dsh/lead";
 
 const PROJECT = "dshtest";
@@ -42,6 +42,35 @@ async function planOf(id: string) {
 	return { parent, children };
 }
 const close = (ref: string) => kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+
+test("refusal plans can be sent to dsh after a block or drop", async () => {
+	const tasks = [
+		{ content: "Blocked", status: "blocked", blocker: "Waiting", ref: "test#blocked" },
+		{ content: "Dropped", status: "abandoned", ref: "test#dropped" },
+		{ content: "Duplicate", status: "pending", ref: "test#same" },
+		{ content: "Duplicate", status: "pending", ref: "test#same" },
+		{ content: "Start", status: "pending", ref: "test#start" },
+	];
+	const planner = {
+		batch: async (fn: any) => fn({}), accepted: () => [], accept: async () => {},
+		todo: async (op: string) => ({ text: "start failed", isError: op === "start", kata: { parent: "test#parent", phases: [{ tasks }] } }),
+	} as unknown as Planner;
+	const blocked = { content: "Blocked", status: "in_progress" as const };
+	const dropped = { content: "Dropped", status: "completed" as const };
+	const duplicate = { content: "Duplicate", status: "pending" as const };
+	const start = { content: "Start", status: "pending" as const };
+	for (const items of [
+		[{ ...blocked, status: "completed" as const }, dropped, duplicate, start],
+		[blocked, dropped, { ...duplicate, status: "in_progress" as const }, start],
+		[blocked, dropped, duplicate, { ...start, status: "in_progress" as const }],
+	]) {
+		const result = await gate(planner, items);
+		expect("refusal" in result).toBe(true);
+		const refusal = (result as { refusal: string }).refusal;
+		const json = refusal.slice(refusal.lastIndexOf("\n") + 1);
+		expect(listOfCall(JSON.parse(json))).toEqual([blocked, dropped, duplicate, start]);
+	}
+});
 
 test("resending a blocked item while adding work leaves the block in place", async () => {
 	const { host, id } = await startLead();

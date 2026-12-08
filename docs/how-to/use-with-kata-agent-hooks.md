@@ -2,7 +2,7 @@
 type: Guide
 title: Use the plugins with Kata agent hooks
 description: Which hosts need Kata's agent hooks alongside the plugin, the command for each, and how inbox delivery is shared between the hook and the plugin.
-generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+generated: { by: codex/gpt-6, at: "2026-12-08T21:54:53Z" }
 ---
 
 # Use with Kata agent hooks

@@ -2,7 +2,7 @@
 type: Guide
 title: Install the Kata plugin for your host
 description: How to install the Kata plugin for oh-my-pi, pi, OpenCode, Claude Code and dsh, with the Kata and host versions each release was tested against.
-generated: { by: claude-code/claude-fable-5-2, at: "2026-12-04T07:40:38Z" }
+generated: { by: codex/gpt-6, at: "2026-12-08T21:54:53Z" }
 ---
 
 # Install

@@ -2,7 +2,7 @@
 type: Explanation
 title: Limits of what the plugins can track
 description: What the plugins can't see or guarantee on each host, including delegate discovery, waits and timeouts, shutdown budgets and what survives a restart.
-generated: { by: omp/claude-opus-5-5, at: "2026-12-07T08:02:33Z" }
+generated: { by: codex/gpt-6, at: "2026-12-08T21:54:53Z" }
 ---
 
 # Limits
