@@ -37,7 +37,7 @@ The lead's `<artifactDirectoryPath>/task.md` is its plan. Checklist lines become
 ## Prompts and stops
 
 - `PreInvocation` injects, as `injectSteps: [{systemMessage: {systemMessage: …}}]`, the plan rules, the plan with its refs, the inbox, and a child's assignment, when they changed since the conversation's last injection.
-- The lead's `Stop` hands back finished subagents. When the turn ended fully idle (`fullyIdle` not `false`, not cancelled, no continuation) and open items remain, it answers `{"decision": "continue", "reason": …}`, at most three times per conversation.
+- The lead's `Stop` hands back finished subagents. When the turn ended fully idle (`fullyIdle` not `false`, not cancelled, no continuation) and open items remain, it answers `{"decision": "continue", "reason": …}`, at most three times per conversation. These reminders do not wait for the lead to make progress, so a lead that keeps ending turns with text alone gets all three in a row.
 
 ## Limits
 

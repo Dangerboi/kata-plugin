@@ -197,6 +197,9 @@ async function locked<T>(id: string, run: () => Promise<T>): Promise<T> {
 	finally { if (await readFile(owner, "utf8").catch(() => "") === token) await rm(lock, { recursive: true, force: true }); }
 }
 
+// A lead's next turn or stop means agy has decided every spawn it left pending (a PostToolUse would have removed the ran ones): the rest never ran.
+const decided = (state: State, event: HookEvent, child?: string): State => (!child && (event.hookEventName === "PreInvocation" || event.hookEventName === "Stop") && (state.spawns = {}), state);
+
 type Run = { core: KataCore; root: KataCore; ctx: HostContext; state: State; rootId: string; child?: string };
 
 // Waits, outside the lock, for the lead's PostToolUse to bind this exact child: through its root's state when its events name the
@@ -219,7 +222,7 @@ async function withCore<T>(event: HookEvent, fn: (run: Run) => Promise<T>): Prom
 	await awaitSpawn(event, id);
 	const rootId = rootOf(event), child = id !== rootId ? id : undefined;
 	return locked(rootId, async () => {
-		const state = await load(rootId);
+		const state = decided(await load(rootId), event, child);
 		const records = new Map(state.delegates.map(record => [record.id, record]));
 		const log = entryLog({ entries: state.entries, save: async entries => { state.entries = entries; }, debug: () => {} });
 		const root = createKataCore({
@@ -268,7 +271,7 @@ async function openTicket(items: { content: string; status: NativeStatus }[], be
 // Reserves a lead's spawn after replaying the other pending spawns' reservations (each hook event is a new process, so core holds none of
 // them); core's own refusal fires when this one is for an item they took. The refusal, if any.
 async function reserveSpawn(root: KataCore, state: State, call: string | undefined, prompt: string): Promise<string | undefined> {
-	for (const [other, spawn] of Object.entries(state.spawns)) if (other !== call && spawn.prompt !== undefined && Date.now() - spawn.at < SPAWN_TTL) await root.delegates.reserve([spawn.prompt], other, NO_JOB);
+	for (const [other, spawn] of Object.entries(state.spawns)) if (other !== call && spawn.prompt !== undefined) await root.delegates.reserve([spawn.prompt], other, NO_JOB);
 	return root.delegates.reserve([prompt], call, NO_JOB);
 }
 

@@ -531,25 +531,44 @@ test("a pending spawn refuses a second subagent for the same item", async () => 
   const second = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "Second", TypeName: "self" });
   expect(await first.pre()).toEqual({ decision: "ask" });
   const refused = await second.pre() as { decision: string; reason: string };
-  expect(refused).toEqual({ decision: "deny", reason: `Plan task ${ref} is already delegated.` });
+  expect(refused.decision).toBe("deny");
+  expect(refused.reason).toContain(`Plan task ${ref} is already delegated.`);
   await first.post(`Created the following subagent:\n{ "conversationId": "${alpha.id}" }`);
   const records = savedOf(lead.id).delegates.filter((r: any) => r.planRef === ref);
   expect(records).toHaveLength(1);
   expect(records[0].id).toBe(alpha.id);
 });
 
-test("an abandoned spawn stops reserving its item after the pending window", async () => {
+test("a spawn agy never ran stops reserving its item at the lead's next turn or stop", async () => {
   const lead = conversation();
   await lead.event("SessionStart");
   const content = "- [ ] Alpha\n";
   await written(lead, writeTask(lead, content), content, "Created file.");
   const first = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "First", TypeName: "self" });
   expect(await first.pre()).toEqual({ decision: "ask" });
+  await lead.event("PreInvocation", { initialNumSteps: 1, invocationNum: 1 });
+  expect(savedOf(lead.id).spawns).toEqual({});
+  const retry = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "Second", TypeName: "self" });
+  expect(await retry.pre()).toEqual({ decision: "ask" });
+  await lead.event("Stop", stop());
+  expect(savedOf(lead.id).spawns).toEqual({});
+});
+
+test("an older pending spawn still refuses a second subagent for the same item", async () => {
+  const lead = conversation();
+  await lead.event("SessionStart");
+  const content = "- [ ] Alpha\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  const ref = refOf((await childrenOf(lead.id))[0]);
+  const first = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "First", TypeName: "self" });
+  expect(await first.pre()).toEqual({ decision: "ask" });
   const state = savedOf(lead.id);
   for (const spawn of Object.values(state.spawns) as { at: number }[]) spawn.at = Date.now() - 4_000;
   writeFileSync(path.join(data, `${lead.id}.json`), JSON.stringify(state));
-  const retry = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "Second", TypeName: "self" });
-  expect(await retry.pre()).toEqual({ decision: "ask" });
+  const second = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "Second", TypeName: "self" });
+  const refused = await second.pre() as { decision: string; reason: string };
+  expect(refused.decision).toBe("deny");
+  expect(refused.reason).toContain(`Plan task ${ref} is already delegated.`);
 });
 
 test("a subagent that names no plan item runs untracked, and one whose result does not parse is left alone", async () => {

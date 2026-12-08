@@ -11934,6 +11934,7 @@ async function locked(id, run) {
       await rm(lock, { recursive: true, force: true });
   }
 }
+var decided = (state, event, child) => (!child && (event.hookEventName === "PreInvocation" || event.hookEventName === "Stop") && (state.spawns = {}), state);
 async function awaitSpawn(event, id) {
   for (const deadline = Date.now() + SPAWN_TTL;Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 25))) {
     const rootId = rootOf(event), rootless = rootId === id && !event.rootConversationId;
@@ -11953,7 +11954,7 @@ async function withCore(event, fn) {
   await awaitSpawn(event, id);
   const rootId = rootOf(event), child = id !== rootId ? id : undefined;
   return locked(rootId, async () => {
-    const state = await load(rootId);
+    const state = decided(await load(rootId), event, child);
     const records = new Map(state.delegates.map((record) => [record.id, record]));
     const log = entryLog({ entries: state.entries, save: async (entries) => {
       state.entries = entries;
@@ -12008,7 +12009,7 @@ async function openTicket(items, before, ctx, event) {
 }
 async function reserveSpawn(root, state, call, prompt) {
   for (const [other, spawn] of Object.entries(state.spawns))
-    if (other !== call && spawn.prompt !== undefined && Date.now() - spawn.at < SPAWN_TTL)
+    if (other !== call && spawn.prompt !== undefined)
       await root.delegates.reserve([spawn.prompt], other, NO_JOB);
   return root.delegates.reserve([prompt], call, NO_JOB);
 }
