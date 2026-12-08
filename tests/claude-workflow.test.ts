@@ -776,6 +776,8 @@ test("a hand back that wrote nothing (the teammate was no longer the agent's) le
 	const h = await started();
 	const { holder, item, child } = await sharedItem(h, "wf_nw");
 	expect((await agentClose(h, holder, item, "Parser written by the first agent.")).deny).toContain("is held");
+	// The hook denies at once and queues the hold's record (with its read of the item): let it land before the test moves the teammate.
+	await view(h);
 	await text(["meta", "set", item, "teammate", "someone-else"]);
 	await h.agentTurn(holder, "Finished the parser.");
 	await handedBack(item);
