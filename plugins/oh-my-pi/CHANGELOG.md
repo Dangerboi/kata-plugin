@@ -4,6 +4,8 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+## [5.6.0] - 2026-12-08
+
 ### Added
 
 #### Delegates
@@ -15,6 +17,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - With `KATA_INBOX_USER` unset, a main session derives its own inbox address, `<actor>/omp-<folder>-<six hex digits of a hash of the session id>` (`<actor>/<KATA_TEAMMATE>` when that is set), once Kata's daemon has named the actor. Its delegates reach it through their hand-backs and requests. Thanks to @salmonumbrella ([#307](https://github.com/Dangerboi/kata-plugin/issues/307)).
   - `/kata status` shows the address, and the session's first plan result says it once. An explicit `KATA_INBOX_USER` is used as it is.
   - `KATA_OMP_SESSION_INBOX` (`0`, `false`, `off` or `no`) or the `sessionInbox` setting turns it off; when both are set, the variable wins.
+
+### Changed
+
+#### Delegates
+
+- A `task` subagent refused because its item or ticket is already delegated now gets advice: wait for the holder, name another open item, or give the work its own item with a `Kata task:` line. Thanks to @salmonumbrella ([#313](https://github.com/Dangerboi/kata-plugin/issues/313)).
 
 ### Fixed
 
@@ -1294,7 +1302,8 @@ Every change in this release is by @salmonumbrella ([#4](https://github.com/Dang
 
 - The plugin skips its Kata contract when the system prompt already carries it.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.5.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.6.0...HEAD
+[5.6.0]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.5.0...omp-v5.6.0
 [5.5.0]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.4.0...omp-v5.5.0
 [5.4.0]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.3.0...omp-v5.4.0
 [5.3.0]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.2.0...omp-v5.3.0

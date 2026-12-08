@@ -42,6 +42,9 @@ export const REF_AFTER: Record<string, "one" | "all" | "move"> = Object.fromEntr
 	..."link add get rm ls".split(" ").map(op => [`docbank attachments ${op}`, "one"]),
 ]);
 const REF_OPTIONS = ["--parent", "--related", "--blocked-by", "--blocks", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "--duplicate-of", "--superseded-by"];
+// The options a held close does not keep: Kata's global ones (the plugin pins them again), and the revision guard and idempotency key a retry sets itself.
+const UNHELD_OPTIONS = new Set(["--teammate", "--workspace", "--project", "--as", "--daemon", "--format", "--json", "--agent", "-q", "--quiet", "--if-match", "--idempotency-key"]);
+
 export function callRefs(words: ShellWord[]): string[] {
 	const refs = new Set<string>();
 	const add = (value: string, qualifiedOnly = false) => { for (const part of value.split(",")) { const ref = part.trim(); if (QUALIFIED_REF_ONLY.test(ref) || (!qualifiedOnly && SHORT_ID_ONLY.test(ref))) refs.add(ref); } };
@@ -446,8 +449,33 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return edits;
 	}
 
+	// The `kata close <ref> --done` (or `--audit-no-change`, or `--reason` of either) that is the whole of `command`, as the agent wrote it: every option it gave, with its value (`--docbank`, `--test`, `--commit`,
+	// `--comment`, …), but not Kata's global ones, nor the revision guard and idempotency key a retry sets itself. Nothing for a command with anything else in it (what ran before or after a close in a chain
+	// says nothing of whether the close ran; a message written with a `$(…)` substitution or a heredoc is no lone command either, and a close written so is not held) and nothing for a `--dry` close, which changes nothing.
+	function doneCloses(written: string, cwd: string): { ref: string; args: string[] }[] {
+		// A trailing `2>&1` only sends the close's errors where its output goes: the close ran as written either way. It is the one redirection a held close allows.
+		const command = written.replace(/\s+2>&1\s*$/, "");
+		if (!loneCommand(command)) return [];
+		return commands(command, cwd).flatMap(invocation => {
+			const parsed = shellOptions(invocation.words), [kind, ref] = parsed.args;
+			const on = (flag: string) => parsed.options.has(flag) && parsed.value(flag) !== "false";
+			const done = on("--done") || on("--audit-no-change") || ["done", "audit-no-change"].includes(parsed.value("--reason") ?? "");
+			if (kind !== "close" || !ref || !done || on("--dry")) return [];
+			const args = ["close", ref];
+			let positional = 0;
+			for (let i = 0; i < invocation.words.length; i++) {
+				const word = invocation.words[i].value, flag = word.split("=")[0];
+				if (!word.startsWith("-") || word === "--") { if (word !== "--" && positional++ >= 2) args.push(word); continue; }
+				const pair = VALUE_OPTIONS.has(flag) && !word.includes("=");
+				if (!UNHELD_OPTIONS.has(flag)) { args.push(word); if (pair && invocation.words[i + 1]) args.push(invocation.words[i + 1].value); }
+				if (pair) i++;
+			}
+			return [{ ref, args }];
+		});
+	}
+
 	return {
-		commands, variableCommand, call, folders, withTranscript, mcpCommands, mcpDelegate,
+		commands, variableCommand, call, folders, withTranscript, mcpCommands, mcpDelegate, doneCloses,
 		delegate: (command: string, teammate: string, binding?: Binding, transcript?: Transcript, extraEnv: Record<string, string> = {}, where?: Where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where)),
 		// Each bare `kata` word that runs Kata, as the configured executable.
 		useExecutable: (command: string) => executable === "kata" ? command : splice(command, commands(command).filter(invocation => invocation.executable.value === "kata").map(invocation => ({ start: invocation.executable.start, end: invocation.executable.end, value: quote(executable) }))),

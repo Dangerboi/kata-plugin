@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { digest } from "../core/model";
 import { claudeKata, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { daemonWhoami, eventually, unique, until, withBound } from "./kata-fixture";
+import { assignmentOf, daemonWhoami, eventually, unique, until, withBound } from "./kata-fixture";
+import { runtime } from "../plugins/claude-code/hooks/lead";
+import { slotAddress } from "../core/inbox";
 import { LIMITS } from "../plugins/claude-code/core/limits";
 
 // Live inbox delivery in the Claude mod, against a real Kata: a `kata notify` reaches the follower the mod starts through
@@ -420,4 +422,48 @@ test("with the host's switch off the session has no inbox and derives no address
 	expect(result).not.toContain("this session's Kata inbox is");
 	const spawned = await h.spawn({ prompt: "No address item", description: "Noter" }, "agent-none");
 	expect(spawned.prompt).not.toContain("Your Kata inbox");
+});
+
+test("a session started while another's derive still waits on whoami is not bound to the old address when that derive lands", async () => {
+	let release!: () => void, hold: Promise<void> | undefined;
+	const first = new Promise<void>(resolve => { release = resolve; });
+	let asked = 0;
+	const h = derivedHost({ options: { kataExecutable: binary, liveInbox: true }, before: async argv => {
+		if (argv.includes("whoami")) {
+			if (asked++ === 0) await first;
+			return whoamiReply(daemonWhoami(author));
+		}
+		// The new session's bind, queued behind the old derive, waits here; the reads and the stream a follower would make are let through.
+		if (hold && argv.includes("list") && argv.includes("--status")) await hold;
+		return undefined;
+	} });
+	const second = crypto.randomUUID(), old = `${author}/cc-${folderOf(h)}-${digest(h.state.session).slice(0, 6)}`;
+	let open!: () => void;
+	await h.start();
+	await until(() => asked === 1);
+	hold = new Promise<void>(resolve => { open = resolve; });
+	h.state.session = second;
+	await h.start();
+	release();
+	await new Promise(resolve => setTimeout(resolve, 600));
+	try {
+		// The first session's address was never made the live one while the second binds: no read of it.
+		expect(h.calls.some(call => call.argv.includes(old))).toBe(false);
+	} finally { open(); }
+	const own = `${author}/cc-${folderOf(h)}-${digest(second).slice(0, 6)}`;
+	expect(addressIn((await h.todo({ op: "init", items: ["Second session item"] })).result as string)).toBe(own);
+});
+
+test("a hand-back after the host's session-inbox switch is turned off does not go to the derived address the record kept", async () => {
+	const h = derivedHost();
+	await h.start();
+	const derivedAddress = addressIn((await h.todo({ op: "init", items: ["Implement parser module"] })).result as string)!;
+	const spawned = await h.spawn({ prompt: "Implement parser module", description: "Parser" }, "agent-back");
+	const { ref } = assignmentOf(/<kata_binding>\n([\s\S]*?)\n<\/kata_binding>/.exec(spawned.prompt)![1]);
+	runtime()!.settings.sessionInbox = false;
+	await h.agentCall("agent-back", "Read");
+	await h.agentTurn("agent-back", "Stopped without closing.");
+	const slots = Object.keys((await kata(["show", ref, "--json"])).issue.metadata).flatMap(key => slotAddress(key) ?? []);
+	expect(slots).toHaveLength(1);
+	expect(slots).not.toContain(derivedAddress);
 });

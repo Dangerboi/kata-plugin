@@ -1,5 +1,6 @@
-import { taskMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
-import { markerCapLine, markerClosedLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
+import type { HeldMark } from "./settlement";
+import { taskMarker, namesHandle, asksLeaveOpen, refusesLeaveOpen, ATTENTION_VALUES, closedTaskStatus, delegateKeys, digest, handBackAttention, handBackNotice, hasLabel, heldBySession, heldMessage, isHandBackAttention, isHandBackNotice, itemTicket, META, NEEDS_REVIEW, OPEN, REPORT_HEADING, exitNoteBody, reviewLabelArgs, sessionParentKeys, swept, tasksOf, teammateOf, ownWriteLanded, TITLE_MAX, type Binding, type KataIssue, type KataShow, type OwnedOptions, type Plan, type Task } from "./model";
+import { closeHeldAgentLine, closeHeldLine, runCapLine, markerClosedLine, markerLocalLine, markerNoPlanLine, markerRemovedLine, markerTakenLine, todoNoticeLine, unresolvedRefLine, type ToolWording } from "./wording";
 import { escapeRegExp, FULL_ID_REF, citesIssue, hasRef, issuePattern, projectOf, qualifiedRefs, sameRef, shortIdOf, wholeRef } from "./refs";
 import { isKataCode, isUnusable, KataError, type Job, type Kata } from "./kata-cli";
 import { slotAddress, toSlot } from "./inbox";
@@ -86,7 +87,12 @@ export class Refusal extends Error {
 // a ticket item's), which its delegate closes whole. `title` names that work: the plan item's text without a ticket prefix,
 // or the title of a ticket outside the plan.
 // `context`: tickets the spawn's text cites without working them; its delegate is told to read them only.
-export type Reservation = { ref?: string; ticket?: boolean; title?: string; context?: string[]; blocked?: { ref: string; workspace?: string } };
+// `childOf`: the spawn names an item another agent of its own Workflow run holds, so it gets a child issue of its own under that item (made when its delegate is decided); `title` is the item's.
+// `run`: the Workflow run of the spawn that reserved `ref`, so a later spawn of that run can tell the holder is one of its own.
+export type Reservation = { ref?: string; ticket?: boolean; title?: string; context?: string[]; blocked?: { ref: string; workspace?: string }; childOf?: string; run?: string };
+// What is held: each ref a delegate or a reservation works, with the Workflow run of its holder (none for an agent that is not one).
+export type Held = ReadonlyMap<string, string | undefined>;
+const ALREADY = (what: string, ref: string, wording: ToolWording) => `${what} ${ref} is already delegated. Wait for the agent that holds it, ${wording.ownItem ? `name another open item, or ${wording.ownItem}` : "or name another open item"}.`;
 // `wait`: the spawn names a task of a local plan, which has no issue until the plan is replayed.
 type Resolved = Reservation & { wait?: true };
 
@@ -94,7 +100,7 @@ const THE_TASK = "The task";
 
 // The one decision of what a spawn's text works in a plan, for check() and for a delegate that starts with nothing reserved.
 // `spawn` is how a refusal calls the spawn; its advice is in the words of the host's todo tool.
-export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local">, taken: ReadonlySet<string>, projects: ReadonlySet<string>, spawn: string, wording: ToolWording, ignore: ReadonlySet<string> = new Set()): Resolved {
+export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" | "local">, taken: Held, projects: ReadonlySet<string>, spawn: string, wording: ToolWording, ignore: ReadonlySet<string> = new Set(), run?: string): Resolved {
 	let { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent);
 	if (ignore.size) others = others.filter(ref => !ignore.has(ref));
 	// An explicit target is an item quoted by its title or a ref marked as the work. With exactly one, a ref that is only cited is context.
@@ -118,15 +124,20 @@ export function resolveSpawn(text: string, plan: Pick<Plan, "tasks" | "parent" |
 		// At most one plain task is named here (two would be two targets).
 		const task = named[0];
 		if (!task) return {};
-		if (taken.has(task.ref) || task.delegated) throw new Refusal(`Plan task ${task.ref} is already delegated.`);
+		// An agent of the holder's own Workflow run works a child issue of the item instead.
+		// A blocked item takes no one: its agent runs untracked and reports on it.
+		if (!task.holder && run !== undefined && taken.get(task.ref) === run) return task.status === "blocked" ? (plan.local ? {} : { blocked: { ref: task.ref } }) : { childOf: task.ref, title: task.content, ...contextOf(task.ref) };
+		if (taken.has(task.ref) || task.delegated) throw new Refusal(ALREADY("Plan task", task.ref, wording));
 		if (task.holder) throw new Refusal(`${heldMessage(task.ref, task.holder)}; take it over first (${wording.takeOverFirst}).`);
 		if (task.status === "blocked") return plan.local ? {} : { blocked: { ref: task.ref } };
 		return plan.local ? { wait: true, ...contextOf(task.ref) } : { ref: task.ref, title: task.content, ...contextOf(task.ref) };
 	}
-	if (taken.has(ticket)) throw new Refusal(`Ticket ${ticket} is already delegated.`);
 	// Items naming one ticket share its ref, so the delegated one is the item whose text the prompt quotes,
 	// or the one item named (by title or by the ticket's ref).
 	const item = named.find(t => text.toLowerCase().includes(t.content.toLowerCase())) ?? (named.length === 1 ? named[0] : undefined);
+	// A ticket item's second agent of the holder's own Workflow run works a child issue of the ticket, which closes only itself; a ticket outside the plan is not shared.
+	if (taken.has(ticket) && !others[0] && item && run !== undefined && taken.get(ticket) === run) return item.status === "blocked" ? { blocked: { ref: ticket } } : { childOf: ticket, title: itemTicket(item.content)?.action ?? item.content, ...contextOf(ticket) };
+	if (taken.has(ticket)) throw new Refusal(ALREADY("Ticket", ticket, wording));
 	// The delegate closes the whole ticket, which would strand the lead's other open items on it.
 	const siblings = plan.tasks.filter(t => t !== item && t.ticket === ticket && OPEN.has(t.status));
 	if (siblings.length) throw new Refusal(`${spawn} would delegate ${ticket}, but other open plan items name it (${siblings.map(t => `"${t.content}"`).join(", ")}). A delegate closes its whole ticket. Delegate the ticket only when no other open item names it, or plan the work as child issues (${wording.planUnder(ticket)}) and delegate one of those.`);
@@ -196,6 +207,9 @@ export interface DelegateRecord {
 	// The Workflow run the agent belongs to and its place in it, when the host says (Claude Code's Workflow tool).
 	run?: string;
 	runAgent?: number;
+	// The item this Workflow agent shares with the agent of its run that holds it: it works `ref`, a child issue made under `item` (named `title`) when it is decided;
+	// `told` is set by the todo result that told the lead.
+	childOf?: { item: string; title: string; ref?: string; told?: boolean; closed?: boolean };
 	// The plan phase a `Kata task:` line of this agent's prompt makes its item under, when the host says (a Workflow's, for Claude Code).
 	itemPhase?: string;
 	// The plan item its `Kata task:` line made, with the phase it went under; `told` is set by the todo result that told the lead.
@@ -378,14 +392,29 @@ interface DelegatesEnv {
 	inbox(): string | undefined;
 	// The address the plugin derived for the lead's session, once it has one: a delegate started before it landed hands back to it.
 	derivedInbox(): string | undefined;
+	// The address a record kept for its lead, or none once it was a derived one and the host's switch has since been turned off.
+	keptInbox(kept: string | undefined): string | undefined;
 	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again (`fresh` false); `gone`: the item is closed or was removed, and is not brought back, so a retry or a second spawn of one run makes no second child.
 	append(job: Job, item: { title: string; phase?: string; key: string }): Promise<{ ref: string; fresh: boolean; gone?: "closed" | "removed" }>;
+	// Makes an issue under `parent` for a Workflow agent that shares the item: the same `key` makes the same issue again.
+	appendChild(job: Job, child: { parent: string; workspace: string; title: string; key: string; body: string; run?: string }): Promise<{ ref: string }>;
 	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
 	// made for it (never one beside an explicit parent). Undefined while there is none to have: Kata is unreachable, or a local
 	// plan waits for its replay.
 	recordParent(job: Job): Promise<Pick<Binding, "parent" | "workspace"> | undefined>;
 	// Lists an untracked delegate in `where`, an automatic parent made for delegates alone: its line in the body and, for the first two, the title (see describeRun).
 	describeParent(job: Job, where: Pick<Binding, "parent" | "workspace">, delegate: { name?: string; description?: string }): Promise<void>;
+	// Holds the done close of `ref` (as the agent wrote it: `close <ref> --done …`) until its open children close.
+	// `holder`: the delegate record whose close it is. `mark`: the item as the plugin's assignment left it, which the close lands on only while Kata still shows it so.
+	holdClose(job: Job, ref: string, cwd: string, args: string[], holder: string, run: string | undefined, mark: HeldMark): Promise<void>;
+	// Whose held close `ref` carries: a delegate record's id, or the lead's own; undefined when none.
+	heldBy(ref: string): string | undefined;
+	// Drops the held close of `ref` its holder's failed or cut-off run leaves. Silent: the lead hears of the exit as of any other.
+	cancelHeldClose(ref: string): void;
+	// Drops the held close of `ref` because another agent took the item up, and tells the lead once.
+	dropHeldClose(ref: string, reason: string): void;
+	// The holder handed the held item back itself: the hold now stands on the status and teammate that hand back wrote.
+	rebaseHeldClose(job: Job, ref: string, written: { status?: string; teammate?: string }): void;
 	// Arms the settlement timer: a settle Kata throttled runs again on the next drain, turn end or not.
 	retryLater(): void;
 	// A tracked delegate with an issue runs in `dir`, a folder that is not the lead's: the lead core says whether it is in another project than the issue's.
@@ -396,7 +425,8 @@ interface DelegatesEnv {
 }
 
 // `leadSession`: the lead's session id; a plan task another session started is not the lead's to delegate.
-type Scope = { parent?: string; workspace?: string; label?: string; leadTeammate?: string; teammate?: string; leadSession?: string };
+// `run`: the Workflow run the spawn belongs to, when it does.
+type Scope = { parent?: string; workspace?: string; label?: string; leadTeammate?: string; teammate?: string; leadSession?: string; run?: string };
 
 export interface Delegates {
 	// The one write entry. Runs in the core's serial queue and never throws to the host. `within`: the job of the code that
@@ -419,7 +449,13 @@ export interface Delegates {
 	toldAtSpawn(id: string, within: Job): Promise<void>;
 	// Reads what the texts of a call's spawns work (see check) against the lead's plan: the text of the refusal that makes the
 	// call refuse its spawns, or undefined. A check that fails otherwise (Kata unusable) is logged and the spawns run unreserved.
-	reserve(texts: string[], call: string | undefined, within: Job): Promise<string | undefined>;
+	// `run`: the Workflow run of the spawn, which may share an item another agent of that run holds.
+	reserve(texts: string[], call: string | undefined, within: Job, run?: string): Promise<string | undefined>;
+	// Whether `ref` is a child issue made for a Workflow agent that shares an item.
+	isChild(ref: string): boolean;
+	// The delegate is about to run its own done close of its issue (`ref`, `args`: see `doneCloses`). When the records show open child issues of Workflow agents that shared the item, the close is held, not run: the plugin runs it as written once Kata reports the children closed.
+	// The line to tell the agent in place of running the close, or undefined when nothing is held. No Kata call decides it.
+	holdOwnClose(id: string, close: { ref: string; args: string[] }, within: Job): string | undefined;
 	// The delegate ran a tool: its first blocks the rollback at exit. Later uses change nothing.
 	used(id: string, within: Job): Promise<void>;
 	// `used`, then a use after the run ended (or while its assignment failed) goes on with the record. Resolves once that retry settled.
@@ -427,6 +463,7 @@ export interface Delegates {
 	// A turn of the delegate began: one that settled (or handed its issue back) meanwhile is taken up again as a resume does, and an exit not yet settled is taken back.
 	woken(id: string, within: Job): Promise<void>;
 	assignment(ctx: any): DelegateAssignment | undefined;
+	offersTodo(ctx: any): boolean;
 	unassigned(ctx: any): string;
 	holds(ref: string): boolean;
 	// The name of this session's delegate that started and did not fail and holds `ref`: a failed assignment holds nothing.
@@ -522,10 +559,12 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	}
 	// The spawn a record began as: a check that finishes after the delegate started leaves its reservation to be taken at decide.
 	const spawnOf = new WeakMap<DelegateRecord, { call: string; index: number }>();
-	const taken = (r?: DelegateRecord, call?: string) => new Set([
-		...unfinished().filter(other => other !== r).map(refOf),
-		...[...reservations].filter(([id]) => id !== call).flatMap(([, spawns]) => spawns.map(reserved => reserved?.ref)),
-	].filter((ref): ref is string => !!ref));
+	const taken = (r?: DelegateRecord, call?: string): Map<string, string | undefined> => {
+		const held = new Map<string, string | undefined>();
+		for (const other of unfinished()) { const ref = refOf(other); if (other !== r && ref) held.set(ref, other.run); }
+		for (const [id, spawns] of reservations) if (id !== call) for (const reserved of spawns) if (reserved?.ref) held.set(reserved.ref, reserved.run);
+		return held;
+	};
 
 	type Source = Pick<Plan, "tasks" | "parent" | "workspace" | "label" | "auto"> & { local: boolean };
 	async function source(job: Job, scope: Scope): Promise<Source> {
@@ -568,13 +607,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// resolveSpawn and reserve together: a ref Kata has no issue for, that the text does not mark as its task, is read as text and left out of the
 	// targets, and added to `unresolved` for the caller to tell the lead once the spawn is accepted. Context refs are not read: a delegate told to
 	// read one Kata lacks hears so from Kata, and reading each would cost every spawn a Kata call per ref.
-	async function resolveChecked(job: Job, text: string, src: Source, held: ReadonlySet<string>, projects: ReadonlySet<string>, which: string, leadTeammate: string | undefined, unresolved: Set<string>): Promise<Resolved> {
+	async function resolveChecked(job: Job, text: string, src: Source, held: Held, projects: ReadonlySet<string>, which: string, leadTeammate: string | undefined, unresolved: Set<string>, run?: string): Promise<Resolved> {
 		// `present`: refs Kata showed in an earlier pass, so a later pass does not ask again.
 		const ignore = new Set<string>(), present = new Set<string>();
 		for (;;) {
 			let found: Resolved;
 			try {
-				found = resolveSpawn(text, src, held, projects, which, env.wording, ignore);
+				found = resolveSpawn(text, src, held, projects, which, env.wording, ignore, run);
 				if (found.ticket && found.ref) await reserve(job, found, which, src.workspace, leadTeammate, text);
 			} catch (error) {
 				if (!(error instanceof Refusal)) throw error;
@@ -622,10 +661,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				for (const [index, text] of texts.entries()) {
 					const which = `Task ${index + 1}`;
 					// A local plan's own tasks have no issue to reserve: a spawn naming one is decided when its delegate starts.
-					const { wait, ...found }: Resolved = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, unresolved);
+					const { wait, ...found }: Resolved = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, unresolved, scope.run);
 					if (wait) { reserved.push({}); continue; }
 					if (found.blocked) found.blocked.workspace = src.workspace;
-					if (found.ref) held.add(found.ref);
+					if (found.ref) { held.set(found.ref, scope.run); if (scope.run !== undefined) found.run = scope.run; }
 					reserved.push(found);
 				}
 				// Told only once every text passed: a refused call ran nothing to tell about.
@@ -712,28 +751,34 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		const same = (t: Task) => !t.ticket && itemTitle(t).trim().toLowerCase() === wanted;
 		const closedOf = (ref: string) => { r.contextRefs = [ref]; env.tell(`marker-closed:${ref}`, markerClosedLine(name, title, ref), lead); return undefined; };
 		const takenOf = (ref: string) => { r.contextRefs = [ref]; env.tell(`marker-taken:${ref}`, markerTakenLine(name, title, ref), lead); return undefined; };
+		// An item an agent of this agent's own Workflow run holds is shared: this agent works a child issue under it (made by decide).
+		const sharedOf = (ref: string) => { r.childOf = { item: ref, title }; r.markerTold = undefined; return ref; };
+		const sameRun = (ref: string) => r.run !== undefined && taken(r).get(ref) === r.run;
 		// An open plan item of that title the text did not name (a short title is not matched unquoted) is the item, if it is free to take: no second one is made. A blocked one stays blocked (the report goes on it), a delegated or held one is context.
 		// An open item is preferred to a closed one of the same title.
 		const open = src.tasks.find(t => OPEN.has(t.status) && same(t));
 		if (open?.status === "blocked") { r.blockedOn = { ref: open.ref, workspace: src.workspace }; return undefined; }
-		if (open && (open.delegated || open.holder)) return takenOf(open.ref);
+		if (open && (open.delegated || open.holder)) return !open.holder && sameRun(open.ref) ? sharedOf(open.ref) : takenOf(open.ref);
 		if (!open) {
 			const closed = src.tasks.find(t => !OPEN.has(t.status) && same(t));
 			if (closed) return closedOf(closed.ref);
 		}
 		const cap = LIMITS.spawnItemsPerRun;
-		if (!open && r.run && env.store.records(lead).filter(o => o.run === r.run && o.madeItem).length >= cap) { env.tell(`marker-cap:${r.run}`, markerCapLine(r.run, cap), lead); return undefined; }
+		if (!open && r.run && itemsOfRun(lead, r.run) >= cap) { env.tell(`marker-cap:${r.run}`, runCapLine(r.run, cap), lead); return undefined; }
 		const phase = r.itemPhase;
 		const made: { ref: string; fresh: boolean; gone?: "closed" | "removed" } = open ? { ref: open.ref, fresh: false } : await env.append(job, { title, phase, key: r.run ?? r.id });
 		if (made.gone === "removed") { r.contextRefs = [made.ref]; env.tell(`marker-removed:${made.ref}`, markerRemovedLine(name, title, made.ref), lead); return undefined; }
 		if (made.gone) return closedOf(made.ref);
-		if (taken(r).has(made.ref)) return takenOf(made.ref);
+		if (taken(r).has(made.ref)) return sameRun(made.ref) ? sharedOf(made.ref) : takenOf(made.ref);
 		// An item this run made counts once: a retry after a failure past the create replays the key (not fresh), and no record of the run holds it yet.
 		const claimed = env.store.records(lead).some(o => o !== r && o.madeItem?.ref === made.ref);
 		if (!open && (made.fresh || !claimed)) r.madeItem = { title, phase: phase ?? "", ref: made.ref, told: false };
 		r.markerTold = undefined;
 		return made.ref;
 	}
+
+	// The plan items and child issues a Workflow run's agents made (a child still waiting to be made is none): what LIMITS.spawnItemsPerRun counts.
+	const itemsOfRun = (lead: string, run: string) => env.store.records(lead).filter(o => o.run === run && (o.madeItem || o.childOf?.ref)).length;
 
 	// Decides what the delegate works and writes the assignment. A delegate that names nothing, or something the rules
 	// refuse, is untracked; one that cannot be decided yet (no plan, or a local plan) stays started for a later use.
@@ -743,9 +788,10 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (!r.planRef) {
 			const own = spawnOf.get(r), reserved = own && take(own.call, own.index);
 			if (reserved?.ref) { r.planRef = reserved.ref; r.ticket = !!reserved.ticket; r.contextRefs = reserved.context; }
+			else if (reserved?.childOf) { r.childOf = { item: reserved.childOf, title: reserved.title ?? "" }; r.contextRefs = reserved.context; }
 			else if (reserved?.blocked) { await stayUnassigned(job, r, reserved.blocked.ref, reserved.blocked.workspace, scope); return; }
 		}
-		if (!r.planRef) {
+		if (!r.planRef && !r.childOf) {
 			if (!r.text.trim()) { r.state = "untracked"; return; }
 			// Nothing was reserved: no check() saw the spawn, or the plan it saw named nothing (todo init and task often share
 			// one batch, and a background spawn can start after its call was released).
@@ -753,7 +799,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			let found: Resolved;
 			const projects = await env.kata.projectNames(job, src.workspace);
 			const unresolved = new Set<string>();
-			try { found = await resolveChecked(job, r.text, src, taken(r), projects, THE_TASK, r.leadTeammate, unresolved); }
+			try { found = await resolveChecked(job, r.text, src, taken(r), projects, THE_TASK, r.leadTeammate, unresolved, r.run); }
 			catch (error) {
 				if (!(error instanceof Refusal)) throw error;
 				env.debug(error);
@@ -766,8 +812,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			// A local plan cannot bind yet: stay undecided so a later use binds the replayed item.
 			if (found.wait) return;
 			if (found.blocked) { r.blockedOn = { ref: found.blocked.ref, workspace: src.workspace }; r.state = "untracked"; return; }
+			if (found.childOf) { r.childOf = { item: found.childOf, title: found.title ?? "" }; r.contextRefs = found.context; }
 			let planRef = found.ref;
-			if (!planRef) {
+			if (!planRef && !r.childOf) {
 				const title = taskMarker(r.text);
 				planRef = title === undefined ? undefined : await makeItem(job, r, title, src);
 				if (planRef === undefined) {
@@ -777,17 +824,44 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 				}
 				found = { ...found, ticket: false };
 			}
-			r.planRef = planRef;
-			r.ticket = !!found.ticket;
-			r.contextRefs = found.context;
+			if (planRef !== undefined) {
+				r.planRef = planRef;
+				r.ticket = !!found.ticket;
+				r.contextRefs = found.context;
+			}
 		}
 		src ??= await source(job, scope);
+		// The agent that held the item when this spawn was checked may have been denied, or handed the item back, since: with no holder of its run left the spawn resolves again, as one that reserved nothing.
+		if (r.childOf && !r.childOf.ref && (r.run === undefined || taken(r).get(r.childOf.item) !== r.run)) {
+			r.childOf = undefined; r.planRef = undefined; r.contextRefs = undefined;
+			return decide(job, r);
+		}
+		if (r.childOf && !r.childOf.ref) {
+			// The agent works a child issue of the item another agent of its run holds. Made only now, in the delegate's own start before the engine accepts the spawn, under a key of this spawn, so a retry makes no second one;
+			// an agent that is then denied or ends before a tool closes it as wontfix.
+			const cap = LIMITS.spawnItemsPerRun;
+			if (r.run && itemsOfRun(r.leadSessionId, r.run) >= cap) {
+				env.tell(`marker-cap:${r.run}`, runCapLine(r.run, cap), r.leadSessionId);
+				r.childOf = undefined; r.planRef = undefined; r.state = "untracked";
+				return;
+			}
+			const { item, title } = r.childOf;
+			r.planRef = undefined;
+			const made = await env.appendChild(job, { parent: item, workspace: src.workspace, title: `${nameOf(r)}: ${title}`.slice(0, TITLE_MAX), key: `${ns}-child:${r.leadSessionId}:${r.id}:${item}`, run: r.run,
+				body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${item} with the agent that holds it. ${item} closes only after its children.` });
+			r.childOf.ref = made.ref;
+			r.planRef = made.ref;
+			r.ticket = true;
+			r.contextRefs = [...new Set([item, ...(r.contextRefs ?? [])])];
+			save(job, r);
+		}
 		if (!r.ticket && (!src.parent || src.local)) return;
+		const planned = r.planRef!;
 		const binding: Binding = r.ticket
-			? { parent: r.planRef, workspace: src.workspace, sessionId: r.leadSessionId }
+			? { parent: planned, workspace: src.workspace, sessionId: r.leadSessionId }
 			: { parent: src.parent!, workspace: src.workspace, sessionId: r.leadSessionId, auto: src.auto, label: src.label };
 		r.binding = binding;
-		const ref = r.planRef, cwd = binding.workspace;
+		const ref = planned, cwd = binding.workspace;
 		let issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
 		if (issue.status !== "open" && r.followUp) { r.ref = ref; r.state = "assigned"; return; }
 		const before = r.restore ?? capture(issue);
@@ -804,6 +878,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// The restore point is saved before the delegate's own first write, so an assignment cut off by a crash is rolled back
 		// on resume. An assignment the ownership check refused has none: nothing of the delegate's is on the issue.
 		save(job, r);
+		// Any other agent's work on the item is no longer the finished one a held close stands on: that close goes now, before this agent's first write.
+		const heldBy = env.heldBy(ref);
+		if (heldBy && heldBy !== r.id) env.dropHeldClose(ref, "another agent took the item up");
 		if (retake) await env.kata.run(job, ["meta", "set", ref, META.teammate, r.teammate, "--if-match", String(issue.revision)], cwd);
 		if (issue.status !== "open") throw new Error(`Delegated task ${ref} is already closed.`);
 		for (const [key, value] of MARKS) await env.kata.run(job, ["meta", "set", ref, key, "--", value(r)], cwd);
@@ -905,6 +982,13 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		await retimeClaim(job, ref, cwd, actor, restore);
 	}
 
+	// Closes the child issue of an agent that did no work as wontfix. The issue is the agent's own (its teammate), or no one's after a failed assignment.
+	async function dropChild(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
+		if (issue.status !== "open") return;
+		const why = r.ranTool ? "ran without this child issue, its assignment having failed" : "ended before it ran a tool";
+		await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so this child issue of ${r.childOf!.item} was dropped with no work done under it. Nothing was changed.`], cwd);
+	}
+
 	// The lead's claim lost its TTL when the delegate was assigned: give it the time left to the saved deadline. `claim --ttl` has no
 	// owner guard and takes an unowned issue, so it runs only after a read taken right before it shows the actor still owns the issue
 	// and the claim still untimed (a renewal the lead made since keeps its own deadline). Its output must show the owner and the
@@ -938,18 +1022,22 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// A delegate gives its plan task's teammate back, from itself to `to` (the lead, or the one a rollback saved), but only while it
 	// is still the delegate's. `issue` is a fresh read. With a `status` (`null` unsets it), that goes first and the teammate last,
 	// after a fresh read checks the teammate is still the one being replaced, and is written under that read's revision: a failure
-	// partway leaves the delegate's teammate in place, which is what a retry looks for. Returns the revision after the writes.
-	async function releaseTeammate(job: Job, ref: string, cwd: string, issue: KataIssue, { from, to, status }: { from: string; to: string | undefined; status?: string | null }): Promise<number> {
+	// partway leaves the delegate's teammate in place, which is what a retry looks for. Returns the revision after the writes and what they wrote
+	// (`status`, `teammate`: the value each now has; one it did not write is absent).
+	async function releaseTeammate(job: Job, ref: string, cwd: string, issue: KataIssue, { from, to, status }: { from: string; to: string | undefined; status?: string | null }): Promise<{ revision: number; wrote: { status?: string; teammate?: string } }> {
 		const current = teammateOf(issue);
-		if (current === (to ?? "") || current !== from) return issue.revision;
+		if (current === (to ?? "") || current !== from) return { revision: issue.revision, wrote: {} };
 		let read = issue;
+		const wrote: { status?: string; teammate?: string } = {};
 		if (status !== undefined) {
 			await env.kata.run(job, [...(status === null ? ["meta", "unset", ref, META.status] : ["meta", "set", ref, META.status, status]), "--if-match", String(issue.revision)], cwd);
+			wrote.status = status ?? "";
 			read = (await env.kata.show(job, ref, cwd)).issue;
-			if (teammateOf(read) !== current) return read.revision;
+			if (teammateOf(read) !== current) return { revision: read.revision, wrote };
 		}
 		await setTeammate(job, ref, cwd, to, read.revision);
-		return read.revision + 1;
+		wrote.teammate = to ?? "";
+		return { revision: read.revision + 1, wrote };
 	}
 
 	// A Kata CLI before `kata notify --no-replace` answers the unknown flag with its usage exit (2) and no code; a newer CLI with an older daemon answers `daemon_api_too_old`.
@@ -977,15 +1065,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		}
 	}
 
-	async function handBack(job: Job, r: DelegateRecord, ref: string, cwd: string, quiet: boolean) {
+	// `rebase`: the delegate's own held close stands on this item, and what the hand back wrote is what it now stands on.
+	async function handBack(job: Job, r: DelegateRecord, ref: string, cwd: string, quiet: boolean, rebase: boolean) {
 		const lead = r.leadTeammate;
 		const issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
 		// The lead closed it meanwhile: nothing to hand back, and what the delegate marks is returned.
 		if (issue.status === "closed") { if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue); return; }
-		await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
+		const { wrote } = await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
+		if (rebase) env.rebaseHeldClose(job, ref, wrote);
 		if (!quiet) {
 			await env.kata.run(job, reviewLabelArgs(ref), cwd);
-			const to = r.leadInbox ?? env.derivedInbox() ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
+			const to = env.keptInbox(r.leadInbox) ?? env.derivedInbox() ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
 			const notify = ["notify", ref, "--to", to, "--message", handBackNotice(nameOf(r), r.exited!, ref)];
 			// Kata keeps one request per issue and recipient and a plain notify replaces it. Where Kata has `--no-replace`, a request already on the lead's slot that is not a hand-back notice stays,
 			// and the review label (and the attention flag, where the plugin writes it) carry the hand back. The plugin's own earlier hand-back notice is no one else's request, so the new one replaces it.
@@ -1092,7 +1182,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// An exiting delegate returns the closed issue it holds; it moves the teammate only while it is still its own, as hand back does.
 	async function returnExited(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
-		await clearMarks(job, ref, cwd, issue, { revision: await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: r.leadTeammate || undefined }), outcome: r.exited, release: true });
+		await clearMarks(job, ref, cwd, issue, { revision: (await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: r.leadTeammate || undefined })).revision, outcome: r.exited, release: true });
 	}
 
 	// A comment as a reply to `target` when there is one. Kata refusing the reply (the comment is gone, a reply of this kind is already
@@ -1218,6 +1308,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Closed: the delegate holding the issue returns it to the lead; only an assigned delegate reports on it (a failed or
 		// cut-off assignment never did).
 		if (issue.status === "closed") {
+			if (r.childOf?.ref) r.childOf.closed = true;
 			if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue);
 			// A delegate posts nothing more on a closed issue once it went on after an earlier run (a follow-up), or went idle, its first turn that closes it
 			// included: its own comment stands as its finding.
@@ -1264,6 +1355,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			// the issue carries neither its teammate nor its subagent id (someone else claimed it since). A cut right after the
 			// claim looks the same, so that claim stays, held by the lead's actor and teammate.
 			const ours = r.state === "assigned" || issue.metadata?.[META.teammate] === r.teammate || holding(r, issue);
+			// A child issue made for a spawn that never ran a tool holds nothing and would block its item's close: it is dropped, not rolled back.
+			// A resume of the agent then finds no child to bind: it goes on untracked, since the engine takes no new prompt for it.
+			if (r.childOf?.ref && !r.followUp) { await dropChild(job, r, ref, cwd, issue); r.childOf = r.ref = r.planRef = r.binding = undefined; r.ticket = false; return settled(); }
 			// A follow-up's answer is the only copy of its report, so it is posted before the rollback drops the claim.
 			if (r.followUp) await postReport(job, r, ref, cwd, shown, exited);
 			if (idle && r.restore && ours) await rollback(job, r, issue, r.restore);
@@ -1272,8 +1366,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Only observation metadata belongs to the parent; delegate work.* stays untouched.
 		if (host.status && issue.metadata?.[host.status] !== r.exited) await env.kata.run(job, ["meta", "set", ref, host.status, r.exited!, "--if-match", String(issue.revision)], cwd);
 		await postReport(job, r, ref, cwd, shown, exited);
-		// A lead that told the delegate to leave the issue open asked for this state: the report stays, nothing else is raised.
-		const quiet = !!r.leaveOpen && r.exited !== "failed" && r.exited !== "aborted";
+		// A close the delegate made that is held for open children is its own done: a delegate that failed did not finish, so its held close is dropped and the issue is handed back as any other.
+		// One cut off (a restart, an abort) did say it was done, so its hold stays for the drain.
+		const failedExit = r.exited === "failed" || r.exited === "aborted";
+		const holds = env.heldBy(ref) === r.id;
+		if (r.exited === "failed" && holds) env.cancelHeldClose(ref);
+		// A lead that told the delegate to leave the issue open asked for this state, and a held close is the delegate's own done: the report stays, nothing else is raised.
+		// Another agent's exit on an item that carries someone else's held close is an exit like any other.
+		const quiet = (!!r.leaveOpen && !failedExit) || (holds && r.exited !== "failed");
 		// The note's key repeats for an exit of the same kind after a follow-up: Kata has that note, which answered the report before, so it stays the one.
 		if (!quiet) await exitNote(job, r, ref, cwd);
 		const decision = quiet ? undefined : await claimForSettle(job, ref, cwd, issue, r.teammate);
@@ -1281,7 +1381,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const flagged = await env.work(job, ref, META.attention, "needs-human", cwd, decision);
 			await env.work(job, ref, META.attentionMsg, handBackAttention(nameOf(r), r.exited!), cwd, flagged);
 		}
-		await handBack(job, r, ref, cwd, quiet);
+		await handBack(job, r, ref, cwd, quiet, quiet && holds);
 		r.state = "handed-back"; save(job, r);
 	}
 
@@ -1314,7 +1414,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	function fresh(event: Started): DelegateRecord {
 		const { type: _type, call, index, untracked, context, ...fields } = event;
 		const reserved = call === undefined ? undefined : take(call, index ?? 0);
-		const r: DelegateRecord = { ...fields, ...(leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}), ...(namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true as const } : {}), state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...(reserved?.context ? { contextRefs: reserved.context } : {}) };
+		const r: DelegateRecord = { ...fields, ...(leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}), ...(namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true as const } : {}), state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...(reserved?.context ? { contextRefs: reserved.context } : {}), ...(reserved?.childOf ? { childOf: { item: reserved.childOf, title: reserved.title ?? "" } } : {}) };
 		if (reserved?.blocked && !fields.refused) r.blockedOn = { ref: reserved.blocked.ref, workspace: reserved.blocked.workspace ?? fields.workspace ?? env.plan().workspace };
 		if (call !== undefined) spawnOf.set(r, { call, index: index ?? 0 });
 		return r;
@@ -1462,8 +1562,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		release: call => { reservations.delete(call); checks.delete(call); },
 		untrackedAtSpawn,
 		toldAtSpawn,
-		async reserve(texts, call, within) {
-			try { await check(texts, call, undefined, within); }
+		async reserve(texts, call, within, run) {
+			try { await check(texts, call, run === undefined ? undefined : { run }, within); }
 			catch (error) {
 				if (error instanceof Refusal) return error.message;
 				env.debug(error);
@@ -1492,6 +1592,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const r = env.store.of(ctx);
 			if (r?.state === "assigned" && r.ref && r.binding) return { ref: r.ref, workspace: r.binding.workspace, teammate: r.teammate, binding: r.binding, leaveOpen: r.leaveOpen };
 		},
+		// Whether the model is shown `todo`: not once the delegate is known to be untracked, which only ever refuses it. The lead, an assigned
+		// delegate and one not yet decided (no record, or a slow Kata) keep it.
+		offersTodo: ctx => !isUntracked(env.store.of(ctx)),
 		unassigned(ctx) {
 			const r = env.store.of(ctx);
 			if (!r) return `Kata assignment unavailable; the lead must assign this delegate an issue before it uses ${env.wording.tool}.`;
@@ -1499,6 +1602,25 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			return `Kata assignment failed: ${r.error || (r.state === "handed-back" || r.state === "settled" ? "its issue was handed back" : "no issue was assigned")}`;
 		},
 		holds: holdsRef,
+		isChild: ref => env.store.records().some(r => !!r.childOf?.ref && sameRef(r.childOf.ref, ref)),
+		holdOwnClose(id, close, within) {
+			// Decided here, from the records alone and without the queue: only an item some agent of the run shares has children to wait for, and any other close is not looked at.
+			// Only the recording of the hold waits its turn in the queue, so a busy queue never lets the close run while a hold is owed.
+			// A child still being made (its record names the item, no issue yet) is open too, until its agent is done.
+			const openOf = (item: string) => env.store.records().filter(o => !!o.childOf && !o.childOf.closed && (!!o.childOf.ref || (!o.exited && !FINAL.has(o.state) && o.state !== "untracked")) && sameRef(o.childOf.item, item)).map(o => o.childOf!.ref ?? `${nameOf(o)}'s, being made`);
+			const r = env.store.get(id), ref = r && refOf(r);
+			if (!r || !ref || !r.binding || r.state !== "assigned" || r.childOf || !sameRef(ref, close.ref)) return undefined;
+			const open = openOf(ref);
+			if (!open.length) return undefined;
+			const workspace = r.binding.workspace;
+			// The item as this agent's assignment wrote it: any change made to it since the assignment (before or after this deny) moves the item off it, and the close is dropped.
+			const mark: HeldMark = { status: "in_progress", teammate: r.teammate, agent: IDENTITY.map(([, value]) => value(r) ?? "").join("\u0000") };
+			void env.serial(async job => {
+				await env.holdClose(job, ref, workspace, close.args, r.id, r.run, mark);
+				env.tell(`close-held:${ref}:${r.id}`, closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
+			}, within).catch(env.debug);
+			return closeHeldAgentLine(ref, open);
+		},
 		liveHolder,
 		tookRef,
 		renewed(job, ref, expires) {

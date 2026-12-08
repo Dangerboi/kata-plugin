@@ -45,7 +45,7 @@ function settle() {
     timer: () => () => {},
     due: () => {},
     delegatesRunning: () => false,
-    itemsOpen: () => false,
+    itemsOpen: () => false, heldDropped: () => {}, isRunChild: () => true, heldStuck: async () => {}, heldByAgent: () => false,
     performTask: async () => {},
     performTicket: async () => {},
     flag: async (_job, ref) => { await kata(["label", "add", ref, "needs-review"]); },

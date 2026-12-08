@@ -4,6 +4,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-08
+
 ### Added
 
 #### Inbox
@@ -35,11 +37,16 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - A subagent's prompt (an `Agent` call or a Workflow agent) may cite a ref Kata has no issue for, such as a GitHub issue in a project of the same name: unless the text marks it as the task (`task: <ref>`, or as the first line's ticket prefix), it is read as text and, while Kata answers, the spawn is no longer refused for it (a Workflow agent no longer fails to start), and the lead's next `todo` result says so once per ref. A missing ref beside the work the text quotes or marks with `task:` stays in the context it is given to read. Thanks to @salmonumbrella ([#304](https://github.com/Dangerboi/kata-plugin/issues/304)).
   - A ref marked as the task that Kata has no issue for is still refused, and the refusal says to fix the ref or drop the mark.
+- A Workflow agent that names an item another agent of its run holds is no longer refused: it works a child issue of its own under the item, and the item's close is held until the children close. Another run's agent and a plain `Agent` call are still refused, now with what to do. Thanks to @salmonumbrella ([#313](https://github.com/Dangerboi/kata-plugin/issues/313)).
 
 #### Plans
 
 - A plan item whose text cites a Kata ticket (not the plan's parent nor another plan item) is created with a related link to it, and the next `todo` result says, in one line for the call, that each such item got its own issue and how to work the ticket itself as a ticket item. A cited ref Kata has no issue for gets neither. Thanks to @salmonumbrella ([#303](https://github.com/Dangerboi/kata-plugin/issues/303)).
 - A claim of the plan's own parent no longer leaves a note saying the claimed issue is not the plan parent, and a `todo init` with a `ref` that binds a different parent drops the notes of claims seen before it. Thanks to @salmonumbrella ([#306](https://github.com/Dangerboi/kata-plugin/issues/306)).
+
+#### Display
+
+- The plan band follows changes made outside the lead's own `todo` call: a delegate closing its item shows at the lead's next prompt, any other change in Kata at the next `todo` call or stop. A failed read at a prompt or stop leaves it on the last plan shown. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).
 
 ## [3.4.0] - 2026-12-07
 
@@ -755,7 +762,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - `bun run validate:claude` and `bun run test:claude` run `claude plugin validate` and `claude plugin test`, and `bun run smoke:claude` runs a real headless `claude -p` on haiku against a throwaway Kata store. The smoke run needs a Claude Code login and is paid; none of them runs in CI.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.4.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.5.0...HEAD
+[3.5.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.4.0...claude-code-v3.5.0
 [3.4.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.3.0...claude-code-v3.4.0
 [3.3.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.2.0...claude-code-v3.3.0
 [3.2.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.1.0...claude-code-v3.2.0

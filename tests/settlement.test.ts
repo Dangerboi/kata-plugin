@@ -55,7 +55,7 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     timer: (fire, ms) => { delays.push(ms); timers.add(fire); return () => { timers.delete(fire); }; },
     due: () => { due++; },
     delegatesRunning: () => options.running?.() ?? false,
-    itemsOpen: ticket => itemsOpen.has(ticket),
+    itemsOpen: ticket => itemsOpen.has(ticket), heldDropped: () => {}, isRunChild: () => true, heldStuck: async () => {}, heldByAgent: () => false,
     performTask: (_job, pending) => handlers.task(pending),
     performTicket: (_job, ticket) => handlers.ticket(ticket),
     flag: async (_job, ref, _cwd, error) => { flagged.push({ ref, error }); },
@@ -217,7 +217,7 @@ test("a ticket close waits for its open children, retried at each drain with no 
   const ticket = await create("Umbrella");
   const child = await create("Blocking child", { parent: ticket });
   const s = build();
-  s.settlement.holdTicketClose(ticket, request, cwd);
+  s.settlement.holdClose(ticket, request, cwd);
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toEqual([]);
   expect(s.timers.size).toBe(0);
@@ -228,10 +228,26 @@ test("a ticket close waits for its open children, retried at each drain with no 
   expect(s.settlement.snapshot().pendingCloses).toBeUndefined();
 });
 
+test("a held close rebased to the values its holder's hand back wrote lands on the item as it now stands, with no read of it", async () => {
+  const ticket = await create("Handed back");
+  const s = build();
+  const held = { key: "k", args: ["close", ticket, "--done"], holder: "agent-1", mark: { status: "in_progress", teammate: "agent-mate", agent: "\0\0" } };
+  s.settlement.holdClose(ticket, held, cwd);
+  expect(s.settlement.heldBy(ticket)).toBe("agent-1");
+  s.settlement.rebaseHeldClose(ticket, { status: "", teammate: "" });
+  await s.settlement.drain(NO_JOB);
+  expect(s.performed).toEqual([ticket]);
+  const other = await create("Handed back, not rebased");
+  s.settlement.holdClose(other, { ...held, args: ["close", other, "--done"] }, cwd);
+  await s.settlement.drain(NO_JOB);
+  expect(s.performed).toEqual([ticket]);
+  expect(s.settlement.heldBy(other)).toBeUndefined();
+});
+
 test("a held ticket close is abandoned when a session item for the ticket is open again", async () => {
   const ticket = await create("Reopened work");
   const s = build();
-  s.settlement.holdTicketClose(ticket, request, cwd);
+  s.settlement.holdClose(ticket, request, cwd);
   s.itemsOpen.add(ticket);
   await s.settlement.drain(NO_JOB);
   expect(s.performed).toEqual([]);
@@ -243,7 +259,7 @@ test("a held ticket close that keeps failing is dropped and flagged after three 
   const s = build();
   const refusal = Object.assign(new Error("kata close failed"), { code: "validation" });
   s.handlers.ticket = async () => { throw refusal; };
-  s.settlement.holdTicketClose(ticket, request, cwd);
+  s.settlement.holdClose(ticket, request, cwd);
   for (let i = 0; i < MAX_FAILURES; i++) await s.settlement.drain(NO_JOB);
   expect(s.flagged).toEqual([{ ref: ticket, error: refusal }]);
   expect(s.settlement.snapshot().pendingCloses).toBeUndefined();
@@ -507,7 +523,7 @@ test("a snapshot restores the three kinds of close and re-arms the timer; restor
   const child = await create("Saved task"), ticket = await create("Saved umbrella"), parent = await create("Saved plan", { auto: true });
   const first = build();
   first.settlement.pendTaskClose(await taskOf(child), "completed", change, cwd);
-  first.settlement.holdTicketClose(ticket, request, cwd);
+  first.settlement.holdClose(ticket, request, cwd);
   first.settlement.addAutoParent({ parent, workspace: cwd, sessionId: SESSION, auto: true });
   const saved = JSON.parse(JSON.stringify(first.settlement.snapshot()));
 

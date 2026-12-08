@@ -4,6 +4,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+## [3.6.0] - 2026-12-08
+
 ### Added
 
 #### Inbox
@@ -17,6 +19,8 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 #### Delegates
 
 - A child's issue now records `pi.subagent_name`, the name the child runs under. Thanks to @salmonumbrella ([#302](https://github.com/Dangerboi/kata-plugin/issues/302)).
+- An untracked child is no longer offered `todo`, which it could only be refused: its model does not pay for the tool's description or try it. Thanks to @salmonumbrella ([#349](https://github.com/Dangerboi/kata-plugin/issues/349)).
+- A child refused because its item or ticket is already delegated now gets advice: wait for the holder or name another open item (a pi child's `Kata task:` line makes no item). Thanks to @salmonumbrella ([#313](https://github.com/Dangerboi/kata-plugin/issues/313)).
 
 ### Fixed
 
@@ -29,6 +33,10 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 - A plan item whose text cites a Kata ticket (not the plan's parent nor another plan item) is created with a related link to it, and the next `todo` result says, in one line for the call, that each such item got its own issue and how to work the ticket itself as a ticket item. A cited ref Kata has no issue for gets neither. Thanks to @salmonumbrella ([#303](https://github.com/Dangerboi/kata-plugin/issues/303)).
 - A claim of the plan's own parent no longer leaves a note saying the claimed issue is not the plan parent, and a `todo init` with a `ref` that binds a different parent drops the notes of claims seen before it. Thanks to @salmonumbrella ([#306](https://github.com/Dangerboi/kata-plugin/issues/306)).
+
+#### Display
+
+- The plan widget follows changes made outside the lead's own `todo` call: a delegate closing its item shows at the lead's next prompt, any other change in Kata at the next `todo` call or stop. A failed read at a prompt or stop leaves it on the last plan shown. Thanks to @salmonumbrella ([#310](https://github.com/Dangerboi/kata-plugin/issues/310)).
 
 ## [3.5.0] - 2026-12-07
 
@@ -1082,7 +1090,8 @@ Every change in this release is by @salmonumbrella ([#4](https://github.com/Dang
   - An automatic parent closes only when every child has accepted evidence.
   - An interrupted parent setup recovers with its original session identity.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.5.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.6.0...HEAD
+[3.6.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.5.0...pi-v3.6.0
 [3.5.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.4.0...pi-v3.5.0
 [3.4.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.3.0...pi-v3.4.0
 [3.3.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.2.0...pi-v3.3.0
