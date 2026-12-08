@@ -378,6 +378,8 @@ interface DelegatesEnv {
 	inbox(): string | undefined;
 	// The address the plugin derived for the lead's session, once it has one: a delegate started before it landed hands back to it.
 	derivedInbox(): string | undefined;
+	// The address a record kept for its lead, or none once it was a derived one and the host's switch has since been turned off.
+	keptInbox(kept: string | undefined): string | undefined;
 	// Makes a plan item of the lead's plan (under its parent) and returns its ref. The same `key` and title make the same item again (`fresh` false); `gone`: the item is closed or was removed, and is not brought back, so a retry or a second spawn of one run makes no second child.
 	append(job: Job, item: { title: string; phase?: string; key: string }): Promise<{ ref: string; fresh: boolean; gone?: "closed" | "removed" }>;
 	// The plan parent an untracked delegate's report goes on, for a lead's delegate: the plan's own, else the automatic parent
@@ -985,7 +987,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
 		if (!quiet) {
 			await env.kata.run(job, reviewLabelArgs(ref), cwd);
-			const to = r.leadInbox ?? env.derivedInbox() ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
+			const to = env.keptInbox(r.leadInbox) ?? env.derivedInbox() ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
 			const notify = ["notify", ref, "--to", to, "--message", handBackNotice(nameOf(r), r.exited!, ref)];
 			// Kata keeps one request per issue and recipient and a plain notify replaces it. Where Kata has `--no-replace`, a request already on the lead's slot that is not a hand-back notice stays,
 			// and the review label (and the attention flag, where the plugin writes it) carry the hand back. The plugin's own earlier hand-back notice is no one else's request, so the new one replaces it.

@@ -643,6 +643,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
 		load, drain, cwd: workingDir, teammate: ownTeammate,
 		inbox: sessionAddress,
+		keptInbox: kept => kept && (options.sessionInbox?.() || setting("KATA_INBOX_USER")) ? kept : undefined,
 		derivedInbox: () => derived && derived.sid === currentId && options.sessionInbox?.() ? derived.address : undefined,
 		// A spawn's `Kata task:` line makes its plan item; the key makes a second spawn of the same title in the run reuse it.
 		async append(job, item) {
@@ -4099,6 +4100,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// The address the plugin derived for the current main session when KATA_INBOX_USER is unset (see `deriveInbox`).
 	let derived: { sid: string; address: string } | undefined;
 	// The session id Kata answered a derive's `whoami` for (and whether one is in flight): `warm` asks until Kata answers, once at a time; `session.start` and `branch` may ask again.
+	// The id of the session `session.start` is binding, set synchronously, until its bind has run: `currentId` still names the old one while the bind waits in the queue.
+	let starting: string | undefined;
 	let deriveTried: string | undefined, deriveBusy: string | undefined, derivePending: Promise<void> | undefined, deriveBackoff = false;
 	// Why the last answered derive made no address (the source Kata named the actor from), for /kata status.
 	let deriveWhy: { sid: string; source: string } | undefined;
@@ -4118,8 +4121,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const { answered, actor: who, source } = await whoami(job, ctx.cwd);
 		if (answered) { deriveTried = id; deriveBackoff = false; }
 		else if (!deriveBackoff) { deriveBackoff = true; platform.setTimer(() => { deriveBackoff = false; }, LIMITS.deriveRetryMs); }
-		// The session moved on while Kata answered: this id's address is no one's now.
-		if (id !== currentId) return;
+		// The session moved on while Kata answered (or another one is being started, its bind queued behind this derive): this id's address is no one's now.
+		if (id !== (starting ?? currentId)) return;
 		// A daemon that named no actor is no source to blame: it reads as "did not say".
 		if (!who) { if (answered) deriveWhy = { sid: id, source: source === "daemon" ? "" : source ?? "" }; return; }
 		// A hash of the whole id: a UUIDv7's first digits are a timestamp, so concurrent sessions in one folder would share them.
@@ -4198,7 +4201,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		if (main(ctx) && options.sessionInbox?.() && derived?.sid !== currentId && deriveTried !== currentId && !deriveBusy && !deriveBackoff && !setting("KATA_INBOX_USER")) deriveThenReconcile(ctx);
 		// A delegate's core has no derived address of its own: the lead's current one (or the one its record kept when it started) stands in for it.
-		const leadAddress = record ? (options.sessionInbox?.() ? signals.derived : undefined) ?? record.leadInbox : undefined;
+		const leadAddress = record && options.sessionInbox?.() ? signals.derived ?? record.leadInbox : undefined;
 		const lead = inboxMode();
 		const mode: InboxMode = lead.kind === "unset" && leadAddress && isSessionAddress(leadAddress) ? { kind: "session", user: leadAddress, derived: true } : lead;
 		let inboxRead: Promise<void> | undefined;
@@ -4592,7 +4595,9 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				const address = liveAddress(id);
 				prefetch(ctx);
 				if (address) startFollower(ctx, address);
+				starting = id;
 				const switching = serial(job => enterSession(job, ctx, begin));
+				void switching.catch(debug).finally(() => { if (starting === id) starting = undefined; });
 				deriveThenReconcile(ctx);
 				// OMP snapshots the bash environment after this handler returns.
 				await bounded(switching, explicit && attention.enabled && id ? LIMITS.attentionStartMs : begin.wait);
