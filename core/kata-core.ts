@@ -638,11 +638,31 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	const nextStamp = () => (state.stamp = Math.max(now(), state.stamp + 1));
 	const withNamed = (base: Task[]) => state.named.length ? [...base.filter(t => !t.ticket), ...state.named].sort((a, b) => (a.at || 0) - (b.at || 0)) : base;
 	const delegates = createDelegates({
-		namespace, host: options.delegateHost ?? {}, wording, tell: (key, line, lead) => { if (!lead || lead === currentId) tellLead(key, line); }, store: host.delegateStore, persist, kata,
+		namespace, host: options.delegateHost ?? {}, wording, tell: (key, line, lead, keep = false) => { if (!lead || lead === currentId) tellLead(key, line, undefined, state, keep); }, store: host.delegateStore, persist, kata,
 		actor, owned, work, clearExpiryFlag, serial, plan: () => state.plan,
 		load, drain, cwd: workingDir, teammate: ownTeammate,
 		inbox: sessionAddress,
 		derivedInbox: () => derived && derived.sid === currentId && options.sessionInbox?.() ? derived.address : undefined,
+		// A spawn's `Kata task:` line makes its plan item; the key makes a second spawn of the same title in the run reuse it.
+		async append(job, item) {
+			const cwd = state.plan.workspace, phase = item.phase ?? defaultPhase();
+			// A child of that title that is closed or was removed is never brought back: the caller runs its agent untracked with it as context.
+			const wanted = item.title.trim().toLowerCase();
+			const gone = loaded.find(c => typeof c.metadata?.[META.phase] === "string" && c.title.trim().toLowerCase() === wanted && (c.status === "closed" || c.metadata?.[META.removed] === true));
+			if (gone) return { ref: qualifiedRef(gone, state.plan.parent!), fresh: false, gone: gone.metadata?.[META.removed] === true ? "removed" : "closed" };
+			let out: { ref: string; fresh: boolean; gone?: "closed" | "removed" } | undefined;
+			// No blockers: the agent works the item now, not after an earlier phase.
+			// A step after the create that fails (a lookalike read, the plan reload) must not lose the item the create made: its ref is returned,
+			// so the spawn counts it as made, and the next plan read shows it.
+			try {
+				await create(job, phase, item.title, cwd, [], "pending", undefined, `${namespace}-kata:${digest(state.plan.parent!, "spawn", item.key, item.title)}`, (ref, fresh, issue) => { out = { ref, fresh, gone: issue.metadata?.[META.removed] === true ? "removed" : issue.status === "closed" ? "closed" : undefined }; });
+				await load(job, cwd);
+			} catch (error) {
+				if (!out) throw error;
+				debug(error);
+			}
+			return out!;
+		},
 		async recordParent(job) {
 			// A local plan replays into its own parent first; a parent made now would orphan its tasks.
 			if (state.plan.local || !currentCtx || !main(currentCtx)) return undefined;
@@ -909,6 +929,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		saveParent({ parent: current, workspace: state.plan.workspace, sessionId: state.plan.sessionId, auto: state.plan.auto, label: state.plan.label });
 	}
 
+	// The phase an item with none goes in: the plan's last, leaving out the phases Workflow runs made for their agents' items.
+	const defaultPhase = () => [...state.plan.tasks].reverse().find(t => !t.phase.startsWith("Workflow: "))?.phase ?? "Tasks";
 	const planTasks = (children: KataIssue[], parent: string) => tasksOf(children.filter(c => typeof c?.metadata?.[META.phase] === "string" && c.metadata[META.removed] !== true), parent, {
 		delegated: c => delegates.heldBy(c.metadata) && teammateOf(c) !== ownTeammate(),
 		holder: c => heldBySession(c, state.ownSessions),
@@ -1473,14 +1495,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// `pool`: the plan's tasks as the caller sees them, whose open ones of the earlier phase block this task; the new task joins it
 	// as `status`, so the next create of the same call (the plan is not reloaded between them) waits on it too.
-	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending", given?: string): Promise<KataIssue | undefined> {
+	async function create(job: Job, phase: string, content: string, cwd: string, pool: Task[], status: Status = "pending", given?: string, keyed?: string, made?: (ref: string, fresh: boolean, issue: KataIssue) => void): Promise<KataIssue | undefined> {
 		const parent = state.plan.parent;
 		const body = given ?? (loadedParent && namesPlanParent(parent, state.aliases, loadedParent.ref) ? `Part of ${parent}: ${loadedParent.title}. Todo task in phase "${phase}".` : `Todo task in phase "${phase}".`);
 		const blockers = blockersFor(phase, pool);
 		// An item that cites a ticket (not the plan's own parent, nor another item of the plan) gets a related link to it, and the lead a line saying it got its own issue.
 		const planned = (ref: string) => namesPlanParent(parent, state.aliases, ref) || callTickets.some(t => sameRef(t, ref)) || [...pool, ...state.named].some(t => sameRef(t.ref, ref) || (!!t.ticket && sameRef(t.ticket, ref)));
 		const cites = content.includes("#") ? qualifiedRefs(content, await kata.projectNames(job, cwd)).filter(ref => !planned(ref)) : [];
-		const key = `${namespace}-kata:${digest(parent!, phase, content)}`;
+		const key = keyed ?? `${namespace}-kata:${digest(parent!, phase, content)}`;
 		const args = (related?: string) => [
 			"--parent", parent!, "--project", projectOf(parent!), "--body", body,
 			"--meta", `${META.phase}=${phase}`, "--meta", `${META.status}=pending`, ...(markingSession(job) ? ["--meta", `${SESSION_KEY}=${markingSession(job)}`] : []),
@@ -1502,13 +1524,14 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		if ("deleted" in created) throw created.error;
 		const { ref, issue } = created;
+		made?.(ref, !created.adopted && !created.replayed, issue);
 		if (cited) citedNow.set(ref, { item: content, cited, ref });
 		pool.push({ ref, content, phase, status });
 		// A replay writes no links; a new task's `--blocked-by` bumps each blocker once.
 		if (!created.adopted && !created.replayed) for (const blocker of blockers) await rebaseClose(job, blocker, cwd, 1);
 		if (created.candidates) await warnLookalikes(job, ref, issue.uid, content, created.candidates, pool);
 		// Replays may restore removed work, but never another writer's task.
-		if (issue.status === "closed" || issue.metadata?.[META.removed] === true) {
+		if (!keyed && (issue.status === "closed" || issue.metadata?.[META.removed] === true)) {
 			let decision = await owned(job, ref, cwd, { mayClaim: "check", allowClosed: true, revision: issue.revision });
 			if (decision.status === "closed") decision = await work(job, ref, META.status, "pending", cwd, await reopen(job, ref, cwd, decision, "check"));
 			await work(job, ref, META.removed, undefined, cwd, decision);
@@ -2500,7 +2523,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 				const items: string[] = (params.items?.length ? params.items : params.task ? [params.task] : []).map(withoutListedSuffix);
 				if (items.length === 0) throw new Error("append needs items.");
 				if (items.some(content => !content.trim()) || (params.phase !== undefined && !params.phase.trim())) throw new Error("Task and phase names must not be blank.");
-				const phase = params.phase || state.plan.tasks[state.plan.tasks.length - 1]?.phase || "Tasks";
+				const phase = params.phase || defaultPhase();
 				const resolved = await resolveNamed(job, items.map(content => ({ phase, content })), cwd, d => !state.named.some(t => itemKey(t) === itemKey(d) && OPEN.has(t.status)));
 				callTickets = [...resolved.values()];
 				const creates = needsParent(items);
@@ -3127,7 +3150,21 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		}
 		return [...groups.values()].map((g): TodoNotice => ({ kind: "workflow-refused", ...g }));
 	}
-	const runNotices = (ctx: HostContext): TodoNotice[] => [...untrackedRunNotices(ctx), ...refusedNotices(ctx)];
+	// The plan items the `Kata task:` lines of delegates made, told once: a Workflow run's together, a lone agent's one by one.
+	function madeNotices(ctx: HostContext): TodoNotice[] {
+		const each = tellOnce(ctx, r => r.madeItem, (r, m): TodoNotice => r.run
+			? { kind: "items-made", run: r.run, count: 1, phase: state.plan.tasks.find(t => t.ref === (r.ref ?? r.planRef))?.phase || m.phase }
+			: { kind: "item-made", name: nameOf(r), title: m.title, ref: r.ref ?? r.planRef ?? "" });
+		const runs = new Map<string, Extract<TodoNotice, { kind: "items-made" }>>();
+		const out: TodoNotice[] = [];
+		for (const n of each) {
+			if (n.kind !== "items-made") { out.push(n); continue; }
+			const seen = runs.get(n.run);
+			if (seen) seen.count += n.count; else { runs.set(n.run, n); out.push(n); }
+		}
+		return out;
+	}
+	const runNotices = (ctx: HostContext): TodoNotice[] => [...madeNotices(ctx), ...untrackedRunNotices(ctx), ...refusedNotices(ctx)];
 
 	// The notices of the lead's delegate records whose `slot` (the part of the record that tells, if any) is not told yet: each is marked told, saved with the lead's snapshot, and `notice` makes its line.
 	function tellOnce<S extends { told?: boolean }>(ctx: HostContext, slot: (record: DelegateRecord) => S | undefined, notice: (record: DelegateRecord, slot: S) => TodoNotice): TodoNotice[] {
@@ -4710,6 +4747,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			workflowAdvice(ctx: HostContext, script?: string): string | undefined {
 				if (!main(ctx) || sid(ctx) !== currentId || !state.plan.tasks.some(t => OPEN.has(t.status))) return undefined;
 				if (script === undefined) return workflowUnreadableLine;
+				// In a script the line starts a string (or follows a `\n` escape) as often as it starts a line.
+				if (/(?:^|["'`]|\\n)[ \t]*Kata task:[ \t]*\S/m.test(script)) return undefined;
 				if (namedTasks(state.plan.tasks.filter(t => OPEN.has(t.status)), script, state.plan.parent).length > 0) return undefined;
 				return workflowUntrackedLine;
 			},

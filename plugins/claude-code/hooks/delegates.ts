@@ -10,6 +10,7 @@ import { contextOf, todoAnswer, TODO_TOOL_NAME, waitFor, type Deferred, type Ent
 import type { Session } from "./host";
 import { enter, runtime } from "./lead";
 import { runChanged, runRewritten } from "./shell";
+import { workflowNames } from "./workflow";
 import { mcpCarriesTeammate } from "../core/mcp";
 import { NAMESPACE } from "./settings";
 
@@ -212,6 +213,7 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		call: id,
 		run: e.workflow ? (e.workflow.runId || e.tool_use_id) : undefined,
 		runAgent: e.workflow?.agentIndex,
+		itemPhase: e.workflow ? `Workflow: ${workflowNames.get(e.tool_use_id ?? "") ?? (e.workflow.runId || "run")}` : undefined,
 		dir: e.cwd,
 		untracked
 	};
