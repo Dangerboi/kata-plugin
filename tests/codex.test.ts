@@ -49,7 +49,7 @@ test("Codex polls the inbox across hook processes and delivers only changes", ()
   writeFileSync(fake, `#!/bin/sh
 case "$1" in
   inbox) IFS= read -r line < "${request}"; printf '%s\n' "$line" ;;
-  status) printf '%s\\n' '{"actor":"codex-test"}' ;;
+  status) printf '%s\\n' '{"actor":"codex-builder"}' ;;
   version) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
   list) printf '%s\\n' '{"issues":[]}' ;;
   *) printf '%s\\n' '{}' ;;
@@ -57,10 +57,10 @@ esac
 `);
   chmodSync(fake, 0o755);
   writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
-  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_AUTHOR: "codex-test", KATA_INBOX_USER: "codex-test/lead" };
+  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_AUTHOR: "codex-builder", KATA_INBOX_USER: "codex-builder/lead" };
   const lead = { session_id: "poll-lead", cwd: root };
   const statePath = path.join(root, "session", "poll-lead.json");
-  const setRequest = (message: string) => writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [{ ref: "demo#one", title: "Inbox item", from: "codex-test", message }] }));
+  const setRequest = (message: string) => writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [{ ref: "demo#one", title: "Inbox item", from: "codex-builder", message }] }));
   const due = () => { const state = JSON.parse(readFileSync(statePath, "utf8")); state.inboxes.lead.polledAt = Date.now() - inboxIntervalMs() - 1000; writeFileSync(statePath, JSON.stringify(state)); };
   const run = (event: Record<string, unknown>) => { const result = hook(root, env, { ...lead, ...event }); expect(result.status).toBe(0); return result.stdout; };
   const bash = { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "true" }, tool_response: "" };
@@ -94,7 +94,7 @@ test("Codex polls and deduplicates inboxes per recipient", () => {
   writeFileSync(fake, `#!/bin/sh
 case "$1" in
   inbox) IFS= read -r line < "${request}"; printf '%s\n' "$line" ;;
-  status) printf '%s\\n' '{"actor":"codex-test"}' ;;
+  status) printf '%s\\n' '{"actor":"codex-builder"}' ;;
   version) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
   list) printf '%s\\n' '{"issues":[]}' ;;
   *) printf '%s\\n' '{}' ;;
@@ -102,9 +102,9 @@ esac
 `);
   chmodSync(fake, 0o755);
   writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
-  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_AUTHOR: "codex-test", KATA_INBOX_USER: "codex-test/lead" };
+  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_AUTHOR: "codex-builder", KATA_INBOX_USER: "codex-builder/lead" };
   const lead = { session_id: "recipients-lead", cwd: root };
-  const setRequest = (message: string) => writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [{ ref: "demo#one", title: "Inbox item", from: "codex-test", message }] }));
+  const setRequest = (message: string) => writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [{ ref: "demo#one", title: "Inbox item", from: "codex-builder", message }] }));
   const run = (event: Record<string, unknown>) => { const result = hook(root, env, { ...lead, ...event }); expect(result.status).toBe(0); return result.stdout; };
   const bash = { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "true" }, tool_response: "" };
   try {
@@ -130,10 +130,10 @@ test("Codex delivers its session inbox and rewrites Bash with the derived addres
   const fake = path.join(root, "kata");
   writeFileSync(fake, `#!/bin/sh
 case "$1" in
-  whoami) printf '%s\\n' '{"kata_api_version":1,"actor":"codex-test","source":"daemon"}' ;;
-  inbox) printf '%s\\n' '{"kata_api_version":1,"requests":[{"ref":"demo#one","title":"Inbox item","from":"codex-test","message":"Derived inbox request"}]}' ;;
+  whoami) printf '%s\\n' '{"kata_api_version":1,"actor":"codex-builder","source":"daemon"}' ;;
+  inbox) printf '%s\\n' '{"kata_api_version":1,"requests":[{"ref":"demo#one","title":"Inbox item","from":"codex-builder","message":"Derived inbox request"}]}' ;;
   version) printf '%s\\n' '{"kata_api_version":1,"version":"0.25.0"}' ;;
-  status) printf '%s\\n' '{"actor":"codex-test"}' ;;
+  status) printf '%s\\n' '{"actor":"codex-builder"}' ;;
   list) printf '%s\\n' '{"issues":[]}' ;;
   *) printf '%s\\n' '{}' ;;
 esac
@@ -149,7 +149,7 @@ esac
     expect(JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext).toContain("Derived inbox request");
     const shell = hook(root, env, { ...lead, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "kata inbox" } });
     expect(shell.status).toBe(0);
-    expect(JSON.parse(shell.stdout).hookSpecificOutput.updatedInput.command).toContain("KATA_INBOX_USER='codex-test/codex-test-session'");
+    expect(JSON.parse(shell.stdout).hookSpecificOutput.updatedInput.command).toContain("KATA_INBOX_USER='codex-builder/codex-test-session'");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -178,9 +178,9 @@ function lifecycleFixture() {
 case "$1 $2" in
   projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
   version*) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
-  status*) printf '%s\\n' '{"actor":"codex-test"}' ;;
+  status*) printf '%s\\n' '{"actor":"codex-builder"}' ;;
   create*) printf '%s\\n' '{"issue":{"short_id":"parent","uid":"u-parent","title":"Parent","status":"open","metadata":{},"labels":[]},"event":{"project_name":"demo"}}' ;;
-  show*) printf '%s\\n' '{"issue":{"short_id":"parent","uid":"u-parent","title":"Parent","status":"open","metadata":{},"labels":[],"owner":"codex-test","revision":1},"children":[],"labels":[]}' ;;
+  show*) printf '%s\\n' '{"issue":{"short_id":"parent","uid":"u-parent","title":"Parent","status":"open","metadata":{},"labels":[],"owner":"codex-builder","revision":1},"children":[],"labels":[]}' ;;
   list*) printf '%s\\n' '{"issues":[]}' ;;
   *) printf '%s\\n' '{}' ;;
 esac
@@ -196,7 +196,7 @@ function planFixture(session: string, seed = true) {
   const fake = path.join(root, "kata");
   const child = (id: string, title: string) => `{"short_id":"${id}","qualified_id":"demo#${id}","uid":"u-${id}","title":"${title}","status":"open","metadata":{"todo.phase":"Tasks"},"labels":[],"revision":1}`;
   // The teammate an assignment writes is what `show` of that item then reports.
-  const item = (id: string, title: string) => `  "show demo#${id}"*) printf '{"issue":{"short_id":"${id}","qualified_id":"demo#${id}","uid":"u-${id}","title":"${title}","status":"open","owner":"codex-test","metadata":{"todo.phase":"Tasks","teammate":"%s"},"labels":[],"revision":2},"children":[],"labels":[]}\\n' "$(cat "${root}/teammate-${id}" 2>/dev/null)" ;;`;
+  const item = (id: string, title: string) => `  "show demo#${id}"*) printf '{"issue":{"short_id":"${id}","qualified_id":"demo#${id}","uid":"u-${id}","title":"${title}","status":"open","owner":"codex-builder","metadata":{"todo.phase":"Tasks","teammate":"%s"},"labels":[],"revision":2},"children":[],"labels":[]}\\n' "$(cat "${root}/teammate-${id}" 2>/dev/null)" ;;`;
   writeFileSync(fake, `#!/bin/sh
 echo "$@" >> "${root}/log"
 # demo#zz99 does not exist.
@@ -207,8 +207,8 @@ ${item("ab12", "Count the files")}
 ${item("cd34", "Write the docs")}
   projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
   version*) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
-  status*) printf '%s\\n' '{"actor":"codex-test"}' ;;
-  show*) printf '%s\\n' '{"issue":{"short_id":"par1","qualified_id":"demo#par1","uid":"u-par1","title":"Parent","status":"open","metadata":{},"labels":[],"owner":"codex-test","revision":1},"children":[${child("ab12", "Count the files")},${child("cd34", "Write the docs")}],"labels":[]}' ;;
+  status*) printf '%s\\n' '{"actor":"codex-builder"}' ;;
+  show*) printf '%s\\n' '{"issue":{"short_id":"par1","qualified_id":"demo#par1","uid":"u-par1","title":"Parent","status":"open","metadata":{},"labels":[],"owner":"codex-builder","revision":1},"children":[${child("ab12", "Count the files")},${child("cd34", "Write the docs")}],"labels":[]}' ;;
   list*) printf '%s\\n' '{"issues":[]}' ;;
   *) printf '%s\\n' '{}' ;;
 esac
@@ -335,7 +335,7 @@ test("Codex does not take a failed lead `kata claim` with a text-only Bash resul
   } finally { f.close(); }
 });
 
-const real = realKata({ prefix: "codex-hook", author: "codex-test", project: "demo" });
+const real = realKata({ prefix: "codex-hook", author: "codex-builder", project: "codextest" });
 test("Codex hooks mirror accepted plans and bind a real Kata task", { timeout: 30000 }, async () => {
   const root = real.cwd, data = path.join(real.scratch, "plugin");
   const env = { ...real.env, PLUGIN_DATA: data, KATA_EXECUTABLE: real.binary };
@@ -351,7 +351,7 @@ test("Codex hooks mirror accepted plans and bind a real Kata task", { timeout: 3
   expect(state.plans[0].tasks).toHaveLength(2);
   const context = JSON.parse(post.stdout).hookSpecificOutput.additionalContext;
   const ref = JSON.parse(context.split("Current Kata plan:\n")[1]).phases[0].tasks[0].ref;
-  expect(ref).toContain("demo#");
+  expect(ref).toContain("codextest#");
   const taskName = ref.replace(/[^a-z0-9]/g, "_");
   run({ hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_use_id: "call-1", tool_input: { task_name: taskName, message: "gAAAAA…" } });
   const transcript = path.join(root, "rollout.jsonl");
