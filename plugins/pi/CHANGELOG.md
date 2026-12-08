@@ -4,23 +4,73 @@ All notable changes to `@dangerboi/kata-pi` are listed here. The format follows 
 
 ## [Unreleased]
 
+### Added
+
+#### Inbox
+
+- With `KATA_INBOX_USER` unset, a main session derives its own inbox address, `<actor>/pi-<folder>-<six hex digits of a hash of the session id>` (`<actor>/<KATA_TEAMMATE>` when that is set), once Kata's daemon has named the actor. Its delegates reach it through their hand-backs and requests. Thanks to @salmonumbrella ([#307](https://github.com/Dangerboi/kata-plugin/issues/307)).
+  - `/kata status` shows the address, and the session's first plan result says it once. An explicit `KATA_INBOX_USER` is used as it is.
+  - `KATA_PI_SESSION_INBOX` set to `0`, `false`, `off` or `no` turns it off; the children a pi lead starts are handed the address.
+
+### Changed
+
+#### Delegates
+
+- A child's issue now records `pi.subagent_name`, the name the child runs under. Thanks to @salmonumbrella ([#302](https://github.com/Dangerboi/kata-plugin/issues/302)).
+
+### Fixed
+
+#### Delegates
+
+- A child's prompt may cite a ref Kata has no issue for, such as a GitHub issue in a project of the same name: unless the text marks it as the task (`task: <ref>`, or as the first line's ticket prefix), it is read as text and no longer makes the child untracked; a missing ref beside the work the text quotes or marks with `task:` stays in the context it is given to read. For a pi-subagents `subagent` call, the lead's next `todo` result says so once per ref. Thanks to @salmonumbrella ([#304](https://github.com/Dangerboi/kata-plugin/issues/304)).
+  - A ref marked as the task that Kata has no issue for is still refused, and the refusal says to fix the ref or drop the mark.
+
+#### Plans
+
+- A plan item whose text cites a Kata ticket (not the plan's parent nor another plan item) is created with a related link to it, and the next `todo` result says, in one line for the call, that each such item got its own issue and how to work the ticket itself as a ticket item. A cited ref Kata has no issue for gets neither. Thanks to @salmonumbrella ([#303](https://github.com/Dangerboi/kata-plugin/issues/303)).
+- A claim of the plan's own parent no longer leaves a note saying the claimed issue is not the plan parent, and a `todo init` with a `ref` that binds a different parent drops the notes of claims seen before it. Thanks to @salmonumbrella ([#306](https://github.com/Dangerboi/kata-plugin/issues/306)).
+
+## [3.5.0] - 2026-12-07
+
 ### Changed
 
 #### Delegates
 
 - The plugin's saved state keeps a finished child's record in its own session entry instead of in every copy of the state.
   - An earlier version of the plugin that resumes a session saved this way does not see that record: a later run of the child is tracked as a new one.
+- A child's prompt may cite other issues once it marks the one plan item or ticket it works; the other refs are then context only. Before, a prompt that named more than one ticket or plan item made the child untracked. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
+  - To mark it, quote the item's exact title, or write its qualified ref after `task` or `plan item` with a `:` or `=` between (`task: <project>#<id>`), with bold, italics or backticks around the marker or the ref if you like. A ticket item's action, as the todo list shows it, counts as its title. A ref after `ref:` marks nothing, so it can cite a prior issue.
+  - Another item the prompt names by its title or short id still counts as a second one.
+  - A pi-subagents `subagent` call refused for naming more than one says how to mark the one to work.
+
+#### Plans
+
+- A `todo` call reads Kata fewer times. Thanks to @salmonumbrella ([#292](https://github.com/Dangerboi/kata-plugin/issues/292)).
+  - The owner check of an open plan task uses the plan's own read of it, and the tickets of ticket items are read together.
+  - An `rm` no longer reads the plan again afterwards: a change another writer made meanwhile shows at the next read.
+  - The automatic parent is checked for its close only after a call that closes a task or ticket. A last task closed elsewhere is found at the next such call, the next settle or the session's end.
+
+#### Contract
+
+- A child's assignment lists the refs its prompt cites only as context, `Context only: <refs>. Read them; do not claim, edit or close them.`, and a resumed child is told them again. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
 
 ### Fixed
 
 #### Delegates
 
 - A hand back no longer replaces a request someone else left the lead on that issue, on Kata releases after 0.24.0 (CLI and daemon both have `kata notify --no-replace`); the issue still gets `needs-review`. Thanks to @salmonumbrella ([#267](https://github.com/Dangerboi/kata-plugin/issues/267)).
+- Clearing a hand back's request to the lead (once the issue is closed, or the child takes it back) leaves a request another actor has put there since, on Kata releases after 0.24.0 (`kata notify --clear --if-from`). Before, the clear removed it. Thanks to @salmonumbrella ([#290](https://github.com/Dangerboi/kata-plugin/issues/290)).
+  - A request the lead or another of its children put there is still cleared: Kata compares the sender's actor only.
+  - A Kata CLI without `--if-from` clears the request whoever sent it, as before.
+- On Kata releases after 0.24.0 (the MCP `kata_notify` tool), a child's Kata MCP `kata_notify` that sends a request, direct or nested in Code Mode, goes out under its teammate, as `kata_create` and `kata_comment` do, overwriting another teammate (an empty one included). A clear is left alone. Thanks to @salmonumbrella ([#291](https://github.com/Dangerboi/kata-plugin/issues/291)).
 
 #### Inbox and attention
 
 - The live inbox starts on Kata releases after 0.24.0, which answer a read past the newest event with a reset instead of an empty page. Before, it could fail to start once Kata held 1000 or more events.
 - On Kata releases after 0.24.0, a request sent after the Kata daemon is restored from an older database reaches the lead even when the lead's stream saw an earlier request on that issue before the restore. Before, the live inbox dropped it. Thanks to @salmonumbrella ([#268](https://github.com/Dangerboi/kata-plugin/issues/268)).
+- In Kata's token identity mode, a session with no plan yet trusts inbox requests from the actor `kata whoami` names (Kata releases after 0.24.0), and `/kata status` shows that actor as confirmed. Before, it trusted `KATA_AUTHOR` or `USER`, which the daemon ignores in that mode. Thanks to @salmonumbrella ([#289](https://github.com/Dangerboi/kata-plugin/issues/289)).
+  - `kata whoami` waits 1.5 s, longer when `KATA_HTTP_TIMEOUT` is longer, up to 10 s.
+- The live inbox's `kata events --tail` process stops when pi exits without ending the session first (on an error, say). Before, it kept running. A signal that kills pi outright still leaves it running.
 
 #### Repository content
 
@@ -1032,7 +1082,8 @@ Every change in this release is by @salmonumbrella ([#4](https://github.com/Dang
   - An automatic parent closes only when every child has accepted evidence.
   - An interrupted parent setup recovers with its original session identity.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.4.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.5.0...HEAD
+[3.5.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.4.0...pi-v3.5.0
 [3.4.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.3.0...pi-v3.4.0
 [3.3.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.2.0...pi-v3.3.0
 [3.2.0]: https://github.com/Dangerboi/kata-plugin/compare/pi-v3.1.0...pi-v3.2.0

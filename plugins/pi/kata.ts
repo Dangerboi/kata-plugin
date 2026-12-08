@@ -19,12 +19,12 @@ import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./s
 
 const NAMESPACE = "pi";
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
-const PLUGIN_VERSION = "3.4.0";
+const PLUGIN_VERSION = "3.5.0";
 const DELEGATE_ENTRY = entryName(NAMESPACE, "delegate");
 const SELF = fileURLToPath(import.meta.url);
 
 // pi also reads omp's names for the executable and the debug file; KATA_PI_LIVE_INBOX has no omp fallback.
-const ENV = { executable: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], debug: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], liveInbox: "KATA_PI_LIVE_INBOX" } as const;
+const ENV = { executable: ["KATA_PI_EXECUTABLE", "KATA_OMP_EXECUTABLE"], debug: ["KATA_PI_DEBUG", "KATA_OMP_DEBUG"], liveInbox: "KATA_PI_LIVE_INBOX", sessionInbox: "KATA_PI_SESSION_INBOX" } as const;
 const firstSet = (names: readonly string[]) => names.map(name => process.env[name]).find(Boolean);
 
 // Match the native adapter's capability/scope selection, including a project
@@ -172,7 +172,8 @@ export default async function piKata(pi: ExtensionAPI) {
 		allowUI: ctx => ctx.hasUI === true,
 		isMain: () => role.kind !== "child",
 		delegateStore: store,
-	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, explicitRef: () => childParent() ? undefined : explicit, debugFile: firstSet(ENV.debug), delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent] } });
+	}, { namespace: NAMESPACE, executable, executableVars: EXECUTABLE_VARS, explicitRef: () => childParent() ? undefined : explicit, debugFile: firstSet(ENV.debug), delegateHost: { alsoHeldBy: [delegateKeys("omp").subagent] },
+		sessionInbox: () => role.kind === "main" && !shared && switchValue(process.env[ENV.sessionInbox]) !== false ? "pi" : undefined });
 
 	let lead: Lead = { workspace: path.resolve(process.cwd()) };
 	// pi diffs the `kata_todo` section against the last one the conversation holds and appends a changed one. `placed`: the text
@@ -191,7 +192,7 @@ export default async function piKata(pi: ExtensionAPI) {
 			workspace: child ? current?.binding?.workspace || child.workspace : lead.workspace || path.resolve(ctx.cwd),
 			label: child ? current?.binding?.label || child.label : lead.label,
 			teammate: instanceEnv.get("KATA_TEAMMATE") || "",
-			inbox: isSessionAddress(instanceEnv.get("KATA_INBOX_USER") || "") ? instanceEnv.get("KATA_INBOX_USER") : undefined,
+			inbox: isSessionAddress(instanceEnv.get("KATA_INBOX_USER") || "") ? instanceEnv.get("KATA_INBOX_USER") : core.session.address(),
 			...(ctx.model ? { provider: ctx.model.provider, model: ctx.model.id, thinking: pi.getThinkingLevel?.() } : {}) };
 	}
 	function exportParent(ctx: ExtensionContext) {
@@ -226,6 +227,8 @@ export default async function piKata(pi: ExtensionAPI) {
 		const options = isRecord(p.options) ? p.options : (p.options = {});
 		const bindings = isRecord(options.extensionBindings) ? options.extensionBindings : (options.extensionBindings = {});
 		// pi-subagents takes plain JSON only: a field the marker leaves undefined (`inbox`, `via`, `model`) is refused, so it goes through JSON.
+		// A derive still in flight names the lead's address a moment from now: the children this call starts are handed it, not none.
+		if (main) { await core.session.inboxReady(); if (!ownMarker?.inbox) exportParent(ctx); }
 		bindings[BINDING] = JSON.parse(buildParent(ownMarker ?? parentMarker(ctx)));
 		const texts: string[] = [];
 		if (typeof p.agent === "string" && typeof p.task === "string") texts.push(spawnText({ prompt: p.task, description: typeof p.label === "string" ? p.label : undefined, name: p.agent }));

@@ -4,13 +4,13 @@ import { v2Fixture } from "./v2-fixture";
 import { clearTranscriptEnv, ompHost } from "./omp-host";
 
 // The session inbox in a folder with no `.kata.toml`: Kata has no project to resolve there, so the plugin names one (the plan's) or reads every project.
-const { outside, kata, issue, run, scratch } = v2Fixture();
+const { outside, cwd, kata, issue, run, scratch } = v2Fixture();
 const promptText = (result: any) => [...(result?.systemPrompt ?? []), result?.message?.content ?? ""].join("\n");
 const inboxCalls = (app: { calls: string[][] }) => app.calls.filter(a => a[0] === "inbox");
 
 const apps: { event(name: string): Promise<unknown> }[] = [];
 let sessions = 0;
-const open = async (address: string, options: { live?: boolean; before?: (args: string[]) => unknown } = {}) => {
+const open = async (address: string, options: { live?: boolean; before?: (args: string[], opts: any) => unknown } = {}) => {
 	process.env.KATA_INBOX_USER = address;
 	if (options.live === false) process.env.KATA_OMP_LIVE_INBOX = "0";
 	const sent: unknown[][] = [];
@@ -93,4 +93,64 @@ test("a request delivered before the plan exists is not repeated once the stream
 	await app.commands.get("kata").handler("inbox", app.ctx);
 	expect(String(app.notices.filter((n: unknown[]) => n[1] === "info").at(-1)?.[0])).toContain("plain-told-5501");
 	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+});
+
+// Token identity mode: the daemon ignores the client's KATA_AUTHOR, so `kata whoami` is what names the actor before a plan exists.
+const whoamiAs = (reply: unknown) => (args: string[]) => args[0] === "whoami" ? { code: 0, stdout: JSON.stringify(reply), stderr: "" } : undefined;
+const tokenWhoami = { kata_api_version: 1, actor: "token-actor", source: "daemon", client_actor: "local", client_source: "USER" };
+
+test("with no plan, a request from the daemon's token actor is delivered and /kata status shows that actor confirmed", async () => {
+	const address = "token-actor/plain-token", app = await open(address, { live: false, before: whoamiAs(tokenWhoami) });
+	const ref = await issue();
+	expect((await run(["notify", ref, "--to", address, "--message", "token-ping-7731", "--json"], cwd, 5000, { KATA_AUTHOR: "token-actor" })).code).toBe(0);
+	const turn = await app.event("before_agent_start", { systemPrompt: ["base"] });
+	expect(promptText(turn)).toContain("token-ping-7731");
+	expect(await app.status()).toMatch(/^actor {6}token-actor$/m);
+	await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+});
+
+test("with no plan, a whoami that does not name a daemon actor leaves the request from another actor out and the local actor unconfirmed", async () => {
+	for (const reply of [{ actor: "token-actor", source: "env" }, { actor: "token-actor" }]) {
+		const address = "v2-builder/plain-nodaemon", app = await open(address, { live: false, before: whoamiAs(reply) });
+		const ref = await issue();
+		expect((await run(["notify", ref, "--to", address, "--message", "token-ping-7732", "--json"], cwd, 5000, { KATA_AUTHOR: "token-actor" })).code).toBe(0);
+		const turn = await app.event("before_agent_start", { systemPrompt: ["base"] });
+		expect(promptText(turn)).not.toContain("token-ping-7732");
+		expect(await app.status()).toContain("(not confirmed by Kata yet)");
+		await kata(["notify", ref, "--to", address, "--clear", "--json"]);
+	}
+});
+
+test("with no plan, a failing, malformed or blank whoami falls back to the local actor, and is asked again until a daemon actor is named", async () => {
+	let reply: any = { code: 1, stdout: "", stderr: "boom" };
+	const address = "v2-builder/plain-late", app = await open(address, { live: false, before: args => args[0] === "whoami" ? reply : undefined });
+	const asked = () => app.calls.filter(a => a[0] === "whoami").length;
+	expect(await app.status()).toContain("(not confirmed by Kata yet)");
+	for (const bad of [{ code: 0, stdout: "not json", stderr: "" }, { code: 0, stdout: JSON.stringify({ actor: " ", source: "daemon" }), stderr: "" }]) {
+		reply = bad;
+		const before = asked();
+		expect(await app.status()).toContain("(not confirmed by Kata yet)");
+		expect(asked()).toBeGreaterThan(before);
+	}
+	reply = whoamiAs(tokenWhoami)(["whoami"]);
+	expect(await app.status()).toMatch(/^actor {6}token-actor$/m);
+	const confirmed = asked();
+	await app.status();
+	expect(asked()).toBe(confirmed);
+});
+
+test("with no plan, a whoami that hangs past its limit falls back to the local actor, and is asked again rather than remembered", async () => {
+	// A host kills a call at its timeout and reports it killed; a call given no timeout would never end.
+	let hang = true;
+	const address = "v2-builder/plain-hang", app = await open(address, { live: false, before: (args, opts) => args[0] !== "whoami" ? undefined : hang
+		? new Promise(resolve => setTimeout(() => resolve({ code: 1, stdout: "", stderr: "killed", killed: true }), opts.timeout ?? 60_000))
+		: whoamiAs(tokenWhoami)(args) });
+	const asked = () => app.calls.filter(a => a[0] === "whoami").length;
+	expect(await app.status()).toContain("(not confirmed by Kata yet)");
+	const first = asked();
+	expect(first).toBeGreaterThan(0);
+	expect(await app.status()).toContain("(not confirmed by Kata yet)");
+	expect(asked()).toBeGreaterThan(first);
+	hang = false;
+	expect(await app.status()).toMatch(/^actor {6}token-actor$/m);
 });

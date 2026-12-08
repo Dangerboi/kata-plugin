@@ -2,13 +2,14 @@ import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
 import { daemonUnavailable } from "./kata-errors";
 import { LIMITS } from "../plugins/oh-my-pi/limits";
-import { withBound } from "./kata-fixture";
+import { shortened, withBound } from "./kata-fixture";
 import type { TodoPhase } from "./omp-native-todo";
 
 // The lead's omp `todo` result carries the plan section once its own list is applied in Kata, and the next prompt then skips the plan.
 const { host } = v2Fixture();
 type Host = ReturnType<typeof host>;
 type Status = TodoPhase["tasks"][number]["status"];
+const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 4000, body);
 
 const READS = 3;
 const PLAN = "Current plan (refs in parentheses)";
@@ -73,7 +74,7 @@ test("a result whose replace arrives after the result began waits for it and sti
   await app.event("session_shutdown");
 });
 
-test("a replace held past the bound leaves the result without the plan and the next prompt sends it; later results do not wait again", async () => {
+test("a replace held past the bound leaves the result without the plan and the next prompt sends it; later results do not wait again", quick(async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one", "Plan two"]);
   const release = app.holdReplace();
@@ -91,7 +92,7 @@ test("a replace held past the bound leaves the result without the plan and the n
   release(); await app.settled();
   expect((await prompt(app)).message.content).toContain("Current plan");
   await app.event("session_shutdown");
-}, 30_000);
+}), 30_000);
 
 test("two todo calls in a row each carry the plan once their list applied, and the prompt after them sends none", async () => {
   const app = host({ queuedReplace: true }); await app.event("session_start"); await app.contractReady;
@@ -154,7 +155,7 @@ test("a todo result with a Kata notice and the plan section puts the Kata lines 
   await app.event("session_shutdown");
 });
 
-test("a stall ends on its own: results inside the window do not renew it", async () => {
+test("a stall ends on its own: results inside the window do not renew it", quick(async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one", "Plan two"]);
   const release = app.holdReplace();
@@ -171,7 +172,7 @@ test("a stall ends on its own: results inside the window do not renew it", async
   expect(textOf(after)).toContain(PLAN);
   expect(textOf(after)).toContain("Plan four");
   await app.event("session_shutdown");
-}, 40_000);
+}), 40_000);
 
 test("a call that leaves the list unchanged (omp sends no replace) returns at once, with the plan only when the model has not read its text", async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;

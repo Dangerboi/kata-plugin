@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { v2Fixture } from "./v2-fixture";
-import { LIMITS } from "../core/limits";
+import { LIMITS } from "../plugins/oh-my-pi/limits";
+import { shortened } from "./kata-fixture";
 
 // The Kata lines an omp todo result carries for the refs it created and for a ticket item Kata cannot track, and the refs the stop reminder gets.
 const { host, issue, kata } = v2Fixture();
+const quick = (body: () => Promise<void>) => shortened(LIMITS, "todoApplyMs", 4000, body);
 const textOf = (result: { content: { text: string }[] }) => result.content.map(c => c.text).join("\n");
 const reminderBlock = (id: string, ...todos: [string, string][]) => ({ type: "event", id, event: { type: "todo_reminder", todos: todos.map(([content, status]) => ({ content, status })), attempt: 1, maxAttempts: 3 } });
 
@@ -89,7 +91,7 @@ test("a ticket item that is closed, or held by another actor, says so in the sam
   await app.event("session_shutdown");
 });
 
-test("a result whose list adds a task before its pass answered says the refs are not assigned yet; one that adds none says nothing", async () => {
+test("a result whose list adds a task before its pass answered says the refs are not assigned yet; one that adds none says nothing", quick(async () => {
   const app = host(); await app.event("session_start"); await app.contractReady;
   await app.init(["Plan one", "Plan two"]);
   const release = app.holdReplace();
@@ -102,7 +104,7 @@ test("a result whose list adds a task before its pass answered says the refs are
   expect(ticketOnly).not.toContain("refs not assigned yet");
   release(); await app.settled();
   await app.event("session_shutdown");
-}, 4 * LIMITS.todoApplyMs);
+}), 4 * LIMITS.todoApplyMs);
 
 test("the stop reminder is followed by a steered hidden message with the ref of each open item that is the lead's to close", async () => {
   const sent: unknown[][] = [];

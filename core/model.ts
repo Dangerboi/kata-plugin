@@ -12,7 +12,7 @@ export const NO_PROOF_REASONS: ReadonlySet<string> = new Set(["wontfix", "duplic
 export const closedTaskStatus = (closedReason?: string): "completed" | "abandoned" => NO_PROOF_REASONS.has(closedReason ?? "") ? "abandoned" : "completed";
 // `released`: started in Kata but marked by no session (its session released it).
 // `holder`: another lead session that started this plan task and has not released it (see heldBySession).
-export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string };
+export type Task = { ref: string; content: string; phase: string; status: Status; ticket?: string; url?: string; at?: number; blocker?: string; delegated?: boolean; holder?: string; released?: boolean; review?: boolean; handedBack?: string; revision?: number; proof?: { message?: string; evidence?: string[] }; pr?: string };
 export type Binding = { parent: string; workspace: string; sessionId?: string; auto?: boolean; label?: string };
 export type Plan = Partial<Binding> & { workspace: string; tasks: Task[]; local?: boolean; error?: string };
 // `linked`: the Docbank selector each `attachment:<id>` in `evidence` came from (a `docbank:` value the plugin linked before the close), kept so the record can show both.
@@ -73,8 +73,13 @@ export const ATTENTION_VALUES: readonly string[] = ["ok", "needs-human", "stuck"
 export type KataIssue = {
 	uid: string; short_id: string; qualified_id?: string; project_id: number; title: string;
 	status: "open" | "closed"; closed_reason?: string; closed_at?: string; created_at: string;
-	body?: string; revision: number; owner?: string; assignment_expires_on?: string | null; blocked_by?: { qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
+	body?: string; web_url?: string; revision: number; owner?: string; assignment_expires_on?: string | null; blocked_by?: { qualified_id?: string; short_id?: string; status?: string }[] | null; labels?: (string | { label: string })[]; metadata?: Record<string, unknown>;
 };
+// The issue's `web_url` as a link target: an `http` or `https` URL with no whitespace or control character (C0, DEL, C1), else undefined.
+// Kata prints it only when its web UI is served. Self-contained checks only: the value reaches a terminal's hyperlink.
+export function webUrl(value: unknown): string | undefined {
+	return typeof value === "string" && /^https?:\/\/[^\s\u0000-\u001f\u007f-\u009f]+$/i.test(value) ? value : undefined;
+}
 // The teammate an issue carries in its metadata: a string, "" when it has none or holds anything else. Self-contained: a detached end's script embeds its source.
 export function teammateOf(issue: { metadata?: Record<string, unknown> }): string {
 	const teammate = issue.metadata?.teammate;
@@ -90,8 +95,8 @@ export function ownedBy(issue: { owner?: string; metadata?: Record<string, unkno
 export type Who = { teammate?: string; delegate?: boolean; takeover?: boolean; ticket?: boolean };
 
 // What an ownership check may do. `mayClaim`: claim an unowned issue (`true`), or only accept it unowned (`"check"`). `allowClosed`: a closed
-// issue passes. `revision`: the issue must still be at it. `who`: see Who.
-export type OwnedOptions = { mayClaim?: boolean | "check"; allowClosed?: boolean; revision?: number; who?: Who };
+// issue passes. `revision`: the issue must still be at it. `known`: the issue as the caller already read it (a row of the parent's children), checked in place of a `kata show`; the first guarded write after it catches a change since. `who`: see Who.
+export type OwnedOptions = { mayClaim?: boolean | "check"; allowClosed?: boolean; revision?: number; who?: Who; known?: KataIssue };
 
 // The revision an issue read at `read` has after one write of ours: every write bumps it by one.
 export const nextRevision = (read: Pick<KataIssue, "revision">) => read.revision + 1;
@@ -105,7 +110,8 @@ export const REPORT_HEADING = "Report from subagent";
 // The plugin's note that a delegate exited without closing its issue; it carries no teammate, so the body is how it is told from a user's own reply.
 export const exitNoteBody = (name: string, outcome: string) => `Subagent ${name} ${outcome} without closing its Kata issue. Review the work and supply evidence before closing.`;
 export const isExitNote = (body: string) => /^Subagent .+ without closing its Kata issue\. Review the work/.test(body);
-export type KataShow = { issue: KataIssue; labels?: { label: string }[]; children?: KataIssue[]; comments?: KataComment[]; comments_truncated?: boolean };
+// `web_url` sits at the top level: the shown issue itself carries none (its children each do).
+export type KataShow = { issue: KataIssue; web_url?: string; labels?: { label: string }[]; children?: KataIssue[]; comments?: KataComment[]; comments_truncated?: boolean };
 
 // The plan task metadata key naming the lead session that created the task, then the one that last started or blocked it.
 export const SESSION_KEY = "todo.session";
@@ -181,6 +187,7 @@ export function tasksOf(children: readonly KataIssue[], parent: string, rule: { 
 			else status = openTaskStatus(meta[META.status]);
 			return {
 				ref: qualifiedRef(c, parent),
+				url: webUrl(c.web_url),
 				content: c.title,
 				phase: typeof phase === "string" ? phase : "",
 				revision: c.revision,
@@ -213,6 +220,7 @@ export const sessionParentKeys = (namespace: string) => ({ auto: `${namespace}.a
 export const delegateKeys = (namespace: string) => ({
 	subagent: `${namespace}.subagent_id`, archive: `${namespace}.delegate_session_id`,
 	status: `${namespace}.status`, parentAgent: `${namespace}.parent_agent_id`,
+	name: `${namespace}.subagent_name`, run: `${namespace}.workflow_run`, runAgent: `${namespace}.workflow_agent`,
 });
 // The id AgentsView lists a delegate's session under: the host's own session id behind the prefix AgentsView gives that host's sessions.
 const ARCHIVE_PREFIX: Record<string, string> = { claude: "agent-", omp: "omp:", pi: "pi:", opencode: "opencode:" };
@@ -273,6 +281,11 @@ export const assignmentText = (ref: string, teammate: string) => `Your Kata issu
 export function parseAssignment(text: string): { ref: string; teammate: string } | undefined {
 	const match = /Your Kata issue is ([^;\s]+); your teammate is (\S+?)\.(?:\s|$)/.exec(text);
 	return match ? { ref: match[1], teammate: match[2] } : undefined;
+}
+
+// The title a spawn's text asks to be made a plan item and worked: its `Kata task: <title>` line.
+export function taskMarker(text: string): string | undefined {
+	return /^[ \t]*Kata task:[ \t]*(\S[^\r\n]*?)[ \t]*\r?$/m.exec(text)?.[1];
 }
 
 // Whether `issue` carries the automatic-parent mark of any host: a plan task's look-alike that the plugin made itself is not a duplicate of the work.

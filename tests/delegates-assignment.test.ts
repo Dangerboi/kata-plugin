@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { NO_JOB } from "../core/kata-cli";
-import { teammateFor } from "../core/delegates";
+import { TEAMMATE, teammateFor } from "../core/delegates";
 import { TODO_WORDING } from "../core/wording";
-import { HANDLE_REPLY, namesHandle } from "../core/model";
+import { HANDLE_REPLY, namesHandle, taskMarker } from "../core/model";
 import { EVIDENCE, expectRejection, holdNext, MESSAGE, planParent } from "./kata-fixture";
 import { delegatesFixture } from "./delegates-fixture";
 import { expectRules } from "./rules";
@@ -72,6 +72,16 @@ test("check refuses to delegate a ticket that other open plan items name, and al
   expect(done.isError).toBeUndefined();
   expect(await a.delegates.check([`Do "${ref}: test the omicron parser"`], undefined, undefined, NO_JOB)).toEqual([{ ref, ticket: true, title: "test the omicron parser" }]);
   expect(await a.delegates.check([`Work ${ref}`], undefined, undefined, NO_JOB)).toEqual([{ ref, ticket: true, title: "test the omicron parser" }]);
+});
+
+test("a ticket item's quoted visible title or a backticked task: mark works it and leaves a cited ticket as context", async () => {
+  const a = lead();
+  const [ref, other] = [await ticketRef("Parser ticket"), await ticketRef("Prior audit ticket")];
+  const init = await a.core.todo.apply(a.ctx, "init", { items: [`${ref}: write the pi parser`] }, NO_JOB);
+  expect(init.isError).toBeUndefined();
+  const expected = [{ ref, ticket: true, title: "write the pi parser", context: [other] }];
+  expect(await a.delegates.check([`${ref}: do "write the pi parser" (ref: ${other})`], undefined, undefined, NO_JOB)).toEqual(expected);
+  expect(await a.delegates.check([`**Task:** \`${ref}\`. Background: ${other}`], undefined, undefined, NO_JOB)).toEqual(expected);
 });
 
 test("parallel spawns naming nothing are not refused next to open ticket items, and bind none of them", async () => {
@@ -415,4 +425,197 @@ test("start of a second item names the item it sent back to pending; delegated i
   expect(await status(rho)).toBe("in_progress");
   expect(await status(sigma)).toBe("in_progress");
   expect(await status(tau)).toBe("in_progress");
+});
+
+test("a spawn working one plan item and citing an outside ticket works the item, tells its delegate to only read the ticket, and leaves the ticket alone", async () => {
+  const a = lead(); const parent = await a.plan(["Build the sigma widget", "Lead step"]);
+  const item = await refOf(parent, "Build the sigma widget");
+  const outside = await ticketRef("Background ticket");
+  const text = `Work "Build the sigma widget". Background: see ${outside} for the history.`;
+  const [reserved] = await a.delegates.check([text], "sigma-call", undefined, NO_JOB);
+  expect(reserved).toMatchObject({ ref: item, context: [outside] });
+  await a.delegates.apply(a.started("sigma", text, { call: "sigma-call" }), NO_JOB);
+  expect(await a.delegate("sigma").assignment()).toContain(`Context only: ${outside}. Read them; do not claim, edit or close them.`);
+  expect((await show(item)).issue.metadata["omp.subagent_id"]).toBe("sigma");
+  const background = (await show(outside)).issue;
+  expect(background.metadata["omp.subagent_id"]).toBeUndefined();
+  expect(background.owner ?? "").not.toBe(LEAD);
+});
+
+test("a follow-up run of a delegate that cited a ticket is told again to only read it, whatever its new text says", async () => {
+  const a = lead(); const parent = await a.plan(["Build the chi widget", "Lead step"]);
+  const item = await refOf(parent, "Build the chi widget");
+  const outside = await ticketRef("Chi background");
+  await a.delegates.apply(a.started("chi", `task: ${item}. Background: ${outside}`), NO_JOB);
+  await a.delegates.apply({ type: "ranTool", id: "chi" }, NO_JOB);
+  await a.delegates.apply({ type: "exited", id: "chi", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("chi", "Now finish the rest."), NO_JOB);
+  const assignment = await a.delegate("chi").assignment();
+  expect(assignment).toContain(item);
+  expect(assignment).toContain(`Context only: ${outside}. Read them; do not claim, edit or close them.`);
+  expect((await show(outside)).issue.metadata["omp.subagent_id"]).toBeUndefined();
+});
+
+test("two spawns of one batch citing the same ticket as context are both reserved, each told to only read it", async () => {
+  const a = lead(); const parent = await a.plan(["Build the psi widget", "Build the omega widget"]);
+  const [psi, omega] = await Promise.all(["psi", "omega"].map(n => refOf(parent, `Build the ${n} widget`)));
+  const shared = await ticketRef("Shared background");
+  const reserved = await a.delegates.check([`task: ${psi}. Background: ${shared}`, `plan item: ${omega}. Background: ${shared}`], "batch-call", undefined, NO_JOB);
+  expect(reserved).toMatchObject([{ ref: psi, context: [shared] }, { ref: omega, context: [shared] }]);
+  await a.delegates.apply(a.started("psi", `task: ${psi}. Background: ${shared}`, { call: "batch-call", index: 0 }), NO_JOB);
+  await a.delegates.apply(a.started("omega", `plan item: ${omega}. Background: ${shared}`, { call: "batch-call", index: 1 }), NO_JOB);
+  for (const name of ["psi", "omega"]) expect(await a.delegate(name).assignment()).toContain(`Context only: ${shared}.`);
+  expect((await show(shared)).issue.metadata["omp.subagent_id"]).toBeUndefined();
+});
+
+test("a spawn citing two outside tickets with none marked is still refused, and marking one works it", async () => {
+  const a = lead(); await a.plan(["Build the tau widget"]);
+  const [x, y] = [await ticketRef("Ticket X"), await ticketRef("Ticket Y")];
+  await expectRejection(a.delegates.check([`Look at ${x} and ${y}`], undefined, undefined, NO_JOB), /one ticket per task[\s\S]*"task: <ref>"/);
+  expect(await a.delegates.check([`task: ${x}; ${y} is background`], undefined, undefined, NO_JOB)).toEqual([{ ref: x, ticket: true, title: "Ticket X", context: [y] }]);
+});
+
+test("a deferred last-task close that lands in a later op's sweep closes the automatic parent in that op", async () => {
+  const a = lead(); const parent = await a.plan(["Only task"]);
+  fault.throttled = args => args[0] === "close" && args[1] !== parent;
+  const refused = await a.core.todo.apply(a.ctx, "done", { task: "Only task", message: MESSAGE, evidence: EVIDENCE }, NO_JOB);
+  fault.throttled = undefined;
+  expect(refused.isError).toBeUndefined();
+  expect((await show(parent)).children[0].status).toBe("open");
+  fault.skew = 120_000;
+  // The op itself closes nothing: the close deferred above lands in its sweep, and the parent is audited after it.
+  await a.core.todo.apply(a.ctx, "append", { items: ["Only task"] }, NO_JOB);
+  expect((await show(parent)).issue).toMatchObject({ status: "closed", closed_reason: "done" });
+});
+
+test("a spawn quoting a task of a session-local plan beside an outside ticket does not reserve the ticket", async () => {
+  const outside = await ticketRef("Outside reading ticket");
+  const a = lead();
+  // Kata is down when the plan starts, so the plan is local.
+  fault.unreachable = () => true;
+  expect(JSON.stringify(await a.core.todo.apply(a.ctx, "init", { items: ["Build the sigma widget"] }, NO_JOB))).toContain("Session-local plan");
+  fault.unreachable = undefined;
+  const [reserved] = await a.delegates.check([`Work "Build the sigma widget"; see ${outside}`], "sigma-call", undefined, NO_JOB);
+  expect(reserved.ref).toBeUndefined();
+  expect(reserved.ticket).toBeUndefined();
+});
+
+test("check reads a missing cited ref as text, but refuses a missing ref marked as the task and still reserves a real ticket", async () => {
+  const a = lead(); await a.plan(["Build the sigma widget"]);
+  const gone = `${PROJECT}#zzz9`, gone2 = `${PROJECT}#zzz8`;
+  expect(await a.delegates.check([`Summarise {"pr":"${gone}"}`], undefined, undefined, NO_JOB)).toEqual([{}]);
+  expect(await a.delegates.check([`Compare ${gone} with ${gone2}`], undefined, undefined, NO_JOB)).toEqual([{}]);
+  await expectRejection(a.delegates.check([`task: ${gone}`], undefined, undefined, NO_JOB), /no such issue/);
+  const real = await issue("A real ticket");
+  const [reserved] = await a.delegates.check([`Work ${PROJECT}#${real}`], undefined, undefined, NO_JOB);
+  expect(reserved).toMatchObject({ ref: `${PROJECT}#${real}`, ticket: true });
+});
+
+test("a readable name leads the teammate, a salt and the id keep one label apart, and a long name still fits", () => {
+  expect(teammateFor("id-1", "lead", "Parser Scan")).toMatch(/^parser-scan-[0-9a-f]{6}$/);
+  expect(teammateFor("id-1", "lead", "Parser Scan")).not.toBe(teammateFor("id-2", "lead", "Parser Scan"));
+  expect(teammateFor("id-1", "lead", "Parser Scan " + "x".repeat(80))).toMatch(TEAMMATE);
+  expect(teammateFor("id-1", "lead")).toBe(teammateFor("id-1", "lead", undefined));
+  expect(teammateFor("id-1", "lead", "")).toBe(teammateFor("id-1", "lead"));
+});
+
+test("a delegate's name and Workflow place go on its issue, and a rollback puts the keys back", async () => {
+  const a = lead(); const parent = await a.plan(["Build the xi widget"]);
+  const ref = qref(await taskOf(parent, "Build the xi widget"));
+  await a.delegates.apply(a.started("xi", "Build the xi widget", { name: "Xi scan", run: "wf_x", runAgent: 3 }), NO_JOB);
+  expect((await show(ref)).issue.metadata).toMatchObject({ "omp.subagent_name": "Xi scan", "omp.workflow_run": "wf_x", "omp.workflow_agent": "3" });
+  await a.delegates.apply({ type: "exited", id: "xi", outcome: "completed" }, NO_JOB);
+  const metadata = (await show(ref)).issue.metadata;
+  expect(metadata["omp.subagent_name"]).toBeUndefined();
+  expect(metadata["omp.workflow_run"]).toBeUndefined();
+});
+
+test("a spawn's Kata task line makes a plan item under its phase and binds it; the same run and title make no second item", async () => {
+  const a = lead(); const parent = await a.plan(["Lead step"]);
+  const text = "Do the port.\nKata task: Port module alpha\nThen report.";
+  await a.delegates.apply(a.started("m1", text, { run: "wf_m", itemPhase: "Workflow: research" }), NO_JOB);
+  const made = (await show(parent)).children.filter((c: any) => c.title === "Port module alpha");
+  expect(made).toHaveLength(1);
+  expect(made[0].metadata["todo.phase"]).toBe("Workflow: research");
+  const ref = qref(made[0]);
+  expect(await a.delegate("m1").assignment()).toContain(ref);
+  expect((await show(ref)).issue.metadata["omp.subagent_id"]).toBe("m1");
+  const line = (await a.view()).content[0].text as string;
+  expect(line).toContain('Workflow run wf_m added 1 plan item under phase "Workflow: research"');
+  await a.delegates.apply({ type: "exited", id: "m1", outcome: "completed" }, NO_JOB);
+  await a.delegates.apply(a.started("m2", text, { run: "wf_m", itemPhase: "Workflow: research" }), NO_JOB);
+  expect((await show(parent)).children.filter((c: any) => c.title === "Port module alpha")).toHaveLength(1);
+});
+
+test("a Kata task line next to an item's quoted title binds the existing item and makes none", async () => {
+  const a = lead(); const parent = await a.plan(["Build the mu widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the mu widget");
+  await a.delegates.apply(a.started("mu", 'Work on "Build the mu widget".\nKata task: Something else'), NO_JOB);
+  expect(await a.delegate("mu").assignment()).toContain(ref);
+  expect((await show(parent)).children.map((c: any) => c.title).sort()).toEqual(["Build the mu widget", "Lead step"]);
+});
+
+test("a Kata task line naming a closed item runs untracked with that item as context, and the lead is told once", async () => {
+  const a = lead(); const parent = await a.plan(["Build the xi widget", "Lead step"]);
+  const ref = await refOf(parent, "Build the xi widget");
+  expect((await a.core.todo.apply(a.ctx, "done", { task: "Build the xi widget", message: MESSAGE, evidence: EVIDENCE }, NO_JOB)).isError).toBeUndefined();
+  await a.delegates.apply(a.started("xi", "Kata task: Build the xi widget"), NO_JOB);
+  const lines = ((await a.view()).content[0].text as string).split("\n").filter(l => l.includes("names") && l.includes("is closed"));
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(`kata reopen ${ref}`);
+  expect(a.store.get("xi")).toMatchObject({ state: "untracked", contextRefs: [ref] });
+  expect(a.store.get("xi")?.unnamed).toBeUndefined();
+  expect(((await a.view()).content[0].text as string)).not.toContain("is closed, so it ran untracked");
+  expect((await show(parent)).children.filter((c: any) => c.title === "Build the xi widget")).toHaveLength(1);
+});
+
+test("a run that already made the capped number of items by Kata task lines runs the next marker spawn untracked", async () => {
+  const a = lead(); const parent = await a.plan(["Lead step"]);
+  const records = Array.from({ length: 250 }, (_, i) => ({ id: `cap-${i}`, sessionId: `cap-${i}`, leadSessionId: a.id, leadTeammate: LEAD, teammate: `mate-cap-${i}`, state: "settled", run: "wf_cap", madeItem: { title: `T${i}`, phase: "P", told: true }, exited: "completed" }));
+  for (const r of records) a.store.put({ ...r, text: "" } as any);
+  await a.delegates.apply(a.started("late", "Kata task: One more", { run: "wf_cap", itemPhase: "P" }), NO_JOB);
+  expect(a.store.get("late")?.state).toBe("untracked");
+  expect(((await a.view()).content[0].text as string)).toContain('Workflow run wf_cap reached 250 plan items made by "Kata task:" lines');
+  expect((await show(parent)).children.some((c: any) => c.title === "One more")).toBe(false);
+});
+
+test("an agent with no Workflow run makes its Kata task item in the plan's last phase", async () => {
+  const a = lead(); const parent = await a.plan(["Lead step"]);
+  await a.delegates.apply(a.started("solo", "Kata task: Solo job"), NO_JOB);
+  const made = (await show(parent)).children.find((c: any) => c.title === "Solo job");
+  const lead1 = (await show(parent)).children.find((c: any) => c.title === "Lead step");
+  expect(made.metadata["todo.phase"]).toBe(lead1.metadata["todo.phase"]);
+  expect(((await a.view()).content[0].text as string)).toContain(`subagent solo added plan item "Solo job" (${qref(made)})`);
+});
+
+test("a Kata task line whose title matches an open item the text did not name binds that item and makes no duplicate", async () => {
+  const a = lead(); const parent = await a.plan(["Lead step", "Other step"]);
+  const ref = await refOf(parent, "Lead step");
+  await a.delegates.apply(a.started("dup", "Kata task: Lead step"), NO_JOB);
+  expect((await show(parent)).children.filter((c: any) => c.title === "Lead step")).toHaveLength(1);
+  expect(await a.delegate("dup").assignment()).toContain(ref);
+});
+
+test("a Kata task line whose title matches a blocked item leaves it blocked and the delegate untracked", async () => {
+  const a = lead(); const parent = await a.plan(["Gate work", "Other step"]);
+  const ref = await refOf(parent, "Gate work");
+  expect((await a.core.todo.apply(a.ctx, "block", { task: "Gate work", message: "Waiting on review of the gate." }, NO_JOB)).isError).toBeUndefined();
+  await a.delegates.apply(a.started("blk", "Kata task: Gate work"), NO_JOB);
+  const r = a.store.get("blk");
+  expect(r?.state).toBe("untracked");
+  expect(r?.blockedOn?.ref).toBe(ref);
+  expect((await show(parent)).children.filter((c: any) => c.title === "Gate work")).toHaveLength(1);
+  expect((await show(ref)).issue.metadata["todo.status"]).toBe("blocked");
+});
+
+test("taskMarker reads a line-start marker and trims a carriage return", () => {
+  expect(taskMarker("Do it.\r\nKata task: Port module alpha\r\nThen report.")).toBe("Port module alpha");
+  expect(taskMarker("see Kata task: Port module alpha")).toBeUndefined();
+});
+
+test("a Kata task line does not hide the refusal of another ticket the text marks as its task", async () => {
+  const a = lead(); await a.plan(["Existing job", "Other step"]);
+  const foreign = await ticketRef("Foreign ticket");
+  await heldByAnotherDelegate(foreign, "other");
+  await expectRejection(a.delegates.check([`task: ${foreign}\nKata task: Existing job`], undefined, undefined, NO_JOB), /cannot be delegated|already delegated|held/);
 });

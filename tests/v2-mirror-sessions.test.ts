@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
-import { eventually, holdKata, holdNext, memoryDelegateStore } from "./kata-fixture";
+import { eventually, holdKata, holdNext, memoryDelegateStore, shortened } from "./kata-fixture";
 import { v2Fixture } from "./v2-fixture";
 import { clearTranscriptEnv, kataViews, mirrorFailures, ompHost, rawOmpHost as rawHost } from "./omp-host";
 import { createKataCore, snapshotEntry } from "../core/kata-core";
 import { nodePlatform } from "../core/node-host";
+import { LIMITS as OMP_LIMITS } from "../plugins/oh-my-pi/limits";
 
+const quick = (body: () => Promise<void>) => shortened(OMP_LIMITS, "todoApplyMs", 4000, body);
 const { binary: kataBinary, scratch, cwd, run, show, issue, host, down, commentsOf, kata, unique } = v2Fixture();
 
 // Matches the first call of the third issue a test creates: a plan task whose title reads like an older one is created twice (Kata's look-alike check, then the retry), under one key.
@@ -56,7 +58,7 @@ test("a fork whose list reaches the backend before session_switch holds the task
   await eventually(() => holder(parser), `${source}-fork`);
 });
 
-test("an append that is a fork's first change returns only after the handoff of the source's tasks, while its replace is still held", async () => {
+test("an append that is a fork's first change returns only after the handoff of the source's tasks, while its replace is still held", quick(async () => {
   const { parser: parserTask, docs: docsTask, tests: testsTask } = names();
   const hold = holdNext(args => args[0] === "meta" && args[1] === "set");
   const app = host({ before: hold.before }); await app.event("session_start");
@@ -81,7 +83,7 @@ test("an append that is a fork's first change returns only after the handoff of 
   }
   await app.settled();
   expect(await childRef(parent, testsTask)).toBeTruthy();
-});
+}));
 
 test("an append that is a fork's first change enters the plan in apply, so the fork holds its source's tasks when apply resolves, before session_switch runs", async () => {
   const { parser: parserTask, docs: docsTask, tests: testsTask } = names();

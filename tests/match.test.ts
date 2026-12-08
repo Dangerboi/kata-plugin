@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { itemTicket, type Status, type Task } from "../core/model";
 import { TODO_WORDING } from "../core/wording";
 import { qualifiedRefs } from "../core/refs";
-import { namedTargets, namedTasks, Refusal, resolveSpawn } from "../core/delegates";
+import { namedTargets, namedTasks, Refusal, resolveSpawn, taskPosition } from "../core/delegates";
 
 const task = (ref: string, content: string, status: Status = "pending", extra: Partial<Task> = {}): Task => ({ ref, content, phase: "Tasks", status, ...extra });
 const NONE: ReadonlySet<string> = new Set();
@@ -129,4 +129,171 @@ test("a task another session started is never matched to a delegate", () => {
   const tasks = [task("s#held", "Write the parser tests", "in_progress", { holder: "session-a" }), task("s#free", "Write the parser docs")];
   expect(pick(tasks, "Write the parser tests")).toBeUndefined();
   expect(pick(tasks, "Write the parser docs")).toBe("s#free");
+});
+
+// A brief that works one item and cites other tickets for background.
+const P: ReadonlySet<string> = new Set(["p"]);
+const spawn = (tasks: Task[], text: string, parent?: string, local?: boolean) => resolveSpawn(text, { tasks, parent, local }, NONE, P, "The task", TODO_WORDING);
+const refusal = (run: () => unknown): Refusal => { try { run(); } catch (error) { if (error instanceof Refusal) return error; throw error; } throw new Error("not refused"); };
+
+test("a plan item named by its quoted title keeps other cited refs as context, not targets", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs")];
+  expect(spawn(tasks, 'Work "Triage the inbox" (p#aaaa). Background: see p#bbbb and p#cccc.')).toEqual({ ref: "p#aaaa", title: "Triage the inbox", context: ["p#bbbb", "p#cccc"] });
+});
+
+test("a ref right after task or plan item marks the target; the rest are context", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs")];
+  for (const marker of ["task: p#aaaa", "task=p#aaaa", "plan item: p#aaaa", "Task: p#aaaa"])
+    expect(spawn(tasks, `${marker}. Context: p#cccc p#bbbb`)).toMatchObject({ ref: "p#aaaa", context: ["p#cccc", "p#bbbb"] });
+});
+
+test("markdown emphasis or code marks around the marker or the ref do not stop it marking the target", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs")];
+  for (const marker of ["task: `p#aaaa`", "**task:** p#aaaa", "**Task**: p#aaaa", "`task:` p#aaaa", "_plan item_: **p#aaaa**", "**Task:** `p#aaaa`"])
+    expect(spawn(tasks, `${marker}. Context: p#cccc`)).toMatchObject({ ref: "p#aaaa", context: ["p#cccc"] });
+});
+
+test("a ref cited as ref: does not mark the cited issue as the work", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  expect(() => spawn(tasks, "Work p#aaaa. Prior audit (ref: p#bbbb)")).toThrow(/more than one ticket or plan item/);
+  expect(() => spawn(tasks, "Work p#aaaa. Prior audit ref=p#bbbb")).toThrow(/more than one ticket or plan item/);
+});
+
+test("the target cited by its full id beside the mark is not its own context", () => {
+  const full = `p#${"0".repeat(22)}aaaa`;
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  expect(spawn(tasks, `task: p#aaaa (the same issue as ${full}). See p#bbbb`).context).toEqual(["p#bbbb"]);
+});
+
+test("a marker word without a colon or = does not mark the ref as the target", () => {
+  const tasks = [task("p#aaaa", "Triage")];
+  expect(() => spawn(tasks, "Fix the regression in p#aaaa introduced by task p#bbbb")).toThrow(/more than one ticket or plan item/);
+});
+
+test("a ticket item's ticket cited by ref is context beside an explicit target", () => {
+  const tasks = [task("item:x", "p#aaaa: write the parser", "pending", { ticket: "p#aaaa" }), task("item:y", "p#bbbb: review it", "pending", { ticket: "p#bbbb" })];
+  expect(spawn(tasks, 'Do "p#aaaa: write the parser". See also p#bbbb.')).toMatchObject({ ref: "p#aaaa", ticket: true, context: ["p#bbbb"] });
+});
+
+test("quoting a ticket item's visible title (its action) marks it as the work", () => {
+  const tasks = [task("item:x", "p#aaaa: write the parser", "pending", { ticket: "p#aaaa" })];
+  expect(spawn(tasks, 'p#aaaa: do "write the parser". See also p#bbbb.')).toMatchObject({ ref: "p#aaaa", ticket: true, context: ["p#bbbb"] });
+});
+
+test("a marked outside ticket is the target, other refs are context", () => {
+  expect(spawn([task("p#aaaa", "Triage")], "task: p#cccc, see p#bbbb")).toEqual({ ref: "p#cccc", ticket: true, context: ["p#bbbb"] });
+});
+
+test("a plan parent cited next to the target is context", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  expect(spawn(tasks, 'Work "Triage the inbox". Parent p#par1.', "p#par1")).toMatchObject({ ref: "p#aaaa", context: ["p#par1"] });
+});
+
+test("a completed plan item cited by ref is context beside the target, not a target", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#d7n3", "Review the docs", "completed")];
+  expect(spawn(tasks, 'Work "Triage the inbox". Earlier: p#d7n3.')).toEqual({ ref: "p#aaaa", title: "Triage the inbox", context: ["p#d7n3"] });
+  expect(spawn(tasks, "task: p#aaaa. Earlier: p#d7n3.")).toMatchObject({ ref: "p#aaaa", context: ["p#d7n3"] });
+});
+
+test("a plan parent marked with task: or plan item: is no target, only a plan parent the session knows", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  for (const text of ["task: p#par1", "plan item: p#par1", "**Task:** `p#par1`"]) expect(spawn(tasks, text, "p#par1")).toEqual({});
+  expect(spawn(tasks, 'task: p#par1. Work "Triage the inbox".', "p#par1")).toMatchObject({ ref: "p#aaaa", title: "Triage the inbox" });
+  expect(spawn(tasks, "task: p#par1")).toEqual({ ref: "p#par1", ticket: true });
+});
+
+test("an item named by an unquoted short id (after a marker) beside an explicit target is still a second target", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs")];
+  for (const text of ["task: p#aaaa. Also kata issue cccc", 'Work "Triage the inbox"; see issue cccc', "task: p#aaaa and #cccc"])
+    expect(refusal(() => spawn(tasks, text)).targets).toEqual(["p#aaaa", "p#cccc"]);
+  expect(spawn(tasks, "task: p#aaaa. Mind the cccc style.")).toMatchObject({ ref: "p#aaaa" });
+});
+
+test("the target written twice, or by title and ref, is not its own context", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  expect(spawn(tasks, 'Work "Triage the inbox" p#aaaa, task: p#aaaa').context).toBeUndefined();
+});
+
+test("two explicit targets, or several refs with none marked, are refused and the advice says how to mark one", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs")];
+  for (const text of ['"Triage the inbox" and "Review the docs"', "task: p#aaaa task: p#cccc", '"Triage the inbox" and task: p#cccc', "p#aaaa and p#cccc", "p#aaaa and p#bbbb"]) {
+    const refused = refusal(() => spawn(tasks, text));
+    expect(refused.message).toContain("names more than one ticket or plan item");
+    expect(refused.message).toContain("one ticket per task");
+    expect(refused.message).toContain('"task: <ref>"');
+  }
+});
+
+test("an item named by unquoted title beside an explicit target is still a second target", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox"), task("p#cccc", "Review the docs again")];
+  expect(refusal(() => spawn(tasks, 'Work "Triage the inbox", then Review the docs again')).targets).toEqual(["p#aaaa", "p#cccc"]);
+});
+
+test("a lookalike ref of an unregistered project is neither target nor context", () => {
+  expect(spawn([task("p#aaaa", "Triage the inbox")], 'Work "Triage the inbox"; notes in README.md#tasks and zz#abcd')).toEqual({ ref: "p#aaaa", title: "Triage the inbox" });
+});
+
+test("a local plan task named beside a mentioned outside ticket waits instead of reserving the mention", () => {
+  expect(spawn([task("local:1", "Triage the inbox")], 'Work "Triage the inbox"; see p#bbbb', undefined, true)).toEqual({ wait: true, context: ["p#bbbb"] });
+});
+
+test("a quoted exact action of a ticket item names it, and the ticket ref beside it is context", () => {
+  expect(spawn([task("item:a", "p#aaaa: write the parser", "pending", { ticket: "p#aaaa" })], 'Do "write the parser". See p#bbbb')).toEqual({ ref: "p#aaaa", ticket: true, title: "write the parser", context: ["p#bbbb"] });
+});
+
+test("a ticket written with its full id beside its short ref lists neither as context", () => {
+  const full = "p#01arz3ndektsv4rrffq69g5fax", short = "p#rrffq69g5fax";
+  expect(spawn([task("p#aaaa", "Triage the inbox")], `task: ${full}; also ${short}`)).toEqual({ ref: full, ticket: true });
+});
+
+test("quoting the action or the whole text of a ticket item whose ticket is the plan parent does not delegate the parent", () => {
+  const tasks = [task("item:p", "p#pppp: verify the release", "pending", { ticket: "p#pppp" })];
+  expect(spawn(tasks, 'Do "verify the release"', "p#pppp").ref).toBeUndefined();
+  expect(spawn(tasks, 'Do "p#pppp: verify the release"', "p#pppp").ref).toBeUndefined();
+});
+
+test("a plan task cited by its full id is that task, not an outside ticket", () => {
+  const full = `p#${"0".repeat(22)}aaaa`;
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  expect(namedTargets(tasks, `task: ${full}; see p#bbbb`, P)).toMatchObject({ tasks: [{ ref: "p#aaaa" }], tickets: ["p#bbbb"] });
+  expect(spawn(tasks, `task: ${full}; see p#bbbb`)).toMatchObject({ ref: "p#aaaa", context: ["p#bbbb"] });
+});
+
+test("a full id marked as the work names its item in a project the ref grammar cannot read", () => {
+  const full = `\u00e91#${"0".repeat(22)}aaaa`;
+  const tasks = [task("\u00e91#aaaa", "Triage the inbox"), task("\u00e91#bbbb", "Review the docs")];
+  expect(spawn(tasks, `task: ${full}. Read \u00e91#bbbb for background.`)).toMatchObject({ ref: "\u00e91#aaaa" });
+});
+
+test("a ticket item's ticket written with its full id is that one target, not also an outside ticket", () => {
+  const tasks = [task("item:x", "p#tttt: ship it", "pending", { ticket: "p#tttt" })];
+  const text = `task: p#${"0".repeat(22)}tttt`;
+  expect(namedTargets(tasks, text, P)).toMatchObject({ tasks: [{ ref: "item:x" }], tickets: [] });
+  expect(spawn(tasks, text)).toMatchObject({ ref: "p#tttt", ticket: true });
+});
+test("the plan parent written with its full id is no target", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  const full = `p#${"0".repeat(22)}pppp`;
+  expect(namedTargets(tasks, `task: ${full}`, P, "p#pppp")).toEqual({ tasks: [], tickets: [] });
+  expect(namedTargets(tasks, `task: p#pppp`, P, "p#pppp")).toEqual({ tasks: [], tickets: [] });
+});
+test("citing the ticket of an abandoned or completed item still names that ticket", () => {
+  for (const status of ["abandoned", "completed"] as const) {
+    const tasks = [task("item:i", "p#tttt: ship it", status, { ticket: "p#tttt" })];
+    expect(spawn(tasks, "Fix the regression in p#tttt")).toEqual({ ref: "p#tttt", ticket: true });
+  }
+});
+
+test("an ignored ref is neither a target nor context", () => {
+  const tasks = [task("p#aaaa", "Triage the inbox")];
+  const text = 'Work "Triage the inbox". See p#bbbb and p#cccc.';
+  expect(resolveSpawn(text, { tasks }, NONE, P, "The task", TODO_WORDING, new Set(["p#bbbb"]))).toEqual({ ref: "p#aaaa", title: "Triage the inbox", context: ["p#cccc"] });
+  expect(resolveSpawn("Compare p#bbbb with p#cccc", { tasks: [] }, NONE, P, "The task", TODO_WORDING, new Set(["p#bbbb", "p#cccc"]))).toEqual({});
+});
+
+test("a ref is in task position when marked, or when it prefixes the first line", () => {
+  expect(taskPosition("task: p#bbbb", "p#bbbb")).toBe(true);
+  expect(taskPosition("\n  p#bbbb: fix the parser\nsee p#cccc", "p#bbbb")).toBe(true);
+  expect(taskPosition("p#bbbb: fix the parser\nsee p#cccc", "p#cccc")).toBe(false);
+  expect(taskPosition('Summarise {"pr":"p#bbbb"}', "p#bbbb")).toBe(false);
 });

@@ -8,6 +8,7 @@ type Key = { env: string; default: unknown; read?: (value: unknown) => unknown }
 export const KEYS = {
 	defaultProject: { env: "KATA_DEFAULT_PROJECT", default: "" },
 	liveInbox: { env: "KATA_OMP_LIVE_INBOX", default: true },
+	sessionInbox: { env: "KATA_OMP_SESSION_INBOX", default: true },
 	refGuard: { env: "KATA_REF_GUARD", default: REF_GUARD_VALUES[0], read: (value: unknown) => typeof value === "string" && value.trim().toLowerCase() === REF_GUARD_VALUES[0] ? true : value },
 	contractSource: { env: "KATA_CONTRACT_SOURCE", default: "" },
 } as const satisfies Record<string, Key>;
@@ -33,6 +34,7 @@ export function resolveSettings(settings: StoredSettings, env: Record<string, st
 	const stored = { ...settings };
 	return {
 		get liveInbox() { return [env[KEYS.liveInbox.env], stored.liveInbox].map(switchValue).find(value => value !== undefined) ?? KEYS.liveInbox.default; },
+		get sessionInbox() { return [env[KEYS.sessionInbox.env], stored.sessionInbox].map(switchValue).find(value => value !== undefined) ?? KEYS.sessionInbox.default; },
 		env: (name: string): string | undefined => {
 			const setting = coreSetting(name);
 			const key = setting?.option as keyof typeof KEYS | undefined;

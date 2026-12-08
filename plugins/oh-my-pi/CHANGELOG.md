@@ -4,6 +4,52 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+#### Delegates
+
+- A line `Kata task: <title>` in a `task` subagent's text makes a plan item with that title under the lead's plan and binds the delegate to it, so work with no item yet is tracked without a `todo` call first. A title matching a closed item runs untracked with it as context, and the lead's next result says once what was added since the last one. Thanks to @salmonumbrella ([#301](https://github.com/Dangerboi/kata-plugin/issues/301)).
+
+#### Inbox
+
+- With `KATA_INBOX_USER` unset, a main session derives its own inbox address, `<actor>/omp-<folder>-<six hex digits of a hash of the session id>` (`<actor>/<KATA_TEAMMATE>` when that is set), once Kata's daemon has named the actor. Its delegates reach it through their hand-backs and requests. Thanks to @salmonumbrella ([#307](https://github.com/Dangerboi/kata-plugin/issues/307)).
+  - `/kata status` shows the address, and the session's first plan result says it once. An explicit `KATA_INBOX_USER` is used as it is.
+  - `KATA_OMP_SESSION_INBOX` (`0`, `false`, `off` or `no`) or the `sessionInbox` setting turns it off; when both are set, the variable wins.
+
+### Fixed
+
+#### Delegates
+
+- A `task` subagent's text may cite a ref Kata has no issue for, such as a GitHub issue in a project of the same name: unless the text marks it as the task (`task: <ref>`, or as the first line's ticket prefix), it is read as text and, while Kata answers, the call is no longer refused for it, and the lead's next todo result says so once per ref. A missing ref beside the work the text quotes or marks with `task:` stays in the context it is given to read. Thanks to @salmonumbrella ([#304](https://github.com/Dangerboi/kata-plugin/issues/304)).
+  - A ref marked as the task that Kata has no issue for is still refused, and the refusal says to fix the ref or drop the mark.
+
+#### Plans
+
+- A plan item whose text cites a Kata ticket (not the plan's parent nor another plan item) is created with a related link to it, and the next todo result says, in one line for the call, that each such item got its own issue and how to work the ticket itself as a ticket item. A cited ref Kata has no issue for gets neither. Thanks to @salmonumbrella ([#303](https://github.com/Dangerboi/kata-plugin/issues/303)).
+- A claim of the plan's own parent no longer leaves a note saying the claimed issue is not the plan parent, and a `todo init` with a `ref` that binds a different parent drops the notes of claims seen before it. Thanks to @salmonumbrella ([#306](https://github.com/Dangerboi/kata-plugin/issues/306)).
+
+## [5.5.0] - 2026-12-07
+
+### Changed
+
+#### Delegates
+
+- A `task` subagent's text may cite other issues once it marks the one plan item or ticket it works; the other refs are then context only. Before, a text that named more than one ticket or plan item was refused. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
+  - To mark it, quote the item's exact title, or write its qualified ref after `task` or `plan item` with a `:` or `=` between (`task: <project>#<id>`), with bold, italics or backticks around the marker or the ref if you like. A ticket item's action, as the todo list shows it, counts as its title. A ref after `ref:` marks nothing, so it can cite a prior issue.
+  - Another item the text names by its title or short id still refuses the call.
+  - The refusal for naming more than one says how to mark the one to work.
+
+#### Plans
+
+- A todo change reads Kata fewer times. Thanks to @salmonumbrella ([#292](https://github.com/Dangerboi/kata-plugin/issues/292)).
+  - The owner check of an open plan task uses the plan's own read of it, and the tickets of ticket items are read together.
+  - An `rm` no longer reads the plan again afterwards: a change another writer made meanwhile shows at the next read.
+  - The automatic parent is checked for its close only after a change that closes a task or ticket. A last task closed elsewhere is found at the next such change, the next settle or the session's end.
+
+#### Contract
+
+- A delegate's assignment lists the refs its text cites only as context, `Context only: <refs>. Read them; do not claim, edit or close them.`, and a follow-up run is told them again. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
+
 ### Fixed
 
 #### Delegates
@@ -14,6 +60,12 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
   - Each finished subagent is now saved once in its own entry, and again only when its own record changes or after a `/tree` back to before that entry.
   - Sessions saved by earlier versions resume as before.
   - An earlier version of the plugin that resumes a session saved this way does not see its finished subagents: a later run of one is tracked as a new spawn.
+- Clearing a hand back's request to the lead (once the issue is closed, or the delegate takes it back) leaves a request another actor has put there since, on Kata releases after 0.24.0 (`kata notify --clear --if-from`). Before, the clear removed it. Thanks to @salmonumbrella ([#290](https://github.com/Dangerboi/kata-plugin/issues/290)).
+  - A request the lead or another of its delegates put there is still cleared: Kata compares the sender's actor only.
+  - A Kata CLI without `--if-from` clears the request whoever sent it, as before.
+- On Kata releases after 0.24.0 (the MCP `kata_notify` tool), a delegate's `mcp__kata_notify` that sends a request goes out under its teammate, as `mcp__kata_create` and `mcp__kata_comment` do. Thanks to @salmonumbrella ([#291](https://github.com/Dangerboi/kata-plugin/issues/291)).
+  - The direct tool's input gets `teammate`, overwriting another (an empty one included), and the bash form gets `--teammate <name>`.
+  - A direct clear is left alone; a bash-form clear gets the flag, which it ignores.
 
 #### Inbox and attention
 
@@ -21,6 +73,10 @@ All notable changes to `@dangerboi/kata-omp` are listed here. The format follows
 - A lead's verdict lines go on after its Kata daemon is restored from an older database, on Kata releases after 0.24.0. Before, they stopped until Kata had recorded as many events again as the restore took away.
   - An earlier version of the plugin that resumes a lead this version saved can tell a verdict line it told before once more.
 - On Kata releases after 0.24.0, a request sent after the Kata daemon is restored from an older database reaches the lead even when the lead's stream saw an earlier request on that issue before the restore. Before, the live inbox dropped it. Thanks to @salmonumbrella ([#268](https://github.com/Dangerboi/kata-plugin/issues/268)).
+- In Kata's token identity mode, a session with no plan yet trusts inbox requests from the actor `kata whoami` names (Kata releases after 0.24.0), and `/kata status` shows that actor as confirmed. Before, it trusted `KATA_AUTHOR` or `USER`, which the daemon ignores in that mode. Thanks to @salmonumbrella ([#289](https://github.com/Dangerboi/kata-plugin/issues/289)).
+  - A delegate started before the plan has a parent runs its `kata` commands as that actor and reads its inbox under it.
+  - `kata whoami` waits 1.5 s, longer when `KATA_HTTP_TIMEOUT` is longer, up to 10 s.
+- The live inbox's `kata events --tail` process stops when omp exits without ending the session first (on an error, say). Before, it kept running. A signal that kills omp outright still leaves it running.
 
 #### Repository content
 
@@ -1238,7 +1294,8 @@ Every change in this release is by @salmonumbrella ([#4](https://github.com/Dang
 
 - The plugin skips its Kata contract when the system prompt already carries it.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.4.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.5.0...HEAD
+[5.5.0]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.4.0...omp-v5.5.0
 [5.4.0]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.3.0...omp-v5.4.0
 [5.3.0]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.2.0...omp-v5.3.0
 [5.2.0]: https://github.com/Dangerboi/kata-plugin/compare/omp-v5.1.0...omp-v5.2.0

@@ -167,10 +167,10 @@ afterEach(async () => {
 	if (inboxUser === undefined) delete process.env.KATA_INBOX_USER; else process.env.KATA_INBOX_USER = inboxUser;
 });
 
-function omp(options: { agent?: object; live?: boolean } = {}) {
+function omp(options: { agent?: object; live?: boolean; whoami?: object } = {}) {
 	const sid = `kcmd-${unique()}`, statuses: [string, string | undefined][] = [];
 	const outage = { down: false };
-	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), before: () => outage.down ? daemonUnavailable() : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent, ...options.live && { sendUserMessage: () => {} },
+	const app = ompHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout), before: (args: string[]) => outage.down ? daemonUnavailable() : options.whoami && args[0] === "whoami" ? { code: 0, stdout: JSON.stringify(options.whoami), stderr: "" } : undefined, cwd, sid, sessionFile: `${scratch}/${sid}.jsonl`, agent: options.agent, ...options.live && { sendUserMessage: () => {} },
 		afterEvent: () => { for (const key of TRANSCRIPT_ENV) delete process.env[key]; } });
 	Object.assign(app.ctx, { hasUI: true });
 	app.ctx.ui.setStatus = (key: string, value: string | undefined) => statuses.push([key, value]);
@@ -281,11 +281,56 @@ test("omp /kata status names the project of a bound folder before any plan exist
 	expect((await statusRows(app)).workspace).toMatch(/ \(project omp-v2-kcmd\)$/);
 });
 
-test("omp /kata status keeps the actor unconfirmed until a Kata call has returned it, makes no call to confirm it, and drops the note once a plan has", async () => {
+test("omp /kata status keeps the local actor unconfirmed when whoami names no daemon actor, asks Kata for it, and drops the note once a plan has confirmed it", async () => {
 	const app = omp();
 	await app.event("session_start");
 	expect((await statusRows(app)).actor).toBe("v2-builder (not confirmed by Kata yet)");
-	expect(app.calls.some(a => a[0] === "whoami")).toBe(false);
+	expect(app.calls.some(a => a[0] === "whoami")).toBe(true);
 	await app.init(["Confirm the actor"]);
 	expect((await statusRows(app)).actor).toBe("v2-builder");
+});
+
+test("omp /kata status shows the actor confirmed, with no note, when the daemon's token actor is the local actor", async () => {
+	const app = omp({ whoami: { kata_api_version: 1, actor: "v2-builder", source: "daemon", client_actor: "v2-builder", client_source: "USER" } });
+	await app.event("session_start");
+	expect((await statusRows(app)).actor).toBe("v2-builder");
+});
+
+test("omp /kata status says why no session address was derived when Kata names the actor from somewhere but its daemon", async () => {
+	delete process.env.KATA_OMP_SESSION_INBOX;
+	try {
+		const app = omp({ whoami: { kata_api_version: 1, actor: "v2-builder", source: "env" } });
+		await app.event("session_start");
+		await eventually(async () => (await statusRows(app)).inbox?.includes("no session address: Kata names the actor from env") ?? false, true);
+	} finally { process.env.KATA_OMP_SESSION_INBOX = "0"; }
+});
+
+test("omp /kata status drops a derived address once the session-inbox setting is turned off and the session branches", async () => {
+	delete process.env.KATA_OMP_SESSION_INBOX;
+	const daemon = { kata_api_version: 1, actor: "v2-builder", source: "daemon" };
+	try {
+		setPluginSettings(() => ({}));
+		const app = omp({ whoami: daemon });
+		await app.event("session_start");
+		await eventually(async () => (await statusRows(app)).inbox?.startsWith("v2-builder/omp-") ?? false, true);
+		setPluginSettings(() => ({ sessionInbox: false }));
+		await app.event("session_branch");
+		expect((await statusRows(app)).inbox).toMatch(/^none/);
+	} finally { process.env.KATA_OMP_SESSION_INBOX = "0"; setPluginSettings(() => ({})); }
+});
+
+test("omp /kata status makes no whoami call while the daemon is down", async () => {
+	const app = omp();
+	app.outage.down = true;
+	await app.event("session_start");
+	await app.command("status");
+	expect(app.calls.some(a => a[0] === "whoami")).toBe(false);
+});
+
+test("/kata status marks a derived address as the session's own and says where replies to its own comments go", () => {
+	const text = statusText(view({ teammate: "", inbox: { address: "alice/cc-repo-ab12cd", derived: true, delivery: "per prompt" } }));
+	expect(text).toContain("inbox      alice/cc-repo-ab12cd · per prompt · this session's own address · replies to this session's own comments go to alice, not here\n");
+	expect(text).not.toContain("set KATA_TEAMMATE");
+	const named = statusText(view({ teammate: "fixed-mate", inbox: { address: "alice/fixed-mate", derived: true, delivery: "live" } }));
+	expect(named).toContain("inbox      alice/fixed-mate · live · this session's own address\n");
 });

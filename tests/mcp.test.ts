@@ -9,7 +9,7 @@ const claimed = { changed: true, issue, project: { name: "demo" }, event: { type
 test("a tool is a Kata verb by the kata_<verb> ending of its name, whatever the host and server", () => {
 	const named: [string, string | undefined][] = [
 		["mcp__kata__kata_claim", "claim"], ["mcp__kata-mcp__kata_close", "close"], ["mcp__tracker__kata_create", "create"],
-		["kata_kata_show", "show"], ["tracker_kata_next", "next"], ["mcp__kata_search", "search"], ["mcp__kata_mcp_kata_list", "list"], ["mcp__kata_comment", "comment"],
+		["kata_kata_show", "show"], ["tracker_kata_next", "next"], ["mcp__kata_search", "search"], ["mcp__kata_mcp_kata_list", "list"], ["mcp__kata_comment", "comment"], ["mcp__kata_notify", "notify"], ["mcp__kata__kata_wait", undefined], ["mcp__kata__kata_inbox", undefined], ["kata.notify", undefined],
 		["mcp__kata__kata_load_issue_lifecycle", undefined], ["mcp__kata__kata_delete", undefined], ["mcp__kata__katas_claim", undefined], ["bash", undefined], ["claim", undefined],
 	];
 	for (const [tool, verb] of named) expect(mcpVerb(tool), tool).toBe(verb as any);
@@ -91,9 +91,50 @@ test("a delegate's claim, close and reads take no teammate, and a look-alike too
 	expect(mcpDelegateInput("x_kata_comment", { ref: 1, body: "b", idempotency_key: "k" }, "ana")).toBeUndefined();
 });
 
+const notified = { ref: "8nch", to: "boss", message: "done" };
+
+test("a delegate's notify that sends gets its teammate; a clear, a fragment and a look-alike do not", () => {
+	for (const tool of ["mcp__kata__kata_notify", "kata_kata_notify", "mcp__kata_notify", "mcp__tracker__kata_notify"]) expect(mcpDelegateInput(tool, notified, "ana"), tool).toEqual({ ...notified, teammate: "ana" });
+	expect(mcpDelegateInput("mcp__kata_notify", { ...notified, re: "c:1", teammate: "boss" }, "ana")).toEqual({ ...notified, re: "c:1", teammate: "ana" });
+	expect(mcpDelegateInput("mcp__kata_notify", { ...notified, teammate: "" }, "ana")).toEqual({ ...notified, teammate: "ana" });
+	expect(mcpDelegateInput("mcp__kata_notify", { ...notified, teammate: "ana" }, "ana")).toBeUndefined();
+	// A broadcast sends too, and `teammates` stays as set.
+	const broadcast = { ref: "8nch", broadcast: true, message: "m", teammates: true };
+	expect(mcpDelegateInput("mcp__kata_notify", broadcast, "ana")).toEqual({ ...broadcast, teammate: "ana" });
+	// A clear reads no teammate, whether or not it carries a message.
+	expect(mcpDelegateInput("mcp__kata_notify", { ref: "8nch", to: "boss", clear: true }, "ana")).toBeUndefined();
+	expect(mcpDelegateInput("mcp__kata_notify", { ...notified, clear: true }, "ana")).toBeUndefined();
+	expect(mcpDelegateInput("mcp__kata_notify", { ...notified, clear: false }, "ana")).toEqual({ ...notified, clear: false, teammate: "ana" });
+	// Fits no Kata notify: no address, a broadcast that is not `true`, a non-string field.
+	for (const input of [{ ref: "8nch", message: "m" }, { ref: "8nch", broadcast: false, message: "m" }, { ref: "8nch", to: 1, message: "m" }, { ref: "8nch", to: "boss", message: 1 }, { ref: "8nch", to: "boss" }, { to: "boss", message: "m" }])
+		expect(mcpDelegateInput("x_kata_notify", input, "ana"), JSON.stringify(input)).toBeUndefined();
+});
+
 // Kata's own create and comment schemas: the fields the call needs, required, and a `teammate` the tool declares.
 const kataCreate = { type: "object", required: ["title", "idempotency_key"], properties: { title: {}, idempotency_key: {}, teammate: {}, project: {} } };
 const kataComment = { type: "object", required: ["ref", "body", "idempotency_key"], properties: { ref: {}, body: {}, idempotency_key: {}, teammate: {} } };
+
+// Kata's notify requires only `ref`.
+const kataNotify = { type: "object", required: ["ref"], properties: { ref: {}, to: {}, message: {}, clear: {}, re: {}, broadcast: {}, teammates: {}, teammate: {} } };
+
+test("notify's schema needs only `ref` required and a `teammate` property", () => {
+	expect(mcpDelegateInput("mcp__kata_notify", notified, "ana", { schema: kataNotify })).toEqual({ ...notified, teammate: "ana" });
+	const { teammate, ...without } = kataNotify.properties;
+	expect(mcpDelegateInput("mcp__other__kata_notify", notified, "ana", { schema: { ...kataNotify, properties: without } })).toBeUndefined();
+	expect(mcpDelegateInput("mcp__other__kata_notify", notified, "ana", { schema: { ...kataNotify, required: [] } })).toBeUndefined();
+	expect(mcpDelegateInput("mcp__other__kata_notify", notified, "ana", { schema: kataCreate })).toBeUndefined();
+});
+
+test("notify's result is no shape, so it teaches nothing and a foreign prefix still keeps it off", () => {
+	expect(mcpOutcome("notify", { structuredContent: { issue, project: { name: "demo" }, recipients: ["boss"] } })).toBeUndefined();
+	const servers = mcpServers();
+	mcpLearn(servers, "mcp__other__kata_notify", { structuredContent: { issue, project: { name: "demo" }, recipients: ["boss"] } });
+	mcpLearn(servers, "mcp__other__kata_notify", { result: { ok: true } });
+	expect([servers.kata.size, servers.foreign.size]).toEqual([0, 0]);
+	servers.foreign.add("mcp__other__");
+	expect(mcpDelegateInput("mcp__other__kata_notify", notified, "ana", { servers })).toBeUndefined();
+	expect(mcpDelegateInput("mcp__kata__kata_notify", notified, "ana", { servers })).toEqual({ ...notified, teammate: "ana" });
+});
 
 test("with the tool's schema in hand, only a tool that declares Kata's fields and a teammate gets one; a look-alike with the same input fields is left alone", () => {
 	expect(mcpDelegateInput("mcp__kata_create", created, "ana", { schema: kataCreate })).toEqual({ ...created, teammate: "ana" });
@@ -113,6 +154,8 @@ test("omp's bash form of a delegate's create or comment carries exactly one --te
 	expect(shell.mcpDelegate(own, "ana")).toBe(own);
 	expect(shell.mcpDelegate("mcp__kata_create -j '{\"title\":\"T\"}' && mcp__kata_comment 8nch --body b", "ana")).toBe("mcp__kata_create --teammate 'ana' -j '{\"title\":\"T\"}' && mcp__kata_comment --teammate 'ana' 8nch --body b");
 	expect(shell.mcpDelegate("KATA_TEAMMATE=x mcp__kata_create 'T'", "ana")).toBe("KATA_TEAMMATE=x mcp__kata_create --teammate 'ana' 'T'");
+	expect(shell.mcpDelegate("mcp__kata_notify 8nch --to boss --message m --teammate boss", "ana")).toBe("mcp__kata_notify --teammate 'ana' 8nch --to boss --message m ");
+	expect(shell.mcpCommands("mcp__kata_notify 8nch --to boss --message m").map(call => [call.verb, call.words])).toEqual([["notify", ["8nch"]]]);
 	for (const command of ["mcp__kata_claim 8nch", "mcp__kata_close 8nch --reason x", "env KATA_TEAMMATE=x mcp__kata_create 'T'", "echo mcp__kata_create", "kata comment 8nch --body b", "other_kata_create T"]) expect(shell.mcpDelegate(command, "ana"), command).toBe(command);
 });
 

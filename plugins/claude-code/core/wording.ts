@@ -1,6 +1,7 @@
 // Generated from core/wording.ts; edit there.
 import { EVIDENCE, itemTicket, LEAVE_OPEN, PROOF_MIN, WONTFIX_MIN } from "./model";
 import { escapeMarkup } from "./inbox";
+import { projectOf } from "./refs";
 
 // What the model is told of Kata's evidence: the `<kind>:<value>` forms of the types it supplies, and the close flags that take them,
 // the test form first, the rest as alternatives, the limited ones last.
@@ -175,6 +176,12 @@ export type TodoNotice =
 	| { kind: "delegate-failed"; name: string; reason: string }
 	// `now`: told at its spawn, while it runs, instead of after it exited.
 	| { kind: "untracked"; name: string; title?: string; ref?: string; now?: true }
+	// The untracked agents of one Workflow run, told together; the agents Kata refused of a run, by reason.
+	| { kind: "untracked-run"; run: string; names: string[] }
+	| { kind: "workflow-refused"; run: string; reason: string; names: string[] }
+	// Plan items made by `Kata task:` lines: a run's together (`run`), or one agent's own.
+	| { kind: "items-made"; run: string; count: number; phase: string }
+	| { kind: "item-made"; name: string; title: string; ref: string }
 	// `itemRef`: the qualified ref a list item can name, when the claimed id is known well enough to qualify it.
 	| { kind: "claim"; ref: string; itemRef?: string; parent?: string; why: ClaimWhy; reason?: string };
 
@@ -225,6 +232,28 @@ export const REFS_PENDING = "Kata: refs not assigned yet; they come with the nex
 export const workFolderLine = (project: string, folder: string, planProject: string, w: ToolWording) =>
 	`Kata: this work is in ${project} (${folder}); the plan is in ${planProject}. To plan there, ${w.planIn(folder)}.`;
 
+// The lead's line when a tracked delegate works in a folder of another project than its issue's: once per plan parent and project. The plugin changes nothing.
+export const delegateFolderLine = (name: string, folder: string, project: string, ref: string, parent: string) =>
+	`Kata: ${name} works in ${folder}, in project ${project}, and its issue ${ref} is in ${projectOf(ref)}. To track it in ${project}, run \`kata create --project ${project} --parent ${parent} --body "Part of plan ${parent}: <what it is for>" "<title>"\` (without --parent if Kata refuses the link with 409 federated_read_only, naming the plan in the body), plan it as a ticket item \`${project}#<id>: <action>\` and delegate that.`;
+
+// Plan items made in one call whose text cites a ticket: each got its own issue, related to the cited one.
+export const citedLine = (items: readonly { item: string; cited: string; ref: string }[]) =>
+	`Kata: ${items.map(i => `"${i.item}" cites ${i.cited} and got its own issue ${i.ref}`).join("; ")}. To work a cited ticket itself, drop its item and append "${items.length === 1 ? items[0].cited : "<ticket>"}: <action>".`;
+
+// The Workflow tool: what the lead is told about the agents of a script, of a run and of a refusal.
+export const workflowUntrackedLine = `Kata: this Workflow's agents run untracked: no agent prompt in its script names an open plan item that the plugin can see (a prompt computed at run time may name one it misses). To track an agent, put one open item's exact title in quotes or "task: <ref>" in its prompt, one item per agent, or a "Kata task: <title>" line for work with no item yet; stop the run and relaunch it to track these agents.`;
+export const workflowUnreadableLine = `Kata: the plugin could not read this Workflow's script. Its agents are tracked only when each prompt names one open plan item by its exact title in quotes or "task: <ref>".`;
+export const workflowDenial = (reason: string) => `Kata refused this Workflow agent, so it did not run: ${reason} Change this agent's prompt, then run it again.`;
+export const markerNoPlanLine = (name: string, title: string, planFirst: string) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan has no parent issue yet, so no item was made and it runs untracked. ${planFirst}`;
+export const markerRemovedLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which was removed from the plan, so it ran untracked with ${ref} as context. To work it again, append "${title}" to the plan.`;
+export const markerLocalLine = (name: string, title: string) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan is local (Kata was unreachable when it was made), so no item was made and it runs untracked.`;
+export const markerTakenLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which another agent already works or holds, so it ran untracked with ${ref} as context.`;
+export const markerClosedLine = (name: string, title: string, ref: string) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the prompt.`;
+export const markerCapLine = (run: string, cap: number) => `Kata: Workflow run ${run} reached ${cap} plan items made by "Kata task:" lines; its later agents run untracked.`;
+export const waitEndedLine = (wait: { label: string; refs: readonly string[] }, status?: string) =>
+	`Kata: Workflow ${wait.label} ended${status ? ` (${status})` : ""}; ${wait.refs.join(", ")} waited on it: review its result, then mark each done with evidence, block or drop it.`;
+const agentNames = (names: readonly string[]) => names.length > 5 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : names.join(", ");
+
 export function todoNoticeLine(n: TodoNotice): string {
 	switch (n.kind) {
 		case "auto-parent": return n.closed ? `Kata: the plan has no open task left. Parent ${n.ref} is automatic and the plugin has closed it.` : `Kata: the plan has no open task left. Parent ${n.ref} is automatic: the plugin closes it itself once delegated work settles, so ignore Kata's parent_ready hint to close it.`;
@@ -233,9 +262,19 @@ export function todoNoticeLine(n: TodoNotice): string {
 		case "finding": return `Kata: ${n.name} ${n.outcome === "failed" ? "failed" : n.outcome === "aborted" ? "was aborted on" : "finished"} ${n.ref}; its finding is ${n.handle}`;
 		case "delegate-failed": return `Kata: ${n.name} failed before it ran a tool or answered, and left no comment: ${escapeMarkup(n.reason)}`;
 		case "untracked": {
-			const how = `name a plan item by its exact title or ref to track it${n.now ? "; this run stays untracked, so relaunch it with the item named to track it" : ""}.`;
+			const how = `name a plan item by its exact title or ref to track it, or a "Kata task: <title>" line for work with no item yet${n.now ? "; this run stays untracked, so relaunch it with the item named to track it" : ""}.`;
 			return `Kata: subagent ${n.name} ${n.now ? "runs" : "ran"} untracked: its task text named no plan item or ticket. ${n.title ? `It looks like "${n.title}"${n.ref ? ` (${n.ref})` : ""}; ${how}` : `${how[0].toUpperCase()}${how.slice(1)}`}`;
 		}
+		case "untracked-run": {
+			const c = n.names.length;
+			return `Kata: ${c} agent${c === 1 ? "" : "s"} of Workflow run ${n.run} ran untracked (${agentNames(n.names)}): ${c === 1 ? "its prompt" : "their prompts"} named no plan item. To track a Workflow agent, put one open item's exact title in quotes or "task: <ref>" in its prompt, one item per agent, or a "Kata task: <title>" line for work with no item yet.`;
+		}
+		case "workflow-refused": {
+			const c = n.names.length;
+			return `Kata: ${c} agent${c === 1 ? "" : "s"} of Workflow run ${n.run} ${c === 1 ? "was" : "were"} refused and did not run (${agentNames(n.names)}): ${n.reason}`;
+		}
+		case "items-made": return `Kata: Workflow run ${n.run} added ${n.count} plan item${n.count === 1 ? "" : "s"} under phase "${n.phase}" from "Kata task:" lines.`;
+		case "item-made": return `Kata: subagent ${n.name} added plan item "${n.title}" (${n.ref}) from its "Kata task:" line.`;
 		case "claim": return claimLine(n);
 		case "parent-unowned": return `Kata: parent ${n.ref} has no owner, and the plugin claims only the issues it makes${n.claim ? `: run \`kata claim ${n.ref}\` to own it` : ""}.`;
 		case "parent-open": return `Kata: the plan has no open task left. Parent ${n.ref} is not the plugin's, so it stays open: close it yourself once its own work is done and verified.`;
@@ -275,3 +314,5 @@ export const nativeTodoRules = (lead: boolean) => [
 	"- There is no blocked status. To record a wait, run `kata comment <ref> --body-stdin <<'EOF'`, then what you wait for, then a line holding only `EOF`; leave the task as it is.",
 	RULES.refusal,
 ].join("\n");
+
+export const unresolvedRefLine = (ref: string) => `Kata: ${ref} in a subagent's task text is no Kata issue (a GitHub ref, say), so it was read as text and bound nothing. To have a subagent work a Kata ticket, write "task: <ref>".`;

@@ -14,7 +14,7 @@ export interface Session {
 	records: Map<string, DelegateRecord>;
 	// Delegates whose spawn arrived under auto mode, which refuses a hook's rewrite of a tool call (see `runRewritten`).
 	autoMode: Set<string>;
-	// What the session's `kata_create` and `kata_comment` results show of their MCP servers (see `mcpLearn`); in memory, for this session.
+	// What the session's `kata_create` and `kata_comment` results (`kata_notify` carries the teammate but teaches nothing) show of their MCP servers (see `mcpLearn`); in memory, for this session.
 	kataServers: McpServers;
 }
 

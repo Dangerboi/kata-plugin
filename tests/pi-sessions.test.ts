@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { execCommand } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/exec.js";
-import { eventually, holdKata, until } from "./kata-fixture";
+import { eventually, holdKata, shortened, until } from "./kata-fixture";
+import { LIMITS } from "../plugins/pi/limits";
 import { piFixture } from "./pi-fixture";
 
 // Close transcripts and ownership of tasks across leads, reloads and forks.
@@ -62,7 +63,8 @@ test("a close driven through pi's real exec records the pi session when close tr
   });
 });
 
-test("a slow shutdown of the old instance does not delete the next session's transcript identity", async () => {
+// The held call outlasts the shutdown bound, which is shortened: the old instance gives up waiting, as it does at the shipped bound.
+test("a slow shutdown of the old instance does not delete the next session's transcript identity", shortened(LIMITS, "shutdownMs", 4000, async () => {
   let slow = false, resumed = 0;
   const held = holdKata(() => slow, () => { resumed++; });
   const lead = await host({ before: held.before });
@@ -76,7 +78,7 @@ test("a slow shutdown of the old instance does not delete the next session's tra
   expect(await until(() => resumed > 0)).toBe(true);
   await lead.call({ op: "view" }); // drain the background hook
   expect([process.env.KATA_TRANSCRIPT_AGENT, process.env.KATA_TRANSCRIPT_SESSION_ID]).toEqual(["pi", next.sid]);
-});
+}));
 
 
 test("a pi reload, or a fork into a saved session, keeps the tasks its session holds; quitting releases them", async () => {

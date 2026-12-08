@@ -169,3 +169,16 @@ test("a Kata that never answers holds the first fill for the core's wait at most
 	for (let i = 0; i < 3; i++) await clock.advance(400);
 	expect((await pending).suggestions).toEqual([]);
 });
+
+// The card holds no address (the daemon's changes between runs): the lead's live plan supplies it (tests/claude-ui.test.ts), so a card drawn with no live plan, an old one with a saved address included, shows plain refs.
+for (const surface of SURFACES) {
+	test(`the todo card draws plain refs, and links none from a saved address, on ${surface}`, async ($, on) => {
+		const view = copy(VIEW);
+		view.phases[0].tasks[1].url = "http://127.0.0.1:7777/kata?issue=bb22";
+		standing(on, [["cards#tu5", { text: "the plan", view }]]);
+		const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: "ToolResult", requestId: "tu5", props: { tool_use_id: "tu5", tool: "todo", output: "x", isErrored: false } } as any);
+		expect(await ui.findAll({ type: "Link" })).toEqual([]);
+		for (const ref of ["proj#aa11", "proj#bb22", "proj#cc33"]) expect(await ui.find({ type: "Text", text: ref })).toBeDefined();
+		await ui.unmount();
+	});
+}

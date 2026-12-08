@@ -6,7 +6,7 @@ import { recordStore } from "../core/delegates";
 import type { SavedEntry } from "../core/host-types";
 import type { AttentionDecision } from "../core/attention";
 import { canonicalPath, createKataCore } from "../core/kata-core";
-import { contextOf, waitFor, type Entered, type Runtime } from "./context";
+import { contextOf, recentRows, resetTodoGone, waitFor, type Entered, type Runtime } from "./context";
 import { backgroundOf, execOf, platformOf, type RunContext, type Session } from "./host";
 import { originOf, rememberOrigin } from "./origin";
 import { cardQueue } from "./plan";
@@ -16,8 +16,6 @@ import { EXECUTABLE_VARS, NAMESPACE, readEnv, resolveSettings } from "./settings
 
 // One core serves the process's one lead session. A hot reload starts a fresh module (and a fresh `session.start`), so
 // nothing here has to survive one; what must survive a restart is saved per session id (saved.ts).
-
-const READY_MS = 5000;
 
 let options: Record<string, unknown> | undefined;
 let current: Runtime | undefined;
@@ -45,6 +43,10 @@ async function create($: EngineInterface): Promise<Runtime> {
 		backgrounded: new Map(),
 		failures: new Map(),
 		busy: false,
+		todoGone: false,
+		todoGoneUntold: false,
+		todoGoneIds: new Set(),
+		todoClears: 0,
 		rewrites: new Map(),
 		cards: cardQueue(),
 		core: createKataCore(
@@ -70,7 +72,15 @@ async function create($: EngineInterface): Promise<Runtime> {
 				),
 				liveInbox: settings.liveInbox ? liveInboxOf($, () => rt.busy) : undefined
 			},
-			{ env: settings.env, namespace: NAMESPACE, executable: settings.executable, executableVars: EXECUTABLE_VARS, debugFile: settings.debugFile, widget: (_line, view) => view }
+			{
+				env: settings.env,
+				namespace: NAMESPACE,
+				executable: settings.executable,
+				executableVars: EXECUTABLE_VARS,
+				debugFile: settings.debugFile,
+				widget: (_line, view) => view,
+				sessionInbox: () => (settings.sessionInbox ? "cc" : undefined)
+			}
 		)
 	};
 	return rt;
@@ -89,12 +99,12 @@ async function standDown($: EngineInterface, rt: Runtime, ctx: RunContext): Prom
 	return { harness: attention.kind === "none" ? NAMESPACE : undefined, read: attention };
 }
 
-// Run beside the session start, so a slow Kata holds the first hook for READY_MS in all, not for both waits one after the other.
+// Run beside the session start, so a slow Kata holds the first hook for `LIMITS.sessionReadyMs` in all, not for both waits one after the other.
 // The start's attention waits for the read's answer.
 async function bindWith($: EngineInterface, rt: Runtime, ctx: RunContext) {
 	const stood = standDown($, rt, ctx);
 	try {
-		await rt.core.session.start(ctx, { wait: READY_MS, attention: stood });
+		await rt.core.session.start(ctx, { wait: LIMITS.sessionReadyMs, attention: stood });
 	} finally {
 		await stood;
 	}
@@ -120,6 +130,11 @@ async function attach($: EngineInterface): Promise<Entered> {
 		const ctx = (rt.latest = contextOf($, rt, before));
 		return { rt, ctx };
 	}
+	resetTodoGone($, rt);
+	// Only rows written after the session attached to this process count for the refusal scan: a resumed transcript's older rows are another process's.
+	const seeded = await recentRows($).catch(error => (rt.debug(error), [] as string[]));
+	rt.todoGoneRow = seeded.at(-1);
+	rt.todoGoneIds = new Set(seeded);
 	const own = await loadSession($, id);
 	// A fork's own record is empty: it starts from what its source saved (the core's bind reads the source's snapshot
 	// through the header). In a running process the source is the session the process held. A new process (`--fork-session`)

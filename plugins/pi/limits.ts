@@ -5,6 +5,8 @@ const OMP_HANDLER_BUDGET_MS = 30_000;
 const DELEGATE_PROMPT_MS = 3000;
 
 export const LIMITS = {
+	// Plan items one Workflow run may make through the `Kata task:` lines of its agents' prompts; later agents of the run run untracked.
+	spawnItemsPerRun: 250,
 	// What `bounded` waits when its caller names no budget: a bind, a tool-result hook, a prompt's plan read, a stop reminder's plan read.
 	boundMs: 250,
 	// How long a main session's shutdown waits for Kata: closing an automatic parent takes six or more spawns, and an exit mid-way leaves the parent open.
@@ -33,6 +35,8 @@ export const LIMITS = {
 	// How long the end of a lead turn waits for exited delegates to be handed back or rolled back. omp gives the stop hook
 	// 30 s; the cleanups queue behind each other, about ten Kata calls each, so a burst of exits needs a good part of it.
 	turnSettleMs: 15_000,
+	// How long Claude Code's first hook of a session (a start, or the switch to another session id) waits for the core's bind to Kata.
+	sessionReadyMs: 5000,
 	// How long Claude Code's mod waits after a subagent's turn end before reading whether the agent is held on background work: the engine raises
 	// `turn.complete` while it still shows the agent running, and `waiting` appears once the task is finalized. A next turn or tool call inside the wait means it never ended.
 	agentSettleMs: 1000,
@@ -45,6 +49,10 @@ export const LIMITS = {
 	attentionStartHookMs: 3000,
 	attentionEndHookMs: 1500,
 	daemonLocateMs: 1500,
+	// What `kata whoami` is given per call when no plan names the session's actor yet; `KATA_HTTP_TIMEOUT` raises it like the others.
+	whoamiMs: 1500,
+	// How long after a `kata whoami` that did not answer a prompt waits before asking again for the session inbox address.
+	deriveRetryMs: 60_000,
 	httpWaitCapMs: 10_000,
 	// An expiry closer than this is not dropped. `assign` has no owner guard, so a claim that lapses and is taken by another actor before
 	// it lands would be overwritten. The margin is checked right before the `assign`, so it covers only how fast that call lands, provided

@@ -1,3 +1,4 @@
+import { workflowDenial } from "../core/wording";
 import type { AgentInfo, AgentSpawnResult, EngineInterface, Hook, Next, ToolCallResult } from "claude-code";
 import { NO_JOB } from "../core/kata-cli";
 import { isUntracked, spawnText, teammateFor, type DelegateOutcome, type DelegateRecord } from "../core/delegates";
@@ -9,6 +10,7 @@ import { contextOf, todoAnswer, TODO_TOOL_NAME, waitFor, type Deferred, type Ent
 import type { Session } from "./host";
 import { enter, runtime } from "./lead";
 import { runChanged, runRewritten } from "./shell";
+import { workflowNames } from "./workflow";
 import { mcpCarriesTeammate } from "../core/mcp";
 import { NAMESPACE } from "./settings";
 
@@ -192,6 +194,10 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	if (!untracked) {
 		await waitFor($, rt, rt.core.tools.call(ctx, { startsChild: true }), await within(spend, ENGINE_MS));
 		const refusal = await waitFor($, rt, rt.core.delegates.reserve([text], id, NO_JOB), await within(spend, ENGINE_MS));
+		if (refusal && e.workflow) {
+			rt.core.todo.refused(ctx, { run: e.workflow.runId || e.tool_use_id || "", name: e.name || e.description || `agent ${e.workflow.agentIndex}`, reason: refusal });
+			return { deny: workflowDenial(refusal) };
+		}
 		if (refusal) return { deny: refusal };
 	}
 	const host = {
@@ -205,6 +211,9 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 		parentAgentId: e.parentAgentId,
 		isTeammate: e.isTeammate,
 		call: id,
+		run: e.workflow ? (e.workflow.runId || e.tool_use_id) : undefined,
+		runAgent: e.workflow?.agentIndex,
+		itemPhase: e.workflow ? `Workflow: ${workflowNames.get(e.tool_use_id ?? "") ?? (e.workflow.runId || "run")}` : undefined,
 		dir: e.cwd,
 		untracked
 	};
@@ -234,7 +243,9 @@ async function spawned($: EngineInterface, { rt, ctx }: Entered, e: Spawn, next:
 	// A worktree agent works in a folder of its own, which only the engine's list says.
 	const rows = await agentRows($, rt, await within(spend, RETURN_MS));
 	const row = rows?.find(agent => agent.id === agentId);
-	const dir = row?.cwd ?? e.cwd;
+	// The engine lists an agent's cwd as the session's own when it was given none: only a folder other than the lead's is the delegate's own.
+	const { resolve } = rt.platform.path, listed = row?.cwd ?? e.cwd;
+	const dir = listed && resolve(rt.platform.cwd(), listed) === resolve(rt.platform.cwd()) ? undefined : listed;
 	await waitFor($, rt, rt.core.delegates.start({ ...host, sessionId: agentId, archiveId: archive, dir }, NO_JOB), await within(spend, RETURN_MS));
 	// A remote agent has no loop here, so nothing ends it or settles its task: the call said so (`isolation`), or the engine's list, which
 	// answered, has no row for the agent just spawned (an agent type that sets `isolation: remote` itself; the list never shows a Workflow's agents, so those are left to the call's `isolation`).
@@ -403,7 +414,7 @@ async function delegateCall($: EngineInterface, e: Parameters<Hook<"tool.call">>
 		if (e.teammate === teammate) return next(e);
 		// Only `teammate` is added: `tool`, `tool_use_id` and `agentId` are the engine's, and a rewrite of any is refused.
 		const { tool, tool_use_id, agentId, ...input } = { ...e, teammate };
-		const exact = `Kata subagents create and comment under their own teammate. Call ${tool} again exactly like this: ${JSON.stringify(input)}`;
+		const exact = `Kata subagents create, comment and notify under their own teammate. Call ${tool} again exactly like this: ${JSON.stringify(input)}`;
 		return runChanged(next, { ...e, teammate }, exact, record !== undefined && session.autoMode.has(record.id));
 	}
 	const indirect = rt.core.shell.variableCommand(e.command);

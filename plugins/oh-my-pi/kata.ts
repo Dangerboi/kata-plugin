@@ -28,7 +28,7 @@ const EXECUTABLE_VARS = ["KATA_OMP_EXECUTABLE"];
 // The first omp that asks a todo backend's `apply`; an older one never refuses the lead's todo calls (see `oldNotice`).
 const OMP_MINIMUM = "19.3.0";
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
-const PLUGIN_VERSION = "5.4.0";
+const PLUGIN_VERSION = "5.5.0";
 const ompOlder = (version: string): boolean => {
 	const found = (text: string) => /^\D*(\d+)\.(\d+)\.(\d+)/.exec(text)?.slice(1).map(Number);
 	const have = found(version), need = found(OMP_MINIMUM)!;
@@ -105,7 +105,8 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 			return { spawn: spawnEvents, deliver: (text: string, done: (committed: boolean) => void) => asides.deliver(() => pi.sendUserMessage(text, { deliverAs: "aside", attribution: "agent" }), text, seen?.sessionManager?.getBranch?.()?.length ?? 0, working(), done) };
 		},
 	}, { env: name => resolved.env(name), namespace: NAMESPACE, executable: EXECUTABLE, executableVars: EXECUTABLE_VARS, debugFile: process.env.KATA_OMP_DEBUG, attentionHarness: "pi", prefetch: true,
-		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status } });
+		native: true, delegateHost: { parentAgent: delegateKeys(NAMESPACE).parentAgent, status: delegateKeys(NAMESPACE).status },
+		sessionInbox: () => resolved.sessionInbox ? "omp" : undefined });
 	const taskCalls = new Map<string, TaskCall>();
 	let callsLead: string | undefined;
 	const over = (call: string) => { taskCalls.delete(call); core.delegates.release(call); };
@@ -396,7 +397,7 @@ export default function ompKata(pi: any, runtime = { execKata, spawnDetached }) 
 		catch (error) { return { block: true, reason: String(error) }; }
 	}
 
-	// A delegate's direct Kata MCP create or comment carries its teammate (the bash form is rewritten with the rest of the command, in `delegateBash`).
+	// A delegate's direct Kata MCP create, comment or message-carrying notify carries its teammate (the bash form is rewritten with the rest of the command, in `delegateBash`).
 	// The name and input decide first; only a candidate asks omp for the tool list. A listed tool's own input schema tells Kata's server from a
 	// look-alike; a tool omp does not list, or an omp without `getAllTools`, gives none, and the name and input decide.
 	function delegateMcp(event: any, ctx: any, record: DelegateRecord | undefined) {

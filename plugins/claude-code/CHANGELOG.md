@@ -4,18 +4,95 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+### Added
+
+#### Inbox
+
+- With `KATA_INBOX_USER` unset, a main session derives its own inbox address, `<actor>/cc-<folder>-<six hex digits of a hash of the session id>` (`<actor>/<KATA_TEAMMATE>` when that is set), once Kata's daemon has named the actor. Its delegates reach it through their hand-backs and requests. Thanks to @salmonumbrella ([#307](https://github.com/Dangerboi/kata-plugin/issues/307)).
+  - A bare `kata inbox` the lead runs in Bash carries the derived address, so it reads the session's inbox.
+  - `/kata status` shows the address, and the session's first plan result says it once. An explicit `KATA_INBOX_USER` is used as it is.
+  - `KATA_CLAUDE_SESSION_INBOX` or the `sessionInbox` plugin option set off turns it off.
+
+#### Workflow
+
+- A `Workflow` launch tells the lead when none of its script's agent prompts names an open plan item, so its agents will run untracked; a script the plugin cannot read gets a line saying so. The untracked agents of one run are told together, one line per run for those that ended since the last result, not one line each. See [Track Workflow agents](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/track-workflow-agents.md). Thanks to @salmonumbrella ([#299](https://github.com/Dangerboi/kata-plugin/issues/299)).
+- A Workflow agent Kata refuses is denied with a message that says it did not run, and the lead's next result or prompt tells it once per run and reason. Thanks to @salmonumbrella ([#300](https://github.com/Dangerboi/kata-plugin/issues/300)).
+- Tasks the lead has in progress when it launches a Workflow wait on it: `todo view` shows `waiting on Workflow <name>`, and the Stop reminder leaves them out. A Stop does not remind while a Workflow, a subagent or a shell is running or pending; a monitor alone does not hold the reminder back. The wait ends with the run's notification or a Stop that lists no Workflow, and the lead is told to review the result. Thanks to @salmonumbrella ([#305](https://github.com/Dangerboi/kata-plugin/issues/305)).
+
+#### Agent marker
+
+- A line `Kata task: <title>` in the prompt of an `Agent` call or a Workflow agent makes a plan item with that title and binds the agent to it, so work with no item yet is tracked without a `todo` call first. The item goes under the phase `Workflow: <name>` for a Workflow agent, else in the last phase that is not a Workflow phase (a lead's `todo append` with no phase skips Workflow phases too); the same title in one run makes one item, a title matching a closed or removed item runs untracked with it as context, and a run makes at most 250. The lead's next result says once what was added since the last one. See [Track Workflow agents](https://github.com/Dangerboi/kata-plugin/blob/main/docs/how-to/track-workflow-agents.md). Thanks to @salmonumbrella ([#301](https://github.com/Dangerboi/kata-plugin/issues/301)).
+
+### Changed
+
+#### Delegates
+
+- A delegate's issue now records `claude.subagent_name` and, for a Workflow agent, `claude.workflow_run` and `claude.workflow_agent`, and a named delegate's teammate reads `<name>-<6 hex>` instead of an id-derived one. Thanks to @salmonumbrella ([#302](https://github.com/Dangerboi/kata-plugin/issues/302)).
+
+### Fixed
+
+#### Delegates
+
+- A subagent's prompt (an `Agent` call or a Workflow agent) may cite a ref Kata has no issue for, such as a GitHub issue in a project of the same name: unless the text marks it as the task (`task: <ref>`, or as the first line's ticket prefix), it is read as text and, while Kata answers, the spawn is no longer refused for it (a Workflow agent no longer fails to start), and the lead's next `todo` result says so once per ref. A missing ref beside the work the text quotes or marks with `task:` stays in the context it is given to read. Thanks to @salmonumbrella ([#304](https://github.com/Dangerboi/kata-plugin/issues/304)).
+  - A ref marked as the task that Kata has no issue for is still refused, and the refusal says to fix the ref or drop the mark.
+
+#### Plans
+
+- A plan item whose text cites a Kata ticket (not the plan's parent nor another plan item) is created with a related link to it, and the next `todo` result says, in one line for the call, that each such item got its own issue and how to work the ticket itself as a ticket item. A cited ref Kata has no issue for gets neither. Thanks to @salmonumbrella ([#303](https://github.com/Dangerboi/kata-plugin/issues/303)).
+- A claim of the plan's own parent no longer leaves a note saying the claimed issue is not the plan parent, and a `todo init` with a `ref` that binds a different parent drops the notes of claims seen before it. Thanks to @salmonumbrella ([#306](https://github.com/Dangerboi/kata-plugin/issues/306)).
+
+## [3.4.0] - 2026-12-07
+
+### Added
+
+#### Delegates
+
+- When a tracked subagent's folder (the `cwd` its spawn set, or its worktree) is in another Kata project than its issue and than the plan parent, the lead's next `todo` result says so once per plan parent and project ([#277](https://github.com/Dangerboi/kata-plugin/issues/277)).
+  - The line gives the `kata create` command for an issue in that project under the plan parent, and the ticket item to delegate it as. The plugin moves nothing.
+
+#### Display
+
+- Each task's ref in the todo card links to its Kata issue's web page, where Kata gives one. Thanks to @salmonumbrella ([#293](https://github.com/Dangerboi/kata-plugin/issues/293)).
+  - Kata prints a `web_url` only while its web UI is served. Only the terminal UI links: Claude Code draws a terminal hyperlink, or the ref followed by the URL where the terminal has none.
+  - The `refLinks` option, or `KATA_CLAUDE_REF_LINKS` set to `off`, `0`, `false` or `no`, turns it off.
+- When Claude Code refuses `todo` as `No such tool available: todo`, the band says `Kata: todo is unavailable in this session; use the kata CLI` until a `todo` call reaches the plugin again or the session changes (`/clear`, `/resume`). A refusal is found however many rows the turn wrote after it. Thanks to @salmonumbrella ([#294](https://github.com/Dangerboi/kata-plugin/issues/294)).
+  - A notice says the same once, and the next prompt tells the model to finish the plan with the `kata` CLI.
+
 ### Changed
 
 #### Delegates
 
 - Each finished `Agent` subagent is saved in its own entry of the lead's saved record.
   - An earlier version of the plugin that resumes a lead this version saved does not see the lead's finished subagents: a later run of one is tracked as a new spawn.
+- An `Agent` prompt may cite other issues once it marks the one plan item or ticket it works; the other refs are then context only. Before, a prompt that named more than one ticket or plan item was refused. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
+  - To mark it, quote the item's exact title, or write its qualified ref after `task` or `plan item` with a `:` or `=` between (`task: <project>#<id>`), with bold, italics or backticks around the marker or the ref if you like. A ticket item's action, as the todo list shows it, counts as its title. A ref after `ref:` marks nothing, so it can cite a prior issue.
+  - Another item the prompt names by its title or short id still refuses the spawn.
+  - The refusal for naming more than one says how to mark the one to work.
+
+#### Plans
+
+- A `todo` call reads Kata fewer times. Thanks to @salmonumbrella ([#292](https://github.com/Dangerboi/kata-plugin/issues/292)).
+  - The owner check of an open plan task uses the plan's own read of it, and the tickets of ticket items are read together.
+  - An `rm` no longer reads the plan again afterwards: a change another writer made meanwhile shows at the next read.
+  - The automatic parent is checked for its close only after a call that closes a task or ticket. A last task closed elsewhere is found at the next such call, the next settle or the session's end.
+
+#### Contract
+
+- A subagent's assignment lists the refs its prompt cites only as context, `Context only: <refs>. Read them; do not claim, edit or close them.`. A resumed agent's prompt cannot be rewritten, so it is not told them again. Thanks to @salmonumbrella ([#288](https://github.com/Dangerboi/kata-plugin/issues/288)).
+
+#### Display
+
+- A ticket item's row in the todo card shows its ref once, where the item's text names it, instead of again at the end ([#293](https://github.com/Dangerboi/kata-plugin/issues/293)).
 
 ### Fixed
 
 #### Delegates
 
 - A hand back no longer replaces a request someone else left the lead on that issue, on Kata releases after 0.24.0 (CLI and daemon both have `kata notify --no-replace`); the issue still gets `needs-review`. Thanks to @salmonumbrella ([#267](https://github.com/Dangerboi/kata-plugin/issues/267)).
+- Clearing a hand back's request to the lead (once the issue is closed, or the subagent takes it back) leaves a request another actor has put there since, on Kata releases after 0.24.0 (`kata notify --clear --if-from`). Before, the clear removed it. Thanks to @salmonumbrella ([#290](https://github.com/Dangerboi/kata-plugin/issues/290)).
+  - A request the lead or another of its subagents put there is still cleared: Kata compares the sender's actor only.
+  - A Kata CLI without `--if-from` clears the request whoever sent it, as before.
+- On Kata releases after 0.24.0 (the MCP `kata_notify` tool), a subagent's Kata MCP `kata_notify` that sends a request goes out under its teammate, as `kata_create` and `kata_comment` do, overwriting another teammate (an empty one included); under auto mode the call is refused with the call to make. A clear is left alone. Thanks to @salmonumbrella ([#291](https://github.com/Dangerboi/kata-plugin/issues/291)).
 
 #### Inbox and attention
 
@@ -23,6 +100,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 - A lead's verdict lines go on after its Kata daemon is restored from an older database, on Kata releases after 0.24.0. Before, they stopped until Kata had recorded as many events again as the restore took away.
   - An earlier version of the plugin that resumes a lead this version saved can tell a verdict line it told before once more.
 - On Kata releases after 0.24.0, a request sent after the Kata daemon is restored from an older database reaches the lead even when the lead's stream saw an earlier request on that issue before the restore. Before, the live inbox dropped it. Thanks to @salmonumbrella ([#268](https://github.com/Dangerboi/kata-plugin/issues/268)).
+- In Kata's token identity mode, a session with no plan yet trusts inbox requests from the actor `kata whoami` names (Kata releases after 0.24.0), and `/kata status` shows that actor as confirmed. Before, it trusted `KATA_AUTHOR` or `USER`, which the daemon ignores in that mode. Thanks to @salmonumbrella ([#289](https://github.com/Dangerboi/kata-plugin/issues/289)).
+  - `kata whoami` waits 1.5 s, longer when `KATA_HTTP_TIMEOUT` is longer, up to 10 s.
 
 #### Repository content
 
@@ -676,7 +755,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 - `bun run validate:claude` and `bun run test:claude` run `claude plugin validate` and `claude plugin test`, and `bun run smoke:claude` runs a real headless `claude -p` on haiku against a throwaway Kata store. The smoke run needs a Claude Code login and is paid; none of them runs in CI.
 
-[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.3.0...HEAD
+[Unreleased]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.4.0...HEAD
+[3.4.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.3.0...claude-code-v3.4.0
 [3.3.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.2.0...claude-code-v3.3.0
 [3.2.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.1.0...claude-code-v3.2.0
 [3.1.0]: https://github.com/Dangerboi/kata-plugin/compare/claude-code-v3.0.0...claude-code-v3.1.0

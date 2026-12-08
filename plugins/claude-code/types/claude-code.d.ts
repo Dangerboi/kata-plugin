@@ -1,5 +1,5 @@
 // The part of Claude Code's plugin API ('claude-code' and 'claude-code/testing') that this plugin and its tests use, as
-// declared by Claude Code 2.1.336. The names and shapes are the engine's own, trimmed; nothing here is invented, but it is
+// declared by Claude Code 2.1.337. The names and shapes are the engine's own, trimmed; nothing here is invented, but it is
 // no more than a subset, so `bun run typecheck` can run without the `claude` binary.
 //
 // The engine's full declaration is early-access, about 26,500 lines, and rewritten into .claude-plugin/types/ (gitignored)
@@ -104,7 +104,8 @@ declare module "claude-code" {
 		// A turn that ended in an API error. A subagent's carries its `agent_id`. `last_assistant_message` is the error as the engine words it, the text its own
 		// idle notification gives as `failureReason`; `error_details` is the raw API message. `turn.complete` has neither: its `reason` is only a code (`error`).
 		"classic.StopFailure": [{ agent_id?: string; error?: string; error_details?: string; last_assistant_message?: string }, Record<string, unknown>];
-		"classic.Stop": [{ agent_id?: string; last_assistant_message?: string }, { block?: string }];
+		// `background_tasks`: what is still in flight when the turn stops (an empty list when nothing is); `type` is "shell", "subagent", "monitor", "workflow" or another kind.
+		"classic.Stop": [{ agent_id?: string; last_assistant_message?: string; background_tasks?: readonly { id: string; type: string; status: string; description: string; name?: string }[] }, { block?: string }];
 		"command.run": [{ command: string; args: string }, { text?: string; isTextDisplayOnly?: boolean }];
 		"command.register": [{ name: string; description: string; argumentHint?: string }, { value: undefined }];
 		"ui.render": [never, RenderElement];
@@ -147,7 +148,7 @@ declare module "claude-code" {
 		ToolResult: { tool_use_id: string; tool: string; output: unknown; isErrored: boolean };
 	}
 	export type RenderSurface = "terminal" | "desktop" | "vscode" | "mobile";
-	export type RenderEvent<C extends keyof RenderPropsOf> = { component: C; requestId: string; props: RenderPropsOf[C] };
+	export type RenderEvent<C extends keyof RenderPropsOf> = { surface: RenderSurface; component: C; requestId: string; props: RenderPropsOf[C] };
 	export type RenderHook<C extends keyof RenderPropsOf> = (
 		$: EngineInterface,
 		e: RenderEvent<C>,
@@ -158,6 +159,8 @@ declare module "claude-code" {
 	type Elements = {
 		Box: (props: { flexDirection?: "row" | "column"; key?: string; children?: unknown }) => RenderElement;
 		Text: (props: Colored & { key?: string; children?: unknown }) => RenderElement;
+		// An inline hyperlink (the engine's LinkProps): an OSC 8 span on the terminal, an anchor on desktop.
+		Link: (props: { href: string; label?: string; children?: unknown }) => RenderElement;
 		Progress: (props: { label?: string; value: number; max: number; valueText?: string }) => RenderElement;
 	};
 
@@ -210,11 +213,15 @@ declare module "claude-code" {
 			cwd(): Promise<string>;
 			// The engine's version, as `claude --version` prints it.
 			version(): Promise<{ version: string; base?: string; builtAt?: string }>;
+			// The newest `last` rows of the main conversation; a tool result row carries its `toolResults`.
+			messages(args: { last: number } | { after: string }): Promise<{ uuid?: string; toolUses: { tool_use_id: string; tool: string; text?: string; isError?: boolean }[]; toolResults?: { tool_use_id: string; text: string; isError?: boolean }[] }[] | { deny: string }>;
 			append(input: { message: { type: "user"; content: { type: "text"; text: string }[] } }): Promise<{ deny?: string }>;
 		};
 		prompt: { submit(input: { text: string }): Promise<{ text: string } | { drop: string }> };
 		ui: {
 			toast(message: string): void;
+			// Asks the engine to ask the plugin's hooks again for `event`: `tool.list` re-lists the tools, `ui.render` redraws.
+			invalidate(event: "tool.list" | "ui.render"): void;
 			// The element table of the surface `e` is drawn on.
 			resolve(e: RenderEvent<keyof RenderPropsOf>): Elements;
 		};

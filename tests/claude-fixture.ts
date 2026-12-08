@@ -116,6 +116,10 @@ function claudeHost(options: {
 	const agents: { id: string; status: string; cwd: string }[] = [];
 	// While set, `$.agent.list()` answers its rows (as they were when asked) only once this settles.
 	let listHold: Promise<void> | undefined;
+	// What `$.session.messages` answers: a test sets the newest rows; `$.ui` records its toasts and invalidations.
+	const thread: any[] = [];
+	const toasts: string[] = [];
+	const invalidated: string[] = [];
 	const rules = options.rules ?? (() => ({ decision: "ask" as const }));
 	const $: any = {
 		plugin: { name: PLUGIN, root: "/plugin" },
@@ -133,10 +137,19 @@ function claudeHost(options: {
 			id: async () => state.session,
 			cwd: async () => state.cwd,
 			version: async () => ({ version: "2.1.334", base: "2.1.334" }),
+			messages: async (args: { last?: number; after?: string }) => {
+				if (args.after === undefined) return structuredClone(thread.slice(-(args.last ?? thread.length)));
+				const at = thread.findIndex(row => row.uuid === args.after);
+				return at < 0 ? { deny: "after is gone" } : structuredClone(thread.slice(at + 1));
+			},
 			append: async (args: any) => {
 				appended.push(args);
 				return { message: args.message, uuid: crypto.randomUUID() };
 			}
+		},
+		ui: {
+			toast: (text: string) => void toasts.push(text),
+			invalidate: (event: string) => void invalidated.push(event)
 		},
 		prompt: {
 			submit: async (args: any) => {
@@ -358,6 +371,9 @@ function claudeHost(options: {
 		calls,
 		background,
 		hooks,
+		thread,
+		toasts,
+		invalidated,
 		spawned,
 		submitted,
 		appended,

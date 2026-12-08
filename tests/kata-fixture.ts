@@ -29,6 +29,12 @@ export function isolatedKata(binary: string, env: NodeJS.ProcessEnv, cwd: string
   };
 }
 
+/** Whether this Kata's `notify --help` names `flag`; `--if-from` and `--no-replace` arrived after 0.24.0, as did the MCP `kata_notify` tool. */
+export async function notifyHas(store: { run: ReturnType<typeof isolatedKata>; cwd: string }, flag: string): Promise<boolean> {
+  const out = await store.run(["notify", "--help"], store.cwd);
+  return `${out.stdout}${out.stderr}`.includes(flag);
+}
+
 /**
  * A real Kata with a store of its own: a scratch directory under the test root holding a workspace and the Kata home,
  * and Kata's environment for `author` with every scrubbed variable removed, then `extra` set. `kata` returns a call's
@@ -123,6 +129,8 @@ export function realKata(options: RealKataOptions) {
     const saved = SCRUBBED_ENV.map(key => [key, process.env[key]] as const);
     const unadopt = options.adopt ? adoptIsolatedKata(store.binary, store.home) : undefined;
     for (const key of SCRUBBED_ENV) delete process.env[key];
+    // A session's derived inbox address changes what most tests see; only the tests of that feature turn it on.
+    for (const key of ["KATA_CLAUDE_SESSION_INBOX", "KATA_OMP_SESSION_INBOX", "KATA_PI_SESSION_INBOX"]) process.env[key] = "0";
     Object.assign(process.env, { KATA_AUTHOR: options.author, KATA_AGENTSVIEW_LABELS: "off", ...options.process });
     restore = () => {
       unadopt?.();
@@ -281,6 +289,18 @@ export async function withBound<T>(limits: { readonly boundMs: number }, ms: num
 	try { return await fn(); } finally { writable.boundMs = saved; }
 }
 
+/**
+ * Wraps a test body so it runs with `limits[key]` shortened to `ms` and restored after. For waits a test must run out (a held replace, an
+ * unanswering Kata): the shipped bound is seconds long. `limits` is the LIMITS of the host under test, as for `withBound`.
+ */
+export function shortened<L extends object>(limits: L, key: keyof L & string, ms: number, body: () => Promise<void>): () => Promise<void> {
+	return async () => {
+		const writable = limits as Record<string, number>, saved = writable[key]!;
+		writable[key] = ms;
+		try { await body(); } finally { writable[key] = saved; }
+	};
+}
+
 // Reads until `done` accepts the value or `ms` pass; returns the last value read. The deadline uses `performance.now()`
 // because tests that pin the clock with `setSystemTime` freeze `Date.now()`.
 export async function poll<T>(read: () => T | Promise<T>, done: (value: T) => boolean, ms: number): Promise<T> {
@@ -411,3 +431,6 @@ export function docbankLink(store: { kata(args: string[]): Promise<any> }, optio
     },
   };
 }
+
+/** What `kata whoami --json` answers when the daemon names the actor (token identity): the one source a derived session inbox address trusts. A real Kata in a test names its actor from KATA_AUTHOR, which is `source: "env"` and so unconfirmed. */
+export const daemonWhoami = (actor: string) => JSON.stringify({ kata_api_version: 1, actor, source: "daemon" });
