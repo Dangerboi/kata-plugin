@@ -33,7 +33,7 @@ Options go in the plugin row's `config` in the profile's `cordis.patch.yml`. Eac
 
 dsh starts every child process, the model's shell included, from a copy of its environment without names containing `KEY`, `PASSWORD`, `SECRET` or `TOKEN`, and without `DSH_*`. The plugin's own Kata processes get every `KATA_*` variable dsh was started with back (so `KATA_AUTH_TOKEN` reaches Kata), then the settings Kata reads (`author`, `teammate`). On a Kata that requires a token, the model’s shell has none, so the gate’s `kata close` and a subagent’s retry fail authentication; the upstream asks are for dsh to pass `KATA_*` to the shell or for Kata to provide a token source outside the scrubbed names. Where the plan lives follows the [oh-my-pi rules](oh-my-pi.md#where-the-plan-lives) with `ref` and `defaultProject` in place of `KATA_REF` and `KATA_DEFAULT_PROJECT`. dsh's `todo_write` has no `ref` or `workspace` parameter: for one session, start dsh with `KATA_REF=<ref>`, or in the other repository's folder.
 
-When `KATA_INBOX_USER` is unset, the lead derives a session inbox once Kata's daemon identifies its actor. Set `KATA_DSH_SESSION_INBOX=off` to disable it. Delegates use the lead's session address for hand-back. Replies to comments use the session teammate, so they reach a derived address only when that teammate matches its name.
+When `KATA_INBOX_USER` is unset, the lead derives a session inbox once Kata's daemon identifies its actor; set `KATA_INBOX_USER` for a fixed address instead. Delegates use the lead's session address for hand-back. Replies to comments use the session teammate, so they reach a derived address only when that teammate matches its name.
 
 ## The `todo_write` tool
 
@@ -73,7 +73,7 @@ A delegate is a subagent the lead's `subagent` tool starts. The plugin matches t
 | The lead's `subagent` call (`tools/pre-execute`) | Matches the call's `prompt`, `description` and `name` against the plan, and holds what it names under the call's id. A call the plan refuses (a task already delegated, for example) is denied with the reason. A call Kata cannot be asked about runs untracked. |
 | `subagent/start` and the lead's `subagent/catalog` session event | dsh names the child (`{childId, name}`) before the call's result. |
 | The call's result (`tools/post-execute`) | Binds the call to the child: the result's `name` to the one catalog entry with that name. A name more than one catalog entry has binds none, and the child runs untracked. The core then claims the issue for the child's teammate. |
-| The child's first step (`agent/pre-step`) | Waits up to 10 seconds for that binding, then adds the assignment as a Kata message: the issue, the teammate and the commands to comment on it and close it. |
+| The child's first step (`agent/pre-step`) | Waits up to 24 seconds for that binding, the core's wait for a delegate's assignment, then adds the assignment as a Kata message: the issue, the teammate and the commands to comment on it and close it. |
 | A tool call of the child | Marks it as having acted, so its assignment is no longer rolled back at exit. |
 | The child's `send_message` to `lead` | Kept as its hand-back. |
 | `subagent/end` | Ends the delegate: `completed` and `aborted` stop reasons as they are, any other as `failed`. Its report is its last `send_message` to the lead, else its last assistant text. |

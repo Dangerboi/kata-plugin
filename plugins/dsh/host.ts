@@ -18,7 +18,8 @@ export interface Subprocess {
 
 export type KataExec = (file: string, args: string[], options: { cwd: string; timeout: number; env?: Record<string, string> }) => Promise<ExecResult>;
 
-// Kata's output can be a whole plan or event page; the cap only guards against a runaway process.
+// dsh's spawn requires both. The output cap bounds the memory a runaway Kata process can fill in the plugin; a whole plan
+// or event page stays far under it. The grace is how long a Kata process that ignores the timeout's abort holds the call before it is killed.
 const OUTPUT_BYTES = 64 * 1024 * 1024;
 const GRACE_MS = 1000;
 

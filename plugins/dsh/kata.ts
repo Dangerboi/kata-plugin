@@ -7,6 +7,7 @@ import { spawnText, type DelegateOutcome } from "./delegates";
 import { delegateWhere } from "./kata-toml";
 import { nodePlatform } from "./node-host";
 import { waitAtMost } from "./platform";
+import { LIMITS } from "./limits";
 import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY, USAGE } from "./session-status";
 import { blocksText, createKataExec, kataMessage, openLeadStore, shellOutcome, type KataMessage, type StorageDomain, type Subprocess } from "./host";
 import { createLead, debugFor, type Lead } from "./lead";
@@ -21,10 +22,6 @@ export const PLUGIN_VERSION = "0.1.0";
 
 // The contract goes in after dsh's own plan and team policy sections.
 const CONTRACT_ORDER = 650;
-// How long a lead's start waits for Kata's contract, which its first step's system prompt carries.
-const CONTRACT_MS = 5_000;
-// How long a subagent's first step waits for the lead's `subagent` call to bind it.
-const BIND_MS = 10_000;
 // A subagent run's stop reason (`SubagentStopReasonMap`) as a delegate's outcome; any other reason ended the run with no answer.
 const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "completed", aborted: "aborted" };
 
@@ -43,6 +40,8 @@ type Child = { local: boolean; lead: Lead; bound: Promise<void>; bind(): void; s
 // A lead's `subagent` call, read against the plan before it ran.
 type Spawn = { text: string; name?: string; description?: string };
 
+// Ended leads one start ends again: each end costs several Kata calls, which dsh's start waits behind, and ended records
+// pile up with every session that left work. The rest wait for a later start.
 const SWEEP_LIMIT = 5;
 const deferred = () => { let bind!: () => void; const bound = new Promise<void>(resolve => { bind = resolve; }); return { bound, bind }; };
 const str = (value: unknown) => typeof value === "string" && value ? value : undefined;
@@ -52,12 +51,7 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 	const TOOLS = { todo: str(config?.todoTool) ?? "todo_write", subagent: str(config?.subagentTool) ?? "subagent", shell: "bash", message: "send_message" };
 	const agents = new Map<string, Agent>();
 	const debug = debugFor(settings);
-	const runKata = createKataExec(ctx.subprocess as Subprocess, settings);
-	let spawnFailed = false;
-	const exec: typeof runKata = async (...args) => {
-		try { const result = await runKata(...args); spawnFailed = false; return result; }
-		catch (error) { if ((error as NodeJS.ErrnoException)?.code === "ENOENT") spawnFailed = true; throw error; }
-	};
+	const exec = createKataExec(ctx.subprocess as Subprocess, settings);
 	// A domain dsh cannot open (an unreadable record, no backend) fails the plugin's start, where dsh reports it.
 	const store = await openLeadStore(ctx.storageDomain as StorageDomain);
 	// Ends dsh does not wait for (`agent/disposed` is not awaited): the plugin's own teardown waits for them before it closes the store.
@@ -106,7 +100,7 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 		try { return await fn(...args); } catch (error) { debug(error); return fallback(...args); }
 	};
 
-	// A session that ended with work left (dsh exited before its end could finish, or Kata was out of reach) is ended again here, at most SWEEP_LIMIT a start.
+	// A session that ended with work left (dsh exited before its end could finish, or Kata was out of reach) is ended again here.
 	for (const id of store.leads().filter(id => store.get(id)?.ended).slice(0, SWEEP_LIMIT)) endLead(leadFor(id, store.get(id)!.directory, false));
 
 	ctx.on("agent/created", guarded(async ({ agent, source }: { agent: Agent; source: string }) => {
@@ -117,16 +111,11 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 		if (source === "resume") await lead.revive();
 		await lead.ready();
 		// The contract is a system-prompt section, which dsh assembles before the first step: it is read here, where dsh waits for
-		// it, until Kata answers or CONTRACT_MS ran out. A later turn's first step reads it again (see stepMessage).
-		for (const until = Date.now() + CONTRACT_MS; settings.contract && !spawnFailed && !await readContract(lead) && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 250));
-	}, () => undefined));
-
-	// The contract as the core holds it (a stub naming the command to read it when Kata refused it); false while the read runs.
-	async function readContract(lead: Lead): Promise<boolean> {
+		// it, with the core's budget for a prompt's contract read. A slower read reaches a later step (see stepMessage).
+		if (!settings.contract) return;
 		const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { contract: true, inbox: false, plan: false });
 		if (sections.contract) contracts.set(lead.id, sections.contract);
-		return !!sections.contract;
-	}
+	}, () => undefined));
 
 	ctx.on("agent/disposed", ({ agent }: { agent: Agent }) => {
 		const lead = leads.get(agent.id);
@@ -176,7 +165,7 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 		}
 		if (role.kind !== "child") return;
 		const { lead, child } = role;
-		await waitAtMost(child.bound, BIND_MS, debug, nodePlatform);
+		await waitAtMost(child.bound, LIMITS.delegateBindMs, debug, nodePlatform);
 		if (!lead.child(agent.id).record) return;
 		const after = child.told === undefined ? undefined : lead.core.delegates.apply({ type: "nextUse", id: agent.id }, NO_JOB);
 		const { sections } = await lead.core.delegate(agent.id).session.beforePrompt(lead.contextOf(agent.id), { contract: false, inbox: false, plan: false, after });

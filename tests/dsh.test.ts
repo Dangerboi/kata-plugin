@@ -44,9 +44,7 @@ const close = (ref: string) => kata(["close", ref, "--done", "--message", MESSAG
 test("the package dsh installs loads under Node from its built entry", () => {
 	const dir = path.join(root, "plugins", "dsh");
 	const manifest = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
-	expect(manifest.main).toBe("./lib/kata.js");
-	expect(manifest.exports["."]).toBe("./lib/kata.js");
-	expect(manifest.dsh.bundle.patch).toBe("./cordis.patch.yml");
+	// tests/packaging.test.ts checks `main`, `exports` and the bundle patch path.
 	expect(readFileSync(path.join(dir, "cordis.patch.yml"), "utf8")).toContain(`name: '${manifest.name}'`);
 	expect(manifest.engines.dsh).toBe(">=0.2.3-alpha.3 <0.3.0");
 	// The source alone does not load in Node: its imports have no extensions. The build is what dsh imports.
@@ -101,23 +99,13 @@ test("Kata's attention hook is told a harness it accepts, never dsh", async () =
 	expect(attention.some(call => call.includes(`--session ${id}`))).toBe(true);
 });
 
-test("a lead derives a session inbox from a daemon-confirmed actor, unless switched off", async () => {
+test("a lead derives a session inbox from a daemon-confirmed actor", async () => {
 	const confirmed = path.join(store.scratch, "dsh-confirmed-kata.sh");
 	writeFileSync(confirmed, `#!/bin/bash\nif [ "$1" = whoami ]; then echo '{"actor":"${AUTHOR}","source":"daemon"}'; else exec "${binary}" "$@"; fi\n`);
 	chmodSync(confirmed, 0o755);
-	const previous = process.env.KATA_DSH_SESSION_INBOX;
-	try {
-		delete process.env.KATA_DSH_SESSION_INBOX;
-		const enabled = await startLead({ executable: confirmed });
-		const result = await enabled.host.callTool(enabled.id, "todo_write", todos(["Inbox work", "pending"]));
-		expect(result.text).toMatch(/this session's Kata inbox is dsh-builder\/dsh-[^ ;]+/);
-		process.env.KATA_DSH_SESSION_INBOX = "off";
-		const disabled = await startLead({ executable: confirmed });
-		const off = await disabled.host.callTool(disabled.id, "todo_write", todos(["Other work", "pending"]));
-		expect(off.text).not.toContain("this session's Kata inbox is");
-	} finally {
-		if (previous === undefined) delete process.env.KATA_DSH_SESSION_INBOX; else process.env.KATA_DSH_SESSION_INBOX = previous;
-	}
+	const { host, id } = await startLead({ executable: confirmed });
+	const result = await host.callTool(id, "todo_write", todos(["Inbox work", "pending"]));
+	expect(result.text).toMatch(/this session's Kata inbox is dsh-builder\/dsh-[^ ;]+/);
 });
 
 test("the first todo_write creates the automatic parent and its tasks, and the result names them", async () => {
