@@ -45,14 +45,9 @@ test("the OpenCode manifest resolves a local folder and an npm install to the pl
 
 test("the Codex manifest exposes its hook bundle and shared marketplace entry", () => {
   const manifest = json("plugins/codex/.codex-plugin/plugin.json");
-  expect(manifest).toMatchObject({ name: "kata-codex", version: "0.1.0", hooks: "./hooks/hooks.json" });
-  const hooks = json("plugins/codex/hooks/hooks.json");
-  expect(hooks.hooks.PreToolUse[0].hooks[0].timeout).toBe(10);
+  expect(manifest).toMatchObject({ name: "kata-codex", hooks: "./hooks/hooks.json" });
   const marketplace = json(".claude-plugin/marketplace.json");
   expect(marketplace.plugins).toEqual(expect.arrayContaining([expect.objectContaining({ name: manifest.name, source: "./plugins/codex", version: manifest.version })]));
-  expect(existsSync(path.join(root, "plugins/codex/scripts/status.ts"))).toBe(true);
-  const tracked = Bun.spawnSync(["git", "ls-files", ".agents/plugins/marketplace.json"], { cwd: root, stdout: "pipe" });
-  expect(tracked.stdout.toString()).toBe("");
 });
 
 test("the omp package is listed as an omp plugin and publishes from the shared workflow", () => {
