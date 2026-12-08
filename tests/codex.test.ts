@@ -88,6 +88,27 @@ esac
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("Codex announces an emptied inbox once on polls and prompts", () => {
+  const f = planFixture("empty-inbox-lead");
+  try {
+    f.env.KATA_AUTHOR = "codex-builder";
+    f.env.KATA_INBOX_USER = "codex-builder/lead";
+    const request = path.join(f.root, "request");
+    const setRequest = (requests: unknown[]) => writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests }));
+    const item = { ref: "codextest#one", title: "Inbox item", from: "codex-builder", message: "Pending request" };
+    const prompt = { hook_event_name: "UserPromptSubmit", prompt: "Continue" };
+    const bash = { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "true" }, tool_response: "" };
+    const due = () => { const state = f.state(); state.inboxes.lead.polledAt = Date.now() - inboxIntervalMs() - 1000; writeFileSync(path.join(f.root, "session", "empty-inbox-lead.json"), JSON.stringify(state)); };
+    setRequest([item]); expect(f.run(prompt).stdout).toContain("Pending request");
+    setRequest([]); due();
+    expect(JSON.parse(f.run(bash).stdout).hookSpecificOutput.additionalContext).toContain("Kata inbox: empty now; the earlier requests need no action.");
+    due(); expect(f.run(bash).stdout).toBe("");
+    setRequest([item]); expect(f.run(prompt).stdout).toContain("Pending request");
+    setRequest([]); expect(f.run(prompt).stdout).toContain("Kata inbox: empty now; the earlier requests need no action.");
+    expect(f.run(prompt).stdout).not.toContain("empty now");
+  } finally { f.close(); }
+});
+
 test("Codex polls and deduplicates inboxes per recipient", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-recipients-"));
   const fake = path.join(root, "kata"), request = path.join(root, "request");
@@ -205,6 +226,7 @@ echo "$@" >> "${root}/log"
 case "$1 $2" in
 ${item("ab12", "Count the files")}
 ${item("cd34", "Write the docs")}
+  inbox*) [ ! -f "${root}/request" ] || cat "${root}/request" ;;
   projects*) printf '%s\\n' '{"projects":[{"name":"demo"}]}' ;;
   version*) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
   status*) printf '%s\\n' '{"actor":"codex-builder"}' ;;
@@ -217,7 +239,7 @@ esac
   writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
   mkdirSync(path.join(root, "session"), { recursive: true });
   if (seed) writeFileSync(path.join(root, "session", `${session}.json`), JSON.stringify({ entries: [{ type: "custom", customType: "io.kata.codex.state", data: { version: 1, sessionId: session, ownSessions: [session], plan: { parent: "demo#par1", tasks: [], workspace: root } } }], plans: [], delegates: [], calls: [] }));
-  const env = { ...process.env, PLUGIN_DATA: root, KATA_CODEX_EXECUTABLE: fake, KATA_HOME: path.join(root, "home") };
+  const env: NodeJS.ProcessEnv = { ...process.env, PLUGIN_DATA: root, KATA_CODEX_EXECUTABLE: fake, KATA_HOME: path.join(root, "home") };
   const lead = { session_id: session, cwd: root };
   const run = (event: Record<string, unknown>) => hook(root, env, { ...lead, ...event });
   const spawn = (id: string, taskName: string) => run({ hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_use_id: id, tool_input: { task_name: taskName, message: "gAAAAA…" } });
@@ -318,6 +340,22 @@ test("Codex lets a spawn Codex rejected be retried, and refuses an item a starte
     // A delegate's own spawn is not tracked.
     f.run({ hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", agent_id: "child-b", agent_type: "default", tool_use_id: "call-d", tool_input: { task_name: "demo_cd34", message: "gAAAAA…" } });
     expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-a" })]);
+  } finally { f.close(); }
+});
+
+test("Codex includes a due inbox change in a blocking Stop reason", { timeout: 20000 }, () => {
+  const f = planFixture("stop-inbox-lead");
+  try {
+    f.env.KATA_AUTHOR = "codex-builder";
+    f.env.KATA_INBOX_USER = "codex-builder/lead";
+    writeFileSync(path.join(f.root, "request"), JSON.stringify({ kata_api_version: 1, requests: [{ ref: "codextest#one", title: "Inbox item", from: "codex-builder", message: "Due Stop request" }] }));
+    const stop = f.run({ hook_event_name: "Stop", transcript_path: "/tmp/lead.jsonl", stop_hook_active: false, last_assistant_message: "Done for now." });
+    expect(stop.status).toBe(0);
+    const output = JSON.parse(stop.stdout);
+    expect(output.decision).toBe("block");
+    expect(output.systemMessage).toContain("Due Stop request");
+    expect(output.reason).toContain("Count the files");
+    expect(output.reason).toContain("Due Stop request");
   } finally { f.close(); }
 });
 

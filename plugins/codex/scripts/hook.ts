@@ -87,15 +87,20 @@ function codexWording(text: string): string {
 
 // This hook's recipient's inbox poll: the lead's, or the child's under its agent_id.
 const recipientInbox = (state: CodexState) => (state.inboxes ??= {})[agentId ?? "lead"] ??= { polledAt: 0 };
+const inboxChange = (recipient: ReturnType<typeof recipientInbox>, inbox: string) => {
+  if (inbox === (recipient.delivered ?? "")) return "";
+  recipient.delivered = inbox;
+  return inbox || "Kata inbox: empty now; the earlier requests need no action.";
+};
 
 async function promptContext(core: any, ctx: any, state: CodexState): Promise<string> {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
   const recipient = recipientInbox(state);
   recipient.polledAt = Date.now();
-  if (sections.inbox) recipient.delivered = sections.inbox;
+  const inbox = inboxChange(recipient, sections.inbox || "");
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
-  if (agentId) return [codexWording(sections.assignment || ""), sections.inbox].filter(Boolean).join("\n\n");
-  return [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo]
+  if (agentId) return [codexWording(sections.assignment || ""), inbox].filter(Boolean).join("\n\n");
+  return [sections.contract, sections.assignment, inbox, sections.todoRules, sections.plan, sections.todo]
     .map((section, index) => index === 2 || index === 4 ? section : codexWording(section || ""))
     .filter(Boolean).join("\n\n");
 }
@@ -105,10 +110,7 @@ async function pollInbox(core: any, ctx: any, state: CodexState): Promise<string
   if (Date.now() - recipient.polledAt < inboxIntervalMs()) return "";
   recipient.polledAt = Date.now();
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
-  const inbox = sections.inbox || "";
-  if (inbox === recipient.delivered) return "";
-  recipient.delivered = inbox;
-  return inbox;
+  return inboxChange(recipient, sections.inbox || "");
 }
 
 async function run() {
@@ -247,7 +249,7 @@ async function run() {
     await withCore(event, async (core, ctx, state, save) => {
       const inbox = await pollInbox(core, ctx, state);
       const output = (reminder?: string) => {
-        if (inbox || reminder) process.stdout.write(JSON.stringify({ ...(reminder ? { decision: "block", reason: codexWording(reminder) } : {}), ...(inbox ? { systemMessage: inbox } : {}) }));
+        if (inbox || reminder) process.stdout.write(JSON.stringify({ ...(reminder ? { decision: "block", reason: [codexWording(reminder), inbox].filter(Boolean).join("\n\n") } : {}), ...(inbox ? { systemMessage: inbox } : {}) }));
       };
       // Codex starts a child right after its spawn's result, before the lead's turn ends, so a call still waiting here is stale and would hold its item.
       state.calls = [];
