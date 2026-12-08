@@ -11509,6 +11509,8 @@ var REPLACEMENTS = [
   [/before the first init/g, "before the first task.md"]
 ];
 var agyText = (text) => REPLACEMENTS.reduce((out, [from, to]) => out.replace(from, to), text);
+var SPAWN_TTL = 30000;
+var spawnsOf = (saved = {}) => Object.fromEntries(Object.entries(saved).map(([call, spawn]) => [call, typeof spawn === "number" ? { at: spawn } : spawn]));
 var dataRoot = () => process.env.PLUGIN_DATA || path2.join(process.env.XDG_STATE_HOME || path2.join(process.env.HOME || ".", ".local", "state"), "kata-antigravity");
 var fileOf = (id) => path2.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`);
 var childRootFile = (id) => path2.join(dataRoot(), `child-${createHash("sha256").update(id).digest("hex")}.root`);
@@ -11521,7 +11523,7 @@ async function load(id) {
   const saved = JSON.parse(raw);
   if (typeof saved.version === "number" && saved.version > 1)
     throw new Error("Antigravity state was written by a newer plugin.");
-  return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {} };
+  return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: spawnsOf(saved.spawns) };
 }
 async function save(id, state) {
   const target = fileOf(id), temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
@@ -11584,7 +11586,7 @@ async function awaitSpawn(event, id) {
     const states = await Promise.all(roots.map((root) => (rootless ? load(root) : locked(root, () => load(root))).catch(() => {
       return;
     })));
-    if (!states.some((state) => state && !state.delegates.some((record) => record.id === id) && Object.values(state.spawns).some((at) => Date.now() - at < 3000)))
+    if (!states.some((state) => state && !state.delegates.some((record) => record.id === id) && Object.values(state.spawns).some(({ at }) => Date.now() - at < 3000)))
       return;
   }
 }
@@ -11647,6 +11649,12 @@ async function openTicket(items, before, ctx, event) {
       return `The last open item of ticket ${ref} cannot be ticked while the ticket is open. Close it first with kata close ${ref} --done and evidence.`;
   }
 }
+async function reserveSpawn(root, state, call, prompt) {
+  for (const [other, spawn] of Object.entries(state.spawns))
+    if (other !== call && spawn.prompt !== undefined && Date.now() - spawn.at < SPAWN_TTL)
+      await root.delegates.reserve([spawn.prompt], other, NO_JOB);
+  return root.delegates.reserve([prompt], call, NO_JOB);
+}
 async function preToolUse({ core, root, ctx, state, child }, event) {
   const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
   if (child)
@@ -11655,9 +11663,9 @@ async function preToolUse({ core, root, ctx, state, child }, event) {
     if (child || typeof args.Prompt !== "string")
       return ASK;
     await root.tools.call(ctx, { startsChild: true });
-    const refused = await root.delegates.reserve([args.Prompt], event.toolCall?.id, NO_JOB);
+    const refused = await reserveSpawn(root, state, event.toolCall?.id, args.Prompt);
     if (!refused && typeof event.toolCall?.id === "string")
-      state.spawns[event.toolCall.id] = Date.now();
+      state.spawns[event.toolCall.id] = { at: Date.now(), prompt: args.Prompt };
     return refused ? deny(agyText(refused)) : ASK;
   }
   const file = taskFile(event);
@@ -11788,7 +11796,7 @@ async function onStop({ core, root, ctx, state, child }, event) {
   if (!reminder)
     return {};
   state.reminders++;
-  return { decision: "continue", reason: agyText(reminder) };
+  return { decision: "continue", reason: agyText(reminder).replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
 }
 async function handle(event) {
   switch (event.hookEventName) {

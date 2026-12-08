@@ -140,7 +140,13 @@ export const agyText = (text: string) => REPLACEMENTS.reduce((out, [from, to]) =
 // What the hook keeps per root conversation: the core's saved entries, its delegate records, the prompt text each
 // conversation was last given, and how many stop reminders the lead got in the conversation.
 // `mirrored`: the lead's task.md list as the plugin last mirrored it, which a write's gate compares with (the file on disk may have changed through the shell).
-type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number; mirrored?: NativePhase[]; pending: string[]; spawns: Record<string, number> };
+// `spawns`: each lead spawn between its PreToolUse and PostToolUse, by call id: when it started and the prompt it reserved, which the
+// next event's process replays into core so a parallel spawn of the same item is refused (an older state held a bare start time).
+type Spawn = { at: number; prompt?: string };
+type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number; mirrored?: NativePhase[]; pending: string[]; spawns: Record<string, Spawn> };
+
+const SPAWN_TTL = 30_000;
+const spawnsOf = (saved: Record<string, number | Spawn> = {}): Record<string, Spawn> => Object.fromEntries(Object.entries(saved).map(([call, spawn]) => [call, typeof spawn === "number" ? { at: spawn } : spawn]));
 
 // Installed plugin hooks receive PLUGIN_DATA; otherwise use the user's state folder.
 const dataRoot = () => process.env.PLUGIN_DATA || path.join(process.env.XDG_STATE_HOME || path.join(process.env.HOME || ".", ".local", "state"), "kata-antigravity");
@@ -151,7 +157,7 @@ async function load(id: string): Promise<State> {
 	const raw = await readFile(fileOf(id), "utf8").catch(error => { if (error.code === "ENOENT") return "{}"; throw error; });
 	const saved = JSON.parse(raw);
 	if (typeof saved.version === "number" && saved.version > 1) throw new Error("Antigravity state was written by a newer plugin.");
-	return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: saved.spawns ?? {} };
+	return { entries: saved.entries ?? [], delegates: saved.delegates ?? [], told: saved.told ?? {}, reminders: saved.reminders ?? 0, mirrored: saved.mirrored, pending: saved.pending ?? [], spawns: spawnsOf(saved.spawns) };
 }
 
 async function save(id: string, state: State): Promise<void> {
@@ -201,7 +207,7 @@ async function awaitSpawn(event: HookEvent, id: string): Promise<void> {
 		if (rootId === id && !rootless) return;
 		const roots = rootless ? (await readdir(dataRoot()).catch(() => [] as string[])).filter(name => name.endsWith(".json")).map(name => name.slice(0, -5)).filter(root => root !== id) : [rootId];
 		const states = await Promise.all(roots.map(root => (rootless ? load(root) : locked(root, () => load(root))).catch(() => undefined)));
-		if (!states.some(state => state && !state.delegates.some(record => record.id === id) && Object.values(state.spawns).some(at => Date.now() - at < 3_000))) return;
+		if (!states.some(state => state && !state.delegates.some(record => record.id === id) && Object.values(state.spawns).some(({ at }) => Date.now() - at < 3_000))) return;
 	}
 }
 
@@ -259,6 +265,13 @@ async function openTicket(items: { content: string; status: NativeStatus }[], be
 	}
 }
 
+// Reserves a lead's spawn after replaying the other pending spawns' reservations (each hook event is a new process, so core holds none of
+// them); core's own refusal fires when this one is for an item they took. The refusal, if any.
+async function reserveSpawn(root: KataCore, state: State, call: string | undefined, prompt: string): Promise<string | undefined> {
+	for (const [other, spawn] of Object.entries(state.spawns)) if (other !== call && spawn.prompt !== undefined && Date.now() - spawn.at < SPAWN_TTL) await root.delegates.reserve([spawn.prompt], other, NO_JOB);
+	return root.delegates.reserve([prompt], call, NO_JOB);
+}
+
 async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEvent): Promise<HookResult> {
 	const name = event.toolCall?.name, args = event.toolCall?.args ?? {};
 	// A child that runs again after its Stop (answered after a question, say) takes back that exit, or resumes a record already handed back.
@@ -267,8 +280,8 @@ async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEve
 		// A child's own subagents run untracked; a lead's spawn is refused only for what core refuses (a task another session holds).
 		if (child || typeof args.Prompt !== "string") return ASK;
 		await root.tools.call(ctx, { startsChild: true });
-		const refused = await root.delegates.reserve([args.Prompt], event.toolCall?.id, NO_JOB);
-		if (!refused && typeof event.toolCall?.id === "string") state.spawns[event.toolCall.id] = Date.now();
+		const refused = await reserveSpawn(root, state, event.toolCall?.id, args.Prompt);
+		if (!refused && typeof event.toolCall?.id === "string") state.spawns[event.toolCall.id] = { at: Date.now(), prompt: args.Prompt };
 		return refused ? deny(agyText(refused)) : ASK;
 	}
 	const file = taskFile(event);
@@ -374,7 +387,7 @@ async function onStop({ core, root, ctx, state, child }: Run, event: HookEvent):
 	const reminder = await core.session.stop(ctx, last ? [{ role: "assistant", content: last.content }] : []);
 	if (!reminder) return {};
 	state.reminders++;
-	return { decision: "continue", reason: agyText(reminder) };
+	return { decision: "continue", reason: agyText(reminder).replace(/\(reminder \d+\//, `(reminder ${state.reminders}/`) };
 }
 
 export async function handle(event: HookEvent): Promise<HookResult> {

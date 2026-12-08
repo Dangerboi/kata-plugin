@@ -505,6 +505,24 @@ test("two subagents started in parallel each bind to their own item", async () =
   expect(records.find((r: any) => r.id === beta.id)?.planRef).toBe(refs.Beta);
 });
 
+test("a pending spawn refuses a second subagent for the same item", async () => {
+  const lead = conversation();
+  await lead.event("SessionStart");
+  const content = "- [ ] Alpha\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  const ref = refOf((await childrenOf(lead.id))[0]);
+  const alpha = conversation(lead.id);
+  const first = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "First", TypeName: "self" });
+  const second = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "Second", TypeName: "self" });
+  expect(await first.pre()).toEqual({ decision: "ask" });
+  const refused = await second.pre() as { decision: string; reason: string };
+  expect(refused).toEqual({ decision: "deny", reason: `Plan task ${ref} is already delegated.` });
+  await first.post(`Created the following subagent:\n{ "conversationId": "${alpha.id}" }`);
+  const records = savedOf(lead.id).delegates.filter((r: any) => r.planRef === ref);
+  expect(records).toHaveLength(1);
+  expect(records[0].id).toBe(alpha.id);
+});
+
 test("a subagent that names no plan item runs untracked, and one whose result does not parse is left alone", async () => {
   const lead = conversation();
   await lead.event("SessionStart");
@@ -555,6 +573,8 @@ test("Stop reminds the lead of open tasks a few times, and not while subagents s
     expect(reminders).toHaveLength(LIMITS.maxReminders);
     expect(answers.slice(LIMITS.maxReminders)).toEqual([{}, {}]);
     expect((reminders[0] as any).reason).toContain("Count files");
+    expect((reminders[1] as any).reason).toContain("reminder 2/3");
+    expect((reminders[2] as any).reason).toContain("reminder 3/3");
   } finally { limits.boundMs = previousBound; }
 });
 
