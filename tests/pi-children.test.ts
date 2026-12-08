@@ -307,6 +307,32 @@ test("a child that matches no plan task or ticket is untracked: no issue, the un
   leaveChild();
 });
 
+test("an untracked child's active tools lack todo, an assigned child's and a pi without the API keep it", async () => {
+  const parent = await host(); await parent.event("session_start", { reason: "startup" });
+  await parent.init(["Implement tools fixture", "Write tools fixture tests"]);
+  const tools = ["read", "bash", "todo"], marker = process.env.KATA_PI_PARENT!;
+  const untracked = await childOf({ activeTools: tools });
+  await untracked.event("before_agent_start", { prompt: "Reply with exactly: SUBAGENT-OK", systemPromptOptions: { sections: {} } });
+  expect(untracked.activeTools()).toEqual(["read", "bash"]);
+  await untracked.event("session_shutdown");
+  leaveChild();
+  asChild(marker);
+  const assigned = await host({ activeTools: tools }); await assigned.event("session_start", { reason: "startup" });
+  await assigned.event("before_agent_start", { prompt: "Implement tools fixture", systemPromptOptions: { sections: {} } });
+  expect(assigned.activeCalls).toEqual([]);
+  expect(assigned.activeTools()).toEqual(tools);
+  await assigned.event("session_shutdown");
+  leaveChild();
+  asChild(marker);
+  const bare = await host(); await bare.event("session_start", { reason: "startup" });
+  const prompt: any = { prompt: "Reply with exactly: SUBAGENT-OK", systemPromptOptions: { sections: {} } };
+  await bare.event("before_agent_start", prompt);
+  expect(prompt.systemPromptOptions.sections.kata_binding).toContain("you have no Kata issue");
+  expect((await bare.call({ op: "view" })).isError).toBe(true);
+  await bare.event("session_shutdown");
+  leaveChild();
+});
+
 async function endWithReport(child: any, text: string) {
   child.entries.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text }] } });
   await child.event("session_shutdown", { reason: "quit" });

@@ -333,9 +333,26 @@ export default async function piKata(pi: ExtensionAPI) {
 		if (notice) return { content: [...event.content, { type: "text", text: notice }], structuredContent: event.structuredContent };
 	});
 
+	// An untracked child is only ever refused `todo`: leave it out of the tools pi declares to the model, and put it back if the
+	// child's record later says otherwise. A pi without the active-tools API keeps the tool, and its refusal answers.
+	function syncTodoTool(ctx: ExtensionContext) {
+		try {
+			if (typeof pi.getActiveTools !== "function" || typeof pi.setActiveTools !== "function") return;
+			const active = pi.getActiveTools();
+			const has = active.includes("todo");
+			const offer = core.delegates.offersTodo(ctx);
+			if (has && !offer) pi.setActiveTools(active.filter(name => name !== "todo"));
+			else if (!has && offer) pi.setActiveTools([...active, "todo"]);
+		}
+		catch (error) { debug(`Kata could not change the active tools: ${String(error)}`); }
+	}
+
 	pi.on("before_agent_start", async (event, ctx) => {
 		const child = childParent();
-		if (child) await core.delegates.join(ctx, child, startingText(event));
+		if (child) {
+			await core.delegates.join(ctx, child, startingText(event));
+			syncTodoTool(ctx);
+		}
 		exportParent(ctx);
 		const native = nativeSupplies(ctx.cwd);
 		if (native) core.session.stopInbox();

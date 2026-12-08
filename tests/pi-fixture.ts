@@ -24,12 +24,16 @@ export function piFixture(options: { adopt?: boolean } = {}) {
     const app = fakeHost({ run: (args, opts) => run(args, opts.cwd, opts.timeout, options.env), cwd: options.cwd || cwd, sid, header: options.header, entries: options.entries,
       before: options.before, exec: options.exec, agentsview: options.agentsview });
     const commands = new Map<string, any>(), messages: any[] = [], models: any[] = [], thinking: any[] = [];
+    // `activeTools`: a pi that has the active-tools API, starting with these; `activeCalls` records each `setActiveTools`.
+    let active: string[] = options.activeTools ?? [];
+    const activeCalls: string[][] = [];
     const { ctx } = app;
     Object.assign(ctx, { hasUI: options.hasUI ?? true, mode: options.mode || "tui", model: options.model, modelRegistry: options.modelRegistry });
     const api: any = {
       ...app.api,
       ...(options.omp ? { zod: {} } : {}),
       ...(options.tools ? { getAllTools: () => options.tools } : {}),
+      ...(options.activeTools ? { getActiveTools: () => [...active], setActiveTools: (names: string[]) => { active = [...names]; activeCalls.push([...names]); } } : {}),
       getSessionName: () => options.sessionName,
       registerCommand: (name: string, value: any) => commands.set(name, value),
       sendMessage: (...args: any[]) => messages.push(args),
@@ -46,7 +50,7 @@ export function piFixture(options: { adopt?: boolean } = {}) {
     await piKata(api);
     if (options.nativeOrder === "plugin-first") await native();
     return { ctx, sid, tool: app.tool, entries: app.entries, calls: app.calls, notices: app.notices, widgets: app.widgets, handlers: app.handlers,
-      messages, commands, models, thinking, event: app.event, call: (params: any) => app.call(params),
+      messages, commands, models, thinking, activeCalls, activeTools: () => active, event: app.event, call: (params: any) => app.call(params),
       contextReady: Promise.all([app.answered("agent-contract-hook"), app.answered("inbox")]),
       command: (args: string) => commands.get("todo").handler(args, ctx),
       init: (items = ["Implement pi fixture", "Verify pi fixture"]) => app.init(items),

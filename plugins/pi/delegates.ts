@@ -430,6 +430,7 @@ export interface Delegates {
 	// A turn of the delegate began: one that settled (or handed its issue back) meanwhile is taken up again as a resume does, and an exit not yet settled is taken back.
 	woken(id: string, within: Job): Promise<void>;
 	assignment(ctx: any): DelegateAssignment | undefined;
+	offersTodo(ctx: any): boolean;
 	unassigned(ctx: any): string;
 	holds(ref: string): boolean;
 	// The name of this session's delegate that started and did not fail and holds `ref`: a failed assignment holds nothing.
@@ -1495,6 +1496,9 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const r = env.store.of(ctx);
 			if (r?.state === "assigned" && r.ref && r.binding) return { ref: r.ref, workspace: r.binding.workspace, teammate: r.teammate, binding: r.binding, leaveOpen: r.leaveOpen };
 		},
+		// Whether the model is shown `todo`: not once the delegate is known to be untracked, which only ever refuses it. The lead, an assigned
+		// delegate and one not yet decided (no record, or a slow Kata) keep it.
+		offersTodo: ctx => !isUntracked(env.store.of(ctx)),
 		unassigned(ctx) {
 			const r = env.store.of(ctx);
 			if (!r) return `Kata assignment unavailable; the lead must assign this delegate an issue before it uses ${env.wording.tool}.`;
