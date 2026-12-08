@@ -76,8 +76,8 @@ function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, i
 function asListItems(plan: readonly PlanItem[], items: readonly Item[]): ListItem[] {
 	const groups = groupsOf(plan);
 	return items.map(item => {
-		const group = groups.get(item.content);
-		return item.status === "completed" && group && representative(group).status === "abandoned" ? { content: item.content, status: "cancelled" } : item;
+		const group = groups.get(item.content), task = group && representative(group);
+		return item.status === "completed" && task?.status === "abandoned" ? { content: item.content, status: "cancelled" } : item.status === "in_progress" && task?.status === "blocked" ? { ...item, blocker: task.blocker || "blocked" } : item;
 	});
 }
 
@@ -103,10 +103,10 @@ export function gate(planner: Planner, items: Item[]): Promise<GateResult> {
 			if (op.op === "start" && held) { stayed.push(`"${op.task}" stays pending in Kata: its ticket ${held.ref} is held by your subagent ${held.delegate}. Send it pending until the subagent lets go.`); continue; }
 			const [name, params] = coreOp(op, init);
 			init = false;
+			if (op.op === "append") for (const item of op.items) accepted.add(item);
 			result = await planner.todo(name, params, job);
 			ran = true;
 			if (result.isError) {
-				if (op.op === "append") for (const item of op.items) accepted.add(item);
 				await planner.accept([...accepted]);
 				return { refusal: [result.kata.notice || result.text, ...stayed, `Earlier changes of this call may have been applied. ${planTail(planOf(result))}`].join("\n") };
 			}

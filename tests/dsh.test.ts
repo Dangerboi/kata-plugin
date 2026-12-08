@@ -7,6 +7,8 @@ import { quote } from "../core/shell-lex";
 import * as dsh from "../plugins/dsh/kata";
 import { shellOutcome } from "../plugins/dsh/host";
 import { nodePlatform } from "../plugins/dsh/node-host";
+import { gate } from "../plugins/dsh/todo";
+import type { Planner } from "../plugins/dsh/lead";
 
 const PROJECT = "dshtest";
 const AUTHOR = "dsh-builder";
@@ -40,6 +42,35 @@ async function planOf(id: string) {
 	return { parent, children };
 }
 const close = (ref: string) => kata(["close", ref, "--done", "--message", MESSAGE, "--evidence", EVIDENCE[0], "--json"]);
+
+test("resending a blocked item while adding work leaves the block in place", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Wait for review", "in_progress"]));
+	const ref = qref((await planOf(id)).children[0]);
+	await kata(["meta", "set", ref, "todo.status", "blocked", "--json"]);
+	await kata(["meta", "set", ref, "work.attention_msg", "Waiting for review", "--json"]);
+	const result = await host.callTool(id, "todo_write", todos(["Wait for review", "in_progress"], ["Other work", "pending"]));
+	expect(result.denied).toBeUndefined();
+	expect((await show(ref)).issue.metadata["todo.status"]).toBe("blocked");
+});
+
+test("a successful append remains session-owned when a later start fails", async () => {
+	let accepted = ["Existing"];
+	const tasks = [{ content: "Existing", status: "pending", ref: "test#old" }];
+	const planner = {
+		id: "lead",
+		batch: async (fn: any) => fn({}),
+		accepted: () => accepted,
+		accept: async (items: string[]) => { accepted = items; },
+		todo: async (op: string, params: any) => {
+			if (op === "append") tasks.push(...params.items.map((content: string) => ({ content, status: "pending", ref: "test#new" })));
+			return { text: op === "start" ? "start failed" : "ok", isError: op === "start", kata: { parent: "test#parent", phases: [{ tasks: [...tasks] }] } };
+		},
+	} as unknown as Planner;
+	await gate(planner, [{ content: "Existing", status: "in_progress" }, { content: "Added", status: "pending" }]);
+	const next = await gate(planner, [{ content: "Existing", status: "pending" }]);
+	expect("refusal" in next && next.refusal).toContain('"Added" is missing from the list: keep it, or drop it in your shell first');
+});
 
 test("the package dsh installs loads under Node from its built entry", () => {
 	const dir = path.join(root, "plugins", "dsh");

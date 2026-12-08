@@ -4,6 +4,8 @@ All notable changes to the `kata-cc` Claude Code plugin are listed here. The for
 
 ## [Unreleased]
 
+- The ref guard also checks `str_replace_editor` writes in `file_text`, `insert_text` and `new_str`.
+
 ## [3.5.0] - 2026-12-08
 
 ### Added

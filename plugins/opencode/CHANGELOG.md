@@ -4,6 +4,8 @@ All notable changes to `@dangerboi/kata-opencode` are listed here. The format fo
 
 ## [Unreleased]
 
+- The ref guard also checks `str_replace_editor` writes in `file_text`, `insert_text` and `new_str`.
+
 ## [2.6.0] - 2026-12-08
 
 ### Added
