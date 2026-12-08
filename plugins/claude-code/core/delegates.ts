@@ -209,7 +209,7 @@ export interface DelegateRecord {
 	runAgent?: number;
 	// The item this Workflow agent shares with the agent of its run that holds it: it works `ref`, a child issue made under `item` (named `title`) when it is decided;
 	// `told` is set by the todo result that told the lead.
-	childOf?: { item: string; title: string; ref?: string; told?: boolean };
+	childOf?: { item: string; title: string; ref?: string; told?: boolean; closed?: boolean };
 	// The plan phase a `Kata task:` line of this agent's prompt makes its item under, when the host says (a Workflow's, for Claude Code).
 	itemPhase?: string;
 	// The plan item its `Kata task:` line made, with the phase it went under; `told` is set by the todo result that told the lead.
@@ -404,9 +404,9 @@ interface DelegatesEnv {
 	recordParent(job: Job): Promise<Pick<Binding, "parent" | "workspace"> | undefined>;
 	// Lists an untracked delegate in `where`, an automatic parent made for delegates alone: its line in the body and, for the first two, the title (see describeRun).
 	describeParent(job: Job, where: Pick<Binding, "parent" | "workspace">, delegate: { name?: string; description?: string }): Promise<void>;
-	// Holds the done close of `ref` (as the agent wrote it: `close <ref> --done …`) until its open children close, when Kata refuses it for them and each of them is a child issue of a Workflow agent: those children, or undefined when not held.
+	// Holds the done close of `ref` (as the agent wrote it: `close <ref> --done …`) until its open children close.
 	// `holder`: the delegate record whose close it is.
-	holdClose(job: Job, ref: string, cwd: string, args: string[], holder: string): Promise<string[] | undefined>;
+	holdClose(job: Job, ref: string, cwd: string, args: string[], holder: string): Promise<void>;
 	// Whose held close `ref` carries: a delegate record's id, or the lead's own; undefined when none.
 	heldBy(ref: string): string | undefined;
 	// Drops the held close of `ref` its holder's failed or cut-off run leaves. Silent: the lead hears of the exit as of any other.
@@ -414,7 +414,7 @@ interface DelegatesEnv {
 	// Drops the held close of `ref` because another agent took the item up, and tells the lead once.
 	dropHeldClose(ref: string, reason: string): void;
 	// The holder handed the held item back itself: the hold now stands on the status and teammate that hand back wrote.
-	rebaseHeldClose(job: Job, ref: string, written: { status: string; teammate: string }): void;
+	rebaseHeldClose(job: Job, ref: string, written: { status?: string; teammate?: string }): void;
 	// Arms the settlement timer: a settle Kata throttled runs again on the next drain, turn end or not.
 	retryLater(): void;
 	// A tracked delegate with an issue runs in `dir`, a folder that is not the lead's: the lead core says whether it is in another project than the issue's.
@@ -453,9 +453,9 @@ export interface Delegates {
 	reserve(texts: string[], call: string | undefined, within: Job, run?: string): Promise<string | undefined>;
 	// Whether `ref` is a child issue made for a Workflow agent that shares an item.
 	isChild(ref: string): boolean;
-	// The delegate's own done close of its issue (`ref`, `args`: see `doneCloses`) ran and may have been refused for open children: when Kata still shows the issue open and each of its open children is a child issue of a Workflow agent
-	// that shared it, the close is held and retried once they close, and the delegate's exit raises nothing. The line to tell the agent, or undefined when nothing is held (the close landed, or Kata refused it for another reason).
-	closeRefused(id: string, close: { ref: string; args: string[] }, within: Job): Promise<string | undefined>;
+	// The delegate is about to run its own done close of its issue (`ref`, `args`: see `doneCloses`). When the records show open child issues of Workflow agents that shared the item, the close is held, not run: the plugin runs it as written once Kata reports the children closed.
+	// The line to tell the agent in place of running the close, or undefined when nothing is held. No Kata call decides it.
+	holdOwnClose(id: string, close: { ref: string; args: string[] }, within: Job): Promise<string | undefined>;
 	// The delegate ran a tool: its first blocks the rollback at exit. Later uses change nothing.
 	used(id: string, within: Job): Promise<void>;
 	// `used`, then a use after the run ended (or while its assignment failed) goes on with the record. Resolves once that retry settled.
@@ -1022,18 +1022,22 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 	// A delegate gives its plan task's teammate back, from itself to `to` (the lead, or the one a rollback saved), but only while it
 	// is still the delegate's. `issue` is a fresh read. With a `status` (`null` unsets it), that goes first and the teammate last,
 	// after a fresh read checks the teammate is still the one being replaced, and is written under that read's revision: a failure
-	// partway leaves the delegate's teammate in place, which is what a retry looks for. Returns the revision after the writes.
-	async function releaseTeammate(job: Job, ref: string, cwd: string, issue: KataIssue, { from, to, status }: { from: string; to: string | undefined; status?: string | null }): Promise<number> {
+	// partway leaves the delegate's teammate in place, which is what a retry looks for. Returns the revision after the writes and what they wrote
+	// (`status`, `teammate`: the value each now has; one it did not write is absent).
+	async function releaseTeammate(job: Job, ref: string, cwd: string, issue: KataIssue, { from, to, status }: { from: string; to: string | undefined; status?: string | null }): Promise<{ revision: number; wrote: { status?: string; teammate?: string } }> {
 		const current = teammateOf(issue);
-		if (current === (to ?? "") || current !== from) return issue.revision;
+		if (current === (to ?? "") || current !== from) return { revision: issue.revision, wrote: {} };
 		let read = issue;
+		const wrote: { status?: string; teammate?: string } = {};
 		if (status !== undefined) {
 			await env.kata.run(job, [...(status === null ? ["meta", "unset", ref, META.status] : ["meta", "set", ref, META.status, status]), "--if-match", String(issue.revision)], cwd);
+			wrote.status = status ?? "";
 			read = (await env.kata.show(job, ref, cwd)).issue;
-			if (teammateOf(read) !== current) return read.revision;
+			if (teammateOf(read) !== current) return { revision: read.revision, wrote };
 		}
 		await setTeammate(job, ref, cwd, to, read.revision);
-		return read.revision + 1;
+		wrote.teammate = to ?? "";
+		return { revision: read.revision + 1, wrote };
 	}
 
 	// A Kata CLI before `kata notify --no-replace` answers the unknown flag with its usage exit (2) and no code; a newer CLI with an older daemon answers `daemon_api_too_old`.
@@ -1061,12 +1065,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		}
 	}
 
-	async function handBack(job: Job, r: DelegateRecord, ref: string, cwd: string, quiet: boolean) {
+	// `rebase`: the delegate's own held close stands on this item, and what the hand back wrote is what it now stands on.
+	async function handBack(job: Job, r: DelegateRecord, ref: string, cwd: string, quiet: boolean, rebase: boolean) {
 		const lead = r.leadTeammate;
 		const issue: KataIssue = (await env.kata.show(job, ref, cwd)).issue;
 		// The lead closed it meanwhile: nothing to hand back, and what the delegate marks is returned.
 		if (issue.status === "closed") { if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue); return; }
-		await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
+		const { wrote } = await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
+		if (rebase) env.rebaseHeldClose(job, ref, wrote);
 		if (!quiet) {
 			await env.kata.run(job, reviewLabelArgs(ref), cwd);
 			const to = env.keptInbox(r.leadInbox) ?? env.derivedInbox() ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
@@ -1176,7 +1182,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 
 	// An exiting delegate returns the closed issue it holds; it moves the teammate only while it is still its own, as hand back does.
 	async function returnExited(job: Job, r: DelegateRecord, ref: string, cwd: string, issue: KataIssue) {
-		await clearMarks(job, ref, cwd, issue, { revision: await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: r.leadTeammate || undefined }), outcome: r.exited, release: true });
+		await clearMarks(job, ref, cwd, issue, { revision: (await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: r.leadTeammate || undefined })).revision, outcome: r.exited, release: true });
 	}
 
 	// A comment as a reply to `target` when there is one. Kata refusing the reply (the comment is gone, a reply of this kind is already
@@ -1302,6 +1308,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Closed: the delegate holding the issue returns it to the lead; only an assigned delegate reports on it (a failed or
 		// cut-off assignment never did).
 		if (issue.status === "closed") {
+			if (r.childOf?.ref) r.childOf.closed = true;
 			if (holding(r, issue)) await returnExited(job, r, ref, cwd, issue);
 			// A delegate posts nothing more on a closed issue once it went on after an earlier run (a follow-up), or went idle, its first turn that closes it
 			// included: its own comment stands as its finding.
@@ -1373,8 +1380,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			const flagged = await env.work(job, ref, META.attention, "needs-human", cwd, decision);
 			await env.work(job, ref, META.attentionMsg, handBackAttention(nameOf(r), r.exited!), cwd, flagged);
 		}
-		await handBack(job, r, ref, cwd, quiet);
-		if (quiet && holds) env.rebaseHeldClose(job, ref, { status: "pending", teammate: r.leadTeammate });
+		await handBack(job, r, ref, cwd, quiet, quiet && holds);
 		r.state = "handed-back"; save(job, r);
 	}
 
@@ -1596,15 +1602,17 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		holds: holdsRef,
 		isChild: ref => env.store.records().some(r => !!r.childOf?.ref && sameRef(r.childOf.ref, ref)),
-		async closeRefused(id, close, within) {
-			// Only an item some agent shares has children to wait for: any other close is not looked at, so an agent's done costs no Kata call.
-			if (!env.store.records().some(o => !!o.childOf && sameRef(o.childOf.item, close.ref))) return undefined;
+		async holdOwnClose(id, close, within) {
+			// Decided from the records alone: only an item some agent of the run shares has children to wait for, and any other close is not looked at.
+			const openOf = (item: string) => env.store.records().filter(o => !!o.childOf?.ref && !o.childOf.closed && sameRef(o.childOf.item, item)).map(o => o.childOf!.ref!);
+			if (!openOf(close.ref).length) return undefined;
 			try {
 				return await env.serial(async job => {
 					const r = env.store.get(id), ref = r && refOf(r);
 					if (!r || !ref || !r.binding || r.state !== "assigned" || r.childOf || !sameRef(ref, close.ref)) return undefined;
-					const open = await env.holdClose(job, ref, r.binding.workspace, close.args, r.id);
-					if (!open) return undefined;
+					const open = openOf(ref);
+					if (!open.length) return undefined;
+					await env.holdClose(job, ref, r.binding.workspace, close.args, r.id);
 					env.tell(`close-held:${ref}`, closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
 					return closeHeldAgentLine(ref, open);
 				}, within);

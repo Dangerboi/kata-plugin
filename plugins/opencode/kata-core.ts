@@ -684,7 +684,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
 		},
 		describeParent: (job, where, delegate) => describeParent(job, where, delegate),
-		holdClose: (job, ref, cwd, args, holder) => holdTaskClose(job, ref, cwd, args, holder, true),
+		holdClose: (job, ref, cwd, args, holder) => holdAgentClose(job, ref, cwd, args, holder),
 		heldBy: ref => settlement.heldBy(ref),
 		cancelHeldClose: ref => { settlement.cancelHeldClose(ref); },
 		dropHeldClose: (ref, reason) => { if (settlement.cancelHeldClose(ref)) { dropHeld(ref, reason); } },
@@ -1621,8 +1621,13 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// `asked` is false for a close the plugin makes on its own (the PR sweep): it labels no session.
 	async function transition(job: Job, task: Task, to: Status, change: Change, cwd: string, validated?: KataIssue, asked = true): Promise<void> {
 		const from = task.status;
-		// The lead's own block, restart or pause of an item that carries a held close ends it now: a later start must not bring that close back on the item's new state. A done or drop leaves it to their own paths.
+		await transitionWrite(job, task, to, change, cwd, validated, asked);
+		// The lead's own block, restart or pause of an item that carries a held close ends it, once its write landed (a refused one leaves the hold): a later start must not bring that close back on the item's new state. A done or drop leaves it to their own paths.
 		if (to !== "completed" && to !== "abandoned" && !(from === to && to !== "blocked") && settlement.cancelHeldClose(task.ticket ?? task.ref)) persist(job);
+	}
+
+	async function transitionWrite(job: Job, task: Task, to: Status, change: Change, cwd: string, validated: KataIssue | undefined, asked: boolean): Promise<void> {
+		const from = task.status;
 		if (from === to && to !== "blocked") {
 			// Starting a started plan task again changes only its mark: a task no session holds (released by a graceful end, or
 			// older than the mark) becomes this session's.
@@ -2312,9 +2317,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 
 	// The close of a plain task whose Kata refused it for open children, held (see settlement.ts) when each of them is a child issue of a Workflow agent that shared the item: it is retried
 	// whole, with its message, comment and evidence, once they close. The open children, or undefined when the close is not held (anything else Kata refuses stays the caller's error).
-	// `probe`: the close is an agent's own, which may not have been refused at all (a failed command around it, a validation refusal Kata makes before it counts children): a dry run of
-	// it asks Kata for its error code, and only `parent_has_open_children` holds it.
-	async function holdTaskClose(job: Job, ref: string, cwd: string, written: string[], holder: string, probe = false): Promise<string[] | undefined> {
+	async function holdTaskClose(job: Job, ref: string, cwd: string, written: string[], holder: string): Promise<string[] | undefined> {
 		const shown = await kata.show(job, ref, cwd);
 		if (shown.issue.status !== "open") return undefined;
 		const open = openChildren(shown, ref);
@@ -2322,23 +2325,17 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		// The retry guards the revision it reads and keys itself.
 		const args: string[] = [];
 		for (let i = 0; i < written.length; i++) { if (written[i] === "--if-match" || written[i] === "--idempotency-key") i++; else args.push(written[i]!); }
-		if (probe) {
-			try { await kata.run(job, probeArgs(args), cwd); return undefined; }
-			catch (error) { if (!isKataCode(error, "parent_has_open_children")) return undefined; }
-		}
 		settlement.holdClose(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder, mark: heldMark(namespace, shown.issue) }, cwd);
 		persist(job);
 		return open;
 	}
 
-	// The dry run of a held close. Kata refuses `--docbank` beside `--dry`, so a stand-in test evidence takes the files' place: the probe asks only for Kata's error code.
-	function probeArgs(args: string[]): string[] {
-		const probe: string[] = [];
-		let files = false;
-		for (let i = 0; i < args.length; i++) {
-			if (args[i] === "--docbank") { files = true; i++; } else if (args[i]!.startsWith("--docbank=")) files = true; else probe.push(args[i]!);
-		}
-		return [...probe, ...(files ? ["--test", "docbank"] : []), "--dry"];
+	// An agent's own done close, held before it runs (the records decided it, no Kata call did): `args` is the close as the agent wrote it. The item as it looks now is read for the hold to stand on;
+	// a read that fails leaves the hold without that guard.
+	async function holdAgentClose(job: Job, ref: string, cwd: string, args: string[], holder: string) {
+		const issue = await kata.show(job, ref, cwd).then(shown => shown.issue, error => { debug(error); return undefined; });
+		settlement.holdClose(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder, mark: issue ? heldMark(namespace, issue) : undefined }, cwd);
+		persist(job);
 	}
 
 	// A held close dropped (the item is no longer the finished one it was made for): the lead is told.
@@ -2363,8 +2360,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// The retry of a held close: the close as it was written, under the revision read now.
 	async function closeHeld(job: Job, ref: string, args: string[], request: { key: string; cwd: string }) {
 		const decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
-		// Kata refuses `--docbank` beside the revision guard and the key: such a close goes as written, and the drain has just read the item it stands on.
-		const guard = args.includes("--docbank") ? [] : ["--if-match", String(decision.revision), "--idempotency-key", request.key];
+		// Kata refuses `--docbank` (either form) beside the revision guard and the key: such a close goes as written, and the drain has just read the item it stands on.
+		const guard = args.some(arg => arg === "--docbank" || arg.startsWith("--docbank=")) ? [] : ["--if-match", String(decision.revision), "--idempotency-key", request.key];
 		await settlement.close(job, [...args, ...guard], request.cwd);
 		closedCount++;
 		await tidyAfterClose(job, ref, request.cwd, afterClose(decision, "done")).catch(debug);
@@ -4959,7 +4956,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 			check: delegates.check,
 			release: delegates.release,
 			reserve: delegates.reserve,
-			closeRefused: delegates.closeRefused,
+			holdOwnClose: delegates.holdOwnClose,
 			untrackedAtSpawn: delegates.untrackedAtSpawn,
 			toldAtSpawn: delegates.toldAtSpawn,
 			used: delegates.used,

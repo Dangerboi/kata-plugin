@@ -74,7 +74,7 @@ export interface Settlement {
 	// Drops the held close of a plain task or ticket whose agent did not finish (a ticket's close that is not an agent's stays: its items decide it). True when it dropped one.
 	cancelHeldClose(ref: string): boolean;
 	// The plugin itself handed the held item back: the hold now stands on the status and teammate that hand back wrote (the identity of the agent that took it up stays what it was).
-	rebaseHeldClose(ref: string, written: { status: string; teammate: string }): void;
+	rebaseHeldClose(ref: string, written: { status?: string; teammate?: string }): void;
 	addAutoParent(binding: Binding): void;
 	dropAutoParent(parent: string): void;
 	// The plan parent was deleted: drop its automatic parent's close and its plan tasks' pending closes.

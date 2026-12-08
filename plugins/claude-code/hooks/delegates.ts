@@ -358,29 +358,29 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	if (e.agentId === undefined || e.tool === TODO_TOOL_NAME) return next(e);
 	const live = runtime();
 	live?.deciding.get(e.agentId)?.cancel();
+	const held = live && await heldClose($, live, e);
+	if (held !== undefined) return { deny: held };
 	const result = await delegateCall($, e, next);
 	if (live) noteBackground(live, e, result);
-	return live ? withInbox($, live, e.agentId, await heldClose($, live, e, result)) : result;
+	return live ? withInbox($, live, e.agentId, result) : result;
 };
 
-// A subagent's own done close of its item (`kata close <its item> --done`, alone in its command, or Kata's MCP `close`) that failed: the core asks Kata whether it refuses that close for the open child
-// issues of the agents that share the item and, when it does, holds the close and retries it once they close, and the agent is told so. A call that succeeded, a `--dry` close and a failed command around a close are not looked at.
+// A subagent's own done close of its item (`kata close <its item> --done`, alone in its command, or Kata's MCP `close`), checked before it runs: when the records show open child issues of the agents that share the item, the
+// call is denied and the core holds the close as written and runs it once Kata reports the children closed. A `--dry` close and a command with more in it than the close are not looked at.
 // Only a Workflow run's agents share an item, so only this host can have children to wait for.
-async function heldClose($: EngineInterface, rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result: ToolCallResult): Promise<ToolCallResult> {
-	const failed = result.isError === true || (typeof result.result === "object" && result.result !== null && (result.result as { isError?: unknown }).isError === true);
-	if (e.agentId === undefined || !failed || result.deny !== undefined) return result;
+async function heldClose($: EngineInterface, rt: Runtime, e: Parameters<Hook<"tool.call">>[1]): Promise<string | undefined> {
+	if (e.agentId === undefined) return undefined;
 	try {
 		const found = await find($, e.agentId);
-		if (!found?.record?.binding || found.record.state !== "assigned") return result;
+		if (!found?.record?.binding || found.record.state !== "assigned") return undefined;
 		const closes = e.tool === "Bash" ? typeof e.command === "string" ? found.rt.core.shell.doneCloses(e.command, found.record.binding.workspace) : [] : [mcpDoneClose(e.tool, e)].flatMap(close => close ? [close] : []);
 		for (const close of closes) {
-			const line = await waitFor($, found.rt, found.rt.core.delegates.closeRefused(found.record.id, close, NO_JOB), EVENT_MS);
-			if (line) return { ...result, context: [...(result.context ?? []), line] };
+			const line = await waitFor($, found.rt, found.rt.core.delegates.holdOwnClose(found.record.id, close, NO_JOB), EVENT_MS);
+			if (line) return line;
 		}
 	} catch (error) {
 		rt.debug(error);
 	}
-	return result;
 }
 
 // A delegate's own Kata inbox, after any of its tool results but `todo`: what changed since it last saw it (see `tools.inbox`).
