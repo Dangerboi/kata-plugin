@@ -55,7 +55,7 @@ function build(options: { fail?: (args: string[]) => Error | undefined; running?
     timer: (fire, ms) => { delays.push(ms); timers.add(fire); return () => { timers.delete(fire); }; },
     due: () => { due++; },
     delegatesRunning: () => options.running?.() ?? false,
-    itemsOpen: ticket => itemsOpen.has(ticket), heldDropped: () => {}, heldByAgent: () => false,
+    itemsOpen: ticket => itemsOpen.has(ticket), heldDropped: () => {}, isRunChild: () => true, heldStuck: async () => {}, heldByAgent: () => false,
     performTask: (_job, pending) => handlers.task(pending),
     performTicket: (_job, ticket) => handlers.ticket(ticket),
     flag: async (_job, ref, _cwd, error) => { flagged.push({ ref, error }); },

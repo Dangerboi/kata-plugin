@@ -23,7 +23,7 @@ import { createPiChild } from "./pi-child";
 import { createLabels } from "./agentsview";
 import { kataWait, LIMITS } from "./limits";
 import { expandHome, findKataToml, projectOfToml, readKataToml } from "./kata-toml";
-import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, workFolderLine, delegateFolderLine, waitEndedLine, workflowUnreadableLine, workflowUntrackedLine, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
+import { closeCommand, nativeTodoRules, NATIVE_WORDING, RULES, TODO_PARAMS, TODO_WORDING, lookalikeLine, LOOKALIKES_NAMED, todoNoticeLine, unboundClaimLine, REFS_PENDING, itemRow, reminderRefs, wontfixCommand, citedLine, WONTFIX_DEFERRED_OPTION, WONTFIX_OPTION, workFolderLine, delegateFolderLine, waitEndedLine, workflowUnreadableLine, workflowUntrackedLine, heldStuckLine, heldStuckNote, type ClaimWhy, type ToolWording, type TodoNotice } from "./wording";
 import { forkSourceOf, sessionIdOf as sid, type HostContext, type SavedEntry } from "./host-types";
 import { hookText, readAgentHooks, type AgentHook, type AgentHooks } from "./agent-hook";
 import { supplies, type InboxView, type SessionView, type ViewOptions } from "./session-status";
@@ -636,6 +636,8 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		delegatesRunning: () => delegates.running(),
 		itemsOpen: ticket => state.named.some(t => t.ticket === ticket && OPEN.has(t.status)),
 		heldDropped: dropHeld,
+		isRunChild: ref => delegates.isChild(ref),
+		heldStuck: heldStuck,
 		heldByAgent: ref => delegates.holds(ref),
 		performTask, performTicket: (job, ticket, request) => request.args ? closeHeld(job, ticket, request.args, request) : owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET }).then(decision => closeWith(job, ticket, decision, request)),
 		flag: flagDropped, debug,
@@ -2341,6 +2343,12 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	// A held close dropped (the item is no longer the finished one it was made for): the lead is told.
 	function dropHeld(ref: string, reason: string) {
 		tellLead(`close-dropped:${ref}:${now()}`, `Kata: the close held for ${ref} was dropped because ${reason}. The item stays open.`, undefined, state, true);
+	}
+
+	// An agent's held close that waits on open children no agent of the run closes: flagged for review like an agent's exit with its item left open, and the lead is told once.
+	async function heldStuck(job: Job, ref: string, cwd: string, others: string[]) {
+		await flagForReview(job, { ref }, `${namespace}-held-stuck:${digest(ref, ...others)}`, heldStuckNote(ref, others), cwd);
+		tellLead(`close-stuck:${ref}`, heldStuckLine(ref, others), undefined, state, true);
 	}
 
 	// A drop Kata refused for open children: the error says which, and what to do instead. The hold the item may carry stays (a block of the item cancels it).

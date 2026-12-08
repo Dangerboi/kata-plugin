@@ -454,7 +454,7 @@ export interface Delegates {
 	isChild(ref: string): boolean;
 	// The delegate is about to run its own done close of its issue (`ref`, `args`: see `doneCloses`). When the records show open child issues of Workflow agents that shared the item, the close is held, not run: the plugin runs it as written once Kata reports the children closed.
 	// The line to tell the agent in place of running the close, or undefined when nothing is held. No Kata call decides it.
-	holdOwnClose(id: string, close: { ref: string; args: string[] }, within: Job): Promise<string | undefined>;
+	holdOwnClose(id: string, close: { ref: string; args: string[] }, within: Job): string | undefined;
 	// The delegate ran a tool: its first blocks the rollback at exit. Later uses change nothing.
 	used(id: string, within: Job): Promise<void>;
 	// `used`, then a use after the run ended (or while its assignment failed) goes on with the record. Resolves once that retry settled.
@@ -1365,13 +1365,14 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		// Only observation metadata belongs to the parent; delegate work.* stays untouched.
 		if (host.status && issue.metadata?.[host.status] !== r.exited) await env.kata.run(job, ["meta", "set", ref, host.status, r.exited!, "--if-match", String(issue.revision)], cwd);
 		await postReport(job, r, ref, cwd, shown, exited);
-		// A close of the delegate's own that Kata refused for open children is held: a delegate that failed or was cut off did not finish, so its held close is dropped and the issue is handed back as any other.
+		// A close the delegate made that is held for open children is its own done: a delegate that failed did not finish, so its held close is dropped and the issue is handed back as any other.
+		// One cut off (a restart, an abort) did say it was done, so its hold stays for the drain.
 		const failedExit = r.exited === "failed" || r.exited === "aborted";
 		const holds = env.heldBy(ref) === r.id;
-		if (failedExit && holds) env.cancelHeldClose(ref);
+		if (r.exited === "failed" && holds) env.cancelHeldClose(ref);
 		// A lead that told the delegate to leave the issue open asked for this state, and a held close is the delegate's own done: the report stays, nothing else is raised.
 		// Another agent's exit on an item that carries someone else's held close is an exit like any other.
-		const quiet = (!!r.leaveOpen || holds) && !failedExit;
+		const quiet = (!!r.leaveOpen && !failedExit) || (holds && r.exited !== "failed");
 		// The note's key repeats for an exit of the same kind after a follow-up: Kata has that note, which answered the report before, so it stays the one.
 		if (!quiet) await exitNote(job, r, ref, cwd);
 		const decision = quiet ? undefined : await claimForSettle(job, ref, cwd, issue, r.teammate);
@@ -1601,21 +1602,20 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		},
 		holds: holdsRef,
 		isChild: ref => env.store.records().some(r => !!r.childOf?.ref && sameRef(r.childOf.ref, ref)),
-		async holdOwnClose(id, close, within) {
-			// Decided from the records alone: only an item some agent of the run shares has children to wait for, and any other close is not looked at.
+		holdOwnClose(id, close, within) {
+			// Decided here, from the records alone and without the queue: only an item some agent of the run shares has children to wait for, and any other close is not looked at.
+			// Only the recording of the hold waits its turn in the queue, so a busy queue never lets the close run while a hold is owed.
 			const openOf = (item: string) => env.store.records().filter(o => !!o.childOf?.ref && !o.childOf.closed && sameRef(o.childOf.item, item)).map(o => o.childOf!.ref!);
-			if (!openOf(close.ref).length) return undefined;
-			try {
-				return await env.serial(async job => {
-					const r = env.store.get(id), ref = r && refOf(r);
-					if (!r || !ref || !r.binding || r.state !== "assigned" || r.childOf || !sameRef(ref, close.ref)) return undefined;
-					const open = openOf(ref);
-					if (!open.length) return undefined;
-					await env.holdClose(job, ref, r.binding.workspace, close.args, r.id);
-					env.tell(`close-held:${ref}`, closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
-					return closeHeldAgentLine(ref, open);
-				}, within);
-			} catch (error) { env.debug(error); }
+			const r = env.store.get(id), ref = r && refOf(r);
+			if (!r || !ref || !r.binding || r.state !== "assigned" || r.childOf || !sameRef(ref, close.ref)) return undefined;
+			const open = openOf(ref);
+			if (!open.length) return undefined;
+			const workspace = r.binding.workspace;
+			void env.serial(async job => {
+				await env.holdClose(job, ref, workspace, close.args, r.id);
+				env.tell(`close-held:${ref}`, closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
+			}, within).catch(env.debug);
+			return closeHeldAgentLine(ref, open);
 		},
 		liveHolder,
 		tookRef,

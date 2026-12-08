@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { claudeKata, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { assignmentOf, eventually, EVIDENCE, MESSAGE } from "./kata-fixture";
+import { assignmentOf, eventually, EVIDENCE, holdKata, MESSAGE } from "./kata-fixture";
 import { kataMcp } from "./mcp-fixture";
 
 // The Workflow tool on the Claude mod, against a real Kata: a hand-made `$` stands in for the engine.
@@ -313,7 +313,7 @@ test("the first agent's own done on an item whose children are open is held, rai
 	await ran(h, "wf-o2");
 	await h.agentCall("wf-o1", "Read");
 	const closed = await agentClose(h, "wf-o1", item, "Parser written by the first agent.");
-	expect(closed.deny).toContain(`Your close of ${item} is held: 1 child issue of this run is still open (${child})`);
+	expect(closed.deny).toContain(`Your close of ${item} is held: 1 child issue of this run is still open as far as the plugin knows (${child})`);
 	expect(closed.deny).toContain("The plugin will run your close as written once it closes; do not close");
 	expect((await show(item)).issue.status).toBe("open");
 	await h.agentTurn("wf-o1", "Finished the parser.");
@@ -784,4 +784,74 @@ test("a hand back that wrote nothing (the teammate was no longer the agent's) le
 	expect(told).toHaveLength(1);
 	expect(told[0]).toContain("its teammate changed in Kata");
 	expect((await show(item)).issue.status).toBe("open");
+});
+
+test("a held close whose item also has an open child no agent of the run closes is dropped at the drain: the item is flagged for review with a note naming both, and the lead is told once", async () => {
+	const h = await started();
+	const { holder, item, child } = await sharedItem(h, "wf_oc");
+	const own = await issue("The ticket's own sub-issue", { parent: item });
+	expect((await agentClose(h, holder, item, "Parser written by the first agent.")).deny).toContain("is held");
+	await finishAndHandBack(h, holder, item);
+	await closeDone(child);
+	const told = (await toldOver(h)).split("\n").filter(line => line.includes(`close held for ${item} was dropped`));
+	expect(told).toHaveLength(1);
+	expect(told[0]).toContain(own);
+	await eventually(async () => (await labelsOf(item)).includes("needs-review"), true);
+	const notes = (await commentsOf(item)).filter(body => body.includes(`close held for ${item} was dropped`));
+	expect(notes).toHaveLength(1);
+	expect(notes[0]).toContain(own);
+	await closeDone(own);
+	await toldOver(h);
+	expect((await show(item)).issue.status).toBe("open");
+});
+
+test("an agent's close is denied at once while the core's queue is busy, and the hold is recorded when the queue frees", async () => {
+	const gate = holdKata();
+	let armed = false;
+	const h = host({ before: (argv, init) => armed ? gate.before(argv, init) : undefined });
+	await h.start();
+	await h.todo({ op: "init", items: ["Implement parser module", "Document the parser output"] });
+	const { holder, item, child } = await sharedItem(h, "wf_bq");
+	armed = true;
+	const busy = h.todo({ op: "view" });
+	await gate.entered;
+	armed = false;
+	const began = performance.now();
+	const closed = await agentClose(h, holder, item, "Parser written by the first agent.");
+	expect(performance.now() - began).toBeLessThan(4000);
+	expect(closed.deny).toContain("is held");
+	expect((await show(item)).issue.status).toBe("open");
+	gate.release();
+	await busy;
+	await finishAndHandBack(h, holder, item);
+	await closeDone(child);
+	await landed(h, item);
+	expect((await show(item)).issue.closed_reason).toBe("done");
+}, 20_000);
+
+test("an agent whose first tool is the denied close keeps the hold: its exit is no idle one", async () => {
+	const h = await started();
+	const first = await spawnOf(h, "wf_fu", 1, "Implement parser module", "wf_fu-1");
+	const second = await spawnOf(h, "wf_fu", 2, "Implement parser module", "wf_fu-2");
+	const item = refOfPrompt(first.prompt), child = refOfPrompt(second.prompt);
+	await ran(h, "wf_fu-2");
+	expect((await agentClose(h, "wf_fu-1", item, "Parser written by the first agent.")).deny).toContain("is held");
+	await finishAndHandBack(h, "wf_fu-1", item);
+	expect(await labelsOf(item)).not.toContain("needs-review");
+	await closeDone(child);
+	expect(await toldOver(h)).not.toContain("was dropped");
+	await landed(h, item);
+	expect((await show(item)).issue.closed_reason).toBe("done");
+});
+
+test("an agent cut off after its close was held keeps the hold: the close lands once the children close and nothing is flagged", async () => {
+	const h = await started();
+	const { holder, item, child } = await sharedItem(h, "wf_ab");
+	expect((await agentClose(h, holder, item, "Parser written by the first agent.")).deny).toContain("is held");
+	await h.agentTurn(holder, "", { isAborted: true });
+	await handedBack(item);
+	expect(await labelsOf(item)).not.toContain("needs-review");
+	await closeDone(child);
+	await landed(h, item);
+	expect((await show(item)).issue.closed_reason).toBe("done");
 });

@@ -44,6 +44,10 @@ export interface SettlementDeps {
 	itemsOpen(ticket: string): boolean;
 	// A held close was dropped because its item changed in Kata since the hold (`reason` says how): the lead is told.
 	heldDropped(ref: string, reason: string): void;
+	// Whether `ref` is a child issue made for an agent of the run: its close the held close waits for. Another open child is nobody's to close here.
+	isRunChild(ref: string): boolean;
+	// An agent's held close waits on open children that no agent of the run will close: the hold is dropped, the item flagged needs-review and the lead told.
+	heldStuck(job: Job, ref: string, cwd: string, others: string[]): Promise<void>;
 	// Whether an agent still holds the issue: its close waits for the agent to hand it back.
 	heldByAgent(ref: string): boolean;
 	performTask(job: Job, pending: TaskClose): Promise<void>;
@@ -259,7 +263,14 @@ export function createSettlement(deps: SettlementDeps): Settlement {
 				// A held close lands only on the item it was held for: unchanged in Kata since the hold, and its children all closed.
 				const changed = pending.args ? heldChange(namespace, view.issue, pending.mark) : undefined;
 				if (changed) { pendingCloses.delete(ticket); failures.delete(ticketKey(ticket)); throttled.delete(ticket); deps.heldDropped(ticket, changed); continue; }
-				if (openChildren(view, ticket).length) continue;
+				const open = openChildren(view, ticket);
+				if (open.length) {
+					const others = pending.args && pending.holder !== LEAD ? open.filter(child => !deps.isRunChild(child)) : [];
+					if (!others.length) continue;
+					await deps.heldStuck(job, ticket, pending.cwd, others);
+					pendingCloses.delete(ticket); failures.delete(ticketKey(ticket)); throttled.delete(ticket);
+					continue;
+				}
 				await deps.performTicket(job, ticket, pending);
 				pendingCloses.delete(ticket); failures.delete(ticketKey(ticket));
 			} catch (error) {

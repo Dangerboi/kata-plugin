@@ -375,8 +375,9 @@ async function heldClose($: EngineInterface, rt: Runtime, e: Parameters<Hook<"to
 		if (!found?.record?.binding || found.record.state !== "assigned") return undefined;
 		const closes = e.tool === "Bash" ? typeof e.command === "string" ? found.rt.core.shell.doneCloses(e.command, found.record.binding.workspace) : [] : [mcpDoneClose(e.tool, e)].flatMap(close => close ? [close] : []);
 		for (const close of closes) {
-			const line = await waitFor($, found.rt, found.rt.core.delegates.holdOwnClose(found.record.id, close, NO_JOB), EVENT_MS);
-			if (line) return line;
+			const line = found.rt.core.delegates.holdOwnClose(found.record.id, close, NO_JOB);
+			// The denied close is the agent's use of a tool: its exit is no idle one that rolls the item back.
+			if (line) { void found.rt.core.delegates.used(found.record.id, NO_JOB); return line; }
 		}
 	} catch (error) {
 		rt.debug(error);
