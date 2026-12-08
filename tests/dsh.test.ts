@@ -90,7 +90,7 @@ test("Kata's attention hook is told a harness it accepts, never dsh", async () =
 	// Attention starts for the session's KATA_REF issue, which the session's actor holds.
 	await kata(["claim", ticket, "--json"]);
 	const { host, id } = await startLead({ ref: ticket });
-	await poll(async () => (await show(ticket)).metadata?.["work.attention"], value => value === "ok", 8000).then(value => expect(value).toBe("ok"));
+	await poll(async () => (await show(ticket)).issue.metadata?.["work.attention"], value => value === "ok", 8000).then(value => expect(value).toBe("ok"));
 	const attention = kataCalls().filter(call => call.startsWith("agent-hook attention-native"));
 	expect(attention.length).toBeGreaterThan(0);
 	expect(attention.every(call => call.startsWith(`agent-hook attention-native pi `))).toBe(true);
