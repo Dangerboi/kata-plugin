@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { digest } from "../core/model";
 import { claudeKata, PROJECT, type ClaudeHost } from "./claude-fixture";
-import { daemonWhoami, eventually, unique, until } from "./kata-fixture";
+import { daemonWhoami, eventually, unique, until, withBound } from "./kata-fixture";
+import { LIMITS } from "../plugins/claude-code/core/limits";
 
 // Live inbox delivery in the Claude mod, against a real Kata: a `kata notify` reaches the follower the mod starts through
 // `$.process.spawn`, and leaves through `$.prompt.submit` (idle) or `$.session.append` (the lead's turn is running).
@@ -109,7 +110,8 @@ test("the per-prompt section says the same on the row of a refute", async () => 
 	const h = live(address, {}, { contract: true, liveInbox: false });
 	await h.start();
 	const { verifier, facts, read } = await refuted(address);
-	const context = ((await h.prompt("go")).context ?? []).join("\n");
+	// A loaded machine must not turn an inbox read that answers into a missed section (the prompt waits `boundMs` for it).
+	const context = await withBound(LIMITS, 10_000, async () => ((await h.prompt("go")).context ?? []).join("\n"));
 	expect(context).toContain(`message="${facts} ${read}"`);
 	// The row did not change, so the next prompt does not carry it again.
 	expect(((await h.prompt("again")).context ?? []).join("\n")).not.toContain(facts);
@@ -187,7 +189,7 @@ test("with the live stream off by environment or by option, the per-prompt secti
 		await h.start();
 		const ref = await newIssue();
 		await notify(ref, address, "per-prompt-only-1175");
-		expect(((await h.prompt("go")).context ?? []).join("\n")).toContain("per-prompt-only-1175");
+		expect(await withBound(LIMITS, 10_000, async () => ((await h.prompt("go")).context ?? []).join("\n"))).toContain("per-prompt-only-1175");
 		await clear(ref, address);
 	}
 });
