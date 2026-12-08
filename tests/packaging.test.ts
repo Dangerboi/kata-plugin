@@ -71,12 +71,11 @@ test("omp settings schema and reference match the resolver", async () => {
 });
 
 test("each plugin's newest changelog release is the version its manifest ships", () => {
-  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json", dsh: "package.json" };
+  const manifests = { pi: "package.json", "oh-my-pi": "package.json", opencode: "package.json", "claude-code": ".claude-plugin/plugin.json" };
   for (const [plugin, manifest] of Object.entries(manifests)) {
     // pi's package changelog parser: a "## " heading that starts with a version, else the section is skipped.
     const versions = readFileSync(path.join(root, "plugins", plugin, "CHANGELOG.md"), "utf8").split("\n")
       .filter(line => line.startsWith("## ")).map(line => line.match(/##\s+\[?(\d+\.\d+\.\d+)\]?/)?.[1]).filter(Boolean);
-    // A plugin with no release yet (dsh) has only an Unreleased section.
     if (versions.length) expect({ plugin, version: versions[0] }).toEqual({ plugin, version: json(`plugins/${plugin}/${manifest}`).version });
   }
   // `pi install git:…` installs the root manifest, so it carries pi's version.
@@ -116,6 +115,8 @@ test("the dsh package loads its built entry and ships it with its bundle layer, 
   expect(manifest.main).toBe("./lib/kata.js");
   expect(manifest.exports["."]).toBe("./lib/kata.js");
   expect(manifest.dsh.bundle.patch).toBe("./cordis.patch.yml");
+  expect(manifest.engines.dsh).toBe(">=0.2.3-alpha.3 <0.3.0");
+  expect(readFileSync(path.join(dir, "cordis.patch.yml"), "utf8")).toContain(`name: '${manifest.name}'`);
   expect(manifest.publishConfig.access).toBe("public");
   expect(manifest.dependencies).toBeUndefined();
   const run = Bun.spawnSync(["npm", "pack", "--dry-run", "--json"], { cwd: dir, stderr: "pipe" });

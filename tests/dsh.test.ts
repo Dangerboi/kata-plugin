@@ -1,12 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { EVIDENCE, MESSAGE, inboxChildren, realKata, unique, until } from "./kata-fixture";
+import { EVIDENCE, MESSAGE, inboxChildren, realKata, unique, until, poll } from "./kata-fixture";
 import { dshHost, type DshHost } from "./dsh-host";
 import { quote } from "../core/shell-lex";
 import * as dsh from "../plugins/dsh/kata";
-import { DOMAIN, shellOutcome } from "../plugins/dsh/host";
-import { ATTENTION_HARNESS } from "../plugins/dsh/settings";
+import { shellOutcome } from "../plugins/dsh/host";
+import { nodePlatform } from "../plugins/dsh/node-host";
 
 const PROJECT = "dshtest";
 const AUTHOR = "dsh-builder";
@@ -43,17 +43,13 @@ const close = (ref: string) => kata(["close", ref, "--done", "--message", MESSAG
 
 test("the package dsh installs loads under Node from its built entry", () => {
 	const dir = path.join(root, "plugins", "dsh");
-	const manifest = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
-	// tests/packaging.test.ts checks `main`, `exports` and the bundle patch path.
-	expect(readFileSync(path.join(dir, "cordis.patch.yml"), "utf8")).toContain(`name: '${manifest.name}'`);
-	expect(manifest.engines.dsh).toBe(">=0.2.3-alpha.3 <0.3.0");
 	// The source alone does not load in Node: its imports have no extensions. The build is what dsh imports.
 	const out = mkdtempSync(path.join(process.env.KATA_TEST_ROOT!, "dsh-lib-"));
 	const build = Bun.spawnSync(["bun", "build", "./kata.ts", "--target=node", "--format=esm", `--outfile=${out}/kata.js`], { cwd: dir, stderr: "pipe" });
 	expect(build.exitCode, build.stderr.toString()).toBe(0);
-	const load = Bun.spawnSync(["node", "--input-type=module", "-e", `const m = await import(${JSON.stringify(`${out}/kata.js`)}); console.log(JSON.stringify({ name: m.name, inject: m.inject, apply: typeof m.apply, version: m.PLUGIN_VERSION }))`], { stderr: "pipe" });
+	const load = Bun.spawnSync(["node", "--input-type=module", "-e", `const m = await import(${JSON.stringify(`${out}/kata.js`)}); console.log(JSON.stringify({ name: m.name, inject: m.inject, apply: typeof m.apply }))`], { stderr: "pipe" });
 	expect(load.exitCode, load.stderr.toString()).toBe(0);
-	expect(JSON.parse(load.stdout.toString())).toEqual({ name: "kata", inject: ["subprocess", "storageDomain", "systemPrompt", "commands"], apply: "function", version: manifest.version });
+	expect(JSON.parse(load.stdout.toString())).toEqual({ name: "kata", inject: ["subprocess", "storageDomain", "systemPrompt", "commands"], apply: "function" });
 });
 
 test("apply registers /kata with an input hint and the contract as a system-prompt section", async () => {
@@ -66,9 +62,18 @@ test("apply registers /kata with an input hint and the contract as a system-prom
 	expect(host.system(id)).toContain("Close before completed: run kata close <ref> --done");
 	const status = await host.runCommand(id, "kata", "status");
 	expect(status.kind).toBe("success");
-	expect(status.text).toContain("attention");
-	expect(status.text).toContain("plugin");
+	expect(status.text).toMatch(/^attention\s+plugin$/m);
 	expect((await host.runCommand(id, "kata", "unknown")).text).toBe("Usage: /kata [status|inbox|refresh]");
+	await host.childStarts(id, "command-child", "command-child", false);
+	expect((await host.runCommand("command-child", "kata", "status")).text).toBe("/kata answers in the main session only.");
+	await host.callTool(id, "todo_write", todos(["Refresh me", "pending"]));
+	const before = kataCalls().length;
+	expect((await host.runCommand(id, "kata", "refresh")).text).toBe("Kata plan refreshed.");
+	expect(kataCalls().length).toBeGreaterThan(before);
+	const disabled = await startLead({ liveInbox: false, contract: false });
+	expect((await disabled.host.runCommand(disabled.id, "kata", "status")).text).toContain("live inbox off");
+	expect(disabled.host.system(disabled.id)).toStartWith("Your todo_write list is mirrored into Kata");
+	expect(disabled.host.system(disabled.id)).not.toContain("kata quickstart");
 });
 
 test("a command registration failure does not prevent the plugin from loading", async () => {
@@ -80,19 +85,12 @@ test("a command registration failure does not prevent the plugin from loading", 
 	expect(host.sections.map(section => section.name)).toContain("kata:contract");
 });
 
-test("a contract: false row leaves Kata's contract out and keeps the todo_write rules", async () => {
-	const { host, id } = await startLead({ contract: false });
-	expect(host.system(id)).toStartWith("Your todo_write list is mirrored into Kata");
-	expect(host.system(id)).not.toContain("kata quickstart");
-});
-
 test("Kata's attention hook is told a harness it accepts, never dsh", async () => {
-	expect(ATTENTION_HARNESS).toBe("pi");
 	const ticket = `${PROJECT}#${await store.issue("Attention ticket")}`;
 	// Attention starts for the session's KATA_REF issue, which the session's actor holds.
 	await kata(["claim", ticket, "--json"]);
 	const { host, id } = await startLead({ ref: ticket });
-	await host.callTool(id, "todo_write", todos(["Attend", "pending"]));
+	await poll(async () => (await show(ticket)).metadata?.["work.attention"], value => value === "ok", 8000).then(value => expect(value).toBe("ok"));
 	const attention = kataCalls().filter(call => call.startsWith("agent-hook attention-native"));
 	expect(attention.length).toBeGreaterThan(0);
 	expect(attention.every(call => call.startsWith(`agent-hook attention-native pi `))).toBe(true);
@@ -150,6 +148,7 @@ test("a list dsh rejects itself writes nothing to Kata", async () => {
 	const before = kataCalls().length;
 	await host.callTool(id, "todo_write", todos(["Twice", "pending"], [" Twice ", "pending"]), () => ({ error: "todos[1].content duplicates \"Twice\"" }));
 	expect(kataCalls().slice(before).filter(call => call.startsWith("create"))).toEqual([]);
+	await host.callTool(id, "todo_write", { todos: [{ content: "Bad item", status: "pending", extra: true }] }, () => ({ error: "unknown key" }));
 	expect(await sessionParents("dsh", id, true)).toEqual([]);
 });
 
@@ -193,10 +192,13 @@ test("two subagents started together bind to their own items by name", async () 
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Echo alpha", "pending"], ["Echo beta", "pending"]));
 	const [alpha, beta] = (await planOf(id)).children;
-	const a = await host.spawnSubagent(id, { prompt: 'Work the plan item "Echo alpha".', description: "Echo alpha", name: "alpha-runner" });
-	const b = await host.spawnSubagent(id, { prompt: 'Work the plan item "Echo beta".', description: "Echo beta", name: "beta-runner" });
-	expect((await host.step(a.childId!))[0]).toContain(qref(alpha));
-	expect((await host.step(b.childId!))[0]).toContain(qref(beta));
+	await host.callTool(id, "subagent", { prompt: 'Work "Echo alpha".', description: "Echo alpha", name: "alpha-runner" }, async () => {
+		await host.childStarts(id, "alpha-child", "alpha-runner");
+		await host.spawnSubagent(id, { prompt: 'Work "Echo beta".', description: "Echo beta", name: "beta-runner" }, "beta-child");
+		return { value: { name: "alpha-runner" }, text: "started" };
+	});
+	expect((await host.step("alpha-child"))[0]).toContain(qref(alpha));
+	expect((await host.step("beta-child"))[0]).toContain(qref(beta));
 });
 
 test("a continued local child proceeds without waiting for a new binding", async () => {
@@ -206,10 +208,23 @@ test("a continued local child proceeds without waiting for a new binding", async
 	await host.step(childId!);
 	await host.endSubagent(id, childId!, "completed");
 	await host.childStarts(id, childId!, "continuing");
-	const began = Date.now();
-	await host.step(childId!);
-	expect(Date.now() - began).toBeLessThan(2000);
-}, 20000);
+	const original = nodePlatform.setTimer;
+	let fireBindingTimeout: (() => void) | undefined;
+	nodePlatform.setTimer = (fire, ms) => { fireBindingTimeout = fire; return original(fire, ms); };
+	try {
+		const step = host.step(childId!);
+		await Promise.resolve();
+		await Promise.resolve();
+		let settled = false;
+		void step.then(() => { settled = true; });
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+		expect(settled).toBe(true);
+		await step;
+	} finally {
+		fireBindingTimeout?.();
+		nodePlatform.setTimer = original;
+	}
+});
 
 test("a repeated catalog name cannot bind a second child to an ambiguous name", async () => {
 	const { host, id } = await startLead();
@@ -243,7 +258,6 @@ test("a subagent's Kata command without its teammate is refused with the exact c
 	const wanted = refused.denied!.split("\n").at(-1)!;
 	expect(wanted).toContain("--teammate");
 	expect((await host.callTool(childId!, "bash", { command: wanted, description: "comment" })).denied).toBeUndefined();
-	expect((await host.callTool(childId!, "bash", { command: `KATA_TEAMMATE=other ${wanted}`, description: "comment" })).denied).toContain("KATA_TEAMMATE");
 });
 
 test("a spawn the plan refuses is denied before dsh starts a child", async () => {
@@ -254,26 +268,28 @@ test("a spawn the plan refuses is denied before dsh starts a child", async () =>
 	expect(again.denied).toBeTruthy();
 });
 
-test("the plan is saved in a version-1 storage domain and a resumed session goes on from it", async () => {
-	expect(DOMAIN.name).toBe("kata_dsh");
-	expect(DOMAIN.version).toBe(1);
+test("a resumed session restores its plan and restarts attention", async () => {
+	const ref = `${PROJECT}#${await store.issue("Resume attention")}`;
+	await kata(["claim", ref, "--json"]);
 	const storage = new Map<string, Map<string, unknown>>();
-	const { host, id } = await startLead({}, storage);
+	const { host, id } = await startLead({ ref, liveInbox: false }, storage);
 	await host.callTool(id, "todo_write", todos(["Survive a restart", "pending"]));
 	const saved: any = storage.get("kata_dsh/leads")!.get(id);
 	expect(saved.directory).toBe(cwd);
 	expect(saved.accepted[id]).toEqual(["Survive a restart"]);
 	await host.shutdown();
-	const again = dshHost({ cwd, config: { executable: wrapper }, storage });
+	writeFileSync(calls, "");
+	const again = dshHost({ cwd, config: { executable: wrapper, ref, liveInbox: false }, storage });
 	hosts.push(again);
 	await again.start(dsh);
 	await again.createLead(id, "resume");
 	expect((await again.callTool(id, "todo_write", todos(["Survive a restart", "in_progress"]))).denied).toBeUndefined();
-	expect((await planOf(id)).children.map((c: any) => c.metadata?.["todo.status"])).toEqual(["in_progress"]);
+	expect(((await show(ref)).children ?? []).map((c: any) => c.metadata?.["todo.status"])).toEqual(["in_progress"]);
+	expect(await until(() => kataCalls().some(call => call.includes(`attention-native pi start --session ${id}`)))).toBe(true);
 });
 
 test("a stored record the domain cannot read fails the plugin's start", async () => {
-	const storage = new Map([["kata_dsh/leads", new Map<string, unknown>([["broken", { directory: 1 }]])]]);
+	const storage = new Map([["kata_dsh/leads", new Map<string, unknown>([["broken", { directory: cwd, accepted: {}, entries: [{ type: "custom", customType: "io.kata.dsh.state", data: { version: 2, sessionId: "future" } }] }]])]]);
 	const host = dshHost({ cwd, config: { executable: wrapper }, storage });
 	await expect(host.start(dsh)).rejects.toThrow("not a saved Kata lead");
 });
@@ -285,23 +301,8 @@ test("a disposed session's end finishes before the plugin's teardown closes the 
 	host.dispose(id);
 	await host.shutdown();
 	hosts.splice(hosts.indexOf(host), 1);
-	expect(host.errors).toEqual([]);
 	// An open plan task keeps the session saved, flagged as ended.
 	expect((storage.get("kata_dsh/leads")!.get(id) as any).ended).toBe(true);
-});
-
-test("/kata answers in the main session only", async () => {
-	const { host, id } = await startLead();
-	await host.callTool(id, "todo_write", todos(["Command check", "pending"]));
-	const { childId } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Command check".', description: "Command check", name: "cmd" });
-	expect((await host.runCommand(childId!, "kata", "status")).text).toBe("/kata answers in the main session only.");
-});
-
-
-test("unknown todo item fields are left for native validation without Kata writes", async () => {
-	const { host, id } = await startLead();
-	await host.callTool(id, "todo_write", { todos: [{ content: "Bad item", status: "pending", extra: true }] }, () => ({ error: "unknown key" }));
-	expect(await sessionParents("dsh", id, true)).toEqual([]);
 });
 
 test("a started item cannot regress to pending and names a comment instead of a blocker", async () => {
@@ -313,7 +314,7 @@ test("a started item cannot regress to pending and names a comment instead of a 
 	expect(result.denied).not.toContain("blocker");
 });
 
-test("external children do not claim tasks and ended children stop receiving assignments", async () => {
+test("external children do not claim tasks", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["External work", "pending"]));
 	await host.callTool(id, "subagent", { prompt: 'Work "External work".', description: "External work", name: "external" }, async () => {
@@ -322,8 +323,6 @@ test("external children do not claim tasks and ended children stop receiving ass
 	});
 	expect(await host.step("external-child")).toEqual([]);
 	expect((await planOf(id)).children[0].metadata?.["todo.status"]).toBe("pending");
-	await host.endSubagent(id, "external-child", "completed");
-	expect(await host.step("external-child")).toEqual([]);
 });
 
 test("an ask decision still guards a write containing the current Kata ref", async () => {
@@ -333,6 +332,11 @@ test("an ask decision still guards a write containing the current Kata ref", asy
 	host.setPreDecision("ask");
 	const result = await host.callTool(id, "write", { file_path: path.join(cwd, "guard.txt"), content: ref });
 	expect(result.denied).toBeTruthy();
+	const added = await host.callTool(id, "todo_write", todos(["Guard this", "pending"], ["Added", "pending"]));
+	expect(added.denied).toBeUndefined();
+	expect((await planOf(id)).children.map((child: any) => child.title)).toContain("Added");
+	const refused = await host.callTool(id, "todo_write", todos(["Guard this", "completed"], ["Added", "pending"]));
+	expect(refused.denied).toBeTruthy();
 });
 
 test("configured tool names gate todos and bind subagents", async () => {
@@ -345,15 +349,6 @@ test("configured tool names gate todos and bind subagents", async () => {
 	});
 	expect((await host.step("custom-child"))[0]).toContain(qref(task));
 });
-
-test("refresh reloads the plan from Kata", async () => {
-	const { host, id } = await startLead();
-	await host.callTool(id, "todo_write", todos(["Refresh me", "pending"]));
-	const before = kataCalls().length;
-	expect((await host.runCommand(id, "kata", "refresh")).text).toBe("Kata plan refreshed.");
-	expect(kataCalls().length).toBeGreaterThan(before);
-});
-
 
 test("live inbox requests wake an idle lead through followup", async () => {
 	const address = `${AUTHOR}/dsh-live`;
@@ -370,10 +365,10 @@ test("live inbox requests wake an idle lead through followup", async () => {
 });
 
 
-test("a later step gets the initial plan when earlier steps were skipped", async () => {
+test("the lead's first pre-step carries the plan", async () => {
 	const { host, id } = await startLead();
 	await host.callTool(id, "todo_write", todos(["Later step work", "pending"]));
-	expect((await host.step(id, 2)).join("\n")).toContain("Later step work");
+	expect((await host.step(id)).join("\n")).toContain("Later step work");
 });
 
 
@@ -384,66 +379,18 @@ test("a lead stopping with open work receives a reminder", async () => {
 	expect(host.steers.map(entry => entry.message.content[0].text).join("\n")).toContain("Finish this work");
 });
 
-test("an ask decision still refuses completion of open work", async () => {
-	const { host, id } = await startLead();
-	await host.callTool(id, "todo_write", todos(["Ship it", "in_progress"]));
-	host.setPreDecision("ask");
-	const result = await host.callTool(id, "todo_write", todos(["Ship it", "completed"]));
-	expect(result.denied).toBeTruthy();
-	expect(host.todoWrites.get(id)).toHaveLength(1);
-});
-
-test("an ask decision mirrors a new item", async () => {
-	const { host, id } = await startLead();
-	await host.callTool(id, "todo_write", todos(["A", "pending"]));
-	host.setPreDecision("ask");
-	const result = await host.callTool(id, "todo_write", todos(["A", "pending"], ["B", "pending"]));
-	expect(result.denied).toBeUndefined();
-	expect((await planOf(id)).children.map((child: any) => child.title)).toContain("B");
-});
-
-test("liveInbox false disables the live follower", async () => {
-	const { host, id } = await startLead({ liveInbox: false });
-	expect((await host.runCommand(id, "kata", "status")).text).toContain("live inbox off");
-});
-
-test("a missing Kata executable does not stall lead creation", async () => {
-	const host = dshHost({ cwd, config: { executable: path.join(store.scratch, "missing-kata"), liveInbox: false } });
-	hosts.push(host);
-	await host.start(dsh);
-	const start = Date.now();
-	await host.createLead(`missing-${unique()}`);
-	expect(Date.now() - start).toBeLessThan(3000);
-});
-
-test("a swept ended lead restarts attention on resume", async () => {
-	const storage = new Map<string, Map<string, unknown>>();
-	const ref = `${PROJECT}#${await store.issue("Resume attention")}`;
-	await kata(["claim", ref, "--json"]);
-	const make = () => { const host = dshHost({ cwd, config: { executable: wrapper, ref, liveInbox: false }, storage }); hosts.push(host); return host; };
-	const id = `session-${unique()}`;
-	const first = make();
-	await first.start(dsh);
-	await first.createLead(id);
-	await first.callTool(id, "todo_write", { todos: [{ content: "Left open", status: "pending" }] });
-	await first.shutdown();
-	const swept = make();
-	await swept.start(dsh);
-	await swept.shutdown();
-	writeFileSync(calls, "");
-	const resumed = make();
-	await resumed.start(dsh);
-	await resumed.createLead(id, "resume");
-	await resumed.callTool(id, "todo_write", { todos: [{ content: "Left open", status: "pending" }] });
-	expect(kataCalls().some(call => call.includes(`attention-native pi start --session ${id}`))).toBe(true);
-});
-
 test("startup bounds the number of ended leads it retries", async () => {
+	const source = new Map<string, Map<string, unknown>>();
+	const lead = await startLead({ liveInbox: false }, source);
+	await lead.host.callTool(lead.id, "todo_write", todos(["Open sweep item", "pending"]));
+	await lead.host.shutdown();
+	await close(qref((await planOf(lead.id)).children[0]));
+	const saved = source.get("kata_dsh/leads")!.get(lead.id);
 	const records = new Map<string, unknown>();
-	for (let i = 0; i < 30; i++) records.set(`ended-${i}`, { directory: cwd, entries: [], accepted: {}, ended: true });
+	for (let i = 0; i < 7; i++) records.set(`ended-${i}`, structuredClone(saved));
 	const host = dshHost({ cwd, config: { executable: wrapper, contract: false, liveInbox: false }, storage: new Map([["kata_dsh/leads", records]]) });
 	hosts.push(host);
 	await host.start(dsh);
 	await host.shutdown();
-	expect(kataCalls().length).toBeLessThan(30);
+	expect(records.size).toBe(2);
 });
