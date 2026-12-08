@@ -11509,7 +11509,7 @@ var REPLACEMENTS = [
   [/before the first init/g, "before the first task.md"]
 ];
 var agyText = (text) => REPLACEMENTS.reduce((out, [from, to]) => out.replace(from, to), text);
-var SPAWN_TTL = 30000;
+var SPAWN_TTL = 3000;
 var spawnsOf = (saved = {}) => Object.fromEntries(Object.entries(saved).map(([call, spawn]) => [call, typeof spawn === "number" ? { at: spawn } : spawn]));
 var dataRoot = () => process.env.PLUGIN_DATA || path2.join(process.env.XDG_STATE_HOME || path2.join(process.env.HOME || ".", ".local", "state"), "kata-antigravity");
 var fileOf = (id) => path2.join(dataRoot(), `${id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 160) || "unknown"}.json`);
@@ -11578,7 +11578,7 @@ async function locked(id, run) {
   }
 }
 async function awaitSpawn(event, id) {
-  for (const deadline = Date.now() + 3000;Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 25))) {
+  for (const deadline = Date.now() + SPAWN_TTL;Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 25))) {
     const rootId = rootOf(event), rootless = rootId === id && !event.rootConversationId;
     if (rootId === id && !rootless)
       return;
@@ -11586,7 +11586,7 @@ async function awaitSpawn(event, id) {
     const states = await Promise.all(roots.map((root) => (rootless ? load(root) : locked(root, () => load(root))).catch(() => {
       return;
     })));
-    if (!states.some((state) => state && !state.delegates.some((record) => record.id === id) && Object.values(state.spawns).some(({ at }) => Date.now() - at < 3000)))
+    if (!states.some((state) => state && !state.delegates.some((record) => record.id === id) && Object.values(state.spawns).some(({ at }) => Date.now() - at < SPAWN_TTL)))
       return;
   }
 }
@@ -11708,7 +11708,7 @@ async function preToolUse({ core, root, ctx, state, child }, event) {
     try {
       const where = binding ? await delegateWhere(nodePlatform, core.shell, command, cwdOf(event), binding.workspace) : undefined;
       const pinned = await core.delegates.pinnedEnv(command, cwdOf(event), binding?.parent);
-      routed = core.shell.delegate(command, assignment?.teammate ?? teammateFor(child, rootOf(event)), binding, { env: nodePlatform.env, agent: NAMESPACE, id: child }, pinned, where);
+      routed = core.shell.delegate(command, state.delegates.find((record) => record.id === child)?.teammate ?? teammateFor(child, rootOf(event)), binding, { env: nodePlatform.env, agent: NAMESPACE, id: child }, pinned, where);
     } catch (error) {
       return deny(error instanceof Error ? error.message : String(error));
     }

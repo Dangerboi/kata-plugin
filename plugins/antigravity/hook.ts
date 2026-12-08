@@ -145,7 +145,7 @@ export const agyText = (text: string) => REPLACEMENTS.reduce((out, [from, to]) =
 type Spawn = { at: number; prompt?: string };
 type State = { entries: SavedEntry[]; delegates: DelegateRecord[]; told: Record<string, string>; reminders: number; mirrored?: NativePhase[]; pending: string[]; spawns: Record<string, Spawn> };
 
-const SPAWN_TTL = 30_000;
+const SPAWN_TTL = 3_000;
 const spawnsOf = (saved: Record<string, number | Spawn> = {}): Record<string, Spawn> => Object.fromEntries(Object.entries(saved).map(([call, spawn]) => [call, typeof spawn === "number" ? { at: spawn } : spawn]));
 
 // Installed plugin hooks receive PLUGIN_DATA; otherwise use the user's state folder.
@@ -202,12 +202,12 @@ type Run = { core: KataCore; root: KataCore; ctx: HostContext; state: State; roo
 // Waits, outside the lock, for the lead's PostToolUse to bind this exact child: through its root's state when its events name the
 // root, through every root's pending spawns when they do not (until its child-to-lead record appears). A wait that runs out proceeds as before.
 async function awaitSpawn(event: HookEvent, id: string): Promise<void> {
-	for (const deadline = Date.now() + 3_000; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 25))) {
+	for (const deadline = Date.now() + SPAWN_TTL; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 25))) {
 		const rootId = rootOf(event), rootless = rootId === id && !event.rootConversationId;
 		if (rootId === id && !rootless) return;
 		const roots = rootless ? (await readdir(dataRoot()).catch(() => [] as string[])).filter(name => name.endsWith(".json")).map(name => name.slice(0, -5)).filter(root => root !== id) : [rootId];
 		const states = await Promise.all(roots.map(root => (rootless ? load(root) : locked(root, () => load(root))).catch(() => undefined)));
-		if (!states.some(state => state && !state.delegates.some(record => record.id === id) && Object.values(state.spawns).some(({ at }) => Date.now() - at < 3_000))) return;
+		if (!states.some(state => state && !state.delegates.some(record => record.id === id) && Object.values(state.spawns).some(({ at }) => Date.now() - at < SPAWN_TTL))) return;
 	}
 }
 
@@ -316,7 +316,7 @@ async function preToolUse({ core, root, ctx, state, child }: Run, event: HookEve
 		try {
 			const where = binding ? await delegateWhere(nodePlatform, core.shell, command, cwdOf(event), binding.workspace) : undefined;
 			const pinned = await core.delegates.pinnedEnv(command, cwdOf(event), binding?.parent);
-			routed = core.shell.delegate(command, assignment?.teammate ?? teammateFor(child, rootOf(event)), binding, { env: nodePlatform.env, agent: NAMESPACE, id: child }, pinned, where);
+			routed = core.shell.delegate(command, state.delegates.find(record => record.id === child)?.teammate ?? teammateFor(child, rootOf(event)), binding, { env: nodePlatform.env, agent: NAMESPACE, id: child }, pinned, where);
 		} catch (error) { return deny(error instanceof Error ? error.message : String(error)); }
 	}
 	return routed === command ? ASK : { ...ASK, overwrite: { CommandLine: routed } };

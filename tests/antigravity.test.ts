@@ -335,6 +335,21 @@ test("a subagent is bound by its spawn result and hands back a closed assignment
   expect((await show(ref)).comments.map((comment: any) => comment.body).join("\n")).toContain("3 entries");
 });
 
+test("an untracked child uses its delegate record teammate", async () => {
+  const lead = conversation();
+  await lead.event("SessionStart");
+  const content = "- [ ] Count files\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  const child = conversation(lead.id);
+  const spawn = lead.tool("invoke_subagent", { Prompt: "Research the topic", Role: "researcher", TypeName: "self" });
+  expect(await spawn.pre()).toEqual({ decision: "ask" });
+  await spawn.post(`Created the following subagent:\n{ "conversationId": "${child.id}" }`);
+  const record = savedOf(lead.id).delegates.find((r: any) => r.id === child.id);
+  expect(record).toMatchObject({ state: "untracked" });
+  const routed = await child.tool("run_command", { CommandLine: "kata show X" }).pre() as any;
+  expect(routed.overwrite.CommandLine).toContain(`--teammate '${record.teammate}'`);
+});
+
 test("a bound child without rootConversationId reaches its delegate", async () => {
   const lead = conversation();
   await lead.event("SessionStart");
@@ -521,6 +536,20 @@ test("a pending spawn refuses a second subagent for the same item", async () => 
   const records = savedOf(lead.id).delegates.filter((r: any) => r.planRef === ref);
   expect(records).toHaveLength(1);
   expect(records[0].id).toBe(alpha.id);
+});
+
+test("an abandoned spawn stops reserving its item after the pending window", async () => {
+  const lead = conversation();
+  await lead.event("SessionStart");
+  const content = "- [ ] Alpha\n";
+  await written(lead, writeTask(lead, content), content, "Created file.");
+  const first = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "First", TypeName: "self" });
+  expect(await first.pre()).toEqual({ decision: "ask" });
+  const state = savedOf(lead.id);
+  for (const spawn of Object.values(state.spawns) as { at: number }[]) spawn.at = Date.now() - 4_000;
+  writeFileSync(path.join(data, `${lead.id}.json`), JSON.stringify(state));
+  const retry = lead.tool("invoke_subagent", { Prompt: 'Run "Alpha"', Role: "Second", TypeName: "self" });
+  expect(await retry.pre()).toEqual({ decision: "ask" });
 });
 
 test("a subagent that names no plan item runs untracked, and one whose result does not parse is left alone", async () => {
