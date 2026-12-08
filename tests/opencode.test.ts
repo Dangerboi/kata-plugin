@@ -466,6 +466,33 @@ test("a lead's save still waiting behind a held Kata call starts no call once th
 	expect((await childrenOf(ref)).map(statusOf)).toEqual(["in_progress"]);
 })));
 
+test("once the cleanup deadline has passed during one close of a drain, no later call of the drain or of the sweep starts and the rest stays saved", shortened(LIMITS, "retryMs", 700, shortened(LIMITS, "cleanupMs", 1000, async () => {
+	const { host, id } = await startLead();
+	await write(host, id, todos(["First item", "in_progress"], ["Second item", "in_progress"]));
+	const ref = qref(await parentOf(id));
+	throttleCloses();
+	const done = (content: string) => ({ content, status: "completed" as const, message, evidence });
+	const deferred = await write(host, id, todos(done("First item"), done("Second item")));
+	expect(deferred.text).toContain("deferred");
+	throttleCloses(false);
+	holdCalls("close");
+	forgetCalls();
+	// The settlement timer's drain starts the first due close, which is held; the cleanup's sweep queues behind it and the deadline passes meanwhile.
+	await Bun.sleep(900);
+	await host.shutdown();
+	const atDeadline = kataCalls();
+	expect(atDeadline.some(call => call.startsWith("close"))).toBe(true);
+	releaseCalls();
+	await Bun.sleep(700);
+	// The close that was running may land; nothing else started (no second close, no audit, no end attempt).
+	expect(kataCalls()).toEqual(atDeadline);
+	expect((await childrenOf(ref)).map(statusOf).filter(status => status === "in_progress").length).toBeGreaterThanOrEqual(1);
+	// The next instance still owes the other close.
+	const restarted = await restart(host);
+	await later(() => restarted.emit("session.execution.succeeded", { sessionID: id }));
+	expect((await childrenOf(ref)).map(statusOf)).toEqual(["closed:done", "closed:done"]);
+})));
+
 test("the settlement timer of an evicted instance never fires", shortened(LIMITS, "retryMs", 300, async () => {
 	const { host, id } = await startLead();
 	await write(host, id, todos(["Finished item", "in_progress"]));

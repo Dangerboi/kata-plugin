@@ -14,7 +14,7 @@ export const LIMITS = {
 	// waits for it with no limit of its own, so this only keeps a stuck Kata call from holding pi's exit forever.
 	shutdownMs: 10_000,
 	// How long an OpenCode instance's cleanup (location eviction or server exit) waits, in all, for the events already dispatched to be handled and the leads to save their state:
-	// OpenCode puts no limit of its own on a plugin's cleanup, and a stuck Kata call must not hold its shutdown. Past it the cleanup returns, events not yet handled are dropped, a running handler stops before its next handler, and the leads' saves start no Kata call (one already running may still land). A lead's settlement timer is cleared when it suspends.
+	// OpenCode puts no limit of its own on a plugin's cleanup, and a stuck Kata call must not hold its shutdown. Past it the cleanup returns, events not yet handled are dropped, a running handler stops before its next handler, and no Kata call of a lead starts (one already running may still land). A lead's settlement timer is cleared when it suspends.
 	cleanupMs: 15_000,
 	// How long a switch waits for the audit of the session it leaves to get its turn in the queue, behind a Kata call of that session still running: past it the audit is skipped.
 	switchAuditStartMs: 2000,

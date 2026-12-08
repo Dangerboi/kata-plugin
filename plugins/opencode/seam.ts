@@ -129,7 +129,7 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 		const held = leads.get(id);
 		if (held) return held;
 		const lead: Lead = createLead({
-			id, directory, settings, exec, storage, entries, debug,
+			id, directory, settings, exec, storage, entries, debug, abandoned: () => abandoned,
 			fate: () => openCodeSays(id),
 			forget: () => { if (leads.get(id) === lead) leads.delete(id); },
 		});
@@ -240,7 +240,7 @@ export function createSeam(ctx: any, settings: Settings): SeamRegistry {
 			return suspending ??= (async () => {
 				stopped = true;
 				await waitAtMost(resuming, RESUME_WAIT_MS, debug, nodePlatform);
-				await Promise.all([...leads.values()].map(lead => lead.suspend(() => abandoned).catch(debug)));
+				await Promise.all([...leads.values()].map(lead => lead.suspend().catch(debug)));
 			})();
 		},
 	};
