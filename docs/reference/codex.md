@@ -7,7 +7,7 @@ generated: { by: codex/gpt-6.2-sol, at: "2026-12-04T23:50:24Z" }
 
 # Codex reference
 
-The `kata-codex` plugin stores Codex plans and delegate state in `PLUGIN_DATA/session/<session_id>.json`. Install it from the repository marketplace, enable Codex's plan tool, and install Kata's native hooks.
+The `kata-codex` plugin stores Codex plans and delegate state in `PLUGIN_DATA/session/<session_id>.json`. Install Bun, which runs the hooks, and install the plugin from the repository marketplace, enable Codex's plan tool, and install Kata's native hooks.
 
 ```sh
 codex plugin marketplace add Dangerboi/kata-plugin
@@ -19,11 +19,11 @@ Set `[tools.update_plan] enabled = true` in Codex's configuration and trust the 
 
 ## Plan
 
-The plugin observes the whole `update_plan` list on every call. It mirrors new and changed steps into Kata and adds the current Kata plan, including refs, to `PostToolUse` and prompt context. A step marked `completed` is refused while its Kata issue is open. Close the issue with evidence first. Codex has no cancelled status, so removing an open step is refused until the issue is closed as wontfix or the step is sent back in the list.
+The plugin observes the whole `update_plan` list on every call. After Codex returns `Plan updated`, it mirrors new and changed steps into Kata and adds the current Kata plan, including refs, to `PostToolUse` and prompt context. Duplicate step text is refused. A step marked `completed` is refused while its Kata issue is open. Close the issue with evidence first. Codex has no cancelled status, so removing an open step is refused until the issue is closed as wontfix or the step is sent back in the list.
 
 ## Delegates
 
-Codex encrypts a spawn's `message`, so the plugin reads only its `task_name`, which Codex's spawn tool asks to be lowercase letters, digits and underscores. To delegate a plan item, set `task_name` to the item's ref with every other character written as `_`: `kata-plugin#ab12` becomes `kata_plugin_ab12`, and its last segment names the item. Any other spawn is untracked. This is where Codex differs from the other hosts: the plugin reads no item title, no ticket outside the plan, and no "leave the Kata issue open" line in the message.
+Codex encrypts a spawn's `message`, so the plugin reads only its `task_name`, which Codex's spawn tool asks to be lowercase letters, digits and underscores. To delegate a plan item, set `task_name` to the item's ref with every other character written as `_`: `kata-plugin#ab12` becomes `kata_plugin_ab12`, and the entire encoded ref must match. Any other spawn is untracked. This is where Codex differs from the other hosts: the plugin reads no item title, no ticket outside the plan, and no "leave the Kata issue open" line in the message.
 
 Codex 0.174.0 calls the spawn tool `collaborationspawn_agent`. A lead's spawn gives its child the path `/root/<task_name>`. At `SubagentStart` the plugin reads that path from the first line of the child's rollout and binds the child to the spawn with that exact path, and a new spawn of the same item replaces a spawn whose child never started. A child whose rollout can't be read, and a spawn made by a subagent, are untracked. A bound child receives its issue, teammate and assignment instructions at `SubagentStart`, and its shell calls run Kata under that teammate. `SubagentStop` records the final assistant message; Codex reports no outcome, so the run is recorded as ended. Unfinished work is settled by the shared core on the lead's next stop or session end.
 

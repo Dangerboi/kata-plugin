@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { realKata } from "./kata-fixture";
 import { assistantMessage, codexSpawnText } from "../plugins/codex/scripts/codex-runtime";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -36,23 +37,6 @@ test("the hook does not block a user question at Stop", () => {
   });
   expect(result.status).toBe(0);
   expect(result.stdout).toBe("");
-  rmSync(root, { recursive: true, force: true });
-});
-
-test("update_plan hooks persist Codex's accepted baseline from a schema payload", () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-plan-"));
-  const fake = path.join(root, "kata");
-  writeFileSync(fake, "#!/bin/sh\nprintf '%s\\n' '{\\\"details\\\":{\\\"kata\\\":{\\\"phases\\\":[]}}}'\n");
-  chmodSync(fake, 0o755);
-  writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
-  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home") };
-  const payload = (plan: unknown[]) => JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "update_plan", session_id: "plan", cwd: root, tool_input: { plan } });
-  const first = spawnSync("bun", ["plugins/codex/scripts/hook.ts"], { cwd: path.resolve(import.meta.dir, ".."), input: payload([{ step: "Already complete", status: "completed" }, { step: "Still open", status: "pending" }]), encoding: "utf8", env });
-  expect(first.status).toBe(0);
-  const second = spawnSync("bun", ["plugins/codex/scripts/hook.ts"], { cwd: path.resolve(import.meta.dir, ".."), input: payload([{ step: "Already complete", status: "completed" }]), encoding: "utf8", env });
-  expect(second.status).toBe(0);
-  const state = JSON.parse(readFileSync(path.join(root, "session", "plan.json"), "utf8"));
-  expect(state.plans[0].tasks).toEqual([{ content: "Already complete", status: "completed" }]);
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -248,7 +232,7 @@ test("Codex leaves a child untracked when its rollout can't be read or its task_
 
     f.spawn("call-b", "count_files");
     expect(f.start("child-b", "/root/count_files").status).toBe(0);
-    expect(f.record("child-b")).toMatchObject({ state: "untracked", text: "count_files" });
+    expect(f.record("child-b")).toMatchObject({ state: "untracked" });
 
     // A nested child whose path ends in a waiting call's name is not that call's.
     expect(f.start("grandchild", "/root/count_files/demo_ab12").status).toBe(0);
@@ -267,15 +251,15 @@ test("Codex lets a spawn Codex rejected be retried, and refuses an item a starte
     // Codex rejects `Demo_ab12` (not lowercase) after PreToolUse and sends no result hook; its call waits with no child.
     f.spawn("call-a", "Demo_ab12");
     expect(f.spawn("call-b", "demo_ab12").stdout).toBe("");
-    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-b", ref: "demo#ab12" })]);
+    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-a", text: "" }), expect.objectContaining({ id: "call-b", ref: "demo#ab12" })]);
     f.start("child-b", "/root/demo_ab12");
     expect(f.record("child-b")).toMatchObject({ planRef: "demo#ab12" });
-    const again = f.spawn("call-c", "again_ab12");
+    const again = f.spawn("call-c", "demo_ab12");
     expect(JSON.parse(again.stdout).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("demo#ab12") });
-    expect(f.state().calls).toEqual([]);
+    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-a" })]);
     // A delegate's own spawn is not tracked.
     f.run({ hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", agent_id: "child-b", agent_type: "default", tool_use_id: "call-d", tool_input: { task_name: "demo_cd34", message: "gAAAAA…" } });
-    expect(f.state().calls).toEqual([]);
+    expect(f.state().calls).toEqual([expect.objectContaining({ id: "call-a" })]);
   } finally { f.close(); }
 });
 
@@ -304,5 +288,58 @@ test("Codex does not take a failed lead `kata claim` with a text-only Bash resul
     const saved = state.entries.find((entry: any) => entry.customType === "io.kata.codex.state").data;
     expect(saved.plan.parent).toBeUndefined();
     expect(readFileSync(path.join(f.root, "log"), "utf8").split("\n").filter(line => line.includes("zz99") && !line.startsWith("show "))).toEqual([]);
+  } finally { f.close(); }
+});
+
+const real = realKata({ prefix: "codex-hook", author: "codex-test", project: "demo" });
+test("Codex hooks mirror accepted plans and bind a real Kata task", { timeout: 30000 }, async () => {
+  const root = real.cwd, data = path.join(real.scratch, "plugin");
+  const env = { ...real.env, PLUGIN_DATA: data, KATA_EXECUTABLE: real.binary };
+  const lead = { session_id: "real-codex", cwd: root };
+  const run = (event: Record<string, unknown>) => hook(root, env, { ...lead, ...event });
+  const plan = [{ step: "Count the files", status: "in_progress" }, { step: "Write the docs", status: "pending" }];
+  const payload = { tool_name: "update_plan", tool_input: { plan }, tool_use_id: "exec-1" };
+  expect(run({ ...payload, hook_event_name: "PreToolUse" }).stdout).toBe("");
+  expect(JSON.parse(readFileSync(path.join(data, "session", "real-codex.json"), "utf8")).plans).toEqual([]);
+  const post = run({ ...payload, hook_event_name: "PostToolUse", tool_response: "Plan updated" });
+  expect(post.status).toBe(0);
+  const state = JSON.parse(readFileSync(path.join(data, "session", "real-codex.json"), "utf8"));
+  expect(state.plans[0].tasks).toHaveLength(2);
+  const context = JSON.parse(post.stdout).hookSpecificOutput.additionalContext;
+  const ref = JSON.parse(context.split("Current Kata plan:\n")[1]).phases[0].tasks[0].ref;
+  expect(ref).toContain("demo#");
+  const completed = run({ ...payload, hook_event_name: "PreToolUse", tool_input: { plan: [{ ...plan[0], status: "completed" }, plan[1]] } });
+  expect(JSON.parse(completed.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+  const taskName = ref.replace(/[^a-z0-9]/g, "_");
+  run({ hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_use_id: "call-1", tool_input: { task_name: taskName, message: "gAAAAA…" } });
+  const transcript = path.join(root, "rollout.jsonl");
+  writeFileSync(transcript, JSON.stringify({ payload: { source: { subagent: { thread_spawn: { agent_path: `/root/${taskName}` } } } } }) + "\n");
+  const child = run({ hook_event_name: "SubagentStart", transcript_path: transcript, agent_id: "child-real", agent_type: "default" });
+  expect(JSON.parse(child.stdout).hookSpecificOutput.additionalContext).toContain(ref);
+  const stop = run({ hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Done for now." });
+  expect(JSON.parse(stop.stdout).decision).toBe("block");
+});
+
+test("Codex validates names, plan inputs and refusal wording", { timeout: 20000 }, () => {
+  const f = planFixture("validation-lead");
+  try {
+    for (const name of ["count_cafe", "other_ab12"]) {
+      f.spawn(`call-${name}`, name);
+      f.start(`child-${name}`, `/root/${name}`);
+      expect(f.record(`child-${name}`).state).toBe("untracked");
+    }
+    const pre = (plan: unknown) => f.run({ hook_event_name: "PreToolUse", tool_name: "update_plan", tool_use_id: "plan-1", tool_input: { plan } });
+    for (const invalid of [null, [{ step: 1, status: "pending" }], [{ step: "Count the files", status: "done" }]]) expect(pre(invalid).stdout).toBe("");
+    const duplicate = JSON.parse(pre([{ step: "same", status: "pending" }, { step: "same", status: "pending" }]).stdout);
+    expect(duplicate.hookSpecificOutput.permissionDecisionReason).toContain('"same" appears more than once');
+    const omitted = JSON.parse(pre([{ step: "Count the files", status: "pending" }]).stdout).hookSpecificOutput.permissionDecisionReason;
+    expect(omitted).toContain("kata close --wontfix");
+    expect(omitted).toContain("Rewording a step");
+    expect(omitted).not.toContain("init again");
+    const completed = JSON.parse(pre([{ step: "Count the files", status: "completed" }, { step: "Write the docs", status: "pending" }]).stdout);
+    expect(completed.hookSpecificOutput.permissionDecision).toBe("deny");
+    const stop = JSON.parse(f.run({ hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Done." }).stdout);
+    expect(stop.reason).toContain("kata close --wontfix");
+    expect(stop.reason).not.toContain("block the remaining tasks");
   } finally { f.close(); }
 });

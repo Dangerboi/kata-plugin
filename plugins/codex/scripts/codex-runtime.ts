@@ -6,6 +6,7 @@ import { entryLog, hostContext } from "../core/host-session";
 import type { SavedEntry } from "../core/host-types";
 import { execKata, nodePlatform } from "../core/node-host";
 import { NO_JOB } from "../core/kata-cli";
+import { ID_CHAR } from "../core/refs";
 import { NATIVE_WORDING } from "../core/wording";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
@@ -16,9 +17,9 @@ export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: stri
 
 // Codex's `task_name` takes lowercase letters, digits and underscores only, so the lead writes a plan item's ref
 // `<project>#<short_id>` as `<project>_<short_id>` with every other character as `_`. Its last segment, when it is a
-// Kata short id, is added as `#<short_id>`, which names that plan item to the shared matching; any other name names nothing.
+// Kata short id, is added as `#<short_id>` for shared matching after the hook verifies the complete encoded ref.
 export function codexSpawnText(taskName: string): string {
-  const id = /_([0-9a-hjkmnp-tv-z]{4,26})$/.exec(taskName)?.[1];
+  const id = new RegExp(`_(${ID_CHAR}{4,26})$`).exec(taskName)?.[1];
   return id ? `${taskName} #${id}` : taskName;
 }
 
@@ -86,28 +87,9 @@ async function save(id: string, state: CodexState) {
   await rename(temporary, target);
 }
 
-// Codex invokes command hooks in separate processes, but one process can still receive several matching hooks at once.
-const locks = new Map<string, Promise<void>>();
-
 export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: ReturnType<typeof hostContext>, state: CodexState, save: () => Promise<void>, root: KataCore) => Promise<T>): Promise<T> {
   const id = String(event.session_id || "unknown");
-  const previous = locks.get(id) ?? Promise.resolve();
-  let release!: () => void;
-  const current = new Promise<void>(resolve => { release = resolve; });
-  const chain = previous.then(() => current);
-  locks.set(id, chain);
-  await previous;
-  // Leave enough of Codex's hook budget for the operation itself. A lock held
-  // by another hook is an availability issue, so hook.ts denies guarded tools
-  // when this bounded wait expires and asks Codex to retry.
-  let token: string;
-  try {
-    token = await acquire(id, event.hook_event_name === "SessionEnd" ? 500 : 5_000);
-  } catch (error) {
-    release();
-    if (locks.get(id) === chain) locks.delete(id);
-    throw error;
-  }
+  const token = await acquire(id, event.hook_event_name === "SessionEnd" ? 500 : 5_000);
   try {
     const state = await load(id);
     const records = new Map(state.delegates.map(record => [record.id, record]));
@@ -160,8 +142,6 @@ export async function withCore<T>(event: CodexEvent, fn: (core: KataCore, ctx: R
     log.freeze();
     return result;
   } finally {
-    release();
-    if (locks.get(id) === chain) locks.delete(id);
     await releaseFile(id, token);
   }
 }

@@ -44,32 +44,23 @@ async function rolloutAgentPath(file: unknown): Promise<string | undefined> {
   return undefined;
 }
 const phasesOf = (plan: CodexPlan): NativePhase[] => plan.map(phase => ({ name: phase.name, tasks: phase.tasks.map(item => ({ content: item.content, status: item.status as NativeStatus })) }));
-const codexPlan = (value: unknown): CodexPlan => {
-  const items = Array.isArray(value) ? value : [];
-  return [{ name: "Tasks", tasks: items.map(item => {
-    const row = asObject(item);
-    const status = row.status === "in_progress" || row.status === "completed" ? row.status : "pending";
-    return { content: String(row.step || "").trim(), status };
-  }).filter(item => item.content) }];
+const codexPlan = (value: unknown): CodexPlan | undefined => {
+  if (!Array.isArray(value) || value.some(item => !item || typeof item.step !== "string" || !["pending", "in_progress", "completed"].includes(item.status))) return undefined;
+  return [{ name: "Tasks", tasks: value.map(item => ({ content: item.step.trim(), status: item.status })) }];
 };
 const viewPlan = (result: any): string => JSON.stringify(result?.details?.kata || {});
 
-async function planUpdate(core: any, ctx: any, state: any, next: CodexPlan): Promise<string | undefined> {
-  const previous = state.plans as CodexPlan;
-  const previousPhases = phasesOf(previous);
-  const nextPhases = phasesOf(next);
-  if (previous.length) {
-    const missing = await core.todo.applyRefusal(ctx, { op: "init", previous: previousPhases, next: nextPhases });
-    if (missing) return `${codexWording(missing)}\nCodex update_plan has no cancelled status. Close an omitted issue as wontfix, or send the step back in the list.`;
-    const completed = await core.todo.applyRefusal(ctx, { op: "done", previous: previousPhases, next: nextPhases });
-    if (completed) return codexWording(completed);
+async function planRefusal(core: any, ctx: any, state: any, next: CodexPlan): Promise<string | undefined> {
+  const seen = new Set<string>();
+  for (const task of next[0].tasks) {
+    if (seen.has(task.content)) return `"${task.content}" appears more than once`;
+    seen.add(task.content);
   }
-  await core.todo.mirror(ctx, nextPhases);
-  await core.todo.apply(ctx, "view", {}, NO_JOB);
-  // The baseline is Codex's last accepted list. Kata may normalize statuses or omit
-  // completed rows, so comparing its view would freeze the native plan forever.
-  state.plans = next;
-  return undefined;
+  const previous = phasesOf(state.plans as CodexPlan), phases = phasesOf(next);
+  const missing = await core.todo.applyRefusal(ctx, { op: "init", previous, next: phases });
+  if (missing) return codexWording(missing);
+  const completed = await core.todo.applyRefusal(ctx, { op: "done", previous, next: phases });
+  return completed ? codexWording(completed) : undefined;
 }
 
 // Codex encrypts the spawn's message, so only its task_name can name a plan item.
@@ -77,6 +68,11 @@ const CODEX_DELEGATE = "- Delegate: put the work in the list and set the spawn's
 
 function codexWording(text: string): string {
   return text
+    .replace("Call todo drop for them first, in an earlier call, then init again; or keep them in the list.", "Keep the steps in the list, or close their issues with kata close --wontfix and a reason. Rewording a step means closing the old issue as wontfix.")
+    .replace("Keep them in the list; or call todo append for them and then todo drop, in earlier calls, then init again.", "Keep the steps in the list, or close their issues with kata close --wontfix and a reason. Rewording a step means closing the old issue as wontfix.")
+    .replace("Continue, or update the plan: done with evidence, block with a reason when waiting, or drop with a reason.", "Continue working, keep the steps in the list, close with kata close and evidence, or close with kata close --wontfix and a reason.")
+    .replace("If the user asked you to stop or pause, block the remaining tasks with that reason and stop.", "If the user asked you to stop or pause, keep the remaining steps in the list and stop.")
+    .replace("Fix it with todo rm and append (name an open ticket of yours), or drop the ref to make it a plan task.", "Keep the step in the list or replace it with an open ticket of yours; close an existing issue with kata close --wontfix and a reason before rewording it.")
     .replace(/^- Delegate: .*$/m, CODEX_DELEGATE)
     .replace("- todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.", "- Remove a step from update_plan only after closing its issue as wontfix with kata close; a ticket item only gets a comment.")
     .replaceAll(/\/todo\s+takeover\b/gi, "ask the user to take over the issue")
@@ -107,7 +103,10 @@ async function run() {
     const taskName = typeof inputOf.task_name === "string" ? inputOf.task_name : "";
     if (!taskName) return;
     await withCore(event, async (_core, ctx, state, _save, root) => {
-      const text = codexSpawnText(taskName), agentPath = leadSpawnPath(taskName);
+      const agentPath = leadSpawnPath(taskName);
+      const plan = (await _core.todo.apply(ctx, "view", {}, NO_JOB))?.details?.kata;
+      const matches = (plan && "phases" in plan ? plan.phases : []).flatMap((phase: any) => phase.tasks || []).some((item: any) => typeof item.ref === "string" && item.ref.replace(/[^a-z0-9]/g, "_") === taskName);
+      const text = matches ? codexSpawnText(taskName) : "";
       await root.tools.call(ctx, { startsChild: true });
       let ref: string | undefined;
       try { ref = (await root.delegates.check([text], callId, undefined, NO_JOB))[0]?.ref; }
@@ -153,7 +152,8 @@ async function run() {
     if (agentId) return deny("Only the lead Codex session can replace the shared Kata plan.");
     await withCore(event, async (core, ctx, state, _save, root) => {
       const next = codexPlan(inputOf.plan);
-      const refusal = await planUpdate(core, ctx, state, next);
+      if (!next) return;
+      const refusal = await planRefusal(core, ctx, state, next);
       if (refusal) deny(refusal);
       else { state.stopAttempts = 0; state.stopProgressed = true; }
     });
@@ -161,8 +161,13 @@ async function run() {
   }
 
   if (name === "PostToolUse" && tool === "update_plan") {
-    await withCore(event, async (core, ctx, _state, _save, root) => {
-      context("PostToolUse", `Current Kata plan:\n${viewPlan(await core.todo.apply(ctx, "view", {}, NO_JOB))}`);
+    if (event.tool_response !== "Plan updated" || agentId) return;
+    const next = codexPlan(inputOf.plan);
+    if (!next) return;
+    await withCore(event, async (core, ctx, state) => {
+      const notice = await core.todo.notice(ctx, phasesOf(next), { applies: true });
+      state.plans = next;
+      context("PostToolUse", [notice && codexWording(notice), `Current Kata plan:\n${viewPlan(await core.todo.apply(ctx, "view", {}, NO_JOB))}`].filter(Boolean).join("\n\n"));
     });
     return;
   }
