@@ -1,4 +1,4 @@
-import { assistantMessage, codexSpawnText, withCore, type CodexEvent, type CodexPlan, type CodexCall } from "./codex-runtime";
+import { assistantMessage, codexSpawnText, inboxIntervalMs, InvalidCodexState, withCore, type CodexEvent, type CodexPlan, type CodexCall, type CodexState } from "./codex-runtime";
 import { Refusal, teammateFor } from "../core/delegates";
 import type { NativePhase, NativeStatus } from "../core/native-mirror";
 import { NO_JOB } from "../core/kata-cli";
@@ -75,8 +75,6 @@ function codexWording(text: string): string {
     .replace("Fix it with todo rm and append (name an open ticket of yours), or drop the ref to make it a plan task.", "Keep the step in the list or replace it with an open ticket of yours; close an existing issue with kata close --wontfix and a reason before rewording it.")
     .replace(/^- Delegate: .*$/m, CODEX_DELEGATE)
     .replace("- todo drop and rm close the task's issue as wontfix; a ticket item only gets a comment.", "- Remove a step from update_plan only after closing its issue as wontfix with kata close; a ticket item only gets a comment.")
-    .replaceAll(/\/todo\s+takeover\b/gi, "ask the user to take over the issue")
-    .replaceAll(/\/todo\s+workspace\b/gi, "start the next session in")
     .replaceAll(/\/todo\s+ref\s+<ref>/gi, "kata claim <ref>")
     .replaceAll(/\/todo\b/gi, "update_plan")
     .replaceAll(/`todo\s+[^`\n]+`/gi, "update_plan")
@@ -87,13 +85,26 @@ function codexWording(text: string): string {
     .replaceAll(/\bomp\s+(?=[A-Za-z])/gi, "the host ");
 }
 
-async function promptContext(core: any, ctx: any): Promise<string> {
+async function promptContext(core: any, ctx: any, state: CodexState): Promise<string> {
   const { sections } = await core.session.beforePrompt(ctx, { contract: false });
+  state.inboxPolledAt = Date.now();
+  if (sections.inbox) state.inboxDelivered = sections.inbox;
   // A subagent gets its assignment and inbox only: the plan and its update_plan rules are the lead's, and the hook refuses a subagent's update_plan.
   if (agentId) return [codexWording(sections.assignment || ""), sections.inbox].filter(Boolean).join("\n\n");
   return [sections.contract, sections.assignment, sections.inbox, sections.todoRules, sections.plan, sections.todo]
     .map((section, index) => index === 2 || index === 4 ? section : codexWording(section || ""))
     .filter(Boolean).join("\n\n");
+}
+
+
+async function pollInbox(core: any, ctx: any, state: CodexState): Promise<string> {
+  if (Date.now() - (state.inboxPolledAt ?? 0) < inboxIntervalMs()) return "";
+  state.inboxPolledAt = Date.now();
+  const { sections } = await core.session.beforePrompt(ctx, { contract: false });
+  const inbox = sections.inbox || "";
+  if (inbox === state.inboxDelivered) return "";
+  state.inboxDelivered = inbox;
+  return inbox;
 }
 
 async function run() {
@@ -132,7 +143,7 @@ async function run() {
         // Each hook is its own process, so the spawn's check reserved nothing here: the start decides from the call's text.
         await root.delegates.start({ id: agentId, sessionId: agentId, leadSessionId: rootId, text: call?.text ?? "", agent: typeof event.agent_type === "string" ? event.agent_type : undefined, untracked: !call }, NO_JOB);
       }
-      context("SubagentStart", await promptContext(core, ctx));
+      context("SubagentStart", await promptContext(core, ctx, state));
     });
     return;
   }
@@ -167,7 +178,7 @@ async function run() {
     await withCore(event, async (core, ctx, state) => {
       const notice = await core.todo.notice(ctx, phasesOf(next), { applies: true });
       state.plans = next;
-      context("PostToolUse", [notice && codexWording(notice), `Current Kata plan:\n${viewPlan(await core.todo.apply(ctx, "view", {}, NO_JOB))}`].filter(Boolean).join("\n\n"));
+      context("PostToolUse", [await pollInbox(core, ctx, state), notice && codexWording(notice), `Current Kata plan:\n${viewPlan(await core.todo.apply(ctx, "view", {}, NO_JOB))}`].filter(Boolean).join("\n\n"));
     });
     return;
   }
@@ -207,6 +218,7 @@ async function run() {
       // A tool result is progress for the persistent Stop reminder cap.
       state.stopAttempts = 0;
       state.stopProgressed = true;
+      context("PostToolUse", await pollInbox(core, ctx, state));
     });
     return;
   }
@@ -214,24 +226,32 @@ async function run() {
   if (name === "UserPromptSubmit" || name === "SessionStart") {
     await withCore(event, async (core, ctx, state) => {
       if (!agentId) { state.stopAttempts = 0; state.stopProgressed = true; }
-      context(name, await promptContext(core, ctx));
+      context(name, await promptContext(core, ctx, state));
     });
     return;
   }
 
   if (name === "Stop") {
     if (event.stop_hook_active === true) {
-      await withCore(event, async (core, ctx) => { await core.session.settle(ctx); });
+      await withCore(event, async (core, ctx, state) => {
+        const inbox = await pollInbox(core, ctx, state);
+        if (inbox) process.stdout.write(JSON.stringify({ systemMessage: inbox }));
+        await core.session.settle(ctx);
+      });
       return;
     }
     await withCore(event, async (core, ctx, state, save) => {
+      const inbox = await pollInbox(core, ctx, state);
+      const output = (reminder?: string) => {
+        if (inbox || reminder) process.stdout.write(JSON.stringify({ ...(reminder ? { decision: "block", reason: codexWording(reminder) } : {}), ...(inbox ? { systemMessage: inbox } : {}) }));
+      };
       // Codex starts a child right after its spawn's result, before the lead's turn ends, so a call still waiting here is stale and would hold its item.
       state.calls = [];
       const last = String(event.last_assistant_message ?? "");
-      if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); await save(); return; }
-      if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await core.session.settle(ctx); await save(); return; }
+      if (last.trim().endsWith("?")) { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); output(); await save(); return; }
+      if ((state.stopAttempts ?? 0) >= 3 || state.stopProgressed === false) { await core.session.settle(ctx); output(); await save(); return; }
       const reminder = await core.session.stop(ctx, assistantMessage(last));
-      if (reminder) process.stdout.write(JSON.stringify({ decision: "block", reason: codexWording(reminder) }));
+      output(reminder);
       if (reminder) { state.stopAttempts = (state.stopAttempts ?? 0) + 1; state.stopProgressed = false; }
       else { state.stopAttempts = 0; state.stopProgressed = true; await core.session.settle(ctx); }
       await save();
@@ -250,7 +270,8 @@ async function run() {
 
 try { await run(); }
 catch (error) {
-  if (name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(tool)) {
+  if (error instanceof InvalidCodexState) { /* Preserve state that this version cannot read. */ }
+  else if (name === "PreToolUse" && ["Bash", "apply_patch", "update_plan"].includes(tool)) {
     deny("Kata hook unavailable; retry this operation so repository and delegate guards can run.");
   } else if (!(error instanceof Error && error.message.startsWith("Timed out acquiring Codex state lock"))) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

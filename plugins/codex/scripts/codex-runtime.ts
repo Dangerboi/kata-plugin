@@ -8,11 +8,12 @@ import { execKata, nodePlatform } from "../core/node-host";
 import { NO_JOB } from "../core/kata-cli";
 import { ID_CHAR } from "../core/refs";
 import { NATIVE_WORDING } from "../core/wording";
+import { LIMITS } from "../core/limits";
 
 export type CodexPlan = { name: string; tasks: { content: string; status: "pending" | "in_progress" | "completed" }[] }[];
 // A lead spawn waiting for its child. `agentPath` is the child's exact Codex agent path, its one binding key; `ref` the plan item it reserved.
 export type CodexCall = { id: string; agentPath: string; text: string; ref?: string };
-export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean };
+export type CodexState = { entries: SavedEntry[]; plans: CodexPlan; delegates: DelegateRecord[]; calls: CodexCall[]; stopAttempts?: number; stopProgressed?: boolean; inboxPolledAt?: number; inboxDelivered?: string };
 export type CodexEvent = Record<string, any> & { session_id?: string; cwd?: string; hook_event_name?: string; tool_name?: string; tool_input?: any; tool_response?: any };
 
 // Codex's `task_name` takes lowercase letters, digits and underscores only, so the lead writes a plan item's ref
@@ -73,17 +74,29 @@ async function releaseFile(id: string, token: string): Promise<void> {
   if (owner === token) await rm(lockOf(id), { recursive: true, force: true }).catch(() => undefined);
 }
 
+export class InvalidCodexState extends Error {}
+
+export function inboxIntervalMs(): number {
+  const raw = process.env.KATA_INBOX_POLL_SECONDS;
+  const seconds = raw?.trim() ? Number(raw) : NaN;
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : LIMITS.inboxPollMs;
+}
+
 async function load(id: string): Promise<CodexState> {
   try {
     const value = JSON.parse(await readFile(fileOf(id), "utf8"));
+    if (!value || typeof value !== "object" || (value.version !== undefined && (typeof value.version !== "number" || value.version > 1))) throw new Error("Unsupported Codex state version");
     return { entries: [], plans: [], delegates: [], ...value, calls: Array.isArray(value.calls) ? value.calls : [] };
-  } catch { return { entries: [], plans: [], delegates: [], calls: [] }; }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { entries: [], plans: [], delegates: [], calls: [] };
+    throw new InvalidCodexState("Cannot read Codex state");
+  }
 }
 
 async function save(id: string, state: CodexState) {
   await mkdir(path.dirname(fileOf(id)), { recursive: true });
   const target = fileOf(id), temporary = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  await writeFile(temporary, JSON.stringify(state));
+  await writeFile(temporary, JSON.stringify({ ...state, version: 1 }));
   await rename(temporary, target);
 }
 

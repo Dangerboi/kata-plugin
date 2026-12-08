@@ -85,6 +85,61 @@ esac
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("Codex polls the inbox across hook processes and delivers only changes", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-poll-"));
+  const fake = path.join(root, "kata");
+  const request = path.join(root, "request");
+  writeFileSync(fake, `#!/bin/sh
+case "$1" in
+  inbox) cat "${request}" ;;
+  status) printf '%s\\n' '{"actor":"codex-test"}' ;;
+  version) printf '%s\\n' '{"kata_api_version":1,"version":"0.24.0"}' ;;
+  list) printf '%s\\n' '{"issues":[]}' ;;
+  *) printf '%s\\n' '{}' ;;
+esac
+`);
+  chmodSync(fake, 0o755);
+  writeFileSync(path.join(root, ".kata.toml"), 'version = 1\n[project]\nname = "demo"\n');
+  const env = { ...process.env, PLUGIN_DATA: root, KATA_EXECUTABLE: fake, KATA_HOME: path.join(root, "home"), KATA_AUTHOR: "codex-test", KATA_INBOX_USER: "codex-test/lead" };
+  const lead = { session_id: "poll-lead", cwd: root };
+  const statePath = path.join(root, "session", "poll-lead.json");
+  const setRequest = (message: string) => writeFileSync(request, JSON.stringify({ kata_api_version: 1, requests: [{ ref: "demo#one", title: "Inbox item", from: "codex-test", message }] }));
+  const due = () => { const state = JSON.parse(readFileSync(statePath, "utf8")); state.inboxPolledAt = Date.now() - 16000; writeFileSync(statePath, JSON.stringify(state)); };
+  const run = (event: Record<string, unknown>) => { const result = hook(root, env, { ...lead, ...event }); expect(result.status).toBe(0); return result.stdout; };
+  const bash = { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "true" }, tool_response: "" };
+  const plan = { hook_event_name: "PostToolUse", tool_name: "update_plan", tool_input: { plan: [] }, tool_response: "Plan updated" };
+  const stop = { hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Done." };
+  try {
+    setRequest("First request");
+    expect(run({ hook_event_name: "UserPromptSubmit", prompt: "Continue" })).toContain("First request");
+    for (const event of [bash, plan, stop]) { due(); expect(run(event)).not.toContain("First request"); }
+    setRequest("Changed request");
+    due(); expect(run(bash)).toContain("Changed request");
+    due(); expect(run(plan)).not.toContain("Changed request");
+    setRequest("Plan request");
+    due(); expect(run(plan)).toContain("Plan request");
+    setRequest("Stop request");
+    due(); const result = JSON.parse(run(stop));
+    expect(result.systemMessage).toContain("Stop request");
+    expect(result.hookSpecificOutput).toBeUndefined();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("Codex preserves a newer state file without running the hook", () => {
+  const f = lifecycleFixture();
+  try {
+    const dir = path.join(f.root, "session");
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "future.json");
+    const original = '{ "version": 999, "future": true }\n';
+    writeFileSync(file, original);
+    const result = hook(f.root, f.env, { session_id: "future", cwd: f.root, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "true" }, tool_response: "" });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(readFileSync(file, "utf8")).toBe(original);
+  } finally { f.close(); }
+});
+
 test("Codex derives its session inbox and passes it to kata inbox", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "kata-codex-derived-"));
   const fake = path.join(root, "kata");
