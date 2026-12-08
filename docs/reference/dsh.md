@@ -47,7 +47,7 @@ The first list of a session without a `ref` creates the session's automatic pare
 | --- | --- |
 | New content, `pending` or `in_progress` | Appended as a child issue of the parent, and started when `in_progress`. |
 | `pending` to `in_progress` | The task starts (claimed by the session). |
-| `completed` | Accepted only once Kata has the task closed. dsh items carry no message or evidence, so the close is made in the shell first, with `kata close <ref> --done --message … --evidence …`; a task Kata dropped may be sent `completed` too. |
+| `completed` | Accepted only once Kata has the task closed. dsh items carry no message or evidence, so the close is made in the shell first, with `kata close <ref> --done --message '<what changed and how it was verified, 40+ characters>' --test '<command>'` (or `--commit`, `--reviewed`, or `--pr` for a merged PR only); a task Kata dropped may be sent `completed` too. |
 
 A call is refused, with nothing changed, when the list disagrees with Kata. The refusal starts with `Refused: this list disagrees with the Kata plan. Nothing was changed.`, names each problem and ends with the current plan:
 
