@@ -15,7 +15,7 @@ import { gate, listOfCall } from "./todo";
 import { todoRules } from "./dsh-wording";
 
 export const name = "kata";
-export const inject = ["tools", "subprocess", "storageDomain", "systemPrompt", "commands"];
+export const inject = ["subprocess", "storageDomain", "systemPrompt", "commands"];
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
 export const PLUGIN_VERSION = "0.1.0";
 
@@ -320,7 +320,7 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 		if (!lead || children.has(info.id)) return;
 		// An external child (ACP, Codex, Claude Code) runs its own tools outside dsh's pipeline: it is never bound.
 		const { bound, bind } = deferred();
-		if (!info.local) bind();
+		if (!info.local || catalog.get(lead.id)?.some(entry => entry.childId === info.id)) bind();
 		children.set(info.id, { local: info.local, lead, bound, bind });
 	});
 

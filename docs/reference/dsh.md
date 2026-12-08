@@ -9,7 +9,7 @@ generated: { by: claude-code/claude-opus-5-5, at: "2026-12-07T12:00:00Z" }
 
 Terms are defined in the [glossary](../../GLOSSARY.md).
 
-Package: `@dangerboi/kata-dsh` on npm; source entry: `plugins/dsh/kata.ts`, built to `lib/kata.js`, which the package's `main` and `exports` name. Needs dsh and Kata at the versions in [compatibility](../how-to/install.md#compatibility), Kata checked before CLI use (see [runtime compatibility](../how-to/install.md#runtime-compatibility)). It is a Cordis plugin named `kata`: dsh calls its `apply` with the plugin row's `config` and injects the `tools`, `subprocess`, `storageDomain`, `systemPrompt` and `commands` services. The package declares its bundle layer (`dsh.bundle.patch`), so `dsh plugin add` installs it into a profile; see [install](../how-to/install.md#dsh).
+Package: `@dangerboi/kata-dsh` on npm; source entry: `plugins/dsh/kata.ts`, built to `lib/kata.js`, which the package's `main` and `exports` name. Needs dsh and Kata at the versions in [compatibility](../how-to/install.md#compatibility), Kata checked before CLI use (see [runtime compatibility](../how-to/install.md#runtime-compatibility)). It is a Cordis plugin named `kata`: dsh calls its `apply` with the plugin row's `config` and injects the `subprocess`, `storageDomain`, `systemPrompt` and `commands` services. The package declares its bundle layer (`dsh.bundle.patch`), so `dsh plugin add` installs it into a profile; see [install](../how-to/install.md#dsh).
 
 The plugin checks dsh's own `todo_write` tool against the Kata plan ([The `todo_write` tool](#the-todo_write-tool)), binds the lead's `subagent` calls to Kata issues ([Delegates](#delegates)), keeps a subagent's Kata commands on its teammate ([Shell](#shell)), and supplies the Kata contract, the inbox and session attention itself. No Kata hook step is needed.
 
@@ -37,9 +37,9 @@ When `KATA_INBOX_USER` is unset, the lead derives a session inbox once Kata's da
 
 ## The `todo_write` tool
 
-dsh's `todo_write` sends the whole list on every call, `todos: [{ content, status }]` with status `pending`, `in_progress` or `completed`, and stores it itself. The plugin does not replace the tool. It reads each call in `tools/pre-execute`, after the rest of dsh's chain allows it or asks permission, and makes the list's changes in Kata before the tool runs: an allowed call has changed Kata, and a refused one has changed nothing in Kata or in dsh. Kata's reply is added to the tool's result. Malformed items and blank or repeated content are left to dsh and write nothing to Kata. Keep the native todo tool setting `allowParallelInProgress: true`. The plugin cannot read profile settings: with `false`, Kata can keep issues for multiple `in_progress` items that dsh then rejects.
+dsh's `todo_write` sends the whole list on every call, `todos: [{ content, status }]` with status `pending`, `in_progress` or `completed`, and stores it itself. The plugin does not replace the tool. It reads each call in `tools/pre-execute`, after the rest of dsh's chain allows it or asks permission, and makes the list's changes in Kata before the tool runs: a call refused by the gate has changed nothing in Kata or in dsh. Kata's reply is added to the tool's result. Malformed items and blank or repeated content are left to dsh and write nothing to Kata. Keep the native todo tool setting `allowParallelInProgress: true`. The plugin cannot read profile settings: with `false`, Kata can keep issues for multiple `in_progress` items that dsh then rejects.
 
-A call cancelled or denied after the gate leaves Kata changed and dsh’s list unchanged; resending the list reconciles them.
+Kata changes happen at `tools/pre-execute`, so a list the user then refuses, or the native tool rejects, may leave those changes in Kata, and the next `todo_write` reconciles them.
 
 The first list of a session without a `ref` creates the session's automatic parent issue. An item's identity is its exact `content`, trimmed as dsh stores it.
 
@@ -98,7 +98,7 @@ The plugin starts session attention when a lead starts and ends it when the lead
 
 ## Kata refs in repository content
 
-The ref guard refuses a `write` (`content`), an `edit` (`new_string`) or a Git commit or tag message in a `bash` call that puts a ref the session works into the repository under its folder, as on the [other hosts](oh-my-pi.md#kata-refs-in-repository-content). `refGuard: false` turns it off.
+The ref guard refuses a `write` (`content`), an `edit` (`new_string`) or a Git commit or tag message in a `bash` call that puts a ref the session works into the repository under its folder, as on the [other hosts](oh-my-pi.md#kata-refs-in-repository-content). It does not yet cover `str_replace_editor`. `refGuard: false` turns it off.
 
 ## Sessions, settling and restart
 

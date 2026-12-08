@@ -55,7 +55,7 @@ test("the package dsh installs loads under Node from its built entry", () => {
 	expect(build.exitCode, build.stderr.toString()).toBe(0);
 	const load = Bun.spawnSync(["node", "--input-type=module", "-e", `const m = await import(${JSON.stringify(`${out}/kata.js`)}); console.log(JSON.stringify({ name: m.name, inject: m.inject, apply: typeof m.apply, version: m.PLUGIN_VERSION }))`], { stderr: "pipe" });
 	expect(load.exitCode, load.stderr.toString()).toBe(0);
-	expect(JSON.parse(load.stdout.toString())).toEqual({ name: "kata", inject: ["tools", "subprocess", "storageDomain", "systemPrompt", "commands"], apply: "function", version: manifest.version });
+	expect(JSON.parse(load.stdout.toString())).toEqual({ name: "kata", inject: ["subprocess", "storageDomain", "systemPrompt", "commands"], apply: "function", version: manifest.version });
 });
 
 test("apply registers /kata with an input hint and the contract as a system-prompt section", async () => {
@@ -210,6 +210,18 @@ test("two subagents started together bind to their own items by name", async () 
 	expect((await host.step(a.childId!))[0]).toContain(qref(alpha));
 	expect((await host.step(b.childId!))[0]).toContain(qref(beta));
 });
+
+test("a continued local child proceeds without waiting for a new binding", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Continue work", "pending"]));
+	const { childId } = await host.spawnSubagent(id, { prompt: 'Work "Continue work".', description: "Continue work", name: "continuing" });
+	await host.step(childId!);
+	await host.endSubagent(id, childId!, "completed");
+	await host.childStarts(id, childId!, "continuing");
+	const began = Date.now();
+	await host.step(childId!);
+	expect(Date.now() - began).toBeLessThan(2000);
+}, 20000);
 
 test("a repeated catalog name cannot bind a second child to an ambiguous name", async () => {
 	const { host, id } = await startLead();
