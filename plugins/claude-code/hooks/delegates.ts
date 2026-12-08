@@ -11,7 +11,7 @@ import type { Session } from "./host";
 import { enter, runtime } from "./lead";
 import { runChanged, runRewritten } from "./shell";
 import { workflowNames } from "./workflow";
-import { mcpCarriesTeammate } from "../core/mcp";
+import { mcpCarriesTeammate, mcpDoneClose } from "../core/mcp";
 import { NAMESPACE } from "./settings";
 
 // A record is made before the agent exists, because its assignment goes in the prompt: it is keyed by the spawn (its call id,
@@ -363,15 +363,17 @@ export const onDelegateCall: Hook<"tool.call"> = async ($, e, next) => {
 	return live ? withInbox($, live, e.agentId, await heldClose($, live, e, result)) : result;
 };
 
-// A subagent's own `kata close <its item> --done` that Kata refused for the open child issues of the agents that share the item: the core holds it and retries it once they close,
-// and the agent is told so. Whether Kata refused it is read from the item (still open, children open), not from the output; any other outcome adds nothing.
+// A subagent's own done close of its item (`kata close <its item> --done`, alone in its command, or Kata's MCP `close`) that failed: the core asks Kata whether it refuses that close for the open child
+// issues of the agents that share the item and, when it does, holds the close and retries it once they close, and the agent is told so. A call that succeeded, a `--dry` close and a failed command around a close are not looked at.
 // Only a Workflow run's agents share an item, so only this host can have children to wait for.
 async function heldClose($: EngineInterface, rt: Runtime, e: Parameters<Hook<"tool.call">>[1], result: ToolCallResult): Promise<ToolCallResult> {
-	if (e.agentId === undefined || e.tool !== "Bash" || typeof e.command !== "string" || result.deny !== undefined) return result;
+	const failed = result.isError === true || (typeof result.result === "object" && result.result !== null && (result.result as { isError?: unknown }).isError === true);
+	if (e.agentId === undefined || !failed || result.deny !== undefined) return result;
 	try {
 		const found = await find($, e.agentId);
 		if (!found?.record?.binding || found.record.state !== "assigned") return result;
-		for (const close of found.rt.core.shell.doneCloses(e.command, found.record.binding.workspace)) {
+		const closes = e.tool === "Bash" ? typeof e.command === "string" ? found.rt.core.shell.doneCloses(e.command, found.record.binding.workspace) : [] : [mcpDoneClose(e.tool, e)].flatMap(close => close ? [close] : []);
+		for (const close of closes) {
 			const line = await waitFor($, found.rt, found.rt.core.delegates.closeRefused(found.record.id, close, NO_JOB), EVENT_MS);
 			if (line) return { ...result, context: [...(result.context ?? []), line] };
 		}

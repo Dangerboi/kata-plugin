@@ -404,11 +404,13 @@ interface DelegatesEnv {
 	recordParent(job: Job): Promise<Pick<Binding, "parent" | "workspace"> | undefined>;
 	// Lists an untracked delegate in `where`, an automatic parent made for delegates alone: its line in the body and, for the first two, the title (see describeRun).
 	describeParent(job: Job, where: Pick<Binding, "parent" | "workspace">, delegate: { name?: string; description?: string }): Promise<void>;
-	// Holds the done close of `ref` (as the agent wrote it: `close <ref> --done …`) until its open children close, when each of them is a child issue of a Workflow agent: those children, or undefined when not held.
+	// Holds the done close of `ref` (as the agent wrote it: `close <ref> --done …`) until its open children close, when Kata refuses it for them and each of them is a child issue of a Workflow agent: those children, or undefined when not held.
 	holdClose(job: Job, ref: string, cwd: string, args: string[]): Promise<string[] | undefined>;
 	hasHeldClose(ref: string): boolean;
-	// Drops a held close of a plain task: its item was taken up again.
+	// Drops the held close of `ref`: its agent failed or was cut off.
 	cancelHeldClose(ref: string): void;
+	// The plugin handed the held item back itself: the hold now stands on the item as the hand back left it.
+	rebaseHeldClose(job: Job, ref: string, cwd: string): Promise<void>;
 	// Arms the settlement timer: a settle Kata throttled runs again on the next drain, turn end or not.
 	retryLater(): void;
 	// A tracked delegate with an issue runs in `dir`, a folder that is not the lead's: the lead core says whether it is in another project than the issue's.
@@ -885,8 +887,6 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		if (r.followUp) await clearHandBack(job, ref, cwd, issue).catch(env.debug);
 		r.ref = ref;
 		r.state = "assigned";
-		// An agent that takes the item up again (a later run's, or a resume) answers for it: a close held for the item's children no longer stands.
-		if (!r.childOf) env.cancelHeldClose(ref);
 	}
 
 	async function tellFolder(r: DelegateRecord) {
@@ -1365,6 +1365,7 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 			await env.work(job, ref, META.attentionMsg, handBackAttention(nameOf(r), r.exited!), cwd, flagged);
 		}
 		await handBack(job, r, ref, cwd, quiet);
+		if (quiet && env.hasHeldClose(ref)) await env.rebaseHeldClose(job, ref, cwd);
 		r.state = "handed-back"; save(job, r);
 	}
 
@@ -1587,6 +1588,8 @@ export function createDelegates(env: DelegatesEnv): Delegates {
 		holds: holdsRef,
 		isChild: ref => env.store.records().some(r => !!r.childOf?.ref && sameRef(r.childOf.ref, ref)),
 		async closeRefused(id, close, within) {
+			// Only an item some agent shares has children to wait for: any other close is not looked at, so an agent's done costs no Kata call.
+			if (!env.store.records().some(o => !!o.childOf && sameRef(o.childOf.item, close.ref))) return undefined;
 			try {
 				return await env.serial(async job => {
 					const r = env.store.get(id), ref = r && refOf(r);

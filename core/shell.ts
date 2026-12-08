@@ -42,8 +42,8 @@ export const REF_AFTER: Record<string, "one" | "all" | "move"> = Object.fromEntr
 	..."link add get rm ls".split(" ").map(op => [`docbank attachments ${op}`, "one"]),
 ]);
 const REF_OPTIONS = ["--parent", "--related", "--blocked-by", "--blocks", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "--duplicate-of", "--superseded-by"];
-// The options of a done close that carry its words and proof; a retry keeps them as the caller wrote them.
-const CLOSE_VALUES = ["--message", "-m", "--comment", "--evidence", "--test", "--commit", "--pr", "--reviewed"];
+// The options a held close does not keep: Kata's global ones (the plugin pins them again), and the revision guard and idempotency key a retry sets itself.
+const UNHELD_OPTIONS = new Set(["--teammate", "--workspace", "--project", "--as", "--daemon", "--format", "--json", "--agent", "-q", "--quiet", "--if-match", "--idempotency-key"]);
 
 export function callRefs(words: ShellWord[]): string[] {
 	const refs = new Set<string>();
@@ -449,17 +449,26 @@ export function kataShell({ basename, executable, vars }: { basename: (path: str
 		return edits;
 	}
 
-	// Each `kata close <ref> --done` (or `--audit-no-change`) of `command`: the ref and the close as written, without the options a retry sets itself (the revision guard and the idempotency key) or Kata's global ones.
+	// The `kata close <ref> --done` (or `--audit-no-change`, or `--reason` of either) that is the whole of `command`, as the agent wrote it: every option it gave, with its value (`--docbank`, `--test`, `--commit`,
+	// `--comment`, …), but not Kata's global ones, nor the revision guard and idempotency key a retry sets itself. Nothing for a command with anything else in it (what ran before or after a close in a chain
+	// says nothing of whether the close ran) and nothing for a `--dry` close, which changes nothing.
 	function doneCloses(command: string, cwd: string): { ref: string; args: string[] }[] {
+		if (!loneCommand(command)) return [];
 		return commands(command, cwd).flatMap(invocation => {
 			const parsed = shellOptions(invocation.words), [kind, ref] = parsed.args;
-			const done = ["--done", "--audit-no-change"].find(flag => parsed.options.has(flag));
-			if (kind !== "close" || !ref || !done) return [];
-			const given = CLOSE_VALUES.flatMap(flag => (parsed.occurrences.get(flag) ?? []).flatMap(pair => {
-				const value = pair[1]?.value ?? pair[0]!.value.slice(flag.length + 1);
-				return value ? [flag, value] : [];
-			}));
-			return [{ ref, args: ["close", ref, done, ...given] }];
+			const on = (flag: string) => parsed.options.has(flag) && parsed.value(flag) !== "false";
+			const done = on("--done") || on("--audit-no-change") || ["done", "audit-no-change"].includes(parsed.value("--reason") ?? "");
+			if (kind !== "close" || !ref || !done || on("--dry")) return [];
+			const args = ["close", ref];
+			let positional = 0;
+			for (let i = 0; i < invocation.words.length; i++) {
+				const word = invocation.words[i].value, flag = word.split("=")[0];
+				if (!word.startsWith("-") || word === "--") { if (word !== "--" && positional++ >= 2) args.push(word); continue; }
+				const pair = VALUE_OPTIONS.has(flag) && !word.includes("=");
+				if (!UNHELD_OPTIONS.has(flag)) { args.push(word); if (pair && invocation.words[i + 1]) args.push(invocation.words[i + 1].value); }
+				if (pair) i++;
+			}
+			return [{ ref, args }];
 		});
 	}
 
