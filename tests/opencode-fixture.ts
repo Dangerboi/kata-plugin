@@ -78,8 +78,8 @@ exec "${binary}" "$@"
 		await Promise.all(hosts.splice(0).map(host => host.shutdown()));
 	});
 
-	async function startHost({ executable = wrapper, plugin = opencode, nativeContext, ...options }: { executable?: string; plugin?: OpenCodePlugin; [option: string]: unknown } = {}) {
-		const host = await openCodeHost({ plugin, directory: cwd, ...(nativeContext ? { nativeContext: true as const } : {}), options: { executable, author: AUTHOR, ...options } });
+	async function startHost({ executable = wrapper, plugin = opencode, nativeContext, ignoreAbort, ...options }: { executable?: string; plugin?: OpenCodePlugin; [option: string]: unknown } = {}) {
+		const host = await openCodeHost({ plugin, directory: cwd, ...(nativeContext ? { nativeContext: true as const } : {}), ...(ignoreAbort ? { ignoreAbort: true as const } : {}), options: { executable, author: AUTHOR, ...options } });
 		hosts.push(host);
 		return host;
 	}

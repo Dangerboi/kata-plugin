@@ -431,15 +431,27 @@ test("cleanup returns within its deadline while Kata answers nothing, and a rest
 	await Bun.sleep(300);
 	const started = performance.now();
 	await host.shutdown();
-	expect(performance.now() - started).toBeLessThan(LIMITS.cleanupMs + 2000);
-	releaseCalls();
+	const took = performance.now() - started;
+	// One deadline, not two in a row: it waited for the held Kata and no longer.
+	expect(took).toBeGreaterThanOrEqual(LIMITS.cleanupMs - 100);
+	expect(took).toBeLessThan(LIMITS.cleanupMs + 700);
+	// The new instance starts while the old one's held calls are still out: neither may close the saved item twice.
 	const restarted = await restart(host);
+	releaseCalls();
 	await later(() => restarted.emit("session.execution.succeeded", { sessionID: id }));
 	await restarted.shutdown();
 	expect((await childrenOf(ref)).map(statusOf)).toEqual(["closed:done"]);
 	const [item] = await childrenOf(ref);
 	expect((await closeEvents()).filter(event => event.issue_uid === item.uid)).toHaveLength(1);
 }));
+
+test("cleanup does not wait for a host event stream that ignores the abort", async () => {
+	const { host, id } = await startLead({ ignoreAbort: true });
+	await write(host, id, todos(["Streamed item", "in_progress"]));
+	const started = performance.now();
+	await host.shutdown();
+	expect(performance.now() - started).toBeLessThan(1000);
+});
 
 test("a restart resumes the session's plan and its saved pending closes", async () => {
 	const { host, id } = await startLead();

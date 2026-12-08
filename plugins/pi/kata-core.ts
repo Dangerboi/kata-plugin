@@ -99,7 +99,8 @@ export type Lead = { parent?: string; workspace: string; label?: string };
 // Why a session shuts down. `end`: the session is over, so its lead's work in Kata is left as it stands. `reload`: the same session goes on (pi's reload) and keeps its tasks.
 // `fork`: a fork replaces this session in a new instance (pi's /fork into a saved session); the tasks are left for it. `delegate`: a delegate that ends with its session;
 // `ended` makes the call report its exit, after its `report`.
-export type ShutdownReason = { kind: "end" | "reload" | "fork" } | { kind: "delegate"; id: string; ended: boolean; report?: string };
+// `quiet`: a reload that only stops the timers and saves nothing new: no Kata call is started (the host's cleanup ran out of time).
+export type ShutdownReason = { kind: "end" | "fork" } | { kind: "reload"; quiet?: boolean } | { kind: "delegate"; id: string; ended: boolean; report?: string };
 // The plan as todo results (`details.kata`) and the widget hand it to the host. `ref` is the task's issue or named ticket.
 export type PlanView = {
 	parent?: string; workspace?: string; label?: string; local?: true;
@@ -4502,6 +4503,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 		const forking = main(ctx) && reason.kind === "fork" ? leaving() : undefined;
 		if (forking) forkSources.set(forking.session, forking);
 		attention.detachStarted();
+		if (reason.kind === "reload" && reason.quiet) return;
 		await bounded((async () => {
 			await serial(async job => {
 				// A host without detached ends runs them before the audit, which a short shutdown may cut off.

@@ -79,8 +79,8 @@ export interface Lead extends Planner {
 	// its archive, and then it is alive. An alive one is no ended session any more (unarchived, or its own hook ran), so nothing
 	// finishes it. An unknown fate changes nothing.
 	revive(fate: Fate): Promise<void>;
-	// The plugin instance is going away but the session may resume: waits for an end in flight, drains what fits, keeps the rest saved; closes and releases nothing.
-	suspend(): Promise<void>;
+	// The plugin instance is going away but the session may resume: waits for an end in flight, drains what fits, keeps the rest saved; closes and releases nothing. `quiet`: the cleanup ran out of time, so no new Kata call is started.
+	suspend(quiet?: boolean): Promise<void>;
 }
 
 interface LeadDeps {
@@ -257,12 +257,12 @@ export function createLead(deps: LeadDeps): Lead {
 		},
 		end,
 		revive,
-		async suspend() {
+		async suspend(quiet = false) {
 			state = { kind: "suspended" };
 			await ending?.catch(debug);
 			await again;
 			await bound;
-			await core.session.shutdown(ctx, { kind: "reload" });
+			await core.session.shutdown(ctx, { kind: "reload", quiet });
 			await log.settled();
 		},
 	};

@@ -129,13 +129,14 @@ export default {
 		// Location eviction or server exit: the session may resume later, so nothing is closed or released. `eventsHandled`
 		// settles once the events dispatched so far are handled: OpenCode itself never waits for them, a test host does.
 		// OpenCode puts no limit on a plugin's cleanup, so one overall deadline bounds the drain. Past it the cleanup returns;
-		// the leads go on suspending in the background (a late handler saves its state and starts no new Kata call) and
-		// whatever is left stays saved for the next start. The consumer is not awaited: a host iterator may ignore the abort.
+		// events not yet handled are dropped and the leads suspend in the background without starting a Kata call (one
+		// already running may still land), so whatever is left stays saved for the next start. The consumer is not awaited: a host iterator may ignore the abort.
 		return Object.assign(async () => {
 			stream.abort();
 			const drained = (async () => { await registry.eventsHandled(); await registry.suspendAll(); })().then(() => true, error => { seam.debug(error); return true; });
 			if (await waitAtMost(drained, LIMITS.cleanupMs, seam.debug, nodePlatform)) return;
 			seam.debug(`kata opencode cleanup: not finished within ${LIMITS.cleanupMs} ms; returning, the leads finish saving in the background`);
+			registry.abandon();
 			void registry.suspendAll();
 		}, { eventsHandled: registry.eventsHandled });
 	},

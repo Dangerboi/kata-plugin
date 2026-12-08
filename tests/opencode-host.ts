@@ -26,6 +26,8 @@ interface OpenCodeHostOptions {
 	version?: string;
 	/** Registers, before the plugin's `setup`, a `context` hook that adds Kata's own agent-hook block (contract and lead inbox) to every session's system. */
 	nativeContext?: true;
+	/** The event stream ignores its abort signal, as a host iterator may: it ends only when the host shuts down. */
+	ignoreAbort?: true;
 }
 
 export interface FakeSession {
@@ -305,7 +307,7 @@ async function start(options: OpenCodeHostOptions, shared: Shared): Promise<Open
 					if (stopped || subscribe?.signal?.aborted) done = true;
 					else {
 						subscribers.add(entry);
-						subscribe?.signal?.addEventListener("abort", end, { once: true });
+						if (!options.ignoreAbort) subscribe?.signal?.addEventListener("abort", end, { once: true });
 					}
 					return {
 						next: () => {
