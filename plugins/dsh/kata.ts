@@ -7,7 +7,7 @@ import { spawnText, type DelegateOutcome } from "./delegates";
 import { delegateWhere } from "./kata-toml";
 import { nodePlatform } from "./node-host";
 import { waitAtMost } from "./platform";
-import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY } from "./session-status";
+import { answerKataCommand, KATA_DESCRIPTION, kataCommand, MAIN_ONLY, USAGE } from "./session-status";
 import { blocksText, createKataExec, kataMessage, openLeadStore, shellOutcome, type KataMessage, type StorageDomain, type Subprocess } from "./host";
 import { createLead, debugFor, type Lead } from "./lead";
 import { resolveSettings } from "./settings";
@@ -19,8 +19,6 @@ export const inject = ["tools", "subprocess", "storageDomain", "systemPrompt", "
 // The version `/kata status` reports; the package manifest's, which tests/packaging.test.ts keeps equal.
 export const PLUGIN_VERSION = "0.1.0";
 
-// The names dsh's base bundle gives the tools the adapter reads.
-const TOOLS = { todo: "todo_write", subagent: "subagent", shell: "bash", message: "send_message" } as const;
 // The contract goes in after dsh's own plan and team policy sections.
 const CONTRACT_ORDER = 650;
 // How long a lead's start waits for Kata's contract, which its first step's system prompt carries.
@@ -31,7 +29,7 @@ const BIND_MS = 10_000;
 const OUTCOME: Readonly<Record<string, DelegateOutcome>> = { completed: "completed", aborted: "aborted" };
 
 // The parts of dsh's objects the adapter reads (`@deepseek-ai/dsh-agent`, `-tools`, `-subagent`).
-type Agent = { id: string; session?: { header?: { cwd?: string; parentSession?: string } } };
+type Agent = { id: string; session?: { header?: { cwd?: string; parentSession?: string } }; followup(message: KataMessage): void };
 type Execution = { callId: string; name: string; arguments: unknown; agent?: Agent };
 type ExecutionResult = { isError: boolean; value?: any; content: unknown[] };
 type PreDecision = { kind: "allow" } | { kind: "deny"; reason: string } | { kind: "cancel" | "ask" };
@@ -41,7 +39,7 @@ type StepDecision = { kind: "reject" } | { kind: "enter"; messages: unknown[] };
 
 // A subagent of a lead: `bound` settles once the `subagent` call that spawned it bound it (or could not); `sent` is the last
 // message it sent the lead, its hand-back; `told` the assignment text its steps already carry.
-type Child = { lead: Lead; bound: Promise<void>; bind(): void; sent?: string; told?: string };
+type Child = { local: boolean; lead: Lead; bound: Promise<void>; bind(): void; sent?: string; told?: string };
 // A lead's `subagent` call, read against the plan before it ran.
 type Spawn = { text: string; name?: string; description?: string };
 
@@ -50,18 +48,24 @@ const str = (value: unknown) => typeof value === "string" && value ? value : und
 
 export async function apply(ctx: any, config: Record<string, unknown> | undefined) {
 	const settings = resolveSettings(config ?? {});
+	const TOOLS = { todo: str(config?.todoTool) ?? "todo_write", subagent: str(config?.subagentTool) ?? "subagent", shell: "bash", message: "send_message" };
+	const agents = new Map<string, Agent>();
 	const debug = debugFor(settings);
 	const exec = createKataExec(ctx.subprocess as Subprocess, settings);
 	// A domain dsh cannot open (an unreadable record, no backend) fails the plugin's start, where dsh reports it.
 	const store = await openLeadStore(ctx.storageDomain as StorageDomain);
 	// Ends dsh does not wait for (`agent/disposed` is not awaited): the plugin's own teardown waits for them before it closes the store.
 	const ending = new Set<Promise<void>>();
+	const endingLeads = new Set<Lead>();
 	const endLead = (lead: Lead) => {
+		if (endingLeads.has(lead)) return;
+		endingLeads.add(lead);
 		const end = lead.end().catch(debug);
 		ending.add(end);
-		void end.finally(() => ending.delete(end));
+		void end.finally(() => { ending.delete(end); endingLeads.delete(lead); });
 	};
 	ctx.effect(() => async () => {
+		for (const lead of leads.values()) endLead(lead);
 		await Promise.allSettled([...ending]);
 		await store.close().catch(debug);
 	});
@@ -79,7 +83,7 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 	function leadFor(id: string, directory: string, start = true): Lead {
 		let lead = leads.get(id);
 		if (!lead) {
-			const made: Lead = createLead({ id, directory, settings, exec, store, debug, start, forget: () => { if (leads.get(id) === made) leads.delete(id); } });
+			const made: Lead = createLead({ id, directory, settings, exec, store, debug, start, deliver: text => { const agent = agents.get(id); if (!agent) throw new Error("dsh lead is unavailable"); agent.followup(kataMessage(text, "Kata inbox")); }, forget: () => { if (leads.get(id) === made) leads.delete(id); } });
 			leads.set(id, lead = made);
 		}
 		return lead;
@@ -104,6 +108,7 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 
 	ctx.on("agent/created", guarded(async ({ agent, source }: { agent: Agent; source: string }) => {
 		if (!isLead(agent)) return;
+		agents.set(agent.id, agent);
 		const lead = leadFor(agent.id, agent.session?.header?.cwd ?? process.cwd());
 		if (source === "resume") await lead.revive();
 		await lead.ready();
@@ -123,6 +128,7 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 	ctx.on("agent/disposed", ({ agent }: { agent: Agent }) => {
 		const lead = leads.get(agent.id);
 		if (!lead) return;
+		agents.delete(lead.id);
 		contracts.delete(lead.id);
 		catalog.delete(lead.id);
 		planTold.delete(lead.id);
@@ -147,12 +153,11 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 		},
 	});
 
-	// What a step of the lead carries: the inbox at the start of each turn, and the plan the first time. A subagent's first step
+	// What a step of the lead carries: the inbox at each step, and the plan the first time. A subagent's first step
 	// waits for its binding and carries its assignment; a later turn retries an assignment that failed.
-	async function stepMessage(agent: Agent, step: number): Promise<KataMessage | undefined> {
+	async function stepMessage(agent: Agent): Promise<KataMessage | undefined> {
 		const role = roleOf(agent.id);
 		if (role.kind === "lead") {
-			if (step !== 1) return;
 			const { lead } = role;
 			const plan = !planTold.has(lead.id);
 			const { sections } = await lead.core.session.beforePrompt(lead.contextOf(lead.id), { contract: settings.contract, inbox: true, plan });
@@ -177,7 +182,7 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 	ctx.on("agent/pre-step", async (payload: { agent: Agent; step: number }, next: () => Promise<StepDecision>) => {
 		const decision = await next();
 		if (decision.kind !== "enter") return decision;
-		const message = await stepMessage(payload.agent, payload.step).catch(error => { debug(error); return undefined; });
+		const message = await stepMessage(payload.agent).catch(error => { debug(error); return undefined; });
 		return message ? { ...decision, messages: [...decision.messages, message] } : decision;
 	});
 
@@ -188,8 +193,6 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 		const id = exec.agent!.id, { lead } = role;
 		// A subagent's tool call: it did something, so its assignment is no longer rolled back at its exit.
 		if (role.kind === "child" && lead.child(id).record) await lead.core.delegates.used(id, NO_JOB);
-		const reason = await lead.core.tools.refGuard(lead.contextOf(id), { tool: exec.name, input: exec.arguments });
-		if (reason) return reason;
 
 		if (exec.name === TOOLS.todo) {
 			const items = listOfCall(exec.arguments);
@@ -235,6 +238,12 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 
 	ctx.on("tools/pre-execute", async (exec: Execution, next: () => Promise<PreDecision>) => {
 		const decision = await next();
+		if (decision.kind === "deny" || decision.kind === "cancel") return decision;
+		const role = roleOf(exec.agent?.id);
+		if (role.kind !== "other") {
+			const reason = await role.lead.core.tools.refGuard(role.lead.contextOf(exec.agent!.id), { tool: exec.name, input: exec.arguments }).catch(error => { debug(error); return undefined; });
+			if (reason) return { kind: "deny", reason };
+		}
 		if (decision.kind !== "allow") return decision;
 		// A failed lookup never refuses a call; a refusal of a todo call that could not reach Kata does (see gate).
 		const reason = await beforeTool(exec).catch(error => { debug(error); return exec.name === TOOLS.todo ? `Kata could not check this list, so todo_write changed nothing: ${error instanceof Error ? error.message : String(error)}` : undefined; });
@@ -271,7 +280,7 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 	async function bind(lead: Lead, call: string, spawn: Spawn | undefined, childName: string | undefined) {
 		const entries = (catalog.get(lead.id) ?? []).filter(entry => entry.name === childName);
 		try {
-			if (spawn && entries.length === 1 && !entries[0].bound) {
+			if (spawn && entries.length === 1 && !entries[0].bound && children.get(entries[0].childId)?.local) {
 				entries[0].bound = true;
 				await lead.began(entries[0].childId, { text: spawn.text, name: childName, description: spawn.description, call });
 			}
@@ -304,12 +313,13 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 		// An external child (ACP, Codex, Claude Code) runs its own tools outside dsh's pipeline: it is never bound.
 		const { bound, bind } = deferred();
 		if (!info.local) bind();
-		children.set(info.id, { lead, bound, bind });
+		children.set(info.id, { local: info.local, lead, bound, bind });
 	});
 
 	ctx.on("subagent/end", guarded(async (info: RunInfo) => {
 		const child = children.get(info.id);
 		if (!child) return;
+		children.delete(info.id);
 		child.bind();
 		const { lead } = child;
 		if (!lead.child(info.id).record) return;
@@ -324,15 +334,18 @@ export async function apply(ctx: any, config: Record<string, unknown> | undefine
 	try { ctx.commands.register({
 		name: "kata",
 		description: KATA_DESCRIPTION,
-		input: { hint: "status | inbox" },
+		input: { hint: "status | inbox | refresh" },
 		async handler({ agent, rawInput }: { agent: Agent; rawInput: string }) {
 			const { text, error } = await answerKataCommand(async () => {
 				const role = roleOf(agent?.id);
 				if (role.kind !== "lead") return MAIN_ONLY;
 				await role.lead.ready();
-				return kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), rawInput.trim(), { attention: true, context: settings.contract, plugin: PLUGIN_VERSION, host: "dsh" });
+				if (rawInput.trim() === "refresh") return await role.lead.core.session.refreshPlan(role.lead.contextOf(role.lead.id)) ? "Kata plan refreshed." : "Kata plan could not be refreshed.";
+				const answer = await kataCommand(role.lead.core.session, role.lead.contextOf(role.lead.id), rawInput.trim(), { attention: true, context: settings.contract, plugin: PLUGIN_VERSION, host: "dsh" });
+				return answer === USAGE ? "Usage: /kata [status|inbox|refresh]" : answer;
 			});
 			if (error !== undefined) { debug(error); return { kind: "error", text }; }
+			if (text === "Kata plan could not be refreshed.") return { kind: "error", text };
 			return { kind: "success", text };
 		},
 	}); } catch (error) { debug(error); }

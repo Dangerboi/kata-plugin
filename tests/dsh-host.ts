@@ -12,7 +12,7 @@
 import { spawn } from "node:child_process";
 
 type Listener = (...args: any[]) => any;
-type Agent = { id: string; options: Record<string, unknown>; session: { id: string; header: { cwd: string; parentSession?: string } } };
+type Agent = { followup(message: any): void; id: string; options: Record<string, unknown>; session: { id: string; header: { cwd: string; parentSession?: string } } };
 
 export interface ToolRun {
 	denied?: string;
@@ -39,6 +39,8 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	// What the native todo tool recorded per agent: the `todo/write` events.
 	const todoWrites = new Map<string, unknown[]>();
 	const errors: unknown[] = [];
+	const followups: { agent: string; message: any }[] = [];
+	let preDecision: "allow" | "ask" = "allow";
 
 	const on = (name: string, listener: Listener) => { listeners.set(name, [...listeners.get(name) ?? [], listener]); };
 	const emit = async (name: string, ...args: unknown[]) => { for (const listener of listeners.get(name) ?? []) await listener(...args); };
@@ -113,7 +115,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	};
 
 	function agent(id: string, parent?: string): Agent {
-		const made: Agent = { id, options: parent ? { subagentDepth: 1 } : {}, session: { id, header: { cwd: options.cwd, ...(parent ? { parentSession: parent } : {}) } } };
+		const made: Agent = { id, followup: message => { followups.push({ agent: id, message }); }, options: parent ? { subagentDepth: 1 } : {}, session: { id, header: { cwd: options.cwd, ...(parent ? { parentSession: parent } : {}) } } };
 		agents.set(id, made);
 		return made;
 	}
@@ -121,7 +123,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 
 	async function callTool(agentId: string, name: string, args: unknown, body?: ToolBody): Promise<ToolRun> {
 		const exec = { callId: `call_${++calls}`, rootCallId: `call_${calls}`, name, arguments: Object.freeze(structuredClone(args)), agent: agentOf(agentId) };
-		const decision: any = await waterfall("tools/pre-execute", [exec], async () => ({ kind: "allow" }));
+		const decision: any = await waterfall("tools/pre-execute", [exec], async () => ({ kind: preDecision }));
 		if (decision.kind === "deny") return { denied: decision.reason, text: decision.reason, executed: false };
 		const ran = await (body ?? defaultBody(agentId, name))(args);
 		const result = "error" in ran
@@ -134,7 +136,7 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 
 	// dsh's own tools as the capture shows their results.
 	function defaultBody(agentId: string, name: string): ToolBody {
-		if (name === "todo_write") return args => {
+		if (name === (options.config?.todoTool ?? "todo_write")) return args => {
 			const todos = args.todos.map((item: any) => ({ content: item.content.trim(), status: item.status }));
 			todoWrites.set(agentId, [...todoWrites.get(agentId) ?? [], todos]);
 			return { value: { todos }, text: `Updated todo list: ${todos.length} items.` };
@@ -145,7 +147,8 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 	}
 
 	const host = {
-		ctx, sections, commands, storage, sessionEvents, todoWrites, errors,
+		ctx, sections, commands, storage, sessionEvents, todoWrites, errors, followups,
+		setPreDecision(value: "allow" | "ask") { preDecision = value; },
 		async start(plugin: { apply(ctx: any, config: unknown): unknown }) { await plugin.apply(ctx, options.config ?? {}); },
 		/** A lead session starts (`agent/created`, awaited before its first turn). */
 		async createLead(id: string, source: "startup" | "resume" = "startup") { await emit("agent/created", { agent: agent(id), source }); },
@@ -167,9 +170,9 @@ export function dshHost(options: { config?: Record<string, unknown>; cwd: string
 			return run.denied ? { denied: run.denied } : { childId };
 		},
 		/** What dsh emits between a `subagent` call's pre-execute and its post-execute; call it from a tool body. */
-		async childStarts(leadId: string, childId: string, childName: string) {
+		async childStarts(leadId: string, childId: string, childName: string, local = true) {
 			await emit("agent/created", { agent: agent(childId, leadId), source: "startup" });
-			await emit("subagent/start", { runId: `run-${childId}`, provider: "spawn", parentSessionId: leadId, id: childId, local: true });
+			await emit("subagent/start", { runId: `run-${childId}`, provider: "spawn", parentSessionId: leadId, id: childId, local });
 			const event = { type: "subagent/catalog", seq: sessionEvents.length, time: Date.now(), data: { version: 3, childId, childCreatedAt: Date.now(), mode: "continuable", label: childName, name: childName } };
 			sessionEvents.push({ session: leadId, type: event.type, data: event.data });
 			await emit("session/event", { id: leadId }, event);

@@ -1,6 +1,6 @@
 import { NO_JOB } from "./kata-cli";
 import { debugTo, switchValue, waitAtMost } from "./platform";
-import { nodePlatform, spawnDetached } from "./node-host";
+import { nodePlatform, spawnDetached, spawnEvents } from "./node-host";
 import { createKataCore, todoText, type Job, type KataCore, type PlanView } from "./kata-core";
 import { sessionIdOf, type HostContext, type SavedEntry } from "./host-types";
 import { entryLog, hostContext } from "./host-session";
@@ -69,6 +69,7 @@ interface LeadDeps {
 	debug(error: unknown): void;
 	// false: a saved session that ended is only being finished; it binds its plan without starting the session again.
 	start: boolean;
+	deliver(text: string): void;
 	forget(): void;
 }
 
@@ -102,6 +103,7 @@ export function createLead(deps: LeadDeps): Lead {
 	};
 	const core = createKataCore({
 		platform: nodePlatform,
+		liveInbox: deps.start ? { spawn: spawnEvents, deliver: (text, done) => { deps.deliver(text); done(true); } } : undefined,
 		// Attention ends at the session's end must survive dsh exiting, which does not wait for `agent/disposed`.
 		detached: (file, args, options) => spawnDetached(file, args, options, error => debug(`Kata attention skipped: ${String(error)}`)),
 		exec: (file, args, { ctx: _ctx, ...options }) => deps.exec(file, args, options),

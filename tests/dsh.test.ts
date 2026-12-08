@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { EVIDENCE, MESSAGE, realKata, unique } from "./kata-fixture";
+import { EVIDENCE, MESSAGE, inboxChildren, realKata, unique, until } from "./kata-fixture";
 import { dshHost, type DshHost } from "./dsh-host";
 import { quote } from "../core/shell-lex";
 import * as dsh from "../plugins/dsh/kata";
@@ -60,7 +60,7 @@ test("the package dsh installs loads under Node from its built entry", () => {
 
 test("apply registers /kata with an input hint and the contract as a system-prompt section", async () => {
 	const { host, id } = await startLead();
-	expect(host.commands.get("kata").input.hint).toBe("status | inbox");
+	expect(host.commands.get("kata").input.hint).toBe("status | inbox | refresh");
 	expect(host.sections.map(section => section.name)).toEqual(["kata:contract"]);
 	// Kata's contract, as its agent-contract-hook prints it, comes first.
 	expect(host.system(id)).toMatch(/^[\s\S]*kata quickstart[\s\S]*\n\nYour todo_write list is mirrored into Kata/);
@@ -70,6 +70,7 @@ test("apply registers /kata with an input hint and the contract as a system-prom
 	expect(status.kind).toBe("success");
 	expect(status.text).toContain("attention");
 	expect(status.text).toContain("plugin");
+	expect((await host.runCommand(id, "kata", "unknown")).text).toBe("Usage: /kata [status|inbox|refresh]");
 });
 
 test("a command registration failure does not prevent the plugin from loading", async () => {
@@ -195,6 +196,7 @@ test("a subagent binds through dsh's catalog, gets its assignment, and is handed
 	expect(await host.step(childId!, 2)).toEqual([]);
 	await host.callTool(childId!, "send_message", { agent: "lead", message: "Counted 2 files with ls -A | wc -l." });
 	await host.endSubagent(id, childId!, "completed", "Result sent to lead.");
+	expect(host.system(childId!)).toBe("");
 	await host.turnStopping(id);
 	expect((await commentsOf(qref(task))).join("\n")).toContain("Counted 2 files");
 });
@@ -293,4 +295,83 @@ test("/kata answers in the main session only", async () => {
 	await host.callTool(id, "todo_write", todos(["Command check", "pending"]));
 	const { childId } = await host.spawnSubagent(id, { prompt: 'Work the plan item "Command check".', description: "Command check", name: "cmd" });
 	expect((await host.runCommand(childId!, "kata", "status")).text).toBe("/kata answers in the main session only.");
+});
+
+
+test("unknown todo item fields are left for native validation without Kata writes", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", { todos: [{ content: "Bad item", status: "pending", extra: true }] }, () => ({ error: "unknown key" }));
+	expect(await sessionParents("dsh", id, true)).toEqual([]);
+});
+
+test("a started item cannot regress to pending and names a comment instead of a blocker", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Wait here", "in_progress"]));
+	const result = await host.callTool(id, "todo_write", todos(["Wait here", "pending"]));
+	expect(result.denied).toContain("keep it in_progress");
+	expect(result.denied).toContain("kata comment");
+	expect(result.denied).not.toContain("blocker");
+});
+
+test("external children do not claim tasks and ended children stop receiving assignments", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["External work", "pending"]));
+	await host.callTool(id, "subagent", { prompt: 'Work "External work".', description: "External work", name: "external" }, async () => {
+		await host.childStarts(id, "external-child", "external", false);
+		return { value: { name: "external" }, text: "started" };
+	});
+	expect(await host.step("external-child")).toEqual([]);
+	expect((await planOf(id)).children[0].metadata?.["todo.status"]).toBe("pending");
+	await host.endSubagent(id, "external-child", "completed");
+	expect(await host.step("external-child")).toEqual([]);
+});
+
+test("an ask decision still guards a write containing the current Kata ref", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Guard this", "pending"]));
+	const ref = qref((await planOf(id)).children[0]);
+	host.setPreDecision("ask");
+	const result = await host.callTool(id, "write", { file_path: path.join(cwd, "guard.txt"), content: ref });
+	expect(result.denied).toBeTruthy();
+});
+
+test("configured tool names gate todos and bind subagents", async () => {
+	const { host, id } = await startLead({ todoTool: "tasks", subagentTool: "delegate" });
+	await host.callTool(id, "tasks", todos(["Custom tools", "pending"]));
+	const task = (await planOf(id)).children[0];
+	await host.callTool(id, "delegate", { prompt: 'Work "Custom tools".', description: "Custom tools", name: "custom" }, async () => {
+		await host.childStarts(id, "custom-child", "custom");
+		return { value: { name: "custom" }, text: "started" };
+	});
+	expect((await host.step("custom-child"))[0]).toContain(qref(task));
+});
+
+test("refresh reloads the plan from Kata", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Refresh me", "pending"]));
+	const before = kataCalls().length;
+	expect((await host.runCommand(id, "kata", "refresh")).text).toBe("Kata plan refreshed.");
+	expect(kataCalls().length).toBeGreaterThan(before);
+});
+
+
+test("live inbox requests wake an idle lead through followup", async () => {
+	const address = `${AUTHOR}/dsh-live`;
+	process.env.KATA_INBOX_USER = address;
+	const { host, id } = await startLead();
+	const ref = await store.issue("Live dsh request");
+	expect(await until(() => inboxChildren(cwd).length > 0)).toBe(true);
+	await kata(["notify", ref, "--to", address, "--message", "dsh-live-ping", "--json"]);
+	expect(await until(() => host.followups.length > 0)).toBe(true);
+	expect(host.followups[0].agent).toBe(id);
+	expect(host.followups[0].message.content[0].text).toContain("dsh-live-ping");
+	await host.shutdown();
+	expect(await until(() => inboxChildren(cwd).length === 0)).toBe(true);
+});
+
+
+test("a later step gets the initial plan when earlier steps were skipped", async () => {
+	const { host, id } = await startLead();
+	await host.callTool(id, "todo_write", todos(["Later step work", "pending"]));
+	expect((await host.step(id, 2)).join("\n")).toContain("Later step work");
 });

@@ -2,6 +2,8 @@
 
 [Kata](https://github.com/kenn-io/kata) work tracking for the DeepSeek Harness (dsh). dsh's `todo_write` plans, and the subagents that name their items or a ticket, become Kata issues with attributed ownership and evidence for completion. Kata validates each close. The automatic parent of a session's plan closes when the session ends and its children are closed.
 
+dsh’s `allowParallelInProgress` setting must stay `true`.
+
 Add it to a dsh profile:
 
 ```sh
@@ -15,7 +17,7 @@ Requires dsh 0.2.3-alpha.3 or later within 0.2, and Kata 0.24.0 or later (Kata s
 - A subagent the lead starts gets its own Kata issue and teammate when its prompt names a plan item or a ticket. If it ends with the issue open, the issue goes back to the lead for review.
 - A subagent's `kata` commands must run as its teammate: one that does not is refused with the exact command to run. `--as` and assigning `KATA_AUTHOR`, `KATA_TEAMMATE` or `KATA_INBOX_USER` are refused.
 - A write, edit or Git message that would add a Kata ref the session works is refused. `refGuard: false` turns this off.
-- Settings go in the plugin row's `config` in the profile's `cordis.patch.yml` (`executable`, `ref`, `defaultProject`, `author`, `teammate`, `refGuard`, `contract`, `debugFile`), each but `contract` falling back to a `KATA_*` variable:
+- Settings go in the plugin row's `config` in the profile's `cordis.patch.yml` (`executable`, `ref`, `defaultProject`, `author`, `teammate`, `refGuard`, `contract`, `debugFile`, `todoTool`, `subagentTool`); `todoTool` and `subagentTool` default to `todo_write` and `subagent`, respectively:
 
 ```yaml
 - id: kata

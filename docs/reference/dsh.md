@@ -26,15 +26,19 @@ Options go in the plugin row's `config` in the profile's `cordis.patch.yml`. Eac
 | `teammate` | `KATA_TEAMMATE` | Optional teammate for the lead; also set in the environment of every Kata process the plugin starts. |
 | `refGuard` | `KATA_REF_GUARD` | `off`, `0`, `false`, `no` or the JSON `false` stops the refusal of writes that name a Kata ref ([below](#kata-refs-in-repository-content)). On by default. |
 | `contract` | | `false` leaves the Kata contract out of the system prompt, for a profile where another extension supplies it; the `todo_write` rules stay. On by default. |
+| `todoTool` | | Name of the todo tool; defaults to `todo_write`. |
+| `subagentTool` | | Name of the subagent tool; defaults to `subagent`. |
 | `debugFile` | `KATA_DSH_DEBUG` | Optional append-only diagnostic log. |
 
-dsh starts every child process, the model's shell included, from a copy of its environment without names containing `KEY`, `PASSWORD`, `SECRET` or `TOKEN`, and without `DSH_*`. The plugin's own Kata processes get every `KATA_*` variable dsh was started with back (so `KATA_AUTH_TOKEN` reaches Kata), then the settings Kata reads (`author`, `teammate`). Where the plan lives follows the [oh-my-pi rules](oh-my-pi.md#where-the-plan-lives) with `ref` and `defaultProject` in place of `KATA_REF` and `KATA_DEFAULT_PROJECT`. dsh's `todo_write` has no `ref` or `workspace` parameter: for one session, start dsh with `KATA_REF=<ref>`, or in the other repository's folder.
+dsh starts every child process, the model's shell included, from a copy of its environment without names containing `KEY`, `PASSWORD`, `SECRET` or `TOKEN`, and without `DSH_*`. The plugin's own Kata processes get every `KATA_*` variable dsh was started with back (so `KATA_AUTH_TOKEN` reaches Kata), then the settings Kata reads (`author`, `teammate`). On a Kata that requires a token, the model’s shell has none, so the gate’s `kata close` and a subagent’s retry fail authentication; the upstream asks are for dsh to pass `KATA_*` to the shell or for Kata to provide a token source outside the scrubbed names. Where the plan lives follows the [oh-my-pi rules](oh-my-pi.md#where-the-plan-lives) with `ref` and `defaultProject` in place of `KATA_REF` and `KATA_DEFAULT_PROJECT`. dsh's `todo_write` has no `ref` or `workspace` parameter: for one session, start dsh with `KATA_REF=<ref>`, or in the other repository's folder.
 
 When `KATA_INBOX_USER` is unset, the lead derives a session inbox once Kata's daemon identifies its actor. Set `KATA_DSH_SESSION_INBOX=off` to disable it. Delegates use the lead's session address for hand-back. Replies to comments use the session teammate, so they reach a derived address only when that teammate matches its name.
 
 ## The `todo_write` tool
 
 dsh's `todo_write` sends the whole list on every call, `todos: [{ content, status }]` with status `pending`, `in_progress` or `completed`, and stores it itself. The plugin does not replace the tool. It reads each call in `tools/pre-execute`, after the rest of dsh's chain allowed it, and makes the list's changes in Kata before the tool runs: an allowed call has changed Kata, and a refused one has changed nothing in Kata or in dsh. Kata's reply is added to the tool's result. A list dsh will reject itself (a malformed item, blank or repeated content) is left to dsh and writes nothing to Kata.
+
+A call cancelled or denied after the gate leaves Kata changed and dsh’s list unchanged; resending the list reconciles them.
 
 The first list of a session without a `ref` creates the session's automatic parent issue. An item's identity is its exact `content`, trimmed as dsh stores it.
 
@@ -55,7 +59,7 @@ When Kata cannot read the plan, the call is refused and changes nothing. If Kata
 
 dsh's description of `todo_write` says nothing of Kata, so the plugin's system-prompt section (`kata:contract`, after dsh's own plan and team sections) adds, after the Kata contract, what the list does in Kata: close an item's issue before sending it `completed`, drop an item by closing it as wontfix, ticket items, how to name an item for a subagent, and how to record a wait. A subagent that holds an issue gets the same rules for its own list.
 
-The plan and the inbox reach the lead as a Kata message added to the first step of each turn (`agent/pre-step`); the plan is sent once per session, the inbox each turn.
+The plan reaches the lead once per session and the inbox is checked on each step (`agent/pre-step`), with rate-limited reads. Live inbox requests also wake an idle lead through `agent.followup`.
 
 A subagent's `todo_write` reaches Kata only when the subagent holds an assigned issue: it plans under that issue, never the lead's plan. Without one, dsh stores the list and Kata is not touched.
 
@@ -85,7 +89,7 @@ The lead's `bash` results feed the evidence the core suggests on a refused close
 
 ## The `/kata` command
 
-`/kata` (or `/kata status`) and `/kata inbox` work as in [Pi](pi.md), in the lead session only; a subagent gets a reply saying so. The status shows the session's attention as the plugin writes it.
+`/kata refresh` reloads the plan from Kata. `/kata` (or `/kata status`) and `/kata inbox` work as in [Pi](pi.md), in the lead session only; a subagent gets a reply saying so. The status shows the session's attention as the plugin writes it.
 
 ## Attention
 

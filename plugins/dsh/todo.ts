@@ -19,6 +19,7 @@ export function listOfCall(args: unknown): Item[] | undefined {
 	if (!Array.isArray(todos)) return undefined;
 	const items: Item[] = [], seen = new Set<string>();
 	for (const raw of todos) {
+		if (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.keys(raw).some(key => key !== "content" && key !== "status")) return undefined;
 		const { content, status } = (raw ?? {}) as { content?: unknown; status?: unknown };
 		if (typeof content !== "string" || typeof status !== "string" || !STATUSES.has(status)) return undefined;
 		const trimmed = content.trim();
@@ -56,7 +57,8 @@ function dshProblems(plan: readonly PlanItem[], accepted: ReadonlySet<string>, i
 			continue;
 		}
 		const task = representative(group);
-		if (item.status === "completed" && OPEN.has(task.status) && local) problems.push(`"${item.content}" cannot be completed while Kata is unreachable: keep it in_progress, and once Kata is back close its issue and send it completed`);
+		if (item.status === "pending" && (task.status === "in_progress" || task.status === "blocked")) problems.push(`"${item.content}" is already started in Kata: keep it in_progress and record the wait with kata comment ${task.ref ?? "<ref>"}`);
+		else if (item.status === "completed" && OPEN.has(task.status) && local) problems.push(`"${item.content}" cannot be completed while Kata is unreachable: keep it in_progress, and once Kata is back close its issue and send it completed`);
 		else if (item.status === "completed" && OPEN.has(task.status)) problems.push(`"${item.content}" is open in Kata${task.ref ? ` as ${task.ref}` : ""}. Close it first, in your shell: ${closeCommand(task.ref ?? "<ref>")}`);
 	}
 	const told = new Set<string>();

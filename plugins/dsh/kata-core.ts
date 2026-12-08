@@ -4549,6 +4549,7 @@ function buildCore(host: CoreHost, options: CoreOptions, newSession: () => void,
 	return {
 		shell,
 		session: {
+			refreshPlan: (ctx: HostContext) => reloadPlan(ctx, "always") ?? Promise.resolve(false),
 			view: sessionView,
 			inbox: sessionInbox,
 			// Whether Kata's own hook supplies the contract for `harness` in this session's folder; a failed read is `unknown`.
