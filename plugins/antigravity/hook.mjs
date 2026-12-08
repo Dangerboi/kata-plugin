@@ -73,6 +73,7 @@ var LIMITS = {
   spawnItemsPerRun: 250,
   boundMs: 250,
   shutdownMs: 1e4,
+  cleanupMs: 15000,
   switchAuditStartMs: 2000,
   switchAuditMs: 25000,
   delegateShutdownMs: 3000,
@@ -213,6 +214,12 @@ class KataError extends Error {
     return Boolean(this.info.notRun || this.info.killed || this.info.code === "daemon_unavailable" || this.info.exit === 7);
   }
 }
+
+class KataAbandoned extends KataError {
+  constructor() {
+    super("kata call not started: the host's cleanup deadline has passed", { exit: -1, code: "abandoned", notRun: true });
+  }
+}
 var isUnusable = (error) => error instanceof KataError && error.unusable;
 var isKataCode = (error, code) => error instanceof KataError && error.code === code;
 var MINIMUM = [0, 24, 0];
@@ -280,6 +287,8 @@ function createKata(env) {
     return out;
   }
   async function call(job, args, cwd, timeout, childEnv) {
+    if (env.abandoned?.())
+      throw new KataAbandoned;
     let result;
     try {
       result = await env.exec(env.executable, args, { cwd, timeout, ctx: job.ctx ?? env.ctx(), env: childEnv });
@@ -2365,6 +2374,7 @@ var TODO_WORDING = {
   leftOut: "To replace them, call init again with replace: true.",
   retryTakeover: "repeat the call with takeover: true",
   takeOverFirst: "todo start with takeover: true",
+  ownItem: `give this work its own item with a "Kata task: <title>" line`,
   feedsClaims: true,
   planUnder: (ticket) => `todo init with ref ${ticket}`,
   bind: (ref) => `\`todo init\` with \`ref: ${ref}\`, or the bare \`kata claim ${ref}\``,
@@ -2485,7 +2495,11 @@ var markerRemovedLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata ta
 var markerLocalLine = (name, title) => `Kata: subagent ${name} has a "Kata task: ${title}" line, but the plan is local (Kata was unreachable when it was made), so no item was made and it runs untracked.`;
 var markerTakenLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which another agent already works or holds, so it ran untracked with ${ref} as context.`;
 var markerClosedLine = (name, title, ref) => `Kata: subagent ${name}'s "Kata task: ${title}" names ${ref}, which is closed, so it ran untracked with ${ref} as context. To work it again, reopen it (\`kata reopen ${ref}\`) and name it in the prompt.`;
-var markerCapLine = (run, cap) => `Kata: Workflow run ${run} reached ${cap} plan items made by "Kata task:" lines; its later agents run untracked.`;
+var runCapLine = (run, cap) => `Kata: Workflow run ${run} reached ${cap} plan items and child issues made for its agents; its later agents run untracked.`;
+var closeHeldLine = (name, ref, children) => `Kata: subagent ${name} tried to close ${ref}, but ${children === 1 ? "a child issue" : `${children} child issues`} of Workflow agents that shared it ${children === 1 ? "is" : "are"} still open, so the plugin holds its close instead of running it. The plugin runs ${name}'s close of ${ref}, with its message and evidence, once ${children === 1 ? "it closes" : "they close"}, unless you block or start the item first: Kata refuses a drop while its children are open.`;
+var closeHeldAgentLine = (ref, open) => `Your close of ${ref} is held: ${open.length === 1 ? "1 child issue" : `${open.length} child issues`} of this run ${open.length === 1 ? "is" : "are"} still open as far as the plugin knows (${open.join(", ")}). The plugin will run your close as written once ${open.length === 1 ? "it closes" : "they close"}; do not close ${ref} again, and end with your report.`;
+var heldStuckNote = (ref, others) => `The close held for ${ref} was dropped: ${others.join(", ")} ${others.length === 1 ? "is" : "are"} still open and no agent of the run closes ${others.length === 1 ? "it" : "them"}, so the held close would wait for good. ${ref} stays open and needs review: close ${others.length === 1 ? "that child" : "those children"}, then close ${ref}.`;
+var heldStuckLine = (ref, others) => `Kata: ${heldStuckNote(ref, others)}`;
 var waitEndedLine = (wait, status) => `Kata: Workflow ${wait.label} ended${status ? ` (${status})` : ""}; ${wait.refs.join(", ")} waited on it: review its result, then mark each done with evidence, block or drop it.`;
 var agentNames = (names) => names.length > 5 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : names.join(", ");
 function todoNoticeLine(n) {
@@ -2514,6 +2528,8 @@ function todoNoticeLine(n) {
     }
     case "items-made":
       return `Kata: Workflow run ${n.run} added ${n.count} plan item${n.count === 1 ? "" : "s"} under phase "${n.phase}" from "Kata task:" lines.`;
+    case "run-children":
+      return `Kata: ${n.count} agent${n.count === 1 ? " of" : "s of"} Workflow run ${n.run} ${n.count === 1 ? "works" : "work"} ${n.item} through ${n.count === 1 ? "a child issue" : "child issues"} of ${n.count === 1 ? "its" : "their"} own, since another agent of the run holds it. ${n.item} closes only after its children.`;
     case "item-made":
       return `Kata: subagent ${n.name} added plan item "${n.title}" (${n.ref}) from its "Kata task:" line.`;
     case "claim":
@@ -2608,8 +2624,9 @@ class Refusal extends Error {
     this.missing = missing;
   }
 }
+var ALREADY = (what, ref, wording) => `${what} ${ref} is already delegated. Wait for the agent that holds it, ${wording.ownItem ? `name another open item, or ${wording.ownItem}` : "or name another open item"}.`;
 var THE_TASK = "The task";
-function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new Set) {
+function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new Set, run) {
   let { tasks: named, tickets: others } = namedTargets(plan.tasks, text, projects, plan.parent);
   if (ignore.size)
     others = others.filter((ref) => !ignore.has(ref));
@@ -2634,17 +2651,21 @@ function resolveSpawn(text, plan, taken, projects, spawn, wording, ignore = new 
     const task = named[0];
     if (!task)
       return {};
+    if (!task.holder && run !== undefined && taken.get(task.ref) === run)
+      return task.status === "blocked" ? plan.local ? {} : { blocked: { ref: task.ref } } : { childOf: task.ref, title: task.content, ...contextOf(task.ref) };
     if (taken.has(task.ref) || task.delegated)
-      throw new Refusal(`Plan task ${task.ref} is already delegated.`);
+      throw new Refusal(ALREADY("Plan task", task.ref, wording));
     if (task.holder)
       throw new Refusal(`${heldMessage(task.ref, task.holder)}; take it over first (${wording.takeOverFirst}).`);
     if (task.status === "blocked")
       return plan.local ? {} : { blocked: { ref: task.ref } };
     return plan.local ? { wait: true, ...contextOf(task.ref) } : { ref: task.ref, title: task.content, ...contextOf(task.ref) };
   }
-  if (taken.has(ticket))
-    throw new Refusal(`Ticket ${ticket} is already delegated.`);
   const item = named.find((t) => text.toLowerCase().includes(t.content.toLowerCase())) ?? (named.length === 1 ? named[0] : undefined);
+  if (taken.has(ticket) && !others[0] && item && run !== undefined && taken.get(ticket) === run)
+    return item.status === "blocked" ? { blocked: { ref: ticket } } : { childOf: ticket, title: itemTicket(item.content)?.action ?? item.content, ...contextOf(ticket) };
+  if (taken.has(ticket))
+    throw new Refusal(ALREADY("Ticket", ticket, wording));
   const siblings = plan.tasks.filter((t) => t !== item && t.ticket === ticket && OPEN.has(t.status));
   if (siblings.length)
     throw new Refusal(`${spawn} would delegate ${ticket}, but other open plan items name it (${siblings.map((t) => `"${t.content}"`).join(", ")}). A delegate closes its whole ticket. Delegate the ticket only when no other open item names it, or plan the work as child issues (${wording.planUnder(ticket)}) and delegate one of those.`);
@@ -2759,10 +2780,21 @@ function createDelegates(env) {
     return reserved;
   }
   const spawnOf = new WeakMap;
-  const taken = (r, call) => new Set([
-    ...unfinished().filter((other) => other !== r).map(refOf),
-    ...[...reservations].filter(([id]) => id !== call).flatMap(([, spawns]) => spawns.map((reserved) => reserved?.ref))
-  ].filter((ref) => !!ref));
+  const taken = (r, call) => {
+    const held = new Map;
+    for (const other of unfinished()) {
+      const ref = refOf(other);
+      if (other !== r && ref)
+        held.set(ref, other.run);
+    }
+    for (const [id, spawns] of reservations)
+      if (id !== call) {
+        for (const reserved of spawns)
+          if (reserved?.ref)
+            held.set(reserved.ref, reserved.run);
+      }
+    return held;
+  };
   async function source(job, scope) {
     if (scope.parent) {
       const workspace = scope.workspace;
@@ -2795,12 +2827,12 @@ function createDelegates(env) {
     found.title ??= ticket.title;
   }
   const missing = new Set;
-  async function resolveChecked(job, text, src, held, projects, which, leadTeammate, unresolved) {
+  async function resolveChecked(job, text, src, held, projects, which, leadTeammate, unresolved, run) {
     const ignore = new Set, present = new Set;
     for (;; ) {
       let found;
       try {
-        found = resolveSpawn(text, src, held, projects, which, env.wording, ignore);
+        found = resolveSpawn(text, src, held, projects, which, env.wording, ignore, run);
         if (found.ticket && found.ref)
           await reserve(job, found, which, src.workspace, leadTeammate, text);
       } catch (error) {
@@ -2861,15 +2893,18 @@ function createDelegates(env) {
         const unresolved = new Set;
         for (const [index, text] of texts.entries()) {
           const which = `Task ${index + 1}`;
-          const { wait, ...found } = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, unresolved);
+          const { wait, ...found } = await resolveChecked(job, text, src, held, projects, which, scope.leadTeammate, unresolved, scope.run);
           if (wait) {
             reserved.push({});
             continue;
           }
           if (found.blocked)
             found.blocked.workspace = src.workspace;
-          if (found.ref)
-            held.add(found.ref);
+          if (found.ref) {
+            held.set(found.ref, scope.run);
+            if (scope.run !== undefined)
+              found.run = scope.run;
+          }
           reserved.push(found);
         }
         tellUnresolved(unresolved, scope.leadSession);
@@ -2963,21 +2998,27 @@ function createDelegates(env) {
       env.tell(`marker-taken:${ref}`, markerTakenLine(name, title, ref), lead);
       return;
     };
+    const sharedOf = (ref) => {
+      r.childOf = { item: ref, title };
+      r.markerTold = undefined;
+      return ref;
+    };
+    const sameRun = (ref) => r.run !== undefined && taken(r).get(ref) === r.run;
     const open = src.tasks.find((t) => OPEN.has(t.status) && same(t));
     if (open?.status === "blocked") {
       r.blockedOn = { ref: open.ref, workspace: src.workspace };
       return;
     }
     if (open && (open.delegated || open.holder))
-      return takenOf(open.ref);
+      return !open.holder && sameRun(open.ref) ? sharedOf(open.ref) : takenOf(open.ref);
     if (!open) {
       const closed = src.tasks.find((t) => !OPEN.has(t.status) && same(t));
       if (closed)
         return closedOf(closed.ref);
     }
     const cap = LIMITS.spawnItemsPerRun;
-    if (!open && r.run && env.store.records(lead).filter((o) => o.run === r.run && o.madeItem).length >= cap) {
-      env.tell(`marker-cap:${r.run}`, markerCapLine(r.run, cap), lead);
+    if (!open && r.run && itemsOfRun(lead, r.run) >= cap) {
+      env.tell(`marker-cap:${r.run}`, runCapLine(r.run, cap), lead);
       return;
     }
     const phase = r.itemPhase;
@@ -2990,13 +3031,14 @@ function createDelegates(env) {
     if (made.gone)
       return closedOf(made.ref);
     if (taken(r).has(made.ref))
-      return takenOf(made.ref);
+      return sameRun(made.ref) ? sharedOf(made.ref) : takenOf(made.ref);
     const claimed = env.store.records(lead).some((o) => o !== r && o.madeItem?.ref === made.ref);
     if (!open && (made.fresh || !claimed))
       r.madeItem = { title, phase: phase ?? "", ref: made.ref, told: false };
     r.markerTold = undefined;
     return made.ref;
   }
+  const itemsOfRun = (lead, run) => env.store.records(lead).filter((o) => o.run === run && (o.madeItem || o.childOf?.ref)).length;
   async function decide(job, r) {
     const scope = scopeOf(r);
     let src;
@@ -3006,12 +3048,15 @@ function createDelegates(env) {
         r.planRef = reserved.ref;
         r.ticket = !!reserved.ticket;
         r.contextRefs = reserved.context;
+      } else if (reserved?.childOf) {
+        r.childOf = { item: reserved.childOf, title: reserved.title ?? "" };
+        r.contextRefs = reserved.context;
       } else if (reserved?.blocked) {
         await stayUnassigned(job, r, reserved.blocked.ref, reserved.blocked.workspace, scope);
         return;
       }
     }
-    if (!r.planRef) {
+    if (!r.planRef && !r.childOf) {
       if (!r.text.trim()) {
         r.state = "untracked";
         return;
@@ -3021,7 +3066,7 @@ function createDelegates(env) {
       const projects = await env.kata.projectNames(job, src.workspace);
       const unresolved = new Set;
       try {
-        found = await resolveChecked(job, r.text, src, taken(r), projects, THE_TASK, r.leadTeammate, unresolved);
+        found = await resolveChecked(job, r.text, src, taken(r), projects, THE_TASK, r.leadTeammate, unresolved, r.run);
       } catch (error) {
         if (!(error instanceof Refusal))
           throw error;
@@ -3039,8 +3084,12 @@ function createDelegates(env) {
         r.state = "untracked";
         return;
       }
+      if (found.childOf) {
+        r.childOf = { item: found.childOf, title: found.title ?? "" };
+        r.contextRefs = found.context;
+      }
       let planRef = found.ref;
-      if (!planRef) {
+      if (!planRef && !r.childOf) {
         const title = taskMarker(r.text);
         planRef = title === undefined ? undefined : await makeItem(job, r, title, src);
         if (planRef === undefined) {
@@ -3051,16 +3100,50 @@ function createDelegates(env) {
         }
         found = { ...found, ticket: false };
       }
-      r.planRef = planRef;
-      r.ticket = !!found.ticket;
-      r.contextRefs = found.context;
+      if (planRef !== undefined) {
+        r.planRef = planRef;
+        r.ticket = !!found.ticket;
+        r.contextRefs = found.context;
+      }
     }
     src ??= await source(job, scope);
+    if (r.childOf && !r.childOf.ref && (r.run === undefined || taken(r).get(r.childOf.item) !== r.run)) {
+      r.childOf = undefined;
+      r.planRef = undefined;
+      r.contextRefs = undefined;
+      return decide(job, r);
+    }
+    if (r.childOf && !r.childOf.ref) {
+      const cap = LIMITS.spawnItemsPerRun;
+      if (r.run && itemsOfRun(r.leadSessionId, r.run) >= cap) {
+        env.tell(`marker-cap:${r.run}`, runCapLine(r.run, cap), r.leadSessionId);
+        r.childOf = undefined;
+        r.planRef = undefined;
+        r.state = "untracked";
+        return;
+      }
+      const { item, title } = r.childOf;
+      r.planRef = undefined;
+      const made = await env.appendChild(job, {
+        parent: item,
+        workspace: src.workspace,
+        title: `${nameOf(r)}: ${title}`.slice(0, TITLE_MAX),
+        key: `${ns}-child:${r.leadSessionId}:${r.id}:${item}`,
+        run: r.run,
+        body: `Work of ${nameOf(r)}, an agent of the Workflow run ${r.run} that shares ${item} with the agent that holds it. ${item} closes only after its children.`
+      });
+      r.childOf.ref = made.ref;
+      r.planRef = made.ref;
+      r.ticket = true;
+      r.contextRefs = [...new Set([item, ...r.contextRefs ?? []])];
+      save(job, r);
+    }
     if (!r.ticket && (!src.parent || src.local))
       return;
-    const binding = r.ticket ? { parent: r.planRef, workspace: src.workspace, sessionId: r.leadSessionId } : { parent: src.parent, workspace: src.workspace, sessionId: r.leadSessionId, auto: src.auto, label: src.label };
+    const planned = r.planRef;
+    const binding = r.ticket ? { parent: planned, workspace: src.workspace, sessionId: r.leadSessionId } : { parent: src.parent, workspace: src.workspace, sessionId: r.leadSessionId, auto: src.auto, label: src.label };
     r.binding = binding;
-    const ref = r.planRef, cwd = binding.workspace;
+    const ref = planned, cwd = binding.workspace;
     let issue = (await env.kata.show(job, ref, cwd)).issue;
     if (issue.status !== "open" && r.followUp) {
       r.ref = ref;
@@ -3080,6 +3163,9 @@ function createDelegates(env) {
       }
     }
     save(job, r);
+    const heldBy = env.heldBy(ref);
+    if (heldBy && heldBy !== r.id)
+      env.dropHeldClose(ref, "another agent took the item up");
     if (retake)
       await env.kata.run(job, ["meta", "set", ref, META.teammate, r.teammate, "--if-match", String(issue.revision)], cwd);
     if (issue.status !== "open")
@@ -3187,6 +3273,12 @@ function createDelegates(env) {
     r.archived = undefined;
     await retimeClaim(job, ref, cwd, actor, restore);
   }
+  async function dropChild(job, r, ref, cwd, issue) {
+    if (issue.status !== "open")
+      return;
+    const why = r.ranTool ? "ran without this child issue, its assignment having failed" : "ended before it ran a tool";
+    await env.kata.run(job, ["close", ref, "--wontfix", "--if-match", String(issue.revision), "--message", `${nameOf(r)}, an agent of the Workflow run ${r.run}, ${why}, so this child issue of ${r.childOf.item} was dropped with no work done under it. Nothing was changed.`], cwd);
+  }
   async function retimeClaim(job, ref, cwd, actor, restore) {
     if (restore.claimed || !restore.expires)
       return;
@@ -3212,16 +3304,19 @@ function createDelegates(env) {
   async function releaseTeammate(job, ref, cwd, issue, { from, to, status }) {
     const current = teammateOf(issue);
     if (current === (to ?? "") || current !== from)
-      return issue.revision;
+      return { revision: issue.revision, wrote: {} };
     let read = issue;
+    const wrote = {};
     if (status !== undefined) {
       await env.kata.run(job, [...status === null ? ["meta", "unset", ref, META.status] : ["meta", "set", ref, META.status, status], "--if-match", String(issue.revision)], cwd);
+      wrote.status = status ?? "";
       read = (await env.kata.show(job, ref, cwd)).issue;
       if (teammateOf(read) !== current)
-        return read.revision;
+        return { revision: read.revision, wrote };
     }
     await setTeammate(job, ref, cwd, to, read.revision);
-    return read.revision + 1;
+    wrote.teammate = to ?? "";
+    return { revision: read.revision + 1, wrote };
   }
   const cliRefusedFlag = (error) => error instanceof KataError && error.code === undefined && error.info.exit === 2;
   const daemonLacksNoReplace = (error) => isKataCode(error, "daemon_api_too_old");
@@ -3242,7 +3337,7 @@ function createDelegates(env) {
       ifFrom = false;
     }
   }
-  async function handBack(job, r, ref, cwd, quiet) {
+  async function handBack(job, r, ref, cwd, quiet, rebase) {
     const lead = r.leadTeammate;
     const issue = (await env.kata.show(job, ref, cwd)).issue;
     if (issue.status === "closed") {
@@ -3250,10 +3345,12 @@ function createDelegates(env) {
         await returnExited(job, r, ref, cwd, issue);
       return;
     }
-    await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
+    const { wrote } = await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: lead || undefined, status: "pending" });
+    if (rebase)
+      env.rebaseHeldClose(job, ref, wrote);
     if (!quiet) {
       await env.kata.run(job, reviewLabelArgs(ref), cwd);
-      const to = r.leadInbox ?? env.derivedInbox() ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
+      const to = env.keptInbox(r.leadInbox) ?? env.derivedInbox() ?? `${await env.actor(job, cwd, ref)}${lead ? `/${lead}` : ""}`;
       const notify = ["notify", ref, "--to", to, "--message", handBackNotice(nameOf(r), r.exited, ref)];
       if (!noReplace)
         await env.kata.run(job, notify, cwd);
@@ -3380,7 +3477,7 @@ function createDelegates(env) {
     return clearMarks(job, ref, cwd, issue);
   }
   async function returnExited(job, r, ref, cwd, issue) {
-    await clearMarks(job, ref, cwd, issue, { revision: await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: r.leadTeammate || undefined }), outcome: r.exited, release: true });
+    await clearMarks(job, ref, cwd, issue, { revision: (await releaseTeammate(job, ref, cwd, issue, { from: r.teammate, to: r.leadTeammate || undefined })).revision, outcome: r.exited, release: true });
   }
   const REPLY_REFUSED = ["comment_not_found", "duplicate_reply", "issue_closed"];
   async function commentOrReply(job, ref, cwd, args, target) {
@@ -3518,6 +3615,8 @@ ${newer}` : r.held;
     foldHeld();
     const issue = shown.issue;
     if (issue.status === "closed") {
+      if (r.childOf?.ref)
+        r.childOf.closed = true;
       if (holding(r, issue))
         await returnExited(job, r, ref, cwd, issue);
       if (kept(r) || r.followUp) {
@@ -3558,6 +3657,12 @@ ${newer}` : r.held;
     const untouched = r.state !== "assigned" && !r.restore;
     if (idle || untouched) {
       const ours = r.state === "assigned" || issue.metadata?.[META.teammate] === r.teammate || holding(r, issue);
+      if (r.childOf?.ref && !r.followUp) {
+        await dropChild(job, r, ref, cwd, issue);
+        r.childOf = r.ref = r.planRef = r.binding = undefined;
+        r.ticket = false;
+        return settled();
+      }
       if (r.followUp)
         await postReport(job, r, ref, cwd, shown, exited);
       if (idle && r.restore && ours)
@@ -3567,7 +3672,11 @@ ${newer}` : r.held;
     if (host.status && issue.metadata?.[host.status] !== r.exited)
       await env.kata.run(job, ["meta", "set", ref, host.status, r.exited, "--if-match", String(issue.revision)], cwd);
     await postReport(job, r, ref, cwd, shown, exited);
-    const quiet = !!r.leaveOpen && r.exited !== "failed" && r.exited !== "aborted";
+    const failedExit = r.exited === "failed" || r.exited === "aborted";
+    const holds = env.heldBy(ref) === r.id;
+    if (r.exited === "failed" && holds)
+      env.cancelHeldClose(ref);
+    const quiet = !!r.leaveOpen && !failedExit || holds && r.exited !== "failed";
     if (!quiet)
       await exitNote(job, r, ref, cwd);
     const decision = quiet ? undefined : await claimForSettle(job, ref, cwd, issue, r.teammate);
@@ -3575,7 +3684,7 @@ ${newer}` : r.held;
       const flagged = await env.work(job, ref, META.attention, "needs-human", cwd, decision);
       await env.work(job, ref, META.attentionMsg, handBackAttention(nameOf(r), r.exited), cwd, flagged);
     }
-    await handBack(job, r, ref, cwd, quiet);
+    await handBack(job, r, ref, cwd, quiet, quiet && holds);
     r.state = "handed-back";
     save(job, r);
   }
@@ -3630,7 +3739,7 @@ ${newer}` : r.held;
   function fresh(event) {
     const { type: _type, call, index, untracked, context, ...fields } = event;
     const reserved = call === undefined ? undefined : take(call, index ?? 0);
-    const r = { ...fields, ...leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}, ...namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true } : {}, state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...reserved?.context ? { contextRefs: reserved.context } : {} };
+    const r = { ...fields, ...leavesOpen({ text: fields.text, context }) ? { leaveOpen: true } : {}, ...namesHandle(fields.text) || namesHandle(context) ? { citesHandle: true } : {}, state: untracked || fields.refused || reserved?.blocked ? "untracked" : "started", planRef: reserved?.ref, ticket: !!reserved?.ticket, ...reserved?.context ? { contextRefs: reserved.context } : {}, ...reserved?.childOf ? { childOf: { item: reserved.childOf, title: reserved.title ?? "" } } : {} };
     if (reserved?.blocked && !fields.refused)
       r.blockedOn = { ref: reserved.blocked.ref, workspace: reserved.blocked.workspace ?? fields.workspace ?? env.plan().workspace };
     if (call !== undefined)
@@ -3838,9 +3947,9 @@ ${newer}` : r.held;
     },
     untrackedAtSpawn,
     toldAtSpawn,
-    async reserve(texts, call, within) {
+    async reserve(texts, call, within, run) {
       try {
-        await check(texts, call, undefined, within);
+        await check(texts, call, run === undefined ? undefined : { run }, within);
       } catch (error) {
         if (error instanceof Refusal)
           return error.message;
@@ -3874,6 +3983,7 @@ ${newer}` : r.held;
       if (r?.state === "assigned" && r.ref && r.binding)
         return { ref: r.ref, workspace: r.binding.workspace, teammate: r.teammate, binding: r.binding, leaveOpen: r.leaveOpen };
     },
+    offersTodo: (ctx) => !isUntracked(env.store.of(ctx)),
     unassigned(ctx) {
       const r = env.store.of(ctx);
       if (!r)
@@ -3883,6 +3993,23 @@ ${newer}` : r.held;
       return `Kata assignment failed: ${r.error || (r.state === "handed-back" || r.state === "settled" ? "its issue was handed back" : "no issue was assigned")}`;
     },
     holds: holdsRef,
+    isChild: (ref) => env.store.records().some((r) => !!r.childOf?.ref && sameRef(r.childOf.ref, ref)),
+    holdOwnClose(id, close, within) {
+      const openOf = (item) => env.store.records().filter((o) => !!o.childOf && !o.childOf.closed && (!!o.childOf.ref || !o.exited && !FINAL.has(o.state) && o.state !== "untracked") && sameRef(o.childOf.item, item)).map((o) => o.childOf.ref ?? `${nameOf(o)}'s, being made`);
+      const r = env.store.get(id), ref = r && refOf(r);
+      if (!r || !ref || !r.binding || r.state !== "assigned" || r.childOf || !sameRef(ref, close.ref))
+        return;
+      const open = openOf(ref);
+      if (!open.length)
+        return;
+      const workspace = r.binding.workspace;
+      const mark = { status: "in_progress", teammate: r.teammate, agent: IDENTITY.map(([, value]) => value(r) ?? "").join("\x00") };
+      env.serial(async (job) => {
+        await env.holdClose(job, ref, workspace, close.args, r.id, r.run, mark);
+        env.tell(`close-held:${ref}:${r.id}`, closeHeldLine(nameOf(r), ref, open.length), r.leadSessionId);
+      }, within).catch(env.debug);
+      return closeHeldAgentLine(ref, open);
+    },
     liveHolder,
     tookRef,
     renewed(job, ref, expires) {
@@ -4122,6 +4249,7 @@ var REF_AFTER = Object.fromEntries([
   ..."link add get rm ls".split(" ").map((op) => [`docbank attachments ${op}`, "one"])
 ]);
 var REF_OPTIONS = ["--parent", "--related", "--blocked-by", "--blocks", "--remove-parent", "--remove-related", "--remove-blocked-by", "--remove-blocks", "--issue", "--duplicate-of", "--superseded-by"];
+var UNHELD_OPTIONS = new Set(["--teammate", "--workspace", "--project", "--as", "--daemon", "--format", "--json", "--agent", "-q", "--quiet", "--if-match", "--idempotency-key"]);
 function callRefs(words) {
   const refs = new Set;
   const add = (value, qualifiedOnly = false) => {
@@ -4564,6 +4692,37 @@ function kataShell({ basename, executable, vars }) {
     }
     return edits;
   }
+  function doneCloses(written, cwd) {
+    const command = written.replace(/\s+2>&1\s*$/, "");
+    if (!loneCommand(command))
+      return [];
+    return commands(command, cwd).flatMap((invocation) => {
+      const parsed = shellOptions(invocation.words), [kind, ref] = parsed.args;
+      const on = (flag) => parsed.options.has(flag) && parsed.value(flag) !== "false";
+      const done = on("--done") || on("--audit-no-change") || ["done", "audit-no-change"].includes(parsed.value("--reason") ?? "");
+      if (kind !== "close" || !ref || !done || on("--dry"))
+        return [];
+      const args = ["close", ref];
+      let positional = 0;
+      for (let i = 0;i < invocation.words.length; i++) {
+        const word = invocation.words[i].value, flag = word.split("=")[0];
+        if (!word.startsWith("-") || word === "--") {
+          if (word !== "--" && positional++ >= 2)
+            args.push(word);
+          continue;
+        }
+        const pair = VALUE_OPTIONS.has(flag) && !word.includes("=");
+        if (!UNHELD_OPTIONS.has(flag)) {
+          args.push(word);
+          if (pair && invocation.words[i + 1])
+            args.push(invocation.words[i + 1].value);
+        }
+        if (pair)
+          i++;
+      }
+      return [{ ref, args }];
+    });
+  }
   return {
     commands,
     variableCommand,
@@ -4572,6 +4731,7 @@ function kataShell({ basename, executable, vars }) {
     withTranscript,
     mcpCommands,
     mcpDelegate,
+    doneCloses,
     delegate: (command, teammate, binding, transcript, extraEnv = {}, where) => splice(command, delegateEdits(command, teammate, binding, transcript, extraEnv, where)),
     useExecutable: (command) => executable === "kata" ? command : splice(command, commands(command).filter((invocation) => invocation.executable.value === "kata").map((invocation) => ({ start: invocation.executable.start, end: invocation.executable.end, value: quote(executable) })))
   };
@@ -4765,7 +4925,24 @@ function createSeen() {
 // core/settlement.ts
 var TIMER_MARGIN_MS = 100;
 var MAX_FAILURES = 3;
+var LEAD = "lead";
 var openChildren = (view, ticket) => (view.children ?? []).filter((c) => c.status !== "closed").map((c) => qualifiedRef(c, ticket));
+function heldMark(namespace, issue) {
+  const keys = delegateKeys(namespace), meta = issue.metadata;
+  return { status: String(meta?.[META.status] ?? ""), teammate: teammateOf(issue), agent: [keys.name, keys.run, keys.runAgent].map((key) => String(meta?.[key] ?? "")).join("\x00") };
+}
+function heldChange(namespace, issue, mark) {
+  if (!mark)
+    return;
+  const now = heldMark(namespace, issue);
+  if (now.agent !== mark.agent)
+    return "another agent took the item up";
+  if (now.status !== mark.status)
+    return `its status is now ${now.status || "unset"} in Kata, not ${mark.status || "unset"}`;
+  if (now.teammate !== mark.teammate)
+    return "its teammate changed in Kata";
+  return;
+}
 var OWN_REASON_EVIDENCE = new Set(["duplicate-of", "superseded-by", "no-change-audit"]);
 var KNOWN_EVIDENCE = new Set(["attachment", ...EVIDENCE.map((spec) => spec.kind)]);
 function workOf(namespace, children) {
@@ -4828,7 +5005,7 @@ function createSettlement(deps) {
   const parentDone = new Set;
   const verdictKey = (view, revision = view.issue.revision) => `${revision}|${(view.children ?? []).map((c) => `${c.uid}:${c.revision}`).sort().join(",")}`;
   const taskKey = (ref) => `task:${ref}`, ticketKey = (ticket) => `ticket:${ticket}`;
-  let cancelTimer, armedFor = 0;
+  let cancelTimer, armedFor = 0, halted = false;
   const throttled = new Map;
   const owed = (ref) => retries.has(ref) || pendingCloses.has(ref) || autoParents.has(ref);
   const prune = () => {
@@ -4857,6 +5034,8 @@ function createSettlement(deps) {
     }
   }
   function schedule() {
+    if (halted)
+      return;
     const now = clock(), waits = [...retries.values()].map((pending) => pending.at > now ? pending.at - now : LIMITS.retryMs);
     for (const [ref, { until }] of throttled)
       if (until > now && owed(ref))
@@ -4868,12 +5047,17 @@ function createSettlement(deps) {
     armedFor = at;
     cancelTimer = deps.timer(() => {
       cancelTimer = undefined;
-      deps.due();
+      if (!halted)
+        deps.due();
     }, at - now);
   }
   function clearTimer() {
     cancelTimer?.();
     cancelTimer = undefined;
+  }
+  function halt() {
+    halted = true;
+    clearTimer();
   }
   async function failed(job, key, ref, cwd, error, drop) {
     debug(error);
@@ -4922,14 +5106,36 @@ function createSettlement(deps) {
     for (const [ticket, pending] of pendingCloses) {
       try {
         const view = await kata.show(job, ticket, pending.cwd);
-        if (view.issue.status !== "open" || deps.itemsOpen(ticket)) {
+        if (view.issue.status !== "open" || !pending.args && deps.itemsOpen(ticket)) {
           pendingCloses.delete(ticket);
           failures.delete(ticketKey(ticket));
           throttled.delete(ticket);
           continue;
         }
-        if (openChildren(view, ticket).length)
+        if (pending.args && deps.heldByAgent(ticket))
           continue;
+        const changed = pending.args ? heldChange(namespace, view.issue, pending.mark) : undefined;
+        if (changed) {
+          pendingCloses.delete(ticket);
+          failures.delete(ticketKey(ticket));
+          throttled.delete(ticket);
+          deps.heldDropped(ticket, changed);
+          continue;
+        }
+        const open = openChildren(view, ticket);
+        if (open.length) {
+          const runKey = delegateKeys(namespace).run;
+          const held = pending.args ? pending : undefined;
+          const ours = new Set((view.children ?? []).filter((child) => held?.run !== undefined && child.metadata?.[runKey] === held.run).map((child) => qualifiedRef(child, ticket)));
+          const others = held && held.holder !== LEAD ? open.filter((child) => !ours.has(child) && !deps.isRunChild(child)) : [];
+          if (!others.length)
+            continue;
+          await deps.heldStuck(job, ticket, pending.cwd, others);
+          pendingCloses.delete(ticket);
+          failures.delete(ticketKey(ticket));
+          throttled.delete(ticket);
+          continue;
+        }
         await deps.performTicket(job, ticket, pending);
         pendingCloses.delete(ticket);
         failures.delete(ticketKey(ticket));
@@ -5132,9 +5338,26 @@ function createSettlement(deps) {
       if (retries.get(ref)?.change.remove === true)
         dropTask(ref);
     },
-    holdTicketClose(ticket, request, cwd) {
-      pendingCloses.set(ticket, { ...request, cwd });
-      failures.delete(ticketKey(ticket));
+    holdClose(ref, request, cwd) {
+      pendingCloses.set(ref, { ...request, cwd });
+      failures.delete(ticketKey(ref));
+    },
+    hasHeldClose: (ref) => pendingCloses.has(ref),
+    heldBy: (ref) => {
+      const held = pendingCloses.get(ref);
+      return held?.args ? held.holder : undefined;
+    },
+    cancelHeldClose(ref) {
+      if (!pendingCloses.get(ref)?.args)
+        return false;
+      pendingCloses.delete(ref);
+      failures.delete(ticketKey(ref));
+      return true;
+    },
+    rebaseHeldClose(ref, written) {
+      const held = pendingCloses.get(ref);
+      if (held?.args && held.mark)
+        held.mark = { ...held.mark, ...written };
     },
     addAutoParent(binding) {
       autoParents.set(binding.parent, binding);
@@ -5173,6 +5396,7 @@ function createSettlement(deps) {
       if (retries.size)
         schedule();
     },
+    halt,
     snapshot: () => ({
       autoParents: [...autoParents.values()],
       retries: [...retries.entries()],
@@ -6640,7 +6864,7 @@ function buildCore(host, options, newSession, signals) {
       labels.request(leadArchiveId(namespace, id), ref);
   };
   const isPlanTask = (ref) => state.plan.tasks.some((t) => !t.ticket && t.ref === ref);
-  const kata = createKata({ path, exec: (...args) => host.exec(...args), executable: options.executable, teammate: () => state.sessionTeammate, ctx: () => currentCtx, session: () => currentId, debug });
+  const kata = createKata({ path, exec: (...args) => host.exec(...args), executable: options.executable, teammate: () => state.sessionTeammate, ctx: () => currentCtx, session: () => currentId, debug, abandoned: options.abandoned });
   const settlement = createSettlement({
     namespace,
     kata,
@@ -6656,8 +6880,12 @@ function buildCore(host, options, newSession, signals) {
     },
     delegatesRunning: () => delegates.running(),
     itemsOpen: (ticket) => state.named.some((t) => t.ticket === ticket && OPEN.has(t.status)),
+    heldDropped: dropHeld,
+    isRunChild: (ref) => delegates.isChild(ref),
+    heldStuck,
+    heldByAgent: (ref) => delegates.holds(ref),
     performTask,
-    performTicket: (job, ticket, request) => owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET }).then((decision) => closeWith(job, ticket, decision, request)),
+    performTicket: (job, ticket, request) => request.args ? closeHeld(job, ticket, request.args, request) : owned(job, ticket, request.cwd, { mayClaim: "check", who: TICKET }).then((decision) => closeWith(job, ticket, decision, request)),
     flag: flagDropped,
     debug
   });
@@ -6686,6 +6914,7 @@ function buildCore(host, options, newSession, signals) {
     cwd: workingDir,
     teammate: ownTeammate,
     inbox: sessionAddress,
+    keptInbox: (kept) => kept && (options.sessionInbox?.() || setting("KATA_INBOX_USER")) ? kept : undefined,
     derivedInbox: () => derived && derived.sid === currentId && options.sessionInbox?.() ? derived.address : undefined,
     async append(job, item) {
       const cwd = state.plan.workspace, phase = item.phase ?? defaultPhase();
@@ -6706,6 +6935,13 @@ function buildCore(host, options, newSession, signals) {
       }
       return out;
     },
+    async appendChild(job, child) {
+      const args = ["--parent", child.parent, "--project", projectOf(child.parent), "--body", child.body, ...child.run === undefined ? [] : ["--meta", `${delegateKeys(namespace).run}=${child.run}`], "--", child.title];
+      const created = await keyedCreate(job, child.key, args, child.workspace);
+      if ("deleted" in created)
+        throw created.error;
+      return { ref: created.ref };
+    },
     async recordParent(job) {
       if (state.plan.local || !currentCtx || !main(currentCtx))
         return;
@@ -6714,6 +6950,20 @@ function buildCore(host, options, newSession, signals) {
       return state.plan.parent && !state.plan.local ? { parent: state.plan.parent, workspace: state.plan.workspace } : undefined;
     },
     describeParent: (job, where, delegate) => describeParent(job, where, delegate),
+    holdClose: (job, ref, cwd, args, holder, run, mark) => holdAgentClose(job, ref, cwd, args, holder, run, mark),
+    heldBy: (ref) => settlement.heldBy(ref),
+    cancelHeldClose: (ref) => {
+      settlement.cancelHeldClose(ref);
+    },
+    dropHeldClose: (ref, reason) => {
+      if (settlement.cancelHeldClose(ref)) {
+        dropHeld(ref, reason);
+      }
+    },
+    rebaseHeldClose: (job, ref, written) => {
+      settlement.rebaseHeldClose(ref, written);
+      persist(job);
+    },
     retryLater: () => settlement.schedule(),
     inFolder: (delegate) => noteDelegateFolder(delegate),
     debug,
@@ -7060,6 +7310,16 @@ ${task.content}` : task.ref || task.content;
       state.planRead = true;
   };
   async function load(job, cwd) {
+    const issues = await readPlan(job, cwd);
+    try {
+      if (currentCtx && main(currentCtx))
+        refresh(currentCtx);
+    } catch (error) {
+      debug(error);
+    }
+    return issues;
+  }
+  async function readPlan(job, cwd) {
     if (state.plan.local) {
       delete state.plan.error;
       state.plan.tasks = withNamed(state.plan.tasks);
@@ -7096,7 +7356,7 @@ ${task.content}` : task.ref || task.content;
     } catch (error) {
       state.plan.error = messageOf(error);
       orForgotten(error, ref);
-      return load(job, cwd);
+      return readPlan(job, cwd);
     }
   }
   function orForgotten(error, ref, automatic = state.plan.auto === true && state.plan.parent === ref) {
@@ -7478,7 +7738,7 @@ The task stays open: check it, then set it in ${listName}.`, cwd).catch(debug);
     } catch (error) {
       if (!(error instanceof ClosePending))
         throw error;
-      tellLead(key, `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`);
+      tellLead(key, error instanceof ChildrenHeld ? `Kata: PR ${url} is merged; closing ${named} is held until its child issues of Workflow agents close, and the plugin closes it then.` : `Kata: PR ${url} is merged; closing ${named} is delayed by Kata's close limit, and the plugin closes it later.`);
       return;
     }
     tellLead(key, task.ticket && ticketClosed.get(task.ticket) !== true ? `Kata: PR ${url} is merged; the plugin marked ${named} done, and ${task.ticket} is still open.` : `Kata: PR ${url} is merged; the plugin closed ${named} as done.`);
@@ -7710,6 +7970,12 @@ The task stays open: check it, then set it in ${listName}.`, cwd).catch(debug);
   const afterClose = (issue, closed_reason) => ({ ...issue, status: "closed", closed_reason, revision: nextRevision(issue) });
   const tidyAfterClose = async (job, ref, cwd, closed) => ({ ...closed, revision: await tidy(job, ref, cwd, closed) });
   async function transition(job, task, to, change, cwd, validated, asked = true) {
+    const from = task.status;
+    await transitionWrite(job, task, to, change, cwd, validated, asked);
+    if (to !== "completed" && to !== "abandoned" && !(from === to && to !== "blocked") && settlement.cancelHeldClose(task.ticket ?? task.ref))
+      persist(job);
+  }
+  async function transitionWrite(job, task, to, change, cwd, validated, asked) {
     const from = task.status;
     if (from === to && to !== "blocked") {
       const session = markingSession(job);
@@ -7991,9 +8257,9 @@ Evidence: ${shownEvidence(sent).join(", ")}`, cwd);
       const shown = await kata.show(job, ticket, cwd);
       const open = openChildren(shown, ticket);
       const many = open.length !== 1;
-      const ours = open.every((ref) => state.plan.tasks.some((t) => (t.ticket ?? t.ref) === ref));
+      const ours = open.every((ref) => state.plan.tasks.some((t) => (t.ticket ?? t.ref) === ref) || delegates.isChild(ref));
       if (ours)
-        settlement.holdTicketClose(ticket, { ...request, key: noteKey(task, "close-after-children") }, cwd);
+        settlement.holdClose(ticket, { ...request, key: noteKey(task, "close-after-children") }, cwd);
       const why = `Every todo item for ${ticket} is done, but ${open.length} open ${many ? "children block" : "child blocks"} closing it, so it stays open.`;
       await note(job, task, "blocked", ours ? `${why} It closes once ${many ? "they are" : "that child is"} closed; the plugin retries when ${many ? "they close" : "it closes"} during this session.` : `${why} ${many ? "They are" : "It is"} outside this todo plan, so close the ticket yourself once ${many ? "they are" : "it is"} done.`, cwd);
     }
@@ -8104,10 +8370,11 @@ Evidence: ${shownEvidence(sent).join(", ")}`, cwd);
       debug(error);
     }
   }
+  const closing = (ref) => settlement.hasTaskClose(ref) || settlement.hasHeldClose(ref);
   function nextTask(tasks) {
     if (!autoStart || tasks.some((t) => t.status === "in_progress" && leads(t)))
       return;
-    return phasesOf(tasks).flatMap((p) => p.tasks).find((t) => t.status === "pending" && leads(t) && !t.ticket);
+    return phasesOf(tasks).flatMap((p) => p.tasks).find((t) => t.status === "pending" && leads(t) && !t.ticket && !closing(t.ref));
   }
   async function advance(job, cwd) {
     const next = nextTask(state.plan.tasks);
@@ -8446,6 +8713,9 @@ Evidence: ${shownEvidence(sent).join(", ")}`, cwd);
 
   class ClosePending extends Error {
   }
+
+  class ChildrenHeld extends ClosePending {
+  }
   let stopOps = 0;
   const deferredDone = new Map;
   async function closeTask(job, args, task, to, change, cwd) {
@@ -8453,6 +8723,12 @@ Evidence: ${shownEvidence(sent).join(", ")}`, cwd);
       await settlement.close(job, args, cwd);
       closedCount++;
     } catch (error) {
+      if (isKataCode(error, "parent_has_open_children")) {
+        if (to === "completed" && !task.ticket)
+          await holdForChildren(job, args, task, cwd);
+        else if (to === "abandoned" && error instanceof KataError)
+          throw await dropRefused(job, task, cwd, error);
+      }
       if (!isKataCode(error, "sibling_throttle"))
         throw error;
       const text = settlement.pendTaskClose(task, to, change, cwd, task.ticket ? undefined : state.plan.parent);
@@ -8461,6 +8737,56 @@ Evidence: ${shownEvidence(sent).join(", ")}`, cwd);
       persist(job);
       throw new ClosePending(text);
     }
+  }
+  async function holdTaskClose(job, ref, cwd, written, holder) {
+    const shown = await kata.show(job, ref, cwd);
+    if (shown.issue.status !== "open")
+      return;
+    const open = openChildren(shown, ref);
+    if (!open.length || !open.every((child) => delegates.isChild(child)))
+      return;
+    const args = [];
+    for (let i = 0;i < written.length; i++) {
+      if (written[i] === "--if-match" || written[i] === "--idempotency-key")
+        i++;
+      else
+        args.push(written[i]);
+    }
+    settlement.holdClose(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder, mark: heldMark(namespace, shown.issue) }, cwd);
+    persist(job);
+    return open;
+  }
+  function holdAgentClose(job, ref, cwd, args, holder, run, mark) {
+    settlement.holdClose(ref, { key: `${namespace}-close-held:${digest(ref, ...args)}`, args, holder, ...run === undefined ? {} : { run }, mark }, cwd);
+    persist(job);
+    return Promise.resolve();
+  }
+  function dropHeld(ref, reason) {
+    tellLead(`close-dropped:${ref}:${now()}`, `Kata: the close held for ${ref} was dropped because ${reason}. The item stays open.`, undefined, state, true);
+  }
+  async function heldStuck(job, ref, cwd, others) {
+    await flagForReview(job, { ref }, `${namespace}-held-stuck:${digest(ref, ...others)}`, heldStuckNote(ref, others), cwd);
+    tellLead(`close-stuck:${ref}:${now()}`, heldStuckLine(ref, others), undefined, state, true);
+  }
+  async function dropRefused(job, task, cwd, error) {
+    const open = await kata.show(job, task.ref, cwd).then((shown) => openChildren(shown, task.ref), () => []);
+    const held = settlement.hasHeldClose(task.ref) ? ` Its held done stays; block the item to cancel it.` : "";
+    return new KataError(`"${task.content}" cannot be dropped yet: Kata closes ${task.ref} only after its children${open.length ? `, and ${open.join(", ")} ${open.length === 1 ? "is" : "are"} still open` : ""}. Close ${open.length === 1 ? "it" : "them"} first.${held}`, error.info);
+  }
+  async function holdForChildren(job, args, task, cwd) {
+    const open = await holdTaskClose(job, task.ref, cwd, args, LEAD);
+    if (!open)
+      return;
+    throw new ChildrenHeld(`Done for "${task.content}" is held: ${open.join(", ")} ${open.length === 1 ? "is a child issue" : "are child issues"} of Workflow agents that shared it, and Kata closes ${task.ref} only after its children. It stays open; the plugin closes it with this evidence once ${open.length === 1 ? "that child closes" : "they close"}, unless you block the item first (Kata refuses a drop while its children are open).`);
+  }
+  async function closeHeld(job, ref, args, request) {
+    const decision = await owned(job, ref, request.cwd, { mayClaim: "check" });
+    const guard = args.some((arg) => arg === "--docbank" || arg.startsWith("--docbank=")) ? [] : ["--if-match", String(decision.revision), "--idempotency-key", request.key];
+    await settlement.close(job, [...args, ...guard], request.cwd);
+    closedCount++;
+    await tidyAfterClose(job, ref, request.cwd, afterClose(decision, "done")).catch(debug);
+    if (state.plan.tasks.some((t) => t.ref === ref))
+      await load(job, state.plan.workspace).catch(debug);
   }
   async function performTask(job, pending) {
     const { task, change, cwd } = pending;
@@ -8618,6 +8944,13 @@ ${wording.leftOut}`);
   const NO_PARENT_BODY = "body is for the automatic parent init creates, and this init creates none (the plan already has a parent, or every item is a ticket item), so nothing changed. Drop body.";
   const givenBody = (body) => typeof body === "string" && body.trim() ? body.trim() : undefined;
   async function apply(job, params, ctx) {
+    try {
+      return await applyOp(job, params, ctx);
+    } finally {
+      callTickets = [];
+    }
+  }
+  async function applyOp(job, params, ctx) {
     if (givenBody(params.body) !== undefined) {
       const items = params.items?.length ? params.items : params.task ? [params.task] : [];
       if (params.op === "init" && params.ref)
@@ -8818,7 +9151,7 @@ To close them there as replaced, call init again with replace: true.`);
             break;
           throw new Error(`"${task.content}" is blocked; unblock it first.`);
         }
-        const movesOthers = autoStart && state.plan.tasks.some((other) => other !== task && other.status === "in_progress" && leads(other) && !settlement.hasTaskClose(other.ref));
+        const movesOthers = autoStart && state.plan.tasks.some((other) => other !== task && other.status === "in_progress" && leads(other) && !closing(other.ref));
         const decision = state.plan.local || task.ticket ? undefined : await owned(job, task.ref, cwd, { mayClaim: true, allowClosed: !OPEN.has(task.status), revision: task.revision, ...movesOthers ? {} : { known: loadedRow(task) } });
         if (decision) {
           task.revision = decision.revision;
@@ -8829,7 +9162,7 @@ To close them there as replaced, call init again with replace: true.`);
         const sentBack = [];
         if (autoStart) {
           for (const other of state.plan.tasks)
-            if (other !== task && other.status === "in_progress" && leads(other) && !settlement.hasTaskClose(other.ref)) {
+            if (other !== task && other.status === "in_progress" && leads(other) && !closing(other.ref)) {
               await transition(job, other, "pending", {}, cwd);
               sentBack.push(`"${other.content}"`);
             }
@@ -9392,7 +9725,20 @@ Marked completed in ${listName}; the ticket stays open while other items of it a
     }
     return out;
   }
-  const runNotices = (ctx) => [...madeNotices(ctx), ...untrackedRunNotices(ctx), ...refusedNotices(ctx)];
+  function childNotices(ctx) {
+    const groups = new Map;
+    for (const n of tellOnce(ctx, (r) => r.run && r.childOf?.ref ? r.childOf : undefined, (r, c) => ({ kind: "run-children", run: r.run, item: c.item, count: 1 }))) {
+      if (n.kind !== "run-children")
+        continue;
+      const key = `${n.run}\x00${n.item}`, seen = groups.get(key);
+      if (seen)
+        seen.count += n.count;
+      else
+        groups.set(key, n);
+    }
+    return [...groups.values()];
+  }
+  const runNotices = (ctx) => [...madeNotices(ctx), ...childNotices(ctx), ...untrackedRunNotices(ctx), ...refusedNotices(ctx)];
   function tellOnce(ctx, slot, notice) {
     if (!main(ctx) || sessionIdOf(ctx) !== currentId)
       return [];
@@ -10384,6 +10730,7 @@ Keep them in the list; or call todo append for them and then todo drop, in earli
   }
   const contractReason = (error, custom = false) => Array.from((custom ? messageOf(error).replace(/^kata agent-contract-hook failed: /, "") : messageOf(error)).replace(/\s+/g, " ").trim()).slice(0, 80).join("") || "unknown error";
   let derived;
+  let starting;
   let deriveTried, deriveBusy, derivePending, deriveBackoff = false;
   let deriveWhy;
   const inboxMode = (forSid = currentId) => {
@@ -10411,7 +10758,7 @@ Keep them in the list; or call todo append for them and then todo drop, in earli
         deriveBackoff = false;
       }, LIMITS.deriveRetryMs);
     }
-    if (id !== currentId)
+    if (id !== (starting ?? currentId))
       return;
     if (!who) {
       if (answered)
@@ -10504,7 +10851,7 @@ Keep them in the list; or call todo append for them and then todo drop, in earli
     }
     if (main(ctx) && options.sessionInbox?.() && derived?.sid !== currentId && deriveTried !== currentId && !deriveBusy && !deriveBackoff && !setting("KATA_INBOX_USER"))
       deriveThenReconcile(ctx);
-    const leadAddress = record ? (options.sessionInbox?.() ? signals.derived : undefined) ?? record.leadInbox : undefined;
+    const leadAddress = record && options.sessionInbox?.() ? signals.derived ?? record.leadInbox : undefined;
     const lead = inboxMode();
     const mode = lead.kind === "unset" && leadAddress && isSessionAddress(leadAddress) ? { kind: "session", user: leadAddress, derived: true } : lead;
     let inboxRead;
@@ -10832,6 +11179,8 @@ Keep them in the list; or call todo append for them and then todo drop, in earli
     if (forking)
       forkSources.set(forking.session, forking);
     attention.detachStarted();
+    if (reason.kind === "reload" && reason.quiet)
+      return;
     await bounded((async () => {
       await serial(async (job) => {
         await attention.release()(job);
@@ -10982,7 +11331,12 @@ Keep them in the list; or call todo append for them and then todo drop, in earli
         prefetch(ctx);
         if (address)
           startFollower(ctx, address);
+        starting = id;
         const switching = serial((job) => enterSession(job, ctx, begin));
+        switching.catch(debug).finally(() => {
+          if (starting === id)
+            starting = undefined;
+        });
         deriveThenReconcile(ctx);
         await bounded(switching, explicit && attention.enabled && id ? LIMITS.attentionStartMs : begin.wait);
         return lead();
@@ -11038,6 +11392,7 @@ Keep them in the list; or call todo append for them and then todo drop, in earli
         return resumable ? holdsWork(snapshotNow(), owing()) : owing();
       },
       shutdown,
+      halt: () => settlement.halt(),
       async beforePrompt(ctx, prompt = {}) {
         see(ctx);
         const contract = prompt.contract !== false, wantsInbox = prompt.inbox !== false;
@@ -11248,9 +11603,11 @@ Keep them in the list; or call todo append for them and then todo drop, in earli
         return delegates.start(...args);
       },
       assignment: delegates.assignment,
+      offersTodo: delegates.offersTodo,
       check: delegates.check,
       release: delegates.release,
       reserve: delegates.reserve,
+      holdOwnClose: delegates.holdOwnClose,
       untrackedAtSpawn: delegates.untrackedAtSpawn,
       toldAtSpawn: delegates.toldAtSpawn,
       used: delegates.used,
