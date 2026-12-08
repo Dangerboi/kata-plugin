@@ -119,7 +119,7 @@ async function run() {
     if (!taskName) return;
     await withCore(event, async (core, ctx, state, _save, root) => {
       const agentPath = leadSpawnPath(taskName);
-      const plan = (await core.todo.apply(ctx, "view", {}, NO_JOB))?.details?.kata;
+      const plan = (await core.todo.apply(ctx, "view", {}, NO_JOB, true))?.details?.kata;
       const matches = (plan && "phases" in plan ? plan.phases : []).flatMap((phase: any) => phase.tasks || []).some((item: any) => typeof item.ref === "string" && item.ref.replace(/[^a-z0-9]/g, "_") === taskName);
       const text = matches ? codexSpawnText(taskName) : "";
       await root.tools.call(ctx, { startsChild: true });
@@ -182,7 +182,7 @@ async function run() {
     await withCore(event, async (core, ctx, state) => {
       const notice = await core.todo.notice(ctx, phasesOf(next), { applies: true });
       state.plans = next;
-      context("PostToolUse", [await pollInbox(core, ctx, state), notice && codexWording(notice), `Current Kata plan:\n${viewPlan(await core.todo.apply(ctx, "view", {}, NO_JOB))}`].filter(Boolean).join("\n\n"));
+      context("PostToolUse", [await pollInbox(core, ctx, state), notice && codexWording(notice), `Current Kata plan:\n${viewPlan(await core.todo.apply(ctx, "view", {}, NO_JOB, true))}`].filter(Boolean).join("\n\n"));
     });
     return;
   }

@@ -285,6 +285,24 @@ test("Codex leaves a child untracked when its rollout can't be read or its task_
   } finally { f.close(); }
 });
 
+test("Codex preserves an untracked child notice across a later spawn and plan update", { timeout: 20000 }, () => {
+  const f = planFixture("owed-lead");
+  try {
+    expect(f.spawn("call-a", "other_ab12").status).toBe(0);
+    expect(f.start("child-a", "/root/other_ab12").status).toBe(0);
+    expect(f.record("child-a")).toMatchObject({ state: "untracked" });
+    // Model a persisted untold notice: an unmatched Codex task_name supplies no task text.
+    const state = f.state();
+    state.delegates.find((r: any) => r.id === "child-a").unnamed = {};
+    writeFileSync(path.join(f.root, "session", "owed-lead.json"), JSON.stringify(state));
+    expect(f.run({ hook_event_name: "SubagentStop", agent_id: "child-a", agent_type: "default", agent_transcript_path: "/tmp/child-a.jsonl", last_assistant_message: "" }).status).toBe(0);
+    expect(f.spawn("call-b", "demo_cd34").status).toBe(0);
+    const post = f.run({ hook_event_name: "PostToolUse", tool_name: "update_plan", tool_use_id: "plan-1", tool_input: { plan: [{ step: "Count the files", status: "pending" }, { step: "Write the docs", status: "pending" }] }, tool_response: "Plan updated" });
+    expect(post.status).toBe(0);
+    expect(JSON.parse(post.stdout).hookSpecificOutput.additionalContext).toContain("child-a ran untracked");
+  } finally { f.close(); }
+});
+
 test("Codex lets a spawn Codex rejected be retried, and refuses an item a started child holds", { timeout: 20000 }, () => {
   const f = planFixture("retry-lead");
   try {
